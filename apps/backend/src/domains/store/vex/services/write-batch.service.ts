@@ -267,7 +267,7 @@ export class WriteBatchService {
     const prepared: WriteBatchStepRecord[] = [];
     const listItems: number[] = [];
     const checked = readInOrder(input.steps, (step, index) =>
-      this.prepareStep(step, index + 1, granted, input.steps.length),
+      this.prepareStep(step, index + 1, granted, input.steps.length, ownConversation.id),
     );
     for await (const result of checked) {
       if ('refused' in result) return result;
@@ -385,6 +385,7 @@ export class WriteBatchService {
     order: number,
     granted: string[],
     stepCount: number,
+    conversationId: number,
   ): Promise<
     { record: WriteBatchStepRecord; listItems: number } | WriteBatchRefusal
   > {
@@ -480,7 +481,10 @@ export class WriteBatchService {
 
     let consent: Awaited<ReturnType<AIToolRegistry['previewForConsent']>>;
     try {
-      consent = await this.registry.previewForConsent(toolName, args);
+      consent = await this.registry.previewForConsent(toolName, args, {
+        conversationId,
+        invokingAgentKey: 'vex',
+      });
     } catch (error) {
       if (error instanceof VendixHttpException) {
         const message = String(

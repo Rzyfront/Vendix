@@ -16,6 +16,7 @@ import type {
   JournalImportEntrySummary,
   JournalImportMeta,
 } from '../../../domains/store/bulk-import/handlers/journal-entries-bulk-import.handler';
+import { ErrorCodes } from '../../../common/errors';
 import type { S3Service } from '../../../common/services/s3.service';
 import {
   failToImporter,
@@ -272,14 +273,39 @@ function importerOrder(
     };
   }
   if (attachmentId) {
+    // No `requires_importer`: in the turn it means «show the link and stop».
     return {
-      fields: { requires_importer: true },
+      fields: {},
       order: `La carga se confirma en el Importador, nunca en el chat: si la persona quiere cargarlo, llama import_start con attachment_ids ["${attachmentId}"] y context "${kind}".`,
     };
   }
   return {
     fields: { requires_importer: true, handoff },
     order: 'La carga se confirma en el Importador, nunca en el chat: muestra handoff.message y handoff.url tal cual.',
+  };
+}
+
+/** Order after a file that could not be reviewed: only one above the chat cap goes to the Importer. */
+function unreviewedOrder(
+  context: ToolExecutionContext,
+  kind: FiscalImportKind,
+  error: any,
+  message: string,
+  attachmentId?: string,
+): Record<string, unknown> {
+  if (!importVexEnabled()) return {};
+  const total = Number(/\d+/.exec(message)?.[0]);
+  if (message === chatImportCapMessage(total, BULK_IMPORT_MAX_RECORDS)) {
+    const { fields, order } = importerOrder(context, kind, total, attachmentId);
+    return { ...fields, next_step: order };
+  }
+  if (error?.errorCode === ErrorCodes.BULK_IMPORT_SHEET_NOT_FOUND_001.code) {
+    return { next_step: 'Pregunta qué hoja es y vuelve a usar prepare_fiscal_import con sheet.' };
+  }
+  return {
+    next_step: attachmentId
+      ? 'Di qué pasó y pide que adjunte de nuevo el archivo, en Excel o CSV; luego revísalo con prepare_fiscal_import.'
+      : 'Di qué pasó, pide corregir las filas y vuelve a revisarlas con prepare_fiscal_import.',
   };
 }
 
@@ -618,12 +644,11 @@ export function createFiscalImportVexTools(
               : 'Nada se escribió y no se puede importar todavía: nunca se importa a medias. Muestra fila por fila qué falla y por qué, sin inventar datos, y pide corregir el archivo para revisarlo de nuevo.',
           });
         } catch (error: any) {
-          const failed = importerOrder(context, kind, 0, cleanString(args?.attachment_id));
+          const message = toolErrorMessage(error);
           return JSON.stringify({
             prepared: false,
-            error: toolErrorMessage(error),
-            ...failed.fields,
-            ...(failed.order ? { next_step: failed.order } : {}),
+            error: message,
+            ...unreviewedOrder(context, kind, error, message, cleanString(args?.attachment_id)),
           });
         }
       },

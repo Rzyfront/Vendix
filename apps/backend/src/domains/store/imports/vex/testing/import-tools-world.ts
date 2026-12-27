@@ -51,6 +51,7 @@ const handlers = () => [
     movements: ['create', 'update', 'upsert', 'price_update', 'initial_stock'],
   }),
   fakeHandler({ key: 'employees', fields: [field('first_name', 'Nombre', true), field('document_number', 'Documento'), field('email', 'Correo')], matchKeys: [['document_number']] }),
+  fakeHandler({ key: 'serial_numbers', fields: [field('serial_number', 'Serial', true), field('sku', 'SKU', true)], matchKeys: [['serial_number']] }),
   fakeHandler({ key: 'expenses', fields: [field('description', 'Concepto', true), field('amount', 'Valor', true), field('date', 'Fecha')] }),
   fakeHandler({ key: 'chart_of_accounts', fields: [field('code', 'Código', true), field('name', 'Nombre')], movements: ['chart_upsert'] }),
 ];

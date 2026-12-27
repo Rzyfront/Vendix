@@ -293,6 +293,21 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       expect(seen).not.toMatch(/Restrepo|900555111|Nombres/);
     });
 
+    it('ni dentro de los pasos de un lote', async () => {
+      const w = world();
+      w.toolRegistry.register({
+        name: 'propose_write_batch', domain: 'vex_batches', description: 'x', readOnly: true, access: 'public', accessReason: 'spec',
+        parameters: { type: 'object' }, handler: async () => '{}',
+      });
+      const lines: string[] = [];
+      const spy = jest.spyOn(Logger.prototype, 'log').mockImplementation((...parts: unknown[]) => void lines.push(parts.map(String).join(' ')));
+      const steps = [{ tool: 'import_start', arguments: { text: 'María Restrepo;900555111' }, label: 'Cargar' }];
+      await asUser(ANA, () => w.toolRegistry.executeTool('propose_write_batch', { steps }));
+      spy.mockRestore();
+      expect(lines.join('\n')).toContain('[24 caracteres]');
+      expect(lines.join('\n')).not.toMatch(/Restrepo|900555111/);
+    });
+
     it('text por encima del tope → error de validación, sin tarjeta ni importación', async () => {
       const w = world();
       const args = { text: 'a;b\n'.repeat(IMPORT_LIMITS.freeTextMaxChars / 4 + 1) };
@@ -487,7 +502,7 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const stock = await withCard(w, { kind: 'column_movement', impact: 'high', options: [{ value: 'initial_stock', label: 'Stock inicial' }], suggested: null });
       const target = await withCard(w);
       const before = w.db.rows('import_runs', {}).map((r) => r.revision);
-      for (const [card, value, reason] of [[stock, 'initial_stock', 'inventario'], [target, 'chart_of_accounts', 'contabilidad']] as const) {
+      for (const [card, value, reason] of [[stock, 'initial_stock', 'inventario'], [target, 'chart_of_accounts', 'contabilidad'], [target, 'serial_numbers', 'inventario']] as const) {
         const refused = await w.propose('import_resolve', { public_id: card.run.public_id, decisions: [{ decision_id: card.id, value }] });
         expect([refused.token, refused.preview.errorCode]).toEqual([null, 'requires_importer']);
         expect(refused.message).toContain(reason);

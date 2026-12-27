@@ -72,6 +72,7 @@ describe('ImportVexEligibility', () => {
 
   it.each([
     ['stock embebido en Productos', 'stock', products(100), STOCK],
+    ['50 seriales', 'stock', Array.from({ length: 50 }, (_, i) => [`IMEI-${i}`, 'P-1', '']), { target_key: 'serial_numbers', movement: 'create', column_map: fields('serial_number', 'sku') }],
     ['contabilidad', 'accounting', [['110505', 'Caja', '']], { target_key: 'chart_of_accounts', movement: 'chart_upsert', column_map: fields('code', 'name') }],
     ['una tabla leída de una foto', 'ai_review', customers(10), { table_key: 'ai-1' }],
     ['una tabla sin su dato obligatorio', 'layout', customers(3), { column_map: fields('document_number') }],
@@ -81,6 +82,33 @@ describe('ImportVexEligibility', () => {
     expect((await refused(confirm(w, run))).details.reason).toBe(reason);
     expect(w.db.rows('import_runs', { id: run.id })[0].status).toBe('ready');
     expect([w.launcher.launch.mock.calls.length, w.redis.values.size]).toEqual([0, 0]);
+  });
+
+  it('«Cantidad» vacía en toda la tabla no es inventario; con un solo valor, sí', async () => {
+    const w = world();
+    const { run } = await w.ready(products(20).map(([name, sku]) => [name, sku, '']), STOCK);
+    expect(await evaluate(w, run)).toMatchObject({ rows: 20, handoff: null });
+    const { run: one } = await w.ready(products(20).map(([name, sku], i) => [name, sku, i === 19 ? '5' : '']), STOCK);
+    expect((await evaluate(w, one)).handoff).toEqual({ reason: 'stock', message: 'Incluye inventario de 20 filas' });
+    expect(await confirm(w, run)).toMatchObject({ status: 'queued' });
+  });
+
+  it('una carga que volvió a «Listo» sin escribir no se bloquea con su propia reserva ni la cuenta dos veces', async () => {
+    const w = world();
+    const { run } = await w.ready(customers(300));
+    await confirm(w, run);
+    // The worker died before its first page: the reconciler leaves it `ready`, with its reservation.
+    const row = w.db.rows('import_runs', { id: run.id })[0];
+    Object.assign(row, { status: 'ready' });
+    expect(w.redis.values.get(KEY)).toBe(300);
+    expect(await evaluate(w, row)).toMatchObject({ rows: 300, handoff: null });
+    // Another load of the conversation still counts those rows.
+    const { run: other } = await w.ready(products(300), { ...STOCK, column_map: fields('name', 'sku') });
+    expect((await evaluate(w, other)).handoff?.reason).toBe('rows');
+
+    expect(await confirm(w, row)).toMatchObject({ status: 'queued' });
+    expect(w.redis.values.get(KEY)).toBe(300);
+    expect(parseImportVexRowReservation(w.db.rows('import_runs', { id: run.id })[0].vex_row_reservation)).toEqual({ key: KEY, reserved: 300 });
   });
 
   it('una tabla de PDF sin encabezado va por enlace; ordenada en el Importador, se confirma en el chat', async () => {

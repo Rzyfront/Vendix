@@ -139,7 +139,7 @@ export class WriteBatchExecutorService {
       row.status === 'proposed' &&
       now.getTime() - new Date(row.created_at).getTime() >
         WRITE_BATCH_REVALIDATE_AFTER_MS &&
-      !(await this.stillMatches(row.steps ?? [], input.stepIds ?? []))
+      !(await this.stillMatches(row.steps ?? [], input.stepIds ?? [], row.conversation_id))
     ) {
       // The data moved while the card waited: nothing runs, Vex re-proposes.
       await this.expireStale(input.batchId, row.steps ?? []);
@@ -305,6 +305,7 @@ export class WriteBatchExecutorService {
   private async stillMatches(
     steps: WriteBatchStepRecord[],
     stepIds: string[],
+    conversationId: number | null,
   ): Promise<boolean> {
     const selected = steps.filter(
       (step) =>
@@ -318,6 +319,7 @@ export class WriteBatchExecutorService {
         const consent = await this.toolRegistry.previewForConsent(
           step.tool,
           step.arguments,
+          { invokingAgentKey: 'vex', ...(conversationId != null ? { conversationId } : {}) },
         );
         return toolPreviewHash(consent.preview) === step.preview_hash;
       } catch (error) {

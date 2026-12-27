@@ -162,6 +162,9 @@ export class ImportRunLifecycleService {
     const notices = await this.archive.secure(run);
     const ctx = this.access.context();
     const context = record(run.context);
+    // Rows of an attempt that went back to `ready` without writing: given back before asking again.
+    const stale = hold ? parseImportVexRowReservation(run.vex_row_reservation) : null;
+    if (stale && (await this.clearReservation(run))) await hold?.release(stale);
     const held = (await hold?.take()) ?? null;
     const giveBack = async () => {
       if (held) await hold?.release(held);
@@ -196,9 +199,6 @@ export class ImportRunLifecycleService {
       await this.archive.discardIfEnded(run);
       throw await this.conflict(run);
     }
-    // Left by an attempt that never got to clear it: this write replaced it.
-    const stale = held ? parseImportVexRowReservation(run.vex_row_reservation) : null;
-    if (stale) await hold?.release(stale);
     try {
       await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.revision }, 'confirm');
     } catch (error) {
@@ -437,7 +437,7 @@ export class ImportRunLifecycleService {
 
   // ─── Internals ──────────────────────────────────────────────────────────
 
-  /** Takes the reservation out of a run that could not be queued; `false` when it is not there to take. */
+  /** Takes the reservation out of a run that is back in `ready`; `false` when it is not there to take. */
   private async clearReservation(run: StagingRunRecord): Promise<boolean> {
     const cleared = await this.prisma.import_runs.updateMany({
       where: { id: run.id, revision: run.revision, status: 'ready', vex_row_reservation: { not: Prisma.DbNull } },

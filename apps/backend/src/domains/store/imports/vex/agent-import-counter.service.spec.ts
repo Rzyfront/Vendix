@@ -1,3 +1,4 @@
+import Redis from 'ioredis';
 import { VendixHttpException } from '@common/errors';
 import { IMPORT_RUN_FINISHED_EVENT, type ImportRunFinishedEvent } from '../runs/import-run-events';
 import { AGENT_IMPORT_ROWS_TTL_SECONDS, AgentImportCounterService, agentImportRowsKey } from './agent-import-counter.service';
@@ -82,5 +83,46 @@ describe('AgentImportCounterService', () => {
   it('escucha el fin de la importación', () => {
     const metadata = Reflect.getMetadata('EVENT_LISTENER_METADATA', AgentImportCounterService.prototype.onRunFinished);
     expect(metadata).toEqual([expect.objectContaining({ event: IMPORT_RUN_FINISHED_EVENT })]);
+  });
+});
+
+/**
+ * The scripts themselves: `IMPORT_APPLY_REDIS_URL` brings a real Redis (the
+ * «Backend Importador» CI job sets it), like `import-apply-lock.service.spec.ts`.
+ */
+const REDIS_URL = process.env.IMPORT_APPLY_REDIS_URL;
+(REDIS_URL ? describe : describe.skip)('AgentImportCounterService sobre un Redis real', () => {
+  // Far from real stores: nothing else of that Redis is touched.
+  const store = 900_000_000 + Math.floor(Math.random() * 1_000_000);
+  const key = agentImportRowsKey(store, 77);
+  let redis: Redis;
+  let counter: AgentImportCounterService;
+  beforeAll(() => {
+    redis = new Redis(REDIS_URL as string);
+    counter = new AgentImportCounterService(redis);
+  });
+  afterEach(() => redis.del(key));
+  afterAll(() => redis.quit());
+
+  it('diez cargas de 100 en paralelo: entran cinco, y la ventana vence en 24 h', async () => {
+    const all = await Promise.all(Array.from({ length: 10 }, () => counter.reserve(store, 77, 100)));
+    expect(all.filter((r) => r.ok)).toHaveLength(5);
+    expect(await counter.used(store, 77)).toBe(500);
+    const ttl = await redis.ttl(key);
+    expect(ttl).toBeGreaterThan(AGENT_IMPORT_ROWS_TTL_SECONDS - 60);
+    expect(ttl).toBeLessThanOrEqual(AGENT_IMPORT_ROWS_TTL_SECONDS);
+  });
+
+  it('una que no cabe no deja rastro; al terminar queda lo cargado y nada baja de cero', async () => {
+    expect(await counter.reserve(store, 77, 501)).toEqual({ ok: false, used: 0 });
+    expect(await redis.exists(key)).toBe(0);
+    await counter.reserve(store, 77, 300);
+    await counter.settle({ key, reserved: 300 }, 280);
+    expect(await counter.used(store, 77)).toBe(280);
+    await counter.settle({ key, reserved: 300 }, 0);
+    expect(await redis.exists(key)).toBe(0);
+    // An expired window is not opened again.
+    await counter.settle({ key, reserved: 300 }, 0);
+    expect(await redis.exists(key)).toBe(0);
   });
 });

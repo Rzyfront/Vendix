@@ -175,18 +175,6 @@ export interface ToolExecutionOptions {
 export const FISCAL_TOOLS_STORE_ONLY_MESSAGE =
   'Vex hace cambios fiscales y contables solo dentro de una tienda; en el panel de la organización se hacen a mano.';
 
-/** What the person pasted never reaches the log: only its length. */
-const loggedArgs = (
-  { unloggedArgs = [] }: Pick<RegisteredTool, 'unloggedArgs'>,
-  args: Record<string, any>,
-): Record<string, any> =>
-  Object.fromEntries(
-    Object.entries(args).map(([key, value]) => [
-      key,
-      unloggedArgs.includes(key) ? `[${String(value).length} caracteres]` : value,
-    ]),
-  );
-
 export const toolPreviewHash = (preview: unknown): string =>
   createHash('sha256').update(canonicalJson(preview)).digest('hex');
 
@@ -775,7 +763,11 @@ export class AIToolRegistry {
   }
 
   /** G re-reads the SAME domain preview; it cannot execute or mint approval. */
-  async previewForConsent(name: string, args: Record<string, unknown>) {
+  async previewForConsent(
+    name: string,
+    args: Record<string, unknown>,
+    options: Pick<ToolExecutionOptions, 'conversationId' | 'invokingAgentKey'> = {},
+  ) {
     const canonicalName = this.canonicalName(name);
     const tool = this.get(canonicalName);
     const context = RequestContextService.asyncLocalStorage.getStore();
@@ -802,7 +794,11 @@ export class AIToolRegistry {
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
-    const raw = await tool.preview(args, context);
+    const raw = await tool.preview(args, {
+      ...context,
+      ...(options.conversationId != null ? { conversation_id: options.conversationId } : {}),
+      ...(options.invokingAgentKey ? { agent_key: options.invokingAgentKey } : {}),
+    });
     const preview = bindApprovedState(
       args,
       raw ? stampFiscalResponsibility(tool, raw) : raw,
@@ -817,6 +813,30 @@ export class AIToolRegistry {
       preview,
       toolVersion: tool.version ?? DEFAULT_TOOL_VERSION,
     };
+  }
+
+  /**
+   * What the person pasted never reaches the log, only its length; neither
+   * inside the steps of a batch or a plan.
+   */
+  private loggedArgs(
+    tool: Pick<RegisteredTool, 'unloggedArgs'> | undefined,
+    args: Record<string, any>,
+  ): Record<string, any> {
+    const step = (item: any) =>
+      typeof item?.tool === 'string' && item.arguments && typeof item.arguments === 'object'
+        ? { ...item, arguments: this.loggedArgs(this.get(this.canonicalName(item.tool)), item.arguments) }
+        : item;
+    return Object.fromEntries(
+      Object.entries(args).map(([key, value]) => [
+        key,
+        tool?.unloggedArgs?.includes(key)
+          ? `[${String(value).length} caracteres]`
+          : Array.isArray(value)
+            ? value.map(step)
+            : value,
+      ]),
+    );
   }
 
   /** Opt-in consumer API. Legacy handlers, aliases and MCP strings stay intact. */
@@ -1014,7 +1034,7 @@ export class AIToolRegistry {
 
     try {
       this.logger.log(
-        `Executing tool: ${name} with args: ${JSON.stringify(loggedArgs(tool, publicSandboxArgs(tool.name, args))).substring(0, 200)}`,
+        `Executing tool: ${name} with args: ${JSON.stringify(this.loggedArgs(tool, publicSandboxArgs(tool.name, args))).substring(0, 200)}`,
       );
       agentDeadlineContext.getStore()?.assertCanStart();
       // FV0 · TV0.3: the "before" of a fiscal write is its preview, taken

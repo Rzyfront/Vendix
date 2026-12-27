@@ -43,6 +43,8 @@ export interface ImportVexRuleInput {
   view: ImportVexRunView;
   /** `table_id` → what the chat cannot fix in it. */
   gaps?: ReadonlyMap<string, ImportVexLayoutGap>;
+  /** Columns without a single value (`importVexColumnKey`): their movement writes nothing. */
+  blank?: ReadonlySet<string>;
   /** Rows the assistant already has in this conversation (24 h). */
   used?: number;
 }
@@ -62,8 +64,14 @@ export const ACCOUNTING_CARDS: readonly ImportDecisionKind[] = [
 export const importVexCount = (n: number, one: string, many: string): string => `${n.toLocaleString('es-CO')} ${n === 1 ? one : many}`;
 const count = importVexCount;
 
-const movementsOf = (table: StagingTableView): MovementKind[] =>
-  [table.movement, ...table.columns.map((c) => c.movement)].filter((m): m is MovementKind => !!m);
+export const importVexColumnKey = (tableId: string, column: string): string => `${tableId}|${column}`;
+
+/** Effective movements (§10.3): the one of the table and those of its columns with at least one value. */
+const movementsOf = (table: StagingTableView, blank?: ReadonlySet<string>): MovementKind[] =>
+  [
+    table.movement,
+    ...table.columns.filter((c) => !blank?.has(importVexColumnKey(table.table_id, c.column))).map((c) => c.movement),
+  ].filter((m): m is MovementKind => !!m);
 
 /** A table that would load: with a module, neither left out nor outside the delivery. */
 export const importTableLoads = (table: StagingTableView): boolean =>
@@ -75,9 +83,18 @@ const highImpact = (movements: readonly MovementKind[]): 'stock' | 'accounting' 
   return high.some((m) => STOCK_MOVEMENTS.includes(m)) ? 'stock' : 'accounting';
 };
 
+/** Serials are inventory (§10.3, D13) although their movement is a plain `create`. */
+const STOCK_TARGETS: readonly string[] = ['serial_numbers'];
+
+export const isImportVexHighImpact = (movement: MovementKind): boolean => IMPORT_VEX_HANDOFF_MOVEMENTS.includes(movement);
+
+const tableImpact = (table: StagingTableView, blank?: ReadonlySet<string>): 'stock' | 'accounting' | null =>
+  table.target && STOCK_TARGETS.includes(table.target) ? 'stock' : highImpact(movementsOf(table, blank));
+
 /** A module whose every movement is stock or accounting cannot be chosen in the chat. */
 const targetImpact = (target: string): 'stock' | 'accounting' | null => {
   if (!isImportTargetKey(target)) return null;
+  if (STOCK_TARGETS.includes(target)) return 'stock';
   const movements = IMPORT_TARGET_MOVEMENTS[target];
   return movements.every((m) => IMPORT_VEX_HANDOFF_MOVEMENTS.includes(m)) ? highImpact(movements) : null;
 };
@@ -121,7 +138,7 @@ export function importVexRows(view: ImportVexRunView): number {
 }
 
 /** Why this run is finished in the Importer, or `null` when the chat can follow. */
-export function handoffReasonOf({ view, gaps, used = 0 }: ImportVexRuleInput): ImportVexHandoffReason | null {
+export function handoffReasonOf({ view, gaps, blank, used = 0 }: ImportVexRuleInput): ImportVexHandoffReason | null {
   if (view.status === 'needs_input') {
     if (view.needs_input_reason === 'ai_consent') return 'ai_consent';
     if (view.needs_input_reason === 'ai_unavailable') return 'ai_unavailable';
@@ -130,8 +147,9 @@ export function handoffReasonOf({ view, gaps, used = 0 }: ImportVexRuleInput): I
   }
   if (view.status !== 'ready' && view.status !== 'needs_input') return null;
   const tables = view.tables.filter(importTableLoads);
-  const impact = highImpact(tables.flatMap(movementsOf));
-  if (impact) return impact;
+  const impacts = tables.map((t) => tableImpact(t, blank));
+  if (impacts.includes('stock')) return 'stock';
+  if (impacts.includes('accounting')) return 'accounting';
   if (view.stock_entry) return 'stock';
   if (tables.some((t) => t.extracted_by === 'ai')) return 'ai_review';
   // Its files are not read here (§10.2): only the general link.
@@ -174,9 +192,9 @@ export const importHandoffMessage = (reason: ImportVexHandoffReason): string =>
   FIXED_MESSAGES[reason] ?? 'Esto se hace en el Importador, donde ves el costo y lo confirmas tú';
 
 /** Text of §14.9 for a handoff of this run. */
-export function handoffMessageOf(reason: ImportVexHandoffReason, { view, gaps, used = 0 }: ImportVexRuleInput): string {
+export function handoffMessageOf(reason: ImportVexHandoffReason, { view, gaps, blank, used = 0 }: ImportVexRuleInput): string {
   const rowsOf = (kind: 'stock' | 'accounting') =>
-    view.tables.filter((t) => importTableLoads(t) && highImpact(movementsOf(t)) === kind).reduce((n, t) => n + t.counts.total, 0);
+    view.tables.filter((t) => importTableLoads(t) && tableImpact(t, blank) === kind).reduce((n, t) => n + t.counts.total, 0);
   switch (reason) {
     case 'stock': {
       const rows = rowsOf('stock');

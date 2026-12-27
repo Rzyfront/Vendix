@@ -1,5 +1,6 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { parseImportVexRowReservation } from '../runs/import-run-events';
 import type { FieldSpec } from '../contracts/imports-contract';
 import { ImportSplitService } from '../split/import-split.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
@@ -8,7 +9,7 @@ import { ImportRunViewService } from '../staging/import-run-view.service';
 import { compileLayout, readColumnMap, readLayoutOps } from '../staging/staging-layout';
 import type { StagingRunRecord, StagingTableRecord } from '../staging/staging.types';
 import type { ImportAgentCaller } from './agent-caller';
-import { AgentImportCounterService } from './agent-import-counter.service';
+import { AgentImportCounterService, agentImportRowsKey } from './agent-import-counter.service';
 import { importHandoffRequired } from './agent-import.guard';
 import {
   answerHandoffReason,
@@ -16,7 +17,9 @@ import {
   handoffMessageOf,
   handoffReasonOf,
   importTableLoads,
+  importVexColumnKey,
   importVexRows,
+  isImportVexHighImpact,
   rowsMessage,
   type ImportVexHandoffReason,
   type ImportVexLayoutGap,
@@ -53,10 +56,14 @@ export class ImportVexEligibility {
   ) {}
 
   async evaluate(run: StagingRunRecord, conversationId?: number | null): Promise<ImportVexVerdict> {
-    const [view, used] = await Promise.all([this.views.view(run), this.counter.used(run.store_id, conversationId)]);
+    const [view, counted] = await Promise.all([this.views.view(run), this.counter.used(run.store_id, conversationId)]);
     const reviewing = view.status === 'ready' || view.status === 'needs_input';
     const gaps = reviewing ? this.gapsOf(await this.views.tables(run.id), view) : undefined;
-    const rule = { view, gaps, used };
+    const blank = reviewing ? await this.blankColumns(run, view) : undefined;
+    // A load that stopped before writing left its own rows set aside: they are not counted against it.
+    const own = reviewing && conversationId ? parseImportVexRowReservation(run.vex_row_reservation) : null;
+    const mine = own?.key === agentImportRowsKey(run.store_id, conversationId as number) ? own.reserved : 0;
+    const rule = { view, gaps, blank, used: Math.max(0, counted - mine) };
     const reason = handoffReasonOf(rule);
     return { view, rows: importVexRows(view), handoff: reason && { reason, message: handoffMessageOf(reason, rule) } };
   }
@@ -96,6 +103,18 @@ export class ImportVexEligibility {
     // Unknown or already answered: the route says so itself.
     const reason = card ? answerHandoffReason(card, value, view.tables) : null;
     if (reason) throw importHandoffRequired({ reason, message: handoffMessageOf(reason, { view }), caller, public_id: publicId });
+  }
+
+  /** Columns of stock or accounting that came empty (a template with «Cantidad» unused) move nothing (§10.3). */
+  private async blankColumns(run: StagingRunRecord, view: ImportVexRunView): Promise<ReadonlySet<string>> {
+    const blank = new Set<string>();
+    for (const table of view.tables.filter(importTableLoads)) {
+      for (const { column, field, movement } of table.columns) {
+        if (!field || !movement || !isImportVexHighImpact(movement)) continue;
+        if (!(await this.views.fieldHasValues(run, table.table_id, field))) blank.add(importVexColumnKey(table.table_id, column));
+      }
+    }
+    return blank;
   }
 
   /** Tables the chat cannot complete (§10.3): their layout and columns are arranged in the Importer. */
