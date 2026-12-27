@@ -1119,6 +1119,25 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(component.chargedLineText).toBe(CHARGED);
     });
 
+    it('QUI-1440: con abono y saldo, lo entregado se cancela según el permiso; lo demás dice dónde', () => {
+      const delivered = { ...unfired, delivered_at: '2026-09-23T12:30:00Z' };
+      const base = session([delivered]);
+      component.session.set({
+        ...base,
+        order: { ...base.order!, has_settled_payment: true, delivered_cancel: 'available' },
+      });
+      expect(component.lineRemove(delivered)?.disabledReason).toBe('Ya se entregó: lo cancela un encargado');
+      expect(component.removeDisabledReason(unfired)).toBe(component.partlyPaidLineText);
+      component.onRemoveItem(delivered);
+      expect(component.deliveredCancellation()).toBeNull();
+
+      permissions.set(['store:orders:order_flow:cancel_delivered']);
+      expect(component.lineRemove(delivered)?.disabledReason).toBeUndefined();
+      component.onRemoveItem(delivered);
+      expect(component.deliveredCancellation()?.itemId).toBe(delivered.id);
+      component.deliveredCancellation.set(null);
+    });
+
     it('con la sesión pagada también cuenta como cobrada', () => {
       component.session.set({ ...session([unfired]), paid_at: '2026-09-23T13:00:00Z' });
       expect(component.canRemoveItem(unfired)).toBeFalse();

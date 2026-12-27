@@ -1,0 +1,55 @@
+<app-item-cancellation-modal
+  [isOpen]="true"
+  (isOpenChange)="!$event && close()"
+  title="Cancelar producto entregado"
+  [itemName]="target().itemName"
+  [delivered]="true"
+  [canReuse]="true"
+  [maxQuantity]="target().maxUnits"
+  [partialBlockedNotice]="target().partialNotice"
+  [quantity]="quantity()"
+  (quantityChange)="setQuantity($event)"
+  [inFlight]="inFlight()"
+  [serverError]="error()"
+  [currentTotal]="target().currentTotal"
+  [preview]="preview()"
+  [confirmBlocked]="surplus() !== null && surplusMethod() === null"
+  [confirmLabel]="surplus() ? 'Cancelar y resolver el sobrante' : 'Confirmar cancelación'"
+  (confirmed)="submit($event)"
+>
+  @if (surplus(); as s) {
+    <fieldset
+      cancellationExtra
+      class="space-y-2 rounded-lg border border-border bg-warning-light p-3"
+      data-testid="cancel-surplus"
+    >
+      <legend class="sr-only">Sobrante del cliente</legend>
+      <p class="text-sm text-text-primary" role="status">
+        El cliente ya pagó {{ s.paid | currency }} y la cuenta queda en {{ s.new_total | currency }}.
+        <strong>Sobran {{ s.surplus | currency }}.</strong> ¿Qué hacemos con esa plata?
+      </p>
+      @for (method of s.methods; track method.value) {
+        <label
+          class="flex min-h-11 items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 text-sm"
+          [class.cursor-pointer]="method.available"
+          [class.opacity-50]="!method.available"
+        >
+          <input
+            type="radio"
+            name="cancel-surplus-method"
+            [value]="method.value"
+            [checked]="surplusMethod() === method.value"
+            [disabled]="!method.available || inFlight()"
+            (change)="surplusMethod.set(method.value)"
+          />
+          <span>
+            {{ method.value === 'store_credit' ? 'Dejarlo a favor del cliente' : 'Devolverlo: ' + method.label }}
+            @if (!method.available && method.reason_unavailable) {
+              <span class="block text-xs text-text-secondary">{{ method.reason_unavailable }}</span>
+            }
+          </span>
+        </label>
+      }
+    </fieldset>
+  }
+</app-item-cancellation-modal>

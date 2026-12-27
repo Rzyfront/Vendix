@@ -4225,8 +4225,8 @@
       [maxQuantity]="cancellationMaxUnits()"
       [partialBlockedNotice]="cancellationPartialNotice()"
       [(quantity)]="cancellationQuantity"
-      [showDestination]="cancellationTarget()?.mode === 'reverse' || cancellationNeedsDisposition()"
-      [canReuse]="canReuseCancellation()"
+      [showDestination]="cancellationNeedsDisposition()"
+      [canReuse]="cancellationNeedsDisposition()"
       [autoRestorePending]="cancellationPreparedFired() && !cancellationNeedsDisposition()"
       [inFlight]="cancellingItemId() !== null || reversingItemId() !== null"
       [serverError]="cancellationError()"
@@ -4234,6 +4234,17 @@
       [preview]="cancellationPreview()"
       (confirmed)="submitItemCancellation($event)"
     />
+
+    <!-- QUI-1440 — producto ya entregado: misma ventana que mesa y estación. -->
+    @if (deliveredCancellation(); as delivered) {
+      <app-delivered-item-cancellation
+        [target]="delivered"
+        (inFlightChange)="reversingItemId.set($event ? delivered.itemId : null)"
+        (changed)="refreshOrder()"
+        (refundRequired)="onDeliveredRefundRequired($event)"
+        (closed)="deliveredCancellation.set(null)"
+      />
+    }
 
     <app-modal
       [isOpen]="noteEditorOpen()"

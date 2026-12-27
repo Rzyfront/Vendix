@@ -128,11 +128,9 @@ describe('OrderDetailsPageComponent — reusar en cancelación de varios platos'
     expect(cancel).toHaveBeenCalledWith('42', { reason: 'Cliente canceló' });
   });
 
-  it('el reuso preseleccionado conserva el contrato de cancelación y reversa por ítem', () => {
-    expect(cancellationBody('cancel', 'Plato aprovechable', 'reuse', true))
+  it('el reuso preseleccionado conserva el contrato de cancelación por ítem', () => {
+    expect(cancellationBody('Plato aprovechable', 'reuse', true))
       .toEqual({ reason: 'Plato aprovechable', cancellation_type: 'after_fire_reused' });
-    expect(cancellationBody('reverse', 'Plato aprovechable', 'reuse', true))
-      .toEqual({ reason: 'Plato aprovechable', destination: 'restock' });
   });
 });
 

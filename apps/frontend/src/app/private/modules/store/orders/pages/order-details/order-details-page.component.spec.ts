@@ -111,35 +111,26 @@ describe('Fase 2 (paso 8) — isManualPaymentPending', () => {
 
 describe('OrderDetailsPageComponent — destino de cancelación', () => {
   it('uses the backend-supported canonical type for a fired dish sent to waste', () => {
-    expect(cancellationBody('cancel', 'Plato caído', 'waste', true)).toEqual({
+    expect(cancellationBody('Plato caído', 'waste', true)).toEqual({
       reason: 'Plato caído', cancellation_type: 'after_fire_waste',
     });
   });
 
   it('does not send a destination/type for an unfired item', () => {
-    expect(cancellationBody('cancel', 'Error de comanda', 'waste', false)).toEqual({
+    expect(cancellationBody('Error de comanda', 'waste', false)).toEqual({
       reason: 'Error de comanda',
     });
   });
 
   it('does not label an unfired item as reused even if the modal retains that choice', () => {
-    expect(cancellationBody('cancel', 'Error de comanda', 'reuse', false)).toEqual({
+    expect(cancellationBody('Error de comanda', 'reuse', false)).toEqual({
       reason: 'Error de comanda',
     });
   });
 
   it('sends the canonical reuse type for a fired dish', () => {
-    expect(cancellationBody('cancel', 'Reutilizar plato', 'reuse', true)).toEqual({
+    expect(cancellationBody('Reutilizar plato', 'reuse', true)).toEqual({
       reason: 'Reutilizar plato', cancellation_type: 'after_fire_reused',
-    });
-  });
-
-  it('maps the modal choice to the delivered-reversal destination contract', () => {
-    expect(cancellationBody('reverse', 'Plato intacto', 'reuse', true)).toEqual({
-      reason: 'Plato intacto', destination: 'restock',
-    });
-    expect(cancellationBody('reverse', 'Plato contaminado', 'waste', true)).toEqual({
-      reason: 'Plato contaminado', destination: 'waste',
     });
   });
 
@@ -958,7 +949,7 @@ describe('T8 — cancelar un plato con el sistema ocupado (503)', () => {
 
   it('modal: muestra el 503, queda abierto, bloquea el doble envío y permite reintentar', () => {
     const { self, pending } = build();
-    self.cancellationTarget.set({ item: preparedItem, mode: 'cancel' });
+    self.cancellationTarget.set({ item: preparedItem });
     const submit = { reason: 'Cliente se fue', destination: 'reuse' };
 
     proto.submitItemCancellation.call(self, submit);

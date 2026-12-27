@@ -27,6 +27,10 @@ import {
 import type { PaymentSubmit } from '../../../../../../../shared/components';
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import {
+  canCancelDelivered,
+  type DeliveredCancelGate,
+} from '../../../../orders/components/delivered-item-cancellation/delivered-cancel.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
@@ -94,6 +98,9 @@ interface SessionOrder {
   customer?: { id?: number } | null;
   customer_id?: number | null;
   order_items?: SessionOrderItem[];
+  discount_amount?: number | string | null;
+  /** QUI-1440: a delivered line is cancelled, refunded or frozen (same rule as the order detail). */
+  delivered_cancel?: DeliveredCancelGate | null;
   /** QUI-1170: order note, always visible on the items panel. */
   notes?: string | null;
   /** QUI-1170: payments of the account (method and amount) for the summary panel. */
@@ -435,6 +442,8 @@ export class ServiceSessionPageComponent {
       roles.includes('SUPER_ADMIN')
     );
   });
+
+  readonly mayCancelDelivered = computed(() => canCancelDelivered(this.authFacade));
 
   readonly canCancelSession = computed(() => {
     const permissions = this.authFacade.userPermissions();

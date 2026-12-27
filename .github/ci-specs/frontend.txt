@@ -770,6 +770,7 @@
 **/store/my-notifications/my-notice-rules.component.spec.ts
 **/store/my-notifications/my-notifications.component.spec.ts
 **/store/my-notifications/my-whatsapp.component.spec.ts
+**/store/orders/components/delivered-item-cancellation/delivered-item-cancellation.component.spec.ts
 **/store/orders/components/order-complete-modal.component.spec.ts
 **/store/orders/purchase-orders/components/purchase-order-list.date-range.spec.ts
 **/store/orders/purchase-orders/purchase-order-approve-tax.spec.ts

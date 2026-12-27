@@ -52,7 +52,7 @@ describe('OrderDetailsPageComponent — QUI-1333 cancelación parcial', () => {
 
   it('cancela 2 de 4 con la cantidad vista y saca la comanda de corrección que pide el backend', () => {
     const { self, pending } = build(4);
-    self.cancellationTarget.set({ item: bandeja, mode: 'cancel' });
+    self.cancellationTarget.set({ item: bandeja });
 
     proto.submitItemCancellation.call(self, { reason: 'Eran 2', destination: 'waste', quantity: 2 });
     expect(self.ordersFlowService.cancelOrderItem).toHaveBeenCalledOnceWith(30, 13, {
@@ -67,7 +67,7 @@ describe('OrderDetailsPageComponent — QUI-1333 cancelación parcial', () => {
 
   it('petición vieja (la línea ya cambió): avisa que no se canceló nada, sin éxito ni comanda', () => {
     const { self, pending } = build(4);
-    self.cancellationTarget.set({ item: bandeja, mode: 'cancel' });
+    self.cancellationTarget.set({ item: bandeja });
     proto.submitItemCancellation.call(self, { reason: 'Eran 2', destination: 'waste', quantity: 2 });
     pending[0].next({ id: 30, item_cancel_stale: true });
 
@@ -79,7 +79,7 @@ describe('OrderDetailsPageComponent — QUI-1333 cancelación parcial', () => {
 
   it('doble clic: con una cancelación en vuelo no se envía otra', () => {
     const { self } = build(4);
-    self.cancellationTarget.set({ item: bandeja, mode: 'cancel' });
+    self.cancellationTarget.set({ item: bandeja });
     const submit = { reason: 'Eran 2', destination: 'waste', quantity: 2 };
     proto.submitItemCancellation.call(self, submit);
     proto.submitItemCancellation.call(self, submit);
@@ -88,7 +88,7 @@ describe('OrderDetailsPageComponent — QUI-1333 cancelación parcial', () => {
 
   it('«Cancelar todas» manda todas las unidades: el aviso es el de siempre', () => {
     const { self, pending } = build(4);
-    self.cancellationTarget.set({ item: bandeja, mode: 'cancel' });
+    self.cancellationTarget.set({ item: bandeja });
     proto.submitItemCancellation.call(self, { reason: 'Cliente se fue', destination: 'waste', quantity: 4 });
     expect(self.ordersFlowService.cancelOrderItem.calls.argsFor(0)[2]).toEqual({
       reason: 'Cliente se fue', quantity: 4, expected_quantity: 4,
@@ -100,7 +100,7 @@ describe('OrderDetailsPageComponent — QUI-1333 cancelación parcial', () => {
 
   it('sin selector (1 unidad o línea por peso): el body es el de siempre', () => {
     const { self } = build(1);
-    self.cancellationTarget.set({ item: { ...bandeja, quantity: 1 }, mode: 'cancel' });
+    self.cancellationTarget.set({ item: { ...bandeja, quantity: 1 } });
     proto.submitItemCancellation.call(self, { reason: 'Cliente se fue', destination: 'waste', quantity: 1 });
     expect(self.ordersFlowService.cancelOrderItem.calls.argsFor(0)[2]).toEqual({ reason: 'Cliente se fue' });
   });

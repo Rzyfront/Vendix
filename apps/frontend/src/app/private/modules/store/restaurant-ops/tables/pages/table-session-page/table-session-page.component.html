@@ -312,7 +312,7 @@
                 }
               </div>
             } @else {
-              @if (isAccountCharged() && !isClosed()) {
+              @if (isAccountCharged() && !isPartlyPaid() && !isClosed()) {
                 <p class="charged-line-notice" role="status">{{ chargedLineText }}</p>
               }
 
@@ -661,4 +661,14 @@
     [preview]="mesaCancellationPreview()"
     (confirmed)="onCancellationConfirmed($event)"
   />
+
+  <!-- QUI-1440 — producto ya entregado: misma ventana que el detalle y la estación. -->
+  @if (deliveredCancellation(); as delivered) {
+    <app-delivered-item-cancellation
+      [target]="delivered"
+      (changed)="onDeliveredCancellationChanged()"
+      (refundRequired)="onDeliveredRefundRequired($event)"
+      (closed)="deliveredCancellation.set(null)"
+    />
+  }
 </div>
