@@ -348,20 +348,40 @@ export class LateWithholdingService {
     supplier_id: number | null;
     payment_amount: number;
   }): Promise<number> {
+    let available = round2(params.payment_amount);
+    let withheld = 0;
+    for (const { amount } of await this.paymentDeductions(params)) {
+      if (amount > available + 0.005) continue;
+      available = round2(available - amount);
+      withheld = round2(withheld + amount);
+    }
+    return withheld;
+  }
+
+  /**
+   * QUI-1422 — las retenciones que un pago de esta compra intentaría descontar,
+   * en el orden en que lo hace. Cada una entera o nada, según lo que quede del
+   * pago. Sin las que no tienen valor (falta la UVT o no hay retención).
+   */
+  async paymentDeductions(params: {
+    organization_id: number;
+    purchase_order_id: number;
+    supplier_id: number | null;
+  }): Promise<Array<{ amount: number; own: boolean }>> {
     const candidates = await this.paymentCandidates(
       this.prisma as unknown as Prisma.TransactionClient,
       params,
     );
-    let available = round2(params.payment_amount);
-    let withheld = 0;
+    const deductions: Array<{ amount: number; own: boolean }> = [];
     for (const late of candidates) {
       const computed = await this.computeLines(late);
       if (!computed || computed.amount <= 0) continue;
-      if (computed.amount > available + 0.005) continue;
-      available = round2(available - computed.amount);
-      withheld = round2(withheld + computed.amount);
+      deductions.push({
+        amount: computed.amount,
+        own: late.purchase_order_id === params.purchase_order_id,
+      });
     }
-    return withheld;
+    return deductions;
   }
 
   /** Retenciones tardías que un pago puede descontar: ver {@link applyOnPaymentInTx}. */

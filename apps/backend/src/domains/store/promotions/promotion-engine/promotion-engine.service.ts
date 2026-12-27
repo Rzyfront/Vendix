@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveTimezoneCascade } from 'src/common/utils/store-timezone.util';
+import { resolveLinePackSize } from '../../products/services/packaging.util';
 import { resolvePriceUnits } from '../../products/services/price-unit.util';
+import { AutomaticPromotion, automaticPromotionsOf } from '../automatic-promotions.util';
+import { loadCategoryIdsByProduct } from '../open-order-promotion.util';
 import {
   PromotionClock,
   buildPromotionClock,
@@ -40,7 +43,21 @@ type ScalableLine = {
   quantity?: unknown;
   stock_units_consumed?: unknown;
   applied_price_tier_id?: unknown;
+  weight?: unknown;
 };
+
+/** Línea del carrito de la caja en una vista previa de descuentos. */
+interface CartQuoteLine {
+  product_id?: number;
+  category_id?: number;
+  category_ids?: number[];
+  line_total: number;
+  quantity?: number;
+  unit_price?: number;
+  applied_price_tier_id?: number;
+  stock_units_consumed?: number;
+  weight?: number;
+}
 
 /** Tier row resolved from DB; `type` and `value` mirror a flattened promotion. */
 interface PromotionQuantityTierRecord {
@@ -423,35 +440,18 @@ export class PromotionEngineService {
     promotionId: number,
     dto: {
       customer_id?: number;
-      items?: Array<{
-        product_id?: number;
-        category_id?: number;
-        category_ids?: number[];
-        line_total: number;
-        quantity?: number;
-        unit_price?: number;
-      }>;
+      /** Orden guardada que se edita: su propio uso no cuenta. */
+      order_id?: number;
+      items?: CartQuoteLine[];
     },
   ) {
-    const items = (dto.items ?? [])
-      .filter((item) => Number(item.product_id) > 0)
-      .map((item, index) => {
-        const quantity = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
-        const unitPrice =
-          item.unit_price != null
-            ? Number(item.unit_price)
-            : Number(item.line_total || 0) / quantity;
-        return {
-          line_id: index,
-          product_id: Number(item.product_id),
-          category_id: item.category_id ?? null,
-          category_ids: item.category_ids ?? null,
-          unit_price: unitPrice,
-          quantity,
-        };
-      });
+    const items = await this.cartQuoteItems(dto.items);
     const { code_discount, applied } = await this.quoteWithPromotionCode(
-      { items, customer_id: dto.customer_id ?? null },
+      {
+        items,
+        customer_id: dto.customer_id ?? null,
+        exclude_order_id: dto.order_id ?? null,
+      },
       promotionId,
     );
     return {
@@ -466,6 +466,61 @@ export class PromotionEngineService {
       discount_value: Number(applied.value),
       discount_amount: code_discount,
     };
+  }
+
+  /**
+   * QUI-1435 — promociones automáticas de una venta nueva, con el mismo cálculo
+   * del cobro. La caja lo pide cuando no puede saberlo sola: promociones que se
+   * acumulan, límite por cliente o tope de descuento.
+   */
+  async previewAutomaticPromotions(dto: {
+    customer_id?: number;
+    items?: CartQuoteLine[];
+  }): Promise<{ promotions: AutomaticPromotion[] }> {
+    const quote = await this.quoteDiscounts({
+      items: await this.cartQuoteItems(dto.items),
+      customer_id: dto.customer_id ?? null,
+    });
+    return { promotions: automaticPromotionsOf(quote) };
+  }
+
+  /** Líneas del carrito de la caja como las recibe el motor. */
+  private async cartQuoteItems(
+    cartItems?: CartQuoteLine[],
+  ): Promise<PromotionQuoteItemInput[]> {
+    const lines = (cartItems ?? []).filter(
+      (item) => Number(item.product_id) > 0,
+    );
+    // Las líneas de una orden guardada llegan sin categorías: sin completarlas,
+    // un código de categoría se rechazaría sobre una venta que sí cumple.
+    const categoryIds = await loadCategoryIdsByProduct(
+      this.prisma,
+      lines
+        .filter((item) => this.getItemCategoryIds(item).length === 0)
+        .map((item) => Number(item.product_id)),
+    );
+    return lines.map((item, index) => {
+      const quantity = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
+      const weight = Number(item.weight) > 0 ? Number(item.weight) : null;
+      const unitPrice =
+        item.unit_price != null
+          ? Number(item.unit_price)
+          : Number(item.line_total || 0) / (weight ?? quantity);
+      return {
+        line_id: index,
+        product_id: Number(item.product_id),
+        category_id: item.category_id ?? null,
+        category_ids:
+          categoryIds.get(Number(item.product_id)) ??
+          item.category_ids ??
+          null,
+        unit_price: unitPrice,
+        quantity,
+        weight,
+        applied_price_tier_id: item.applied_price_tier_id ?? null,
+        stock_units_consumed: item.stock_units_consumed ?? null,
+      };
+    });
   }
 
   /** Igual que `validatePromotion`, resolviendo la promoción por su código. */
@@ -543,45 +598,44 @@ export class PromotionEngineService {
   }
 
   /**
-   * Una línea vendida por PRESENTACIÓN ya viene en su propia escala:
+   * Una línea vendida por PRESENTACIÓN (caja) ya viene en su propia escala:
    * `unit_price` es el precio del paquete completo y `quantity` cuenta
-   * paquetes, no unidades de stock. Volver a dividir por `price_unit_quantity`
-   * contaría de menos y —peor— cobraría de menos.
+   * paquetes. Volver a dividir por `price_unit_quantity` cobraría de menos.
    *
-   * Predicado ÚNICO a propósito: lo comparten la CANTIDAD (`toSaleUnits`) y el
-   * DINERO (`toPriceUnits`), para que las dos lecturas de una misma línea no
-   * puedan divergir nunca. `applied_price_tier_id` viaja junto a
-   * `stock_units_consumed` en todos los caminos que hoy persisten una
-   * presentación; se lee también por si alguna superficie llega con el
-   * snapshot a medias.
+   * QUI-1435 — la señal es el EMPAQUE, no que la línea traiga lista de precios:
+   * una lista de cliente cambia el precio, no la escala. Con la lista como señal,
+   * 2 m de cable a $4.500 valían $9.000.000 y el 10 % dejaba la venta en $0.
+   *
+   * La comparten la CANTIDAD (`toSaleUnits`) y el DINERO (`toPriceUnits`).
    */
   private isSoldByPresentation(item: ScalableLine): boolean {
-    return (
-      item.stock_units_consumed != null || item.applied_price_tier_id != null
-    );
+    return resolveLinePackSize(item) > 1;
+  }
+
+  /**
+   * Peso de una línea de balanza, o 0. Con 3 decimales, como lo guarda la
+   * orden: es el mismo multiplicador con el que se cobra la línea.
+   */
+  private weighedUnits(item: ScalableLine): number {
+    const weight = Number(item.weight) || 0;
+    return weight > 0 ? Math.round(weight * 1000) / 1000 : 0;
   }
 
   /**
    * Cantidad de una línea expresada en unidades de VENTA — el contador de
    * TRAMOS ("lleva 3").
    *
-   * Una línea con presentación aplicada ya cuenta paquetes —2 bultos son 2— y
-   * queda intacta. Una línea de un producto con escala se divide: 3.000 mm de
-   * un cable vendido por metro son 3. El piso es 1 cuando la cantidad vendida
-   * es menor que la escala (medio metro sigue siendo una compra, no cero).
+   * Una caja cuenta las unidades que trae: 2 cajas de 12 son 24. Una línea de
+   * un producto con escala se divide: 3.000 mm de un cable por metro son 3.
+   * Menos de una unidad se cuenta tal cual (medio metro es 0,5, no cero).
    */
   private toSaleUnits(
     item: ScalableLine,
     scaleByProduct: ReadonlyMap<number, number>,
   ): number {
     const quantity = Number(item.quantity) || 0;
-    if (this.isSoldByPresentation(item)) {
-      const stockUnits = Number(item.stock_units_consumed);
-      if (Number.isFinite(stockUnits) && stockUnits > 0) {
-        return stockUnits;
-      }
-      return quantity;
-    }
+    if (this.weighedUnits(item) > 0) return quantity;
+    if (this.isSoldByPresentation(item)) return Number(item.stock_units_consumed);
     const scale = scaleByProduct.get(Number(item.product_id));
     if (!scale || scale <= 1) return quantity;
     const converted = resolvePriceUnits(quantity, scale);
@@ -617,6 +671,8 @@ export class PromotionEngineService {
     item: ScalableLine,
     scaleByProduct: ReadonlyMap<number, number>,
   ): number {
+    const weight = this.weighedUnits(item);
+    if (weight > 0) return weight;
     const quantity = Number(item.quantity) || 0;
     if (this.isSoldByPresentation(item)) return quantity;
     return resolvePriceUnits(
@@ -1515,17 +1571,16 @@ export class PromotionEngineService {
         }
       }
     } else {
+      const scaleByProduct = await this.resolveSaleUnitScales(cartItems ?? []);
       for (const item of cartItems ?? []) {
         const pid = Number(item?.product_id);
         const qty = Number(item?.quantity) || 0;
         if (!Number.isFinite(pid)) continue;
         if (qty <= 0) continue;
-        const stockUnits = Number(item?.stock_units_consumed);
-        const effectiveUnits =
-          Number.isFinite(stockUnits) && stockUnits > 0 ? stockUnits : qty;
         quantityByProduct.set(
           pid,
-          (quantityByProduct.get(pid) ?? 0) + effectiveUnits,
+          (quantityByProduct.get(pid) ?? 0) +
+            this.toSaleUnits(item, scaleByProduct),
         );
       }
     }

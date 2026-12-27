@@ -454,6 +454,8 @@ const TRANSACTIONAL: Record<string, string> = {
     POS,
   'domains/store/promotions/promotions.controller.ts#PromotionsController.checkEligibility':
     CART,
+  'domains/store/promotions/promotions.controller.ts#PromotionsController.quoteAutomatic':
+    CART,
   'domains/store/promotions/promotions.controller.ts#PromotionsController.validateCode':
     CART,
   'domains/store/promotions/promotions.controller.ts#PromotionsController.validateDiscountCode':

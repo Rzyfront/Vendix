@@ -24,7 +24,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable } from '@angular/core/rxjs-interop';
-import { distinctUntilChanged, map } from 'rxjs';
+import { Subscription, distinctUntilChanged, finalize, map } from 'rxjs';
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { PosCustomerTierButtonComponent } from './pos-customer-tier-button.component';
@@ -53,7 +53,6 @@ import { PosScaleService } from '../services/pos-scale.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 import { PosCartService } from '../services/pos-cart.service';
 import { PosPreCuentaPrintService } from '../services/pos-pre-cuenta-print.service';
-import { PosApiService } from '../services/pos-api.service';
 import {
   PriceTier,
   ProductPriceTierOverride,
@@ -803,7 +802,7 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
                       title="Ver o modificar cupón aplicado"
                     >
                       <app-icon name="ticket" [size]="11"></app-icon>
-                      <span class="truncate">Cupón: {{ coupon.coupon_code }}</span>
+                      <span class="truncate">{{ couponChecking() ? 'Recalculando cupón…' : (couponOutdated() ? 'Cupón sin recalcular: ' : 'Cupón: ') + coupon.coupon_code }}</span>
                     </button>
                   } @else {
                     <button
@@ -1115,7 +1114,6 @@ import { AppImageDirective } from '../../../../../shared/directives/app-image.di
               <app-button
                 variant="outline"
                 size="md"
-                [disabled]="couponLoading()"
                 (clicked)="closeCouponModal()"
               >
                 {{ getAppliedCoupon() ? 'Cerrar' : 'Cancelar' }}
@@ -2053,7 +2051,6 @@ export class PosCartModalComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly saleUnitService = inject(PosSaleUnitService);
   private readonly ticketPrint = inject(PosPreCuentaPrintService);
-  private readonly posApiService = inject(PosApiService);
   private readonly dialogService = inject(DialogService);
   private readonly scaleService = inject(PosScaleService);
 
@@ -2123,6 +2120,9 @@ export class PosCartModalComponent {
   readonly isCouponModalOpen = signal(false);
   readonly couponCode = signal('');
   readonly couponLoading = signal(false);
+  readonly couponChecking = this.cartService.couponChecking;
+  readonly couponOutdated = this.cartService.couponOutdated;
+  private couponRequest?: Subscription;
 
   // ─── Imprimir ticket (QUI-1324) ───────────────────────────────────────
   readonly ticketPrinting = signal(false);
@@ -2998,6 +2998,8 @@ export class PosCartModalComponent {
       return;
     }
     if (this.ticketPrinting()) return;
+    // El papel no puede salir con el descuento de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     this.ticketPrinting.set(true);
     try {
       await this.ticketPrint.printTicket(currentState);
@@ -3060,7 +3062,9 @@ export class PosCartModalComponent {
     this.isCouponModalOpen.set(true);
   }
 
+  /** Cerrar mientras se valida cancela: el código no se pone después. */
   closeCouponModal(): void {
+    this.couponRequest?.unsubscribe();
     this.isCouponModalOpen.set(false);
   }
 
@@ -3071,90 +3075,22 @@ export class PosCartModalComponent {
 
   applyCoupon(): void {
     const code = this.couponCode().trim().toUpperCase();
-    if (!code) return;
-
-    const currentState = this.cartService.getCurrentState();
-    const subtotal = this.cartService.couponBase();
-    const customerId = currentState.customer?.id;
-    const productIds = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => parseInt(item.product.id))
-      .filter((id) => Number.isFinite(id));
-    const categoryIds = Array.from(
-      new Set(
-        currentState.items.flatMap((item) => {
-          const product = item.product as any;
-          const ids = Array.isArray(product.category_ids)
-            ? product.category_ids
-            : product.category_id
-              ? [product.category_id]
-              : [];
-          return ids
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id));
-        }),
-      ),
-    );
-    const couponItems = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => {
-        const product = item.product as any;
-        const itemCategoryIds = Array.isArray(product.category_ids)
-          ? product.category_ids
-          : product.category_id
-            ? [product.category_id]
-            : [];
-
-        return {
-          product_id: Number(item.product.id),
-          category_ids: itemCategoryIds
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id)),
-          line_total: Number(item.totalPrice || 0),
-          // Si el código resulta ser una promoción, el motor necesita
-          // cantidad y precio unitario (escalas por cantidad).
-          quantity: Number(item.quantity || 0),
-          unit_price: Number(item.finalPrice ?? 0),
-        };
-      })
-      .filter((item) => Number.isFinite(item.product_id));
+    if (!code || this.couponLoading()) return;
 
     this.couponLoading.set(true);
-    this.posApiService
-      .validateCoupon(code, subtotal, customerId, productIds, categoryIds, couponItems)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    this.couponRequest = this.cartService
+      .applyCode(code)
+      .pipe(
+        finalize(() => this.couponLoading.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: (response) => {
-          const validation = response?.data || response;
-          if (validation?.valid) {
-            this.cartService
-              .applyCouponDiscount(validation)
-              .pipe(takeUntilDestroyed(this.destroyRef))
-              .subscribe({
-                next: () => {
-                  this.toastService.success(`Código "${code}" aplicado`);
-                  this.couponCode.set('');
-                  this.couponLoading.set(false);
-                  this.closeCouponModal();
-                },
-                error: (error) => {
-                  this.toastService.error(
-                    error.message || 'Error al aplicar cupón',
-                  );
-                  this.couponLoading.set(false);
-                },
-              });
-          } else {
-            this.toastService.error(validation?.message || 'Cupón no válido');
-            this.couponLoading.set(false);
-          }
+        next: () => {
+          this.toastService.success(`Código "${code}" aplicado`);
+          this.couponCode.set('');
+          this.closeCouponModal();
         },
-        error: (error) => {
-          this.toastService.error(
-            error?.error?.message || 'Cupón no válido o expirado',
-          );
-          this.couponLoading.set(false);
-        },
+        error: (error: Error) => this.toastService.error(error.message),
       });
   }
 
