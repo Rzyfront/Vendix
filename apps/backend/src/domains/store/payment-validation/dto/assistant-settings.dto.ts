@@ -33,7 +33,7 @@ export class UpdateAssistantSettingsDto {
   @IsIn(['indicator', 'auto'])
   mode?: 'indicator' | 'auto';
 
-  /** La persona aceptó el riesgo de la validación automática (en pruebas). */
+  /** La persona aceptó el riesgo de la validación automática (en pruebas): al activarla, subir el tope o bajar el umbral. */
   @IsOptional()
   @IsBoolean()
   acknowledge_auto_risk?: boolean;

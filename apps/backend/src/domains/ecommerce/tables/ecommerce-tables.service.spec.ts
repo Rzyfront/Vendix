@@ -729,6 +729,23 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       expect(prismaMock.payments.create.mock.calls[0][0].data.amount).toBe(TOTAL);
     });
 
+    it.each([
+      ['bank_transfer', 6000],
+      ['cash', undefined],
+    ])('QUI-1449: %s guarda la propina que vio el comensal (%s), sin cobrarla', async (type, tip) => {
+      arrange({
+        subtotal_amount: TOTAL, tax_amount: 0,
+        stores: { store_settings: { settings: { pos: { tips: { suggested_enabled: true, suggested_type: 'percentage', suggested_value: 10 } } } } },
+      });
+      tableSessionsService.findOne.mockResolvedValue({ order: { grand_total: TOTAL, subtotal_amount: TOTAL, tax_amount: 0 } });
+      (service as any).storePaymentMethodsService.findOne.mockResolvedValue({ id: 1, state: 'enabled', system_payment_method: { type } });
+      await expect(service.getBill(TOKEN)).resolves.toMatchObject({ suggested_tip: { amount: 6000, total_with_tip: TOTAL + 6000 } });
+      await pay();
+      const { data } = prismaMock.payments.create.mock.calls[0][0];
+      expect(data.amount).toBe(TOTAL);
+      expect(data.gateway_response.suggested_tip).toBe(tip);
+    });
+
     it('pago parcial en línea: solo puede pagar lo que falta', async () => {
       arrange({ payments: [{ state: 'succeeded', amount: 50000 }] });
       await pay();

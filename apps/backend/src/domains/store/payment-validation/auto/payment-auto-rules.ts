@@ -68,7 +68,7 @@ export interface AutoFacts {
   notice: AutoNotice | null;
   /** Otra transferencia del mismo valor o muy parecido, cobrada o no, sigue sin su propio aviso: este podría ser el suyo. */
   other_payment_same_amount: boolean;
-  /** Un aviso idéntico (valor, hora y cuenta) ya validó otro pago. */
+  /** Un aviso idéntico (valor, hora y cuenta) ya validó otro pago o fue descartado. */
   repeated_notice: boolean;
   /** Una persona ya revirtió una validación hecha con este aviso. */
   notice_released: boolean;
@@ -135,7 +135,7 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
       add('other_payment_same_amount', 'Hay otra transferencia del mismo valor o muy parecido sin su propio aviso (cobrada, pendiente, rechazada o cancelada): este aviso podría ser de esa.');
     }
     if (facts.repeated_notice) {
-      add('repeated_notice', 'Un aviso igual ya se usó para validar otro pago.');
+      add('repeated_notice', 'Un aviso igual ya se usó para validar otro pago o alguien lo descartó.');
     }
     if (facts.notice_released) {
       add('notice_released', 'Alguien ya revirtió una validación hecha con este aviso.');

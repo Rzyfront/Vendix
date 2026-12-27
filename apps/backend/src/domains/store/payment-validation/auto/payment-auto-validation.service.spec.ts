@@ -31,6 +31,9 @@ const OUTSIDE_ORDERS = [...Object.keys(OWNED_TABLES), 'service_deposits', 'lodgi
 
 /** Aplica el filtro de valor de la consulta, como lo haría la base. */
 const fits = (filter: any, amount = 150_000) => amount >= filter.gte && amount <= filter.lte;
+/** Por su valor, o por menos si la mesa sugirió propina. */
+const fitsPayment = ([own, tipped]: any[], { amount = 150_000, gateway_response }: any) =>
+  fits(own.amount, amount) || (amount < tipped.amount.lt && gateway_response?.suggested_tip > tipped.gateway_response.gt);
 /** ¿La fila cumple alguna de las opciones de alcance (fechas y estados) de la consulta? */
 const reaches = (options: any[], row: any) =>
   options.some((option) =>
@@ -91,7 +94,7 @@ function build() {
       findFirst: async () => state.payment,
       findMany: async ({ where }: any) =>
         where.state === 'pending' ? (state.payment.state === 'pending' ? [state.payment] : [])
-          : state.twins.filter((row) => fits(where.amount, row.amount) && reaches(where.AND[0].OR, row) && where.state.in.includes(row.state) && !(row.state === where.NOT.state && row.order_id === where.NOT.order_id)),
+          : state.twins.filter((row) => fitsPayment(where.AND[2].OR, row) && reaches(where.AND[0].OR, row) && where.state.in.includes(row.state) && !(row.state === where.NOT.state && row.order_id === where.NOT.order_id)),
     },
     payment_requests: {
       findMany: async (args: any) => {
@@ -130,7 +133,7 @@ function build() {
       findMany: async () => state.notices.filter((n) => ['unassigned', 'untrusted'].includes(n.status)),
       findFirst: async (args: any) => {
         const where = args.where.AND?.[0] ?? args.where;
-        return where.id?.not ? (state.notices.find((n) => n.id !== where.id.not && n.status === 'assigned') ?? null)
+        return where.id?.not ? (state.notices.find((n) => n.id !== where.id.not && where.status.in.includes(n.status)) ?? null)
           : (state.notices.find((n) => n.id === where.id) ?? null);
       },
       update: async ({ where, data }: any) => Object.assign(state.notices.find((n) => n.id === where.id), data),
@@ -273,6 +276,7 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     ['puntaje bajo el umbral', (s) => { s.notices[0].occurred_at = new Date(REGISTERED.getTime() + 5 * 3600_000); }],
     ['dos avisos iguales sin usar', (s) => { s.notices.push({ ...s.notices[0], id: 2 }); }],
     ['aviso repetido ya usado', (s) => { s.notices.push({ ...s.notices[0], id: 2, status: 'assigned' }); }],
+    ['copia de un aviso que alguien descartó', (s) => { s.notices.push({ ...s.notices[0], id: 2, status: 'discarded' }); }],
     ['aviso liberado por una reversión', (s) => { s.released = { id: 1 }; }],
     ['otra transferencia igual cobrada sin aviso', (s) => {
       s.twins = [{ id: 11, state: 'succeeded', created_at: REGISTERED, bank_account_id: null, orders: { channel: 'pos' } }];
@@ -376,6 +380,24 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     expect(await t.sweep()).toBe(0);
     expect(await t.run(() => t.service.explain(REF))).toMatchObject({ reasons: [{ code: 'other_payment_same_amount' }] });
     expectUntouched(t);
+  });
+
+  it.each([
+    ['por validar', { state: 'pending' }],
+    ['confirmada a mano sin su aviso', { state: 'succeeded', paid_at: NOTICE_AT }],
+  ])('una mesa a la que se le mostró «Total con propina» también espera ese dinero: %s', async (_name, how) => {
+    const t = build();
+    const table = {
+      id: 11, order_id: 911, bank_account_id: null, orders: { channel: 'pos' }, created_at: REGISTERED,
+      amount: 136_364, gateway_response: { suggested_tip: 13_636 }, ...how,
+    };
+    t.state.twins = [table];
+    expect(await t.sweep()).toBe(0);
+    expect(await t.run(() => t.service.explain(REF))).toMatchObject({ reasons: [{ code: 'other_payment_same_amount' }] });
+    expectUntouched(t);
+    // Con otra propina, el total de la mesa ya no es el del aviso.
+    t.state.twins = [{ ...table, gateway_response: { suggested_tip: 10_000 } }];
+    expect(await t.sweep()).toBe(1);
   });
 
   const DAYS_AGO = new Date(NOTICE_AT.getTime() - 96 * 3600_000);

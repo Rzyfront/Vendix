@@ -1717,7 +1717,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PAYVAL_EXCEEDS_CREDIT_BALANCE:
     'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
   PAYVAL_AUTO_ACK_REQUIRED:
-    'Confirma que entiendes el riesgo antes de activar la validación automática.',
+    'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:
     'Activa el asistente de validación antes de elegir la validación automática.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:

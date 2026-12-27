@@ -167,6 +167,8 @@ export class PaymentAssistantSettingsService {
    * QUI-1449 — cambio de modo. Activar exige el asistente encendido y aceptar
    * el riesgo; la fecha marca desde qué pagos aplica. Apagar el asistente
    * también apaga el modo automático: volver a encenderlo pide confirmar otra vez.
+   * Con el modo activo, subir el tope o bajar el umbral también pide aceptar el
+   * riesgo; la fecha y quién la activó no cambian.
    */
   private modeChange(dto: UpdateAssistantSettingsDto, before: ResolvedAssistantSettings): Record<string, unknown> {
     const enabled = dto.enabled ?? before.enabled;
@@ -184,6 +186,13 @@ export class PaymentAssistantSettingsService {
       };
     }
     if (!enabled && before.mode === 'auto') return { mode: 'indicator' };
+    const staysAuto = before.mode === 'auto' && dto.mode !== 'indicator';
+    const widens =
+      (dto.auto_max_amount ?? before.auto_max_amount) > before.auto_max_amount ||
+      (dto.auto_threshold ?? before.auto_threshold) < before.auto_threshold;
+    if (staysAuto && widens && dto.acknowledge_auto_risk !== true) {
+      throw new VendixHttpException(ErrorCodes.PAYVAL_AUTO_ACK_REQUIRED);
+    }
     return dto.mode !== undefined ? { mode: dto.mode } : {};
   }
 

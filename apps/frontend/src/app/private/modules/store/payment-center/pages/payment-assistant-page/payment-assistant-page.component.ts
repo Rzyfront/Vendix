@@ -365,9 +365,7 @@ export class PaymentAssistantPageComponent {
       const ok = await this.dialog.confirm({
         title: 'Activar la validación automática (en pruebas)',
         message:
-          `El asistente dará por recibidas, sin que nadie las revise, las transferencias de hasta ${this.formatMoney(figures.auto_max_amount)} con puntaje de ${figures.auto_threshold} o más. ` +
-          'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura. ' +
-          (s.ai.enabled ? '' : 'Con la IA apagada no se revisa el comprobante. ') +
+          this.autoRiskText(s, figures) +
           'Al activarla aceptas ese riesgo y la responsabilidad de revisar cada pago que valide. Aplica a los pagos que se registren desde ahora.',
         confirmText: 'Activar y asumir el riesgo',
         cancelText: 'Cancelar',
@@ -389,6 +387,15 @@ export class PaymentAssistantPageComponent {
     } finally {
       this.savingToggle.set(false);
     }
+  }
+
+  /** What the person accepts: the figures that will apply and what can go wrong. */
+  private autoRiskText(s: AssistantSettings, figures: { auto_threshold: number; auto_max_amount: number }): string {
+    return (
+      `El asistente dará por recibidas, sin que nadie las revise, las transferencias de hasta ${this.formatMoney(figures.auto_max_amount)} con puntaje de ${figures.auto_threshold} o más. ` +
+      'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura. ' +
+      (s.ai.enabled ? '' : 'Con la IA apagada no se revisa el comprobante. ')
+    );
   }
 
   async loadAiUsage(): Promise<void> {
@@ -500,6 +507,20 @@ export class PaymentAssistantPageComponent {
       auto_threshold: toInt(v.auto_threshold),
       auto_max_amount: toNumber(v.auto_max_amount),
     };
+    const s = this.settings();
+    const figures = { auto_threshold: toInt(v.auto_threshold), auto_max_amount: toNumber(v.auto_max_amount) };
+    // While it is on, accepting more payments means accepting the risk again (QUI-1449).
+    if (s?.mode === 'auto' && (figures.auto_max_amount > s.auto_max_amount || figures.auto_threshold < s.auto_threshold)) {
+      const ok = await this.dialog.confirm({
+        title: 'Cambiar la validación automática (en pruebas)',
+        message: this.autoRiskText(s, figures) + 'Al guardar aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
+        confirmText: 'Guardar y asumir el riesgo',
+        cancelText: 'Cancelar',
+        confirmVariant: 'danger',
+      });
+      if (!ok || this.saving()) return;
+      changes.acknowledge_auto_risk = true;
+    }
     this.saving.set(true);
     try {
       const saved = await firstValueFrom(this.api.update(changes));

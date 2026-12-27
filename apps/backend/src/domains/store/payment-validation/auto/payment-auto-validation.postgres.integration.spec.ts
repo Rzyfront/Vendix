@@ -269,6 +269,14 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
       await db.payments.update({ where: { id: other.paymentId }, data: { bank_account_id: null } });
       return db.orders.update({ where: { id: other.orderId }, data: { state: 'draft', channel: 'pos' } });
     }],
+    ['transferencia de una mesa que ve «Total con propina»', async (amount) => {
+      const other = await pendingTransfer(amount - 10_000);
+      await db.payments.update({
+        where: { id: other.paymentId },
+        data: { bank_account_id: null, gateway_response: { method_type: 'bank_transfer', suggested_tip: 10_000 } },
+      });
+      return db.orders.update({ where: { id: other.orderId }, data: { state: 'draft', channel: 'pos' } });
+    }],
     ['transferencia pedida desde la mesa hace una hora y confirmada después del aviso', async (amount) => {
       const other = await pendingTransfer(amount);
       await db.payments.update({
@@ -426,6 +434,20 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     // Con otro número es otra cuenta: ese cobro no frena.
     await db.bank_accounts.update({ where: { id: copy.id }, data: { account_number: '00009999' } });
     expect(await asOwner(() => server().validateOne(ref))).toBe(true);
+  });
+
+  it('la copia de un aviso que alguien descartó no valida', async () => {
+    const amount = nextAmount();
+    const notice = await bankNotice(amount);
+    const copy = await bankNotice(amount);
+    await db.bank_payment_notices.update({
+      where: { id: copy.id },
+      data: { status: 'discarded', status_reason: 'manual', occurred_at: notice.occurred_at },
+    });
+    const { ref } = await pendingTransfer(amount);
+    expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    const decision = await asOwner(() => server().explain(ref));
+    expect(decision?.reasons.map((reason) => reason.code)).toEqual(['repeated_notice']);
   });
 
   it('con el cupón de la orden agotado no cobra y dice por qué', async () => {

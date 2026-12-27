@@ -332,6 +332,43 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       expect(api.update).not.toHaveBeenCalled();
     });
 
+    it('while on, raising the cap or lowering the threshold asks again; cancelling saves nothing', async () => {
+      for (const figures of [{ auto_max_amount: 50_000_000 }, { auto_threshold: 60 }]) {
+        const fixture = setup(settings({ enabled: true, mode: 'auto' }));
+        await flush();
+        const page = fixture.componentInstance;
+        page.form.patchValue(figures);
+        page.form.markAsDirty();
+        dialog.confirm.and.resolveTo(false);
+        await page.save();
+        expect(dialog.confirm.calls.mostRecent().args[0].message).toContain('sin que nadie las revise');
+        expect(api.update).not.toHaveBeenCalled();
+        expect(page.form.getRawValue()).toEqual(jasmine.objectContaining(figures));
+
+        dialog.confirm.and.resolveTo(true);
+        api.update.and.returnValue(of(settings({ enabled: true, mode: 'auto', ...figures })));
+        await page.save();
+        expect(api.update).toHaveBeenCalledOnceWith(jasmine.objectContaining({ ...figures, acknowledge_auto_risk: true }));
+        TestBed.resetTestingModule();
+      }
+    });
+
+    it('a stricter change while on, or any change while off, saves without asking', async () => {
+      for (const [mode, figures] of [
+        ['auto', { auto_max_amount: 500_000, auto_threshold: 90 }],
+        ['indicator', { auto_max_amount: 50_000_000, auto_threshold: 60 }],
+      ] as const) {
+        const fixture = setup(settings({ enabled: true, mode }));
+        await flush();
+        api.update.and.returnValue(of(settings({ enabled: true, mode, ...figures })));
+        fixture.componentInstance.form.patchValue(figures);
+        await fixture.componentInstance.save();
+        expect(dialog.confirm).not.toHaveBeenCalled();
+        expect(api.update.calls.mostRecent().args[0].acknowledge_auto_risk).toBeUndefined();
+        TestBed.resetTestingModule();
+      }
+    });
+
     it('turning it off is immediate, without a question', async () => {
       const fixture = setup(settings({ enabled: true, mode: 'auto' }));
       await flush();

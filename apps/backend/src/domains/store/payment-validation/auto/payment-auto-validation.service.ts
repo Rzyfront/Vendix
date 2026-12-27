@@ -244,7 +244,8 @@ export class PaymentAutoValidationService {
       where: {
         store_id: storeId,
         id: { not: noticeId },
-        status: 'assigned',
+        // Descartado a mano: su copia tampoco es dinero nuevo.
+        status: { in: ['assigned', 'discarded'] },
         amount: row.amount,
         occurred_at: row.occurred_at,
         destination_account_last4: row.destination_account_last4,
@@ -300,7 +301,6 @@ export class PaymentAutoValidationService {
     const others = await db.payments.findMany({
       where: {
         id: { not: payment.source_id },
-        amount,
         state: { in: [...PAID_STATES, ...UNPAID_STATES] as any },
         orders: { store_id: storeId },
         // Cancelado en esta misma orden: es el mismo cobro, hecho de nuevo.
@@ -320,14 +320,21 @@ export class PaymentAutoValidationService {
               { store_payment_method: { system_payment_method: { type: 'bank_transfer' } } },
             ],
           },
+          // El comensal pudo transferir el «Total con propina» que le muestra la mesa.
+          { OR: [{ amount }, { amount: { lt: amount.gte }, gateway_response: { path: ['suggested_tip'], gt: 0 } }] },
         ],
       },
       select: {
-        id: true, state: true, created_at: true, paid_at: true, bank_account_id: true, store_payment_method_id: true,
+        id: true, amount: true, state: true, created_at: true, paid_at: true, bank_account_id: true, store_payment_method_id: true,
         gateway_response: true, orders: { select: { channel: true } },
       },
     });
     const twins = others.filter((other) => {
+      const value = Number(other.amount);
+      if (value < amount.gte) {
+        const tip = Number((other.gateway_response as { suggested_tip?: number } | null)?.suggested_tip ?? 0);
+        if (value + tip < amount.gte || value + tip > amount.lte) return false;
+      }
       if (other.store_payment_method_id == null && surelyNotTransfer(other.gateway_response)) return false;
       if (other.bank_account_id != null && !accountIds.includes(other.bank_account_id)) return false;
       // En caja el cobro y el aviso son casi simultáneos: uno COBRADO mucho antes es

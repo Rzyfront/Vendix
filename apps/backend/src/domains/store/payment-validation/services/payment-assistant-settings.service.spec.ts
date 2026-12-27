@@ -215,6 +215,34 @@ describe('PaymentAssistantSettingsService', () => {
         expect(saved()).not.toHaveProperty('auto_enabled_at');
       });
 
+      describe('con ella activa, aceptar más pagos vuelve a pedir el riesgo', () => {
+        const active = { mode: 'auto', auto_enabled_at: new Date(), auto_threshold: 80, auto_max_amount: 2_000_000 };
+        const wider: Array<[string, Record<string, number>]> = [
+          ['subir el tope', { auto_max_amount: 50_000_000 }],
+          ['bajar el umbral', { auto_threshold: 60 }],
+        ];
+
+        it.each(wider)('%s: sin aceptarlo no guarda; al aceptarlo conserva la activación', async (_name, dto) => {
+          settingsDb.findFirst.mockResolvedValue(row(active));
+          await expect(run(() => service.update(dto))).rejects.toMatchObject({ errorCode: 'PAYVAL_AUTO_ACK_REQUIRED' });
+          expect(settingsDb.upsert).not.toHaveBeenCalled();
+          await run(() => service.update({ ...dto, acknowledge_auto_risk: true }));
+          expect(saved()).toMatchObject(dto);
+          expect(saved()).not.toHaveProperty('auto_enabled_at');
+        });
+
+        it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+          ['un límite más estricto', active, { auto_threshold: 90, auto_max_amount: 500_000 }],
+          ['los mismos valores', active, { auto_threshold: 80, auto_max_amount: 2_000_000 }],
+          ['subir el tope al apagarla', active, { mode: 'indicator', auto_max_amount: 50_000_000 }],
+          ['subir el tope con ella apagada', { ...active, mode: 'indicator' }, { auto_max_amount: 50_000_000 }],
+        ])('no lo pide: %s', async (_name, current, dto) => {
+          settingsDb.findFirst.mockResolvedValue(row(current));
+          await run(() => service.update(dto));
+          expect(saved()).toMatchObject(dto);
+        });
+      });
+
       it.each([
         ['elegir solo indicador', { mode: 'indicator' as const }],
         ['apagar el asistente', { enabled: false }],
