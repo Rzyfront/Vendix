@@ -7,8 +7,7 @@ import {
   AutoEntryService,
   AutoEntryEventData,
   CREDIT_SALE_LIFECYCLE_SOURCE,
-  INTERCOMPANY_RECEIVED_SOURCE,
-  INTERCOMPANY_SHIPPED_SOURCE,
+  isIntercompanySource,
 } from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
@@ -182,6 +181,10 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       const entry = await RequestContextService.run(
         context,
         async () => {
+          // QUI-1400: also completes the balance between the two stores.
+          if (isIntercompanySource(payload.source_type)) {
+            return this.auto_entry_service.retryIntercompanyTransfer(payload);
+          }
           const posted = await this.auto_entry_service.postAutoEntry(payload);
           // Before closing the failure, so an error here is retried too.
           if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {
@@ -193,18 +196,6 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           }
           if (posted && payload.expense_kind === 'vendor_support_document') {
             await this.auto_entry_service.settleSupportDocumentEntry(payload);
-          }
-          // QUI-1400: the late entry of a transfer between stores completes the
-          // balance between them.
-          if (
-            posted &&
-            (payload.source_type === INTERCOMPANY_SHIPPED_SOURCE ||
-              payload.source_type === INTERCOMPANY_RECEIVED_SOURCE)
-          ) {
-            await this.auto_entry_service.linkIntercompanyTransfer({
-              organization_id: payload.organization_id,
-              transfer_id: payload.source_id,
-            });
           }
           return posted;
         },

@@ -45,6 +45,12 @@ import {
   listTransferLocationStockPage,
   lookupTransferCode,
 } from '../../../store/orders/stock-transfers/transfer-advanced-options';
+import {
+  endedPartiallyReceived,
+  transferExitReason,
+  transferReceivedCost,
+  transferUnitCost,
+} from '../../../store/orders/stock-transfers/transfer-cost';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
 
 /** Relaciones que devuelven todas las escrituras (mismo shape que `findOne`). */
@@ -583,7 +589,9 @@ export class OrgTransfersService {
             location_id: created.from_location_id,
             quantity_change: -item.quantity,
             movement_type: 'transfer',
-            reason: `Transfer ${created.transfer_number} - source`,
+            reason: transferExitReason.organizationQuick(
+              created.transfer_number,
+            ),
             user_id,
             create_movement: true,
             from_location_id: created.from_location_id,
@@ -619,10 +627,7 @@ export class OrgTransfersService {
       });
     });
 
-    const total_cost = await this.calculateTransferTotalCost(
-      result.stock_transfer_items,
-      result.from_location_id,
-    );
+    const total_cost = await transferReceivedCost(this.orgPrisma, result);
     this.eventEmitter.emit('stock_transfer.completed', {
       transfer_id: result.id,
       transfer_number: result.transfer_number,
@@ -1112,7 +1117,9 @@ export class OrgTransfersService {
             location_id: transfer.from_location_id,
             quantity_change: -entry.quantity_dispatched,
             movement_type: 'transfer',
-            reason: `Transfer ${transfer.transfer_number} dispatched`,
+            reason: transferExitReason.organizationDispatch(
+              transfer.transfer_number,
+            ),
             user_id,
             create_movement: true,
             validate_availability: true,
@@ -1329,11 +1336,7 @@ export class OrgTransfersService {
 
       for (const entry of toReceive) {
         const line = entry.line;
-        let unitCost = await this.resolveOriginUnitCost(
-          tx,
-          line,
-          transfer.from_location_id,
-        );
+        let unitCost = await transferUnitCost(tx, transfer, line);
 
         if (legacyUndispatched) {
           const source = await this.stockLevelManager.updateStock(
@@ -1343,7 +1346,9 @@ export class OrgTransfersService {
               location_id: transfer.from_location_id,
               quantity_change: -entry.quantity,
               movement_type: 'transfer',
-              reason: `Transfer ${transfer.transfer_number} dispatched`,
+              reason: transferExitReason.organizationDispatch(
+                transfer.transfer_number,
+              ),
               user_id,
               create_movement: true,
               from_location_id: transfer.from_location_id,
@@ -1436,9 +1441,9 @@ export class OrgTransfersService {
     });
 
     if (outcome.fullyReceived) {
-      const totalCost = await this.calculateTransferTotalCost(
-        outcome.transfer.stock_transfer_items,
-        outcome.transfer.from_location_id,
+      const totalCost = await transferReceivedCost(
+        this.orgPrisma,
+        outcome.transfer,
       );
       await this.emitCompleted(outcome.transfer, totalCost, user_id);
     }
@@ -1466,7 +1471,7 @@ export class OrgTransfersService {
     const organization_id = this.requireOrgId();
     const user_id = this.requireUserId();
 
-    return this.orgPrisma.$transaction(async (tx: any) => {
+    const closed = await this.orgPrisma.$transaction(async (tx: any) => {
       // Mismo candado de fila que `receive`: recepción y cierre simultáneos
       // se serializan y el segundo lee saldo y estado ya actualizados.
       await tx.stock_transfers.updateMany({
@@ -1576,7 +1581,7 @@ export class OrgTransfersService {
 
       const mergedNotes = this.mergeNotes(transfer.notes, notes);
 
-      const updated = await tx.stock_transfers.update({
+      return tx.stock_transfers.update({
         where: { id },
         data: {
           status: transfer_status_enum.closed_with_loss,
@@ -1587,9 +1592,10 @@ export class OrgTransfersService {
         },
         include: TRANSFER_RESPONSE_INCLUDE,
       });
-
-      return this.mapResponse(updated);
     });
+
+    await this.emitEndedPartially(closed, user_id);
+    return this.mapResponse(closed);
   }
 
   /**
@@ -1707,6 +1713,7 @@ export class OrgTransfersService {
       });
     });
 
+    await this.emitEndedPartially(updated, user_id);
     return this.mapResponse(updated);
   }
 
@@ -1842,32 +1849,15 @@ export class OrgTransfersService {
     return `${existing}\n${addition}`;
   }
 
-  /**
-   * Costo unitario con el que sale una línea del origen (mismo criterio que
-   * `calculateTransferTotalCost`: CPP → variante → producto).
-   */
-  private async resolveOriginUnitCost(
-    tx: any,
-    line: { product_id: number; product_variant_id?: number | null },
-    fromLocationId: number,
-  ): Promise<number> {
-    const stockLevel = await tx.stock_levels.findFirst({
-      where: {
-        product_id: line.product_id,
-        product_variant_id: line.product_variant_id ?? null,
-        location_id: fromLocationId,
-      },
-      select: {
-        cost_per_unit: true,
-        products: { select: { cost_price: true } },
-        product_variants: { select: { cost_price: true } },
-      },
-    });
-
-    return (
-      Number(stockLevel?.cost_per_unit || 0) ||
-      Number(stockLevel?.product_variants?.cost_price || 0) ||
-      Number(stockLevel?.products?.cost_price || 0)
+  /** Asiento de lo recibido cuando el traslado termina sin llegar completo. */
+  private async emitEndedPartially(transfer: any, user_id: number) {
+    if (!endedPartiallyReceived(transfer)) return;
+    const totalCost = await transferReceivedCost(this.orgPrisma, transfer);
+    await this.emitCompleted(
+      transfer,
+      totalCost,
+      user_id,
+      'stock_transfer.ended_partially',
     );
   }
 
@@ -1876,8 +1866,10 @@ export class OrgTransfersService {
     transfer: any,
     totalCost: number,
     user_id: number,
+    event: 'stock_transfer.completed' | 'stock_transfer.ended_partially' =
+      'stock_transfer.completed',
   ): Promise<void> {
-    this.eventEmitter.emit('stock_transfer.completed', {
+    this.eventEmitter.emit(event, {
       transfer_id: transfer.id,
       transfer_number: transfer.transfer_number,
       organization_id: transfer.organization_id,
@@ -1892,37 +1884,6 @@ export class OrgTransfersService {
       total_cost: totalCost,
       user_id,
     });
-  }
-
-  private async calculateTransferTotalCost(
-    items: any[],
-    fromLocationId: number,
-  ): Promise<number> {
-    let total = 0;
-    for (const item of items) {
-      const qty = Number(item.quantity_received || 0);
-      if (qty <= 0) continue;
-
-      const stockLevel = await this.orgPrisma.stock_levels.findFirst({
-        where: {
-          product_id: item.product_id,
-          product_variant_id: item.product_variant_id ?? null,
-          location_id: fromLocationId,
-        },
-        select: {
-          cost_per_unit: true,
-          products: { select: { cost_price: true } },
-          product_variants: { select: { cost_price: true } },
-        },
-      });
-
-      const unitCost =
-        Number(stockLevel?.cost_per_unit || 0) ||
-        Number(stockLevel?.product_variants?.cost_price || 0) ||
-        Number(stockLevel?.products?.cost_price || 0);
-      total += qty * unitCost;
-    }
-    return total;
   }
 
   /**

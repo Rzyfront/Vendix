@@ -147,36 +147,61 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
     return { storeId: store.id, locationId: await addLocation(store.id) };
   }
 
-  /** 10 unidades a $50.000 = $500.000. Sin `context_store`: panel de la organización. */
-  async function move(from: Shop, to_location_id: number, context_store?: number) {
+  /** Producto con existencias en la bodega de la tienda; por defecto, 10 a $50.000. */
+  async function stock(
+    from: Shop,
+    { quantity = 10, cost = 50_000, layers = [] as Array<[number, number]> } = {},
+  ) {
     const product = await db.products.create({
       data: {
         store_id: from.storeId,
         name: 'Camisa',
         slug: `ic-p-${run}-${++sequence}`,
         base_price: 90_000,
-        cost_price: 50_000,
+        cost_price: cost,
         track_inventory: true,
         stock_levels: {
           create: {
             location_id: from.locationId,
-            quantity_on_hand: 10,
-            quantity_available: 10,
-            cost_per_unit: 50_000,
+            quantity_on_hand: quantity,
+            quantity_available: quantity,
+            cost_per_unit: cost,
           },
+        },
+        inventory_cost_layers: {
+          create: layers.map(([units, unit_cost], day) => ({
+            organization_id: organizationId,
+            location_id: from.locationId,
+            quantity_remaining: units,
+            unit_cost,
+            received_at: new Date(Date.UTC(2026, 0, day + 1)),
+          })),
         },
       },
     });
+    return product.id;
+  }
+
+  /** Movimiento rápido de 10. Sin `context_store`: panel de la organización. */
+  async function move(
+    from: Shop,
+    to_location_id: number,
+    { context_store, product_id }: { context_store?: number; product_id?: number } = {},
+  ) {
+    const product = product_id ?? (await stock(from));
     const transfer: any = await inContext(context_store, () =>
       transfers.createAndComplete({
         from_location_id: from.locationId,
         to_location_id,
-        items: [{ product_id: product.id, quantity: 10 }],
+        items: [{ product_id: product, quantity: 10 }],
       } as any),
     );
     await settle();
     return transfer.id as number;
   }
+
+  const pending = (store: number) =>
+    inContext(store, () => failures.listUnresolved());
 
   /** Asientos del traslado, con sus líneas «código D/C valor». */
   async function book(transferId: number) {
@@ -230,7 +255,7 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
       mapping_key,
     }))!.account_code;
 
-  async function expectedBook(from: Shop, to: Shop) {
+  async function expectedBook(from: Shop, to: Shop, amount = 500_000) {
     const [receivable, sent, arrived, payable] = await Promise.all([
       code('intercompany_transfer.shipped.receivable', from.storeId),
       code('intercompany_transfer.shipped.inventory', from.storeId),
@@ -243,14 +268,14 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
         store: from.storeId,
         entity_store: from.storeId,
         own_accounts: true,
-        lines: [`${receivable} D 500000`, `${sent} C 500000`],
+        lines: [`${receivable} D ${amount}`, `${sent} C ${amount}`],
       },
       {
         source: 'intercompany_transfer.received',
         store: to.storeId,
         entity_store: to.storeId,
         own_accounts: true,
-        lines: [`${arrived} D 500000`, `${payable} C 500000`],
+        lines: [`${arrived} D ${amount}`, `${payable} C ${amount}`],
       },
     ];
   }
@@ -347,7 +372,9 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
 
   it('entre bodegas de la misma tienda queda un solo asiento, como siempre', async () => {
     const shop = await openShop();
-    const id = await move(shop, await addLocation(shop.storeId), shop.storeId);
+    const id = await move(shop, await addLocation(shop.storeId), {
+      context_store: shop.storeId,
+    });
     await expectSingleEntry(id, shop);
   });
 
@@ -357,9 +384,8 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
   it('entre bodegas de la misma tienda desde el panel de la organización, lo registra el reintento', async () => {
     const shop = await openShop();
     const id = await move(shop, await addLocation(shop.storeId));
-    const pending = () => inContext(shop.storeId, () => failures.listUnresolved());
 
-    const { data } = await pending();
+    const { data } = await pending(shop.storeId);
     expect(data).toHaveLength(1);
     expect(data[0]).toMatchObject({
       store_id: shop.storeId,
@@ -370,7 +396,7 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
 
     await retry.process({ data: { failure_id: data[0].id } } as any);
     await expectSingleEntry(id, shop);
-    expect((await pending()).total).toBe(0);
+    expect((await pending(shop.storeId)).total).toBe(0);
   });
 
   it('si la otra tienda no lo registra, queda pendiente solo en ella y al reintentar se completa', async () => {
@@ -383,8 +409,6 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
 
     expect(await book(id)).toEqual([expected[0]]);
     expect(await balances(id)).toEqual([]);
-    const pending = (store: number) =>
-      inContext(store, () => failures.listUnresolved());
     expect((await pending(north.storeId)).total).toBe(0);
     const { data } = await pending(south.storeId);
     expect(data).toHaveLength(1);
@@ -398,6 +422,102 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
     await retry.process({ data: { failure_id: data[0].id } } as any);
     expect(await book(id)).toEqual(expected);
     expect(await balances(id)).toHaveLength(1);
+    expect((await pending(south.storeId)).total).toBe(0);
+  });
+
+  it('con costeo FIFO registra lo que valen las unidades que salieron, no el promedio', async () => {
+    const north = await openShop({ inventory: { costing_method: 'fifo' } });
+    const south = await openShop();
+    const product_id = await stock(north, {
+      quantity: 20,
+      cost: 50_000,
+      layers: [
+        [10, 40_000],
+        [10, 60_000],
+      ],
+    });
+    const id = await move(north, south.locationId, { product_id });
+
+    expect(await book(id)).toEqual(await expectedBook(north, south, 400_000));
+  });
+
+  it('si llega una parte y el resto se pierde, lo recibido queda en las dos al costo con el que salió', async () => {
+    const north = await openShop();
+    const south = await openShop();
+    const product_id = await stock(north, { quantity: 20 });
+    const org = <T>(fn: () => Promise<T>) => inContext(undefined, fn);
+    const { id }: any = await org(() =>
+      transfers.create({
+        from_location_id: north.locationId,
+        to_location_id: south.locationId,
+        expected_date: new Date(Date.UTC(2026, 0, 1)),
+        items: [{ product_id, quantity: 10 }],
+      } as any),
+    );
+    await org(() => transfers.approve(id));
+    await org(() => transfers.dispatch(id));
+    // Llega una compra más cara al origen antes de recibir.
+    await db.stock_levels.updateMany({
+      where: { product_id, location_id: north.locationId },
+      data: { cost_per_unit: 80_000 },
+    });
+    const line = await db.stock_transfer_items.findFirstOrThrow({
+      where: { stock_transfer_id: id },
+    });
+    await org(() =>
+      transfers.receive(id, {
+        items: [{ stock_transfer_item_id: line.id, quantity_received: 6 }],
+      } as any),
+    );
+    await settle();
+    expect(await book(id)).toEqual([]);
+
+    await org(() => transfers.closeWithLoss(id, 'Se perdió en ruta'));
+    await settle();
+    expect(await book(id)).toEqual(await expectedBook(north, south, 300_000));
+    const [balance] = await balances(id);
+    expect(Number(balance.amount)).toBe(300_000);
+    const arrived = await db.stock_levels.findFirstOrThrow({
+      where: { product_id, location_id: south.locationId },
+    });
+    expect(arrived.quantity_on_hand).toBe(6);
+    expect(Number(arrived.cost_per_unit)).toBe(50_000);
+  });
+
+  it('sin costo queda pendiente en las dos; con el costo puesto, dos reintentos a la vez lo registran una sola vez', async () => {
+    const north = await openShop();
+    const south = await openShop();
+    const product_id = await stock(north, { cost: 0 });
+    const id = await move(north, south.locationId, { product_id });
+    expect(await book(id)).toEqual([]);
+    const rows = [
+      ...(await pending(north.storeId)).data,
+      ...(await pending(south.storeId)).data,
+    ];
+    expect(rows.map((row) => row.store_id)).toEqual([north.storeId, south.storeId]);
+    const retryAll = () =>
+      Promise.all(
+        rows.map((row) => retry.process({ data: { failure_id: row.id } } as any)),
+      );
+
+    // Todavía sin costo: sigue pendiente, sin asiento en cero.
+    await retryAll();
+    expect(await book(id)).toEqual([]);
+    expect((await pending(north.storeId)).data[0].error_message).toContain(
+      'SKIPPED_ZERO_AMOUNT',
+    );
+
+    await db.products.update({
+      where: { id: product_id },
+      data: { cost_price: 50_000 },
+    });
+    await retryAll();
+    const posted = await book(id);
+    const expected = await expectedBook(north, south);
+    expect(posted).toHaveLength(2);
+    expect(posted).toEqual(expect.arrayContaining(expected));
+    expect(await balances(id)).toHaveLength(1);
+    expect((await pending(north.storeId)).total).toBe(0);
     expect((await pending(south.storeId)).total).toBe(0);
   });
 });

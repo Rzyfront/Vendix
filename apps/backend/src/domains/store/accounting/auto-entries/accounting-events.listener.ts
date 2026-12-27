@@ -2502,7 +2502,9 @@ export class AccountingEventsListener {
 
   // ===== STOCK TRANSFERS =====
 
+  /** `ended_partially`: closed with loss or cancelled after receiving a part. */
   @OnEvent('stock_transfer.completed')
+  @OnEvent('stock_transfer.ended_partially')
   async handleStockTransferCompleted(event: {
     transfer_id: number;
     transfer_number: string;

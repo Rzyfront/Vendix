@@ -1,4 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes } from '../../../../common/errors/error-codes';
+import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { AutoEntryService } from './auto-entry.service';
 
 /**
@@ -29,6 +31,20 @@ describe('AutoEntryService · CxC intercompañía leída del asiento (r2 H5)', (
         create: jest.fn(async ({ data }: any) => ({ id: 1, ...data })),
       },
       chart_of_accounts: { findFirst: jest.fn() },
+      stores: { findUnique: jest.fn().mockResolvedValue({ timezone: 'America/Bogota' }) },
+      stock_transfers: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 7,
+          organization_id: 1,
+          transfer_number: 'TR-7',
+          from_location_id: 70,
+          stock_transfer_items: [{ product_id: 1, quantity_received: 6 }],
+        }),
+      },
+      inventory_transactions: {
+        findMany: jest.fn().mockResolvedValue([{ quantity_change: -10, total_cost: 1000 }]),
+      },
+      stock_levels: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const db = { ...tx, $transaction: jest.fn((run: any) => run(tx)) };
     const prisma = { withoutScope: () => db };
@@ -146,6 +162,79 @@ describe('AutoEntryService · CxC intercompañía leída del asiento (r2 H5)', (
         [2, 'SKIPPED_ZERO_AMOUNT'],
         [4, 'SKIPPED_ZERO_AMOUNT'],
       ]);
+    });
+
+    it('sin costo y con una tienda apagada: también le queda su pendiente a la apagada', async () => {
+      const { service, failures } = build(null, (store_id) => store_id === 2);
+      expect(await complete(service, 0)).toBeNull();
+      expect(failures.recordSkip.mock.calls.map(([s]: any[]) => s.store_id)).toEqual([2, 4]);
+    });
+  });
+
+  describe('QUI-1400 · reintentar un pendiente', () => {
+    const entry_date = new Date('2026-11-30T00:00:00.000Z');
+    const pending = (over = {}) => ({
+      source_type: 'intercompany_transfer.received',
+      source_id: 7,
+      organization_id: 1,
+      store_id: 4,
+      description: 'Transferencia intercompany recibida TR-7',
+      lines: [],
+      entry_date,
+      ...over,
+    });
+    const setup = (counterpart: number | null) => {
+      const built = build(null);
+      built.db.accounting_entry_lines.findFirst.mockResolvedValue(
+        counterpart === null ? null : ({ debit_amount: counterpart } as any),
+      );
+      const post = jest
+        .spyOn(built.service, 'postAutoEntry')
+        .mockResolvedValue({ id: 11 } as any);
+      const link = jest
+        .spyOn(built.service, 'linkIntercompanyTransfer')
+        .mockResolvedValue(null);
+      return { ...built, post, link };
+    };
+    const amounts = (event: any) =>
+      event.lines.map((l: any) => [l.debit_amount, l.credit_amount]);
+
+    it('vuelve a armar las líneas que faltaban, por lo recibido y con la fecha del traslado', async () => {
+      const { service, post, link } = setup(null);
+      expect(await service.retryIntercompanyTransfer(pending())).toEqual({ id: 11 });
+      expect(amounts(post.mock.calls[0][0])).toEqual([[600, 0], [0, 600]]);
+      expect(post.mock.calls[0][0].entry_date).toEqual(entry_date);
+      expect(link).toHaveBeenCalledWith({ organization_id: 1, transfer_id: 7 });
+    });
+
+    it('usa el valor que ya registró la otra tienda', async () => {
+      const { service, post } = setup(550);
+      await service.retryIntercompanyTransfer(pending());
+      expect(amounts(post.mock.calls[0][0])).toEqual([[550, 0], [0, 550]]);
+    });
+
+    it('si todavía no hay costo, sigue pendiente y sin asiento', async () => {
+      const { service, db, failures, post } = setup(null);
+      db.inventory_transactions.findMany.mockResolvedValue([]);
+      expect(await service.retryIntercompanyTransfer(pending())).toBeNull();
+      expect(post).not.toHaveBeenCalled();
+      expect(failures.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({ store_id: 4, cause: 'SKIPPED_ZERO_AMOUNT' }),
+      );
+    });
+
+    it('si el mes del traslado ya se cerró, lo registra con la fecha de hoy', async () => {
+      const { service, post } = setup(null);
+      post.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.FISCAL_PERIOD_CLOSED));
+      expect(await service.retryIntercompanyTransfer(pending())).toEqual({ id: 11 });
+      expect(post.mock.calls.map(([e]) => e.entry_date)).toEqual([entry_date, undefined]);
+    });
+
+    it('otro error no cambia la fecha: se propaga para el siguiente intento', async () => {
+      const { service, post } = setup(null);
+      post.mockRejectedValueOnce(new Error('base caída'));
+      await expect(service.retryIntercompanyTransfer(pending())).rejects.toThrow('base caída');
+      expect(post).toHaveBeenCalledTimes(1);
     });
   });
 });

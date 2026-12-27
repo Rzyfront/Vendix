@@ -56,6 +56,12 @@ import {
   listTransferLocationStockPage,
   lookupTransferCode,
 } from './transfer-advanced-options';
+import {
+  endedPartiallyReceived,
+  transferExitReason,
+  transferReceivedCost,
+  transferUnitCost,
+} from './transfer-cost';
 import { DispatchTransferDto } from './dto/transfer-advanced.dto';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
@@ -234,71 +240,6 @@ export class StockTransfersService {
       from_store_id: storeId,
       to_store_id: toLocation?.store_id ?? null,
     };
-  }
-
-  /**
-   * Costo unitario con el que sale una línea del origen. Es el mismo criterio
-   * de `calculateTransferTotalCost`: CPP del stock, luego costo de la variante
-   * y luego del producto. Se lee ANTES de mover para que el destino reciba el
-   * costo correcto aunque el origen quede en cero.
-   */
-  private async resolveOriginUnitCost(
-    tx: any,
-    line: { product_id: number; product_variant_id?: number | null },
-    fromLocationId: number,
-  ): Promise<number> {
-    const stockLevel = await tx.stock_levels.findFirst({
-      where: {
-        product_id: line.product_id,
-        product_variant_id: line.product_variant_id ?? null,
-        location_id: fromLocationId,
-      },
-      select: {
-        cost_per_unit: true,
-        products: { select: { cost_price: true } },
-        product_variants: { select: { cost_price: true } },
-      },
-    });
-
-    return (
-      Number(stockLevel?.cost_per_unit || 0) ||
-      Number(stockLevel?.product_variants?.cost_price || 0) ||
-      Number(stockLevel?.products?.cost_price || 0)
-    );
-  }
-
-  private async calculateTransferTotalCost(
-    items: any[] = [],
-    fromLocationId: number,
-    quantitySelector: (item: any) => number,
-  ): Promise<number> {
-    let totalCost = 0;
-
-    for (const item of items) {
-      const quantity = quantitySelector(item);
-      if (quantity <= 0) continue;
-
-      const stockLevel = await this.prisma.stock_levels.findFirst({
-        where: {
-          product_id: item.product_id,
-          product_variant_id: item.product_variant_id ?? null,
-          location_id: fromLocationId,
-        },
-        select: {
-          cost_per_unit: true,
-          products: { select: { cost_price: true } },
-          product_variants: { select: { cost_price: true } },
-        },
-      });
-
-      const unitCost =
-        Number(stockLevel?.cost_per_unit || 0) ||
-        Number(stockLevel?.product_variants?.cost_price || 0) ||
-        Number(stockLevel?.products?.cost_price || 0);
-      totalCost += quantity * unitCost;
-    }
-
-    return totalCost;
   }
 
   /**
@@ -607,7 +548,7 @@ export class StockTransfersService {
             location_id: stockTransfer.from_location_id,
             quantity_change: -item.quantity,
             movement_type: 'transfer',
-            reason: `Stock transfer ${stockTransfer.transfer_number} - source`,
+            reason: transferExitReason.store(stockTransfer.transfer_number),
             user_id: context?.user_id,
             create_movement: true,
             // Descuento condicional y atómico: dos "Mover ahora" simultáneos
@@ -679,11 +620,7 @@ export class StockTransfersService {
       to_store_id: result.to_location?.store_id ?? undefined,
       from_location_id: result.from_location_id,
       to_location_id: result.to_location_id,
-      total_cost: await this.calculateTransferTotalCost(
-        result.stock_transfer_items,
-        result.from_location_id,
-        (item) => Number(item.quantity || 0),
-      ),
+      total_cost: await transferReceivedCost(this.prisma, result),
       user_id: RequestContextService.getUserId(),
     });
 
@@ -1188,7 +1125,7 @@ export class StockTransfersService {
             location_id: stockTransfer.from_location_id,
             quantity_change: -entry.quantity_dispatched,
             movement_type: 'transfer',
-            reason: `Stock transfer ${stockTransfer.transfer_number} - source`,
+            reason: transferExitReason.store(stockTransfer.transfer_number),
             user_id: context?.user_id,
             create_movement: true,
             validate_availability: true,
@@ -1462,11 +1399,7 @@ export class StockTransfersService {
 
       for (const entry of toReceive) {
         const line = entry.line;
-        let unitCost = await this.resolveOriginUnitCost(
-          tx,
-          line,
-          stockTransfer.from_location_id,
-        );
+        let unitCost = await transferUnitCost(tx, stockTransfer, line);
 
         if (legacyUndispatched) {
           const source = await this.stockLevelManager.updateStock(
@@ -1476,7 +1409,7 @@ export class StockTransfersService {
               location_id: stockTransfer.from_location_id,
               quantity_change: -entry.quantity,
               movement_type: 'transfer',
-              reason: `Stock transfer ${stockTransfer.transfer_number} - source`,
+              reason: transferExitReason.store(stockTransfer.transfer_number),
               user_id: context?.user_id,
               create_movement: true,
               from_location_id: stockTransfer.from_location_id,
@@ -1593,11 +1526,7 @@ export class StockTransfersService {
         to_store_id: outcome.transfer.to_location?.store_id ?? undefined,
         from_location_id: outcome.transfer.from_location_id,
         to_location_id: outcome.transfer.to_location_id,
-        total_cost: await this.calculateTransferTotalCost(
-          outcome.transfer.stock_transfer_items,
-          outcome.transfer.from_location_id,
-          (item: any) => Number(item.quantity_received || 0),
-        ),
+        total_cost: await transferReceivedCost(this.prisma, outcome.transfer),
         user_id: RequestContextService.getUserId(),
       });
     }
@@ -1630,7 +1559,7 @@ export class StockTransfersService {
     reasonInput: string,
     notes?: string,
   ) {
-    return this.prisma.$transaction(async (tx) => {
+    const closed = await this.prisma.$transaction(async (tx) => {
       // Mismo candado de fila que `receive`: una recepción y un cierre con
       // pérdida simultáneos se serializan y el segundo lee el saldo y el
       // estado ya actualizados (no puede dar de baja lo que acaba de entrar).
@@ -1759,10 +1688,13 @@ export class StockTransfersService {
         include: TRANSFER_FLOW_INCLUDE,
       });
     });
+
+    await this.emitEndedPartially(closed);
+    return closed;
   }
 
   async cancel(id: number) {
-    return this.prisma.$transaction(async (tx) => {
+    const cancelled = await this.prisma.$transaction(async (tx) => {
       // Candado de fila condicionado por estado, igual que el reclamo del
       // despacho: una recepción, un despacho o un cierre concurrentes se
       // serializan con esta cancelación. Si el otro terminó primero y dejó la
@@ -1855,6 +1787,25 @@ export class StockTransfersService {
         },
         include: TRANSFER_FLOW_INCLUDE,
       });
+    });
+
+    await this.emitEndedPartially(cancelled);
+    return cancelled;
+  }
+
+  /** Asiento de lo recibido cuando el traslado termina sin llegar completo. */
+  private async emitEndedPartially(transfer: any): Promise<void> {
+    if (!endedPartiallyReceived(transfer)) return;
+    this.event_emitter.emit('stock_transfer.ended_partially', {
+      transfer_id: transfer.id,
+      transfer_number: transfer.transfer_number,
+      organization_id: transfer.organization_id,
+      from_store_id: transfer.from_location?.store_id ?? undefined,
+      to_store_id: transfer.to_location?.store_id ?? undefined,
+      from_location_id: transfer.from_location_id,
+      to_location_id: transfer.to_location_id,
+      total_cost: await transferReceivedCost(this.prisma, transfer),
+      user_id: RequestContextService.getUserId(),
     });
   }
 

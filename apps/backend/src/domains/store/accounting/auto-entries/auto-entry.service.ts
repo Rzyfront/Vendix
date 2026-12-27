@@ -9,6 +9,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { transferReceivedCost } from '../../orders/stock-transfers/transfer-cost';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
 import {
@@ -721,6 +722,38 @@ export function suspenseNoticeType(source_type: string, key: string): string {
 /** The two entries of a transfer between stores with separate books. */
 export const INTERCOMPANY_SHIPPED_SOURCE = 'intercompany_transfer.shipped';
 export const INTERCOMPANY_RECEIVED_SOURCE = 'intercompany_transfer.received';
+
+const INTERCOMPANY_LEGS = {
+  [INTERCOMPANY_SHIPPED_SOURCE]: {
+    counterpart: INTERCOMPANY_RECEIVED_SOURCE,
+    description: 'Transferencia intercompany enviada',
+    debit: {
+      key: 'intercompany_transfer.shipped.receivable',
+      description: 'Cuenta por cobrar intercompany',
+    },
+    credit: {
+      key: 'intercompany_transfer.shipped.inventory',
+      description: 'Inventario transferido',
+    },
+  },
+  [INTERCOMPANY_RECEIVED_SOURCE]: {
+    counterpart: INTERCOMPANY_SHIPPED_SOURCE,
+    description: 'Transferencia intercompany recibida',
+    debit: {
+      key: 'intercompany_transfer.received.inventory',
+      description: 'Inventario recibido',
+    },
+    credit: {
+      key: 'intercompany_transfer.received.payable',
+      description: 'Cuenta por pagar intercompany',
+    },
+  },
+} as const;
+type IntercompanySource = keyof typeof INTERCOMPANY_LEGS;
+
+export const isIntercompanySource = (
+  source_type: string,
+): source_type is IntercompanySource => source_type in INTERCOMPANY_LEGS;
 
 export interface AutoEntryEventData {
   /** Replanned under a per-account lock, including retry-queue replay. */
@@ -16031,30 +16064,12 @@ export class AutoEntryService {
       enabled: shipped_enabled,
       store_id: from_store_id,
       source_type: INTERCOMPANY_SHIPPED_SOURCE,
-      description: `Transferencia intercompany enviada ${data.transfer_number}`,
-      debit: {
-        key: 'intercompany_transfer.shipped.receivable',
-        description: `Cuenta por cobrar intercompany (${data.transfer_number})`,
-      },
-      credit: {
-        key: 'intercompany_transfer.shipped.inventory',
-        description: `Inventario transferido (${data.transfer_number})`,
-      },
     });
     const received = await this.postIntercompanyLeg({
       ...base,
       enabled: received_enabled,
       store_id: to_store_id,
       source_type: INTERCOMPANY_RECEIVED_SOURCE,
-      description: `Transferencia intercompany recibida ${data.transfer_number}`,
-      debit: {
-        key: 'intercompany_transfer.received.inventory',
-        description: `Inventario recibido (${data.transfer_number})`,
-      },
-      credit: {
-        key: 'intercompany_transfer.received.payable',
-        description: `Cuenta por pagar intercompany (${data.transfer_number})`,
-      },
     });
 
     const error = shipped.error ?? received.error;
@@ -16089,10 +16104,7 @@ export class AutoEntryService {
     amount: number;
     enabled: boolean;
     store_id: number;
-    source_type: string;
-    description: string;
-    debit: { key: string; description: string };
-    credit: { key: string; description: string };
+    source_type: IntercompanySource;
   }): Promise<{
     event_data: AutoEntryEventData;
     entry?: { id: number } | null;
@@ -16104,7 +16116,7 @@ export class AutoEntryService {
       source_id: leg.transfer_id,
       organization_id,
       store_id,
-      description: leg.description,
+      description: `${INTERCOMPANY_LEGS[leg.source_type].description} ${leg.transfer_number}`,
       lines: [],
       user_id: leg.user_id,
     };
@@ -16121,41 +16133,19 @@ export class AutoEntryService {
     };
     return RequestContextService.runIsolated(context, async () => {
       try {
+        // Kept in the pending row: a late retry must not move the entry to
+        // another month than the other store's.
+        event_data.entry_date = await this.resolveEntryDate(store_id);
         if (amount <= 0) {
-          if (leg.enabled) {
-            await this.entry_failure_service.recordSkip({
-              organization_id,
-              store_id,
-              source_type: leg.source_type,
-              source_id: leg.transfer_id,
-              cause: 'SKIPPED_ZERO_AMOUNT',
-              detail:
-                `El traslado ${leg.transfer_number} entre tiendas no tiene costo: ` +
-                `sus productos no tienen costo registrado y no quedó en la contabilidad.`,
-              event_payload: event_data,
-            });
-          }
+          await this.skipIntercompanyWithoutCost(event_data, leg.transfer_number);
           return { event_data, entry: null };
         }
 
-        event_data.lines = await Promise.all([
-          this.resolveAccountLine(
-            organization_id,
-            leg.debit.key,
-            leg.debit.description,
-            amount,
-            0,
-            store_id,
-          ),
-          this.resolveAccountLine(
-            organization_id,
-            leg.credit.key,
-            leg.credit.description,
-            0,
-            amount,
-            store_id,
-          ),
-        ]);
+        event_data.lines = await this.intercompanyLines(
+          event_data,
+          leg.transfer_number,
+          amount,
+        );
 
         if (!leg.enabled) {
           await this.entry_failure_service.recordSkip({
@@ -16181,6 +16171,124 @@ export class AutoEntryService {
         return { event_data, error };
       }
     });
+  }
+
+  private async skipIntercompanyWithoutCost(
+    event_data: AutoEntryEventData,
+    transfer_number: string,
+  ) {
+    await this.entry_failure_service.recordSkip({
+      organization_id: event_data.organization_id,
+      store_id: event_data.store_id,
+      source_type: event_data.source_type,
+      source_id: event_data.source_id,
+      cause: 'SKIPPED_ZERO_AMOUNT',
+      detail:
+        `El traslado ${transfer_number} entre tiendas no quedó en la contabilidad: ` +
+        `sus productos no tienen costo. Ponles el costo y reintenta.`,
+      event_payload: event_data,
+    });
+  }
+
+  private intercompanyLines(
+    event_data: AutoEntryEventData,
+    transfer_number: string,
+    amount: number,
+  ) {
+    const { organization_id, store_id } = event_data;
+    const { debit, credit } =
+      INTERCOMPANY_LEGS[event_data.source_type as IntercompanySource];
+    return Promise.all([
+      this.resolveAccountLine(
+        organization_id,
+        debit.key,
+        `${debit.description} (${transfer_number})`,
+        amount,
+        0,
+        store_id,
+      ),
+      this.resolveAccountLine(
+        organization_id,
+        credit.key,
+        `${credit.description} (${transfer_number})`,
+        0,
+        amount,
+        store_id,
+      ),
+    ]);
+  }
+
+  /**
+   * Retry of one store's pending entry. Amount and accounts are resolved again,
+   * because the row may have been left precisely for lacking them (no cost, or
+   * accounts that could not be read). The amount of the other store's entry
+   * wins: both books must carry the same value.
+   */
+  async retryIntercompanyTransfer(payload: AutoEntryEventData) {
+    const { organization_id, source_id: transfer_id } = payload;
+    const db = this.prisma.withoutScope();
+    const transfer = await db.stock_transfers.findFirst({
+      where: { id: transfer_id, organization_id },
+      include: { stock_transfer_items: true },
+    });
+    if (!transfer) {
+      throw new Error(`Transfer #${transfer_id} not found`);
+    }
+    const counterpart = await db.accounting_entry_lines.findFirst({
+      where: {
+        debit_amount: { gt: 0 },
+        entry: {
+          organization_id,
+          source_type:
+            INTERCOMPANY_LEGS[payload.source_type as IntercompanySource]
+              .counterpart,
+          source_id: transfer_id,
+          status: 'posted',
+        },
+      },
+      select: { debit_amount: true },
+      orderBy: { id: 'asc' },
+    });
+    const known =
+      Number(counterpart?.debit_amount ?? 0) ||
+      Number(payload.lines?.find((l) => l && l.debit_amount > 0)?.debit_amount ?? 0);
+    const amount =
+      known || Math.round((await transferReceivedCost(db, transfer)) * 100) / 100;
+    if (amount <= 0) {
+      await this.skipIntercompanyWithoutCost(payload, transfer.transfer_number);
+      return null;
+    }
+
+    const event_data: AutoEntryEventData = {
+      ...payload,
+      lines: await this.intercompanyLines(
+        payload,
+        transfer.transfer_number,
+        amount,
+      ),
+    };
+    let entry: Awaited<ReturnType<AutoEntryService['postAutoEntry']>>;
+    try {
+      entry = await this.postAutoEntry(event_data);
+    } catch (error) {
+      // The month of the transfer was closed meanwhile: it is registered today,
+      // as any late entry, instead of staying pending forever.
+      if (
+        !payload.entry_date ||
+        !(error instanceof VendixHttpException) ||
+        error.errorCode !== ErrorCodes.FISCAL_PERIOD_CLOSED.code
+      ) {
+        throw error;
+      }
+      entry = await this.postAutoEntry({ ...event_data, entry_date: undefined });
+    }
+    if (entry) {
+      await this.linkIntercompanyTransfer({
+        organization_id,
+        transfer_id: transfer.id,
+      });
+    }
+    return entry;
   }
 
   /**
