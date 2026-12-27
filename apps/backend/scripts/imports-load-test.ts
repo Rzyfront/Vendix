@@ -113,8 +113,8 @@ const anotar = (caso: string, datos: Record<string, unknown>): void => {
 
 /**
  * Lo que se cambia en memoria, igual en la API y en el worker: la compuerta de
- * O5 y los dos destinos que aún no registra ningún módulo (facturas de compra
- * y segmentos). En el worker anota además cada transacción y cada lectura.
+ * O5 y los destinos que aún no registra ningún módulo (facturas de compra,
+ * segmentos y cartera de apertura). En el worker anota además cada transacción y cada lectura.
  */
 const PRECARGA = `
 const path = require('node:path');
@@ -135,8 +135,9 @@ module.exports = function abrir(cargar, medir) {
   const registrar = () => {
     const { ImportsModule } = cargar(I + 'imports.module');
     const sumar = (clave, ...valores) => Reflect.defineMetadata(clave, [...new Set([...Reflect.getMetadata(clave, ImportsModule), ...valores])], ImportsModule);
-    sumar('imports', cargar('src/domains/store/customers/crm/customer-crm.module').CustomerCrmModule, cargar('src/domains/store/orders/purchase-orders/purchase-orders.module').PurchaseOrdersModule);
-    sumar('providers', cargar(I + 'adapters/crm-segments/crm-segments-import-targets.registrar').CrmSegmentsImportTargetsRegistrar, ...Object.values(siExiste(cargar, I + 'adapters/purchases/purchases-import-targets.registrar') ?? {}).filter((x) => x.name === 'PurchasesImportTargetsRegistrar'));
+    sumar('imports', cargar('src/domains/store/customers/crm/customer-crm.module').CustomerCrmModule, cargar('src/domains/store/orders/purchase-orders/purchase-orders.module').PurchaseOrdersModule,
+      cargar('src/domains/store/accounts-receivable/accounts-receivable.module').AccountsReceivableModule, cargar('src/domains/store/accounts-payable/accounts-payable.module').AccountsPayableModule);
+    sumar('providers', cargar(I + 'adapters/crm-segments/crm-segments-import-targets.registrar').CrmSegmentsImportTargetsRegistrar, cargar(I + 'adapters/accounting/payables-opening.import-target').OpeningPortfolioImportTargetsRegistrar, ...Object.values(siExiste(cargar, I + 'adapters/purchases/purchases-import-targets.registrar') ?? {}).filter((x) => x.name === 'PurchasesImportTargetsRegistrar'));
   };
   for (const metodo of ['create', 'createApplicationContext']) {
     const original = NestFactory[metodo].bind(NestFactory);
@@ -1113,11 +1114,60 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     anotar('dos-cargas-reemplazar', { lineas, productos: filas, reemplazar: resumen(otra), cargar_productos: resumen(cargable), asientos: await new Base(e, d).asentados(filas, 60_000), deshacer_productos: deshecho, ...cruzadas });
   });
 
+  // ── F5b: cartera de apertura, un documento y un asiento por fila (u5-37) ──
+
+  fase('cartera', async () => {
+    const t = await crearTienda(e);
+    const filas = n(Number(process.env.U515_CARTERA ?? 10_000));
+    const clientes_ = Math.max(1, Math.round(filas / 5));
+    await e.sql.query(
+      `WITH u AS (INSERT INTO users (username, email, password, first_name, last_name, document_number, organization_id, main_store_id, state, email_verified, created_at, updated_at)
+         SELECT 'car-' || $2::int || '-' || i, 'car' || i || '@s' || $2::int || '.test', 'x', 'Cliente', 'C ' || i, (1030000000 + i)::text, $1::int, $2::int, 'active', true, now(), now() FROM generate_series(1, $3::int) i RETURNING id),
+       s AS (INSERT INTO store_users (store_id, user_id) SELECT $2::int, id FROM u)
+       INSERT INTO user_roles (user_id, role_id) SELECT u.id, r.id FROM u, roles r WHERE r.name = 'customer' AND r.organization_id IS NULL`,
+      [t.organization_id, t.store_id, clientes_],
+    );
+    const { rows: [entidad] } = await e.sql.query('SELECT id FROM accounting_entities WHERE organization_id = $1 AND (store_id = $2 OR store_id IS NULL) AND is_active ORDER BY store_id NULLS LAST LIMIT 1', [t.organization_id, t.store_id]);
+    // Con un flujo activo (el caso más lento) la contabilidad avisa de cada asiento al numerarlo.
+    await e.sql.query(
+      `WITH f AS (INSERT INTO workflow_definitions (organization_id, store_id, key, name, status, created_by_user_id, updated_at) VALUES ($1, $2, 'cartera', 'Cartera', 'active', $3, now()) RETURNING id),
+       v AS (INSERT INTO workflow_versions (store_id, definition_id, version, schema_version, definition, definition_hash, published_by_user_id) SELECT $2, id, 1, 'vendix.workflow/v1', '{}', repeat('0', 64), $3 FROM f RETURNING id)
+       SELECT id FROM v`, [t.organization_id, t.store_id, t.dueno.id]);
+    await e.sql.query('UPDATE workflow_definitions d SET published_version_id = v.id FROM workflow_versions v WHERE v.definition_id = d.id AND d.store_id = $1', [t.store_id]);
+    const imp = await new Importacion(e, t).crear({ module: 'receivables_opening' });
+    await imp.subir(await libro('cartera.xlsx', 'Cartera', ['Documento', 'NIT cliente', 'Cliente', 'Fecha de emisión', 'Fecha de vencimiento', 'Saldo pendiente'], filas, (i) => [
+      `FV-${cod(i)}`, String(1_030_000_000 + 1 + (i % clientes_)), `Cliente C ${1 + (i % clientes_)}`, '15/11/2026', '30/01/2027', 10_000 + i,
+    ], [['Cartera por cobrar'], ['Fecha de corte: 30/11/2026']]));
+    const analisis_s = await analizar(imp);
+    const tarjetas_s = await responder(imp, { target: () => 'receivables_opening' });
+    if (imp.tabla('receivables_opening').counts?.error) throw new Error(`La cartera no quedó lista: ${JSON.stringify(imp.vista.tables)}`);
+    /** Documentos sin un asiento publicado por su valor, y al revés: siempre 0. */
+    const sueltos = async (): Promise<unknown> => (await e.sql.query(
+      `SELECT count(*)::int AS documentos, count(*) FILTER (WHERE d.status = 'cancelled')::int AS cancelados,
+         count(*) FILTER (WHERE a.id IS NULL)::int AS sin_asiento, count(*) FILTER (WHERE a.total_debit <> d.original_amount OR a.total_debit <> a.total_credit)::int AS descuadrados,
+         count(*) FILTER (WHERE (d.status = 'cancelled') <> (a.status = 'voided'))::int AS a_medias
+       FROM accounts_receivable d LEFT JOIN accounting_entries a ON a.source_type = 'import_opening_receivable' AND a.source_id = d.id AND a.organization_id = d.organization_id
+       WHERE d.store_id = $1`, [t.store_id])).rows[0];
+    const numeros = async (): Promise<unknown> => (await e.sql.query(
+      `SELECT count(*)::int AS asientos, count(DISTINCT entry_number)::int AS numeros, max(split_part(entry_number, '-', 3)::int) AS ultimo FROM accounting_entries WHERE accounting_entity_id = $1`, [entidad.id])).rows[0];
+    const carga = await conEsperas(entidad.id, () => imp.cargar({}, HORA));
+    const avisos_flujo = (await e.sql.query(`SELECT count(*)::int AS n FROM workflow_outbox WHERE store_id = $1 AND payload ->> 'event' = 'journal_entry.posted'`, [t.store_id])).rows[0].n;
+    anotar('cartera-carga', { documentos: filas, avisos_flujo, clientes: clientes_, analisis_s, tarjetas_s, carga_s: seg(imp.tiempos.cargar), limite_s: 600, ...(recuento(imp) as object), revision: await sueltos(), numeracion: await numeros(), ...carga });
+    let deshecho: Record<string, unknown> = {};
+    const vuelta = await conEsperas(entidad.id, async () => { deshecho = await deshacer(imp); });
+    anotar('cartera-deshacer', { documentos: filas, ...deshecho, revision: await sueltos(), numeracion: await numeros(), ...vuelta });
+  });
+
   const resumen = (imp: Importacion): Record<string, unknown> => ({ tienda: imp.tienda.store_id, carga_s: seg(imp.tiempos.cargar), estado: imp.vista.status, motivo: imp.vista.error_detail?.reason, creadas: imp.vista.tally?.total?.outcomes?.created, con_error: imp.vista.tally?.total?.outcomes?.error });
 
-  /** Mientras corre `trabajo`, cuánto espera cada sesión por un candado, según Postgres (`pg_locks.waitstart`). */
+  /**
+   * Mientras corre `trabajo`, cuánto espera cada sesión por un candado, según Postgres (`pg_locks.waitstart`),
+   * y cuánto tiempo seguido tiene una sola transacción la numeración, la espere alguien o no.
+   */
   async function conEsperas(entidad: number, trabajo: () => Promise<unknown>): Promise<Record<string, unknown>> {
     const vistas = new Map<string, { candado: string; ms: number; consulta: string }>();
+    let tomada = new Map<string, number>();
+    let retenida = { ms: 0, quien: '', consulta: '' };
     let muestras = 0;
     let sigue = true;
     const mirar = async (): Promise<void> => {
@@ -1126,6 +1176,17 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
           `SELECT l.pid, l.waitstart::text AS desde, l.locktype, extract(epoch FROM clock_timestamp() - l.waitstart) * 1000 AS ms, left(regexp_replace(a.query, '\\s+', ' ', 'g'), 90) AS consulta,
                   CASE WHEN l.locktype = 'advisory' THEN CASE (l.classid::bigint << 32) | l.objid::bigint WHEN hashtext('je-number:' || $1::text)::bigint THEN 'numeracion' WHEN hashtext('je-opening:' || $1::text)::bigint THEN 'apertura' ELSE 'otro_aviso' END ELSE l.locktype END AS candado
            FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND l.waitstart IS NOT NULL`, [String(entidad)]);
+        const { rows: duenas } = await e.sql.query(
+          `SELECT l.pid || ' ' || l.virtualtransaction AS quien, left(regexp_replace(a.query, '\\s+', ' ', 'g'), 90) AS consulta FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+           WHERE l.granted AND l.locktype = 'advisory' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+             AND (l.classid::bigint << 32) | l.objid::bigint = hashtext('je-number:' || $1::text)::bigint`, [String(entidad)]);
+        const ahora = performance.now();
+        // Solo cuenta mientras siga en muestras seguidas.
+        tomada = new Map(duenas.map(({ quien }): [string, number] => [quien, tomada.get(quien) ?? ahora]));
+        for (const { quien, consulta } of duenas) {
+          const ms = Math.round(ahora - tomada.get(quien)!);
+          if (ms > retenida.ms) retenida = { ms, quien, consulta };
+        }
         muestras++;
         for (const x of rows) vistas.set(`${x.pid} ${x.desde}`, { candado: x.candado, ms: Math.round(Number(x.ms)), consulta: x.consulta });
         await espera(50);
@@ -1141,7 +1202,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       return { n: ms.length, max_ms: Math.max(0, ...ms) };
     };
     const candados = Object.fromEntries([...new Set(['numeracion', 'apertura', ...[...vistas.values()].map((x) => x.candado)])].map((k) => [k, de(k)]));
-    return { total_s: seg(performance.now() - inicio), esperas: candados, mas_largas: [...vistas.values()].sort((x, y) => y.ms - x.ms).slice(0, 5), limite_ms: 5_000, cumple: de('numeracion').max_ms <= 5_000, muestras, ...parar() };
+    const numeracion_tomada_ms = retenida.ms;
+    return { total_s: seg(performance.now() - inicio), esperas: candados, numeracion_tomada_ms, retenida, mas_largas: [...vistas.values()].sort((x, y) => y.ms - x.ms).slice(0, 5), limite_ms: 5_000, cumple: Math.max(de('numeracion').max_ms, numeracion_tomada_ms) <= 5_000, muestras, ...parar() };
   }
 
   // ── F6: el peor escenario único ──
