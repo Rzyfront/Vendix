@@ -23,6 +23,7 @@ const MODELS = [
   'stores',
   'kds',
   'units_of_measure',
+  'product_sale_uoms',
   'price_tiers',
   'product_price_tier_assignments',
 ] as const;

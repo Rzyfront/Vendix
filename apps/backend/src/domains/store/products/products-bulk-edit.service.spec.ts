@@ -51,6 +51,7 @@ const MOCKED_MODELS = [
   // (estos últimos vigilados: los umbrales de reposición NO los escriben).
   'kds',
   'units_of_measure',
+  'product_sale_uoms',
   'inventory_movements',
 ] as const;
 
