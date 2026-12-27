@@ -20,7 +20,8 @@ import {
  * Binds the seam of u2-04 (`ImportApplyLauncher`) to the load queue: once a
  * run is `queued` («Importar», «Continuar», or an approval granted), it
  * becomes owned by ONE job (`apply_job_id`, the entrance barrier of §3.2) and
- * that job is enqueued in `import-apply`. The tenant snapshot travels in the
+ * that job is enqueued in `import-apply`. The same write drops the
+ * cancellation asked during an earlier load. The tenant snapshot travels in the
  * job; the worker re-reads the permissions anyway (§5.5).
  */
 @Injectable()
@@ -50,7 +51,11 @@ export class ImportApplyQueueLauncher extends ImportApplyLauncher {
     const jobId = importApplyJobId(run.public_id, kind === 'confirm' ? 'confirm' : 'continue');
     const owned = await db.import_runs.updateMany({
       where: tenantWhere({ store_id: row.store_id }, { id: row.id, status: 'queued' }),
-      data: { apply_job_id: jobId },
+      // Every way back to the queue goes through here: a «Cancelar» of an
+      // earlier load is spent, or the runner would stop this one before its
+      // first page. One asked from now on moves the `queued` run itself, or
+      // marks it again once it is `applying`.
+      data: { apply_job_id: jobId, cancel_requested_at: null },
     });
     if (owned.count === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
 
