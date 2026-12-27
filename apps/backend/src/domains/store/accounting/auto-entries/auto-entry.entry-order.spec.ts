@@ -257,7 +257,7 @@ describe('orden de los asientos de un mismo documento', () => {
     expect(k.waiting()).toEqual([type]);
     expect(k.tray[0].error_message).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
 
-    k.entries.push({ id: 90, source_type: 'order.completed', source_id: 8, organization_id: ORG, status: 'posted', lines: [] });
+    k.entries.push({ id: 90, source_type: 'order.completed', source_id: 8, organization_id: ORG, status: 'posted', total_debit: 40, lines: [] });
     await k.retry(type);
     expect(k.waiting()).toEqual([]);
   });
@@ -337,7 +337,12 @@ describe('orden de los asientos de un mismo documento', () => {
       const k = build();
       k.state.closed_for = [type];
       // La venta sí cargó su costo.
-      k.entries.push({ id: 90, source_type: 'order.completed', source_id: 8, organization_id: ORG, status: 'posted', lines: [] });
+      k.entries.push({ id: 90, source_type: 'order.completed', source_id: 8, organization_id: ORG, status: 'posted', total_debit: 40, lines: [] });
+      // Anular una devolución deshace lo que cargó su recepción.
+      if (type === 'dispatch_note.void') {
+        k.entries.push({ id: 91, source_type: 'dispatch_note.received', source_id: 5, organization_id: ORG, status: 'posted', total_debit: 40, lines: [] });
+      }
+      const before = k.posted();
       const listener = Object.create(AccountingEventsListener.prototype);
       Object.assign(listener, {
         logger: { log: jest.fn(), error: jest.fn() },
@@ -346,14 +351,14 @@ describe('orden de los asientos de un mismo documento', () => {
       });
       // `createAutoEntry` real: el que falla queda en la bandeja.
       await listener[handler](event);
-      expect(k.posted()).toEqual(['order.completed']);
+      expect(k.posted()).toEqual(before);
       expect(k.waiting()).toEqual([type]);
 
       jest.setSystemTime(new Date('2027-01-05T15:00:00.000Z'));
       k.state.closed = false;
       await k.retry(type);
       expect(k.waiting()).toEqual([]);
-      expect(k.entries.slice(1).map((e: any) => [e.source_type, e.entry_date])).toEqual([
+      expect(k.entries.slice(before.length).map((e: any) => [e.source_type, e.entry_date])).toEqual([
         [type, new Date('2026-11-30T00:00:00.000Z')],
       ]);
     });

@@ -8,6 +8,7 @@ import {
   type OrderItemRestockCostEvent,
   type RefundRestockCostEvent,
 } from '../../orders/shared/refund-restock-cost.event';
+import type { CostExit } from '../../orders/shared/cost-exit';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
@@ -2677,6 +2678,7 @@ export class AccountingEventsListener {
     occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    cost_exits?: CostExit[];
   }) {
     try {
       if (
@@ -2697,6 +2699,7 @@ export class AccountingEventsListener {
         occurred_at: event.occurred_at,
         user_id: event.user_id,
         supplier: event.supplier,
+        cost_exits: event.cost_exits,
       });
       this.logger.log(
         `Auto-entry created for dispatch_note.received #${event.dispatch_note_id} (${event.subtype})`,
@@ -2727,6 +2730,8 @@ export class AccountingEventsListener {
     occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    cost_exits?: CostExit[];
+    received_cost?: number;
   }) {
     try {
       if (
@@ -2748,6 +2753,8 @@ export class AccountingEventsListener {
         occurred_at: event.occurred_at,
         user_id: event.user_id,
         supplier: event.supplier,
+        cost_exits: event.cost_exits,
+        received_cost: event.received_cost,
       });
       this.logger.log(
         `Auto-entry created for dispatch_note.void #${event.dispatch_note_id} (${event.direction}/${event.subtype})`,

@@ -3854,6 +3854,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
 
   const deliveredItem = (overrides: Record<string, unknown> = {}) => ({
     id: ITEM_ID,
+    order_id: ORDER_ID,
     product_id: 11,
     product_variant_id: null,
     product_name: 'Pollo asado',
@@ -4216,6 +4217,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
         expect.objectContaining({
           order_item_id: ITEM_ID, order_id: ORDER_ID, order_number: 'V-8', organization_id: 9,
           store_id: 4, total_cost: 6000, restocked_at: expect.any(Date),
+          cost_exits: [{ order_item_id: ITEM_ID, cost: 6000 }],
         }),
       ]]);
     });

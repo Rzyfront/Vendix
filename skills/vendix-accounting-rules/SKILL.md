@@ -54,6 +54,12 @@ Account nature by class, common PUC codes used by Vendix and standard entries (i
 - Closed month: nothing is written in it and the entry is not moved to another month. It waits in the tray (`accounting_entry_failures`) with its own date and the person is warned. The payment waits for its accrual (`ENTRY_WAITS_FOR`).
 - A closed year is never reopened: the way out is a manual entry in an open month.
 
+## Cost That Comes Back (QUI-1419)
+
+- One rule for refunds, no-money decisions, delivery reversals, customer returns and voided deliveries: each returned unit gives back the cost of the exit that took it out (sale, dispatch note, kitchen/production or replacement), only if the entry of THAT exit is in the books or the tray, minus what other returns already gave back.
+- The movement says the exit (`orders/shared/returned-parts.util.ts`) and the event carries it in `cost_exits`; `AutoEntryService.returnableCost` checks it under the order lock, also on retry.
+- Voiding a customer return undoes only what its own `dispatch_note.received` entry booked; without it there is nothing to reverse.
+
 ## Mapping Ownership
 
 - `DEFAULT_ACCOUNT_MAPPINGS` (`common/services/data/default-account-mappings.data.ts`) is the single source of the system default per key. The seed does NOT create mapping rows: an unmapped key resolves to its default in code.

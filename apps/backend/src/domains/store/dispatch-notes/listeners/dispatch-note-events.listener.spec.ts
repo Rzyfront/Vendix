@@ -1304,7 +1304,7 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     prismaMock = {
-      dispatch_notes: { findFirst: jest.fn() },
+      dispatch_notes: { findFirst: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
       withoutScope: jest.fn(() => prismaMock),
       inventory_movements: { findMany: jest.fn().mockResolvedValue([]) },
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1389,18 +1389,19 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
 
     await listener.handleReceived(event(note));
 
-    expect(prismaMock.inventory_transactions.findMany.mock.calls[0][0].where).toMatchObject({
-      ...sold, product_id: 71,
-    });
+    expect(prismaMock.inventory_transactions.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ ...sold, product_id: 71 }) }),
+    );
     expect(stockLevelManagerMock.updateStock.mock.calls[0][0]).toMatchObject({
       movement_unit_cost: 3000, restores_cost: true, quantity_change: 1,
     });
   });
 
   it.each([
-    ['la sacó su remisión', 'Despacho remisión #900', [3000]],
+    ['la sacó su remisión', 'Despacho remisión #900', [[{ dispatch_note_id: 900, cost: 3000 }]]],
+    ['la sacó otra remisión del pedido', 'Despacho remisión #905', [[{ dispatch_note_id: 905, cost: 3000 }]]],
     ['se entregó sola, sin asiento de costo', 'Entrega de item de orden', []],
-  ])('QUI-1419: si %s, el costo de ventas baja solo lo que se cargó', async (_, notes, booked) => {
+  ])('QUI-1419: si %s, avisa el costo de esa salida', async (_, notes, exits) => {
     const events = { emitAsync: jest.fn().mockResolvedValue([]) };
     listener = new DispatchNoteEventsListener(
       prismaMock as unknown as StorePrismaService,
@@ -1429,7 +1430,9 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
     await listener.handleReceived(event(note));
 
     expect(stockLevelManagerMock.updateStock).toHaveBeenCalledTimes(1);
-    expect(events.emitAsync.mock.calls.map(([, payload]: any[]) => payload.total_cost)).toEqual(booked);
+    const told = events.emitAsync.mock.calls.map(([, payload]: any[]) => payload);
+    expect(told.map((payload) => payload.cost_exits)).toEqual(exits);
+    expect(told.map((payload) => payload.total_cost)).toEqual(exits.map(() => 3000));
     // La nota no tiene índice: se busca solo en la organización de la tienda.
     const by_note = prismaMock.inventory_transactions.findMany.mock.calls
       .map(([query]: any[]) => query.where)
@@ -1608,6 +1611,30 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
         order_id: null, sales_order_id: null, void_reason: 'prueba',
       });
       expect(announced('dispatch_note.accounting.void')).toMatchObject({ occurred_at: voided_at });
+      expect(announced('dispatch_note.accounting.void')).not.toHaveProperty('received_cost');
+    });
+
+    it('anular: avisa con qué costo había entrado, para deshacer solo lo que se cargó', async () => {
+      const note = buildReturnNote([item({ return_disposition: 'restock' })], {
+        delivered_at: new Date('2026-11-20T15:00:00Z'),
+        voided_at: new Date('2026-11-30T15:00:00Z'),
+      });
+      prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+      prismaMock.inventory_movements.findFirst = jest.fn().mockResolvedValue(null);
+      prismaMock.inventory_movements.findMany.mockResolvedValue([
+        {
+          id: 5, notes: `Customer return remisión #${note.id}`,
+          product_id: 71, product_variant_id: null, to_location_id: 3, quantity: 1,
+        },
+      ]);
+      prismaMock.inventory_transactions.findMany.mockResolvedValue([
+        { product_id: 71, product_variant_id: null, total_cost: 30 },
+      ]);
+      await listener.handleVoided({
+        dispatch_note_id: note.id, dispatch_number: note.dispatch_number, store_id: note.store_id,
+        order_id: null, sales_order_id: null, void_reason: 'prueba',
+      });
+      expect(announced('dispatch_note.accounting.void')).toMatchObject({ total_cost: 40, received_cost: 30 });
     });
   });
 });

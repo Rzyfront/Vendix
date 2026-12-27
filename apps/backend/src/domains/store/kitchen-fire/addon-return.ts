@@ -2,6 +2,8 @@ import { Prisma, refunds_state_enum } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import { restockAtSoldCost } from '../inventory/shared/helpers/restock-at-sold-cost.helper';
+import { addReturnedCosts, type CostExit } from '../orders/shared/cost-exit';
+import type { ReturnedPart } from '../orders/shared/returned-parts.util';
 import { decidedUnitsBack } from '../orders/order-flow/utils/return-decision.util';
 import { createAddonStockConverter, expandProduction } from './addon-consumption';
 
@@ -101,8 +103,11 @@ export async function restockStockLineAddons(
     reason: string;
     source_module: string;
     user_id?: number | null;
-    /** QUI-1419: vuelven al costo con el que salieron y con su capa de costo. */
-    at_sold_cost?: boolean;
+    /**
+     * QUI-1419: vuelven al costo con el que salieron y con su capa de costo. `parts` dice
+     * de qué salidas son y en `exits` se suma lo que regresa a cada una.
+     */
+    returned?: { parts: readonly ReturnedPart[]; exits: CostExit[] };
     /** Avisos de existencias que esperan a que la transacción quede. */
     afterCommit?: Array<() => void>;
   },
@@ -141,8 +146,12 @@ export async function restockStockLineAddons(
       allow_negative: true,
       ...(args.afterCommit ? { afterCommit: args.afterCommit } : {}),
     };
-    if (args.at_sold_cost) {
-      total_cost += (await restockAtSoldCost(tx, stockLevelManager, lineAddonsSold(line), params)).cost;
+    if (args.returned) {
+      const { parts, exits } = args.returned;
+      const lots = parts.map((part) => ({ units: part.units, sold: part.addons_sold }));
+      const { cost, costs } = await restockAtSoldCost(tx, stockLevelManager, lots, params);
+      addReturnedCosts(exits, parts.map((part) => part.addons_exit), costs);
+      total_cost += cost;
       continue;
     }
     const moved = await stockLevelManager.updateStock({ ...params, movement_type: 'return' }, tx);

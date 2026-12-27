@@ -1,3 +1,5 @@
+import type { CostExit } from './cost-exit';
+
 /** QUI-1419 — un reembolso devolvió mercancía a la bodega: su costo deja de ser venta. */
 export const REFUND_RESTOCK_COST_EVENT = 'refund.accounting.restocked';
 /** QUI-1419 — «Reversar entrega» con reingreso: mismo costo, sin reembolso de por medio. */
@@ -10,6 +12,8 @@ interface RestockCostEvent {
   store_id: number;
   /** Costo con el que salió lo que volvió. */
   total_cost: number;
+  /** De qué salidas es ese costo: solo vuelve el que su salida cargó. */
+  cost_exits?: CostExit[];
   /** Cuándo volvió: el asiento va ese día aunque se contabilice después. */
   restocked_at: Date;
   user_id?: number;

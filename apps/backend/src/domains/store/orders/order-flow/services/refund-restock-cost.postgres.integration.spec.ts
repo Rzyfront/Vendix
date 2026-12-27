@@ -22,6 +22,7 @@ import {
   DIGITAL_PAYMENT_SALE_NOTE,
   ITEM_DELIVERY_NOTE,
 } from '../../shared/booked-sale-cost.util';
+import type { CostExit } from '../../shared/cost-exit';
 import {
   ORDER_ITEM_RESTOCK_COST_EVENT,
   REFUND_RESTOCK_COST_EVENT,
@@ -457,13 +458,22 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
   describe('por remisión', () => {
     const notes = new DispatchNoteEventsListener(prisma, stock, commit, undefined, events);
     let booked: Array<[string, number]> = [];
+    let received_costs: number[] = [];
+    let exits: CostExit[][] = [];
     for (const name of ['cogs', 'received', 'void']) {
-      events.on(`dispatch_note.accounting.${name}`, (event: { total_cost: number }) =>
-        booked.push([name, Math.round(event.total_cost)]),
+      events.on(
+        `dispatch_note.accounting.${name}`,
+        (event: { total_cost: number; received_cost?: number; cost_exits?: CostExit[] }) => {
+          booked.push([name, Math.round(event.total_cost)]);
+          if (event.received_cost) received_costs.push(event.received_cost);
+          if (event.cost_exits) exits.push(event.cost_exits);
+        },
       );
     }
     beforeEach(() => {
       booked = [];
+      received_costs = [];
+      exits = [];
     });
 
     /** Pedido de una unidad de cada producto; los de `alone` se entregan solos antes. */
@@ -495,7 +505,8 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
     }
     type Order = Awaited<ReturnType<typeof orderOf>>;
 
-    async function note(shop: Shop, order: Order, related_dispatch_id?: number) {
+    /** `lines`: solo esas líneas del pedido, por posición. */
+    async function note(shop: Shop, order: Order, related_dispatch_id?: number, lines?: number[]) {
       const inbound = related_dispatch_id != null;
       const created = await db.dispatch_notes.create({
         data: {
@@ -508,7 +519,7 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
             : { order_id: order.id }),
           dispatch_location_id: shop.locationId,
           dispatch_note_items: {
-            create: order.order_items.map((line) => ({
+            create: order.order_items.filter((_, i) => !lines || lines.includes(i)).map((line) => ({
               product_id: line.product_id!, location_id: shop.locationId, ordered_quantity: 1,
               dispatched_quantity: 1, unit_price: 5000, total_price: 5000, sales_order_item_id: line.id,
             })),
@@ -549,8 +560,28 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
       expect(await books(shop, alone)).toMatchObject({ units: 5, units_with_cost: 5, value: 30000 });
 
       await back.void();
-      expect(booked.slice(2)).toEqual([['void', 4000]]);
+      // De los $10.000 que salen, Contabilidad deshace la parte que la recepción cargó.
+      expect(booked.slice(2)).toEqual([['void', 10000]]);
+      expect(received_costs).toEqual([10000]);
       expect(await books(shop, alone)).toMatchObject({ units: 4, value: 24000 });
+    });
+
+    it('dos remisiones en un pedido: lo que vuelve dice cuál lo sacó, aunque se haya anulado y enviado otra vez', async () => {
+      const shop = await openShop();
+      const [first, second] = [await addProduct(shop, 5, 6000), await addProduct(shop, 5, 4000)];
+      const order = await orderOf(shop, [first, second]);
+      const undone = await note(shop, order, undefined, [0]);
+      await undone.void();
+      await db.dispatch_notes.update({ where: { id: undone.id }, data: { status: 'voided' } });
+      expect(exits).toEqual([[{ dispatch_note_id: undone.id, cost: 6000 }]]);
+      const again = await note(shop, order, undefined, [0]);
+      const other = await note(shop, order, undefined, [1]);
+
+      exits = [];
+      // La devolución se hizo contra la remisión que no sacó ese producto.
+      await note(shop, order, other.id, [0]);
+      expect(exits).toEqual([[{ dispatch_note_id: again.id, cost: 6000 }]]);
+      expect(await books(shop, first)).toMatchObject({ units: 5, units_with_cost: 5, value: 30000 });
     });
 
     it('anular la remisión regresa el costo con el que salió, no el de hoy', async () => {

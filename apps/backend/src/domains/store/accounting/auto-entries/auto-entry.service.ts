@@ -3,6 +3,8 @@ import type {
   RefundRestockCostEvent,
 } from '../../orders/shared/refund-restock-cost.event';
 import type { ReturnDecisionCostEvent } from '../../orders/shared/return-decision-cost.event';
+import type { CostExit, ExitRef } from '../../orders/shared/cost-exit';
+import { findProductionOrderForLine } from '../../production/production-order-pairing.util';
 import { unbookedRefundAmount } from './manual-refund-accounting.util';
 import { readManualItems } from '../../invoicing/credit-notes/manual-return-note.util';
 import { createHash } from 'crypto';
@@ -683,8 +685,8 @@ const RETURNED_COST_SOURCES: readonly string[] = [
 interface ReturnedCostSale {
   order_id: number | null;
   sale_note_id: number | null;
-  /** Se anula la entrega misma (`sale_note_id`), no una devolución de cliente. */
-  voids_delivery?: boolean;
+  /** Se anula una devolución de cliente: deshace lo que cargó su recepción. */
+  voids_return?: boolean;
 }
 
 const AWAITED_ENTRY_NAME: Record<string, string> = {
@@ -871,6 +873,10 @@ export interface AutoEntryEventData {
   accounts_validated?: true;
   /** What `source_id` identifies in an `expense.*` entry; kept for retries. */
   expense_kind?: ExpenseEventKind;
+  /** QUI-1419: de qué salidas es el costo que regresa este asiento; se guarda para el reintento. */
+  cost_exits?: CostExit[];
+  /** QUI-1419: al anular una devolución de cliente, el costo con el que entró a la bodega. */
+  received_cost?: number;
 }
 
 /**
@@ -2303,7 +2309,9 @@ export class AutoEntryService {
   /** La venta cuyo costo regresa este asiento; `null` si no regresa el costo de una venta. */
   private async returnedCostSale(event: AutoEntryEventData): Promise<ReturnedCostSale | null> {
     const { source_type, source_id, organization_id } = event;
-    if (!source_id || !RETURNED_COST_SOURCES.includes(source_type ?? '')) return null;
+    // Un plato reembolsado o reversado dice de qué salidas es; uno cancelado en cocina, no.
+    const is_dish = source_type === 'order_item.prepared_disposition' && !!event.cost_exits;
+    if (!source_id || !(is_dish || RETURNED_COST_SOURCES.includes(source_type ?? ''))) return null;
     const db = this.prisma.withoutScope();
     if (source_type === 'dispatch_note.received' || source_type === 'dispatch_note.void') {
       const note = await db.dispatch_notes.findFirst({
@@ -2323,10 +2331,13 @@ export class AutoEntryService {
         },
       });
       if (note?.subtype === 'customer_delivery') {
-        return { order_id: note.order_id, sale_note_id: source_id, voids_delivery: true };
+        return { order_id: note.order_id, sale_note_id: source_id };
       }
       const order_id = note?.order_id ?? note?.related_dispatch?.order_id ?? null;
       const sale_note_id = note?.related_dispatch_id ?? null;
+      if (note && source_type === 'dispatch_note.void') {
+        return { order_id, sale_note_id, voids_return: true };
+      }
       // Sin pedido ni remisión de origen no se sabe de qué venta es: sigue como antes.
       return order_id || sale_note_id ? { order_id, sale_note_id } : null;
     }
@@ -2334,7 +2345,7 @@ export class AutoEntryService {
     const returned =
       source_type === 'refund.restocked'
         ? await db.refunds.findFirst(query)
-        : source_type === 'order_item.restocked'
+        : source_type === 'order_item.restocked' || is_dish
           ? await db.order_items.findFirst(query)
           : await db.order_return_decisions.findFirst(query);
     return { order_id: returned?.order_id ?? null, sale_note_id: null };
@@ -2362,6 +2373,8 @@ export class AutoEntryService {
   private static cappedCost(event: AutoEntryEventData, limit: number): AutoEntryEventData {
     return {
       ...event,
+      // Ya trae solo lo que cargó la recepción: el reintento no lo reparte otra vez.
+      ...(event.received_cost ? { received_cost: 0 } : {}),
       lines: event.lines.map(
         (line) =>
           line && {
@@ -11184,6 +11197,7 @@ export class AutoEntryService {
       description: text,
       lines,
       user_id: data.user_id,
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
     };
     return out ? this.createAutoEntry(event_data) : this.createReturnedCostEntry(event_data);
   }
@@ -11226,173 +11240,217 @@ export class AutoEntryService {
       ]),
       entry_date: await this.instantEntryDate(data.restocked_at, data.store_id),
       user_id: data.user_id,
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
     };
     return this.createReturnedCostEntry(event_data, data.order_id);
   }
 
   /**
-   * Hasta cuánto costo puede devolver lo que volvió a la bodega. Con el costo de la venta
-   * en los libros no hay tope. Sin él, solo el de las reposiciones de esas mismas líneas:
-   * llevan su propio asiento (`return_decision.delivered`) aunque la venta no lo tenga.
-   * A ese costo se le resta lo que otras devoluciones de esas líneas ya regresaron: hay que
-   * llamarla con el candado del pedido para que ese dato no cambie antes de contabilizar.
+   * QUI-1419 — hasta cuánto costo puede regresar este asiento. Una sola regla: cada unidad
+   * que vuelve regresa el costo de la salida que la sacó (venta, remisión, cocina o
+   * reposición), y solo si el asiento de esa salida está en los libros o en la bandeja; menos
+   * lo que ya regresaron las demás devoluciones. Hay que llamarla con el candado del pedido
+   * para que ese dato no cambie antes de contabilizar. `Infinity`: entra completo.
    */
   private async returnableCost(event: AutoEntryEventData, sale: ReturnedCostSale): Promise<number> {
-    const { organization_id, source_type } = event;
+    const { organization_id, source_type, cost_exits } = event;
     const source_id = event.source_id!;
-    const { order_id, voids_delivery } = sale;
-    if (await this.saleCostIsBooked(organization_id, sale)) return Infinity;
-    if (order_id && (await this.dishCostIsBooked(event, order_id, voids_delivery))) return Infinity;
-    // Una entrega con reposiciones o devoluciones no se puede anular: solo cuenta su costo.
-    if (voids_delivery) return 0;
-    if (source_type === 'dispatch_note.void') {
-      const received = await this.costEntryAmounts(organization_id, [
-        { source_type: 'dispatch_note.received', source_id: { in: [source_id] } },
-      ]);
-      return received.get(`dispatch_note.received#${source_id}`) ?? 0;
+    const total = event.lines.reduce((sum, line) => sum + Number(line?.debit_amount ?? 0), 0);
+    // Hacia abajo: varias partes nunca suman más de lo cargado.
+    const upTo = (limit: number) => {
+      if (limit <= 0) return 0;
+      return limit >= total - 0.01 ? Infinity : Math.floor(limit * 100 + 1e-4) / 100;
+    };
+
+    if (sale.voids_return) {
+      const reception = `dispatch_note.received#${source_id}`;
+      const received = (await this.costEntryAmounts(organization_id, [reception])).get(reception) ?? 0;
+      // Si solo se cargó una parte de lo que entró, se deshace esa misma parte.
+      const entered = event.received_cost;
+      if (!entered) return upTo(received);
+      return upTo(received >= entered - 0.01 ? Infinity : (total * received) / entered);
     }
-    if (!order_id) return 0;
-    const db = this.prisma.withoutScope();
-    const decisions = await db.order_return_decisions.findMany({
-      where: { order_id, stores: { organization_id } },
-      select: { id: true, order_item_id: true },
-    });
-    if (decisions.length === 0) return 0;
-    const refund_lines = new Map<number, Set<number>>();
-    for (const { refund_id, order_item_id } of await db.refund_items.findMany({
-      where: { inventory_action: 'restock', refunds: { order_id } },
-      select: { refund_id: true, order_item_id: true },
-    })) {
-      refund_lines.set(refund_id, (refund_lines.get(refund_id) ?? new Set()).add(order_item_id));
-    }
-    const note_lines = await this.returnNoteLines(organization_id, order_id);
-    const decided_lines = [...new Set(decisions.map((row) => row.order_item_id))];
-    const amounts = await this.costEntryAmounts(organization_id, [
-      {
-        source_type: { in: ['return_decision.delivered', 'return_decision.returned'] },
-        source_id: { in: decisions.map((row) => row.id) },
-      },
-      { source_type: 'order_item.restocked', source_id: { in: decided_lines } },
-      { source_type: 'refund.restocked', source_id: { in: [...refund_lines.keys()] } },
-      {
-        source_type: { in: ['dispatch_note.received', 'dispatch_note.void'] },
-        source_id: { in: [...note_lines.keys()] },
-      },
-    ]);
+
+    const { exitSources, charges, returns } = await this.costEntriesOfSale(event, sale);
+    const amounts = await this.costEntryAmounts(organization_id, [...charges, ...returns]);
     // El propio asiento, si ya espera en la bandeja, no gasta su tope.
     amounts.delete(`${source_type}#${source_id}`);
-    const amountOf = (type: string, id: number) => amounts.get(`${type}#${id}`) ?? 0;
+    const amountOf = (keys: Iterable<string>) =>
+      [...keys].reduce((sum, key) => sum + (amounts.get(key) ?? 0), 0);
 
-    const left = new Map<number, number>();
-    const add = (line: number, cost: number) => left.set(line, (left.get(line) ?? 0) + cost);
-    const available = (line: number) => Math.max(0, left.get(line) ?? 0);
-    for (const { id, order_item_id } of decisions) {
-      // Lo que vuelve en una decisión salió antes que la reposición de esa misma decisión.
-      const left_later = source_type === 'return_decision.returned' && id >= source_id;
-      add(
-        order_item_id,
-        (left_later ? 0 : amountOf('return_decision.delivered', id)) -
-          amountOf('return_decision.returned', id),
+    let covered = Infinity;
+    if (cost_exits) {
+      // Varias líneas pueden salir con el mismo asiento: lo comparten.
+      const by_entry = new Map<string, { cost: number; keys: string[] }>();
+      for (const exit of cost_exits) {
+        const keys = exitSources(exit);
+        const group = by_entry.get(keys.join()) ?? { cost: 0, keys };
+        group.cost += exit.cost;
+        by_entry.set(keys.join(), group);
+      }
+      covered = [...by_entry.values()].reduce(
+        (sum, { cost, keys }) => sum + Math.min(cost, amountOf(keys)),
+        0,
       );
     }
-    for (const line of decided_lines) add(line, -amountOf('order_item.restocked', line));
-    const byId = ([a]: [number, unknown], [b]: [number, unknown]) => a - b;
-    // Un reembolso o una remisión lleva un solo asiento: si trae varias líneas, se reparte.
-    const shared = [
-      ...[...refund_lines].sort(byId).map(([id, lines]) => ({
-        lines,
-        returned: amountOf('refund.restocked', id),
-      })),
-      ...[...note_lines].sort(byId).map(([id, lines]) => ({
-        lines,
-        returned: amountOf('dispatch_note.received', id) - amountOf('dispatch_note.void', id),
-      })),
-    ];
-    for (const { lines, returned } of shared) {
-      const parts = [...lines].map((line) => ({ line, cost: available(line) }));
-      const total = parts.reduce((sum, part) => sum + part.cost, 0);
-      if (returned <= 0 || total <= 0) continue;
-      for (const { line, cost } of parts) add(line, (-returned * cost) / total);
+    let returned = 0;
+    for (const key of returns) {
+      const amount = amounts.get(key) ?? 0;
+      // Anular una devolución libera el costo que ella había regresado.
+      if (Number.isFinite(amount)) returned += returns.voided.has(key) ? -amount : amount;
     }
-
-    const own_lines =
-      source_type === 'refund.restocked'
-        ? [...(refund_lines.get(source_id) ?? [])]
-        : source_type === 'dispatch_note.received'
-          ? [...(note_lines.get(source_id) ?? [])]
-          : source_type === 'return_decision.returned'
-            ? decisions.filter((row) => row.id === source_id).map((row) => row.order_item_id)
-            : [source_id];
-    const cost = own_lines.reduce((sum, line) => sum + available(line), 0);
-    // Hacia abajo: varios repartos nunca suman más de lo cargado.
-    return Math.floor(cost * 100 + 1e-4) / 100;
+    return upTo(Math.min(covered, amountOf(charges) - returned));
   }
 
   /**
-   * Líneas del pedido que movió cada remisión: por defecto, las devoluciones de cliente.
-   * Se reconocen como al mover su inventario: por la línea y, si no la dice, por el producto.
+   * Asientos (`origen#id`) que cargaron el costo de una venta y los que ya regresaron parte
+   * de él. `exitSources` dice cuál o cuáles cargaron el de una salida.
    */
-  private async returnNoteLines(
-    organization_id: number,
-    order_id: number,
-    /** Solo esta remisión, sea devolución o entrega. */
-    note_id?: number,
-  ): Promise<Map<number, Set<number>>> {
+  private async costEntriesOfSale(event: AutoEntryEventData, sale: ReturnedCostSale) {
+    const { organization_id, source_type, source_id } = event;
+    const { order_id, sale_note_id } = sale;
+    const exits = event.cost_exits ?? [];
     const db = this.prisma.withoutScope();
+    const store = { organization_id };
+    const charges = new Set<string>();
+    const returns = Object.assign(new Set<string>(), { voided: new Set<string>() });
+
+    const note_ids = [
+      ...new Set([sale_note_id, ...exits.map((exit) => exit.dispatch_note_id)].filter((id) => id != null)),
+    ] as number[];
     const notes = await db.dispatch_notes.findMany({
       where: {
-        ...(note_id === undefined ? { subtype: 'customer_return' } : { id: note_id }),
-        store: { organization_id },
-        OR: [{ order_id }, { related_dispatch: { order_id } }],
+        store,
+        OR: [
+          ...(order_id ? [{ order_id }, { related_dispatch: { order_id } }] : []),
+          { id: { in: note_ids } },
+          { related_dispatch_id: { in: note_ids } },
+        ],
       },
-      select: {
-        id: true,
-        dispatch_note_items: {
-          select: {
-            product_id: true,
-            product_variant_id: true,
-            sales_order_item_id: true,
-            return_disposition: true,
-          },
+      select: { id: true, subtype: true },
+    });
+    for (const { id, subtype } of notes) {
+      const undone = `dispatch_note.void#${id}`;
+      returns.add(undone);
+      if (subtype === 'customer_return') {
+        returns.add(`dispatch_note.received#${id}`);
+        returns.voided.add(undone);
+      } else {
+        charges.add(`dispatch_note.delivered#${id}`);
+      }
+    }
+
+    const sale_entry = order_id ? [`order.completed#${order_id}`] : [];
+    // Sin pedido no hay filas: ningún id es 0.
+    const of_order = { order_id: order_id ?? 0 };
+    const [lines, decisions, refunds, productions] = await Promise.all([
+      db.order_items.findMany({
+        where: of_order,
+        select: {
+          id: true, product_id: true, product_variant_id: true, inventory_consumed_at_fire: true,
         },
-      },
-    });
-    if (notes.length === 0) return new Map();
-    const order_lines = await db.order_items.findMany({
-      where: { order_id },
-      select: { id: true, product_id: true, product_variant_id: true },
-    });
-    return new Map(
-      notes.map(({ id, dispatch_note_items }) => {
-        const lines = new Set<number>();
-        for (const item of dispatch_note_items) {
-          if (item.return_disposition === 'discard') continue;
-          const line =
-            order_lines.find((row) => row.id === item.sales_order_item_id) ??
-            order_lines.find(
-              (row) =>
-                row.product_id === item.product_id &&
-                (row.product_variant_id ?? null) === (item.product_variant_id ?? null),
-            );
-          if (line) lines.add(line.id);
-        }
-        return [id, lines] as const;
       }),
-    );
+      db.order_return_decisions.findMany({ where: of_order, select: { id: true } }),
+      db.refunds.findMany({ where: of_order, select: { id: true } }),
+      db.production_orders.findMany({
+        where: { ...of_order, store },
+        select: { id: true, product_id: true, product_variant_id: true },
+      }),
+    ]);
+    const dishes = lines.filter((line) => line.inventory_consumed_at_fire).map((line) => line.id);
+    const kitchen =
+      order_id && dishes.length > 0
+        ? await this.kitchenCostEntries(organization_id, order_id, dishes)
+        : [];
+    for (const key of [
+      ...sale_entry,
+      ...kitchen,
+      ...productions.map((row) => `production.sale_cogs#${row.id}`),
+    ]) {
+      charges.add(key);
+    }
+    for (const { id } of decisions) {
+      // Lo que vuelve en una decisión salió antes que la reposición de esa misma decisión.
+      if (source_type !== 'return_decision.returned' || id !== source_id) {
+        charges.add(`return_decision.delivered#${id}`);
+      }
+      returns.add(`return_decision.returned#${id}`);
+    }
+    for (const { id } of refunds) returns.add(`refund.restocked#${id}`);
+    for (const { id } of lines) returns.add(`order_item.restocked#${id}`);
+
+    const exitSources = (exit: ExitRef): string[] => {
+      if (exit.decision_id != null) return [`return_decision.delivered#${exit.decision_id}`];
+      if (exit.dispatch_note_id != null) return [`dispatch_note.delivered#${exit.dispatch_note_id}`];
+      const line = lines.find((row) => row.id === exit.order_item_id);
+      // Un plato no entra con la venta: entra al enviarlo a cocina o al producir el programado.
+      if (line?.inventory_consumed_at_fire) return kitchen;
+      const production = line && exit.by_production && findProductionOrderForLine(productions, line);
+      return production ? [`production.sale_cogs#${production.id}`] : sale_entry;
+    };
+    return { exitSources, charges, returns };
   }
 
-  /** Valor de estos asientos, por origen: los de los libros y los que esperan en la bandeja. */
+  /**
+   * Asientos que cargan los platos del pedido. Un envío a varias estaciones deja uno solo, en
+   * la primera comanda. Lo cargado a una habitación cambió de pedido, pero sus comandas siguen
+   * en el de origen.
+   */
+  private async kitchenCostEntries(
+    organization_id: number,
+    order_id: number,
+    dishes: number[],
+  ): Promise<string[]> {
+    const db = this.prisma.withoutScope();
+    const store = { organization_id };
+    const [tickets, schedules] = await Promise.all([
+      db.kitchen_tickets.findMany({
+        where: {
+          store,
+          OR: [
+            { order_id },
+            {
+              order: {
+                kitchen_tickets: { some: { items: { some: { order_item_id: { in: dishes } } } } },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+      }),
+      db.order_fulfillment_schedules.findMany({ where: { order_id, store }, select: { id: true } }),
+    ]);
+    return [
+      ...tickets.map((row) => `kitchen.fired#${row.id}`),
+      ...schedules.map((row) => `scheduled_order.produced#${row.id}`),
+    ];
+  }
+
+  /**
+   * Valor de estos asientos (`origen#id`): los de los libros y los que esperan en la bandeja.
+   * Uno que espera sin líneas guardadas cuenta sin tope: entra al reintentarlo.
+   */
   private async costEntryAmounts(
     organization_id: number,
-    sources: Array<{ source_type: string | { in: string[] }; source_id: { in: number[] } }>,
+    keys: string[],
   ): Promise<Map<string, number>> {
     const amounts = new Map<string, number>();
+    const by_type = new Map<string, number[]>();
+    for (const key of new Set(keys)) {
+      const [source_type, id] = key.split('#');
+      by_type.set(source_type, [...(by_type.get(source_type) ?? []), Number(id)]);
+    }
+    if (by_type.size === 0) return amounts;
+    const sources = [...by_type].map(([source_type, ids]) => ({
+      source_type,
+      source_id: { in: ids },
+    }));
     for (const { source_type, source_id, lines } of await this.pendingEntries(organization_id, {
       OR: sources,
     })) {
       amounts.set(
         `${source_type}#${source_id}`,
-        lines.reduce((sum, line) => sum + line.debit_amount, 0),
+        lines.length > 0 ? lines.reduce((sum, line) => sum + line.debit_amount, 0) : Infinity,
       );
     }
     const booked = await this.prisma.withoutScope().accounting_entries.findMany({
@@ -11403,126 +11461,6 @@ export class AutoEntryService {
       amounts.set(`${source_type}#${source_id}`, Number(total_debit));
     }
     return amounts;
-  }
-
-  /**
-   * ¿El costo de esta venta está en los libros, o en la bandeja por entrar? Algunas
-   * ventas sacan inventario sin asiento de costo (pago digital confirmado después,
-   * cuentas separadas): devolverles un costo que nunca se cargó dejaría costo negativo.
-   * Al anular una entrega cuenta su propio asiento, no el de otra entrega del pedido.
-   */
-  private async saleCostIsBooked(
-    organization_id: number,
-    { order_id, sale_note_id, voids_delivery }: ReturnedCostSale,
-  ): Promise<boolean> {
-    const own_note =
-      sale_note_id === null
-        ? []
-        : [{ source_type: 'dispatch_note.delivered', source_id: sale_note_id }];
-    if (!order_id) {
-      return own_note.length > 0 && this.costEntryExists(organization_id, own_note);
-    }
-    const db = this.prisma.withoutScope();
-    const [notes, productions] = await Promise.all([
-      db.dispatch_notes.findMany({
-        where: { order_id, store: { organization_id } },
-        select: { id: true },
-      }),
-      db.production_orders.findMany({
-        where: { order_id, store: { organization_id } },
-        select: { id: true },
-      }),
-    ]);
-    return this.costEntryExists(organization_id, [
-      { source_type: 'order.completed', source_id: order_id },
-      ...(voids_delivery
-        ? own_note
-        : [{ source_type: 'dispatch_note.delivered', source_id: { in: notes.map((n) => n.id) } }]),
-      { source_type: 'production.sale_cogs', source_id: { in: productions.map((p) => p.id) } },
-    ]);
-  }
-
-  /**
-   * ¿El costo del plato que vuelve está en los libros? Un plato no entra con la venta: entra
-   * al enviarlo a cocina o al producir el pedido programado. Se mira solo si lo que vuelve
-   * salió por ahí: el asiento de un plato no dice nada de otro producto del mismo pedido.
-   */
-  private async dishCostIsBooked(
-    { organization_id, source_type, source_id }: AutoEntryEventData,
-    order_id: number,
-    voids_delivery?: boolean,
-  ): Promise<boolean> {
-    const db = this.prisma.withoutScope();
-    let lines: number[] = [];
-    if (source_type === 'order_item.restocked') {
-      lines = [source_id!];
-    } else if (source_type === 'return_decision.returned') {
-      const decision = await db.order_return_decisions.findFirst({
-        where: { id: source_id!, order_id },
-        select: { order_item_id: true },
-      });
-      if (decision) lines = [decision.order_item_id];
-    } else if (source_type === 'dispatch_note.received' || voids_delivery) {
-      const notes = await this.returnNoteLines(organization_id, order_id, source_id!);
-      lines = [...(notes.get(source_id!) ?? [])];
-    }
-    if (lines.length === 0) return false;
-    const dishes = await db.order_items.findMany({
-      where: { id: { in: lines }, inventory_consumed_at_fire: true },
-      select: { id: true },
-    });
-    if (dishes.length === 0) return false;
-    const [tickets, schedules] = await Promise.all([
-      // Un envío a varias estaciones deja un solo asiento, en la primera comanda. Lo cargado
-      // a una habitación cambió de pedido, pero sus comandas siguen en el de origen.
-      db.kitchen_tickets.findMany({
-        where: {
-          store: { organization_id },
-          OR: [
-            { order_id },
-            {
-              order: {
-                kitchen_tickets: {
-                  some: { items: { some: { order_item_id: { in: dishes.map((d) => d.id) } } } },
-                },
-              },
-            },
-          ],
-        },
-        select: { id: true },
-      }),
-      db.order_fulfillment_schedules.findMany({
-        where: { order_id, store: { organization_id } },
-        select: { id: true },
-      }),
-    ]);
-    return this.costEntryExists(organization_id, [
-      { source_type: 'kitchen.fired', source_id: { in: tickets.map((t) => t.id) } },
-      { source_type: 'scheduled_order.produced', source_id: { in: schedules.map((s) => s.id) } },
-    ]);
-  }
-
-  /** ¿Alguno de estos asientos está en los libros, o en la bandeja por entrar? */
-  private async costEntryExists(
-    organization_id: number,
-    sources: Array<{ source_type: string; source_id: number | { in: number[] } }>,
-  ): Promise<boolean> {
-    const db = this.prisma.withoutScope();
-    const booked = await db.accounting_entries.findFirst({
-      where: { organization_id, status: { not: 'voided' }, OR: sources },
-      select: { id: true },
-    });
-    if (booked) return true;
-    const pending = await db.accounting_entry_failures.findFirst({
-      where: {
-        organization_id,
-        resolved_at: null,
-        NOT: { error_message: { startsWith: 'SKIPPED_' } },
-        OR: sources,
-      },
-      select: { id: true },
-    });
-    return pending !== null;
   }
 
   /**
@@ -11542,6 +11480,8 @@ export class AutoEntryService {
     occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    /** QUI-1419: en `customer_return`, de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
   }) {
     const total = Number(data.total_cost || 0);
     if (total <= 0) return null;
@@ -11607,6 +11547,7 @@ export class AutoEntryService {
       description: `Remisión recibida ${data.dispatch_number} — ${data.subtype}`,
       lines,
       user_id: data.user_id,
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
     };
     return data.subtype === 'customer_return'
       ? this.createReturnedCostEntry(event_data)
@@ -11631,6 +11572,10 @@ export class AutoEntryService {
     occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    /** QUI-1419: al anular una entrega, de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
+    /** QUI-1419: al anular una devolución, el costo con el que había entrado. */
+    received_cost?: number;
   }) {
     const total = Number(data.total_cost || 0);
     if (total <= 0) return null;
@@ -11717,6 +11662,8 @@ export class AutoEntryService {
       description: `Remisión anulada ${data.dispatch_number} — reversa (${data.direction}/${data.subtype})`,
       lines,
       user_id: data.user_id,
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
+      ...(data.received_cost ? { received_cost: data.received_cost } : {}),
     };
     return data.subtype === 'purchase_receipt'
       ? this.createAutoEntry(event_data)
@@ -12013,6 +11960,8 @@ export class AutoEntryService {
      * `(source_type, source_id)` y la línea puede reclasificarse varias veces.
      */
     partial_disposition_id?: number;
+    /** QUI-1419: un plato entregado que vuelve (`reuse`), de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
   }) {
     const amount = Number(data.total_cost || 0);
     if (amount <= 0) return null;
@@ -12032,7 +11981,7 @@ export class AutoEntryService {
         0, amount, data.store_id,
       ),
     ]);
-    const entryData = {
+    const entryData: AutoEntryEventData = {
       source_type:
         data.partial_disposition_id != null
           ? 'order_item.prepared_disposition_partial'
@@ -12043,8 +11992,11 @@ export class AutoEntryService {
       description: `${data.disposition === 'waste' ? 'Merma' : 'Reuso'} plato preparado — orden #${data.order_id}, ítem #${data.order_item_id}`,
       lines,
       user_id: data.user_id,
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
     };
-    return this.createAutoEntry(entryData);
+    return data.cost_exits
+      ? this.createReturnedCostEntry(entryData, data.order_id)
+      : this.createAutoEntry(entryData);
   }
 
   /** {@link postRefundCompleted}, one return of the order at a time. */

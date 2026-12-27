@@ -7,7 +7,9 @@ import { InventorySerialNumbersService } from '../../../inventory/serial-numbers
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
 import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
-import { bookedPartOfReturnedCost } from '../../shared/booked-sale-cost.util';
+import { replacementNoteOf } from '../../shared/booked-sale-cost.util';
+import { addReturnedCosts, returnedTotal, type CostExit } from '../../shared/cost-exit';
+import { returnedLeafCost, returnedParts } from '../../shared/returned-parts.util';
 import {
   OrderStockCommitService,
   soldCostOf,
@@ -477,7 +479,9 @@ export class ReturnDecisionService {
       });
       last_id = row.id;
       if (!moved) continue;
-      this.queueCost(after, order, row.id, 'returned', moved.booked_cost, user_id);
+      this.queueCost(
+        after, order, row.id, 'returned', returnedTotal(moved.exits), user_id, moved.exits,
+      );
       this.queueCost(after, order, row.id, 'delivered', moved.replaced?.total_cost ?? 0, user_id);
       told.push({
         decision_id: row.id,
@@ -535,7 +539,7 @@ export class ReturnDecisionService {
         });
       }
       return {
-        location_id: null, returned_cost: 0, booked_cost: 0, untracked_cost: 0, returned_serials: null,
+        location_id: null, returned_cost: 0, exits: [], untracked_cost: 0, returned_serials: null,
         replaced: null,
       };
     }
@@ -573,7 +577,8 @@ export class ReturnDecisionService {
   /**
    * Lo que devolvió el cliente: vuelve a la venta, queda como dañado o no volvió.
    * `untracked_cost` es el costo que llevaba la venta de lo que vuelve a venderse sin
-   * pasar por el inventario. `booked_cost` es la parte de `returned_cost` que se asienta.
+   * pasar por el inventario. `exits` es la parte de `returned_cost` que se asienta, por la
+   * salida que la sacó.
    */
   private async takeBack(
     tx: Tx,
@@ -588,12 +593,12 @@ export class ReturnDecisionService {
   ): Promise<{
     location_id: number | null;
     returned_cost: number;
-    booked_cost: number;
+    exits: CostExit[];
     untracked_cost: number;
     returned_serials: string | null;
   }> {
     const nothing = {
-      location_id: null, returned_cost: 0, booked_cost: 0, untracked_cost: 0, returned_serials: null,
+      location_id: null, returned_cost: 0, exits: [], untracked_cost: 0, returned_serials: null,
     };
     const sold_cost = input.inventory_action === 'restock' ? soldCostOf(line, input.quantity) : 0;
     if (line.product_id == null) return { ...nothing, untracked_cost: sold_cost };
@@ -606,10 +611,8 @@ export class ReturnDecisionService {
     const text = `Devolución del pedido ${order.order_number}: ${reason}`;
     if (line.products?.product_type === 'prepared' && line.skip_kds !== true) {
       if (!is_restock) return nothing;
-      const cost = await this.takeDishBack(tx, order, line, input.quantity, text, user_id, after);
-      return cost === null
-        ? { ...nothing, untracked_cost: sold_cost }
-        : { ...nothing, returned_cost: cost, booked_cost: cost };
+      const back = await this.takeDishBack(tx, order, line, input.quantity, text, user_id, after);
+      return back === null ? { ...nothing, untracked_cost: sold_cost } : { ...nothing, ...back };
     }
     if (is_restock) await assertComboRestockSupported(tx, line);
     const location_id = input.location_id
@@ -625,11 +628,12 @@ export class ReturnDecisionService {
     const quantity = this.stockUnits(line, input.quantity);
     const returned_serials = await this.takeSerialsBack(tx, line, quantity, input);
     let returned_cost = 0;
-    let booked_cost = 0;
+    const exits: CostExit[] = [];
     let untracked_cost = 0;
     if (is_restock) {
       const units_before = await this.unitsRestockedBefore(tx, line.id);
-      const { moved, cost } = await restockAtSoldCost(tx, this.stockLevels, { order_item_id: line.id }, {
+      const parts = await returnedParts(tx, line, input.quantity);
+      const { moved, cost, costs } = await restockAtSoldCost(tx, this.stockLevels, parts, {
         product_id: line.product_id,
         variant_id: line.product_variant_id ?? undefined,
         location_id,
@@ -641,6 +645,7 @@ export class ReturnDecisionService {
         afterCommit: after.stock,
       });
       returned_cost = cost;
+      addReturnedCosts(exits, parts.map((part) => part.exit), costs);
       if (!moved?.stock_level) untracked_cost = sold_cost;
       // Las adiciones vuelven con el producto: su costo también.
       returned_cost += await restockStockLineAddons(tx, this.stockLevels, {
@@ -650,11 +655,8 @@ export class ReturnDecisionService {
         reason: text,
         source_module: 'return_decision',
         user_id,
-        at_sold_cost: true,
+        returned: { parts, exits },
         afterCommit: after.stock,
-      });
-      booked_cost = await bookedPartOfReturnedCost(tx, line, {
-        units: input.quantity, units_before, cost: returned_cost,
       });
     } else if (line.inventory_committed === true) {
       await this.stockLevels.recordDamagedReturn(
@@ -669,7 +671,7 @@ export class ReturnDecisionService {
         tx,
       );
     }
-    return { location_id, returned_cost, booked_cost, untracked_cost, returned_serials };
+    return { location_id, returned_cost, exits, untracked_cost, returned_serials };
   }
 
   /**
@@ -684,17 +686,19 @@ export class ReturnDecisionService {
     reason: string,
     user_id: number,
     after: AfterCommit,
-  ): Promise<number | null> {
+  ): Promise<{ returned_cost: number; exits: CostExit[] } | null> {
     const leaves = await this.stockCommit.consumedByLine(line, tx);
     if (leaves.length === 0) return null;
     const before = await this.unitsRestockedBefore(tx, line.id);
+    const parts = await returnedParts(tx, line, units);
+    const exits: CostExit[] = [];
     const sold = Number(line.quantity);
-    let total = 0;
+    let returned_cost = 0;
     for (const leaf of leaves) {
       const share = (count: number) => Math.round((leaf.quantity * count) / sold);
       const quantity = share(Math.min(sold, before + units)) - share(before);
       if (quantity <= 0) continue;
-      const unit_cost = leaf.unit_cost ?? 0;
+      const { unit_cost, by_part } = await returnedLeafCost(tx, parts, leaf, leaf.unit_cost ?? 0);
       const location_id = await this.stockLevels.getDefaultLocationForProduct(
         leaf.product_id, leaf.product_variant_id ?? undefined, tx,
       );
@@ -727,9 +731,10 @@ export class ReturnDecisionService {
           received_at: new Date(),
         },
       });
-      total += quantity * unit_cost;
+      returned_cost += quantity * unit_cost;
+      addReturnedCosts(exits, parts.map((part) => part.exit), by_part.map((cost) => cost * quantity));
     }
-    return total;
+    return { returned_cost, exits };
   }
 
   /** El serial que volvió deja de ser del cliente. */
@@ -841,7 +846,7 @@ export class ReturnDecisionService {
         units,
         {
           store_id: order.store_id,
-          reason: `Reposición sin cobro del pedido ${order.order_number}`,
+          reason: replacementNoteOf(order.order_number),
           user_id: opts.user_id,
           serial_ids: opts.serial_ids,
           afterCommit: opts.after.stock,
@@ -1036,10 +1041,12 @@ export class ReturnDecisionService {
     movement: ReturnDecisionCostEvent['movement'],
     total_cost: number,
     user_id: number,
+    cost_exits?: CostExit[],
   ): void {
     if (total_cost <= 0) return;
     after.costs.push({
       decision_id, movement, total_cost, user_id,
+      ...(cost_exits ? { cost_exits } : {}),
       occurred_at: new Date(),
       order_number: order.order_number,
       organization_id: order.stores.organization_id,

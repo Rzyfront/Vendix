@@ -26,29 +26,33 @@ import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveLineStockUnits } from '../../products/services/packaging.util';
 import { loadComboLeaves } from '../../inventory/shared/helpers/combo-availability.helper';
-import { restockAtSoldCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
-import { bookedPartOfReturnedCost } from '../../orders/shared/booked-sale-cost.util';
-import { restockedDecisionUnits } from '../../kitchen-fire/addon-return';
-import { REFUND_LEDGER_STATES } from '../../orders/order-flow/services/refund-calculation.service';
+import {
+  restockAtSoldCost,
+  type SoldLot,
+} from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import { deliveryNoteOf } from '../../orders/shared/booked-sale-cost.util';
+import {
+  addReturnedCost,
+  addReturnedCosts,
+  returnedTotal,
+  type CostExit,
+  type ExitRef,
+} from '../../orders/shared/cost-exit';
+import {
+  leftWithNote,
+  returnedParts,
+  type ReturnedLine,
+  type ReturnedPart,
+} from '../../orders/shared/returned-parts.util';
 import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
 import { claimDeliveryRows } from '../../inventory/shared/helpers/stock-lock.helper';
 
 /** Líneas por transacción al recibir: acota cuánto duran tomadas las filas. */
 const RECEIVE_BATCH_LINES = 50;
 
-/** Nota de los movimientos con que sale una remisión. */
-const deliveryNoteOf = (dispatch_note_id: number): string =>
-  `Despacho remisión #${dispatch_note_id}`;
-
 /** Nota de los movimientos con que vuelve una devolución de cliente. */
 const returnNoteOf = (dispatch_note_id: number): string =>
   `Customer return remisión #${dispatch_note_id}`;
-
-/** Movimientos con que salió una remisión. Un combo agrega su nombre después de la nota. */
-function leftWithNote(dispatch_note_id: number): Prisma.inventory_transactionsWhereInput {
-  const note = deliveryNoteOf(dispatch_note_id);
-  return { OR: [{ notes: note }, { notes: { startsWith: `${note} ` } }] };
-}
 
 /** Dónde buscar los movimientos de una remisión: la nota no tiene índice (QUI-1396). */
 interface NoteWindow {
@@ -63,20 +67,12 @@ interface StockMove {
   product_variant_id: number | null;
   quantity: number;
   /** Línea del pedido de la que salió. */
-  order_line: { id: number; quantity: number; addons_consumed_at: Date | null } | null;
+  order_line: ReturnedLine | null;
 }
 
-/**
- * QUI-1419 — movimientos con que salió lo que ahora vuelve: los de su línea del pedido o,
- * si la remisión no tiene pedido, los de esa remisión.
- */
-function soldWith(
-  order_item_id: number | null,
-  related_dispatch_id: number | null | undefined,
-): Prisma.inventory_transactionsWhereInput {
-  if (order_item_id != null) return { order_item_id };
-  if (related_dispatch_id == null) return { id: { in: [] } };
-  return leftWithNote(related_dispatch_id);
+/** QUI-1419 — unidades que vuelven de una misma salida. `exit` null: salió sin asiento. */
+interface ReturnedLot extends SoldLot {
+  exit: ExitRef | null;
 }
 
 interface DispatchNoteEvent {
@@ -979,17 +975,18 @@ export class DispatchNoteEventsListener {
   }
 
   /**
-   * QUI-1419 — parte (0 a 1) del costo de cada movimiento que Contabilidad tiene como
-   * costo de venta. Lo que sacó la remisión `note_id` siempre llevó su asiento; lo demás
-   * se mira por línea del pedido: lo entregado ítem por ítem salió sin él. `window`
-   * acota la búsqueda por nota.
+   * QUI-1419 — de qué salidas es lo que vuelve con cada movimiento. `note_id`: la remisión
+   * que se devuelve o se anula. Lo que ella no sacó, y lo que se repuso después, se mira por
+   * la línea del pedido. `window` acota la búsqueda por nota.
    */
-  private async bookedShares(
+  private async returnedLots(
     db: Prisma.TransactionClient,
     note_id: number | null | undefined,
     moves: StockMove[],
     window: NoteWindow,
-  ): Promise<Array<{ left_with_note: boolean; share: number }>> {
+    /** Se anula la entrega misma: lo que ella sacó es suyo. */
+    voids_delivery = false,
+  ): Promise<ReturnedLot[][]> {
     const left =
       note_id == null || moves.length === 0
         ? []
@@ -1002,10 +999,10 @@ export class DispatchNoteEventsListener {
             },
             select: { product_id: true, product_variant_id: true, order_item_id: true },
           });
-    const by_line = new Map<number, number>();
-    const result: Array<{ left_with_note: boolean; share: number }> = [];
+    const by_line = new Map<number, ReturnedPart[]>();
+    const result: ReturnedLot[][] = [];
     for (const { item, product_id, product_variant_id, order_line: line } of moves) {
-      const left_with_note = left.some(
+      const by_note = left.filter(
         (row) =>
           row.product_id === product_id &&
           (row.product_variant_id ?? null) === product_variant_id &&
@@ -1015,87 +1012,86 @@ export class DispatchNoteEventsListener {
             row.order_item_id == null ||
             row.order_item_id === line.id),
       );
-      if (left_with_note || line == null) {
-        result.push({ left_with_note, share: 1 });
+      const is_of_note =
+        line == null ||
+        (by_note.length > 0 &&
+          (voids_delivery || !by_note.some((row) => row.order_item_id === line.id)));
+      if (is_of_note) {
+        result.push([
+          note_id == null
+            ? { units: 1, sold: { id: { in: [] } }, exit: {} }
+            : {
+                units: 1,
+                sold: { ...window, ...leftWithNote(note_id) },
+                exit: { dispatch_note_id: note_id },
+              },
+        ]);
         continue;
       }
-      let share = by_line.get(line.id);
-      if (share === undefined) {
+      let parts = by_line.get(line.id);
+      if (!parts) {
         // Un combo mueve varios productos por línea de la remisión: se cuenta una vez.
         const items = new Set(
           moves.filter((other) => other.order_line?.id === line.id).map((other) => other.item),
         );
-        const refunded = await db.refund_items.findMany({
-          where: {
-            order_item_id: line.id,
-            inventory_action: 'restock',
-            refunds: { state: { in: REFUND_LEDGER_STATES } },
-          },
-          select: { quantity: true },
-        });
-        share = await bookedPartOfReturnedCost(db, line, {
-          units: [...items].reduce((sum, item) => sum + Number(item.dispatched_quantity), 0),
-          units_before:
-            refunded.reduce((sum, row) => sum + Number(row.quantity), 0) +
-            (await restockedDecisionUnits(db, line.id, REFUND_LEDGER_STATES)),
-          cost: 1,
-        });
-        by_line.set(line.id, share);
+        const units = [...items].reduce((sum, row) => sum + Number(row.dispatched_quantity), 0);
+        parts = await returnedParts(db, line, units);
+        by_line.set(line.id, parts);
       }
-      result.push({ left_with_note, share });
+      result.push(parts);
     }
     return result;
   }
 
-  /**
-   * QUI-1419 — por producto, la parte contabilizada de una devolución de cliente ya
-   * recibida: sus movimientos no dicen de qué línea del pedido son.
-   */
-  private async bookedShareByProduct(
-    dispatch_note: any,
-  ): Promise<(row: { product_id: number; product_variant_id: number | null }) => number> {
-    const db = this.prisma.withoutScope() as unknown as Prisma.TransactionClient;
-    const moves = (await this.resolveStockMoves(dispatch_note)).filter(
-      ({ item }) => item.return_disposition !== 'discard',
-    );
-    const shares = await this.bookedShares(
-      db,
-      dispatch_note.related_dispatch_id,
-      moves,
-      await this.relatedNoteWindow(dispatch_note),
-    );
-    return (row) => {
-      let units = 0;
-      let booked = 0;
-      moves.forEach((move, index) => {
-        if (
-          move.product_id !== row.product_id ||
-          move.product_variant_id !== (row.product_variant_id ?? null)
-        ) {
-          return;
-        }
-        units += move.quantity;
-        booked += move.quantity * shares[index].share;
-      });
-      return units > 0 ? booked / units : 1;
-    };
-  }
-
-  /** Costo por contabilizar de una devolución cuyo inventario ya había entrado. */
-  private async bookedCostOfReturn(dispatch_note: any): Promise<number> {
-    const rows = await this.prisma.withoutScope().inventory_transactions.findMany({
+  /** Movimientos con que entró una devolución de cliente ya recibida. */
+  private async receivedReturnRows(dispatch_note: any) {
+    return this.prisma.withoutScope().inventory_transactions.findMany({
       where: {
         ...(await this.movementsOfNoteWindow(dispatch_note)),
         notes: returnNoteOf(dispatch_note.id),
       },
       select: { product_id: true, product_variant_id: true, total_cost: true },
     });
-    if (rows.length === 0) return 0;
-    const shareOf = await this.bookedShareByProduct(dispatch_note);
-    return rows.reduce(
-      (sum, row) => sum + Math.abs(Number(row.total_cost ?? 0)) * shareOf(row),
-      0,
+  }
+
+  /** Costo por contabilizar de una devolución cuyo inventario ya había entrado. */
+  private async receivedReturnExits(dispatch_note: any): Promise<CostExit[]> {
+    const exits: CostExit[] = [];
+    const rows = await this.receivedReturnRows(dispatch_note);
+    if (rows.length === 0) return exits;
+    // Sus movimientos no dicen de qué línea del pedido son: se reparten por producto.
+    const moves = (await this.resolveStockMoves(dispatch_note)).filter(
+      ({ item }) => item.return_disposition !== 'discard',
     );
+    const note_id: number | null = dispatch_note.related_dispatch_id ?? null;
+    const lots = await this.returnedLots(
+      this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
+      note_id,
+      moves,
+      await this.relatedNoteWindow(dispatch_note),
+    );
+    for (const row of rows) {
+      const cost = Math.abs(Number(row.total_cost ?? 0));
+      const same = moves.flatMap((move, index) =>
+        move.product_id === row.product_id &&
+        move.product_variant_id === (row.product_variant_id ?? null)
+          ? [{ quantity: move.quantity, lots: lots[index] }]
+          : [],
+      );
+      const units = same.reduce((sum, move) => sum + move.quantity, 0);
+      if (units === 0) {
+        addReturnedCost(exits, note_id == null ? {} : { dispatch_note_id: note_id }, cost);
+      }
+      for (const move of same) {
+        const lot_units = move.lots.reduce((sum, lot) => sum + lot.units, 0);
+        addReturnedCosts(
+          exits,
+          move.lots.map((lot) => lot.exit),
+          move.lots.map((lot) => (cost * move.quantity * lot.units) / (units * lot_units)),
+        );
+      }
+    }
+    return exits;
   }
 
   private async bookReceivedCost(
@@ -1105,9 +1101,10 @@ export class DispatchNoteEventsListener {
       store_id: number;
       subtype: string;
     },
-    total_cost: number,
+    cost_exits: CostExit[],
     occurred_at: Date,
   ): Promise<void> {
+    const total_cost = returnedTotal(cost_exits);
     if (!(total_cost > 0)) return;
     const organization_id = await this.resolveOrgId(dispatch_note.store_id);
     if (!organization_id) return;
@@ -1118,6 +1115,7 @@ export class DispatchNoteEventsListener {
       store_id: dispatch_note.store_id,
       subtype: dispatch_note.subtype,
       total_cost,
+      cost_exits,
       occurred_at,
       user_id: RequestContextService.getUserId() ?? undefined,
     });
@@ -1325,7 +1323,7 @@ export class DispatchNoteEventsListener {
         if (dispatch_note.subtype === 'customer_return') {
           await this.bookReceivedCost(
             dispatch_note,
-            await this.bookedCostOfReturn(dispatch_note),
+            await this.receivedReturnExits(dispatch_note),
             // El día en que entró la mercancía, no el de este segundo intento.
             existingMovement.created_at ?? new Date(),
           );
@@ -1356,6 +1354,7 @@ export class DispatchNoteEventsListener {
       // cada updateStock). Alimenta el asiento contable para que el valor del
       // asiento iguale exactamente el movimiento de inventario.
       let receivedCost = 0;
+      let returnedExits: CostExit[] | undefined;
 
       if (subtype === 'purchase_receipt') {
         if (dispatch_note.purchase_order_id != null) {
@@ -1442,11 +1441,12 @@ export class DispatchNoteEventsListener {
         // Un fallo aquí deja la devolución `confirmed` y reintentable: marcarla
         // recibida sin mover el stock perdía esas unidades (QUI-1376).
         mustSucceed = true;
-        receivedCost = await this.restockCustomerReturn(
+        returnedExits = await this.restockCustomerReturn(
           dispatch_note,
           resolveLocationId,
           userId ?? undefined,
         );
+        receivedCost = returnedTotal(returnedExits);
       } else {
         this.logger.warn(
           `[received] Dispatch note #${event.dispatch_number}: unhandled subtype '${subtype}' — no stock movement`,
@@ -1494,6 +1494,7 @@ export class DispatchNoteEventsListener {
             store_id: dispatch_note.store_id,
             subtype,
             total_cost: receivedCost,
+            ...(returnedExits ? { cost_exits: returnedExits } : {}),
             occurred_at: new Date(),
             user_id: userId ?? undefined,
             supplier,
@@ -1822,20 +1823,27 @@ export class DispatchNoteEventsListener {
           }))
         : await this.resolveStockMoves(dispatch_note);
 
-    // QUI-1419 — en los libros solo se reversa el costo que esta remisión, o la venta de
-    // esa línea, sí cargó.
-    const restocksDelivery = direction === 'outbound' && subtype !== 'transfer_out';
+    // QUI-1419 — anular una entrega regresa el costo de la salida que sacó cada línea: esta
+    // remisión u otra. Anular una devolución deshace lo que su recepción cargó.
     const window = await this.movementsOfNoteWindow(dispatch_note);
-    const deliveredShares = restocksDelivery
-      ? await this.bookedShares(
-          this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
-          id,
-          stockMoves,
-          window,
-        )
-      : null;
-    const returnedShareOf =
-      subtype === 'customer_return' ? await this.bookedShareByProduct(dispatch_note) : null;
+    const deliveredLots =
+      direction === 'outbound' && subtype !== 'transfer_out'
+        ? await this.returnedLots(
+            this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
+            id,
+            stockMoves,
+            window,
+            true,
+          )
+        : null;
+    const voidedExits: CostExit[] = [];
+    const received_cost =
+      subtype === 'customer_return'
+        ? (await this.receivedReturnRows(dispatch_note)).reduce(
+            (sum, row) => sum + Math.abs(Number(row.total_cost ?? 0)),
+            0,
+          )
+        : 0;
 
     let reversedLines = 0;
     let reversedCost = 0;
@@ -1845,23 +1853,20 @@ export class DispatchNoteEventsListener {
       if (!location_id) continue;
       if (!qty || qty <= 0) continue;
 
-      if (deliveredShares) {
+      if (deliveredLots) {
         // customer_delivery → reingreso vendible, al costo con el que salió (QUI-1419).
-        const { left_with_note, share } = deliveredShares[index];
+        const lots = deliveredLots[index];
         try {
-          const cost = await this.restockVoidedDelivery(
-            left_with_note ? { ...window, ...leftWithNote(id) } : soldWith(move.order_line?.id ?? null, null),
-            {
-              product_id,
-              variant_id: product_variant_id ?? undefined,
-              location_id,
-              quantity_change: qty,
-              reason,
-              user_id: userId ?? undefined,
-              create_movement: true,
-            },
-          );
-          reversedCost += cost * share;
+          const costs = await this.restockVoidedDelivery(lots, {
+            product_id,
+            variant_id: product_variant_id ?? undefined,
+            location_id,
+            quantity_change: qty,
+            reason,
+            user_id: userId ?? undefined,
+            create_movement: true,
+          });
+          addReturnedCosts(voidedExits, lots.map((lot) => lot.exit), costs);
           reversedLines++;
         } catch (err: any) {
           this.logger.error(
@@ -1919,8 +1924,7 @@ export class DispatchNoteEventsListener {
 
       try {
         const r = await this.stockLevelManager.updateStock(params);
-        reversedCost +=
-          Number(r.cost_snapshot?.total_cost || 0) * (returnedShareOf?.(move) ?? 1);
+        reversedCost += Number(r.cost_snapshot?.total_cost || 0);
         reversedLines++;
       } catch (err: any) {
         this.logger.error(
@@ -1928,6 +1932,8 @@ export class DispatchNoteEventsListener {
         );
       }
     }
+
+    if (deliveredLots) reversedCost = returnedTotal(voidedExits);
 
     this.logger.log(
       `[voided] Remisión #${dispatch_number}: stock revertido (${direction}/${subtype}) — ${reversedLines} línea(s)`,
@@ -1981,6 +1987,8 @@ export class DispatchNoteEventsListener {
           direction,
           subtype,
           total_cost: reversedCost,
+          ...(deliveredLots ? { cost_exits: voidedExits } : {}),
+          ...(received_cost > 0 ? { received_cost } : {}),
           occurred_at: dispatch_note.voided_at ?? new Date(),
           user_id: userId ?? undefined,
           supplier,
@@ -1989,14 +1997,14 @@ export class DispatchNoteEventsListener {
     }
   }
 
-  /** Una línea de una remisión anulada vuelve a la bodega. Devuelve el costo que regresó. */
+  /** Una línea de una remisión anulada vuelve a la bodega. Devuelve el costo de cada salida. */
   private async restockVoidedDelivery(
-    sold: Prisma.inventory_transactionsWhereInput,
+    lots: readonly SoldLot[],
     params: Parameters<typeof restockAtSoldCost>[3],
-  ): Promise<number> {
+  ): Promise<number[]> {
     const afterCommit: Array<() => void> = [];
-    const { cost } = await this.prisma.$transaction((tx) =>
-      restockAtSoldCost(tx as Prisma.TransactionClient, this.stockLevelManager, sold, {
+    const { costs } = await this.prisma.$transaction((tx) =>
+      restockAtSoldCost(tx as Prisma.TransactionClient, this.stockLevelManager, lots, {
         ...params,
         afterCommit,
       }),
@@ -2010,7 +2018,7 @@ export class DispatchNoteEventsListener {
         );
       }
     }
-    return cost;
+    return costs;
   }
 
   /**
@@ -2241,14 +2249,9 @@ export class DispatchNoteEventsListener {
       });
       order_id = related?.order_id ?? null;
     }
-    const orderLines: Array<{
-      id: number;
-      product_id: number | null;
-      product_variant_id: number | null;
-      quantity: number;
-      stock_units_consumed: number | null;
-      addons_consumed_at: Date | null;
-    }> = order_id
+    const orderLines: Array<
+      ReturnedLine & { quantity: number; stock_units_consumed: number | null }
+    > = order_id
       ? await db.order_items.findMany({
           where: { order_id },
           select: {
@@ -2257,7 +2260,9 @@ export class DispatchNoteEventsListener {
             product_variant_id: true,
             quantity: true,
             stock_units_consumed: true,
+            order_id: true,
             addons_consumed_at: true,
+            fulfillment_destination: true,
           },
         })
       : [];
@@ -2415,45 +2420,46 @@ export class DispatchNoteEventsListener {
   /**
    * Puts a customer return back in stock: all of its lines and serials or none.
    * Lines marked `discard` (damaged goods, QUI-1127) stay OUT: they already
-   * left with the original delivery. Returns the cost that came back and had been
-   * booked as cost of sales.
+   * left with the original delivery. Returns the cost that came back, by the exit
+   * that took it out.
    */
   private async restockCustomerReturn(
     dispatch_note: any,
     resolveLocationId: (item: { location_id: number | null }) => number | null,
     user_id: number | undefined,
-  ): Promise<number> {
-    const moves = await this.resolveStockMoves(dispatch_note);
+  ): Promise<CostExit[]> {
+    const moves = (await this.resolveStockMoves(dispatch_note)).filter((move) => {
+      if (move.item.return_disposition === 'discard') {
+        this.logger.log(
+          `[received] Dispatch note #${dispatch_note.dispatch_number}: product ${move.product_id} discarded (${move.item.disposition_reason ?? 'no reason'}) — not restocked`,
+        );
+        return false;
+      }
+      return !!resolveLocationId(move.item) && move.quantity > 0;
+    });
     const afterCommit: Array<() => void> = [];
-    const restocked: Array<{ move: StockMove; cost: number }> = [];
-    let cost = 0;
+    const exits: CostExit[] = [];
     const window = await this.relatedNoteWindow(dispatch_note);
     await this.prisma.$transaction(async (tx) => {
+      // QUI-1419 — vuelve al costo con el que salió, no al de hoy.
+      const lots = await this.returnedLots(
+        tx as Prisma.TransactionClient,
+        dispatch_note.related_dispatch_id,
+        moves,
+        window,
+      );
       // QUI-1396 — una tanda: los datos de referencia se leen una vez y todo se
       // escribe antes de los seriales, en esta misma transacción.
       await runStockBatch(tx, async () => {
-        for (const move of moves) {
-          const { item } = move;
-          if (item.return_disposition === 'discard') {
-            this.logger.log(
-              `[received] Dispatch note #${dispatch_note.dispatch_number}: product ${move.product_id} discarded (${item.disposition_reason ?? 'no reason'}) — not restocked`,
-            );
-            continue;
-          }
-          const location_id = resolveLocationId(item);
-          if (!location_id || !(move.quantity > 0)) continue;
-          // QUI-1419 — vuelve al costo con el que salió, no al de hoy.
-          const back = await restockAtSoldCost(
+        for (const [index, move] of moves.entries()) {
+          const { costs } = await restockAtSoldCost(
             tx as Prisma.TransactionClient,
             this.stockLevelManager,
-            {
-              ...window,
-              ...soldWith(move.order_line?.id ?? null, dispatch_note.related_dispatch_id),
-            },
+            lots[index],
             {
               product_id: move.product_id,
               variant_id: move.product_variant_id ?? undefined,
-              location_id,
+              location_id: resolveLocationId(move.item)!,
               quantity_change: move.quantity,
               reason: returnNoteOf(dispatch_note.id),
               user_id,
@@ -2461,16 +2467,9 @@ export class DispatchNoteEventsListener {
               afterCommit,
             },
           );
-          if (back.cost > 0) restocked.push({ move, cost: back.cost });
+          addReturnedCosts(exits, lots[index].map((lot) => lot.exit), costs);
         }
       });
-      const shares = await this.bookedShares(
-        tx as Prisma.TransactionClient,
-        dispatch_note.related_dispatch_id,
-        restocked.map(({ move }) => move),
-        window,
-      );
-      cost = restocked.reduce((sum, back, index) => sum + back.cost * shares[index].share, 0);
       await this.settleReturnedSerials(
         dispatch_note.dispatch_note_items ?? [],
         tx as Prisma.TransactionClient,
@@ -2485,7 +2484,7 @@ export class DispatchNoteEventsListener {
         );
       }
     }
-    return cost;
+    return exits;
   }
 
   /**

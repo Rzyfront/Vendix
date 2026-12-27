@@ -2,6 +2,7 @@ import {
   ORDER_ITEM_RESTOCK_COST_EVENT,
   REFUND_RESTOCK_COST_EVENT,
 } from '../../orders/shared/refund-restock-cost.event';
+import type { CostExit } from '../../orders/shared/cost-exit';
 import { AccountingEventsListener } from './accounting-events.listener';
 import { AutoEntryService } from './auto-entry.service';
 
@@ -14,44 +15,52 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
     restocked_at: new Date('2026-12-01T02:00:00.000Z'),
   };
 
+  type Entry = [source_type: string, source_id: number, amount: number];
+  const SALE: Entry[] = [['order.completed', 8, 100000]];
+  const DELIVERY = { id: 70, subtype: 'customer_delivery' };
+  const RETURNED = { id: 90, subtype: 'customer_return' };
+
+  /** Pedido 8: líneas 801 y 802, con las reposiciones 55 y 56 y los reembolsos 30 y 31. */
   function build(
     books: {
-      entry?: object | null; pending?: object | null; plan?: boolean; replacements?: object[];
-      note?: object; return_notes?: object[];
+      entries?: Entry[]; tray?: Entry[]; plan?: boolean; note?: object; notes?: object[]; productions?: object[];
     } = {},
   ) {
     const service = Object.create(AutoEntryService.prototype);
     const lock = jest.fn().mockResolvedValue(1);
+    const rows = (entries: Entry[]) =>
+      jest.fn(async ({ where }: any) =>
+        entries
+          .filter(([type, id]) =>
+            where.OR.some((s: any) => s.source_type === type && s.source_id.in.includes(id)),
+          )
+          .map(([source_type, source_id, amount]) => ({
+            source_type, source_id, total_debit: String(amount),
+            event_payload: {
+              lines: [{ debit_amount: amount, credit_amount: 0 }, { debit_amount: 0, credit_amount: amount }],
+            },
+          })),
+      );
     const db = {
       dispatch_notes: {
         findFirst: jest.fn().mockResolvedValue(books.note ?? null),
-        // Las de la venta, o las devoluciones de cliente del pedido.
-        findMany: jest.fn(async ({ where }: any) =>
-          where.subtype === 'customer_return' || where.id ? (books.return_notes ?? []) : [{ id: 70 }],
-        ),
+        findMany: jest.fn().mockResolvedValue(books.notes ?? [DELIVERY]),
       },
       order_items: {
-        // Ninguna de las dos es un plato de cocina.
-        findMany: jest.fn(async ({ where }: any) =>
-          where.inventory_consumed_at_fire
-            ? []
-            : [
-                { id: 801, product_id: 1, product_variant_id: null },
-                { id: 802, product_id: 2, product_variant_id: null },
-              ],
-        ),
+        // Ninguna es un plato de cocina.
+        findMany: jest.fn().mockResolvedValue([
+          { id: 801, product_id: 1, product_variant_id: null, inventory_consumed_at_fire: false },
+          { id: 802, product_id: 2, product_variant_id: null, inventory_consumed_at_fire: false },
+        ]),
       },
-      production_orders: { findMany: jest.fn().mockResolvedValue([]) },
-      refund_items: { findMany: jest.fn().mockResolvedValue([{ refund_id: 31, order_item_id: 801 }]) },
-      order_return_decisions: { findMany: jest.fn().mockResolvedValue(books.replacements ?? []) },
-      accounting_entries: {
-        findFirst: jest.fn().mockResolvedValue(books.entry === undefined ? { id: 1 } : books.entry),
-        findMany: jest.fn().mockResolvedValue([]),
+      production_orders: { findMany: jest.fn().mockResolvedValue(books.productions ?? []) },
+      refunds: {
+        findFirst: jest.fn().mockResolvedValue({ order_id: 8 }),
+        findMany: jest.fn().mockResolvedValue([{ id: 30 }, { id: 31 }]),
       },
-      accounting_entry_failures: {
-        findFirst: jest.fn().mockResolvedValue(books.pending ?? null),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
+      order_return_decisions: { findMany: jest.fn().mockResolvedValue([{ id: 55 }, { id: 56 }]) },
+      accounting_entries: { findMany: rows(books.entries ?? SALE) },
+      accounting_entry_failures: { findMany: rows(books.tray ?? []) },
     };
     Object.assign(service, {
       prisma: {
@@ -68,55 +77,22 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
         async (_org: number, key: string, _text: string, debit_amount: number, credit_amount: number) => ({ key, debit_amount, credit_amount }),
       ),
       createAutoEntry: jest.fn(async (entry: object) => entry),
+      postAutoEntry: jest.fn(async (entry: object) => entry),
     });
     return { service, db, lock };
   }
 
-  type Entry = [source_type: string, source_id: number, amount: number];
-  type Table = 'accounting_entries' | 'accounting_entry_failures';
-
-  /** La reposición 55 es de la línea 801; la 56, de la 802. */
-  function onlyReplacement(
-    entries: Entry[],
-    opts: {
-      table?: Table;
-      refund_items?: Array<[refund_id: number, order_item_id: number]>;
-      note?: object;
-      return_notes?: object[];
-    } = {},
-  ) {
-    const built = build({
-      entry: null,
-      note: opts.note,
-      return_notes: opts.return_notes,
-      replacements: [{ id: 55, order_item_id: 801 }, { id: 56, order_item_id: 802 }],
-    });
-    const { db } = built;
-    db.refund_items.findMany.mockResolvedValue(
-      (opts.refund_items ?? [[31, 801]]).map(([refund_id, order_item_id]) => ({ refund_id, order_item_id })),
-    );
-    db[opts.table ?? 'accounting_entries'].findMany.mockImplementation(async ({ where }: any) =>
-      entries
-        .filter(([type, id]) =>
-          where.OR.some(
-            (s: any) =>
-              (s.source_type.in ?? [s.source_type]).includes(type) && s.source_id.in.includes(id),
-          ),
-        )
-        .map(([source_type, source_id, amount]) => ({
-          source_type,
-          source_id,
-          total_debit: String(amount),
-          event_payload: {
-            lines: [{ debit_amount: amount, credit_amount: 0 }, { debit_amount: 0, credit_amount: amount }],
-          },
-        })),
-    );
-    return built;
-  }
+  const amount = (value: number) => ({
+    lines: [{ debit_amount: value, credit_amount: 0 }, { debit_amount: 0, credit_amount: value }],
+  });
+  /** El reembolso, con las salidas de lo que volvió. */
+  const refundOf = (...cost_exits: CostExit[]) => ({
+    ...EVENT, cost_exits, total_cost: cost_exits.reduce((sum, exit) => sum + exit.cost, 0),
+  });
+  const replacement = (cost = 3000, decision_id = 55): CostExit => ({ decision_id, cost });
 
   it('débito al inventario y crédito al costo, uno por reembolso', async () => {
-    const { service, db } = build();
+    const { service } = build();
     expect(await service.onRefundRestocked(EVENT)).toMatchObject({
       source_type: 'refund.restocked',
       source_id: 31,
@@ -126,13 +102,6 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
         { key: 'dispatch_note.return.cogs', debit_amount: 0, credit_amount: 3000 },
       ],
     });
-    // El costo de la venta pudo entrar por la orden o por su remisión.
-    expect(db.accounting_entries.findFirst.mock.calls[0][0].where.OR).toEqual(
-      expect.arrayContaining([
-        { source_type: 'order.completed', source_id: 8 },
-        { source_type: 'dispatch_note.delivered', source_id: { in: [70] } },
-      ]),
-    );
   });
 
   it('va el día de la devolución en hora de la tienda, aunque entre después', async () => {
@@ -140,7 +109,7 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
     const { service } = build();
     expect(await service.onRefundRestocked(EVENT)).toMatchObject({ entry_date: NOV_30 });
     // Lo que espera en la bandeja guarda esa misma fecha para el reintento.
-    const waiting = build({ entry: null }).service;
+    const waiting = build({ entries: [] }).service;
     await waiting.onRefundRestocked(EVENT);
     expect(waiting.entry_failure_service.recordSkip).toHaveBeenCalledWith(
       expect.objectContaining({ event_payload: expect.objectContaining({ entry_date: NOV_30 }) }),
@@ -177,7 +146,7 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
   });
 
   it('si el costo de la venta nunca se contabilizó, no lo resta y deja constancia', async () => {
-    const { service } = build({ entry: null });
+    const { service } = build({ entries: [] });
     expect(await service.onRefundRestocked(EVENT)).toBeNull();
     expect(service.createAutoEntry).not.toHaveBeenCalled();
     expect(service.entry_failure_service.recordSkip).toHaveBeenCalledWith(
@@ -185,30 +154,66 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
     );
   });
 
-  describe('la venta no tiene asiento de costo, pero su reposición sí', () => {
-    const amount = (value: number) => ({
-      lines: [{ debit_amount: value, credit_amount: 0 }, { debit_amount: 0, credit_amount: value }],
-    });
-
-    it.each(['accounting_entries', 'accounting_entry_failures'] as const)(
-      'devuelve el costo de la reposición (%s)',
-      async (table) => {
-        const { service } = onlyReplacement([['return_decision.delivered', 55, 3000]], { table });
-        expect(await service.onRefundRestocked(EVENT)).toMatchObject({
-          source_type: 'refund.restocked', ...amount(3000),
+  /**
+   * Como contador, quiero que cada unidad que vuelve regrese el costo de la salida que la
+   * sacó, y solo si ese costo está en los libros, para que el inventario valga lo de la bodega.
+   */
+  describe('regresa el costo de la salida que sacó cada unidad', () => {
+    it.each([['más barata', 400], ['más cara', 900]])(
+      'una reposición %s que la venta: el de la reposición',
+      async (_case, cost) => {
+        const { service } = build({
+          entries: [['order.completed', 8, 600], ['return_decision.delivered', 55, cost]],
         });
-        expect(service.entry_failure_service.recordSkip).not.toHaveBeenCalled();
+        expect(await service.onRefundRestocked(refundOf(replacement(cost)))).toMatchObject(amount(cost));
+        // Si la reposición no se contabilizó, la venta no le presta su costo.
+        const unbooked = build();
+        expect(await unbooked.service.onRefundRestocked(refundOf(replacement(cost)))).toBeNull();
       },
     );
 
-    it('nunca devuelve más de lo que cargó la reposición', async () => {
-      const { service } = onlyReplacement([['return_decision.delivered', 55, 3000]]);
-      expect(await service.onRefundRestocked({ ...EVENT, total_cost: 6000 })).toMatchObject(amount(3000));
+    it('una unidad de la venta y otra repuesta: cada una por lo suyo', async () => {
+      const event = refundOf({ order_item_id: 801, cost: 600 }, replacement(900));
+      const both = build({ entries: [['order.completed', 8, 600], ['return_decision.delivered', 55, 900]] });
+      expect(await both.service.onRefundRestocked(event)).toMatchObject(amount(1500));
+      const only_sale = build({ entries: [['order.completed', 8, 600]] });
+      expect(await only_sale.service.onRefundRestocked(event)).toMatchObject(amount(600));
     });
 
-    it('no cuenta la reposición de una línea que no volvió', async () => {
-      const { service } = onlyReplacement([['return_decision.delivered', 56, 3000]]);
-      expect(await service.onRefundRestocked(EVENT)).toBeNull();
+    it.each([[70, 71], [71, 70]])(
+      'dos remisiones y solo la %d en los libros: lo que sacó la %d no regresa costo',
+      async (booked, unbooked) => {
+        const { service } = build({
+          notes: [DELIVERY, { ...DELIVERY, id: 71 }],
+          entries: [['dispatch_note.delivered', booked, 5000]],
+        });
+        expect(await service.onRefundRestocked(refundOf({ dispatch_note_id: unbooked, cost: 3000 }))).toBeNull();
+        expect(await service.onRefundRestocked(refundOf({ dispatch_note_id: booked, cost: 3000 })))
+          .toMatchObject(amount(3000));
+      },
+    );
+
+    it('lo fabricado para la venta: el de su orden de producción', async () => {
+      const exit = { order_item_id: 801, by_production: true, cost: 3000 };
+      const productions = [{ id: 100, product_id: 1, product_variant_id: null }];
+      const booked = build({ productions, entries: [['production.sale_cogs', 100, 3000]] });
+      expect(await booked.service.onRefundRestocked(refundOf(exit))).toMatchObject(amount(3000));
+      const { service } = build({ productions });
+      expect(await service.onRefundRestocked(refundOf(exit))).toBeNull();
+    });
+
+    it('el costo de la reposición también cuenta si espera en la bandeja', async () => {
+      const { service } = build({ entries: [], tray: [['return_decision.delivered', 55, 3000]] });
+      expect(await service.onRefundRestocked(refundOf(replacement()))).toMatchObject(amount(3000));
+      expect(service.entry_failure_service.recordSkip).not.toHaveBeenCalled();
+    });
+
+    it('nunca devuelve más de lo que cargó la salida, ni usa la reposición de otra línea', async () => {
+      const own = build({ entries: [['return_decision.delivered', 55, 3000]] });
+      expect(await own.service.onRefundRestocked(refundOf(replacement(6000)))).toMatchObject(amount(3000));
+      const other = build({ entries: [['return_decision.delivered', 56, 3000]] });
+      expect(await other.service.onRefundRestocked(refundOf(replacement()))).toBeNull();
+      expect(other.service.entry_failure_service.recordSkip).toHaveBeenCalled();
     });
 
     /**
@@ -216,99 +221,76 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
      * una reposición, para que el costo de ventas no quede por debajo de lo real.
      */
     describe('el tope descuenta lo que ya se devolvió', () => {
-      const two: Array<[number, number]> = [[30, 801], [31, 801]];
+      const event = refundOf(replacement());
 
-      it.each(['accounting_entries', 'accounting_entry_failures'] as const)(
+      it.each(['entries', 'tray'] as const)(
         'el segundo reembolso no devuelve otra vez el mismo costo (%s)',
         async (table) => {
-          const { service } = onlyReplacement(
-            [['return_decision.delivered', 55, 3000], ['refund.restocked', 30, 3000]],
-            { table, refund_items: two },
-          );
-          expect(await service.onRefundRestocked(EVENT)).toBeNull();
+          const rows: Entry[] = [['return_decision.delivered', 55, 3000], ['refund.restocked', 30, 3000]];
+          const { service } = build(table === 'tray' ? { entries: [], tray: rows } : { entries: rows });
+          expect(await service.onRefundRestocked(event)).toBeNull();
           expect(service.entry_failure_service.recordSkip).toHaveBeenCalled();
         },
       );
 
       it('si quedó una parte, devuelve solo esa', async () => {
-        const { service } = onlyReplacement(
-          [['return_decision.delivered', 55, 5000], ['refund.restocked', 30, 3000]],
-          { refund_items: two },
-        );
-        expect(await service.onRefundRestocked(EVENT)).toMatchObject(amount(2000));
+        const { service } = build({
+          entries: [['return_decision.delivered', 55, 5000], ['refund.restocked', 30, 3000]],
+        });
+        expect(await service.onRefundRestocked(event)).toMatchObject(amount(2000));
       });
 
       it.each([['return_decision.returned', 55], ['order_item.restocked', 801]] as const)(
         'también descuenta %s',
         async (type, id) => {
-          const { service } = onlyReplacement([['return_decision.delivered', 55, 3000], [type, id, 3000]]);
-          expect(await service.onRefundRestocked(EVENT)).toBeNull();
+          const { service } = build({ entries: [['return_decision.delivered', 55, 3000], [type, id, 3000]] });
+          expect(await service.onRefundRestocked(event)).toBeNull();
         },
       );
 
       it('lo que devolvió otra línea no le quita a esta', async () => {
-        const { service } = onlyReplacement(
-          [
-            ['return_decision.delivered', 55, 3000],
-            ['return_decision.delivered', 56, 3000],
-            ['refund.restocked', 30, 3000],
-          ],
-          { refund_items: [[30, 802], [31, 801]] },
-        );
-        expect(await service.onRefundRestocked(EVENT)).toMatchObject(amount(3000));
-      });
-
-      it('un reembolso anterior de varias líneas se reparte entre ellas', async () => {
-        const { service } = onlyReplacement(
-          [
+        const { service } = build({
+          entries: [
             ['return_decision.delivered', 55, 3000],
             ['return_decision.delivered', 56, 6000],
             ['refund.restocked', 30, 6000],
           ],
-          { refund_items: [[30, 801], [30, 802], [31, 801]] },
-        );
-        expect(await service.onRefundRestocked(EVENT)).toMatchObject(amount(1000));
+        });
+        expect(await service.onRefundRestocked(event)).toMatchObject(amount(3000));
       });
 
       it('el que ya espera en la bandeja no se descuenta a sí mismo', async () => {
-        const { service } = onlyReplacement([
-          ['return_decision.delivered', 55, 3000], ['refund.restocked', 31, 3000],
-        ]);
-        expect(await service.onRefundRestocked(EVENT)).toMatchObject(amount(3000));
+        const { service } = build({
+          entries: [['return_decision.delivered', 55, 3000]], tray: [['refund.restocked', 31, 3000]],
+        });
+        expect(await service.onRefundRestocked(event)).toMatchObject(amount(3000));
       });
 
       it('al reintentar lo que esperaba completo, entra solo hasta el tope', async () => {
-        const { service, db, lock } = onlyReplacement(
-          [['return_decision.delivered', 55, 5000], ['refund.restocked', 30, 3000]],
-          { refund_items: two },
-        );
-        Object.assign(db, { refunds: { findFirst: jest.fn().mockResolvedValue({ order_id: 8 }) } });
+        const { service, lock } = build({
+          entries: [['return_decision.delivered', 55, 5000], ['refund.restocked', 30, 3000]],
+        });
         const waiting = {
           source_type: 'refund.restocked', source_id: 31, organization_id: 1,
-          lines: [{ debit_amount: 6000, credit_amount: 0 }, { debit_amount: 0, credit_amount: 6000 }],
+          cost_exits: [replacement(6000)], ...amount(6000),
         };
         expect(await service.retryHoldReason(waiting)).toBeNull();
-        service.postAutoEntry = jest.fn(async (entry: object) => entry);
-        expect(await service.postRetriedEntry(waiting)).toMatchObject({
-          lines: [{ debit_amount: 2000, credit_amount: 0 }, { debit_amount: 0, credit_amount: 2000 }],
-        });
+        expect(await service.postRetriedEntry(waiting)).toMatchObject(amount(2000));
         expect(lock).toHaveBeenCalledTimes(1);
       });
     });
 
-    it('al reversar la entrega mira la reposición de esa línea', async () => {
-      const { refund_id: _refund, ...cost } = EVENT;
-      const { service } = onlyReplacement([['return_decision.delivered', 55, 3000]]);
+    it('al reversar la entrega sigue la misma regla', async () => {
+      const { refund_id: _refund, ...cost } = refundOf(replacement());
+      const { service } = build({ entries: [['return_decision.delivered', 55, 3000]] });
       expect(await service.onOrderItemRestocked({ ...cost, order_item_id: 801 })).toMatchObject({
-        source_type: 'order_item.restocked', source_id: 801,
+        source_type: 'order_item.restocked', source_id: 801, ...amount(3000),
       });
-      expect(await service.onOrderItemRestocked({ ...cost, order_item_id: 802 })).toBeNull();
-    });
-
-    it('si la reposición tampoco se contabilizó, no hay costo que devolver', async () => {
-      const { service } = onlyReplacement([]);
-      expect(await service.onRefundRestocked(EVENT)).toBeNull();
-      expect(service.entry_failure_service.recordSkip).toHaveBeenCalled();
+      expect(
+        await service.onOrderItemRestocked({
+          ...cost, order_item_id: 802, cost_exits: [{ order_item_id: 802, cost: 3000 }],
+        }),
+      ).toBeNull();
     });
   });
 
@@ -323,18 +305,16 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
     };
     const ofOrder = { order_id: null, related_dispatch_id: 70, related_dispatch: { order_id: 8 } };
     const standalone = { order_id: null, related_dispatch_id: 70, related_dispatch: { order_id: null } };
-    const items = [{ product_id: 1, product_variant_id: null, sales_order_item_id: null, return_disposition: 'restock' }];
-    const booked = (amount: number) => [{ source_type: 'dispatch_note.received', source_id: 90, total_debit: String(amount) }];
-    const lines = (value: number) => ({
-      lines: [{ debit_amount: value, credit_amount: 0 }, { debit_amount: 0, credit_amount: value }],
-    });
+    const notes = [DELIVERY, RETURNED];
+    const delivered: Entry[] = [['dispatch_note.delivered', 70, 3000]];
+    const cost_exits = [{ dispatch_note_id: 70, cost: 3000 }];
 
     it.each([['con pedido', ofOrder], ['sin pedido', standalone]])(
       '%s y costo cargado: el asiento de siempre',
       async (_case, note) => {
-        const { service } = build({ note });
-        expect(await service.onDispatchNoteReceived(RETURN)).toMatchObject({
-          source_type: 'dispatch_note.received', source_id: 90, ...lines(3000),
+        const { service } = build({ note, notes, entries: delivered });
+        expect(await service.onDispatchNoteReceived({ ...RETURN, cost_exits })).toMatchObject({
+          source_type: 'dispatch_note.received', source_id: 90, ...amount(3000),
         });
         expect(service.entry_failure_service.recordSkip).not.toHaveBeenCalled();
       },
@@ -343,50 +323,83 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
     it.each([['con pedido', ofOrder], ['sin pedido', standalone]])(
       '%s y sin costo cargado: no lo resta, deja constancia y el reintento tampoco lo mete',
       async (_case, note) => {
-        const { service } = build({ entry: null, note });
-        expect(await service.onDispatchNoteReceived(RETURN)).toBeNull();
+        const { service } = build({ note, notes, entries: [] });
+        expect(await service.onDispatchNoteReceived({ ...RETURN, cost_exits })).toBeNull();
         expect(service.createAutoEntry).not.toHaveBeenCalled();
         const [[skip]] = service.entry_failure_service.recordSkip.mock.calls;
         expect(skip).toMatchObject({ cause: 'SKIPPED_SALE_COST_NOT_BOOKED', source_id: 90 });
+        expect(skip.event_payload).toMatchObject({ cost_exits });
         expect(await service.retryHoldReason(skip.event_payload)).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
-        service.postAutoEntry = jest.fn();
         expect(await service.postRetriedEntry(skip.event_payload)).toBeNull();
         expect(service.postAutoEntry).not.toHaveBeenCalled();
       },
     );
 
+    it('lo que sacó otra remisión del pedido mira el asiento de esa, no el de la devuelta', async () => {
+      const other = [{ dispatch_note_id: 71, cost: 3000 }];
+      const all = [...notes, { ...DELIVERY, id: 71 }];
+      const { service } = build({ note: ofOrder, notes: all, entries: delivered });
+      expect(await service.onDispatchNoteReceived({ ...RETURN, cost_exits: other })).toBeNull();
+      const booked = build({ note: ofOrder, notes: all, entries: [['dispatch_note.delivered', 71, 3000]] });
+      expect(await booked.service.onDispatchNoteReceived({ ...RETURN, cost_exits: other })).toMatchObject(amount(3000));
+    });
+
     it('con pedido entra bajo el candado del pedido, una sola vez', async () => {
-      const { service, lock } = build({ note: ofOrder });
+      const { service, lock } = build({ note: ofOrder, notes });
       await service.onDispatchNoteReceived(RETURN);
       expect(lock.mock.calls.map(([, ...key]: unknown[]) => key)).toEqual([[471211, 8]]);
     });
 
     it('comparte el tope de la reposición con los reembolsos', async () => {
-      const return_notes = [{ id: 90, dispatch_note_items: items }];
-      const received = onlyReplacement(
-        [['return_decision.delivered', 55, 5000], ['refund.restocked', 31, 3000]],
-        { note: ofOrder, return_notes },
-      );
-      expect(await received.service.onDispatchNoteReceived(RETURN)).toMatchObject(lines(2000));
+      const received = build({
+        note: ofOrder, notes,
+        entries: [['return_decision.delivered', 55, 5000], ['refund.restocked', 31, 3000]],
+      });
+      expect(
+        await received.service.onDispatchNoteReceived({ ...RETURN, cost_exits: [replacement()] }),
+      ).toMatchObject(amount(2000));
 
       const consumed: Entry[] = [['return_decision.delivered', 55, 3000], ['dispatch_note.received', 90, 3000]];
-      expect(await onlyReplacement(consumed, { return_notes }).service.onRefundRestocked(EVENT)).toBeNull();
+      const refund = refundOf(replacement());
+      expect(await build({ notes, entries: consumed }).service.onRefundRestocked(refund)).toBeNull();
       // Anular la devolución libera ese costo.
       consumed.push(['dispatch_note.void', 90, 3000]);
-      expect(await onlyReplacement(consumed, { return_notes }).service.onRefundRestocked(EVENT)).toMatchObject(lines(3000));
+      expect(await build({ notes, entries: consumed }).service.onRefundRestocked(refund)).toMatchObject(amount(3000));
     });
 
-    it('anularla reversa solo lo que ella regresó', async () => {
-      const never = build({ entry: null, note: ofOrder });
-      expect(await never.service.onDispatchNoteVoided(RETURN)).toBeNull();
-      expect(never.service.createAutoEntry).not.toHaveBeenCalled();
+    /**
+     * Como contador, quiero que anular una devolución deshaga lo que ella cargó al recibirse,
+     * para que el costo de ventas no suba por algo que nunca bajó.
+     */
+    describe('anular una devolución', () => {
+      it.each([['con pedido', ofOrder], ['sin remisión de origen', { ...standalone, related_dispatch_id: null }]])(
+        '%s: sin asiento de recepción no hay nada que reversar, aunque la venta esté en los libros',
+        async (_case, note) => {
+          const { service } = build({ note: { ...note, subtype: 'customer_return' }, notes, entries: [...SALE, ...delivered] });
+          expect(await service.onDispatchNoteVoided({ ...RETURN, received_cost: 3000 })).toBeNull();
+          expect(service.createAutoEntry).not.toHaveBeenCalled();
+          expect(service.entry_failure_service.recordSkip).toHaveBeenCalled();
+        },
+      );
 
-      const part = build({ entry: null, note: ofOrder });
-      part.db.accounting_entries.findMany.mockResolvedValue(booked(2000));
-      expect(await part.service.onDispatchNoteVoided(RETURN)).toMatchObject({
-        source_type: 'dispatch_note.void', ...lines(2000),
+      it.each(['entries', 'tray'] as const)('recibida completa (%s): sale el costo de hoy, como siempre', async (table) => {
+        const received: Entry[] = [['dispatch_note.received', 90, 3000]];
+        const { service } = build({
+          note: ofOrder, notes, ...(table === 'tray' ? { tray: received } : { entries: received }),
+        });
+        expect(
+          await service.onDispatchNoteVoided({ ...RETURN, total_cost: 3500, received_cost: 3000 }),
+        ).toMatchObject({ source_type: 'dispatch_note.void', ...amount(3500) });
       });
-      expect(await build({ note: ofOrder }).service.onDispatchNoteVoided(RETURN)).toMatchObject(lines(3000));
+
+      it('recibida en parte: deshace esa parte, y el reintento no la reparte otra vez', async () => {
+        const { service } = build({ note: ofOrder, notes, entries: [['dispatch_note.received', 90, 2000]] });
+        const entry = await service.onDispatchNoteVoided({ ...RETURN, received_cost: 4000 });
+        expect(entry).toMatchObject(amount(1500));
+        expect(await service.postRetriedEntry(entry)).toMatchObject(amount(1500));
+        // Un aviso anterior a este dato: hasta lo que cargó la recepción.
+        expect(await service.onDispatchNoteVoided(RETURN)).toMatchObject(amount(2000));
+      });
     });
 
     /**
@@ -394,26 +407,25 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
      * que una venta hecha con la contabilidad apagada no deje costo negativo.
      */
     describe('anular una entrega', () => {
-      const VOID = { ...RETURN, direction: 'outbound', subtype: 'customer_delivery' };
+      const VOID = {
+        ...RETURN, direction: 'outbound', subtype: 'customer_delivery',
+        cost_exits: [{ dispatch_note_id: 90, cost: 3000 }],
+      };
       const own = { subtype: 'customer_delivery', order_id: null };
       const withOrder = { ...own, order_id: 8 };
+      const all = [DELIVERY, { ...DELIVERY, id: 90 }];
 
       it.each([['suelta', own], ['con pedido', withOrder]])('%s y con su costo cargado: lo reversa', async (_case, note) => {
-        const { service, db } = build({ note });
+        const { service } = build({ note, notes: all, entries: [['dispatch_note.delivered', 90, 3000]] });
         expect(await service.onDispatchNoteVoided(VOID)).toMatchObject({
-          source_type: 'dispatch_note.void', source_id: 90, ...lines(3000),
+          source_type: 'dispatch_note.void', source_id: 90, ...amount(3000),
         });
-        const { OR } = db.accounting_entries.findFirst.mock.calls[0][0].where;
-        // Cuenta la suya, no la remisión 70 del mismo pedido.
-        expect(OR.filter((s: any) => s.source_type === 'dispatch_note.delivered')).toEqual([
-          { source_type: 'dispatch_note.delivered', source_id: 90 },
-        ]);
       });
 
       it.each([['suelta', own], ['con pedido', withOrder]])(
-        '%s y sin costo cargado: no resta nada, deja constancia y el reintento tampoco lo mete',
+        '%s y sin su costo cargado: el de la otra remisión no le sirve, deja constancia y el reintento tampoco lo mete',
         async (_case, note) => {
-          const { service } = build({ entry: null, note });
+          const { service } = build({ note, notes: all, entries: delivered });
           expect(await service.onDispatchNoteVoided(VOID)).toBeNull();
           expect(service.createAutoEntry).not.toHaveBeenCalled();
           const [[skip]] = service.entry_failure_service.recordSkip.mock.calls;
@@ -423,28 +435,28 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
       );
 
       it('anular una recepción de compra sigue igual', async () => {
-        const { service, db } = build({ entry: null });
+        const { service, db } = build({ entries: [] });
         expect(
           await service.onDispatchNoteVoided({ ...RETURN, subtype: 'purchase_receipt' }),
-        ).toMatchObject(lines(3000));
+        ).toMatchObject(amount(3000));
         expect(db.dispatch_notes.findFirst).not.toHaveBeenCalled();
       });
     });
 
     it('una recepción de compra no pasa por esta comprobación', async () => {
-      const { service, db } = build({ entry: null });
-      expect(await service.onDispatchNoteReceived({ ...RETURN, subtype: 'purchase_receipt' })).toMatchObject(lines(3000));
+      const { service, db } = build({ entries: [] });
+      expect(await service.onDispatchNoteReceived({ ...RETURN, subtype: 'purchase_receipt' })).toMatchObject(amount(3000));
       expect(db.dispatch_notes.findFirst).not.toHaveBeenCalled();
     });
   });
 
   it('si el costo de la venta espera en la bandeja, sí lo devuelve', async () => {
-    const { service } = build({ entry: null, pending: { id: 4 } });
+    const { service } = build({ entries: [], tray: SALE });
     expect(await service.onRefundRestocked(EVENT)).toMatchObject({ source_type: 'refund.restocked' });
   });
 
   it('un plan sin contabilidad automática no llena la bandeja', async () => {
-    const { service } = build({ entry: null, plan: false });
+    const { service } = build({ entries: [], plan: false });
     await service.onRefundRestocked(EVENT);
     expect(service.entry_failure_service.recordSkip).not.toHaveBeenCalled();
   });

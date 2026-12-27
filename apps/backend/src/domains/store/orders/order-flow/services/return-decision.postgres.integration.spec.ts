@@ -567,9 +567,9 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       });
       await as(shop, () =>
         Promise.all(
-          restocked.map(({ refund_id }) =>
+          restocked.map(({ refund_id, cost_exits }) =>
             books.postRetriedEntry({
-              ...payload, source_id: refund_id, entry_date: new Date(payload.entry_date),
+              ...payload, source_id: refund_id, cost_exits, entry_date: new Date(payload.entry_date),
             }),
           ),
         ),
@@ -727,6 +727,168 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
         });
         expect(voids.map((entry) => Number(entry.total_debit))).toEqual(is_booked ? [600] : []);
       }
+    });
+
+    /**
+     * Como contador, quiero que cada unidad que vuelve regrese el costo de la salida que la
+     * sacó, para que el inventario de los libros valga lo mismo que la bodega.
+     */
+    describe('QUI-1419: cada unidad regresa el costo de la salida que la sacó', () => {
+      let restocked: RefundRestockCostEvent[] = [];
+      const listen = (event: RefundRestockCostEvent) => restocked.push(event);
+      beforeEach(() => {
+        restocked = [];
+        events.on(REFUND_RESTOCK_COST_EVENT, listen);
+      });
+      afterEach(() => events.off(REFUND_RESTOCK_COST_EVENT, listen));
+
+      const entriesOf = async (shop: Shop) =>
+        (
+          await db.accounting_entries.findMany({ where: { store_id: shop.storeId }, orderBy: { id: 'asc' } })
+        ).map((entry) => [entry.source_type, Number(entry.total_debit)]);
+      const stockValue = async (shop: Shop, product_id: number) => {
+        const level = await db.stock_levels.findFirstOrThrow({
+          where: { product_id, location_id: shop.locationId },
+        });
+        return Math.round(level.quantity_on_hand * Number(level.cost_per_unit));
+      };
+      /** Lo que hoy cuesta el producto: la reposición sale a ese costo. */
+      const reprice = (product_id: number, cost_per_unit: number) =>
+        db.stock_levels.updateMany({ where: { product_id }, data: { cost_per_unit } });
+      const saleEntry = (books: AutoEntryService, sale: Sale, total_cost: number) =>
+        as(sale.shop, () =>
+          books.onOrderCompleted({
+            order_id: sale.id, organization_id: organizationId, store_id: sale.shop.storeId, total_cost,
+          }),
+        );
+
+      it.each([
+        ['más barata', 400],
+        ['más cara', 900],
+      ])('reposición %s que la venta: el reembolso regresa el de la reposición', async (_case, cost) => {
+        const shop = await openShop();
+        const books = await openBooks(shop);
+        const product = await addProduct(shop);
+        const sale = await sell(shop, [{ product_id: product }]);
+        await saleEntry(books, sale, 600);
+        await reprice(product, cost);
+        const before = await stockValue(shop, product);
+
+        await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+        const [{ decision_id }] = costs;
+        await as(shop, () => books.onReturnDecisionCost(costs[0]));
+        await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+        await as(shop, () => books.onRefundRestocked(restocked[0]));
+
+        expect(restocked).toMatchObject([{ total_cost: cost, cost_exits: [{ decision_id, cost }] }]);
+        expect(await entriesOf(shop)).toEqual([
+          ['order.completed', 600], ['return_decision.delivered', cost], ['refund.restocked', cost],
+        ]);
+        // Salió y volvió la misma unidad: la bodega vale lo de antes de reponer.
+        expect(await stockValue(shop, product)).toBe(before);
+      });
+
+      it('dos vendidas y una repuesta: vuelve primero la repuesta y luego la de la venta', async () => {
+        const shop = await openShop();
+        const books = await openBooks(shop);
+        const product = await addProduct(shop);
+        const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+        await saleEntry(books, sale, 1200);
+        await reprice(product, 900);
+        await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+        await as(shop, () => books.onReturnDecisionCost(costs[0]));
+        for (const refund of [0, 1]) {
+          await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+          await as(shop, () => books.onRefundRestocked(restocked[refund]));
+        }
+        expect(restocked.map((event) => event.total_cost)).toEqual([900, 600]);
+        expect((await entriesOf(shop)).slice(2)).toEqual([
+          ['refund.restocked', 900], ['refund.restocked', 600],
+        ]);
+      });
+
+      it.each([
+        ['reembolso', 'refund', 'refund.restocked'],
+        ['decisión sin dinero', 'customer_assumes', 'return_decision.returned'],
+      ] as const)(
+        'dos remisiones, una sin su costo en los libros (%s): solo vuelve el de la otra',
+        async (_case, decision, source_type) => {
+          const shop = await openShop();
+          const books = await openBooks(shop);
+          const ids = [await addProduct(shop), await addProduct(shop)];
+          const sale = await sell(shop, ids.map((product_id) => ({ product_id })), { deliver: false });
+          for (const order_item_id of sale.items) {
+            const note = await db.dispatch_notes.create({
+              data: {
+                store_id: shop.storeId, dispatch_number: `R-${run}-${++sequence}`, customer_id: customerId,
+                customer_name: 'Cliente', emission_date: new Date(), updated_at: new Date(),
+                order_id: sale.id, status: 'delivered', delivered_at: new Date(),
+              } as any,
+            });
+            await as(shop, () =>
+              commit.commitOrderLines(sale.id, [order_item_id], {
+                blockOnInsufficient: true, reason: `Despacho remisión #${note.id}`,
+              }),
+            );
+            // Solo la primera entrega quedó en los libros.
+            if (order_item_id === sale.items[0]) {
+              await as(shop, () =>
+                books.onDispatchNoteDelivered({
+                  dispatch_note_id: note.id, dispatch_number: note.dispatch_number,
+                  organization_id: organizationId, store_id: shop.storeId, total_cost: 600,
+                }),
+              );
+            }
+          }
+          // Primero la que no está en los libros: la otra no le presta su costo.
+          for (const item of [sale.items[1], sale.items[0]]) {
+            await decide(
+              sale, [line(item, decision, 'restock')], decision === 'refund' ? { money: cash } : {},
+            );
+          }
+          for (const event of restocked) await as(shop, () => books.onRefundRestocked(event));
+          for (const event of costs) await as(shop, () => books.onReturnDecisionCost(event));
+          expect(await entriesOf(shop)).toEqual([
+            ['dispatch_note.delivered', 600], [source_type, 600],
+          ]);
+          const [booked] = await db.accounting_entries.findMany({
+            where: { store_id: shop.storeId, source_type },
+          });
+          const last = decision === 'refund' ? restocked[1].refund_id : costs[1].decision_id;
+          expect(booked.source_id).toBe(last);
+        },
+      );
+
+      it('anular una devolución sin asiento de recepción no reversa nada; con él, lo que cargó', async () => {
+        const shop = await openShop();
+        const books = await openBooks(shop);
+        for (const received of [0, 300, 600]) {
+          const product = await addProduct(shop);
+          const sale = await sell(shop, [{ product_id: product }]);
+          await saleEntry(books, sale, 600);
+          const note = await returnNote(sale, product, 1);
+          const event = {
+            dispatch_note_id: note.id, dispatch_number: note.dispatch_number,
+            organization_id: organizationId, store_id: shop.storeId, subtype: 'customer_return',
+            occurred_at: new Date(),
+          };
+          if (received > 0) {
+            await as(shop, () => books.onDispatchNoteReceived({ ...event, total_cost: received }));
+          }
+          // Hoy el producto cuesta $700; entró a $600.
+          await as(shop, () =>
+            books.onDispatchNoteVoided({
+              ...event, direction: 'inbound', total_cost: 700, received_cost: 600,
+            }),
+          );
+          const voids = await db.accounting_entries.findMany({
+            where: { store_id: shop.storeId, source_type: 'dispatch_note.void', source_id: note.id },
+          });
+          expect(voids.map((entry) => Number(entry.total_debit))).toEqual(
+            received === 0 ? [] : [received === 600 ? 700 : 350],
+          );
+        }
+      });
     });
 
     it('sin existencias lo dice, no mueve nada y deja elegir otra opción', async () => {

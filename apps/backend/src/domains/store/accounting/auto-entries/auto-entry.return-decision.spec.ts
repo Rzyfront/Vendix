@@ -14,41 +14,36 @@ describe('asiento de una devolución sin devolver dinero', () => {
 
   /** Pedido 8, línea 801, con las decisiones 4 y 5. */
   function build(
-    opts: { sale_cost?: boolean; entries?: Entry[]; dish?: boolean; booked?: [string, number]; pending?: boolean } = {},
+    opts: { entries?: Entry[]; tray?: Entry[]; dish?: boolean } = {},
   ) {
-    const find = (table: 'books' | 'tray') =>
-      jest.fn(async ({ where }: any) => {
-        if (table === 'books' && !opts.booked && opts.sale_cost !== false) return { id: 1 };
-        if (!opts.booked || (table === 'tray') !== !!opts.pending) return null;
-        const [type, id] = opts.booked;
-        const hit = where.OR.some(
-          (s: any) => s.source_type === type && (s.source_id.in ? s.source_id.in.includes(id) : s.source_id === id),
-        );
-        return hit ? { id: 1 } : null;
-      });
+    const rows = (entries: Entry[]) =>
+      jest.fn(async ({ where }: any) =>
+        entries
+          .filter(([type, id]) =>
+            where.OR.some((s: any) => s.source_type === type && s.source_id.in.includes(id)),
+          )
+          .map(([source_type, source_id, amount]) => ({
+            source_type, source_id, total_debit: String(amount),
+            event_payload: { lines: [{ debit_amount: amount, credit_amount: 0 }] },
+          })),
+      );
     const db = {
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
-      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       order_return_decisions: {
-        findFirst: jest.fn().mockResolvedValue({ order_id: 8, order_item_id: 801 }),
-        findMany: jest.fn().mockResolvedValue([{ id: 4, order_item_id: 801 }, { id: 5, order_item_id: 801 }]),
+        findFirst: jest.fn().mockResolvedValue({ order_id: 8 }),
+        findMany: jest.fn().mockResolvedValue([{ id: 4 }, { id: 5 }]),
       },
-      order_items: { findMany: jest.fn().mockResolvedValue(opts.dish ? [{ id: 801 }] : []) },
+      order_items: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 801, product_id: 1, product_variant_id: null, inventory_consumed_at_fire: opts.dish ?? false },
+        ]),
+      },
       kitchen_tickets: { findMany: jest.fn().mockResolvedValue([{ id: 60 }, { id: 61 }]) },
       order_fulfillment_schedules: { findMany: jest.fn().mockResolvedValue([{ id: 40 }]) },
-      accounting_entries: {
-        findFirst: find('books'),
-        findMany: jest.fn().mockResolvedValue(
-          (opts.entries ?? []).map(([source_type, source_id, amount]) => ({
-            source_type, source_id, total_debit: String(amount),
-          })),
-        ),
-      },
-      accounting_entry_failures: {
-        findFirst: find('tray'),
-        findMany: jest.fn().mockResolvedValue([]),
-      },
+      accounting_entries: { findMany: rows(opts.entries ?? [['order.completed', 8, 1000]]) },
+      accounting_entry_failures: { findMany: rows(opts.tray ?? []) },
     };
     const service = Object.create(AutoEntryService.prototype);
     service.resolveAccountLine = jest.fn(
@@ -102,10 +97,12 @@ describe('asiento de una devolución sin devolver dinero', () => {
    * cargó, para que el costo de ventas no quede negativo.
    */
   describe('lo que volvió, de una venta sin asiento de costo', () => {
-    const returned = { ...EVENT, movement: 'returned' as const };
+    const returned = {
+      ...EVENT, movement: 'returned' as const, cost_exits: [{ order_item_id: 801, cost: 40 }],
+    };
 
     it('no resta nada, deja constancia y el reintento tampoco lo mete', async () => {
-      const service = build({ sale_cost: false });
+      const service = build({ entries: [] });
       expect(await service.onReturnDecisionCost(returned)).toBeNull();
       expect(service.createAutoEntry).not.toHaveBeenCalled();
       const [[skip]] = (service as any).entry_failure_service.recordSkip.mock.calls;
@@ -118,17 +115,20 @@ describe('asiento de una devolución sin devolver dinero', () => {
     });
 
     it('reponerlo sí carga su costo, como siempre', async () => {
-      const service = build({ sale_cost: false });
+      const service = build({ entries: [] });
       expect(await service.onReturnDecisionCost(EVENT)).toMatchObject({ source_type: 'return_decision.delivered' });
     });
 
     it('regresa el costo de una reposición anterior, no el de la que sale en la misma decisión', async () => {
-      const before = build({ sale_cost: false, entries: [['return_decision.delivered', 4, 30]] });
-      expect(await before.onReturnDecisionCost(returned)).toMatchObject({
+      const again = { ...returned, cost_exits: [{ decision_id: 4, cost: 40 }] };
+      const before = build({ entries: [['return_decision.delivered', 4, 30]] });
+      expect(await before.onReturnDecisionCost(again)).toMatchObject({
         lines: [{ debit_amount: 30, credit_amount: 0 }, { debit_amount: 0, credit_amount: 30 }],
       });
-      const same = build({ sale_cost: false, entries: [['return_decision.delivered', 5, 40]] });
+      const same = build({ entries: [['return_decision.delivered', 5, 40]] });
       expect(await same.onReturnDecisionCost(returned)).toBeNull();
+      // Una fila anterior a este dato tampoco usa la que sale con ella.
+      expect(await same.onReturnDecisionCost({ ...EVENT, movement: 'returned' })).toBeNull();
     });
   });
 
@@ -137,7 +137,9 @@ describe('asiento de una devolución sin devolver dinero', () => {
    * su costo, para que el costo de ventas sea el de lo que de verdad se vendió.
    */
   describe('lo que volvió es un plato: su costo entró por la cocina, no con la venta', () => {
-    const returned = { ...EVENT, movement: 'returned' as const };
+    const returned = {
+      ...EVENT, movement: 'returned' as const, cost_exits: [{ order_item_id: 801, cost: 40 }],
+    };
     const whole = { lines: [{ debit_amount: 40, credit_amount: 0 }, { debit_amount: 0, credit_amount: 40 }] };
 
     it.each([
@@ -145,7 +147,8 @@ describe('asiento de una devolución sin devolver dinero', () => {
       ['pedido programado', 'scheduled_order.produced', 40, false],
       ['su asiento espera en la bandeja', 'kitchen.fired', 61, true],
     ] as const)('%s: regresa completo, también al reintentar', async (_case, type, id, pending) => {
-      const service = build({ dish: true, booked: [type, id], pending });
+      const cost: Entry[] = [[type, id, 100]];
+      const service = build({ dish: true, entries: pending ? [] : cost, tray: pending ? cost : [] });
       const entry = await service.onReturnDecisionCost(returned);
       expect(entry).toMatchObject({ source_type: 'return_decision.returned', ...whole });
       expect((service as any).entry_failure_service.recordSkip).not.toHaveBeenCalled();
@@ -154,13 +157,31 @@ describe('asiento de una devolución sin devolver dinero', () => {
     });
 
     it('si la cocina no cargó su costo, no resta nada', async () => {
-      expect(await build({ dish: true, sale_cost: false }).onReturnDecisionCost(returned)).toBeNull();
+      expect(await build({ dish: true, entries: [] }).onReturnDecisionCost(returned)).toBeNull();
+      // El costo de los demás productos del pedido tampoco le sirve.
+      expect(await build({ dish: true }).onReturnDecisionCost(returned)).toBeNull();
     });
 
     it('el costo de un plato no sirve para otro producto del mismo pedido', async () => {
-      const service = build({ dish: false, booked: ['kitchen.fired', 60] });
+      const service = build({ dish: false, entries: [['kitchen.fired', 60, 100]] });
       expect(await service.onReturnDecisionCost(returned)).toBeNull();
     });
+  });
+
+  it('un plato entregado que vuelve en un reembolso regresa solo el costo que su salida cargó', async () => {
+    const dish = {
+      order_id: 8, order_item_id: 801, organization_id: 1, store_id: 2,
+      disposition: 'reuse' as const, total_cost: 40,
+    };
+    const cost_exits = [{ decision_id: 4, cost: 40 }];
+    const booked = build({ dish: true, entries: [['return_decision.delivered', 4, 40]] });
+    expect(await booked.onPreparedDishDisposition({ ...dish, cost_exits })).toMatchObject({
+      source_type: 'order_item.prepared_disposition', lines: [{ debit_amount: 40 }, { credit_amount: 40 }],
+    });
+    const kitchen_only = build({ dish: true, entries: [['kitchen.fired', 60, 100]] });
+    expect(await kitchen_only.onPreparedDishDisposition({ ...dish, cost_exits })).toBeNull();
+    // Cancelado en cocina, sin salidas: como siempre.
+    expect(await build({ dish: true, entries: [] }).onPreparedDishDisposition(dish)).not.toBeNull();
   });
 
   it('sin costo no hay asiento', async () => {

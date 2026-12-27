@@ -14,7 +14,13 @@ import {
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
 import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
-import { bookedPartOfReturnedCost } from '../../shared/booked-sale-cost.util';
+import {
+  addReturnedCost,
+  addReturnedCosts,
+  returnedTotal,
+  type CostExit,
+} from '../../shared/cost-exit';
+import { returnedLeafCost, returnedParts, saleExit } from '../../shared/returned-parts.util';
 import {
   REFUND_RESTOCK_COST_EVENT,
   type RefundRestockCostEvent,
@@ -210,9 +216,11 @@ export interface DishRefundPostCommit {
     organization_id: number;
     disposition: 'reuse' | 'waste';
     total_cost: number;
+    /** QUI-1419 — en `reuse`, de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
   }>;
-  /** QUI-1419 — costo con el que salió lo que volvió a la bodega (sin platos). */
-  restockedCost: number;
+  /** QUI-1419 — costo de lo que volvió a la bodega, por la salida que lo sacó (sin platos). */
+  restockedExits: CostExit[];
 }
 
 /** Fields of a returned line that decide its stock movement. */
@@ -338,7 +346,7 @@ function clearDishPostCommit(postCommit: DishRefundPostCommit): void {
   postCommit.cancelledTicketIds.length = 0;
   postCommit.updatedTicketIds.length = 0;
   postCommit.reclassJobs.length = 0;
-  postCommit.restockedCost = 0;
+  postCommit.restockedExits.length = 0;
 }
 
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
@@ -2093,7 +2101,7 @@ export class RefundFlowService {
       cancelledTicketIds: [],
       updatedTicketIds: [],
       reclassJobs: [],
-      restockedCost: 0,
+      restockedExits: [],
     };
 
     // B25 — tramos (pago + método + monto) calculados DENTRO de la tx: si el monto
@@ -2924,6 +2932,7 @@ export class RefundFlowService {
           refundId,
           orderReason: reason,
           item,
+          line: orderItem,
           soldQuantity: Number(orderItem.quantity ?? 0),
           fired:
             firedByOrderItem.get(item.order_item_id) ??
@@ -2966,9 +2975,10 @@ export class RefundFlowService {
           : Math.round((refundedStockUnits * units) / item.quantity);
 
       if (item.inventory_action === 'restock' && item.location_id) {
-        let returnedCost = 0;
+        const unitsBack = Number(item.quantity) - back.discarded;
+        const parts = await returnedParts(tx, orderItem, units > 0 ? units : unitsBack, refundId);
         if (units > 0) {
-          const { cost } = await restockAtSoldCost(tx, this.stockLevelManager, { order_item_id: orderItem.id }, {
+          const { costs } = await restockAtSoldCost(tx, this.stockLevelManager, parts, {
             product_id: orderItem.products.id,
             variant_id: orderItem.product_variants?.id,
             location_id: item.location_id,
@@ -2978,7 +2988,7 @@ export class RefundFlowService {
             order_item_id: orderItem.id,
             create_movement: true,
           });
-          returnedCost += cost;
+          addReturnedCosts(postCommit.restockedExits, parts.map((part) => part.exit), costs);
         }
 
         // Con el producto vuelven las adiciones que salieron con él. Las
@@ -2992,20 +3002,14 @@ export class RefundFlowService {
           refund_id: refundId,
           ledger_states: REFUND_LEDGER_STATES,
         });
-        const unitsBack = Number(item.quantity) - back.discarded;
-        returnedCost += await restockStockLineAddons(tx, this.stockLevelManager, {
+        await restockStockLineAddons(tx, this.stockLevelManager, {
           order_item_id: orderItem.id,
           units: unitsBack,
           units_before: returnedBefore,
           reason: `reembolso #${refundId}`,
           source_module: 'refund_addons',
           user_id: userId,
-          at_sold_cost: true,
-        });
-        postCommit.restockedCost += await bookedPartOfReturnedCost(tx, orderItem, {
-          units: unitsBack,
-          units_before: returnedBefore,
-          cost: returnedCost,
+          returned: { parts, exits: postCommit.restockedExits },
         });
 
         // QUI-431 — serialized product returning to sellable stock: move
@@ -3323,14 +3327,16 @@ export class RefundFlowService {
     },
   ): Promise<void> {
     const { orderId, storeId, refundId, userId } = ctx;
-    if (postCommit.restockedCost > 0 && ctx.organizationId) {
+    const restockedCost = returnedTotal(postCommit.restockedExits);
+    if (restockedCost > 0 && ctx.organizationId) {
       const event: RefundRestockCostEvent = {
         refund_id: refundId,
         order_id: orderId,
         order_number: ctx.orderNumber,
         organization_id: ctx.organizationId,
         store_id: storeId,
-        total_cost: Math.round(postCommit.restockedCost * 100) / 100,
+        total_cost: restockedCost,
+        cost_exits: postCommit.restockedExits,
         restocked_at: ctx.restockedAt ?? new Date(),
         user_id: userId ?? undefined,
       };
@@ -3379,6 +3385,7 @@ export class RefundFlowService {
           disposition: job.disposition,
           total_cost: job.total_cost,
           user_id: userId ?? undefined,
+          ...(job.cost_exits ? { cost_exits: job.cost_exits } : {}),
         });
       } catch (error) {
         this.logger.error(
@@ -3998,6 +4005,7 @@ export class RefundFlowService {
       refundId: number;
       orderReason: string;
       item: RefundStockItem;
+      line: RefundStockOrderItem;
       soldQuantity: number;
       fired: boolean;
       userId: number | null | undefined;
@@ -4005,7 +4013,7 @@ export class RefundFlowService {
     },
   ): Promise<void> {
     const {
-      orderId, storeId, organizationId, refundId, item, soldQuantity, fired,
+      orderId, storeId, organizationId, refundId, item, line, soldQuantity, fired,
       userId, postCommit,
     } = input;
     const orderItemId = item.order_item_id;
@@ -4113,7 +4121,13 @@ export class RefundFlowService {
       quantity: number;
       unit_cost: number;
     }> = [];
-    if (disposition === 'reuse' && soldQuantity > 0 && refundQty > 0) {
+    // QUI-1419 — los insumos de una unidad repuesta vuelven al costo de su reposición.
+    const replacedExits: CostExit[] = [];
+    let replacedSaleCost = 0;
+    if (disposition === 'reuse' && soldQuantity > 0 && refundQty > 0 && consumed.length > 0) {
+      const parts = await returnedParts(tx, line, refundQty, refundId);
+      const replacedShare =
+        parts.reduce((sum, part) => sum + (part.is_sale ? 0 : part.units), 0) / refundQty;
       for (const ct of consumed) {
         const consumedQty = Math.abs(ct.quantity_change);
         const targetNow = Math.round((consumedQty * cumAfter) / soldQuantity);
@@ -4121,9 +4135,14 @@ export class RefundFlowService {
         const reverseQty = Math.max(0, targetNow - targetBefore);
         if (reverseQty <= 0) continue;
         const historicalTotal = Math.abs(Number(ct.total_cost ?? 0));
-        const unitCost = Number(
+        const saleUnitCost = Number(
           ct.unit_cost ?? (consumedQty > 0 ? historicalTotal / consumedQty : 0),
         );
+        const { unit_cost: unitCost, by_part } = await returnedLeafCost(tx, parts, ct, saleUnitCost);
+        parts.forEach((part, index) => {
+          if (!part.is_sale) addReturnedCost(replacedExits, part.exit, by_part[index] * reverseQty);
+        });
+        replacedSaleCost += saleUnitCost * reverseQty * replacedShare;
         const locationId =
           await this.stockLevelManager.getDefaultLocationForProduct(
             ct.product_id,
@@ -4204,6 +4223,9 @@ export class RefundFlowService {
           cumulative_refunded_qty: cumAfter,
           consumed_cost: fullConsumedCost,
           reversed_leaves: reversedLeaves,
+          ...(replacedExits.length > 0
+            ? { replaced_exits: replacedExits, replaced_sale_cost: replacedSaleCost }
+            : {}),
         } as Prisma.InputJsonValue,
       },
     });
@@ -4211,12 +4233,44 @@ export class RefundFlowService {
     // 7. COGS reclass on full line coverage (reuse: DR 1435 / CR 6135
     // symmetric reversal; waste: DR 5295 / CR 6135, COGS a pérdida).
     if (fullCovered && fullConsumedCost > 0) {
+      const saleCost = (fullConsumedCost * (soldQuantity - decidedUnits)) / soldQuantity;
+      // QUI-1419 — lo que vuelve regresa el costo de la salida que lo sacó: lo repuesto, el
+      // de su reposición, también el de los reembolsos anteriores de esta línea.
+      const costExits: CostExit[] = [];
+      if (disposition === 'reuse') {
+        const before = (await tx.audit_logs.findMany?.({
+          where: {
+            resource: AuditResource.ORDERS,
+            resource_id: orderId,
+            action: 'order_item.refund_dish_disposition',
+            AND: [
+              { metadata: { path: ['order_item_id'], equals: orderItemId } },
+              { NOT: { metadata: { path: ['refund_id'], equals: refundId } } },
+            ],
+          },
+          select: { metadata: true },
+        })) ?? [];
+        for (const { metadata } of before) {
+          const row = metadata as unknown as {
+            replaced_exits?: CostExit[];
+            replaced_sale_cost?: number;
+          } | null;
+          replacedSaleCost += row?.replaced_sale_cost ?? 0;
+          for (const { cost, ...exit } of row?.replaced_exits ?? []) {
+            addReturnedCost(replacedExits, exit, cost);
+          }
+        }
+        const { exit } = await saleExit(tx, line);
+        addReturnedCost(costExits, exit, saleCost - replacedSaleCost);
+        costExits.push(...replacedExits);
+      }
       postCommit.reclassJobs.push({
         order_item_id: orderItemId,
         organization_id: organizationId,
         disposition,
         total_cost:
-          Math.round(((fullConsumedCost * (soldQuantity - decidedUnits)) / soldQuantity) * 100) / 100,
+          Math.round((saleCost - replacedSaleCost + returnedTotal(replacedExits)) * 100) / 100,
+        ...(disposition === 'reuse' ? { cost_exits: costExits } : {}),
       });
     }
   }
@@ -5200,7 +5254,7 @@ export class RefundFlowService {
       cancelledTicketIds: [],
       updatedTicketIds: [],
       reclassJobs: [],
-      restockedCost: 0,
+      restockedExits: [],
     };
     if (
       targetState === 'completed' &&
