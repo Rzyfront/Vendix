@@ -113,7 +113,8 @@ export interface ImportSplitTable {
    * split. Tables with the same value are the same document and go together.
    */
   document?: string | null;
-  groups: readonly { key: string; rows: number }[];
+  /** `twin`: groups with the same value, also of other tables, go to the same part (identical movements of one statement). */
+  groups: readonly { key: string; rows: number; twin?: string }[];
 }
 
 export type ImportSplitPlan =
@@ -139,8 +140,9 @@ export const importSplitCount = (n: number): string => String(Math.trunc(n)).rep
  *    the part with more room; if it fits in none → impossible. The same for
  *    the lines of one document (`document`), with all the tables it has; if
  *    one of them goes to part 1 by rule 1, all of them do.
- * 3. Any other table is spread by `group_key`, never inside a group, so both
- *    parts end with about the same rows and none over `max`.
+ * 3. Any other table is spread by `group_key`, never inside a group nor
+ *    between twins, so both parts end with about the same rows and none over
+ *    `max`.
  */
 export function planImportSplit(
   tables: readonly ImportSplitTable[],
@@ -175,6 +177,13 @@ export function planImportSplit(
     };
   }
 
+  /** Where the first of each twin went: the others follow it. */
+  const partOfTwin = new Map<string, 1 | 2>();
+  const follow = (unit: readonly ImportSplitTable[], part: 1 | 2) => {
+    for (const t of unit) for (const g of t.groups) if (g.twin) partOfTwin.set(g.twin, part);
+  };
+  for (const unit of fixed) follow(unit, 1);
+
   const moves: { table_id: bigint; whole: boolean; groups: string[]; rows: number }[] = [];
   const isWhole = (t: ImportSplitTable) => t.atomicity === 'table' || !!t.document;
   const wholes = [...units.values()].filter((unit) => !fixed.includes(unit) && isWhole(unit[0])).sort((a, b) => sizeOf(b) - sizeOf(a));
@@ -190,6 +199,7 @@ export function planImportSplit(
         reason: `La tabla ${unit[0].label} (${importSplitCount(rows)} filas) no cabe entera en ninguna de las dos partes y no se puede partir`,
       };
     }
+    follow(unit, part);
     if (part === 1) part1 += rows;
     else {
       part2 += rows;
@@ -200,31 +210,38 @@ export function planImportSplit(
   const spread = live.filter((t) => !isWhole(t) && !fixed.some((unit) => unit.includes(t)));
   const target = Math.ceil(total / 2);
   let toPart2 = false;
+  const place = (rows: number): 1 | 2 => {
+    if (!toPart2) {
+      const after = part1 + rows;
+      if (after <= target) return 1;
+      // The group that crosses the middle stays in part 1 when that is
+      // closer to the middle (and still fits); every group after it goes
+      // to part 2, so each part keeps a run of whole groups.
+      toPart2 = true;
+      if (after <= max && after - target <= target - part1) return 1;
+    }
+    return part2 + rows > max && part1 + rows <= max ? 1 : 2;
+  };
+  const twinRows = new Map<string, number>();
+  for (const t of spread) for (const g of t.groups) if (g.twin) twinRows.set(g.twin, (twinRows.get(g.twin) ?? 0) + g.rows);
+  /** Twins whose rows, all of them, are already in `part1` or `part2`. */
+  const counted = new Set<string>();
   for (const t of spread) {
     const groups: string[] = [];
     let moved = 0;
     for (const g of t.groups) {
-      if (g.rows > max) return { ok: false, reason: alone([t]) };
-      if (!toPart2) {
-        const after = part1 + g.rows;
-        if (after <= target) {
-          part1 = after;
-          continue;
-        }
-        // The group that crosses the middle stays in part 1 when that is
-        // closer to the middle (and still fits); every group after it goes
-        // to part 2, so each part keeps a run of whole groups.
-        toPart2 = true;
-        if (after <= max && after - target <= target - part1) {
-          part1 = after;
-          continue;
-        }
+      const rows = g.twin ? (twinRows.get(g.twin) as number) : g.rows;
+      if (rows > max) return { ok: false, reason: alone([t]) };
+      const part = (g.twin ? partOfTwin.get(g.twin) : undefined) ?? place(rows);
+      if (!g.twin || !counted.has(g.twin)) {
+        if (part === 1) part1 += rows;
+        else part2 += rows;
       }
-      if (part2 + g.rows > max && part1 + g.rows <= max) {
-        part1 += g.rows;
-        continue;
+      if (g.twin) {
+        counted.add(g.twin);
+        partOfTwin.set(g.twin, part);
       }
-      part2 += g.rows;
+      if (part === 1) continue;
       moved += g.rows;
       groups.push(g.key);
     }

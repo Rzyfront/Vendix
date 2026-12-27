@@ -345,7 +345,7 @@ export function bankStatementGeneratedId(accountId: number, row: ParsedBankRow, 
   return `${BANK_STATEMENT_GENERATED_ID_PREFIX}${digest}`;
 }
 
-/** Place of a row in its file: page or sheet, table of the page, row number. */
+/** Place of a row in its file: part of «Dividir», page or sheet, table of the page, row number. */
 type FilePosition = number[];
 
 /**
@@ -413,6 +413,16 @@ export class BankStatementImportTarget implements ImportTargetHandler {
   /** D13 / K23: bank statements are accounting (high impact, Vex hands off). */
   impact(): 'high' {
     return 'high';
+  }
+
+  /**
+   * What makes two movements without a file id identical, before knowing their
+   * account; `null` when the row has its own id or is not a movement yet.
+   * «Dividir en 2» (§12.1) keeps the rows with the same key in one part.
+   */
+  twinKey(data: Record<string, unknown>): string | null {
+    const { parsed } = this.parse(data);
+    return parsed && parsed.file_external_id === null ? tupleKey(0, parsed) : null;
   }
 
   // ── Parsing ────────────────────────────────────────────────────────────────
@@ -617,6 +627,10 @@ export class BankStatementImportTarget implements ImportTargetHandler {
    * property of the file, so reloading it gives the same ids, and two equal
    * movements on both sides of a page break never share one. Without a run
    * only the given rows count.
+   *
+   * In part 2 of «Dividir en 2» the rows of part 1 of the same file come
+   * first. The cut leaves identical rows in one part; this covers the ones that
+   * became identical afterwards (a cell or a column changed in Revisar).
    */
   private async ordinals(
     db: unknown,
@@ -627,22 +641,25 @@ export class BankStatementImportTarget implements ImportTargetHandler {
     const pending = planned.filter((p) => p.parsed.file_external_id === null);
     if (pending.length === 0) return new Map();
     type Entry = { id: number; position: FilePosition; key: string; own: boolean };
-    let ownTable: { table_key: string; source_id: number } | undefined;
+    let ownTable: { table_key: string; source_id: number; split_part: number | null } | undefined;
+    let previous: { run_id: number; source_id: number }[] = [];
     if (target.runId !== null) {
-      [ownTable] = await rowsOf<{ table_key: string; source_id: number }>(
+      [ownTable] = await rowsOf<{ table_key: string; source_id: number; split_part: number | null }>(
         db,
         importScopedSql`
-          SELECT t."table_key", t."source_id"
+          SELECT t."table_key", t."source_id", r."split_part"
           FROM "import_tables" t
+          JOIN "import_runs" r ON r."id" = t."run_id" AND r."store_id" = t."store_id"
           WHERE ${tenantSql({ store_id: target.storeId }, 't')}
             AND t."run_id" = ${target.runId} AND t."id"::text = ${target.tableId}`,
       );
+      if ((ownTable?.split_part ?? 1) > 1) previous = await this.previousPart(db, target.storeId, (ownTable as { source_id: number }).source_id);
     }
     const ownTablePosition = ownTable ? tableFilePosition(ownTable.table_key) : [0, 0];
     const timeline: Entry[] = pending.map((p) => ({
       id: p.row.id,
       // Without a run the given rows keep their staging order.
-      position: ownTable ? [...ownTablePosition, p.row.row_number] : [0, 0, p.row.id],
+      position: ownTable ? [1, ...ownTablePosition, p.row.row_number] : [0, 0, p.row.id],
       key: tupleKey(p.account.id, p.parsed),
       own: true,
     }));
@@ -654,21 +671,24 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         id: string;
         row_number: number;
         table_key: string;
+        source_id: number;
         data: Record<string, unknown> | null;
       }>(
         db,
         importScopedSql`
-          SELECT s."id"::text AS id, s."row_number", t."table_key", s."data"
+          SELECT s."id"::text AS id, s."row_number", t."table_key", t."source_id", s."data"
           FROM "import_staging_rows" s
           JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
           WHERE ${tenantSql({ store_id: target.storeId }, 's')}
-            AND s."run_id" = ${target.runId} AND t."source_id" = ${ownTable.source_id}
+            AND s."run_id" = ANY(${[target.runId, ...previous.map((p) => p.run_id)]}::int[])
+            AND t."source_id" = ANY(${[ownTable.source_id, ...previous.map((p) => p.source_id)]}::int[])
             AND (t."id"::text = ${target.tableId} OR t."target_key" = ${BANK_STATEMENT_TARGET_KEY})
             AND btrim(regexp_replace(s."data"->>'description', ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')) = ANY(${descriptions}::text[])`,
       );
       for (const row of others) {
         const id = Number(row.id);
-        const position: FilePosition = [...tableFilePosition(row.table_key), Number(row.row_number)];
+        const part = Number(row.source_id) === Number(ownTable.source_id) ? 1 : 0;
+        const position: FilePosition = [part, ...tableFilePosition(row.table_key), Number(row.row_number)];
         if (ownIds.has(id)) {
           // The given rows take their place in the file from the staging.
           const own = byId.get(id);
@@ -691,6 +711,21 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       if (entry.own) out.set(entry.id, next);
     }
     return out;
+  }
+
+  /** The same file in the parts of «Dividir en 2» before this one: they copy it with its hash and its upload time. */
+  private previousPart(db: unknown, storeId: number, sourceId: number): Promise<{ run_id: number; source_id: number }[]> {
+    return rowsOf<{ run_id: number; source_id: number }>(
+      db,
+      importScopedSql`
+        SELECT o."run_id", o."id" AS source_id
+        FROM "import_sources" f
+        JOIN "import_runs" r ON r."id" = f."run_id" AND r."store_id" = f."store_id"
+        JOIN "import_runs" p ON p."store_id" = r."store_id" AND p."split_group_id" = r."split_group_id" AND p."split_part" < r."split_part"
+        JOIN "import_sources" o ON o."run_id" = p."id" AND o."store_id" = p."store_id" AND o."sha256" = f."sha256"
+          AND date_trunc('milliseconds', o."created_at") = date_trunc('milliseconds', f."created_at")
+        WHERE ${tenantSql({ store_id: storeId }, 'f')} AND f."id" = ${sourceId}`,
+    );
   }
 
   /** `external_id`s of `ids` that already exist in each account. */

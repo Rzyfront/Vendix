@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomUUID } from 'node:crypto';
 import * as ExcelJS from 'exceljs';
 import { HTTP_CODE_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 import { RequestMethod } from '@nestjs/common';
@@ -199,6 +200,24 @@ describe('planImportSplit · un documento nunca se reparte (u5-27)', () => {
     expect(wholeIn(apart, 2n)).toBe(wholeIn(apart, 3n));
     const read = planImportSplit([list(5n, 30_000, { atomicity: 'table' }), invoice(2n), invoice(3n, { ai: true }), list(4n, 25_200)], new Set());
     expect([wholeIn(read, 2n), wholeIn(read, 3n)]).toEqual([1, 1]);
+  });
+
+  it('dos movimientos iguales van a la misma parte, también si están en dos tablas o uno se leyó con IA (u5-35)', () => {
+    const bank = (id: bigint, rows: number, twinAt: number, extra: Partial<ImportSplitTable> = {}) => {
+      const table = list(id, rows, { target_key: 'bank_statement', ...extra });
+      return { ...table, groups: table.groups.map((g, i) => (i === twinAt ? { ...g, twin: '9:x' } : g)) };
+    };
+    const partsOf = (tables: ImportSplitTable[]) => {
+      const plan = planImportSplit(tables, new Set());
+      if (!plan.ok) throw new Error(plan.reason);
+      const moved = tables.reduce((sum, t) => sum + (plan.moves.find((m) => m.table_id === t.id)?.rows ?? 0), 0);
+      const total = tables.reduce((sum, t) => sum + t.groups.length, 0);
+      expect([plan.part1_rows, plan.part2_rows]).toEqual([total - moved, moved]);
+      expect(Math.abs(plan.part1_rows - plan.part2_rows)).toBeLessThanOrEqual(2);
+      return tables.flatMap((t) => t.groups.filter((g) => g.twin).map((g) => partOf(plan)(g.key)));
+    };
+    expect(partsOf([bank(1n, 30_000, 5), bank(2n, 30_000, 29_000)])).toEqual([1, 1]);
+    expect(partsOf([bank(1n, 100, 5, { ai: true }), bank(2n, 60_000, 59_000)])).toEqual([1, 1]);
   });
 
   it('un documento de más de 50.000 líneas no se puede dividir, con el motivo', () => {
@@ -1216,11 +1235,100 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
 
       await expect(service.closeStructure({ id: a.id })).resolves.toMatchObject({ kind: 'split' });
       const documents = new Map(planned.mock.calls.map(([t]: any, i) => [t.table_key, planned.mock.results[i].value]));
-      expect(all.slice(1).map((t) => documents.get(t.table_key))).toEqual([`table:${receipt}`, null, null]);
+      expect(all.slice(1).map((t) => documents.get(t.table_key))).toEqual([`expenses:${a.source_id}`, null, null]);
       const holding = await h.tx.$queryRaw<{ lines: number }[]>(Prisma.sql`
         SELECT count(*)::int AS lines FROM import_staging_rows r JOIN import_tables t ON t.id = r.table_id
         WHERE t.store_id = ${a.store_id} AND t.table_key = 'p1-t1' GROUP BY r.run_id`);
       expect(holding).toEqual([{ lines: MAX_DOCUMENT_LINES }]);
+    });
+  });
+
+  it('un recibo en dos páginas del mismo PDF justo en la mitad queda entero en una parte; la lista se reparte; dos tiendas (u5-35)', async () => {
+    await withTwoStores(async (h) => {
+      const { service } = pgService(h);
+      for (const store of [h.a, h.b]) {
+        const run = await analyzingRun(h, store, { split_group_id: randomUUID() });
+        const tenant = { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id };
+        await h.tx.import_tables.updateMany({
+          where: { id: run.table_id, store_id: run.store_id },
+          data: { target_key: 'expenses', column_map: [{ column_index: 0, header: 'Fecha', field: 'expense_date' }] },
+        });
+        const page = async (table_key: string, detected: unknown[]) =>
+          (await h.insert('import_tables', {
+            ...tenant, source_id: run.source_id, table_key, atomicity: 'page', status: 'ready', target_key: 'expenses',
+            column_map: [{ column_index: 0, header: 'Descripción', field: 'description' }], document_header: { detected, assigned: {} },
+          })) as number;
+        // The total is on the last page only.
+        const pages = [await page('p1-t1', []), await page('p2-t1', [{ key: 'Total', value: '300000' }])];
+        await stage(h, run, run.table_id, 51_000);
+        for (const [i, id] of pages.entries()) await stage(h, run, id, MAX_DOCUMENT_LINES, `r${i}`);
+
+        await expect(service.closeStructure({ id: run.id })).resolves.toMatchObject({ kind: 'split' });
+        const holding = await h.tx.$queryRaw<{ key: string; rows: number }[]>(Prisma.sql`
+          SELECT CASE WHEN t.table_key LIKE 'p%' THEN 'recibo' ELSE 'lista' END AS key, count(*)::int AS rows
+          FROM import_staging_rows r JOIN import_tables t ON t.id = r.table_id
+          WHERE t.store_id = ${run.store_id} GROUP BY 1, r.run_id ORDER BY 1, 2`);
+        expect(holding.filter((g) => g.key === 'recibo')).toEqual([{ key: 'recibo', rows: 2 * MAX_DOCUMENT_LINES }]);
+        expect(holding.filter((g) => g.key === 'lista')).toHaveLength(2);
+      }
+    });
+  });
+
+  it('un recibo que pasa del tope de líneas solo por sus filas descartadas va entero a una parte: cuentan las que cargan (u5-35)', async () => {
+    await withTwoStores(async (h) => {
+      const { service } = pgService(h);
+      const a = await analyzingRun(h);
+      const table = async (table_key: string) =>
+        (await h.insert('import_tables', {
+          run_id: a.id, store_id: a.store_id, organization_id: a.organization_id, source_id: a.source_id, table_key, atomicity: 'page',
+          status: 'ready', target_key: 'expenses', column_map: [{ column_index: 0, header: 'Descripción', field: 'description' }],
+          document_header: { detected: [], assigned: {} },
+        })) as number;
+      const list = { target_key: 'expenses', column_map: [{ column_index: 0, header: 'Fecha', field: 'expense_date' }] };
+      await h.tx.import_tables.updateMany({ where: { id: a.table_id, store_id: a.store_id }, data: list });
+      // 15 of its rows do not load: without them it is under the cap.
+      const rows = MAX_DOCUMENT_LINES + 10;
+      const receipt = await table('p1-t1');
+      const after = await table('s3');
+      await h.tx.import_tables.updateMany({ where: { id: after, store_id: a.store_id }, data: list });
+      await stage(h, a, a.table_id, 25_400);
+      await stage(h, a, receipt, rows, 'r');
+      await stage(h, a, after, 25_400);
+      const where = { table_id: receipt, store_id: a.store_id };
+      await h.tx.import_staging_rows.updateMany({ where: { ...where, row_number: { lte: 8 } }, data: { excluded: true, status: 'excluded' } });
+      await h.tx.import_staging_rows.updateMany({ where: { ...where, row_number: { gt: rows - 7 } }, data: { action: 'skip' } });
+
+      await expect(service.closeStructure({ id: a.id })).resolves.toMatchObject({ kind: 'split' });
+      const holding = await h.tx.$queryRaw<{ lines: number }[]>(Prisma.sql`
+        SELECT count(*)::int AS lines FROM import_staging_rows r JOIN import_tables t ON t.id = r.table_id
+        WHERE t.store_id = ${a.store_id} AND t.table_key = 'p1-t1' GROUP BY r.run_id`);
+      expect(holding).toEqual([{ lines: rows }]);
+    });
+  });
+
+  it('la parte 1 queda partial, se continúa y vuelve a partial: la parte 2 resuelve otra vez sus relaciones, una sola vez (u5-35)', async () => {
+    await withTwoStores(async (h) => {
+      const loaded = { status: 'partial', completed_at: new Date('2026-12-14T12:00:00Z'), apply_job_id: 'job-1' };
+      const one = await analyzingRun(h, h.a, loaded);
+      const two = await analyzingRun(h, h.a, { status: 'ready', split_part: 2 });
+      const foreign = await analyzingRun(h, h.b, loaded);
+      const { service } = pgService(h, two.id);
+      const revalidateTable = jest.fn(async () => undefined);
+      (service as any).validation = { revalidateTable };
+      const click = () => service.assertConfirmOrder(two.public_id);
+      // «Continuar»: another job, and the first exit keeps its date.
+      const again = (run: HarnessRun, apply_job_id: string) =>
+        h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { apply_job_id } });
+
+      await click();
+      await click();
+      await again(foreign, 'job-2');
+      await click();
+      expect(revalidateTable).toHaveBeenCalledTimes(1);
+      await again(one, 'job-2');
+      await click();
+      await click();
+      expect(revalidateTable).toHaveBeenCalledTimes(2);
     });
   });
 
