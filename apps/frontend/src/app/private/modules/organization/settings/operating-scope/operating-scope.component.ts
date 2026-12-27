@@ -6,6 +6,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 
 import {
@@ -21,6 +22,10 @@ import {
   TableColumn,
 } from '../../../../../shared/components';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
+import {
+  FISCAL_SCOPE_ROUTE,
+  SAME_NIT_GUIDE_PARAMS,
+} from '../../../../../shared/components/same-nit-notice/same-nit.model';
 import { ChangeScopeWizardComponent } from './components/change-scope-wizard.component';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import {
@@ -49,6 +54,7 @@ type OperatingScopeAuditLogRow = OperatingScopeAuditLogEntry & {
     ChangeScopeWizardComponent,
     IconComponent,
     ResponsiveDataViewComponent,
+    RouterLink,
     SpinnerComponent,
     StickyHeaderComponent,
   ],
@@ -59,6 +65,13 @@ export class OperatingScopeComponent {
   private readonly service = inject(OperatingScopeWizardService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly authFacade = inject(AuthFacade);
+
+  /** QUI-1451: paso 1 de la guía de un solo NIT. */
+  readonly showSameNitGuide =
+    inject(ActivatedRoute, { optional: true })?.snapshot.queryParamMap.get('guia') ===
+    SAME_NIT_GUIDE_PARAMS.guia;
+  readonly fiscalScopeRoute = FISCAL_SCOPE_ROUTE;
+  readonly guideParams = SAME_NIT_GUIDE_PARAMS;
 
   // ---------- state ----------
   readonly loading = signal(true);

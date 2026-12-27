@@ -27,6 +27,7 @@ import {
 import { ButtonComponent } from '../../button/button.component';
 import { IconComponent } from '../../icon/icon.component';
 import { ToastService } from '../../toast/toast.service';
+import type { SameNitContext } from '../../same-nit-notice/same-nit.model';
 import { extractSettingsWarnings } from '../../../utils/settings-warnings.util';
 import { RutScannerModalComponent } from '../components/rut-scanner-modal.component';
 import {
@@ -120,6 +121,7 @@ export function legalDataWarnings(
         [showVatPeriodicity]="true"
         [showLocationHelpers]="true"
         [requireMunicipalityCode]="true"
+        [sameNitContext]="sameNitContext()"
         (validityChange)="onValidity($event)"
         (valueChange)="onValueChange($event)"
       ></app-legal-data-form>
@@ -243,6 +245,13 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
     () =>
       this.service.userScope() === 'store' &&
       this.service.lastStatus()?.fiscal_scope === 'ORGANIZATION',
+  );
+
+  /** QUI-1451: en modo organización el NIT es uno solo y no se revisa. */
+  readonly sameNitContext = computed<SameNitContext | null>(() =>
+    this.service.lastStatus()?.fiscal_scope === 'ORGANIZATION'
+      ? null
+      : { scope: this.service.userScope(), storeId: this.service.targetStoreId() },
   );
 
   private readonly form = viewChild.required<LegalDataFormComponent>('form');

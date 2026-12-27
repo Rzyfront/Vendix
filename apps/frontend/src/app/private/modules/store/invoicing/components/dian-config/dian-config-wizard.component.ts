@@ -58,6 +58,8 @@ import {
   StepsLineComponent,
   StepsLineItem,
 } from '../../../../../../shared/components/steps-line/steps-line.component';
+import { SameNitNoticeComponent } from '../../../../../../shared/components/same-nit-notice/same-nit-notice.component';
+import type { SameNitContext } from '../../../../../../shared/components/same-nit-notice/same-nit.model';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import type { FiscalDataEnvelope, FiscalDataSettings } from '../../../../fiscal-operations/interfaces/fiscal-operations.interface';
 import { FiscalOperationsService } from '../../../../fiscal-operations/services/fiscal-operations.service';
@@ -270,6 +272,7 @@ interface PersistedTestResult {
   standalone: true,
   imports: [
     RouterLink,
+    SameNitNoticeComponent,
     NgClass,
     DatePipe,
     ReactiveFormsModule,
@@ -416,6 +419,13 @@ interface PersistedTestResult {
                 <a routerLink="/admin/fiscal/identity" class="font-medium text-primary underline">Editar en Identidad fiscal</a>
               </p>
             }
+            <!-- QUI-1451: aqui tambien se crean documento soporte y nomina. -->
+            <app-same-nit-notice
+              [nit]="identity()?.nit?.toString()"
+              [context]="sameNitContext()"
+              [creating]="!selectedConfig()"
+              (correct)="editIdentity()"
+            ></app-same-nit-notice>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <app-input size="lg"
                 label="NIT / Documento"
@@ -1460,6 +1470,10 @@ export class DianConfigWizardComponent {
   /** La lectura de la identidad falló (red/servidor): no es lo mismo que «sin NIT». */
   readonly identityLoadError = signal(false);
   private identitySubscription: Subscription | null = null;
+  /** QUI-1451: `redirectSalesInvoice` solo lo activa el panel de la tienda. */
+  readonly sameNitContext = computed<SameNitContext | null>(() =>
+    this.redirectSalesInvoice() && this.identityScope() === 'store' ? { scope: 'store' } : null,
+  );
   readonly identityHasNit = computed(() => !!this.identity()?.nit?.toString().trim());
 
   /**
@@ -2138,6 +2152,11 @@ export class DianConfigWizardComponent {
           this.applyIdentityToForm();
         },
       });
+  }
+
+  /** «Esta tienda tiene otro NIT»: aquí el NIT es de solo lectura. */
+  editIdentity(): void {
+    void this.router.navigate(['/admin/fiscal/identity']);
   }
 
   /** Reintenta leer la Identidad fiscal tras un fallo de carga. */

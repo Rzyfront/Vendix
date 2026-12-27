@@ -75,6 +75,7 @@
 **/core/utils/layout-mode.util.spec.ts
 **/core/utils/marketing-surface.util.spec.ts
 **/core/utils/panel-order.util.spec.ts
+**/core/utils/parse-api-error.spec.ts
 **/core/utils/signup-attribution.spec.ts
 **/core/utils/start-menu.util.spec.ts
 **/core/utils/store-scoped-cache.spec.ts
@@ -328,6 +329,7 @@
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
 **/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
+**/organization/settings/fiscal-scope/components/same-nit-guide.component.spec.ts
 **/organization/shared/components/org-fiscal-scope-selector.component.spec.ts
 **/organization/stores/stores.component.spec.ts
 **/organization/stores/utils/collect-all-pages.util.spec.ts
@@ -645,6 +647,7 @@
 **/shared/components/reason-chips/reason-chips.component.spec.ts
 **/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts
 **/shared/components/role-permissions/*.spec.ts
+**/shared/components/same-nit-notice/same-nit-notice.component.spec.ts
 **/shared/components/scrollable-tabs/scrollable-tabs.component.spec.ts
 **/shared/components/selector/selector.escape.spec.ts
 **/shared/components/selector/selector.remote-search.spec.ts

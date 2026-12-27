@@ -12,7 +12,7 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { RouterLink } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import type { Subscription } from 'rxjs';
 
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
@@ -28,6 +28,8 @@ import {
   DianConfigFormComponent,
   type DianConfigValue,
 } from '../../../../../../../shared/components/forms/dian-config-form/dian-config-form.component';
+import { SameNitNoticeComponent } from '../../../../../../../shared/components/same-nit-notice/same-nit-notice.component';
+import type { SameNitContext } from '../../../../../../../shared/components/same-nit-notice/same-nit.model';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { DianEnablementInheritancePanelComponent } from '../../../../../../../shared/components/dian/dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component';
@@ -57,6 +59,7 @@ const MASKED_SECRET = '****';
     CardComponent,
     IconComponent,
     RouterLink,
+    SameNitNoticeComponent,
     DianConfigFormComponent,
     DianHabilitationScannerModalComponent,
     DianEnablementInheritancePanelComponent,
@@ -136,6 +139,14 @@ const MASKED_SECRET = '****';
           >
         </div>
 
+        <!-- QUI-1451: el paso 1 se salta si los datos ya están, así que se avisa también aquí. -->
+        <app-same-nit-notice
+          [nit]="initial()?.nit"
+          [context]="sameNitContext()"
+          [creating]="!context().config"
+          (correct)="editIdentity()"
+        ></app-same-nit-notice>
+
         <app-dian-config-form
           #form
           [identityLocked]="true"
@@ -174,6 +185,7 @@ export class ActivationSoftwareStepComponent {
   private readonly api = inject(DianConfigApiService);
   private readonly fiscalOps = inject(FiscalOperationsService);
   private readonly toast = inject(ToastService);
+  private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly context = input.required<ActivationContext>();
@@ -229,6 +241,10 @@ export class ActivationSoftwareStepComponent {
     () => !this.identityLoadError() && !!this.initial()?.nit?.toString().trim(),
   );
 
+  readonly sameNitContext = computed<SameNitContext | null>(() =>
+    this.context().scope === 'store' && !this.context().readOnly ? { scope: 'store' } : null,
+  );
+
   constructor() {
     // NIT, DV and type are always read from the fiscal identity (C7); without
     // a config it also seeds the legal name.
@@ -256,6 +272,11 @@ export class ActivationSoftwareStepComponent {
           this.identityLoaded.set(true);
         },
       });
+  }
+
+  /** «Esta tienda tiene otro NIT»: aquí el NIT es de solo lectura. */
+  editIdentity(): void {
+    void this.router.navigate(['/admin/fiscal/identity']);
   }
 
   /** Reintenta leer la Identidad fiscal tras un fallo de carga. */
