@@ -138,6 +138,12 @@ import {
 const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
 
 /**
+ * QUI-1419 — una nómina en estos estados no lleva causación: se canceló o se revirtió
+ * su aprobación mientras el asiento esperaba.
+ */
+const PAYROLL_WITHOUT_ACCRUAL: readonly string[] = ['draft', 'calculated', 'cancelled'];
+
+/**
  * QUI-1307: advisory-lock namespace that serializes the uncharged $0 sale
  * entry of one order (two devices may finish the same order at once).
  */
@@ -10357,8 +10363,15 @@ export class AutoEntryService {
               accounting_entry_id: true,
               accounting_entity_id: true,
               payroll_number: true,
+              status: true,
             },
           });
+          if (run && PAYROLL_WITHOUT_ACCRUAL.includes(run.status)) {
+            this.logger.warn(
+              `Payroll accrual #${data.payroll_run_id}: la nómina está «${run.status}»; skip`,
+            );
+            return null;
+          }
           const existing_id =
             run?.accounting_entry_id ??
             (await this.findPayrollAccrualEntryId(data.payroll_run_id, tx));

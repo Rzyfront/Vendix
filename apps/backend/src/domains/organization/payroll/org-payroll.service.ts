@@ -11,6 +11,7 @@ import { PayrollRunsService } from '../../store/payroll/payroll-runs/payroll-run
 import {
   PAYROLL_REGULARIZABLE_STATUSES,
   PayrollFlowService,
+  WITHHOLDING_CONCEPTS_PLACE_ES,
 } from '../../store/payroll/payroll-runs/payroll-flow.service';
 import { NoveltiesService } from '../../store/payroll/novelties/novelties.service';
 import { SettlementsService } from '../../store/payroll/settlements/settlements.service';
@@ -46,6 +47,10 @@ const MONTHS_ES = [
   'noviembre',
   'diciembre',
 ];
+
+/** QUI-1417: where the organization panel keeps its withholding concepts. */
+const ORG_WITHHOLDING_CONCEPTS_PLACE_ES =
+  'Contabilidad → Retenciones y declaraciones → Retención en la fuente';
 
 export const UNASSIGNED_STORE_LABEL = 'Sin establecimiento';
 
@@ -547,10 +552,33 @@ export class OrgPayrollService {
     return { ...(result as object), store_breakdown: await this.storeBreakdown(id) };
   }
 
+  /**
+   * QUI-1417: the payroll notices name the store's screen. Here the concepts
+   * are in another tab, which shows one establishment at a time: a store's run
+   * needs the concept of that store.
+   */
+  private withOrgNotices<T extends object>(run: { store_id: number | null }, result: T): T {
+    const warnings = (result as { accounting_warnings?: string[] }).accounting_warnings;
+    if (!warnings?.length) return result;
+    const place =
+      run.store_id != null
+        ? `${ORG_WITHHOLDING_CONCEPTS_PLACE_ES} (elige la tienda de esta nómina en «Establecimiento»)`
+        : ORG_WITHHOLDING_CONCEPTS_PLACE_ES;
+    return {
+      ...result,
+      accounting_warnings: warnings.map((warning) =>
+        warning.split(WITHHOLDING_CONCEPTS_PLACE_ES).join(place),
+      ),
+    };
+  }
+
   async approve(id: number) {
     const run = await this.assertRun(id);
     await this.assertProcessReady(run);
-    return this.writeInContextOf(run.store_id, () => this.flow.approve(id));
+    return this.withOrgNotices(
+      run,
+      await this.writeInContextOf(run.store_id, () => this.flow.approve(id)),
+    );
   }
 
   async revertApproval(id: number, reason?: string) {
@@ -561,7 +589,10 @@ export class OrgPayrollService {
   /** «Marcar pagada»: never asks for the plan (R10). */
   async markPaid(id: number) {
     const run = await this.assertRun(id);
-    return this.writeInContextOf(run.store_id, () => this.flow.pay(id));
+    return this.withOrgNotices(
+      run,
+      await this.writeInContextOf(run.store_id, () => this.flow.pay(id)),
+    );
   }
 
   async cancel(id: number) {
@@ -648,7 +679,10 @@ export class OrgPayrollService {
 
   async getDianStatus(id: number) {
     const run = await this.assertRun(id);
-    return this.inContextOf(run.store_id, () => this.flow.getDianStatus(id));
+    return this.withOrgNotices(
+      run,
+      await this.inContextOf(run.store_id, () => this.flow.getDianStatus(id)),
+    );
   }
 
   /**
@@ -663,7 +697,10 @@ export class OrgPayrollService {
     const run = await this.assertRun(id);
     if (run.store_id != null) {
       await this.storeGate.assertStoreOperable(run.store_id);
-      return this.inStoreContext(run.store_id, () => this.flow.sendToDian(id));
+      return this.withOrgNotices(
+        run,
+        await this.inStoreContext(run.store_id, () => this.flow.sendToDian(id)),
+      );
     }
     const organization_id = this.requireOrgId();
     const items = (await this.orgPrisma.payroll_items.findMany({
@@ -732,7 +769,10 @@ export class OrgPayrollService {
       );
     }
 
-    return this.inOrganizationContext(() => this.flow.sendToDian(id));
+    return this.withOrgNotices(
+      run,
+      await this.inOrganizationContext(() => this.flow.sendToDian(id)),
+    );
   }
 
   /**

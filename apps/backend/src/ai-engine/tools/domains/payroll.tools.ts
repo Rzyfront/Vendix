@@ -411,6 +411,9 @@ function projectFiscalProfile(profile: Record<string, any>) {
 /** One line that fits the card (200 characters): what to do and where. */
 const WITHHOLDING_PENDING_SUMMARY =
   'Antes de pagar, revisa el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y declaraciones → Tipos de retención: falta registrar la retención.';
+/** After DIAN accepts it, paying may or may not retry: the full notice says it. */
+const WITHHOLDING_ON_DIAN_SUMMARY =
+  'La retención de esta nómina no llegó a la declaración: el aviso completo dice qué hacer y si se vuelve a intentar al pagar.';
 const WITHHOLDING_PAID_SUMMARY =
   'Pide a tu contador que revise la retención de esta nómina antes de presentar la declaración: no quedó confirmada.';
 
@@ -420,15 +423,13 @@ const WITHHOLDING_PAID_SUMMARY =
  */
 function accountingWarnings(
   source: { accounting_warnings?: string[] },
-  paid: boolean,
+  summary: string,
 ) {
   const warnings = source.accounting_warnings ?? [];
   return warnings.length > 0
     ? {
         accounting_warnings: warnings,
-        ...cautionSummary(
-          paid ? WITHHOLDING_PAID_SUMMARY : WITHHOLDING_PENDING_SUMMARY,
-        ),
+        ...cautionSummary(summary),
       }
     : {};
 }
@@ -717,7 +718,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ...dian,
               status_code: (raw_response as any)?.status_code,
             },
-            ...accountingWarnings(status, false),
+            ...accountingWarnings(status, WITHHOLDING_ON_DIAN_SUMMARY),
             ...(args.detail === true &&
               raw_response !== undefined && {
                 respuesta_completa: JSON.stringify(raw_response).slice(0, 4000),
@@ -971,7 +972,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
-            ...accountingWarnings(updated, false),
+            ...accountingWarnings(updated, WITHHOLDING_PENDING_SUMMARY),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1074,7 +1075,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
-            ...accountingWarnings(updated, true),
+            ...accountingWarnings(updated, WITHHOLDING_PAID_SUMMARY),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1214,7 +1215,12 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: result.dian_summary.all_success,
               message: result.dian_summary.message ?? null,
             },
-            ...accountingWarnings(result, result.payroll_run.status === 'paid'),
+            ...accountingWarnings(
+              result,
+              result.payroll_run.status === 'paid'
+                ? WITHHOLDING_PAID_SUMMARY
+                : WITHHOLDING_ON_DIAN_SUMMARY,
+            ),
             ...(await readSavedRun(runId)),
             next_step:
               'Verifica el estado con get_payroll_dian_status.',

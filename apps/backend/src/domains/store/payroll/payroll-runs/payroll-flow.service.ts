@@ -191,7 +191,8 @@ const STATUS_LABELS_ES: Record<string, string> = {
   cancelled: 'Cancelada',
 };
 
-const WITHHOLDING_CONCEPTS_PLACE_ES =
+/** Where the store fixes the concept; the organization panel swaps it for its own. */
+export const WITHHOLDING_CONCEPTS_PLACE_ES =
   'Contabilidad → Retenciones y declaraciones → Tipos de retención';
 
 /** QUI-1417: what is missing, and where, when no labor concept can be used. */

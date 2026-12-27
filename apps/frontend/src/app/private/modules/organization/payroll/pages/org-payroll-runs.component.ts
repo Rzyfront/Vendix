@@ -250,8 +250,9 @@ type RunAction = 'calculate' | 'approve' | 'mark-paid' | 'cancel' | 'send';
                 La nómina ya está pagada y no se vuelve a intentar: tu contador debe sumarla al presentar la declaración.
               } @else {
                 Antes de marcarla como pagada, revisa que haya un solo concepto activo «Salarios y pagos laborales», tipo
-                «Retefuente» y aplica a «Otros», en Contabilidad → Retenciones y declaraciones → Tipos de retención. El
-                código es libre y la tasa no cambia lo ya retenido. Se vuelve a intentar al marcarla como pagada y quedará
+                «Retefuente» y aplica a «Otros», en Contabilidad → Retenciones y declaraciones → Retención en la
+                fuente{{ run.store_id ? ' (elige la tienda de esta nómina en «Establecimiento»)' : '' }}. El código es
+                libre y la tasa no cambia lo ya retenido. Se vuelve a intentar al marcarla como pagada y quedará
                 en la declaración del mes en que se registre.
               }
             </app-alert-banner>
@@ -623,6 +624,9 @@ export class OrgPayrollRunsComponent {
       });
   }
 
+  /** Not shown in the template: only guards `runAction`. */
+  private checkingPayment = false;
+
   private async runAction(run: OrgPayrollRun, kind: RunAction): Promise<void> {
     if (kind === 'cancel') {
       const ok = await this.dialog.confirm({
@@ -634,7 +638,16 @@ export class OrgPayrollRunsComponent {
       });
       if (!ok) return;
     }
-    if (kind === 'mark-paid' && !(await this.confirmPendingWithholdings(run.id))) return;
+    if (kind === 'mark-paid') {
+      // A second click while the run is being checked must not ask twice.
+      if (this.checkingPayment) return;
+      this.checkingPayment = true;
+      try {
+        if (!(await this.confirmPendingWithholdings(run.id))) return;
+      } finally {
+        this.checkingPayment = false;
+      }
+    }
     this.saving.set(true);
     const request$: Observable<{ data: OrgPayrollRun | OrgDianSendResult }> =
       kind === 'send' ? this.api.sendRun(run.id) : this.api.runAction(run.id, kind);

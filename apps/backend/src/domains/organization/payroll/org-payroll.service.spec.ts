@@ -3,6 +3,7 @@ import {
   RequestContextService,
 } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { WITHHOLDING_CONCEPTS_PLACE_ES } from '../../store/payroll/payroll-runs/payroll-flow.service';
 import { OrgPayrollService } from './org-payroll.service';
 
 /**
@@ -681,6 +682,32 @@ describe('OrgPayrollService (F7b)', () => {
       const breakdown = await inOrg(() => service.storeBreakdown(50));
       expect(breakdown.stores).toEqual([expect.objectContaining({ store_name: 'Norte' })]);
     });
+  });
+
+  it.each([
+    [1, 'Retención en la fuente (elige la tienda de esta nómina en «Establecimiento»)'],
+    [null, 'Retención en la fuente'],
+  ])('QUI-1417: the notices send to the tab of the organization (run of store %s)', async (store_id, place) => {
+    const { service, flow } = build({
+      run: { id: 50, organization_id: ORG, store_id, status: 'approved', send_status: 'not_applicable' },
+    });
+    const warned = {
+      accounting_warnings: [`Falta el concepto: créalo en ${WITHHOLDING_CONCEPTS_PLACE_ES}. El código es libre.`],
+    };
+    for (const method of ['approve', 'pay', 'getDianStatus', 'sendToDian'] as const) {
+      flow[method].mockResolvedValue(warned as never);
+    }
+    const answers = [
+      await inOrg(() => service.approve(50)),
+      await inOrg(() => service.markPaid(50)),
+      await inOrg(() => service.getDianStatus(50)),
+      await inOrg(() => service.sendToDian(50)),
+    ];
+    for (const answer of answers) {
+      expect((answer as { accounting_warnings?: string[] }).accounting_warnings).toEqual([
+        `Falta el concepto: créalo en Contabilidad → Retenciones y declaraciones → ${place}. El código es libre.`,
+      ]);
+    }
   });
 
   it('QUI-1417: the list says which runs can be transmitted, asked once per store in its context', async () => {

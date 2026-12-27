@@ -189,6 +189,20 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
       expect(page.api.runAction).toHaveBeenCalledOnceWith(7, 'mark-paid');
     });
 
+    it('a double click asks and pays only once', async () => {
+      const page = manage();
+      page.api.getRun.and.returnValue(
+        of({ success: true, data: row({ withholdings_pending: true }) }),
+      );
+      page.api.runAction.and.returnValue(of({ success: true, data: row({ status: 'paid' }) }));
+      page.dialog.confirm.and.resolveTo(true);
+      const pay = page.component.actions().find((a) => a.label === 'Marcar pagada')!.action!;
+      pay(row());
+      await click(page, 'Marcar pagada', row());
+      expect(page.dialog.confirm).toHaveBeenCalledTimes(1);
+      expect(page.api.runAction).toHaveBeenCalledOnceWith(7, 'mark-paid');
+    });
+
     it('pays without asking when nothing is pending, and never unchecked', async () => {
       const page = manage();
       page.api.getRun.and.returnValue(of({ success: true, data: row() }));
@@ -213,6 +227,12 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
           '[data-testid="org-withholdings-not-recorded"]',
         );
       expect(notice()?.textContent).toContain('Se vuelve a intentar');
+      // The tab of this panel, not the store's «Tipos de retención».
+      expect(notice()?.textContent).toContain('Retenciones y declaraciones → Retención en la fuente');
+      expect(notice()?.textContent).not.toContain('Establecimiento');
+      page.component.selected.set(row({ withholdings_pending: true, store_id: 10 }));
+      await page.fixture.whenStable();
+      expect(notice()?.textContent).toContain('elige la tienda de esta nómina en «Establecimiento»');
       page.component.selected.set(row({ status: 'paid', withholdings_pending: true }));
       await page.fixture.whenStable();
       expect(notice()?.textContent).toContain('tu contador debe sumarla');

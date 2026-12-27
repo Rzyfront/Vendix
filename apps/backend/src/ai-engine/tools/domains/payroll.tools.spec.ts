@@ -986,7 +986,11 @@ describe('payroll.tools · contrato canónico T4', () => {
         // The card cuts at 200 characters: where to fix it must fit.
         expect(out.summary).not.toContain('…');
         expect(out.summary).toContain(
-          name === 'pay_payroll' ? 'Pide a tu contador' : 'Tipos de retención',
+          name === 'pay_payroll'
+            ? 'Pide a tu contador'
+            : name === 'approve_payroll'
+              ? 'Tipos de retención'
+              : 'si se vuelve a intentar al pagar',
         );
       }
     });

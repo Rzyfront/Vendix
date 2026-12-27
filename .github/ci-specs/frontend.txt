@@ -137,8 +137,8 @@
 **/data-collection/utils/template-editor.util.spec.ts
 **/data-collection/utils/template-json-import.util.spec.ts
 **/data-collection/utils/template-json.contract.spec.ts
-**/dian-config/dian-axis-detail.component.spec.ts
 **/dian-config/dian-axis-detail.component.inheritance.spec.ts
+**/dian-config/dian-axis-detail.component.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
 **/dian-config/dian-config-wizard.component.inheritance.spec.ts
 **/dian-config/dian-config.component.redirect.spec.ts
@@ -323,6 +323,7 @@
 **/organization-admin/organization-fiscal-menu.spec.ts
 **/organization/accounting/accounting.component.spec.ts
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
+**/organization/accounting/fiscal/withholding-tax/components/org-withholding-concept-form-modal.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
 **/organization/inventory/pages/adjustments/**/*.spec.ts
