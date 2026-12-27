@@ -811,6 +811,18 @@ describe('Avisos de Nequi (QUI-1450): nunca dicen a qué cuenta llegó el dinero
     ).resolves.toBe(false);
   });
 
+  it('pago a la segunda cuenta Nequi: el aviso comprobado antes de crearla se sugiere y también se deja enlazar', async () => {
+    const service = setup({ accounts: [NEQUI, SECOND], payment: { bank_account_id: 6 } });
+    const [candidate] = await best(service);
+    expect(candidate).toMatchObject({ band: 'review' });
+    const payment = await service.loadMatchablePayment('order_payment:10');
+    await expect(service.noticeFitsPayment(payment, nequiNotice())).resolves.toBe(true);
+    await expect(service.manualLinkWarnings(payment, nequiNotice())).resolves.toEqual(['account_unproven']);
+    // Sigue sin servir para una cuenta de otro banco.
+    const other = setup({ accounts: [NEQUI, SECOND, BANCOLOMBIA] });
+    await expect(other.noticeFitsPayment({ ...payment, bank_account_id: 7 }, nequiNotice())).resolves.toBe(false);
+  });
+
   it('un aviso no confiable nunca sale «Verificado»', async () => {
     const [candidate] = await best(setup({ notice: nequiNotice({ status: 'untrusted' }) }));
     expect(candidate).toMatchObject({ band: 'review', trusted: false });

@@ -41,15 +41,25 @@ const NEQUI_FORMATS: readonly NequiFormat[] = [
     key: 'bre_b',
     applies: (mail) => /\bbre-?b\b/i.test(mail),
     sentence:
-      /\brecibiste\s+(?:cop\s*)?\$?\s*(?<amount>\d[\d.,]*)(?:\s*(?:cop|pesos)\b)?(?:\s+de\s+(?<payer>.{1,80}?))?\s+el\s+(?<when>\d{1,2}\s+de\s+\p{L}+\s+(?:del?\s+)?\d{4},?\s+a\s+las?\s+\d{1,2}:\d{2}(?:\s*[ap]?\.?\s?m\b\.?)?)(?:\s*,?\s*desde\s+(?:el\s+banco\s+)?(?<bank>[^,;:]{2,80}?)(?=\.\s|\.?$))?/giu,
+      /\brecibiste\s+(?:cop\s*)?\$?\s*(?<amount>\d[\d.,]*)(?:\s*(?:cop|pesos)\b)?(?:\s+de\s+(?<payer>.{1,80}?))?\s+el\s+(?<when>\d{1,2}\s+de\s+\p{L}+\s+(?:del?\s+)?\d{4},?\s+a\s+las?\s+\d{1,2}:\d{2}(?:\s*[ap]?\.?\s?m\b\.?)?)(?:\s*,?\s*desde\s+(?:el\s+banco\s+)?(?<bank>[^,;:]{2,80}?)(?=\.\s|\.?$|\s+(?:revisa|consulta|mira|entra|ingresa|abre)\b))?/giu,
   },
 ];
 
 const AMOUNT_SENTENCE = /\brecibiste\s+(?:cop\s*)?\$?\s*\d/gi;
 const SENT_WORDING = /\b(?:sacaste|recargaste|enviaste|pagaste)\b/i;
+const RECEIVED = String.raw`recibiste|has\s+recibido|acabas\s+de\s+recibir`;
+const SENT_TO_YOU = String.raw`te\s+(?:enviaron|envi[oó]|mandaron|mand[oó]|pasaron|pas[oó]|transfirieron|transfiri[oó]|consignaron|consign[oó]|depositaron|deposit[oó]|llegaron|lleg[oó]|hicieron|hizo)`;
+const HAS_SENT_YOU = String.raw`te\s+(?:ha|han)\s+(?:enviado|mandado|pasado|transferido|consignado|depositado|llegado|hecho)`;
+const JUST_SENT_YOU = String.raw`te\s+acaban?\s+de\s+(?:enviar|mandar|pasar|transferir|consignar|depositar|llegar|hacer)`;
+/** What arrived, when it is named before the amount: «un envío de $40.000». */
+const MONEY_NOUN = String.raw`(?:(?:una?|tu)\s+(?:nuev[oa]\s+)?)?(?:plata|dinero|transferencia|env[ií]o|pago|consignaci[oó]n|giro|abono)\b[^.]{0,60}?`;
+/** `$` or thousands or 4+ digits; a small plain number only with its currency or «de <name>». */
+const MONEY = String.raw`(?:cop\s*)?(?:\$\s*\d[\d.,]*|\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{4,}|\d{1,3}(?=\s*(?:pesos|cop)\b)|\d{3}(?=\s+de\s+(?!puntos|descuento|regalo|bono|cashback)\p{L}))`;
 /** Incoming-money wording next to a money-looking amount. */
-const INCOMING_MONEY =
-  /\b(?:recibiste|te\s+(?:enviaron|envi[oó]|mandaron|mand[oó]|pasaron|pas[oó]|transfirieron|transfiri[oó]|consignaron|consign[oó]|llegaron|lleg[oó]))\s+(?:(?:plata|dinero|una\s+transferencia|un\s+env[ií]o|un\s+pago)\b[^.]{0,60}?)?(?:cop\s*)?(?:\$\s*\d[\d.,]*|\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?|\d{4,})(?!\s*puntos)(?![\d.,]*\d)/i;
+const INCOMING_MONEY = new RegExp(
+  String.raw`\b(?:${RECEIVED}|${SENT_TO_YOU}|${HAS_SENT_YOU}|${JUST_SENT_YOU})[\s:!]+(?:${MONEY_NOUN})?${MONEY}(?!\s*puntos)(?![\d.,]*\d)`,
+  'iu',
+);
 
 /** Links carry tracking codes that could look like dates or amounts. */
 function cleanBody(text: string): string {

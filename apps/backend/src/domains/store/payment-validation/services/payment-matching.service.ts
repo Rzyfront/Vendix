@@ -439,12 +439,14 @@ export class PaymentMatchingService {
    */
   async noticeFitsPayment(
     payment: MatchablePayment,
-    notice: { amount: unknown; destination_account_last4: string | null; bank?: string | null },
+    received: { amount: unknown; destination_account_last4: string | null; bank?: string | null },
   ): Promise<boolean> {
-    if (notice.amount == null) return false;
+    if (received.amount == null) return false;
     const settings = await this.getSettings();
-    if (!amountMatches(payment.amount, Number(notice.amount), settings)) return false;
+    if (!amountMatches(payment.amount, Number(received.amount), settings)) return false;
     if (payment.bank_account_id == null) return true;
+    // La misma cuenta que ven las sugerencias: la guardada puede ya no estar comprobada.
+    const [notice] = await this.withProvenAccount([received], settings);
     if (!notice.destination_account_last4) {
       // El aviso no dice la cuenta, pero sí el banco: no sirve para una cuenta de otro (QUI-1450).
       if (!neverSendsAccount(notice.bank)) return true;
@@ -530,7 +532,7 @@ export class PaymentMatchingService {
    * La cuenta de un aviso de Nequi se comprobó al recibirlo; aquí se confirma
    * que siga siendo la única de la tienda. Si ya no lo es, queda sin cuenta.
    */
-  private async withProvenAccount<T extends { bank?: string | null; destination_account_last4: string | null }>(
+  async withProvenAccount<T extends { bank?: string | null; destination_account_last4: string | null }>(
     notices: T[],
     settings: ResolvedAssistantSettings,
   ): Promise<T[]> {

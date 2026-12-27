@@ -64,6 +64,7 @@ describe('Nequi notice parser (QUI-1450)', () => {
   it('the source bank is optional and may carry S.A.', () => {
     expect(parse({ tail: '.' })).toMatchObject({ amount: 40000, payer_bank: null });
     expect(parse({ tail: ', desde el banco Banco de Bogotá.' })?.payer_bank).toBe('Banco de Bogotá');
+    expect(parse({ tail: ', desde el banco Daviplata Revisa el detalle en tu app' })?.payer_bank).toBe('Daviplata');
   });
 
   it('is null when ambiguous: a second amount or date, money sent, words as amount', () => {
@@ -80,8 +81,34 @@ describe('Nequi notice parser (QUI-1450)', () => {
     expect(looksLikeNequiIncoming(text)).toBe(true);
   });
 
-  it.each(['Enviaste 40.000 a ANA', 'Recibe $20.000 si invitas a un amigo', 'Recibiste 5.000 puntos', 'Tu código es 123456'])(
-    'other Nequi mail is not money received: %s',
-    (text) => expect(looksLikeNequiIncoming(text)).toBe(false),
-  );
+  it.each([
+    'ANA RUIZ te ha enviado 40.000',
+    'ANA RUIZ te envió 40.000',
+    'Te hicieron un envío de $40.000',
+    'Te han hecho una transferencia por 40.000',
+    'Te acaban de enviar 40.000',
+    'Has recibido un pago de ANA RUIZ por $40.000',
+    'Recibiste: $40.000',
+    'Recibiste 500 de ANA',
+    'Recibiste $500 de ANA',
+    'Te enviaron 500 pesos',
+  ])('money received in other words is kept for a person: %s', (text) => {
+    expect(looksLikeNequiIncoming(text)).toBe(true);
+    expect(parseNequiNotice(text)).toBeNull();
+  });
+
+  it.each([
+    'Te enviamos el código 123456',
+    'Te llegó un código: 123456',
+    'Recibiste 500 puntos',
+    'Recibiste 500 de descuento',
+    'Le has enviado 40.000 a ANA',
+    'Hiciste un envío de $40.000',
+    'Enviaste 40.000 a ANA',
+    'Recibe $20.000 si invitas a un amigo',
+    'Recibiste 5.000 puntos',
+    'Tu código es 123456',
+  ])('other Nequi mail is not money received: %s', (text) => {
+    expect(looksLikeNequiIncoming(text)).toBe(false);
+  });
 });
