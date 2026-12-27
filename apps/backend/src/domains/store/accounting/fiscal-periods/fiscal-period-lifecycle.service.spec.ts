@@ -198,6 +198,8 @@ describe('FiscalPeriodLifecycleService · C1', () => {
       expect(error).toBeInstanceOf(VendixHttpException);
       expect(error.errorCode).toBe('ACC_CONFLICT_001');
       expect(error.message).toContain('Inventario inicial revertido, falta publicar los asientos');
+      // The way out when somebody voided the entries by hand.
+      expect(error.message).toContain('deshaz la importación en el Importador');
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
     });
 

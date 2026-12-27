@@ -499,7 +499,7 @@ export class FiscalPeriodLifecycleService {
       if (await periodWaitsForInitialStock(tx, period.organization_id, periodId)) {
         throw new VendixHttpException(
           ErrorCodes.ACC_CONFLICT_001,
-          'Inventario inicial revertido, falta publicar los asientos: espera a que termine la importación para cerrar el mes.',
+          'Inventario inicial revertido, falta publicar los asientos: espera a que termine la importación para cerrar el mes. Si ya terminó y anulaste sus asientos a mano, deshaz la importación en el Importador o, en Contabilidad, anula la reversión de la carga inicial.',
         );
       }
 
