@@ -76,10 +76,10 @@ fn write_all(s: &mut String, m: &Machine, records: &[Record]) -> std::fmt::Resul
                 if let Some(b) = x.bytes {
                     writeln!(s, "  Tamaño enviado: {} KB · Letras: {:?}", b.div_ceil(1024), r.charset)?;
                 }
-                for n in &x.notes {
-                    writeln!(s, "  Nota: {n}")?;
-                }
             }
+        }
+        for n in &r.measures.notes {
+            writeln!(s, "  Nota: {n}")?;
         }
         let seen = match r.opinion {
             Opinion::Pendiente => "sin revisar",
@@ -123,12 +123,13 @@ mod tests {
         );
         good.opinion = Opinion::Mal;
         good.comment = "La ñ salió cambiada".into();
-        let bad = Record::new(&job, Err("Sin papel".into()));
+        let mut bad = Record::new(&job, Err("Sin papel".into()));
+        bad.measures.notes.push("Vía: con su controlador".into());
         let text = render(&Machine::default(), &[good, bad]);
         assert!(text.starts_with('\u{feff}'));
         assert!(text.contains("Prueba 7 · Comanda · Rápida · 80 mm\r\n"));
         assert!(text.contains("Entregar: 40 ms") && text.contains("Tamaño enviado: 2 KB"));
         assert!(text.contains("con problemas\r\n  Comentario: La ñ salió cambiada"));
-        assert!(text.contains("FALLÓ. Sin papel"));
+        assert!(text.contains("FALLÓ. Sin papel\r\n  Nota: Vía: con su controlador\r\n"));
     }
 }

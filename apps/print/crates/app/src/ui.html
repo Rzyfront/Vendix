@@ -161,7 +161,7 @@
         lista('Rollo de la prueba', ROLLOS, p.roll, (roll) => ajustar({ roll })),
         lista('Resolución', PUNTOS, p.dpi || 'auto', (v) => ajustar({ dpi: v === 'auto' ? null : v })),
         lista('Letras (solo Rápida)', LETRAS, p.charset, (charset) => ajustar({ charset }))),
-      p.red ? null : el('p', { className: 'muted', textContent: '«Automático» manda directo a las impresoras de tickets conocidas cuando su controlador saca papel de más. Usa «Directo» solo con impresoras de tickets.' }),
+      p.red ? null : el('p', { className: 'muted', textContent: '«Automático» manda directo a las impresoras de tickets conocidas cuando su controlador saca papel de más. Directo no abre el cajón de dinero: si lo abre tu controlador, elige «Con su controlador». Usa «Directo» solo con impresoras de tickets.' }),
       el('p', { className: 'muted', textContent: `La impresora usa ${p.cabezal}. Si el papel sale cortado a los lados o los renglones se parten, cambia la resolución.` }),
       pruebas);
     detalles.ontoggle = () => (detalles.open ? abiertas.add(p.id) : abiertas.delete(p.id));
