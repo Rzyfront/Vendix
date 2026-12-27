@@ -55,6 +55,8 @@ export interface FiscalReadinessResolution {
   valid_from: Date;
   valid_to: Date;
   is_active: boolean;
+  /** Numeración de pruebas de un set: nunca se activa. */
+  is_test_numbering: boolean;
   /** ¿Hay ClTec guardada? El valor NUNCA viaja. */
   technical_key_set: boolean;
 }

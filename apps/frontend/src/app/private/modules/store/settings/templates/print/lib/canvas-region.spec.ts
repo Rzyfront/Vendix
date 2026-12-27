@@ -144,6 +144,14 @@ describe('canvas-region — logo (QUI-1200 P3)', () => {
     expect(regions.find((r) => r.kind === 'logo')).toEqual(jasmine.objectContaining({ width_mm: 14 }));
   });
 
+  it('QUI-1442 · en un ticket sin size_mm usa el tamaño de los tickets; la comanda no', () => {
+    const roll = { format: 'thermal_80', width_mm: 80, is_roll: true, copies: 1 } as PrintFormatDefinition['paper'];
+    const logoOf = (formatType: string) =>
+      definitionToRegions({ paper: roll, logo: {}, sections: [] }, formatType).find((r) => r.kind === 'logo');
+    expect(logoOf('pos_sale_ticket')).toEqual(jasmine.objectContaining({ width_mm: 28, height_mm: 28 }));
+    expect(logoOf('kitchen_ticket')).toEqual(jasmine.objectContaining({ width_mm: 14 }));
+  });
+
   it('con size_mm usa el valor guardado', () => {
     const regions = definitionToRegions({ paper, logo: { size_mm: 40, sizing: 'exact' }, sections: [] });
     expect(regions.find((r) => r.kind === 'logo')).toEqual(jasmine.objectContaining({ width_mm: 40 }));

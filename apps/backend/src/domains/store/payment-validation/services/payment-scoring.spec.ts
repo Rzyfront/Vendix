@@ -25,6 +25,7 @@ const payment = (overrides: Record<string, unknown> = {}) => ({
   customer_name: 'Juan Pérez',
   bank_account_id: 1,
   receipt_reference: null as string | null,
+  destination_account: null as { last4: string | null; bank: string | null } | null,
   ...overrides,
 });
 
@@ -42,6 +43,7 @@ describe('scoreCandidate (tickets 31-33)', () => {
   it('suma pesos y explica en una línea: valor exacto, 3 minutos, nombre, único', () => {
     const result = scoreCandidate({ payment: payment(), notice: notice(), ambiguous: false, settings: settings() });
     expect(result).toEqual({
+      breakdown: expect.any(Object),
       notice_id: 77,
       payment_ref: 'order_payment:10',
       score: 90, // 40 + 25 + 15 + 10
@@ -59,8 +61,8 @@ describe('scoreCandidate (tickets 31-33)', () => {
     ['≤ 10 min suma 25 (borde 10 min)', { customer_name: null }, { occurred_at: at(10) }, false, 75, 'review', '10 minutos de diferencia'],
     ['> 10 min y ≤ 1 h suma 15', { customer_name: null }, { occurred_at: at(11) }, false, 65, 'review', '11 minutos de diferencia'],
     ['borde 1 h suma 15', { customer_name: null }, { occurred_at: at(60) }, false, 65, 'review', '1 hora de diferencia'],
-    ['> 1 h y ≤ 24 h suma 5', { customer_name: null }, { occurred_at: at(61) }, false, 55, 'review', '1 hora de diferencia'],
-    ['borde 24 h suma 5', { customer_name: null }, { occurred_at: at(24 * 60) }, false, 55, 'review', '24 horas de diferencia'],
+    ['> 1 h suma 0', { customer_name: null }, { occurred_at: at(61) }, false, 50, 'review', '1 hora de diferencia'],
+    ['24 h suma 0', { customer_name: null }, { occurred_at: at(24 * 60) }, false, 50, 'review', '24 horas de diferencia'],
     ['> 24 h suma 0', { customer_name: null }, { occurred_at: at(24 * 60 + 1) }, false, 50, 'review', '24 horas de diferencia'],
     ['aviso 5 min antes del pago cuenta por distancia absoluta', { customer_name: null }, { occurred_at: at(-5) }, false, 75, 'review', '5 minutos de diferencia'],
     ['referencia igual suma 20 (ignora mayúsculas y signos)', { receipt_reference: 'ab-123' }, { reference: 'AB 123' }, false, 100, 'verified', 'referencia coincide'],
@@ -215,7 +217,7 @@ describe('scoreCandidate con señales de IA (QUI-1197 F4, H4)', () => {
     for (const [p, n, amb] of inputs) {
       const base = run(undefined, p, n, amb);
       expect(Object.keys(base).sort()).toEqual(
-        ['ambiguous', 'band', 'explanation', 'notice_id', 'payment_ref', 'score', 'trust_label', 'trusted'],
+        ['ambiguous', 'band', 'breakdown', 'explanation', 'notice_id', 'payment_ref', 'score', 'trust_label', 'trusted'],
       );
       // Con todas las señales apagadas el resultado tampoco cambia.
       expect(run(NO_AI, p, n, amb)).toEqual(base);
@@ -283,5 +285,124 @@ describe('scoreCandidate con señales de IA (QUI-1197 F4, H4)', () => {
     const floor = run({ fraud: true }, { customer_name: null }, { amount: 99000, occurred_at: at(60 * 48) });
     expect(floor.score).toBe(0);
     expect(floor.band).toBe('no_match');
+  });
+});
+
+describe('pesos de T154: mandan valor, hora, cuenta de destino y único pago', () => {
+  const ACCOUNT = { last4: '1234', bank: 'Bancolombia' as string | null };
+  // El caso real: el cliente tiene un solo nombre y Bancolombia no envía la referencia.
+  const run = (p: Record<string, unknown> = {}, n: Record<string, unknown> = {}, ambiguous = false, ai?: Record<string, unknown>) =>
+    scoreCandidate({
+      payment: payment({ customer_name: 'Ana', destination_account: ACCOUNT, ...p }),
+      notice: notice({ payer_name: 'ANA RUIZ', bank: 'bancolombia', destination_account_last4: '1234', ...n }),
+      ambiguous,
+      settings: settings(),
+      ...(ai
+        ? { ai: { receipt_coherent: false, receipt_reference: null, fraud: false, reused: false, scheduled: false, ...ai } as never }
+        : {}),
+    });
+  const item = (result: ReturnType<typeof run>, key: string) => result.breakdown!.items.find((i) => i.key === key)!;
+
+  it('valor, hora, cuenta y único llegan solos a 100 y a Verificado; lo que falta se explica sin verse como falla', () => {
+    const result = run();
+    expect(result).toMatchObject({ score: 100, band: 'verified' });
+    expect(result.breakdown!.conclusion).toBe('Coincide el valor, la hora y la cuenta. Falta comprobar el nombre.');
+    expect(item(result, 'payer_name')).toMatchObject({
+      state: 'missing', optional: true, points: 0, max: 15, text: 'El cliente solo tiene un nombre; no alcanza para comprobarlo',
+    });
+    expect(item(result, 'reference')).toMatchObject({ state: 'neutral', optional: true, text: 'Referencia: Bancolombia no la envía' });
+    expect(run({}, { payer_name: null }).breakdown!.conclusion).toBe('Coincide el valor, la hora y la cuenta.');
+  });
+
+  it.each([
+    ['hasta 10 min', 10, 100, 'verified'],
+    ['hasta 1 h', 60, 90, 'verified'],
+    ['más de 1 h: valor, cuenta y único no bastan', 61, 75, 'review'],
+  ])('%s', (_n, minutes, score, band) => {
+    expect(run({}, { occurred_at: at(minutes as number) })).toMatchObject({ score, band });
+  });
+
+  it('otro cliente con el mismo valor en la ventana: nunca Verificado', () => {
+    const result = run({}, {}, true);
+    expect(result).toMatchObject({ score: 90, band: 'review' });
+    expect(result.breakdown!.conclusion).toContain('Hay otro pago o aviso con el mismo valor.');
+  });
+
+  it('aviso no auténtico: nunca Verificado aunque sume 100', () => {
+    const result = run({}, { trusted: false });
+    expect(result).toMatchObject({ score: 100, band: 'review' });
+    expect(result.breakdown!.conclusion).toContain('Falta confirmar que el aviso sea del banco.');
+  });
+
+  it.each([
+    ['el aviso no trae cuenta', {}, { destination_account_last4: null }, 'missing', 'El aviso no dice a qué cuenta llegó el dinero'],
+    ['el pago no la declara', { destination_account: null }, {}, 'missing', 'El pago no tiene registrada la cuenta de destino'],
+    ['llegó a otra cuenta', {}, { destination_account_last4: '9999' }, 'against', 'El dinero llegó a otra cuenta'],
+    ['la cuenta es de otro banco', { destination_account: { last4: '1234', bank: 'BBVA' } }, {}, 'against', 'El aviso es de un banco distinto al de tu cuenta de destino'],
+  ])('no suma los 25 de la cuenta si %s, y lo dice', (_n, p, n, state, text) => {
+    const result = run(p, n);
+    expect(result).toMatchObject({ score: 75, band: 'review' });
+    expect(item(result, 'account')).toMatchObject({ state, text, points: 0, max: 25 });
+  });
+
+  const STRONG = { customer_name: 'Ana Ruiz', receipt_reference: 'R1' };
+  it.each([
+    ['otra cuenta', {}, { destination_account_last4: '9999' }, 'el dinero llegó a otra cuenta'],
+    ['otro banco', { destination_account: { last4: '1234', bank: 'BBVA' } }, {}, 'el aviso es de un banco distinto al de tu cuenta de destino'],
+  ])('%s: los refuerzos suben el puntaje, pero nunca queda Verificado', (_n, p, n, text) => {
+    const result = run({ ...STRONG, ...p }, { reference: 'R1', ...n }, false, { receipt_coherent: true });
+    expect(result).toMatchObject({ score: 100, band: 'review' });
+    expect(result.explanation).toContain(text);
+    expect(result.breakdown!.conclusion).toContain('No coincide la cuenta.');
+  });
+
+  it.each([
+    ['menos, con referencia', 995_000, { reference: 'R1' }, undefined, 95],
+    ['menos, con referencia y sin nombre', 995_000, { reference: 'R1', payer_name: null }, undefined, 80],
+    ['menos, con nombre y comprobante', 995_000, {}, { receipt_coherent: true }, 85],
+    ['más, con referencia', 1_005_000, { reference: 'R1' }, undefined, 95],
+  ])('valor parecido dentro de la tolerancia (%s): nunca queda Verificado', (_n, amount, n, ai, score) => {
+    const result = scoreCandidate({
+      payment: payment({ ...STRONG, amount: 1_000_000, destination_account: ACCOUNT }),
+      notice: notice({ payer_name: 'ANA RUIZ', bank: 'bancolombia', destination_account_last4: '1234', amount, ...n }),
+      ambiguous: false,
+      settings: settings({ amount_tolerance_pct: 0.5 }),
+      ...(ai ? { ai: { receipt_reference: null, fraud: false, reused: false, scheduled: false, ...ai } } : {}),
+    });
+    expect(result).toMatchObject({ score, band: 'review' });
+    expect(result.breakdown!.conclusion).toContain('El valor es parecido, pero no exacto.');
+  });
+
+  it('banco de la cuenta sin reconocer (nombre del titular): la cuenta basta y sugiere escribir el banco', () => {
+    const result = run({ destination_account: { last4: '1234', bank: 'Ana Ruiz' } });
+    expect(result.score).toBe(100);
+    expect(item(result, 'account')).toMatchObject({ state: 'ok', points: 25 });
+    expect(item(result, 'account').text).toContain('escribe el nombre del banco en la cuenta');
+  });
+
+  it('nombre o referencia en ambos lados y distintos: se muestra, sin restar', () => {
+    const result = run({ customer_name: 'Luis Mora', receipt_reference: 'A1' }, { reference: 'B2' });
+    expect(result.score).toBe(100);
+    expect(item(result, 'payer_name').state).toBe('against');
+    expect(item(result, 'reference').state).toBe('against');
+    expect(result.breakdown!.conclusion).toContain('No coincide el nombre y la referencia.');
+  });
+
+  it('los refuerzos no pasan de 100 ni tapan el fraude: siempre resta 30', () => {
+    const all = { receipt_coherent: true };
+    const same = { customer_name: 'Ana Ruiz', receipt_reference: 'R1' };
+    expect(run(same, { reference: 'R1' }, false, all).score).toBe(100);
+    expect(run(same, { reference: 'R1' }, false, { ...all, fraud: true })).toMatchObject({ score: 70, band: 'review' });
+  });
+
+  it('la IA sola no verifica: sin valor, hora ni cuenta, un comprobante coherente no alcanza', () => {
+    const result = run({ destination_account: null }, { amount: 99000, occurred_at: at(300) }, false, { receipt_coherent: true });
+    expect(result).toMatchObject({ score: 20, band: 'no_match' });
+  });
+
+  it('la lista suma lo mismo que el puntaje', () => {
+    for (const result of [run(), run({}, { occurred_at: at(30) }), run({}, {}, true), run({ destination_account: null })]) {
+      expect(result.breakdown!.items.reduce((sum, i) => sum + i.points, 0)).toBe(result.score);
+    }
   });
 });

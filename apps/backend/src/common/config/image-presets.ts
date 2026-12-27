@@ -11,6 +11,9 @@ export enum ImageContext {
   PRODUCT = 'product',
   AVATAR = 'avatar',
   LOGO = 'logo',
+  // QUI-1442 — el logo de la tienda también se imprime en los tickets: con el
+  // tope de LOGO (200 px de alto) uno cuadrado salía borroso en Grande.
+  STORE_LOGO = 'store-logo',
   // [print-fiscal-gate P6] — preset dedicado al logo en impresión térmica.
   // No downscale agresivo (la térmica imprime en 203/300 dpi nativos sobre
   // 80mm de ancho: ~8 píxeles/mm a 203 dpi) y exige monocromo porque las
@@ -72,6 +75,16 @@ export const IMAGE_PRESETS: Record<ImageContext, ImagePreset> = {
   [ImageContext.LOGO]: {
     maxWidth: 400,
     maxHeight: 200,
+    quality: 90,
+    fit: 'inside',
+    skipIfAlreadyOptimized: true,
+  },
+  // QUI-1442 — 640 px cubren los 72 mm que imprime un rollo de 80 mm a 203 dpi
+  // (576 px). El editor de tickets repite este tope en su aviso de logo borroso
+  // (STORED_LOGO_MAX_PX en ticket-logo-size.component.ts).
+  [ImageContext.STORE_LOGO]: {
+    maxWidth: 640,
+    maxHeight: 640,
     quality: 90,
     fit: 'inside',
     skipIfAlreadyOptimized: true,

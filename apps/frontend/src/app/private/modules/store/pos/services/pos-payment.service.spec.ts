@@ -644,6 +644,23 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(result.payments).toEqual(jasmine.any(Array));
   });
 
+  it('QUI-1436: el cobro de una orden guardada devuelve sus montos con propina y envío', async () => {
+    const saved = { grand_total: '1300', tax_amount: '0', discount_amount: '0', shipping_cost: '200', tip_amount: '100' };
+    flowPayOrder.and.returnValue(of({
+      order: { state: 'finished', subtotal_amount: '1000', ...saved }, payment: { id: 900, change: 0 },
+    }));
+    for (const request of [
+      { paymentMethod: { id: '1', type: 'cash' }, tip_amount: 100 },
+      { paymentMethod: { id: '4', type: 'wallet' }, metadata: { walletId: 88 }, tip_amount: 100 },
+      { paymentMethod: { id: '1', type: 'cash' }, tip_amount: 100, payments: [
+        { store_payment_method_id: 1, amount: 1000 }, { store_payment_method_id: 2, amount: 300 },
+      ] },
+    ]) {
+      const result = await firstValueFrom(service.processSaleWithPayment(cart, request as any, 'current_user'));
+      expect(result.order).toEqual(jasmine.objectContaining({ id: 41, subtotal: '1000', ...saved }));
+    }
+  });
+
   it('QUI-1284: todos los cobros de una orden guardada llevan el código de vendedor; sin código no viaja la llave', async () => {
     const charge = async (payload: object) => {
       const withCode = new PosPaymentService(
@@ -849,6 +866,21 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(processReservedPosPayment).toHaveBeenCalledOnceWith(905, { wallet_id: 88 });
     expect(result.payment?.id).toBe(905);
     expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1405: si el pago puede seguir vivo en la otra cuenta de Wompi, dice eso y no invita a reintentar', async () => {
+    flowPayOrder.and.returnValue(of({
+      order: { state: 'pending_payment' }, payment: { id: 906 },
+    }));
+    processReservedPosPayment.and.returnValue(throwError(() => ({ status: 409, error: {
+      error_code: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001',
+      message: 'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
+    } })));
+    await expectAsync(firstValueFrom(service.processSaleWithPayment(cart, {
+      paymentMethod: { id: '5', type: 'wompi' },
+      metadata: { wompiPaymentMethod: { type: 'NEQUI', phone: '3001234567' } },
+      tip_amount: 100,
+    } as any, 'current_user'))).toBeRejectedWithError(/^Ya hay un pago en línea en proceso/);
   });
 
   it('never resumes a pending reservation with a changed tip or method', async () => {

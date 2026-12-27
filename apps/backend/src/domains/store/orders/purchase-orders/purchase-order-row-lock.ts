@@ -13,15 +13,18 @@ import type { Prisma } from '@prisma/client';
  * `FOR NO KEY UPDATE` (no `FOR UPDATE`): choca con otro bloqueo igual, pero no
  * con el `FOR KEY SHARE` que Postgres toma al insertar una fila hija con FK a
  * la orden (un pago, un vínculo). Esos inserts siguen sin esperar.
+ *
+ * Devuelve la fecha de pago vigente, leída con el bloqueo tomado (medianoche UTC).
  */
 export async function lockPurchaseOrderRow(
   tx: Prisma.TransactionClient,
   purchaseOrderId: number,
-): Promise<void> {
-  await tx.$queryRaw`
-    SELECT id FROM purchase_orders
+): Promise<{ payment_due_date: Date | null } | undefined> {
+  const [order] = await tx.$queryRaw<Array<{ payment_due_date: Date | null }>>`
+    SELECT payment_due_date FROM purchase_orders
     WHERE id = ${purchaseOrderId}
     FOR NO KEY UPDATE`;
+  return order;
 }
 
 /** Clave de los candados de recepción: `pg_advisory_xact_lock(KEY, orden)`. */

@@ -11,6 +11,7 @@ import {
   ensureFiscalMonthPeriodInTx,
   findLockedYear,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
+import { MANUAL_SOURCE_TYPES } from '../source-documents/source-document-registry';
 import { entryLineStoreId } from '../shared/entry-line-store';
 import {
   ADJUSTMENT_ACCOUNT_PREFIXES,
@@ -922,7 +923,7 @@ export class ReconciliationAdjustmentsService {
                     OR: [
                       { source_type: null },
                       {
-                        source_type: { in: ['manual', 'manual_journal_entry'] },
+                        source_type: { in: ['manual', ...MANUAL_SOURCE_TYPES] },
                       },
                     ],
                   },

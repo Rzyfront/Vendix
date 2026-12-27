@@ -128,6 +128,14 @@ import {
   TURN_INTERRUPTED_MESSAGE,
   carriesConsent,
 } from './chat-turn-journal.service';
+import {
+  announcedOutcome,
+  closingOf,
+  progressOf,
+  spokenAnnouncement,
+  type TurnNeed,
+  type TurnProgress,
+} from './turn-announcement.util';
 import { loadActiveUserRoles } from '../../../common/utils/user-store-permissions.util';
 import { resumeReferenceBlock } from './resume-reference';
 import {
@@ -370,6 +378,10 @@ export interface ChatTurnListItem {
   title: string | null;
   stream_id: string;
   status: ChatTurnStatus;
+  /** With `needs_approval`: a card to approve, or a question to answer. */
+  needs?: TurnNeed;
+  /** While it works, when the task has known steps: «Paso 2 de 5». */
+  progress?: TurnProgress;
 }
 
 /** Why a running turn was cut from outside, for the text it leaves behind. */
@@ -1582,14 +1594,123 @@ export class AIChatService {
         row.title,
       ]),
     );
-    return records
-      .filter((record) => titles.has(record.conversation_id))
-      .map((record) => ({
+    const listed = records.filter((record) =>
+      titles.has(record.conversation_id),
+    );
+    const progress = await this.turnsProgress(
+      listed
+        .filter((record) => record.status === 'running')
+        .map((record) => record.conversation_id),
+      owner.user_id,
+    );
+    return listed.map((record) => {
+      const step = progress.get(record.conversation_id);
+      return {
         conversation_id: record.conversation_id,
         title: titles.get(record.conversation_id) ?? null,
         stream_id: record.stream_id,
-        status: record.status,
-      }));
+        ...announcedOutcome(record),
+        ...(step ? { progress: step } : {}),
+      };
+    });
+  }
+
+  /**
+   * How far each working conversation is, from the steps it already keeps: the
+   * card being applied first, then its open plan. Decorative: any failure only
+   * leaves «Trabajando…» without steps.
+   */
+  private async turnsProgress(
+    conversationIds: number[],
+    userId: number,
+  ): Promise<Map<number, TurnProgress>> {
+    const found = new Map<number, TurnProgress>();
+    if (conversationIds.length === 0) return found;
+    const where = {
+      conversation_id: { in: conversationIds },
+      user_id: userId,
+    };
+    try {
+      const [batches, objectives] = await Promise.all([
+        this.prisma.ai_agent_write_batches.findMany({
+          where: { ...where, status: 'executing' },
+          select: { conversation_id: true, steps: true },
+        }),
+        this.prisma.ai_agent_objectives.findMany({
+          where: { ...where, expires_at: { gt: new Date() } },
+          orderBy: { updated_at: 'desc' },
+          distinct: ['conversation_id'],
+          select: { conversation_id: true, plan: true },
+        }),
+      ]);
+      for (const { conversation_id, plan } of objectives) {
+        const { status, steps } = (plan ?? {}) as {
+          status?: string;
+          steps?: unknown;
+        };
+        const step = status === 'active' ? progressOf(steps) : undefined;
+        if (step) found.set(conversation_id, step);
+      }
+      for (const { conversation_id, steps } of batches) {
+        const step = progressOf(steps);
+        if (step && conversation_id !== null) found.set(conversation_id, step);
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Turn progress read failed: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+    return found;
+  }
+
+  /**
+   * QUI-1446 · What Vex says aloud when it ends and the person is elsewhere.
+   * `null` = say nothing: it was seen, stopped, is another turn, or some other
+   * tab or device already has it.
+   */
+  async claimTurnVoice(
+    id: number,
+    streamId: string,
+    discreet: boolean,
+  ): Promise<{ text: string | null }> {
+    const owner = await this.requireTurnOwner(id);
+    const record = await this.turnJournal?.read(id, owner);
+    if (
+      !record ||
+      record.stream_id !== streamId ||
+      !(await this.turnJournal!.claimVoice(record))
+    )
+      return { text: null };
+    const outcome = announcedOutcome(record);
+    const answer =
+      outcome.status === 'done' && !discreet
+        ? await this.turnAnswer(id, streamId)
+        : null;
+    return { text: spokenAnnouncement(outcome, answer, discreet) };
+  }
+
+  /** The answer that turn left, without the greeting of a first turn. */
+  private async turnAnswer(
+    id: number,
+    streamId: string,
+  ): Promise<string | null> {
+    const row = await this.prisma.ai_messages.findFirst({
+      where: {
+        conversation_id: id,
+        role: 'assistant',
+        metadata: { path: ['stream_id'], equals: streamId },
+      },
+      orderBy: { id: 'desc' },
+      select: { content: true, metadata: true },
+    });
+    if (!row) return null;
+    const greeted =
+      (row.metadata as { first_turn_greeting?: boolean } | null)
+        ?.first_turn_greeting === true;
+    const rest = greeted
+      ? row.content.split('\n\n').slice(1).join('\n\n').trim()
+      : '';
+    return rest || row.content;
   }
 
   /**
@@ -2578,6 +2699,9 @@ export class AIChatService {
       // Persisted, replayed and sent in `done`: model instructions stripped.
       execution = result.execution && clientSafeExecution(result.execution);
       objective = result.objective && clientSafeObjective(result.objective);
+      turnHandle?.closeAs(
+        closingOf(result, continuationBatch?.status) ?? undefined,
+      );
       if (!doneChunk) {
         // H can be enabled independently of D0/D1. The legacy loop sometimes
         // returns on cancellation without yielding done; do not leave clients

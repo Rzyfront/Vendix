@@ -129,6 +129,8 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
     loadMatchablePayment: jest.fn().mockResolvedValue(opts.payment ?? loaded()),
     noticeFitsPayment: jest.fn().mockResolvedValue(true),
     manualLinkWarnings: jest.fn().mockResolvedValue([]),
+    declaredAccount: jest.fn().mockResolvedValue(null),
+    withProvenAccount: jest.fn(async (notices: any[]) => notices),
     candidatesForPayment: jest.fn().mockResolvedValue({
       assistant_enabled: true,
       candidates: [
@@ -573,6 +575,23 @@ describe('PaymentValidationActionsService.validate · carreras y montos (ronda 1
     expect(state.uses).toHaveLength(0);
     expect(state.notices[1].status).toBe('unassigned');
     expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1450: el historial no suma una cuenta Nequi que ya no está comprobada', async () => {
+    const notice = noticeRow({ bank: 'nequi' });
+    const { service, matching, state } = build({ notices: { 1: notice }, payment: loaded({ bank_account_id: 5 }) });
+    matching.candidatesForPayment.mockResolvedValue({ assistant_enabled: true, candidates: [] });
+    matching.declaredAccount.mockResolvedValue({ last4: '1234', bank: 'Nequi' });
+    matching.withProvenAccount.mockImplementation(async (rows: any[]) =>
+      rows.map((row) => ({ ...row, destination_account_last4: null })),
+    );
+
+    const result = await service.validate('order_payment:10', { notice_id: 1, acknowledge_warnings: true });
+
+    // 40 valor + 25 hora + 10 único + 15 nombre; sin los 25 de la cuenta.
+    expect(result.score).toBe(90);
+    expect(state.records[0].score).toBe(90);
+    expect(result.explanation).not.toContain('cuenta de destino coincide');
   });
 
   it('ronda 3 P2-1: aviso fuera de la ventana o de una cuenta no configurada exige confirmación, sin consumirlo', async () => {

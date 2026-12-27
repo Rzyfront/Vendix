@@ -18,6 +18,7 @@ import { IsString } from 'class-validator';
 import { RequestContextService } from '@common/context/request-context.service';
 import { SavePanelOrderDto } from '../../auth/dto/save-panel-order.dto';
 import { UpdateStoreFiscalDataDto } from './dto/update-store-fiscal-data.dto';
+import { FiscalNitCheckQueryDto } from '@common/dto/fiscal-nit-check-query.dto';
 import { StoreSlugAvailabilityQueryDto } from '@common/dto/store-slug-availability-query.dto';
 
 export class ApplyTemplateDto {
@@ -157,6 +158,17 @@ export class SettingsController {
   async getFiscalData() {
     const fiscalData = await this.settingsService.getFiscalData();
     return this.responseService.success({ fiscal_data: fiscalData });
+  }
+
+  @Get('fiscal-data/nit-check')
+  @Permissions('store:settings:fiscal_data:read')
+  @ApiOperation({
+    summary: 'Whether another store of the same organization already uses this NIT',
+  })
+  async checkFiscalNit(@Query() query: FiscalNitCheckQueryDto) {
+    return this.responseService.success(
+      await this.settingsService.checkFiscalNit(query.nit),
+    );
   }
 
   @Post('reset')

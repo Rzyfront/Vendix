@@ -30,6 +30,7 @@ import {
   resolveStockUnitsConsumed,
 } from '../utils/line-units.util';
 import { returnedMoneyBlocker } from '../utils/returned-money.util';
+import { savedSaleTotals } from '../utils/saved-sale-totals.util';
 import {
   PaymentMethod,
   PaymentRequest,
@@ -1585,6 +1586,7 @@ export class PosPaymentService {
                 id: orderId,
                 order_number: orderNumber,
                 status: data.order?.state,
+                ...savedSaleTotals(data.order),
               },
               payment: payment
                 ? {
@@ -1647,6 +1649,7 @@ export class PosPaymentService {
           id: orderId,
           order_number: orderNumber,
           status: response?.order?.state,
+          ...savedSaleTotals(response?.order),
         },
         payment: response?.payment,
         message: response?.message ?? 'Pago aplicado a la orden',
@@ -1810,7 +1813,7 @@ export class PosPaymentService {
                 `El cobro digital #${existingId} sigue pendiente con otro medio o importe. Consulta la orden antes de cambiar la propina o volver a cobrar.`,
               ));
             }
-            return of({ order: { state: 'pending_payment' },
+            return of({ order: { state: 'pending_payment', ...savedSaleTotals(order) },
               payment: { id: existingId } } as any);
           }));
         }
@@ -1846,6 +1849,7 @@ export class PosPaymentService {
               id: orderId,
               order_number: cartState.linkedOrderNumber,
               status: reserved?.order?.state,
+              ...savedSaleTotals(reserved?.order),
             },
             payment: payment
               ? { ...payment, paymentMethod: paymentRequest.paymentMethod,
@@ -1857,8 +1861,12 @@ export class PosPaymentService {
               : result?.message,
           } satisfies PosSalePaymentResponse;
         }), catchError((error: unknown) => {
+          const { errorCode, userMessage } = parseApiError(error);
           const wrapped = new Error(
-            `La orden tiene el cobro digital #${paymentId} reservado, pero no pudimos confirmar su resultado. Puedes reintentar Cobrar: se retomará ese mismo pago, sin crear otro. Si persiste, consulta el detalle de la orden antes de cobrar por otro medio.`,
+            // It may still be paid: retrying right away is not the way out (QUI-1405).
+            errorCode === 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001'
+              ? userMessage
+              : `La orden tiene el cobro digital #${paymentId} reservado, pero no pudimos confirmar su resultado. Puedes reintentar Cobrar: se retomará ese mismo pago, sin crear otro. Si persiste, consulta el detalle de la orden antes de cobrar por otro medio.`,
           ) as Error & { cause: unknown };
           wrapped.cause = error;
           return throwError(() => wrapped);

@@ -59,6 +59,8 @@ import {
 } from '../../../../common/utils/store-timezone.util';
 import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
+import { withTicketLogoDefault } from '../lib/print-logo-size';
+import { resolveKitchenSheetMerge } from '../lib/kitchen-sheet-definition';
 import { projectPrintSampleToFormat } from '../../templates/variables/print-variables.catalog';
 
 export interface RenderResult {
@@ -199,9 +201,10 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
       timezone,
       this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string)),
     ]);
+    const printed = withTicketLogoDefault(definition, formatType, data?.store?.logo_url);
     return images
-      ? this.composer.compose(definition, data, mode, tz, images)
-      : this.composer.compose(definition, data, mode, tz);
+      ? this.composer.compose(printed, data, mode, tz, images)
+      : this.composer.compose(printed, data, mode, tz);
   }
 
   /**
@@ -1188,12 +1191,14 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
    * con la misma regla que el render (QUI-1199, E-P10).
    */
   mergeDefinition(
-    base: PrintFormatDefinition,
-    overrides: Record<string, any>,
+    factoryBase: PrintFormatDefinition,
+    savedOverrides: Record<string, any>,
   ): PrintFormatDefinition {
-    if (!overrides || Object.keys(overrides).length === 0) {
-      return base;
+    if (!savedOverrides || Object.keys(savedOverrides).length === 0) {
+      return factoryBase;
     }
+    // QUI-1443: una comanda personalizada antes del diseño nuevo no cambia.
+    const { base, overrides } = resolveKitchenSheetMerge(factoryBase, savedOverrides);
 
     const v = (overrides.v ?? base.v ?? 2) as PrintFormatDefinition['v'];
 

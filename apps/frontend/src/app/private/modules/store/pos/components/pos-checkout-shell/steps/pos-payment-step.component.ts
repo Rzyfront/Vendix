@@ -95,6 +95,7 @@ import {
   shouldSwitchCodToFreeCredit,
 } from '../../../utils/cod-free-credit.util';
 import { MultiSelectorOption } from '../../../../../../../shared/components/multi-selector/multi-selector.component';
+import { SavedSaleTotals, savedSaleTotals } from '../../../utils/saved-sale-totals.util';
 import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 import { panelClock } from '../../../../../../../shared/utils/panel-reading.util';
 
@@ -723,6 +724,8 @@ export class PosPaymentStepComponent implements OnInit {
   private wompiPollingSubscription: Subscription | null = null;
   private wompiPaymentId: string | null = null;
   private wompiPaymentDbId: number | null = null;
+  /** Montos guardados de la venta que espera a Wompi, para la confirmación. */
+  private wompiSaleTotals: SavedSaleTotals = {};
   readonly wompiPollingState = signal<{
     active: boolean;
     attempts: number;
@@ -1810,6 +1813,7 @@ export class PosPaymentStepComponent implements OnInit {
     const nextAction = response?.nextAction || response?.data?.nextAction;
     if (!nextAction) return;
 
+    this.wompiSaleTotals = savedSaleTotals(response?.order);
     this.wompiPaymentId =
       response?.payment?.transaction_id ||
       response?.transactionId ||
@@ -1981,6 +1985,7 @@ export class PosPaymentStepComponent implements OnInit {
       success: true,
       message: 'Pago con Wompi procesado correctamente',
       transactionId: result?.transactionId,
+      saleTotals: this.wompiSaleTotals,
       isAnonymousSale: this.isAnonymous(),
       fulfillment: this.fulfillment(),
       tableId: this.tableId(),

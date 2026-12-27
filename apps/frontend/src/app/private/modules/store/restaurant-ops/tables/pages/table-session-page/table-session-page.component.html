@@ -358,7 +358,7 @@
 
   <!-- Mobile sticky-cta: open check actions or closed-check reassignment. -->
   @if (session() && !isClosed()) {
-    <div class="session-cta">
+    <div class="session-cta" appVexFabClear>
       @if (checkoutEnabled() && isAccountSettled()) {
         <p class="session-cta__note">{{ accountPaidReason }}</p>
       }
@@ -404,7 +404,7 @@
       }
     </div>
   } @else if (canReassignClosedOrder()) {
-    <div class="session-cta">
+    <div class="session-cta" appVexFabClear>
       <app-button
         variant="primary"
         size="md"

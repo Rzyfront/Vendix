@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto';
 import { RequestContextService } from '@common/context/request-context.service';
 import { DianTestService } from './dian-test.service';
 import { DianTestSetJob } from './dian-test-set-job.interface';
+import { DIAN_TEST_SET_EXECUTORS } from './test-set/dian-test-set.registry';
 
 /**
  * Worker del set de pruebas DIAN (cola `dian-test-set`).
@@ -81,6 +82,7 @@ export class DianTestSetProcessor extends WorkerHost {
       numbering_range,
       check_status,
       validate_kind,
+      support_composition,
       context,
     } = job.data;
 
@@ -121,6 +123,7 @@ export class DianTestSetProcessor extends WorkerHost {
             // Se pasa tal cual, sin default: `executeTestSet` resuelve el suyo
             // (`invoice`). Poner uno aquí duplicaría la decisión en dos sitios.
             ...(validate_kind ? { validate_kind } : {}),
+            ...(support_composition ? { support_composition } : {}),
           }),
       );
     } catch (error: any) {
@@ -181,6 +184,15 @@ export class DianTestSetProcessor extends WorkerHost {
         async () => {
           const config = await this.dianTestService.getConfigById(config_id);
           const previous = (config.last_test_result ?? {}) as Record<string, any>;
+          // Los envíos ya están en la DIAN y sus notas guardadas: descartarlos
+          // perdería el resultado. Siguen pendientes y consultables.
+          if (
+            previous.zip_key &&
+            DIAN_TEST_SET_EXECUTORS[config.configuration_type]
+              ?.keepsBatchOnFailure
+          ) {
+            return;
+          }
           if (previous.pending === true && previous.abandoned !== true) {
             await this.dianTestService.persistTestSetAbandonment(
               config_id,
