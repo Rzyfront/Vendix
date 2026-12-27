@@ -272,8 +272,8 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     ['var(--dark-tint-warning, #fff7ed)', 'var(--dark-ink-warning, #9a3412)'],
     ['var(--dark-tint-warning, #fef3c7)', 'var(--dark-ink-warning, #92400e)'],
     ['var(--dark-tint-success, #d1fae5)', 'var(--dark-ink-success, #047857)'],
-    ['var(--dark-paper-soft, #dbeafe)', 'var(--dark-ink-info, #1e40af)'],
-    ['var(--dark-paper-soft, #ede9fe)', 'var(--dark-ink, #5b21b6)'],
+    ['var(--dark-tint-info, #dbeafe)', 'var(--dark-ink-info, #1e40af)'],
+    ['var(--dark-tint-violet, #ede9fe)', 'var(--dark-ink, #5b21b6)'],
   ];
   // Solo en oscuro: en claro estas pantallas conservan su color de siempre.
   const DARK_LABELS = [

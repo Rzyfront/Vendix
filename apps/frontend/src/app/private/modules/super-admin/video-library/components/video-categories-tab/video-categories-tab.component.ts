@@ -75,7 +75,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
                   </div>
                   <span
                     class="text-[10px] font-bold px-2 py-0.5 rounded-full"
-                    [class]="cat.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-neutral-100 text-neutral-500'"
+                    [class]="cat.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-neutral-100 text-neutral-500 vx-neutral-chip'"
                   >
                     {{ cat.is_active ? 'Activa' : 'Inactiva' }}
                   </span>

@@ -161,12 +161,12 @@
   }
 
   &.status-progress {
-    background: var(--dark-paper-soft, #dbeafe);
+    background: var(--dark-tint-info, #dbeafe);
     color: var(--dark-ink-info, #1e40af);
   }
 
   &.status-arriving {
-    background: var(--dark-paper-soft, #ede9fe);
+    background: var(--dark-tint-violet, #ede9fe);
     color: var(--dark-ink, #5b21b6);
   }
 }

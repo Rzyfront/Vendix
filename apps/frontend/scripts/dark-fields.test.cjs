@@ -491,6 +491,44 @@ test('el barrido reconoce un fondo claro fijo y una variable que no existe', asy
   assert.equal(await card('var(--dark-paper, #fff)'), 0);
 });
 
+/** La insignia neutral tal como la escribe BadgeComponent, sobre una tarjeta. */
+const neutralBadge = () => {
+  const source = fs.readFileSync(path.join(APP, 'shared/components/badge/badge.component.ts'), 'utf8');
+  const classes = source.match(/neutral:\s*'(bg-[^']+)'/)?.[1];
+  assert.ok(classes, 'no se encontró la insignia neutral');
+  return classes;
+};
+
+/** Lo menos que se distingue el fondo de la insignia del de su tarjeta, y su letra. */
+async function badgeOnCard(classes, options) {
+  let measured;
+  await contrast.audit({
+    ...options,
+    extra: { template: `<div class="bg-surface"><span class="${classes}">Inactivo</span></div>` },
+    onPair: ({ ratio, styled }) => {
+      const shape = Math.min(...styled.fills.flatMap((fill) => styled.parent.fills.map((card) => contrast.contrast(fill, card))));
+      measured = { ink: ratio, shape };
+    },
+  });
+  return measured;
+}
+
+/** La insignia no lleva borde: por debajo de esto queda como texto suelto. */
+const BADGE_SHAPE = 1.5;
+
+for (const preset of contrast.PRESETS) {
+  test(`la insignia neutral se distingue de la tarjeta en oscuro: ${preset}`, async () => {
+    for (const primary of ['#2ECC71', DARK_BRAND]) {
+      const { ink, shape } = await badgeOnCard(neutralBadge(), { preset, primary });
+      assert.ok(shape >= BADGE_SHAPE, `${primary}: insignia contra tarjeta ${shape.toFixed(2)}`);
+      assert.ok(ink >= 4.5, `${primary}: letra ${ink.toFixed(2)}`);
+    }
+    // Sin el arreglo, la insignia se funde con la tarjeta.
+    const before = await badgeOnCard(neutralBadge(), { preset, globalCss: await cssWithout('vx-neutral-chip') });
+    assert.ok(before.shape < BADGE_SHAPE, `sin el arreglo: ${before.shape.toFixed(2)}`);
+  });
+}
+
 test('las páginas comerciales reciben los mismos colores en claro y en oscuro', async () => {
   const inks = async (mode) => {
     const { pairs } = await contrast.audit({ mode, use: ['marketing'] });

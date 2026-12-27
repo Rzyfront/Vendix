@@ -298,7 +298,7 @@ describe('AppPageViewComponent (apps-f2 T3)', () => {
       expect(host.style.getPropertyValue('--ap-primary')).toBe('#112233');
       expect(host.style.fontFamily).toContain('Lora');
       const cta = el.querySelector<HTMLElement>('[data-testid="cta"]')!;
-      expect(getComputedStyle(cta).color).toBe('rgb(255, 255, 255)');
+      expect(hexOf(getComputedStyle(cta).color)).toBe('#ffffff');
       expect(getComputedStyle(el.querySelector('section[data-block]')!).paddingTop).toBe('32px');
     });
 

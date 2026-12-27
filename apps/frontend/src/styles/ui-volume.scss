@@ -717,6 +717,13 @@ $no-own-fill: ':not([class*="bg-"]:not([class*="bg-white/"]), [class*="from-"])'
   color: var(--dark-on-fill);
 }
 
+/* Insignia neutral: `gray-100` en oscuro es la superficie de la tarjeta (y en Vidrio, un
+   velo de ella), así que la insignia se fundía con su fondo. */
+#{$dark} .vx-neutral-chip {
+  background-color: var(--dark-chip);
+  color: var(--color-text-primary);
+}
+
 /* Letra que en claro ya es tenue y en oscuro se perdía (QUI-1414). */
 :where(#{$dark}) {
   :is([class~="text-text-secondary/50"], [class~="text-text-secondary/60"], [class~="text-text-secondary/70"], [class~="text-text-secondary/80"]) {
@@ -890,6 +897,10 @@ $lifted: '#{$dark}:is([data-theme-preset="aura"], [data-theme-preset="monocromo"
     background-color: var(--color-surface);
   }
 }
+
+/* La marca al pasar el mouse por la tarjeta, en los tonos que se quedaban cortos con una
+   marca oscura. */
+#{$dark} .group:hover :is([class~="group-hover:text-primary-500"], [class~="group-hover:text-primary-700"]) { color: var(--vx-primary-text); }
 
 /* Al pasar el mouse la letra bajaba a un tono oscuro fijo. */
 #{$dark} {

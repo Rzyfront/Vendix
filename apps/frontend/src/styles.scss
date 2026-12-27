@@ -583,6 +583,8 @@ select {
   --dark-paper: var(--color-surface);
   --dark-paper-soft: var(--color-surface-secondary);
   --dark-line: var(--color-neutral-300);
+  /* Etiqueta gris sin borde: se distingue de la tarjeta, que `--dark-paper-soft` no logra. */
+  --dark-chip: color-mix(in srgb, var(--color-text-primary) 22%, var(--color-surface));
   --dark-ink: var(--color-text-primary);
   --dark-ink-soft: var(--color-text-secondary);
   --dark-ink-success: var(--color-success-700);
@@ -659,6 +661,7 @@ select {
   --color-text-muted: #c3ced9;
   --color-text-muted-rgb: 195, 206, 217;
   --color-neutral-500-rgb: 195, 206, 217;
+  --dark-chip: color-mix(in srgb, var(--color-text-primary) 30%, var(--color-surface));
 }
 
 /* Siguen claros aunque el tema sea oscuro: lo impreso, las páginas comerciales,
