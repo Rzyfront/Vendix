@@ -115,6 +115,52 @@ describe('FiscalProductionReadinessService', () => {
     });
   });
 
+  it('lee una vez las resoluciones propias y las dos sondas de la clave siguen bloqueando (QUI-1439)', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.DIAN_ENCRYPTION_KEY = 'test-key';
+    const row = (id: number, fingerprint: string) => ({
+      id,
+      prefix: `F${id}`,
+      resolution_number: `R${id}`,
+      technical_key: null,
+      technical_key_fingerprint: fingerprint,
+      accounting_entity: { tax_id: '900123456' },
+    });
+    const resolveWith = async (own: unknown[], foreign: unknown[]) => {
+      const { service, client } = createService(readyConfig());
+      const findMany = client.invoice_resolutions.findMany;
+      findMany.mockImplementation(async ({ where }: any) => (where.OR ? foreign : own));
+      const error = await service
+        .resolveOwnSoftwareConfig({
+          organization_id: 1,
+          store_id: 2,
+          accounting_entity_id: 77,
+          configuration_type: 'invoicing',
+        })
+        .then(
+          () => null,
+          (e: any) => e,
+        );
+      const ownReads = findMany.mock.calls.filter(([args]: any) => !args.where.OR);
+      expect(ownReads).toHaveLength(1);
+      expect(ownReads[0][0].where).toEqual({
+        organization_id: 1,
+        accounting_entity_id: 77,
+        document_type: 'sales_invoice',
+        is_active: true,
+      });
+      return error && JSON.stringify(error.getResponse());
+    };
+
+    expect(await resolveWith([row(9, 'b'), row(8, 'a')], [])).toBeNull();
+    // Clave repetida entre dos rangos propios: nombra primero el más antiguo.
+    expect(await resolveWith([row(9, 'a'), row(8, 'a')], [])).toMatch(/R8.*R9/);
+    // Clave de otro NIT.
+    expect(
+      await resolveWith([row(9, 'a')], [{ id: 5, prefix: 'X', accounting_entity: { tax_id: '901' } }]),
+    ).toContain('technical_key_per_nit');
+  });
+
   describe('prueba del set leída aparte (QUI-1439)', () => {
     const resolveWith = async (evidence: unknown, last: unknown) => {
       process.env.NODE_ENV = 'production';

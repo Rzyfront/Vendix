@@ -86,8 +86,8 @@ const BUDGET = {
   'Cerrar una mesa': 32,
   'Carrito tienda en línea': 33,
   'Resumen con IA del cierre de caja': 19,
-  'Avisos de la campana': 99,
-  'Avisos sin leer': 99,
+  'Avisos de la campana': 5,
+  'Avisos sin leer': 4,
 } satisfies Record<string, number>;
 
 /**

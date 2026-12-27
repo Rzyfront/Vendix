@@ -229,6 +229,9 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
     const { severity, area } = severityOfHttpFailure(input.route, input.status);
     const process = `${input.method.toUpperCase()} ${stripApiPrefix(input.route)}`;
     const described = describeHttpRoute(input.method, input.route);
+    // QUI-1439: una acción que espera y termina en 503 llega aquí y no a
+    // «Respuesta lenta»; sin esto el aviso no decía qué la frenó.
+    const timing = currentRequestTiming();
     this.capture({
       source: 'http',
       process,
@@ -242,6 +245,10 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
         'Código HTTP': input.status,
         Área: area,
         'Petición (id)': input.requestId,
+        ...(timing && {
+          'Duración (ms)': Math.round(performance.now() - timing.startedAt),
+        }),
+        ...this.timingDetails(),
         ...(identity.params ? { Parámetros: this.paramsLine(identity.params) } : {}),
       },
       organizationId: identity.organizationId,
