@@ -892,6 +892,16 @@ export class ProductsBulkEditService {
         );
         if (notice) warnings.push(notice);
       }
+      // Con cualquiera de los dos campos: un bulto de 25 pasaría de 25 kg a 25 g.
+      if (
+        rehearsal.stockUnitChanges &&
+        (effective.payload.has_multiple_price_tiers ??
+          product.has_multiple_price_tiers) === true
+      ) {
+        warnings.push(
+          'Si se vende por caja o bulto, revisa en su ficha cuántas unidades trae y su precio: ese número no se convierte y cada venta descontaría otra cantidad.',
+        );
+      }
       if (rehearsal.staleThresholds) {
         warnings.push(
           'Sus mínimos de inventario conservan el número y pasan a leerse en la nueva unidad: revísalos.',
@@ -2251,6 +2261,7 @@ export class ProductsBulkEditService {
     variantCosts: Array<{ name: string; current: number; next: number }>;
     priceUnit: { from: string; to: string; kept: boolean } | null;
     staleThresholds: boolean;
+    stockUnitChanges: boolean;
     failure: { code: string; message: string } | null;
   }> {
     const same = {
@@ -2259,6 +2270,7 @@ export class ProductsBulkEditService {
       variantCosts: [],
       priceUnit: null,
       staleThresholds: false,
+      stockUnitChanges: false,
       failure: null,
     };
     const needed =
@@ -2280,6 +2292,7 @@ export class ProductsBulkEditService {
         variantCosts: rehearsed.variant_costs ?? [],
         priceUnit: rehearsed.price_unit ?? null,
         staleThresholds: rehearsed.stale_thresholds === true,
+        stockUnitChanges: rehearsed.stock_unit_changes === true,
         failure: null,
       };
     } catch (error) {
@@ -2346,11 +2359,6 @@ export class ProductsBulkEditService {
           : payload.base_price === undefined
             ? `El precio no se convierte: ${formatNumber(price)} por ${unit.from} pasa a ser ${formatNumber(price)} por ${unit.to}. El precio de oferta, el de sus variantes y sus tarifas fijas tampoco se convierten.`
             : `Su precio pasa a ser por ${unit.to}: ${formatNumber(price)}.`,
-      );
-    }
-    if (product.has_multiple_price_tiers === true) {
-      notices.push(
-        'Si se vende por caja o bulto, revisa cuántas unidades trae: ese número no se convierte.',
       );
     }
     return notices.length > 0 ? notices.join(' ') : null;

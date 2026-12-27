@@ -334,9 +334,55 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
       product_variants: [{ id: 7, product_id: 1, name: 'Curado', price_override: 15, cost_price: null }],
     });
     expect(onVariant.preview.status).toBe('error');
+    // $12 por gramo en una tarifa fija, aunque el precio base sea 0.
+    const onTier = await run({ ...perGram, base_price: 0 }, change, {
+      product_price_tier_overrides: [{ id: 3, product_id: 1, price_tier_id: 2, override_price: 12 }],
+    });
+    expect(onTier.preview).toMatchObject({ status: 'error', message: expect.stringContaining('quedaría mal cobrado') });
     // Un insumo sin precio no tiene nada que cobrar mal.
     const input = await run({ ...perGram, base_price: 0 }, change);
     expect(input.saved).toMatchObject({ stock_uom_id: 2, price_unit_quantity: 1, cost_price: 8000 });
+  });
+
+  it('bulto de 25 kg: avisa que ese número no se convierte, con cualquiera de los dos campos', async () => {
+    const byKilo = { stock_uom_id: 2, has_multiple_price_tiers: true };
+    const notice = 'cuántas unidades trae y su precio: ese número no se convierte';
+    const kiloSold = {
+      product_sale_uoms: [
+        { product_id: 1, uom_id: 2, is_principal: true, uom: { name: 'Kilogramo' } },
+      ],
+    };
+    const stockOnly = { stock_uom_id: 1 };
+    for (const [change, extra] of [
+      [KG, {}],
+      [KG, kiloSold],
+      [stockOnly, {}],
+      [stockOnly, kiloSold],
+    ] as Array<[Row, Record<string, Row[]>]>) {
+      const { preview, saved } = await run(byKilo, change, structuredClone(extra));
+      expect(saved.stock_uom_id).toBe(1);
+      expect(preview.message?.split(notice)).toHaveLength(2);
+    }
+    // Sin tarifas, o si el inventario se sigue contando igual, no hay nada que revisar.
+    const noTiers = await run({ stock_uom_id: 2 }, KG);
+    expect(noTiers.preview.message ?? '').not.toContain(notice);
+    for (const same of [{ ...inGrams }, { stock_uom_id: null }]) {
+      const { preview } = await run(
+        { ...same, has_multiple_price_tiers: true },
+        same.stock_uom_id ? GRAM : DOZEN,
+      );
+      expect(preview.message ?? '').not.toContain(notice);
+    }
+  });
+
+  it('un servicio en la selección no cambia y dice por qué; si pasa a físico, sí', async () => {
+    const service = { product_type: 'service', track_inventory: false };
+    for (const change of [KG, PIECE, { stock_uom_id: 1 }]) {
+      const { preview } = await run(service, change);
+      expect(preview).toMatchObject({ status: 'error', message: expect.stringContaining('Es un servicio') });
+    }
+    const physical = await run(service, { ...KG, product_type: 'physical' });
+    expect(physical.saved).toMatchObject({ product_type: 'physical', stock_uom_id: 1 });
   });
 
   it('producto por peso: el precio es por kilo en cualquiera de las dos direcciones', async () => {

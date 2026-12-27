@@ -4814,6 +4814,20 @@ export class ProductsService {
     sale_uoms: SaleUomRow[] | null | undefined,
     bulk?: BulkUomOptions,
   ) {
+    // QUI-1410 — un servicio no tiene unidad de venta ni de inventario (el
+    // editor ni las muestra). En bloque la selección puede mezclar tipos.
+    if (
+      bulk &&
+      (sale_uoms !== undefined || sanitizedDto.stock_uom_id !== undefined) &&
+      (sanitizedDto.product_type ?? existingProduct.product_type) ===
+        ProductType.SERVICE
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.PROD_VALIDATE_001,
+        'Es un servicio: no lleva unidad de venta ni de inventario. Quítalo de la selección si quieres cambiarle lo demás.',
+      );
+    }
+
     // Derivar purchase_to_stock_factor desde el catálogo de UoM (fuente de
     // verdad de costeo). PATCH semantics: se usan los FKs efectivos (DTO con
     // fallback al producto existente) para que cambiar una sola unidad
@@ -4975,7 +4989,12 @@ export class ProductsService {
     const pricedVariants = await this.prisma.product_variants.count({
       where: { product_id: id, price_override: { gt: 0 } },
     });
-    return pricedVariants > 0;
+    if (pricedVariants > 0) return true;
+    // Una tarifa con precio fijo cobra aunque el precio base sea 0.
+    const fixedTierPrices = await this.prisma.product_price_tier_overrides.count({
+      where: { product_id: id, override_price: { gt: 0 } },
+    });
+    return fixedTierPrices > 0;
   }
 
   /**
@@ -4997,6 +5016,8 @@ export class ProductsService {
     price_unit: { from: string; to: string; kept: boolean } | null;
     /** Mínimos que no se pueden convertir (pieza → kg): quedan como están. */
     stale_thresholds: boolean;
+    /** El inventario pasa a contarse distinto: lo que trae una caja no se convierte. */
+    stock_unit_changes: boolean;
   }> {
     let dto: UpdateProductDto = { ...changes };
     const id = existingProduct.id;
@@ -5086,6 +5107,9 @@ export class ProductsService {
             changes[field] === undefined &&
             Number(existingProduct[field] ?? 0) > 0,
         ),
+      // De «Pieza» a «Unidad» no cambia nada: 1 pieza es 1 unidad.
+      stock_unit_changes:
+        uom.stockCarry !== null && uom.stockCarry.stock_ratio !== 1,
     };
   }
 
