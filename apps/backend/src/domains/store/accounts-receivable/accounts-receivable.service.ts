@@ -849,15 +849,18 @@ export class AccountsReceivableService {
     document_number?: string;
     original_amount: number;
     currency?: string;
+    /** Fecha del documento; sin ella, hoy. */
+    issue_date?: Date;
     due_date?: Date;
     notes?: string;
     organization_id: number;
     store_id: number;
-  }) {
+  }, tx?: Prisma.TransactionClient) {
     const due_date =
       data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
-    return this.prisma.accounts_receivable.create({
+    // Con `tx` el alcance lo ponen los ids que trae `data`.
+    return (tx ?? this.prisma).accounts_receivable.create({
       data: {
         store_id: data.store_id,
         organization_id: data.organization_id,
@@ -869,7 +872,7 @@ export class AccountsReceivableService {
         paid_amount: 0,
         balance: data.original_amount,
         currency: data.currency || 'COP',
-        issue_date: new Date(),
+        issue_date: data.issue_date ?? new Date(),
         due_date,
         status: 'open',
         days_overdue: 0,

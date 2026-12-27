@@ -250,6 +250,12 @@ export class AccountsPayableService {
     ap: { balance: unknown; status: string },
     amount: number,
   ): void {
+    // Antes que el saldo: una cancelada queda en 0 y lo que falla es su estado.
+    if (ap.status === 'cancelled') {
+      throw new BadRequestException(
+        'No se puede registrar un pago en una cuenta cancelada: no tiene saldo por pagar',
+      );
+    }
     const current_balance = Number(ap.balance);
     if (amount > current_balance) {
       throw new BadRequestException(
@@ -587,6 +593,11 @@ export class AccountsPayableService {
       if (current.status === 'written_off') {
         throw new BadRequestException('Esta cuenta ya fue castigada');
       }
+      if (current.status === 'cancelled') {
+        throw new BadRequestException(
+          'No se puede castigar una cuenta cancelada: no tiene saldo por pagar',
+        );
+      }
       return {
         amount: Number(current.balance),
         updated: await tx.accounts_payable.update({
@@ -622,16 +633,19 @@ export class AccountsPayableService {
     document_number?: string;
     original_amount: number;
     currency?: string;
+    /** Fecha del documento; sin ella, hoy. */
+    issue_date?: Date;
     due_date?: Date;
     priority?: string;
     notes?: string;
     organization_id: number;
     store_id?: number;
-  }) {
+  }, tx?: Prisma.TransactionClient) {
     const due_date =
       data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
 
-    return this.prisma.accounts_payable.create({
+    // Con `tx` el alcance lo ponen los ids que trae `data`.
+    return (tx ?? this.prisma).accounts_payable.create({
       data: {
         organization_id: data.organization_id,
         store_id: data.store_id || null,
@@ -643,7 +657,7 @@ export class AccountsPayableService {
         paid_amount: 0,
         balance: data.original_amount,
         currency: data.currency || 'COP',
-        issue_date: new Date(),
+        issue_date: data.issue_date ?? new Date(),
         due_date,
         status: 'open',
         days_overdue: 0,
