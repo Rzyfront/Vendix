@@ -1,6 +1,7 @@
 import { SYSTEM_PRINT_TEMPLATES } from '../../../../../../prisma/seeds/print-templates.seed';
 import { PrintLayoutComposerService } from '../../services/print-layout-composer.service';
 import { PrintTemplateCompilerService } from '../../services/print-template-compiler.service';
+import { CLASSIC_KITCHEN_SECTIONS } from '../kitchen-sheet-definition';
 
 /**
  * T150 — tiquete real de una Epson TM-T88V de 80 mm: «PRECI/O» y «$26.00/0».
@@ -38,6 +39,8 @@ function render(opts: { type?: string; paper: object; columns?: object[]; items:
   const template = SYSTEM_PRINT_TEMPLATES.find((t) => String(t.format_type) === (opts.type ?? 'pos_sale_ticket'))!;
   const def = structuredClone(template.definition) as any;
   def.paper = opts.paper;
+  // QUI-1443: la comanda de fábrica ya no lleva tabla; la anterior sigue en las tiendas personalizadas.
+  if (opts.type === 'kitchen_ticket') def.sections = structuredClone(CLASSIC_KITCHEN_SECTIONS);
   if (opts.columns) def.columns = opts.columns;
   if (opts.section) Object.assign(def.sections.find((s: any) => /items/.test(s.type)), opts.section);
   const data = {
@@ -156,7 +159,7 @@ describe('columnas del tiquete en rollo (T150)', () => {
     ['kitchen_ticket', 'thermal_58', ROLL_58],
     ['dispatch_ticket', 'thermal_80', ROLL_80],
     ['dispatch_ticket', 'thermal_58', ROLL_58],
-  ])('%s de fábrica en %s', (type, _format, paper) => {
+  ])('%s de fábrica en %s (la comanda, con su diseño anterior)', (type, _format, paper) => {
     const template = SYSTEM_PRINT_TEMPLATES.find((t) => String(t.format_type) === type)!.definition as any;
     const table = itemsOf(render({ type, paper, items: [line(26000, { dispatched_qty: 1 })] }));
     const keys = template.columns.filter((c: any) => c.enabled).map((c: any) => c.key);

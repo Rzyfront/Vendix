@@ -75,6 +75,7 @@
 **/core/utils/layout-mode.util.spec.ts
 **/core/utils/marketing-surface.util.spec.ts
 **/core/utils/panel-order.util.spec.ts
+**/core/utils/parse-api-error.spec.ts
 **/core/utils/signup-attribution.spec.ts
 **/core/utils/start-menu.util.spec.ts
 **/core/utils/store-scoped-cache.spec.ts
@@ -331,6 +332,7 @@
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
 **/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
+**/organization/settings/fiscal-scope/components/same-nit-guide.component.spec.ts
 **/organization/shared/components/org-fiscal-scope-selector.component.spec.ts
 **/organization/stores/stores.component.spec.ts
 **/organization/stores/utils/collect-all-pages.util.spec.ts
@@ -496,6 +498,7 @@
 **/reports/config/report-registry-qui1284.spec.ts
 **/reports/guards/report-industry.guard.spec.ts
 **/reports/hotel-night-audit-access.spec.ts
+**/reports/pages/accounting/accounting-report-page/accounting-report-page.component.spec.ts
 **/reports/pages/sales-by-dimension-report/sales-by-dimension-report.component.spec.ts
 **/reports/pages/support-documents/support-documents-report-page.component.spec.ts
 **/reports/services/report-data-adapter.service.spec.ts
@@ -599,10 +602,12 @@
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
 **/settings/imports/**/*.spec.ts
 **/settings/payments/payments-settings.component.spec.ts
+**/settings/print-formats/components/print-sections-editor/print-sections-editor.component.spec.ts
 **/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
 **/settings/templates/email/email-template-draft.spec.ts
 **/settings/templates/email/email-template-editor.page.spec.ts
+**/settings/templates/print/print-template-editor.page.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
@@ -652,6 +657,7 @@
 **/shared/components/reason-chips/reason-chips.component.spec.ts
 **/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts
 **/shared/components/role-permissions/*.spec.ts
+**/shared/components/same-nit-notice/same-nit-notice.component.spec.ts
 **/shared/components/scrollable-tabs/scrollable-tabs.component.spec.ts
 **/shared/components/selector/selector.escape.spec.ts
 **/shared/components/selector/selector.remote-search.spec.ts
@@ -711,7 +717,10 @@
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
+**/store/accounting/components/journal-entries/journal-entries-source.spec.ts
+**/store/accounting/components/journal-entries/journal-entry-create/journal-entry-create.component.spec.ts
 **/store/accounting/components/receivables/receivables.cancelled.spec.ts
+**/store/accounting/components/reports/shared/current-fiscal-period.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
 **/store/accounting/utils/cartera-response.spec.ts
 **/store/apps/**/*.spec.ts
