@@ -11,6 +11,19 @@ export const LAST_CHECK_KEY = 'last_check';
  * stay only to confirm payments already on their way, then they are deleted.
  */
 export const DISCONNECTED_AT_KEY = 'disconnected_at';
+/**
+ * Key of `custom_config` with the keys of the accounts it had before. They never
+ * charge: they only confirm the payments and refunds that were on their way.
+ */
+export const PREVIOUS_KEYS_KEY = 'previous_keys';
+
+/** Secrets encrypted, as in `custom_config`. */
+export type PreviousKeys = GatewayConfig & { replaced_at: string };
+
+export function previousKeysOf(config: GatewayConfig | null | undefined): PreviousKeys[] {
+  const saved = config?.[PREVIOUS_KEYS_KEY];
+  return Array.isArray(saved) ? (saved as PreviousKeys[]) : [];
+}
 
 export interface GatewayField {
   readonly key: string;
@@ -44,6 +57,8 @@ export interface PaymentGateway {
   readonly label: string;
   readonly description: string;
   readonly fields: readonly GatewayField[];
+  /** Open field that tells one account from another. */
+  readonly account_key: string;
   readonly environments: readonly GatewayEnvironment[];
   readonly default_environment: string;
   /** Address the store must register in the gateway, without the API host. */
@@ -80,6 +95,7 @@ async function askGateway(
 
 const WOMPI: PaymentGateway = {
   type: 'wompi',
+  account_key: 'public_key',
   label: 'Wompi',
   description: 'Nequi, PSE, tarjetas y Bancolombia.',
   fields: [

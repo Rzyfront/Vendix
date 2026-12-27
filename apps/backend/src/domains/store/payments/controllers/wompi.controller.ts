@@ -39,7 +39,8 @@ export class WompiController {
     const wompiMethod = methods.find(
       (m: any) =>
         m.system_payment_method?.type === 'wompi' &&
-        m.state !== 'requires_configuration',
+        m.state !== 'requires_configuration' &&
+        m.gateway_connected !== false,
     );
 
     if (!wompiMethod) {

@@ -2,10 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { WompiClientFactory } from '../processors/wompi/wompi.factory';
-import {
-  WompiWebhookEvent,
-  WompiEnvironment,
-} from '../processors/wompi/wompi.types';
+import { wompiAccounts } from '../processors/wompi/wompi-accounts';
+import { WompiWebhookEvent } from '../processors/wompi/wompi.types';
 
 @Injectable()
 export class WompiWebhookValidatorService {
@@ -78,35 +76,38 @@ export class WompiWebhookValidatorService {
         return { valid: false, storeId };
       }
 
-      // Decrypt sensitive fields (events_secret, private_key, etc.)
-      const rawConfig = storePaymentMethod.custom_config as Record<string, any>;
-      const config = this.encryptionService.decryptConfig(rawConfig, 'wompi');
-
-      const eventsSecret = config.events_secret;
-      if (!eventsSecret) {
+      const accounts = wompiAccounts(
+        storePaymentMethod.custom_config,
+        this.encryptionService,
+      );
+      if (accounts.every(({ config }) => !config.events_secret)) {
         this.logger.warn(
           `No events_secret in Wompi config for store ${storeId}`,
         );
         return { valid: false, storeId };
       }
 
-      const wompiConfig = {
-        public_key: config.public_key || '',
-        private_key: config.private_key || '',
-        events_secret: eventsSecret,
-        integrity_secret: config.integrity_secret || '',
-        environment:
-          (config.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-      };
-
-      const client = this.wompiClientFactory.getClient(
-        `store-${storeId}`,
-        wompiConfig,
+      const signedBy = accounts.find(
+        ({ config, replaced_at }, index) =>
+          config.events_secret &&
+          this.wompiClientFactory
+            .getClient(
+              replaced_at ? `store-${storeId}-previous-${index}` : `store-${storeId}`,
+              config,
+            )
+            .validateWebhookSignature(body as WompiWebhookEvent),
       );
-
-      const isValid = client.validateWebhookSignature(
-        body as WompiWebhookEvent,
-      );
+      // An account the store no longer uses only speaks for the payments it had.
+      const isValid =
+        !!signedBy &&
+        (!signedBy.replaced_at ||
+          (await baseClient.payments.count({
+            where: {
+              orders: { store_id: storeId },
+              created_at: { lte: signedBy.replaced_at },
+              OR: [{ gateway_reference: reference }, { transaction_id: reference }],
+            },
+          })) > 0);
       this.logger.log(
         `Webhook signature validation for store ${storeId}: ${isValid ? 'PASSED' : 'FAILED'}`,
       );

@@ -28,7 +28,7 @@ export interface PaymentConnector {
   environment: GatewayEnvironment | null;
   checked_at: string | null;
   method_enabled: boolean;
-  /** Disconnected with payments on their way: when its keys are deleted. */
+  /** Disconnected with payments or refunds on their way: until when its keys stay, at least. */
   keys_deleted_at: string | null;
   /** What is saved, with the secrets masked. */
   values: Record<string, string>;
@@ -41,6 +41,8 @@ export interface PaymentConnector {
 export interface DisconnectImpact {
   method_enabled: boolean;
   pending_payments: { count: number; amount: number };
+  /** The gateway has not confirmed them yet. */
+  open_refunds: number;
   active_payment_links: number;
 }
 

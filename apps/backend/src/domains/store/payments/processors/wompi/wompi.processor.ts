@@ -9,6 +9,7 @@ import {
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { PaymentEncryptionService } from '../../services/payment-encryption.service';
 import { readCreditOnlineNextStep } from '../../utils/credit-payment-legs.util';
+import { type WompiLookup, wompiAccounts, wompiLookup, wompiOwner } from './wompi-accounts';
 import { WompiClientFactory } from './wompi.factory';
 import { WompiClient, WompiInvalidAcceptanceTokenError } from './wompi.client';
 import {
@@ -359,10 +360,13 @@ export class WompiProcessor extends BasePaymentProcessor {
         return rejected('No se encontró el método de pago de esta venta.');
       }
 
-      const config = this.resolveDecryptedConfig(
-        payment.store_payment_method.custom_config,
+      client = await wompiOwner(
+        this.factory,
+        `store-${payment.store_id}`,
+        wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
+        { transaction_id: paymentId, gateway_reference: payment.gateway_reference },
+        queryTimeoutMs,
       );
-      client = this.factory.getClient(`store-${payment.store_id}`, config);
       current = (await client.getTransaction(paymentId, queryTimeoutMs)).data;
     } catch (error) {
       // Todavía no se ha pedido nada: reintentar es seguro.
@@ -472,12 +476,10 @@ export class WompiProcessor extends BasePaymentProcessor {
         return { status: 'failed', transactionId };
       }
 
-      const config = this.resolveDecryptedConfig(
-        payment.store_payment_method.custom_config,
-      );
-      const client = this.factory.getClient(
+      const client = wompiLookup(
+        this.factory,
         `store-${payment.store_id}`,
-        config,
+        wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
       );
 
       const response = await client.getTransaction(transactionId, timeoutMs);
@@ -516,12 +518,10 @@ export class WompiProcessor extends BasePaymentProcessor {
       });
 
       if (payment?.store_payment_method) {
-        const config = this.resolveDecryptedConfig(
-          payment.store_payment_method.custom_config,
-        );
-        const client = this.factory.getClient(
+        const client = wompiLookup(
+          this.factory,
           `store-${payment.store_id}`,
-          config,
+          wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
         );
         return this.fetchLatestByReference(client, reference);
       }
@@ -699,21 +699,6 @@ export class WompiProcessor extends BasePaymentProcessor {
     };
   }
 
-  private resolveDecryptedConfig(rawConfig: any): WompiConfig {
-    const decrypted = this.encryption.decryptConfig(
-      (rawConfig || {}) as Record<string, any>,
-      'wompi',
-    );
-    return {
-      public_key: decrypted.public_key || '',
-      private_key: decrypted.private_key || '',
-      events_secret: decrypted.events_secret || '',
-      integrity_secret: decrypted.integrity_secret || '',
-      environment:
-        (decrypted.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-  }
-
   private mapWompiStatus(
     status: WompiTransactionStatus,
   ): PaymentResult['status'] {
@@ -787,7 +772,7 @@ export class WompiProcessor extends BasePaymentProcessor {
   }
 
   private fetchLatestByReference(
-    client: import('./wompi.client').WompiClient,
+    client: WompiLookup,
     reference: string,
   ): Promise<WompiTransactionData | null> {
     return client

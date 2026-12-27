@@ -1,7 +1,8 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentEncryptionService } from '../services/payment-encryption.service';
-import { DISCONNECTED_AT_KEY, LAST_CHECK_KEY, PAYMENT_GATEWAYS } from './payment-gateways';
+import { DISCONNECTED_AT_KEY, LAST_CHECK_KEY, PAYMENT_GATEWAYS, PREVIOUS_KEYS_KEY } from './payment-gateways';
+import { wompiAccounts } from '../processors/wompi/wompi-accounts';
 import { PaymentConnectorsService } from './payment-connectors.service';
 
 const KEYS = {
@@ -18,6 +19,7 @@ const HOUR = 60 * 60 * 1000;
 describe('PaymentConnectorsService (QUI-1405)', () => {
   let row: any;
   let inFlight: number;
+  let openRefunds: number;
   let check: jest.SpyInstance;
   let prisma: any;
   let service: PaymentConnectorsService;
@@ -26,6 +28,7 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
   beforeEach(() => {
     row = null;
     inFlight = 0;
+    openRefunds = 0;
     jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(3);
     check = jest.spyOn(PAYMENT_GATEWAYS[0], 'check').mockResolvedValue({ result: 'accepted' });
     const write = (data: any) => {
@@ -45,7 +48,7 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
         update: jest.fn(async ({ data }) => write(data)),
         updateMany: jest.fn(async ({ where, data }) => {
           const same = JSON.stringify(where.custom_config.equals) === JSON.stringify(row.custom_config);
-          if (same && (!where.state || where.state === row.state)) write(data);
+          if (same) write(data);
         }),
       },
       system_payment_methods: {
@@ -56,6 +59,7 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
         count: jest.fn(async () => inFlight),
         aggregate: jest.fn(async () => ({ _count: { id: 2 }, _sum: { amount: 50000 } })),
       },
+      refunds: { count: jest.fn(async () => openRefunds) },
       payment_links: { count: jest.fn(async () => 1) },
     };
     service = new PaymentConnectorsService(prisma, encryption);
@@ -127,9 +131,11 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
 
   it('dice qué se afecta antes de desconectar', async () => {
     active();
+    openRefunds = 1;
     expect(await service.disconnectImpact('wompi')).toEqual({
       method_enabled: true,
       pending_payments: { count: 2, amount: 50000 },
+      open_refunds: 1,
       active_payment_links: 1,
     });
   });
@@ -157,6 +163,85 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
     await service.deleteOldKeys();
     expect(row.custom_config).toBeNull();
   });
+
+  it('con una devolución sin confirmar guarda las llaves hasta que se cierre', async () => {
+    active();
+    openRefunds = 1;
+    await service.disconnect('wompi');
+    row.custom_config[DISCONNECTED_AT_KEY] = new Date(Date.now() - 100 * HOUR).toISOString();
+    await service.deleteOldKeys();
+    expect(row.custom_config).not.toBeNull();
+    openRefunds = 0;
+    await service.deleteOldKeys();
+    expect(row.custom_config).toBeNull();
+  });
+
+  it('las borra aunque alguien pulse «Desactivar» después de desconectar', async () => {
+    active();
+    inFlight = 1;
+    await service.disconnect('wompi');
+    row.state = 'disabled';
+    row.custom_config[DISCONNECTED_AT_KEY] = new Date(Date.now() - 73 * HOUR).toISOString();
+    await service.deleteOldKeys();
+    expect(row).toMatchObject({ state: 'requires_configuration', custom_config: null });
+  });
+
+  describe('al conectar otra cuenta', () => {
+    const OTHER = {
+      ...KEYS,
+      public_key: 'pub_test_other',
+      private_key: 'prv_test_other',
+      events_secret: 'test_events_other',
+    };
+
+    it.each([['desconectando antes', true], ['cambiando las llaves', false]])(
+      '%s, con un pago en camino conserva las de la anterior y las borra a los 3 días',
+      async (_how, disconnectFirst) => {
+        active();
+        inFlight = 1;
+        if (disconnectFirst) await service.disconnect('wompi');
+        const view = await service.connect('wompi', OTHER);
+        expect(view).toMatchObject({ status: 'connected', keys_deleted_at: null });
+        expect(JSON.stringify(view)).not.toContain(PREVIOUS_KEYS_KEY);
+        expect(row.custom_config[DISCONNECTED_AT_KEY]).toBeUndefined();
+        const [current, previous] = wompiAccounts(row.custom_config, encryption);
+        expect(current.config).toMatchObject({ public_key: OTHER.public_key, private_key: OTHER.private_key });
+        expect(previous.config).toEqual(KEYS);
+        expect(JSON.stringify(row.custom_config)).not.toContain('secret1');
+
+        await service.test('wompi');
+        await service.deleteOldKeys();
+        expect(row.custom_config[PREVIOUS_KEYS_KEY]).toHaveLength(1);
+        row.custom_config[PREVIOUS_KEYS_KEY][0].replaced_at = new Date(Date.now() - 73 * HOUR).toISOString();
+        await service.deleteOldKeys();
+        expect(row.custom_config[PREVIOUS_KEYS_KEY]).toBeUndefined();
+        expect((await service.list())[0].status).toBe('connected');
+      },
+    );
+
+    it('sin nada en camino no guarda las anteriores', async () => {
+      active();
+      await service.connect('wompi', OTHER);
+      expect(row.custom_config[PREVIOUS_KEYS_KEY]).toBeUndefined();
+      expect(row.custom_config.public_key).toBe(OTHER.public_key);
+    });
+
+    it('cambiar los secretos de la misma cuenta no conserva los anteriores', async () => {
+      active();
+      inFlight = 1;
+      await service.connect('wompi', { ...KEYS, events_secret: 'test_events_new' });
+      expect(row.custom_config[PREVIOUS_KEYS_KEY]).toBeUndefined();
+    });
+  });
+
+  it.each(PAYMENT_GATEWAYS.map((gateway) => [gateway.type, gateway] as const))(
+    '%s: cada campo secreto se cifra y se oculta',
+    (type, gateway) => {
+      const secrets = gateway.fields.filter(({ secret }) => secret).map(({ key }) => key);
+      expect([...encryption.getSensitiveKeys(type)].sort()).toEqual(secrets.sort());
+      expect(gateway.fields.find(({ key }) => key === gateway.account_key)?.secret).toBe(false);
+    },
+  );
 
   it('una pasarela que no existe responde que no existe', async () => {
     await expect(service.connect('otra', {})).rejects.toMatchObject({ errorCode: 'PAY_GATEWAY_NOT_FOUND_001' });

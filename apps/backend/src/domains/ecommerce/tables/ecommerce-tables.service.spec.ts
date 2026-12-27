@@ -229,7 +229,8 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
   describe('QUI-1343: regreso del comensal desde Wompi', () => {
     const wompiPayment = (state: string) => ({
       id: 8, order_id: ORDER_ID, amount: 59500, state, gateway_reference: 'vendix_100_901_1', transaction_id: null,
-      store_payment_method: { system_payment_method: { type: 'wompi' } },
+      // Turned off while the diner was paying: it is confirmed all the same (QUI-1405).
+      store_payment_method: { state: 'disabled', custom_config: { a: 1 }, system_payment_method: { type: 'wompi' } },
     });
     const arrange = (state: string) => {
       jest.spyOn(service as any, 'resolveActiveSessionByToken').mockResolvedValue({
@@ -241,7 +242,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
         findUnique: jest.fn().mockResolvedValue({ state: 'succeeded' }),
         update: jest.fn(),
       };
-      prismaMock.store_payment_methods = { findFirst: jest.fn().mockResolvedValue({ custom_config: { a: 1 } }) };
+      prismaMock.store_payment_methods = { findFirst: jest.fn().mockResolvedValue(null) };
       (service as any).paymentEncryptionService = { decryptConfig: () => ({}) };
       (service as any).wompiClientFactory = {
         getClient: () => ({ getTransactionsByReference: async () => ({ data: [txn] }) }),

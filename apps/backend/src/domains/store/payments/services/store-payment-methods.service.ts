@@ -21,7 +21,12 @@ import {
 } from '../dto';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { CONFIG_VALIDATORS } from '../validators';
-import { findPaymentGateway, gatewayStatus, holdsGatewayKeys } from '../connectors/payment-gateways';
+import {
+  PREVIOUS_KEYS_KEY,
+  findPaymentGateway,
+  gatewayStatus,
+  holdsGatewayKeys,
+} from '../connectors/payment-gateways';
 
 @Injectable()
 export class StorePaymentMethodsService {
@@ -128,6 +133,7 @@ export class StorePaymentMethodsService {
       context?.is_super_admin ||
       context?.is_owner ||
       context?.permissions?.includes('store:payment_methods:manage');
+    const { [PREVIOUS_KEYS_KEY]: _previous, ...config } = method.custom_config ?? {};
     const hidden = holdsGatewayKeys(type) && (!configuresPayments || connected === false);
     return {
       ...method,
@@ -135,7 +141,7 @@ export class StorePaymentMethodsService {
         ? method.custom_config
         : hidden
           ? null
-          : this.paymentEncryption.maskConfig(method.custom_config, type),
+          : this.paymentEncryption.maskConfig(config, type),
       ...(gateway ? { gateway_connected: connected } : {}),
     };
   }
@@ -145,6 +151,17 @@ export class StorePaymentMethodsService {
     return (
       !!gateway && gatewayStatus(gateway, config as Record<string, unknown>).status !== 'disconnected'
     );
+  }
+
+  /** The keys are asked to the gateway before saving them, and that is done in Conectores. */
+  private assertNotGatewayKeys(type: string | undefined, config: unknown): void {
+    const gateway = findPaymentGateway(type);
+    if (gateway && config) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_GATEWAY_KEYS_001,
+        `Las llaves de ${gateway.label} se cambian en Conectores.`,
+      );
+    }
   }
 
   /** Without its connection, a gateway would be offered and every payment would fail. */
@@ -204,6 +221,7 @@ export class StorePaymentMethodsService {
     }
 
     const providerType = system_method.type;
+    this.assertNotGatewayKeys(providerType, enable_dto.custom_config);
 
     // Check if already enabled (use base client to bypass store filtering)
     const base_client = this.prisma.withoutScope();
@@ -255,6 +273,8 @@ export class StorePaymentMethodsService {
         'This payment method is already enabled for this store',
       );
     }
+
+    this.assertGatewayConnected(providerType, null);
 
     // Validate configuration if required
     if (system_method.requires_config && !enable_dto.custom_config) {
@@ -318,6 +338,7 @@ export class StorePaymentMethodsService {
     if (!method) {
       throw new NotFoundException('Payment method not found for this store');
     }
+    this.assertNotGatewayKeys(method.system_payment_method?.type, update_dto.custom_config);
 
     // Validate configuration against provider-specific validator
     if (update_dto.custom_config) {

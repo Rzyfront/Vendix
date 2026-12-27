@@ -122,7 +122,7 @@ import {
 import { DEFAULT_POS_AUTO_EMIT } from '../settings/interfaces/store-settings.interface';
 import { WompiClientFactory } from './processors/wompi/wompi.factory';
 import { WompiProcessor } from './processors/wompi/wompi.processor';
-import { WompiEnvironment } from './processors/wompi/wompi.types';
+import { wompiAccounts, wompiLookup } from './processors/wompi/wompi-accounts';
 import { WebhookHandlerService } from './services/webhook-handler.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { WithholdingFlowService } from '../withholding-tax/withholding-flow.service';
@@ -1232,26 +1232,17 @@ export class PaymentsService {
       );
     }
 
-    const config = this.paymentEncryption.decryptConfig(
-      customConfig as Record<string, any>,
-      'wompi',
-    );
+    const accounts = wompiAccounts(customConfig, this.paymentEncryption);
 
-    if (!config.public_key || !config.private_key) {
+    if (!accounts[0].config.public_key || !accounts[0].config.private_key) {
       throw new BadRequestException('Credenciales Wompi incompletas');
     }
 
-    const wompiConfig = {
-      public_key: config.public_key,
-      private_key: config.private_key,
-      events_secret: config.events_secret || '',
-      integrity_secret: config.integrity_secret || '',
-      environment:
-        (config.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-
-    const cacheKey = `store-${payment.orders?.stores?.id ?? 'unknown'}`;
-    const client = this.wompiClientFactory.getClient(cacheKey, wompiConfig);
+    const client = wompiLookup(
+      this.wompiClientFactory,
+      `store-${payment.orders?.stores?.id ?? 'unknown'}`,
+      accounts,
+    );
 
     // Lookup priority — match WompiReconciliationService.reconcileOne and
     // CheckoutService.confirmWompiPayment to keep behavior consistent:

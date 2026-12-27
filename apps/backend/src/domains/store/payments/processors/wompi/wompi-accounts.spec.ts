@@ -1,0 +1,141 @@
+import { WompiController } from '../../controllers/wompi.controller';
+import { WompiReconciliationService } from '../../services/wompi-reconciliation.service';
+import { WompiWebhookValidatorService } from '../../services/wompi-webhook-validator.service';
+import { WompiProcessor } from './wompi.processor';
+
+const keys = (account: string) => ({
+  public_key: `pub_test_${account}`,
+  private_key: `prv_test_${account}`,
+  events_secret: `test_events_${account}`,
+  integrity_secret: `test_integrity_${account}`,
+  environment: 'SANDBOX',
+});
+const REFERENCE = 'vendix_3_50_1';
+const PAID = {
+  id: 'txn-a', reference: REFERENCE, status: 'APPROVED', amount_in_cents: 20000000,
+  payment_method_type: 'CARD', created_at: '2026-12-26T10:00:00Z',
+};
+/** The store went from account A to account B with a payment on its way in A. */
+const CONFIG = { ...keys('b'), previous_keys: [{ ...keys('a'), replaced_at: '2026-12-26T09:00:00Z' }] };
+const encryption = { decryptConfig: (config: unknown) => config } as any;
+
+/** Each account only answers for its own payments. */
+const accountClient = (config: any) => ({
+  config,
+  getTransaction: jest.fn(async () => {
+    if (config.private_key !== 'prv_test_a') throw Object.assign(new Error('not found'), { statusCode: 404 });
+    return { data: PAID };
+  }),
+  getTransactionsByReference: jest.fn(async () => ({
+    data: config.private_key === 'prv_test_a' ? [PAID] : [],
+  })),
+  voidTransaction: jest.fn(async () => ({ data: { status: 'VOIDED' } })),
+  validateWebhookSignature: (event: any) => event.signature === config.events_secret,
+  getAcceptanceTokens: jest.fn(async () => ({})),
+});
+
+describe('Cuentas de Wompi de una tienda (QUI-1405)', () => {
+  let clients: Map<string, ReturnType<typeof accountClient>>;
+  let factory: any;
+
+  beforeEach(() => {
+    clients = new Map();
+    factory = {
+      getClient: (_key: string, config: any) => {
+        if (!clients.has(config.public_key)) clients.set(config.public_key, accountClient(config));
+        return clients.get(config.public_key);
+      },
+    };
+  });
+
+  describe('aviso de Wompi', () => {
+    let method: any;
+    let ownPayments: jest.Mock;
+    const validate = (signature: string) =>
+      new WompiWebhookValidatorService(
+        {
+          withoutScope: () => ({
+            store_payment_methods: { findFirst: async () => method },
+            payments: { count: ownPayments },
+          }),
+        } as any,
+        factory,
+        encryption,
+      ).validate({ data: { transaction: { reference: REFERENCE } }, signature });
+
+    beforeEach(() => {
+      method = { state: 'enabled', custom_config: CONFIG };
+      ownPayments = jest.fn(async () => 1);
+    });
+
+    it.each(['disabled', 'requires_configuration'])('con el método en %s sigue confirmando', async (state) => {
+      method = { state, custom_config: { ...keys('a'), disconnected_at: '2026-12-26T09:00:00Z' } };
+      await expect(validate('test_events_a')).resolves.toEqual({ valid: true, storeId: 3 });
+      await expect(validate('test_events_x')).resolves.toMatchObject({ valid: false });
+    });
+
+    it('acepta el de la cuenta anterior solo para un pago que ya venía en camino', async () => {
+      await expect(validate('test_events_a')).resolves.toMatchObject({ valid: true });
+      expect(ownPayments.mock.calls[0][0].where).toMatchObject({
+        orders: { store_id: 3 },
+        created_at: { lte: new Date('2026-12-26T09:00:00Z') },
+      });
+      ownPayments.mockResolvedValue(0);
+      await expect(validate('test_events_a')).resolves.toMatchObject({ valid: false });
+    });
+
+    it('el de la cuenta actual no depende de eso', async () => {
+      ownPayments.mockResolvedValue(0);
+      await expect(validate('test_events_b')).resolves.toMatchObject({ valid: true });
+    });
+  });
+
+  it('la revisión automática encuentra en la cuenta anterior el pago que venía en camino', async () => {
+    const applyWompiTransaction = jest.fn(async () => 'succeeded');
+    const service = new WompiReconciliationService({} as any, factory, encryption, { applyWompiTransaction } as any);
+    const outcome = await (service as any).reconcileOne({
+      id: 8, store_id: 3, gateway_reference: REFERENCE, transaction_id: null,
+      store_payment_method: { custom_config: CONFIG },
+    });
+    expect(outcome).toBe('transitioned');
+    expect(applyWompiTransaction).toHaveBeenCalledWith(PAID, expect.anything());
+  });
+
+  it('si la cuenta anterior no responde, no da el pago por no encontrado', async () => {
+    factory.getClient('', keys('a')).getTransactionsByReference.mockRejectedValue(new Error('timeout'));
+    const service = new WompiReconciliationService({} as any, factory, encryption, {} as any);
+    const outcome = await (service as any).reconcileOne({
+      id: 8, store_id: 3, gateway_reference: REFERENCE, transaction_id: null,
+      store_payment_method: { custom_config: CONFIG },
+    });
+    expect(outcome).toBe('lookup_failed');
+  });
+
+  it('la devolución se le pide a la cuenta que recibió el pago', async () => {
+    const payment = {
+      store_id: 3, transaction_id: PAID.id, gateway_reference: REFERENCE,
+      store_payment_method: { custom_config: CONFIG },
+    };
+    const processor = new WompiProcessor(factory, { payments: { findFirst: async () => payment } } as any, encryption);
+    (processor as any).voidConfirmDelayMs = 0;
+    await processor.refundPayment(PAID.id, 200000);
+    expect(clients.get('pub_test_a')!.voidTransaction).toHaveBeenCalledTimes(1);
+    expect(clients.get('pub_test_b')!.voidTransaction).not.toHaveBeenCalled();
+  });
+
+  it('desconectada no prepara cobros, aunque el método haya quedado en otro estado', async () => {
+    const getDecryptedConfig = jest.fn();
+    const controller = new WompiController(
+      factory,
+      {
+        getEnabledForStore: async () => [
+          { id: 1, state: 'disabled', gateway_connected: false, system_payment_method: { type: 'wompi' } },
+        ],
+        getDecryptedConfig,
+      } as any,
+      {} as any,
+    );
+    await expect(controller.preparePayment({ order_id: 1, amount: 1 })).rejects.toThrow('no está configurado');
+    expect(getDecryptedConfig).not.toHaveBeenCalled();
+  });
+});

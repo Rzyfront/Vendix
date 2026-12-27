@@ -5,6 +5,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { PaymentEncryptionService } from '../services/payment-encryption.service';
+import { OPEN_GATEWAY_REFUND_STATES } from '../utils/gateway-refund-claim.util';
 import {
   DISCONNECTED_AT_KEY,
   type GatewayConfig,
@@ -13,11 +14,14 @@ import {
   type GatewayStatus,
   LAST_CHECK_KEY,
   PAYMENT_GATEWAYS,
+  PREVIOUS_KEYS_KEY,
   type PaymentGateway,
+  type PreviousKeys,
   environmentOf,
   findPaymentGateway,
   gatewayStatus,
   missingFields,
+  previousKeysOf,
 } from './payment-gateways';
 
 export interface PaymentConnectorView {
@@ -31,7 +35,7 @@ export interface PaymentConnectorView {
   checked_at: string | null;
   /** Its method is on in Métodos de pago. */
   method_enabled: boolean;
-  /** Disconnected with payments on their way: when the keys are deleted. */
+  /** Disconnected with payments or refunds on their way: until when the keys stay, at least. */
   keys_deleted_at: string | null;
   /** What is saved: open values as they are, secrets masked. */
   values: Record<string, string>;
@@ -44,6 +48,8 @@ export interface PaymentConnectorView {
 export interface DisconnectImpact {
   method_enabled: boolean;
   pending_payments: { count: number; amount: number };
+  /** Asked to the gateway, which has not confirmed them yet. */
+  open_refunds: number;
   active_payment_links: number;
 }
 
@@ -112,21 +118,33 @@ export class PaymentConnectorsService {
       throw new VendixHttpException(ErrorCodes.PAY_GATEWAY_UNREACHABLE_001, check.message);
     }
 
-    const custom_config = this.encryption.encryptConfig(
-      { ...config, [LAST_CHECK_KEY]: { ok: true, at: new Date().toISOString() } },
-      gateway.type,
-    ) as Prisma.InputJsonObject;
+    // Read again: the gateway may have taken seconds to answer.
+    const current = await this.findRow(gateway);
+    const previous = this.previousKeys(gateway, current, config);
+    const custom_config = {
+      ...this.encryption.encryptConfig(
+        { ...config, [LAST_CHECK_KEY]: { ok: true, at: new Date().toISOString() } },
+        gateway.type,
+      ),
+      ...(previous.length ? { [PREVIOUS_KEYS_KEY]: previous } : {}),
+    } as unknown as Prisma.InputJsonObject;
 
-    if (row) {
+    if (current) {
       await this.prisma.store_payment_methods.update({
-        where: { id: row.id },
+        where: { id: current.id },
         data: {
           custom_config,
           updated_at: new Date(),
           // On or off, it stays as Métodos de pago left it.
-          ...(row.state === 'enabled' || row.state === 'disabled' ? {} : { state: 'disabled' as const }),
+          ...(current.state === 'enabled' || current.state === 'disabled'
+            ? {}
+            : { state: 'disabled' as const }),
         },
       });
+      // Counted once the new keys are saved, so a payment started meanwhile is not missed.
+      if (previous.length && !(await this.hasMoneyOnItsWay(current.id))) {
+        await this.deletePreviousKeys(current.id, custom_config, []);
+      }
     } else {
       await this.createMethod(gateway, custom_config);
     }
@@ -179,10 +197,11 @@ export class PaymentConnectorsService {
       return {
         method_enabled: false,
         pending_payments: { count: 0, amount: 0 },
+        open_refunds: 0,
         active_payment_links: 0,
       };
     }
-    const [pending, active_payment_links] = await Promise.all([
+    const [pending, open_refunds, active_payment_links] = await Promise.all([
       this.prisma.payments.aggregate({
         where: {
           store_payment_method_id: row.id,
@@ -192,6 +211,7 @@ export class PaymentConnectorsService {
         _count: { id: true },
         _sum: { amount: true },
       }),
+      this.prisma.refunds.count({ where: this.openRefundsOf(row.id) }),
       // Payment links are always of Wompi.
       gateway.type === 'wompi'
         ? this.prisma.payment_links.count({
@@ -205,14 +225,15 @@ export class PaymentConnectorsService {
     return {
       method_enabled: row.state === 'enabled',
       pending_payments: { count: pending._count.id, amount: Number(pending._sum.amount ?? 0) },
+      open_refunds,
       active_payment_links,
     };
   }
 
   /**
    * Turns the method off and forgets the keys. A customer may still be paying in
-   * the bank: then the keys stay, unusable for new charges, until those payments
-   * can no longer be approved (`deleteOldKeys`).
+   * the bank, or waiting for a refund: then the keys stay, unusable for new
+   * charges, until that is settled (`deleteOldKeys`).
    */
   async disconnect(type: string): Promise<PaymentConnectorView> {
     const gateway = this.gateway(type);
@@ -228,34 +249,40 @@ export class PaymentConnectorsService {
       where: { id: row.id },
       data: { state: 'requires_configuration', custom_config, updated_at: new Date() },
     });
-    // Counted once it is off, so a payment started meanwhile is not missed. Any
-    // state: one closed here can still be approved by the customer's bank.
-    const inFlight = await this.prisma.payments.count({
-      where: {
-        store_payment_method_id: row.id,
-        paid_at: null,
-        created_at: { gt: new Date(Date.now() - IN_FLIGHT_MS) },
-      },
-    });
-    if (!inFlight) await this.deleteKeys(row.id, custom_config);
+    // Counted once it is off, so a payment started meanwhile is not missed.
+    if (!(await this.hasMoneyOnItsWay(row.id))) await this.deleteKeys(row.id, custom_config);
     return this.view(gateway, await this.findRow(gateway));
   }
 
-  /** Every hour: deletes the keys kept only to confirm payments on their way. */
+  /** Every hour: deletes the keys kept only to confirm payments and refunds on their way. */
   @Cron('17 * * * *')
   async deleteOldKeys(): Promise<void> {
     try {
+      // By its marks and not by the state, which Métodos de pago can change.
       const rows = await this.prisma.withoutScope().store_payment_methods.findMany({
         where: {
-          state: 'requires_configuration',
-          custom_config: { path: [DISCONNECTED_AT_KEY], string_starts_with: '20' },
+          OR: [[DISCONNECTED_AT_KEY], [PREVIOUS_KEYS_KEY, '0', 'replaced_at']].map((path) => ({
+            custom_config: { path, string_starts_with: '20' },
+          })),
         },
         select: { id: true, custom_config: true },
       });
       for (const { id, custom_config } of rows) {
-        const at = Date.parse(String((custom_config as GatewayConfig)[DISCONNECTED_AT_KEY]));
-        if (Date.now() - at >= IN_FLIGHT_MS) {
-          await this.deleteKeys(id, custom_config as Prisma.InputJsonObject);
+        const config = custom_config as GatewayConfig;
+        const disconnectedAt = config[DISCONNECTED_AT_KEY];
+        if (disconnectedAt) {
+          if (await this.isSettled(id, String(disconnectedAt))) {
+            await this.deleteKeys(id, custom_config as Prisma.InputJsonObject);
+          }
+          continue;
+        }
+        const previous = previousKeysOf(config);
+        const kept: PreviousKeys[] = [];
+        for (const keys of previous) {
+          if (!(await this.isSettled(id, keys.replaced_at))) kept.push(keys);
+        }
+        if (kept.length < previous.length) {
+          await this.deletePreviousKeys(id, custom_config as Prisma.InputJsonObject, kept);
         }
       }
     } catch (error) {
@@ -266,9 +293,94 @@ export class PaymentConnectorsService {
   /** Only if it is still as it was read: it may have been connected again. */
   private async deleteKeys(id: number, expected: Prisma.InputJsonObject): Promise<void> {
     await this.prisma.withoutScope().store_payment_methods.updateMany({
-      where: { id, state: 'requires_configuration', custom_config: { equals: expected } },
-      data: { custom_config: Prisma.DbNull, updated_at: new Date() },
+      where: { id, custom_config: { equals: expected } },
+      data: {
+        state: 'requires_configuration',
+        custom_config: Prisma.DbNull,
+        updated_at: new Date(),
+      },
     });
+  }
+
+  private async deletePreviousKeys(
+    id: number,
+    expected: Prisma.InputJsonObject,
+    kept: PreviousKeys[],
+  ): Promise<void> {
+    const { [PREVIOUS_KEYS_KEY]: _deleted, ...current } = expected;
+    await this.prisma.withoutScope().store_payment_methods.updateMany({
+      where: { id, custom_config: { equals: expected } },
+      data: {
+        custom_config: {
+          ...current,
+          ...(kept.length ? { [PREVIOUS_KEYS_KEY]: kept as unknown as Prisma.InputJsonArray } : {}),
+        },
+      },
+    });
+  }
+
+  /**
+   * The keys still needed after connecting `next`. Another public key is another
+   * account: what was on its way there is only confirmed with its own keys.
+   * Changing the secrets of the same account keeps nothing.
+   */
+  private previousKeys(
+    gateway: PaymentGateway,
+    row: MethodRow | undefined,
+    next: GatewayConfig,
+  ): PreviousKeys[] {
+    const saved = (row?.custom_config ?? null) as GatewayConfig | null;
+    const previous = previousKeysOf(saved);
+    const account = gateway.account_key;
+    if (!saved?.[account] || saved[account] === next[account]) return previous;
+    const keys = [...gateway.fields.map(({ key }) => key), 'environment'].filter((key) => saved[key]);
+    return [
+      ...previous,
+      {
+        ...Object.fromEntries(keys.map((key) => [key, saved[key]])),
+        replaced_at: String(saved[DISCONNECTED_AT_KEY] ?? new Date().toISOString()),
+      },
+    ];
+  }
+
+  /** Refunds asked to the gateway that it has not confirmed yet. */
+  private openRefundsOf(methodId: number, before?: Date): Prisma.refundsWhereInput {
+    return {
+      state: { in: OPEN_GATEWAY_REFUND_STATES },
+      gateway_response: { path: ['awaiting_gateway'], equals: true },
+      orders: {
+        payments: {
+          some: {
+            store_payment_method_id: methodId,
+            ...(before ? { created_at: { lte: before } } : {}),
+          },
+        },
+      },
+    };
+  }
+
+  /** Any unpaid payment: one closed here can still be approved by the customer's bank. */
+  private async hasMoneyOnItsWay(methodId: number): Promise<boolean> {
+    const [payments, refunds] = await Promise.all([
+      this.prisma.payments.count({
+        where: {
+          store_payment_method_id: methodId,
+          paid_at: null,
+          created_at: { gt: new Date(Date.now() - IN_FLIGHT_MS) },
+        },
+      }),
+      this.prisma.refunds.count({ where: this.openRefundsOf(methodId) }),
+    ]);
+    return payments + refunds > 0;
+  }
+
+  /** Whether keys unused since `at` have nothing left to confirm. */
+  private async isSettled(methodId: number, at: string): Promise<boolean> {
+    if (Date.now() - Date.parse(at) < IN_FLIGHT_MS) return false;
+    const open = await this.prisma
+      .withoutScope()
+      .refunds.count({ where: this.openRefundsOf(methodId, new Date(at)) });
+    return open === 0;
   }
 
   private gateway(type: string): PaymentGateway {

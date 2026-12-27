@@ -34,6 +34,11 @@ import {
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
+import {
+  type WompiLookup,
+  wompiAccounts,
+  wompiLookup,
+} from '../../store/payments/processors/wompi/wompi-accounts';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
 import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
@@ -1741,7 +1746,12 @@ export class EcommerceTablesService {
         (p) => Math.round(Number(p.amount) * 100) === Math.round(amount * 100),
       );
       await this.assertNoOverlappingWompiCharge(
-        client,
+        // The earlier attempt may be in the account the store had before.
+        wompiLookup(
+          this.wompiClientFactory,
+          `store-${store_id}`,
+          wompiAccounts(wompiMethod.custom_config, this.paymentEncryptionService),
+        ),
         pendingOnline.filter((p) => p.id !== reusable?.id),
         amount,
         balanceDue,
@@ -1911,7 +1921,7 @@ export class EcommerceTablesService {
    * would pay twice. An attempt that never reached Wompi blocks nothing.
    */
   private async assertNoOverlappingWompiCharge(
-    client: WompiClient,
+    client: WompiLookup,
     others: Array<{ id: number; amount: unknown; gateway_reference: string | null }>,
     amount: number,
     balanceDue: number,
@@ -2039,35 +2049,19 @@ export class EcommerceTablesService {
       };
     }
 
-    // Resolve Wompi client (same shape as `payTable`).
-    const wompiMethod = await this.prisma.store_payment_methods.findFirst({
-      where: {
-        state: 'enabled',
-        system_payment_method: { type: 'wompi' },
-      },
-      include: { system_payment_method: true },
-    });
-    if (!wompiMethod?.custom_config) {
+    // The keys of the payment's own method, even if it was turned off or
+    // disconnected meanwhile: the diner already paid (QUI-1405).
+    const customConfig = payment.store_payment_method?.custom_config;
+    if (!customConfig) {
       throw new VendixHttpException(
         ErrorCodes.PAY_METHOD_DISABLED_001,
         'Wompi no está configurado para esta tienda',
       );
     }
-    const cfg = this.paymentEncryptionService.decryptConfig(
-      wompiMethod.custom_config as Record<string, any>,
-      'wompi',
-    );
-    const wompiConfig = {
-      public_key: cfg.public_key,
-      private_key: cfg.private_key,
-      events_secret: cfg.events_secret || '',
-      integrity_secret: cfg.integrity_secret || '',
-      environment:
-        (cfg.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-    const client: WompiClient = this.wompiClientFactory.getClient(
+    const client = wompiLookup(
+      this.wompiClientFactory,
       `store-${store_id}`,
-      wompiConfig,
+      wompiAccounts(customConfig, this.paymentEncryptionService),
     );
 
     // Lookup priority: real Wompi id first, then Vendix reference.

@@ -134,7 +134,7 @@ describe('Conectores › Pagos (QUI-1405)', () => {
   it('desconectar avisa antes qué deja de funcionar y qué queda pendiente', async () => {
     await mount(ON);
     api.disconnectImpact.and.returnValue(
-      of({ method_enabled: true, pending_payments: { count: 2, amount: 50000 }, active_payment_links: 1 }),
+      of({ method_enabled: true, pending_payments: { count: 2, amount: 50000 }, open_refunds: 1, active_payment_links: 1 }),
     );
     api.disconnect.and.returnValue(of(OFF));
     await press('gateway-disconnect');
@@ -143,6 +143,7 @@ describe('Conectores › Pagos (QUI-1405)', () => {
     expect(warning).toContain('2 pagos pendientes');
     expect(warning).toContain('$50000');
     expect(warning).toContain('1 enlace de pago activo');
+    expect(warning).toContain('1 devolución sin confirmar');
     expect(api.disconnect).not.toHaveBeenCalled();
     await press('disconnect-confirm');
     expect(api.disconnect).toHaveBeenCalledOnceWith('wompi');

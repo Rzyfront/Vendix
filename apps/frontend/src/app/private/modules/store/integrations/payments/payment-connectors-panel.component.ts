@@ -104,8 +104,8 @@ import { PaymentGatewayModalComponent } from './payment-gateway-modal.component'
             </p>
           } @else if (c.keys_deleted_at) {
             <p class="text-xs text-text-secondary" data-testid="gateway-keys-kept">
-              Hay pagos en camino. Guardamos las llaves solo para confirmarlos y las borramos el
-              {{ date(c.keys_deleted_at) }}.
+              Hay pagos o devoluciones en camino. Guardamos las llaves solo para confirmarlos y las
+              borramos después del {{ date(c.keys_deleted_at) }}.
             </p>
           }
 
@@ -163,6 +163,12 @@ import { PaymentGatewayModalComponent } from './payment-gateway-modal.component'
               {{ count === 1 ? 'Hay 1 pago pendiente' : 'Hay ' + count + ' pagos pendientes' }} por
               {{ money(l.impact.pending_payments.amount) }}. Si el cliente termina de pagar en los
               próximos 3 días, se confirma igual.
+            </li>
+          }
+          @if (l.impact.open_refunds; as refunds) {
+            <li>
+              {{ refunds === 1 ? 'Hay 1 devolución' : 'Hay ' + refunds + ' devoluciones' }} sin confirmar
+              por {{ l.connector.label }}. Guardamos las llaves hasta que se confirme o la cierres.
             </li>
           }
           @if (l.impact.active_payment_links; as links) {
