@@ -275,6 +275,7 @@ src/domains/store/kitchen-fire/kitchen-fire.service.spec.ts
 src/domains/store/kitchen-fire/kitchen-mode.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-table-note.util.spec.ts
 src/domains/store/kitchen-fire/kitchen-ticket-times.spec.ts
+src/domains/store/kitchen-fire/kitchen-ticket-verification.spec.ts
 src/domains/store/kitchen-fire/partial-disposition.util.spec.ts
 src/domains/store/membership-plans/membership-plans.service.spec.ts
 src/domains/store/membership-plans/utils/plan-charge.util.spec.ts

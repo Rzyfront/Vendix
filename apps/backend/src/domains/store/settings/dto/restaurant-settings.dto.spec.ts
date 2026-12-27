@@ -66,3 +66,13 @@ describe('RestaurantSettingsDto · cocina híbrida (QUI-1301)', () => {
     expect(badIds[0]?.property).toBe('hybrid_printing');
   });
 });
+
+/** QUI-1457 — confirmar «Iniciar» y «Listo» en la cocina. */
+describe('RestaurantSettingsDto.kds_confirm_status_change', () => {
+  it('viene encendido, se puede apagar y solo acepta sí o no', async () => {
+    expect(getDefaultStoreSettings().restaurant?.kds_confirm_status_change).toBe(true);
+    expect(await check({ kds_confirm_status_change: false })).toHaveLength(0);
+    const errors = await check({ kds_confirm_status_change: 'no' });
+    expect(errors[0]?.property).toBe('kds_confirm_status_change');
+  });
+});

@@ -137,6 +137,11 @@ export class KdsSseService {
    * anterior al tablero: la voz (QUI-1272) parte de la primera foto nueva.
    */
   readonly snapshotVersion = signal(0);
+  /**
+   * QUI-1457 — lo último que dijo el servidor sobre «Pedir confirmación al
+   * cambiar el estado»; `null` = aún nada, valen los ajustes ya cargados.
+   */
+  readonly confirmStatusChange = signal<boolean | null>(null);
 
   constructor() {
     // Reaccionar al cambio de modo arrancando/detiendo el polling.
@@ -212,8 +217,15 @@ export class KdsSseService {
    */
   applySnapshot(
     tickets: KitchenTicket[],
-    meta: { closed?: KdsClosedTicketRef[]; server_ts?: number } = {},
+    meta: {
+      closed?: KdsClosedTicketRef[];
+      server_ts?: number;
+      confirm_status_change?: boolean;
+    } = {},
   ): void {
+    if (typeof meta.confirm_status_change === 'boolean') {
+      this.confirmStatusChange.set(meta.confirm_status_change);
+    }
     const next = new Map((tickets ?? []).map((t) => [t.id, t]));
     const closed = new Map(
       // Un servidor sin el índice (versión anterior) manda el día completo.
@@ -438,6 +450,10 @@ export class KdsSseService {
     if (event.type === 'snapshot') {
       // Un error del servidor llega como foto vacía: no borra lo que ya se ve.
       if (!event.error) this.applySnapshot(event.tickets, event);
+      return;
+    }
+    if (event.type === 'settings.updated') {
+      this.confirmStatusChange.set(event.confirm_status_change);
       return;
     }
     // Todos los `ticket.*` (created/started/ready/updated/delivered/
