@@ -159,7 +159,7 @@ export function moneyLeftInPaymentsCents(order: ReturnableMoney): number {
   }, 0);
   return order.refunds
     .filter((row) => row.state === 'completed')
-    .reduce((left, row) => left - toCents(row.amount), paid);
+    .reduce((left, row) => left - toCents(row.amount) - toCents(row.interest_refund), paid);
 }
 
 /** ¿Sus reembolsos completados ya devolvieron todo este pago? */
