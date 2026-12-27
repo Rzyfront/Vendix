@@ -39,6 +39,13 @@ export interface PrintRequest {
   cash_register_id?: number;
 }
 
+interface PrintStation {
+  id: number;
+  name: string;
+  is_active: boolean;
+  is_default: boolean;
+}
+
 const targetOf = (route: ActivePrintRoute | null): PrintTarget | null =>
   route && {
     printer_id: route.printer.id,
@@ -144,15 +151,12 @@ export class PrintDestinationsService {
       if (sheets.length === 0) sheets = [{ document_id, kds_id: ticket.kds_id }];
     }
 
-    const stations = new Map(
-      (
-        await this.prisma.kds.findMany({
-          where: { OR: [{ id: { in: sheets.map((s) => s.kds_id) } }, { is_default: true }] },
-          select: { id: true, name: true, is_active: true, is_default: true },
-        })
-      ).map((k) => [k.id, k]),
-    );
-    const defaultStation = [...stations.values()].find((k) => k.is_default);
+    const known: PrintStation[] = await this.prisma.kds.findMany({
+      where: { OR: [{ id: { in: sheets.map((s) => s.kds_id) } }, { is_default: true }] },
+      select: { id: true, name: true, is_active: true, is_default: true },
+    });
+    const stations = new Map(known.map((k): [number, PrintStation] => [k.id, k]));
+    const defaultStation = known.find((k) => k.is_default);
     // La de su área o la general. Un área apagada sigue recibiendo platos pero no
     // sale en «Qué imprime cada una»: usa la del área principal. Si todas las
     // comandas de la tienda van a una sola impresora, también esta.
