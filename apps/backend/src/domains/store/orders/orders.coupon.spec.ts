@@ -190,6 +190,9 @@ describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
+      promotions: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       product_categories: {
         findMany: jest
           .fn()
@@ -327,6 +330,10 @@ describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
     expect(promotionEngine.quoteDiscounts.mock.calls[0][0].items).toEqual([
       expect.objectContaining({ applied_price_tier_id: 5, stock_units_consumed: 24 }),
       expect.objectContaining({ applied_price_tier_id: 6, stock_units_consumed: null }),
+    ]);
+    // La promoción que ya no aplica devuelve su uso, una sola vez.
+    expect(prisma.promotions.updateMany.mock.calls).toEqual([
+      [{ where: { id: { in: [5] }, usage_count: { gt: 0 } }, data: { usage_count: { decrement: 1 } } }],
     ]);
   });
 
