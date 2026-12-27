@@ -1276,9 +1276,14 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(tables.map((t) => [t.target_key, t.movement])).toEqual([['products', 'create'], ['customers', 'create'], ['customers', 'create']]);
     const decided = async (table: Row) => (await rowsOf(run, table)).map((r) => [r.action, r.matched_by]);
     expect(await decided(tables[0])).toEqual([['skip', 'sku'], ['create', null]]);
+    const known = (await rowsOf(run, tables[0]))[0].row_ref as string;
     expect(await decided(tables[1])).toEqual([['create', null], ['create', null]]);
     expect(await decided(tables[2])).toEqual([['skip', 'name'], ['create', null]]);
     expect((await rowsOf(run, tables[2]))[0].errors[0].message).toContain('de «Clientes Norte»');
+
+    // O2 · straight from the file, nobody changes the module or «Qué hacer»: the choice is there and «Dejar como está» until it is made.
+    await edit(a, run, (staging, revision) => staging.setExistingChoice(run.public_id, tables[0].id, known, { revision, choice: 'update' }));
+    expect(await decided(tables[0])).toEqual([['update', 'sku'], ['create', null]]);
   });
 
   it('B1 · 500 productos y 12.000 ventas pasan a Revisar: las ventas no cuentan ni ocupan el staging', async () => {
