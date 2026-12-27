@@ -484,6 +484,17 @@ describe('T153/T154: nada queda «Pendiente» para siempre', () => {
     });
   });
 
+  it('falló en el último intento del trabajo: no dice «Reintentando» y se puede volver a analizar al instante', async () => {
+    const cls = clsRow({
+      status: 'failed', attempts: 1, engine_path: 'rules_only', verdict: null, completed_at: new Date(),
+      result: { ...clsRow().result, no_retry: true },
+    });
+    expect(await view([cls, readRow({ attempts: 3 })])).toMatchObject({
+      status: 'read', analysis_status: 'failed', retrying: false, can_reanalyze: true, rules_explanation: 'No coincide el valor.',
+    });
+    expect(await view([{ ...failedRead(1, 0), result: { no_retry: true } }])).toMatchObject({ status: 'unread', retrying: false });
+  });
+
   it('cortada a mitad: se da por interrumpida; la automática espera al barrido, la manual no', async () => {
     const cut = (manual: boolean, minutes: number) => readRow({ status: 'running', manual, result: null, updated_at: ago(minutes) });
     expect((await view([cut(false, 15)])).status).toBe('pending');

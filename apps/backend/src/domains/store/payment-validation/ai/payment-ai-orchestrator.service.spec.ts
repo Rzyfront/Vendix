@@ -816,4 +816,26 @@ describe('T153: los reintentos no chocan con las llaves únicas', () => {
     expect(t.analyses.create).toHaveBeenCalledTimes(2);
     expect(t.prisma.payment_assistant_ai_usage.create).toHaveBeenCalledTimes(2);
   });
+
+  it('la lectura sale en el último intento y el análisis falla: la fila dice que no viene otro', async () => {
+    const t = build();
+    t.vision.read.mockResolvedValueOnce(failed()).mockResolvedValueOnce(failed()).mockResolvedValue(readOk());
+    t.classifier.classify.mockResolvedValue(failed());
+    await t.service.analyzePayment('order_payment:10', { last_attempt: false });
+    expect(t.analyses.rows[0].result).not.toHaveProperty('no_retry');
+    await t.service.analyzePayment('order_payment:10', { last_attempt: false });
+    await t.service.analyzePayment('order_payment:10', { last_attempt: true });
+    const read = t.analyses.rows.find((r) => r.kind === 'receipt_read');
+    const cls = t.analyses.rows.find((r) => r.kind === 'classification');
+    expect(read).toMatchObject({ status: 'done', attempts: 3 });
+    expect(read.result).not.toHaveProperty('no_retry');
+    expect(cls).toMatchObject({ status: 'failed', attempts: 1, engine_path: 'rules_only', result: { no_retry: true } });
+  });
+
+  it('la lectura falla en el último intento del trabajo: también queda marcada', async () => {
+    const t = build();
+    t.vision.read.mockResolvedValue(failed());
+    await t.service.analyzePayment('order_payment:10', { last_attempt: true });
+    expect(t.analyses.rows[0]).toMatchObject({ status: 'failed', attempts: 1, result: { no_retry: true } });
+  });
 });

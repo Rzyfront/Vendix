@@ -245,9 +245,30 @@ describe('PaymentDetailPageComponent (QUI-1197)', () => {
     expect(text).toContain('40 de 40');
     expect(text).toContain('Referencia: Bancolombia no la envía');
     expect(text).toContain('opcional, hasta +20');
+    expect(text).toContain('con el valor exacto, un aviso auténtico de tu cuenta y un solo pago que coincida');
+    expect(text).not.toContain('se restan después');
     expect(text).toContain('No pudimos comprobar que el correo lo haya firmado el banco.');
     expect(text).not.toContain('Texto viejo');
     expect(text).not.toContain('comprobante coherente');
+  });
+
+  it('fraud signals are subtracted after the 100 cap and the note says so', () => {
+    const fixture = setup(detail());
+    const fraud = { key: 'fraud', state: 'against', text: 'El comprobante tiene señales de fraude', points: -30, max: 0, optional: false };
+    api.paymentCandidates.and.returnValue(
+      of({
+        assistant_enabled: true,
+        candidates: [
+          {
+            notice_id: 4, payment_ref: 'order_payment:10', score: 70, band: 'review', explanation: 'x', ambiguous: false, trusted: true,
+            breakdown: { conclusion: 'El comprobante tiene señales de fraude.', verified_from: 80, items: [fraud] },
+          },
+        ],
+      }),
+    );
+    fixture.componentInstance.load();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent as string).toContain('sin pasar de 100; las señales de fraude se restan después.');
   });
 
   it('a newer load drops the previous detail request still in flight', () => {

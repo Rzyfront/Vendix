@@ -330,6 +330,11 @@ export class PaymentDetailPageComponent implements OnInit {
 
   readonly scorePoints = scorePointsText;
 
+  /** Fraud is subtracted after the 100 cap, so the list may add up to more than the score. */
+  hasFraud(why: NonNullable<NoticeCandidate['breakdown']>): boolean {
+    return why.items.some((item) => item.key === 'fraud');
+  }
+
   scoreIcon(state: ScoreItemState): string {
     switch (state) {
       case 'ok':

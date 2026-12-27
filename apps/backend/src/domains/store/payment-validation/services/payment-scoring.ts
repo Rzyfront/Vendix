@@ -432,7 +432,7 @@ export function scoreCandidate(input: {
   if (account.state === 'ok') {
     score += SCORE_WEIGHTS.destination_account;
     positives.push('cuenta de destino coincide');
-  } else if (account.state === 'against') negatives.push('cuenta de destino distinta');
+  } else if (account.state === 'against') negatives.push(lowerFirst(account.text));
 
   const nameMatches = nameSimilarity(payment.customer_name, notice.payer_name) >= NAME_SIMILARITY_MIN;
   if (nameMatches) {
@@ -488,6 +488,11 @@ export function scoreCandidate(input: {
   // «verified». La IA nunca la sube: un aviso leído por IA o un comprobante con
   // señales de fraude topan en «review»; reutilizado o programado → «alert».
   let band = bandFor(score, ambiguous, notice.trusted);
+  // Los refuerzos no tapan una diferencia de dinero: sin el valor exacto, o si el
+  // aviso es de otra cuenta u otro banco, lo revisa una persona. «Verificado»
+  // habilita la validación en lote, que confirma el pago por su valor completo.
+  const differs = !isExactAmount(payment.amount, notice.amount) || account.state === 'against';
+  if (differs && band === 'verified') band = 'review';
   if (ai) {
     if ((ai.ai_read_notice || ai.fraud) && band === 'verified') band = 'review';
     if (ai.reused || ai.scheduled) band = 'alert';

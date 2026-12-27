@@ -195,7 +195,7 @@
                         }
                       </ul>
                       <p class="text-xs text-text-secondary">
-                        «Verificado» desde {{ why.verified_from }} puntos, con un aviso auténtico y un solo pago que coincida. Lo opcional suma sin pasar de 100.
+                        «Verificado» desde {{ why.verified_from }} puntos, con el valor exacto, un aviso auténtico de tu cuenta y un solo pago que coincida. Lo opcional suma sin pasar de 100{{ hasFraud(why) ? '; las señales de fraude se restan después' : '' }}.
                       </p>
                     } @else {
                       <p class="text-xs text-text-primary">{{ view.candidate.explanation }}</p>

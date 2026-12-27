@@ -78,6 +78,8 @@ export interface AnalyzeOptions {
   /** Mismo nonce en los reintentos del trabajo: la llave sigue siendo estable. */
   nonce?: string;
   requested_by?: number | null;
+  /** Último intento del trabajo: si un paso falla aquí, nadie lo va a reintentar. */
+  last_attempt?: boolean;
 }
 
 export interface AnalyzeResult {
@@ -117,6 +119,15 @@ const isUniqueViolation = (e: unknown): boolean => (e as { code?: string } | nul
 function fallbackReason(calls: AiCallTrace[], path: 'primary' | 'fallback'): string | null {
   if (path !== 'fallback') return null;
   return calls.find((c) => c.engine_path === 'primary' && !c.ok)?.error_code ?? null;
+}
+
+/**
+ * Lectura y análisis comparten los intentos del trabajo, pero cada fila cuenta
+ * los suyos: un fallo en el último intento queda marcado para que la pantalla
+ * no diga «Reintentando» cuando ya no hay un reintento por llegar (T154.6).
+ */
+function noRetryMark(opts: AnalyzeOptions): { no_retry?: true } {
+  return opts.last_attempt ? { no_retry: true } : {};
 }
 
 /** Suma tokens y costo de las llamadas y elige la que atendió (la última ok, o la última). */
@@ -291,7 +302,7 @@ export class PaymentAiOrchestratorService {
       row = await this.finish(claim.row, {
         status: outcome.reason === 'no_balance' ? 'no_balance' : 'failed',
         error_code: outcome.error_code ?? null,
-        result: { reuse: imageReuse },
+        result: { reuse: imageReuse, ...noRetryMark(ctx.opts) },
         ...trace,
       });
     }
@@ -492,7 +503,7 @@ export class PaymentAiOrchestratorService {
         engine_path: 'rules_only',
         verdict: null,
         explanation: rulesExplanation({ verdict: null, rows: comparison.rows, reuse, scheduled: extras.scheduled, edit_signals: extras.edit_signals }),
-        result: baseResult,
+        result: { ...baseResult, ...noRetryMark(ctx.opts) },
         error_code: outcome.error_code ?? null,
         ...trace,
       });

@@ -345,6 +345,34 @@ describe('pesos de T154: mandan valor, hora, cuenta de destino y único pago', (
     expect(item(result, 'account')).toMatchObject({ state, text, points: 0, max: 25 });
   });
 
+  const STRONG = { customer_name: 'Ana Ruiz', receipt_reference: 'R1' };
+  it.each([
+    ['otra cuenta', {}, { destination_account_last4: '9999' }, 'el dinero llegó a otra cuenta'],
+    ['otro banco', { destination_account: { last4: '1234', bank: 'BBVA' } }, {}, 'el aviso es de un banco distinto al de tu cuenta de destino'],
+  ])('%s: los refuerzos suben el puntaje, pero nunca queda Verificado', (_n, p, n, text) => {
+    const result = run({ ...STRONG, ...p }, { reference: 'R1', ...n }, false, { receipt_coherent: true });
+    expect(result).toMatchObject({ score: 100, band: 'review' });
+    expect(result.explanation).toContain(text);
+    expect(result.breakdown!.conclusion).toContain('No coincide la cuenta.');
+  });
+
+  it.each([
+    ['menos, con referencia', 995_000, { reference: 'R1' }, undefined, 95],
+    ['menos, con referencia y sin nombre', 995_000, { reference: 'R1', payer_name: null }, undefined, 80],
+    ['menos, con nombre y comprobante', 995_000, {}, { receipt_coherent: true }, 85],
+    ['más, con referencia', 1_005_000, { reference: 'R1' }, undefined, 95],
+  ])('valor parecido dentro de la tolerancia (%s): nunca queda Verificado', (_n, amount, n, ai, score) => {
+    const result = scoreCandidate({
+      payment: payment({ ...STRONG, amount: 1_000_000, destination_account: ACCOUNT }),
+      notice: notice({ payer_name: 'ANA RUIZ', bank: 'bancolombia', destination_account_last4: '1234', amount, ...n }),
+      ambiguous: false,
+      settings: settings({ amount_tolerance_pct: 0.5 }),
+      ...(ai ? { ai: { receipt_reference: null, fraud: false, reused: false, scheduled: false, ...ai } } : {}),
+    });
+    expect(result).toMatchObject({ score, band: 'review' });
+    expect(result.breakdown!.conclusion).toContain('El valor es parecido, pero no exacto.');
+  });
+
   it('banco de la cuenta sin reconocer (nombre del titular): la cuenta basta y sugiere escribir el banco', () => {
     const result = run({ destination_account: { last4: '1234', bank: 'Ana Ruiz' } });
     expect(result.score).toBe(100);

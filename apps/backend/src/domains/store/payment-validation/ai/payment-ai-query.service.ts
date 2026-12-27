@@ -269,6 +269,8 @@ export class PaymentAiQueryService {
       return Date.now() - row.updated_at.getTime() < limit;
     }
     if (row.status !== 'failed' || row.attempts >= PAYMENT_AI_LIMITS.job_attempts) return false;
+    // Falló en el último intento del trabajo: no viene otro aunque a la fila le sobren.
+    if ((row.result as { no_retry?: boolean } | null)?.no_retry) return false;
     const failedAt = row.completed_at ?? row.updated_at;
     return Date.now() - failedAt.getTime() < PAYMENT_AI_LIMITS.retry_grace_ms;
   }
