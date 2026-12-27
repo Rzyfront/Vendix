@@ -3,7 +3,7 @@ import { levantar, type EntornoB1 } from '../b1/entorno';
 import { excel, hojaProductos, leerExcel, type Archivo, type Celda } from '../b1/archivos';
 import { Base, crearTienda, exigirCuadre, type Importacion, type Tienda } from '../b1/tienda';
 import {
-  abrir, anotar, deshacer, elegirFila, elegirTodos, escribir, exigirArchivadosEnCero, foto, movimientoContable, quieta, repetidas, tamano,
+  abrir, anotar, asignarColumna, deshacer, elegirFila, elegirTodos, escribir, exigirArchivadosEnCero, foto, movimientoContable, quieta, repetidas, tamano,
   type Eleccion, type Foto, type Modulo,
 } from './repetidos';
 
@@ -196,31 +196,29 @@ describe('O2 · productos', () => {
     await deshacerIgual('P4', imp, t, antes);
   });
 
-  /** Camiseta que ya estaba, con otro precio y una talla nueva que trae existencias. */
-  async function conTallaNueva(): Promise<{ t: Tienda; antes: Foto; final: Foto; bloqueados: any[]; descarga: string }> {
+  // Era el hallazgo H2, corregido en la integración: la talla nueva ya no retiene al producto.
+  it('P5 · talla nueva con existencias en un producto que ya estaba: solo ella se queda, en 0 y con su motivo (§5.3.1)', async () => {
     const { t, antes } = await conDatos(await productos('tallas.xlsx', tallas('CAM', 'Camiseta', 30_000, { S: 2, M: 3 }), CABECERA_T), 3);
     const imp = await abrir(e, t, await productos('talla-nueva.xlsx', tallas('CAM', 'Camiseta', 33_000, { S: 2, M: 3, XL: 7 }), CABECERA_T));
     await elegirTodos(imp, 'products', 'update');
     await imp.cargar();
     await quieta(e, t);
-    expect((await foto(e, t)).existencias[`CAM CAM-XL ${t.bodegas[0].id}`].hay).toBe(7);
+    const cargada = await foto(e, t);
+    expect(cargada.existencias[`CAM CAM-XL ${t.bodegas[0].id}`].hay).toBe(7);
+    expect(Number(cargada.productos.CAM.base_price)).toBe(33_000);
+
     const { previa, vista } = await deshacer(imp);
     await quieta(e, t);
-    const descarga = JSON.stringify(await leerExcel((await imp.exigir('GET', '/reverts/latest/blocked')).raw));
-    anotar('P5', imp, { previa, counts: vista.counts, descarga });
-    return { t, antes, final: await foto(e, t), bloqueados: previa.blocked, descarga };
-  }
-
-  it('P5 · talla nueva con existencias en un producto que ya estaba: queda en 0 y dice qué hacer (§5.3.1)', async () => {
-    const { antes, final, descarga } = await conTallaNueva();
-    expect({ ...final, productos: {} }).toEqual({ ...antes, productos: {} });
-    expect(descarga).toContain('XL quedó en 0; elimínala desde el producto si ya no la necesitas');
-  });
-
-  // Hallazgo H2 del informe: al corregirlo, este caso avisa y se le quita `.failing`.
-  it.failing('H2 · esa talla no debe impedir que el precio del producto vuelva a ser el de antes', async () => {
-    const { antes, final } = await conTallaNueva();
-    expect(final.productos.CAM.base_price).toBe(antes.productos.CAM.base_price);
+    const { Bloqueados } = await leerExcel((await imp.exigir('GET', '/reverts/latest/blocked')).raw);
+    anotar('P5', imp, { previa, counts: vista.counts, Bloqueados });
+    const final = await foto(e, t);
+    const { variantes, ...camiseta } = final.productos.CAM;
+    // El producto, S y M como antes, y todo lo demás de la tienda; de más, solo la XL.
+    expect({ ...final, productos: { CAM: { ...camiseta, variantes: variantes.filter((v: any) => v.sku !== 'CAM-XL') } } }).toEqual(antes);
+    expect(variantes.map((v: any) => v.sku).sort()).toEqual(['CAM-M', 'CAM-S', 'CAM-XL']);
+    expect(previa.blocked_records.map((b: any) => b.label)).toEqual(['Camiseta · XL']);
+    expect([previa.blocked_total, vista.counts.blocked, vista.counts.failed]).toEqual([1, 1, 0]);
+    expect(Bloqueados.slice(1).map((f) => f.slice(-2))).toEqual([['Camiseta · XL', 'XL quedó en 0; elimínala desde el producto si ya no la necesitas']]);
   });
 
   it('P6 · cada talla en su fila con el mismo código y sin «SKU padre»: carga una y dice que las demás se repiten', async () => {
@@ -231,6 +229,23 @@ describe('O2 · productos', () => {
     anotar('P6', imp, { filas: filas.map((f) => [f.row_number, f.action, f.issues]) });
     await exigirCuadre(imp, { recibidas: 3, created: 1, excluded: 2 });
     expect(filas.filter((f) => f.issues.some((i: any) => i.code === 'duplicate_in_file'))).toHaveLength(2);
+  });
+
+  it('P7 · categoría y marca que crea la importación: al deshacer no quedan huérfanas', async () => {
+    const { t, antes } = await conDatos(await productos('primero.xlsx', primero), 5);
+    const imp = await abrir(e, t, await productos(
+      'catalogo.xlsx',
+      [['RP-1', 'Café', 10_000, 2_000, 5, 'Despensa', 'La Loma'], ['RP-9', 'Té', 6_000, 2_000, 3, 'Despensa', 'La Loma']],
+      [...CABECERA_P.slice(0, 5), 'Categoría', 'Marca'],
+    ));
+    await elegirTodos(imp, 'products', 'update');
+    await imp.cargar();
+    await exigirCuadre(imp, { recibidas: 2, updated: 1, created: 1 });
+    await quieta(e, t);
+    const despues = await foto(e, t);
+    expect([antes, despues].map((f) => [tamano(f).categorias, tamano(f).marcas])).toEqual([[0, 0], [1, 1]]);
+    expect(despues.productos['RP-1'].categorias).toHaveLength(1);
+    await deshacerIgual('P7', imp, t, antes);
   });
 });
 
@@ -331,22 +346,29 @@ describe.each(TERCEROS)('O2 · $seccion', (m) => {
     }
   });
 
-  // Hallazgo H3 del informe: al corregirlo, este caso avisa y se le quita `.failing`.
-  it.failing('H3 · «Reemplazar» con la columna del teléfono vacía en todas las filas debe limpiarlo', async () => {
+  // Una columna vacía en todas las filas queda sin campo a propósito: un archivo con columnas de sobra no borra datos.
+  it('T3 · «Reemplazar» con el teléfono vacío en todas las filas: sin asignar la columna no cambia; asignada, se limpia', async () => {
     const slug = `t3${m.modulo}`;
     const { t, antes } = await conDatos(await m.primero(slug), 4);
-    const archivo = await (m.modulo === 'customers'
-      ? clientes('sin-celular.xlsx', [1, 2].map((n) => [`Lina Mora ${n}`, `105200000${n}`, `c${n}-${slug}@correo.test`, null, null, null, null]))
-      : proveedores('sin-telefono.xlsx', [1, 2].map((n) => [`PV-${n}`, `Lácteos ${n} SAS`, `81100000${n}`, null, null, null, null, null])));
-    const imp = await abrir(e, t, archivo);
-    const columnas = (await imp.exigir('GET', `/tables/${imp.tabla(m.modulo).table_id}/columns`)).data;
-    await elegirTodos(imp, m.modulo, 'replace');
-    const filas = await imp.filas(imp.tabla(m.modulo).table_id);
-    await imp.cargar();
-    const despues = await foto(e, t);
-    const telefono = despues[m.seccion][m.claves[0]].phone ?? null;
-    anotar(`H3 ${m.seccion}`, imp, { telefono, columnas: (columnas.columns ?? columnas).map((c: any) => [c.header, c.field, c.reason ?? c.status ?? null]), fila: filas[0], notices: imp.tabla(m.modulo).notices });
-    expect(antes[m.seccion][m.claves[0]].phone).toBeTruthy();
-    expect(telefono).toBeNull();
+    const [columna, archivo] = await (m.modulo === 'customers'
+      ? (['Celular', clientes('sin-celular.xlsx', [1, 2].map((n) => [`Lina Mora ${n}`, `105200000${n}`, `c${n}-${slug}@correo.test`, null, null, null, null]))] as const)
+      : (['Teléfono', proveedores('sin-telefono.xlsx', [1, 2].map((n) => [`PV-${n}`, `Lácteos ${n} SAS`, `81100000${n}`, null, null, null, null, null]))] as const));
+    const telefonos = (f: Foto) => m.claves.map((k) => f[m.seccion][k].phone ?? null);
+    const [a, b, c, d] = telefonos(antes);
+    expect([a, b, c, d].every(Boolean)).toBe(true);
+    for (const asignada of [false, true]) {
+      const imp = await abrir(e, t, await archivo);
+      if (asignada) await asignarColumna(imp, m.modulo, columna, 'phone');
+      await elegirTodos(imp, m.modulo, 'replace');
+      const [fila] = await imp.filas(imp.tabla(m.modulo).table_id);
+      await imp.cargar();
+      await exigirCuadre(imp, { recibidas: 2, updated: 2 });
+      const despues = await foto(e, t);
+      const caso = `T3 ${m.seccion} ${asignada ? 'asignada' : 'sin asignar'}`;
+      anotar(caso, imp, { telefonos: telefonos(despues), cambios: fila.changes, avisos: fila.issues });
+      expect(m.nombre(despues[m.seccion][m.claves[0]])).toBe(nombreNuevo(1));
+      expect(telefonos(despues)).toEqual(asignada ? [null, null, c, d] : [a, b, c, d]);
+      await deshacerIgual(caso, imp, t, antes);
+    }
   });
 });

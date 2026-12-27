@@ -40,6 +40,17 @@ export async function elegirTodos(imp: Importacion, modulo: Modulo, choice: Elec
   return res;
 }
 
+/** Le asigna un campo a una columna, como la persona en «Columnas». */
+export async function asignarColumna(imp: Importacion, modulo: Modulo, encabezado: string, field: string): Promise<void> {
+  const { table_id } = imp.tabla(modulo);
+  const { data } = await imp.exigir('GET', `/tables/${table_id}/columns`);
+  const c = (data.columns ?? data).find((x: any) => x.header === encabezado);
+  if (!c || c.field) throw new Error(`Se esperaba «${encabezado}» sin campo: ${JSON.stringify(c)}`);
+  await imp.ver();
+  await imp.exigir('PATCH', `/tables/${table_id}/columns/${c.ref ?? c.column}`, { revision: imp.vista.revision, field });
+  await imp.asentar();
+}
+
 /** Corrige celdas de una fila; las columnas se piden por el campo que cargan. */
 export async function escribir(imp: Importacion, modulo: Modulo, fila: any, valores: Record<string, string>): Promise<void> {
   const tabla = imp.tabla(modulo);
@@ -123,6 +134,9 @@ const SECCIONES: Record<string, string> = {
   proveedores: `
     SELECT s.code AS clave, to_jsonb(s) - 'updated_at' || jsonb_build_object('direccion', (SELECT to_jsonb(a) - 'updated_at' FROM addresses a WHERE a.id = s.address_id)) AS dato
     FROM suppliers s WHERE s.store_id = $1 AND s.state <> 'archived' ORDER BY s.id`,
+  // Aparte de su vínculo con el producto: una que quede huérfana al deshacer sale aquí.
+  categorias: `SELECT slug AS clave, to_jsonb(c) AS dato FROM categories c WHERE store_id = $1 AND state <> 'archived' ORDER BY id`,
+  marcas: `SELECT slug AS clave, to_jsonb(b) - 'updated_at' AS dato FROM brands b WHERE store_id = $1 AND state <> 'archived' ORDER BY id`,
 };
 
 export type Foto = Record<string, Record<string, any>>;
@@ -152,7 +166,7 @@ export async function exigirArchivadosEnCero(e: EntornoB1, t: Tienda): Promise<v
   expect(rows.filter((r: any) => r.hay !== 0 || r.capas !== 0)).toEqual([]);
 }
 
-/** Los asientos nacen de un evento: espera a que el saldo de la cuenta de la foto se quede quieto. */
+/** Los asientos nacen de un evento: espera a que la tienda deje de recibir asientos nuevos. */
 export async function quieta(e: EntornoB1, t: Tienda, lapsoMs = 1_500, maxMs = 60_000): Promise<void> {
   const cuantos = async () => (await e.sql.query('SELECT count(*)::int AS n FROM accounting_entries WHERE store_id = $1', [t.store_id])).rows[0].n;
   const limite = Date.now() + maxMs;
@@ -174,6 +188,34 @@ export function movimientoContable(antes: Foto, despues: Foto): Record<string, n
     if (d) r[c] = d;
   }
   return r;
+}
+
+/**
+ * La foto que debe quedar al deshacer cuando algo ya se usó: lo usado, tal como
+ * estaba al pedir deshacer; todo lo demás, como antes de importar. La
+ * contabilidad va aparte (`asientosDelInventario`): es de la tienda, no del registro.
+ */
+export function fotoMixta(antes: Foto, alDeshacer: Foto, usados: string[]): Foto {
+  const usado = (clave: string) => usados.includes(clave.split(' ')[0]);
+  const elegir = (f: Record<string, any>, cual: boolean) => Object.entries(f).filter(([k]) => usado(k) === cual);
+  return Object.fromEntries(
+    Object.keys(antes).filter((s) => s !== 'contabilidad').map((s) => [s, Object.fromEntries([...elegir(antes[s], false), ...elegir(alDeshacer[s], true)])]),
+  );
+}
+export const sinContabilidad = ({ contabilidad: _c, ...resto }: Foto): Foto => resto;
+
+/** El asiento de cada ajuste de inventario de una importación, y las reversiones que tiene. */
+export async function asientosDelInventario(e: EntornoB1, imp: Importacion): Promise<{ sku: string; valor: number; estado: string; reversiones: number[] }[]> {
+  const { rows } = await e.sql.query(
+    `SELECT p.sku, x.total_debit::float8 AS valor, x.status AS estado,
+       COALESCE((SELECT jsonb_agg(v.total_debit ORDER BY v.id) FROM accounting_entries v WHERE v.reversal_of_entry_id = x.id), '[]') AS reversiones
+     FROM import_run_items i JOIN import_runs r ON r.id = i.run_id
+     JOIN inventory_adjustments a ON a.id = i.entity_id JOIN products p ON p.id = a.product_id
+     JOIN accounting_entries x ON x.source_type = 'inventory.adjusted' AND x.source_id = a.id AND x.store_id = r.store_id
+     WHERE r.public_id = $1 AND i.entity = 'inventory_adjustments' ORDER BY p.sku`,
+    [imp.id],
+  );
+  return rows;
 }
 
 /** Carga con otro alcance encendido y devuelve el real al terminar. */
@@ -237,9 +279,12 @@ export function vender(
   });
 }
 
+/** Lo que se guarda no lleva contraseñas, aunque sean inventadas. */
+const sinClaves = (dato: unknown): any => JSON.parse(JSON.stringify(dato, (k, v) => (k === 'password' ? undefined : typeof v === 'bigint' ? v.toString() : v)));
+
 export function anotar(caso: string, imp: Importacion | null, extra: Record<string, unknown> = {}): void {
   anotarEvidencia(caso, {
     ...(imp ? { estado: imp.vista.status, recuento: imp.vista.tally?.total, ms: Object.fromEntries(Object.entries(imp.tiempos).map(([k, v]) => [k, Math.round(v)])) } : {}),
-    ...extra,
+    ...sinClaves(extra),
   });
 }

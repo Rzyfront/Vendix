@@ -5,8 +5,8 @@ import { espera, levantar, type EntornoB1 } from '../b1/entorno';
 import { excel, filasProducto, hojaProductos, leerExcel, type Celda, type Hoja } from '../b1/archivos';
 import { Base, crearPersona, crearTienda, exigirCuadre, Importacion, type Tienda } from '../b1/tienda';
 import {
-  abrir, anotar, conAlcance, deshacer, elegirFila, elegirTodos, exigirArchivadosEnCero, foto, habilitarVentas, movimientoContable, previa, quieta,
-  repetidas, tamano, vender, type Foto, type Modulo,
+  abrir, anotar, asientosDelInventario, conAlcance, deshacer, elegirFila, elegirTodos, exigirArchivadosEnCero, foto, fotoMixta, habilitarVentas,
+  movimientoContable, previa, quieta, repetidas, sinContabilidad, tamano, vender, type Foto, type Modulo,
 } from './repetidos';
 
 /**
@@ -38,6 +38,12 @@ const producto = (t: Tienda, sku: string) => id('SELECT id FROM products WHERE s
 const limpio = (d: { previa: any; vista: any }) => ({
   bloqueados_previa: d.previa.blocked_total, estado: d.vista.run_status, bloqueados: d.vista.counts.blocked, fallidos: d.vista.counts.failed,
 });
+/** Entre dos fotos los libros cuadran y la cuenta del inventario se movió justo `valor`. */
+function exigirAsiento(antes: Foto, despues: Foto, valor: number): void {
+  const libros = Object.values(movimientoContable(antes, despues));
+  expect(libros).toContain(valor);
+  expect(libros.reduce((a, b) => a + b, 0)).toBe(0);
+}
 const LIMPIO = { bloqueados_previa: 0, estado: 'reverted', bloqueados: 0, fallidos: 0 };
 
 it('D1 · lo cargado con el alcance de B1 se deshace con O2: la tienda queda como antes de importar', async () => {
@@ -139,34 +145,36 @@ it('D2 · con ventas después: lo vendido se queda y dice por qué; el resto que
   const final = await foto(e, t);
   anotar('D2', imp, { previa: r.previa, counts: r.vista.counts, estado: r.vista.run_status, so_far: r.vista.so_far, documents: r.vista.documents });
 
-  // Lo que no se tocó después: igual a su foto. Lo nuevo sin uso: ya no está.
-  for (const n of [2, 3, 4]) expect(final.productos[`YA-0000${n}`]).toEqual(antes.productos[`YA-0000${n}`]);
-  for (const n of [1, 2, 3]) {
-    expect(final.clientes[String(1_054_000_000 + n)]).toEqual(antes.clientes[String(1_054_000_000 + n)]);
-    expect(final.proveedores[`DP-00${n}`]).toEqual(antes.proveedores[`DP-00${n}`]);
-  }
-  const bodega = t.bodegas[0].id;
-  for (const n of [2, 3, 4]) expect(final.existencias[`YA-0000${n} ${bodega}`]).toEqual(antes.existencias[`YA-0000${n} ${bodega}`]);
-  expect(Object.keys(final.productos).sort()).toEqual(['NUEVO-00001', 'YA-00001', 'YA-00002', 'YA-00003', 'YA-00004']);
-  expect(Object.keys(final.clientes).sort()).toEqual(['1054000001', '1054000002', '1054000003', '1054000051']);
-  expect(Object.keys(final.proveedores).sort()).toEqual(['DP-001', 'DP-002', 'DP-003', 'DP-051']);
-  // Lo usado después: ni un dato distinto de como estaba al pedir deshacer.
-  expect(final.existencias[`YA-00001 ${bodega}`]).toEqual(vendido.existencias[`YA-00001 ${bodega}`]);
-  expect(final.productos['NUEVO-00001']).toEqual(vendido.productos['NUEVO-00001']);
-  expect(final.clientes['1054000051']).toEqual(vendido.clientes['1054000051']);
-  expect(final.proveedores['DP-051']).toEqual(vendido.proveedores['DP-051']);
+  // Lo usado después, ni un dato distinto de como estaba al pedir deshacer; lo demás, igual a su foto: también existencias y capas de costo.
+  const usados = ['YA-00001', 'NUEVO-00001', '1054000051', 'DP-051'];
+  expect(sinContabilidad(final)).toEqual(fotoMixta(antes, vendido, usados));
+  expect([Object.keys(final.productos).length, Object.keys(final.clientes).length, Object.keys(final.proveedores).length]).toEqual([5, 4, 4]);
   await exigirArchivadosEnCero(e, t);
 
-  // Cada bloqueado dice por qué, igual en la vista previa, el resultado y el archivo.
+  // Contabilidad: se revierte una vez el asiento de cada ajuste deshecho, por su valor, y no se toca el de los vendidos.
+  const asientos = await asientosDelInventario(e, imp);
+  anotar('D2 · asientos', null, { asientos, movimiento: movimientoContable(vendido, final) });
+  const deshecho = (sku: string, valor: number) => ({ sku, valor, estado: 'voided', reversiones: [valor] });
+  const vigente = (sku: string, valor: number) => ({ sku, valor, estado: 'posted', reversiones: [] });
+  expect(asientos).toEqual([
+    vigente('NUEVO-00001', 10_000), ...[2, 3, 4].map((n) => deshecho(`NUEVO-0000${n}`, 10_000)),
+    vigente('YA-00001', 8_000), ...[2, 3, 4].map((n) => deshecho(`YA-0000${n}`, 8_000)),
+  ]);
+  exigirAsiento(vendido, final, -54_000); // 3 × 5 y 3 × 4 unidades de 2.000
+
+  // Cada bloqueado dice por qué, igual en los registros de la vista previa y en el archivo.
   expect(r.vista.run_status).toBe('partially_reverted');
   expect(r.vista.counts.failed).toBe(0);
   expect(r.vista.counts.blocked).toBe(r.previa.blocked_total);
   const hojas = await leerExcel((await imp.exigir('GET', '/reverts/latest/blocked')).raw);
-  const descarga = JSON.stringify(hojas);
   anotar('D2 · descarga', null, { hojas });
-  expect(r.previa.blocked.length).toBeGreaterThan(0);
-  for (const b of r.previa.blocked) expect([b.label, !!b.revert_reason]).toEqual([b.label, true]);
-  for (const quien of ['Artículo YA 1', 'Artículo NUEVO 1', '1054000051', 'Nuevos 51']) expect(descarga).toContain(quien);
+  const MOTIVOS: Record<string, string> = {
+    used_downstream: 'Ya se usa en otros registros',
+    stock_moved_after: 'El inventario tuvo movimientos después (ventas, traslados o ajustes)',
+  };
+  const enElArchivo = hojas.Bloqueados.slice(1).map((f) => f.slice(-2)).sort();
+  expect(enElArchivo).toEqual(r.previa.blocked_records.map((b: any) => [b.label, MOTIVOS[b.revert_reason]]).sort());
+  expect(enElArchivo.map(([quien]) => quien)).toEqual(['1054000051', 'Artículo NUEVO 1', 'Artículo YA 1 plus', 'Nuevos 51 SAS']);
 
   // Volver a intentar los bloqueados no los fuerza.
   const otra = await deshacer(imp, { scope: 'all', retry: 'blocked' });
@@ -177,48 +185,56 @@ it('D2 · con ventas después: lo vendido se queda y dice por qué; el resto que
 
 /** Un corte por módulo: qué se sube, y cuándo ya escribió la primera página. */
 interface Corte {
+  nombre: string;
   modulo: Modulo;
-  seccion: 'productos' | 'clientes' | 'proveedores';
   n: number;
   antes: () => Hoja;
   despues: () => Hoja;
   escritos: string;
-  /** Lo que se sube con «Crear y actualizar», si no es `despues`. */
-  conTodo?: () => Hoja;
-  /** La dirección que «Crear y actualizar» le agrega a un cliente no se retira: hallazgo H1, con su propio caso. */
-  sinDirecciones?: true;
+  /** Qué es la columna Cantidad en «Crear y actualizar»; sin decirlo, «Stock inicial», que no toca lo que ya hay. */
+  conteo?: true;
+  /** Trae otra dirección, que hoy no vuelve al deshacer: hallazgo H1. */
+  direcciones?: true;
   /** De un cliente al que solo se le agregó una dirección no se sabe si lo escribió la página: pide «Continuar» (§13.4). */
   pideContinuar?: true;
 }
-const sinDirecciones = (f: Foto): Foto => ({
-  ...f,
-  clientes: Object.fromEntries(Object.entries(f.clientes).map(([k, { direcciones: _d, ...resto }]) => [k, resto])),
-});
+const deProductos = {
+  modulo: 'products' as const, n: 120,
+  antes: () => hojaProductos(filasProducto(120, 'CO')),
+  despues: () => hojaProductos(filasProducto(120, 'CO', 2_000, 8).map(([c, n, , ...r]) => [c, `${n} plus`, 6_000, ...r])),
+  escritos: `SELECT count(*) FROM products WHERE store_id = $1 AND name LIKE '% plus'`,
+};
 const CORTES: Corte[] = [
+  { nombre: 'productos', ...deProductos },
+  { nombre: 'productos con conteo', conteo: true, ...deProductos },
   {
-    modulo: 'products', seccion: 'productos', n: 120,
-    antes: () => hojaProductos(filasProducto(120, 'CO')),
-    despues: () => hojaProductos(filasProducto(120, 'CO', 2_000, 8).map(([c, n, , ...r]) => [c, `${n} plus`, 6_000, ...r])),
-    escritos: `SELECT count(*) FROM products WHERE store_id = $1 AND name LIKE '% plus'`,
-  },
-  {
-    modulo: 'customers', seccion: 'clientes', n: 30, sinDirecciones: true, pideContinuar: true,
+    nombre: 'clientes', modulo: 'customers', n: 30, direcciones: true, pideContinuar: true,
     antes: () => clientes(serie(30, (n) => filaCliente(n, 'Rosa Gil', '310111'))),
     despues: () => clientes(serie(30, (n) => filaCliente(n, 'Lina Mora', '320999', ['Cali', 'Valle del Cauca']))),
     // «Crear y actualizar» solo le agrega la dirección a un cliente que ya está.
     escritos: `SELECT count(DISTINCT s.user_id) FROM addresses a JOIN store_users s ON s.user_id = a.user_id WHERE s.store_id = $1 AND a.city = 'Cali'`,
   },
   {
-    modulo: 'suppliers', seccion: 'proveedores', n: 120,
+    nombre: 'proveedores', modulo: 'suppliers', n: 120, direcciones: true,
     antes: () => proveedores(serie(120, (n) => filaProveedor(n, 'Granos', '604444'))),
     despues: () => proveedores(serie(120, (n) => filaProveedor(n, 'Lácteos', '602999', ['Cali', 'Valle del Cauca']))),
-    // Sin cambiar la dirección: que no vuelve es el hallazgo H1, con su propio caso.
-    conTodo: () => proveedores(serie(120, (n) => filaProveedor(n, 'Lácteos', '602999'))),
     escritos: `SELECT count(*) FROM suppliers WHERE store_id = $1 AND name LIKE 'Lácteos%'`,
   },
 ];
+const VARIANTES = ['completa', 'cortada sin continuar', 'cortada y después de «Continuar»'] as const;
 
-describe.each(CORTES)('corte del servidor · $seccion', (c) => {
+/** Las direcciones de clientes y proveedores, aparte del resto de la foto: H1 las exige iguales en su propio caso. */
+const direcciones = (f: Foto): any[] => [...Object.values(f.clientes).flatMap((c) => c.direcciones ?? []), ...Object.values(f.proveedores).map((p) => p.direccion)];
+const sinDirecciones = (f: Foto): Foto => ({
+  ...f,
+  clientes: Object.fromEntries(Object.entries(f.clientes).map(([k, { direcciones: _d, ...resto }]) => [k, resto])),
+  proveedores: Object.fromEntries(Object.entries(f.proveedores).map(([k, { direccion: _d, ...resto }]) => [k, resto])),
+});
+
+describe.each(CORTES)('«Crear y actualizar» y cortes del servidor · $nombre', (c) => {
+  /** Lo que dejó cada variante de D3, para compararlo completo en H1. */
+  const hechos: Record<string, { antes: Foto; final: Foto; previstos: number; deshechos: number }> = {};
+
   async function tiendaCargada(): Promise<{ t: Tienda; base: Base; antes: Foto }> {
     const t = await crearTienda(e);
     const imp = await abrir(e, t, await excel('antes.xlsx', [c.antes()]));
@@ -228,52 +244,91 @@ describe.each(CORTES)('corte del servidor · $seccion', (c) => {
     return { t, base: new Base(e, t), antes: await foto(e, t) };
   }
   async function crearYActualizar(t: Tienda): Promise<Importacion> {
-    const imp = await abrir(e, t, await excel('despues.xlsx', [(c.conTodo ?? c.despues)()]));
-    await imp.exigir('PATCH', `/tables/${imp.tabla(c.modulo).table_id}/movement`, { revision: imp.vista.revision, movement: 'upsert' });
+    const imp = await abrir(e, t, await excel('despues.xlsx', [c.despues()]));
+    const { table_id } = imp.tabla(c.modulo);
+    await imp.exigir('PATCH', `/tables/${table_id}/movement`, { revision: imp.vista.revision, movement: 'upsert' });
     await imp.asentar();
+    if (c.conteo) {
+      // `abrir` ya respondió «Stock inicial»: la persona cambia su respuesta en la misma tarjeta.
+      const tarjeta = (await imp.decisiones()).find((d) => d.kind === 'column_movement');
+      await imp.ver();
+      await imp.exigir('PATCH', `/decisions/${tarjeta.id}`, { revision: imp.vista.revision, value: 'stock_count' });
+      await imp.asentar();
+    }
     return imp;
   }
 
-  it.each([['sin continuar', false], ['después de «Continuar»', true]] as const)(
-    'D3 · «Crear y actualizar» cortado y deshecho %s: igual a su foto, o pide «Continuar»',
-    async (_nombre, continuar) => {
-      const { t, base, antes } = await tiendaCargada();
-      const imp = await crearYActualizar(t);
-      const escritos = () => base.numero(c.escritos, [t.store_id]);
+  it.each(VARIANTES)('D3 · carga %s y deshecha: igual a su foto (las direcciones, en H1), o pide «Continuar»', async (variante) => {
+    const { t, base, antes } = await tiendaCargada();
+    const imp = await crearYActualizar(t);
+    const escritos = () => base.numero(c.escritos, [t.store_id]);
+    let quedaron: number | null = null;
+    if (variante === 'completa') {
+      await imp.cargar();
+    } else {
       await cortarCarga(e, imp, async () => (await escritos()) > 0);
-      const quedaron = await escritos();
+      quedaron = await escritos();
       expect(imp.vista.status).toBe('partial');
       expect(quedaron).toBeGreaterThan(0); // el corte dejó escrito algo que ninguna fila cuenta
-      const contados = imp.vista.tally.total.outcomes.updated;
-      if (!continuar && c.pideContinuar) {
-        const alCortar = await foto(e, t);
-        for (const ruta of ['/revert/preview', '/revert']) {
-          const res = await imp.pedir('POST', ruta, { scope: 'all' });
-          expect([ruta, res.status, res.body.details?.reason]).toEqual([ruta, 409, 'continue_first']);
-          expect(res.body.message).toContain('Pulsa «Continuar» primero');
-        }
-        expect(await foto(e, t)).toEqual(alCortar);
-        anotar(`D3 ${c.seccion} cortada`, imp, { quedaron, contados, respuesta: 'continue_first' });
-        return; // el caso siguiente continúa y deshace
+    }
+    const contados = imp.vista.tally.total.outcomes.updated;
+    if (variante === 'cortada sin continuar' && c.pideContinuar) {
+      const alCortar = await foto(e, t);
+      for (const ruta of ['/revert/preview', '/revert']) {
+        const res = await imp.pedir('POST', ruta, { scope: 'all' });
+        expect([ruta, res.status, res.body.details?.reason]).toEqual([ruta, 409, 'continue_first']);
+        expect(res.body.message).toContain('Pulsa «Continuar» primero');
       }
-      if (continuar) {
-        await imp.exigir('POST', '/continue', {});
-        await imp.asentar();
-        expect(imp.vista.tally.total.outcomes).toMatchObject({ error: 0, pending: 0 });
-        expect(await escritos()).toBe(c.n);
-        await quieta(e, t);
-      }
-      const r = await deshacer(imp);
-      await quieta(e, t);
-      const final = await foto(e, t);
-      anotar(`D3 ${c.seccion} ${continuar ? 'continuada' : 'cortada'}`, imp, {
-        quedaron, contados, previa: { ...r.previa, blocked: r.previa.blocked.slice(0, 3) }, estado_deshacer: r.vista.run_status, counts: r.vista.counts,
-      });
-      const comparar = c.sinDirecciones ? sinDirecciones : (f: Foto) => f;
-      expect(comparar(final)).toEqual(comparar(antes));
-      expect(limpio(r)).toEqual(LIMPIO);
-    },
-  );
+      expect(await foto(e, t)).toEqual(alCortar);
+      anotar(`D3 ${c.nombre} · ${variante}`, imp, { quedaron, contados, respuesta: 'continue_first' });
+      return; // la variante siguiente continúa y deshace
+    }
+    if (variante === 'cortada y después de «Continuar»') {
+      await imp.exigir('POST', '/continue', {});
+      await imp.asentar();
+    }
+    if (variante !== 'cortada sin continuar') {
+      expect(imp.vista.tally.total.outcomes).toMatchObject({ error: 0, pending: 0 });
+      expect(await escritos()).toBe(c.n);
+    }
+    await quieta(e, t);
+    const cargada = await foto(e, t);
+    if (c.conteo && variante === 'completa') {
+      expect(await base.existencias()).toBe(120 * 8);
+      exigirAsiento(antes, cargada, 120 * 3 * 2_000);
+    }
+
+    const r = await deshacer(imp);
+    await quieta(e, t);
+    const final = await foto(e, t);
+    const iguales = new Set(direcciones(antes).map((d) => JSON.stringify(d)));
+    const otras = direcciones(final).filter((d) => !iguales.has(JSON.stringify(d)));
+    hechos[variante] = { antes, final, previstos: r.previa.to_revert, deshechos: r.vista.counts.reverted };
+    anotar(`D3 ${c.nombre} · ${variante}`, imp, {
+      quedaron, contados, existencias: await base.existencias(), direcciones_distintas: otras.length,
+      previa: { ...r.previa, blocked: r.previa.blocked.slice(0, 3), blocked_records: r.previa.blocked_records.slice(0, 3) },
+      estado_deshacer: r.vista.run_status, counts: r.vista.counts,
+    });
+    expect(limpio(r)).toEqual(LIMPIO);
+    if (!c.direcciones) {
+      expect(final).toEqual(antes);
+      expect(r.vista.counts.reverted).toBe(r.previa.to_revert);
+      return;
+    }
+    // Todo menos las direcciones; y si alguna no volvió, que sea la del archivo y no otra cosa.
+    expect(sinDirecciones(final)).toEqual(sinDirecciones(antes));
+    expect(otras.filter((d) => d.city !== 'Cali')).toEqual([]);
+  });
+
+  // Hallazgo H1 del informe: al unir u6-35 estos casos avisan y se les quita `.failing`.
+  // Solo comparan lo que dejó D3: si algo falla al prepararlo, el rojo sale en D3 y no se esconde aquí.
+  if (c.direcciones) {
+    it.failing.each(VARIANTES.filter((v) => !(c.pideContinuar && v === 'cortada sin continuar')))('H1 · carga %s y deshecha: igual a su foto, con sus direcciones', (variante) => {
+      const { antes, final, previstos, deshechos } = hechos[variante];
+      expect(final).toEqual(antes);
+      expect(deshechos).toBe(previstos); // lo que prometió la vista previa
+    });
+  }
 
   it('D4 · «Actualizar» para todos, cortado: la página cortada no deja nada y deshacer devuelve las anteriores', async () => {
     const { t, base, antes } = await tiendaCargada();
@@ -289,30 +344,10 @@ describe.each(CORTES)('corte del servidor · $seccion', (c) => {
     await quieta(e, t);
     const r = await deshacer(imp);
     await quieta(e, t);
-    anotar(`D4 ${c.seccion}`, imp, { quedaron, counts: r.vista.counts });
+    anotar(`D4 ${c.nombre}`, imp, { quedaron, counts: r.vista.counts });
     expect(await foto(e, t)).toEqual(antes);
     expect(limpio(r)).toEqual(LIMPIO);
   });
-});
-
-// Hallazgo H1 del informe (u6-35): al corregirlo, este caso avisa y se le quita `.failing`.
-it.failing.each([
-  ['suppliers', 'proveedores', (n: string, tel: string, ciudad?: string[]) => proveedores([filaProveedor(1, n, tel, ciudad)])],
-  ['customers', 'clientes', (n: string, tel: string, ciudad?: string[]) => clientes([filaCliente(1, n, tel, ciudad)])],
-] as const)('H1 · «Crear y actualizar» en %s, sin ningún corte: las direcciones deben volver a ser las de antes', async (modulo, seccion, hoja) => {
-  const t = await crearTienda(e);
-  const primera = await abrir(e, t, await excel('antes.xlsx', [hoja('Granos', '604444')]));
-  await primera.cargar();
-  const antes = await foto(e, t);
-  const imp = await abrir(e, t, await excel('despues.xlsx', [hoja('Lácteos', '602999', ['Cali', 'Valle del Cauca'])]));
-  await imp.exigir('PATCH', `/tables/${imp.tabla(modulo).table_id}/movement`, { revision: imp.vista.revision, movement: 'upsert' });
-  await imp.asentar();
-  await imp.cargar();
-  const r = await deshacer(imp);
-  const ciudades = (f: Foto) => Object.values(f[seccion]).flatMap((x) => (x.direcciones ?? [x.direccion]).map((d: any) => d.city));
-  const final = await foto(e, t);
-  anotar(`H1 ${seccion}`, imp, { ciudades: [ciudades(antes), ciudades(final)], resultado: limpio(r), notices: r.previa.notices });
-  expect(ciudades(final)).toEqual(ciudades(antes));
 });
 
 it('D5 · la segunda dirección de un cliente no alcanzó a cargar: se reintenta, queda, y todo se deshace', async () => {
@@ -464,6 +499,7 @@ it('D9 · la compuerta de O2: abiertas las cuatro opciones y deshacer; lo de otr
 it('D10 · el ajuste de inventario por la vía de siempre: lo que dice la respuesta es lo que queda en la base', async () => {
   const t = await crearTienda(e);
   const base = new Base(e, t);
+  const vacia = await foto(e, t);
   const imp = await abrir(e, t, await excel('stock.xlsx', [hojaProductos(filasProducto(4, 'AJ'))]));
   await imp.cargar();
   await quieta(e, t);
@@ -497,7 +533,12 @@ it('D10 · el ajuste de inventario por la vía de siempre: lo que dice la respue
   await quieta(e, t);
   anotar('D10 · deshacer la importación', imp, { previa: r.previa, counts: r.vista.counts });
   const final = await foto(e, t);
-  expect(Object.keys(final.productos).sort()).toEqual(expect.arrayContaining(['AJ-00001', 'AJ-00002']));
+  // Se quedan los dos ajustados, con lo contado; los otros dos se van con su inventario y su asiento.
+  expect(sinContabilidad(final)).toEqual(fotoMixta(vacia, despues, ['AJ-00001', 'AJ-00002']));
   expect(final.existencias[`AJ-00001 ${t.bodegas[0].id}`].hay).toBe(8);
+  exigirAsiento(despues, final, -20_000);
+  expect((await asientosDelInventario(e, imp)).map((x) => [x.sku, x.estado, x.reversiones])).toEqual([
+    ['AJ-00001', 'posted', []], ['AJ-00002', 'posted', []], ['AJ-00003', 'voided', [10_000]], ['AJ-00004', 'voided', [10_000]],
+  ]);
   expect(r.previa.blocked.map((b: any) => b.revert_reason)).toContain('stock_moved_after');
 });
