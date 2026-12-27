@@ -107,7 +107,7 @@ const REQUIRED_COLUMNS = [
   'print_templates.store_id',
   'crm_message_templates.is_active',
   'crm_message_templates.edited_at',
-  // --- Servicio automático de la estación (20270606090000, QUI-1413) ---
+  // --- Servicio automático de la estación (20270609130000, QUI-1413) ---
   // Prisma nombra todas las columnas en cada SELECT: sin la migración, listar
   // estaciones, reservar y abrir una atención dan 500.
   'service_stations.is_bookable',

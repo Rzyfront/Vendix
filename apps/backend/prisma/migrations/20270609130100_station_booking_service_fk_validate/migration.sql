@@ -1,4 +1,4 @@
--- QUI-1413: valida la FK creada en 20270606090000_station_booking_service. Va aparte para no
+-- QUI-1413: valida la FK creada en 20270609130000_station_booking_service. Va aparte para no
 -- bloquear las escrituras de `service_stations` mientras recorre la tabla.
 --
 -- DATA IMPACT:
