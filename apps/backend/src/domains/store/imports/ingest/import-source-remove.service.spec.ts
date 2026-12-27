@@ -792,6 +792,28 @@ describe('u5-27 · quitar un archivo después de un corte imposible', () => {
     return { w, run, sources, card: seedLimitCard(w, run) };
   };
   const cardOf = (w: World, card: any) => w.db.rows('import_decisions', { id: card.id })[0];
+  /** Rows that load once the file is gone: too many to write them one by one. */
+  const loading = (w: World, rows: number) => jest.spyOn(w.service as any, 'stagedLeft').mockResolvedValue(rows);
+
+  it('se leyeron 60.000 filas y solo 40.000 se cargan: caben, así que ya no es «parte 1 de 2» (u5-35)', async () => {
+    const { w, run, sources, card } = notCut([30_000, 60_000]);
+    loading(w, 40_000);
+    await remove(w, run, sources[0].id);
+    expect(runOf(w, run)).toMatchObject({ status: 'ready', split_group_id: null, split_part: null, error_detail: {} });
+    expect(cardOf(w, card).status).toBe('obsolete');
+    expect(await screen(w, run)).toMatchObject({ status: 'ready' });
+  });
+
+  it('con un archivo o unas páginas de la IA por leer no se sabe si cabe: sigue el aviso y la marca (u5-35)', async () => {
+    for (const left of [{ context: { pending_analysis_sources: [0] } }, { pages: [3] }] as { context?: any; pages?: number[] }[]) {
+      const { w, run, sources } = notCut([30_000, 60_000]);
+      if (left.context) w.db.rows('import_runs', { id: run.id })[0].context = { pending_analysis_sources: [sources[1].id] };
+      if (left.pages) Object.assign(w.db.rows('import_sources', { id: sources[1].id })[0], { lane: 'ai', pages_pending: left.pages });
+      loading(w, 40_000);
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run)).toMatchObject({ split_group_id: GROUP, error_detail: { row_limit: { rows: 60_000, can_split: null } } });
+    }
+  });
 
   it('lo que queda cabe: ya no es «parte 1 de 2», ni la importación ni sus archivos', async () => {
     const { w, run, sources, card } = notCut([60_000, 30_000]);
@@ -804,6 +826,7 @@ describe('u5-27 · quitar un archivo después de un corte imposible', () => {
 
   it('todavía no cabe pero ya se puede dividir: la tarjeta ofrece «Dividir»', async () => {
     const { w, run, sources, card } = notCut([60_000, 30_000, 5_000], { error_detail: { row_limit: IMPOSSIBLE } });
+    loading(w, 65_000);
     await remove(w, run, sources[1].id);
     expect(cardOf(w, card)).toMatchObject({ status: 'open', suggested: { details: { rows: 65_000, can_split: null } } });
     expect(cardOf(w, card).options.map((o: any) => o.value)).toEqual(['split', 'remove_file']);
@@ -812,6 +835,7 @@ describe('u5-27 · quitar un archivo después de un corte imposible', () => {
 
   it('sigue sin poder dividirse: la tarjeta solo ofrece quitar', async () => {
     const { w, run, sources, card } = notCut([110_000, 30_000]);
+    loading(w, 110_000);
     await remove(w, run, sources[1].id);
     expect(cardOf(w, card).options.map((o: any) => o.value)).toEqual(['remove_file']);
   });
@@ -819,6 +843,7 @@ describe('u5-27 · quitar un archivo después de un corte imposible', () => {
   it('quitar una versión ya reemplazada no cambia nada del corte: sigue el mismo motivo', async () => {
     const { w, run, sources, card } = notCut([60_000, 60_000]);
     w.db.rows('import_sources', { id: sources[1].id })[0].origin_ref = `replaces_source:${sources[0].id}`;
+    loading(w, 60_000);
     await remove(w, run, sources[0].id);
     expect(cardOf(w, card)).toMatchObject({ suggested: { details: { can_split: false, reason: IMPOSSIBLE.reason } } });
     expect(runOf(w, run)).toMatchObject({ split_part: 1, error_detail: { row_limit: IMPOSSIBLE } });
@@ -915,6 +940,32 @@ describeTwoStores('u6-27 · quitar un archivo contra Postgres (llaves reales, do
       };
       expect(await marks(a.run.id)).toEqual([null, null, null]);
       expect(await marks(b.run.id)).toEqual([group, 1, group, group]);
+    });
+  });
+
+  describe('con 50.000 filas por importación (O5)', () => {
+    useImportScope();
+
+    it('u5-35 · tras un corte imposible quedan 60.000 filas leídas y 40.000 por cargar: sin «parte 1 de 2»; con 50.001 por cargar sigue', async () => {
+      await withTwoStores(async (h) => {
+        for (const [store, rows, marked] of [[h.a, 40_000, false], [h.b, 50_001, true]] as const) {
+          const { run, first, second, other } = await analyzedRun(h, store);
+          const group = randomUUID();
+          const mine = { store_id: store.store_id };
+          await h.tx.import_runs.updateMany({ where: { id: run.id, ...mine }, data: { split_group_id: group, split_part: 1 } });
+          await h.tx.import_sources.updateMany({ where: { id: second, ...mine }, data: { split_group_id: group, lane: 'fast', format_class: 'sheet', row_count_estimate: 60_000 } });
+          // The sheet left out has no rows here.
+          await h.insert('import_tables', { run_id: run.id, ...mine, organization_id: store.organization_id, source_id: second, table_key: 's2', status: 'skipped', row_count: 0 });
+          await h.tx.$executeRawUnsafe(
+            `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, data, action, status, created_at, updated_at)
+             SELECT $1, $2, $3, $4, 'x:' || n, n, '{}'::jsonb, 'create', 'valid', now(), now() FROM generate_series(3, $5::int) AS n`,
+            run.id, store.store_id, store.organization_id, other, rows,
+          );
+          await serviceOf(h).remove((await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id } })) as any, first);
+          const left = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id } });
+          expect([left.split_group_id, left.split_part, left.status]).toEqual(marked ? [group, 1, 'needs_input'] : [null, null, 'ready']);
+        }
+      });
     });
   });
 });
