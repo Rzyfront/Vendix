@@ -61,7 +61,7 @@ import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } fro
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { isDocumentTable, printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
-import { failedAiPages, handwrittenPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
+import { failedAiPages, fixedPages, handwrittenPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
   IMPORT_EXISTING_CODES,
@@ -1274,6 +1274,7 @@ export class ImportRunViewService {
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
     const rereadFailed = rereadFailedPages(s);
+    const fixed = fixedPages({ ...s, handwritten: handwrittenPages(s.id, tables) });
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -1284,6 +1285,7 @@ export class ImportRunViewService {
       pages_unread: [...(s.pages_pending ?? [])],
       pages_failed_ai: openFailedPages(s, tables),
       ...(rereadFailed.length ? { pages_reread_failed: rereadFailed } : {}),
+      ...(fixed.length ? { pages_not_rereadable: fixed } : {}),
       // A source the AI reader failed as a whole shows why (§7.2); the
       // run offers «Escribir a mano» (`actionsOf`).
       ...(failures.has(s.id)

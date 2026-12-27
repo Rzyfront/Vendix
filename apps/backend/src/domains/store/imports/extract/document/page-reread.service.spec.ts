@@ -577,6 +577,25 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       expect(await view()).not.toHaveProperty('pages_reread_failed');
     });
 
+    it('la vista dice qué páginas no se pueden volver a leer: las excluidas y las escritas a mano (u5-03)', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const out = { pages: [2], mode: 'image', status: 'excluded', reason: 'skipped', dedup_id: 'x' };
+      const source = seedPdf(w, run, ['text', 'text', 'text', 'text'], { ai_batches: [out] });
+      const manual = seedManual(w, run, source, 3);
+      const view = async () => (await asUser(AUTHOR, () => w.view.view(run))).sources[0];
+      const accepts = (n: number) =>
+        asUser(AUTHOR, () => code(w.service.reread(run.public_id, { revision: 3, confirm_replace: false, pages: [{ source_id: source.id, n }] } as any)));
+      expect((await view()).pages_not_rereadable).toEqual([2, 3]);
+      // The same ones the route refuses.
+      expect(await Promise.all([1, 2, 3, 4].map(async (n) => (await accepts(n)).code))).toEqual([
+        'OK', 'IMPORT_AI_RANGE_INVALID', 'IMPORT_AI_RANGE_INVALID', 'OK',
+      ]);
+      manual.status = 'skipped';
+      source.ai_batches = [out, { ...out, status: 'saved' }];
+      expect(await view()).not.toHaveProperty('pages_not_rereadable');
+    });
+
     it('sin el original guardado, o esperando otra cosa, no se ofrecen', async () => {
       const w = build();
       const gone = seedRun(w);
