@@ -15,6 +15,7 @@ import { SavepointTransactions } from '../apply/import-apply.fakes-spec';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { importLoadRowLimit, importRowLimit, IMPORT_ROW_LIMIT_OPTIONS } from '../extract/tabular/tabular-limits';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY } from '../staging/import-run-access.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
 import { ImportRunViewService } from '../staging/import-run-view.service';
@@ -715,6 +716,74 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
   });
 });
 
+describe('u5-27 · quitar un archivo después de un corte imposible', () => {
+  // «Dividir» opens with O5 (50.000 rows per import).
+  useImportScope();
+
+  const GROUP = randomUUID();
+  const IMPOSSIBLE = { rows: 90_000, max: 50_000, split_max: 100_000, can_split: false, reason: 'La tabla Proveedores sola tiene 60.000 filas y no se puede partir' };
+  /** «Dividir» was asked, everything was read and the cut could not be made. */
+  const notCut = (rows: number[], data: Record<string, unknown> = {}) => {
+    const w = build();
+    const run = seedRun(w, {
+      status: 'needs_input', needs_input_reason: 'decisions', split_group_id: GROUP, split_part: 1, error_detail: { row_limit: IMPOSSIBLE }, ...data,
+    });
+    const sources = rows.map((row_count_estimate, i) => {
+      const source = seedSource(w, run, Object.values(SHA)[i], { row_count_estimate, split_group_id: GROUP });
+      if (run.status !== 'uploaded') seedTable(w, source, 2);
+      return source;
+    });
+    return { w, run, sources, card: seedLimitCard(w, run) };
+  };
+  const cardOf = (w: World, card: any) => w.db.rows('import_decisions', { id: card.id })[0];
+
+  it('lo que queda cabe: ya no es «parte 1 de 2», ni la importación ni sus archivos', async () => {
+    const { w, run, sources, card } = notCut([60_000, 30_000]);
+    await remove(w, run, sources[0].id);
+    expect(runOf(w, run)).toMatchObject({ status: 'ready', split_group_id: null, split_part: null, error_detail: {} });
+    expect(w.db.rows('import_sources', { run_id: run.id }).map((s) => s.split_group_id)).toEqual([null]);
+    expect(cardOf(w, card).status).toBe('obsolete');
+    expect((await screen(w, run)).split).toBeUndefined();
+  });
+
+  it('todavía no cabe pero ya se puede dividir: la tarjeta ofrece «Dividir»', async () => {
+    const { w, run, sources, card } = notCut([60_000, 30_000, 5_000], { error_detail: { row_limit: IMPOSSIBLE } });
+    await remove(w, run, sources[1].id);
+    expect(cardOf(w, card)).toMatchObject({ status: 'open', suggested: { details: { rows: 65_000, can_split: null } } });
+    expect(cardOf(w, card).options.map((o: any) => o.value)).toEqual(['split', 'remove_file']);
+    expect(runOf(w, run)).toMatchObject({ status: 'needs_input', split_group_id: GROUP, split_part: 1, error_detail: { row_limit: { can_split: null } } });
+  });
+
+  it('sigue sin poder dividirse: la tarjeta solo ofrece quitar', async () => {
+    const { w, run, sources, card } = notCut([110_000, 30_000]);
+    await remove(w, run, sources[1].id);
+    expect(cardOf(w, card).options.map((o: any) => o.value)).toEqual(['remove_file']);
+  });
+
+  it('quitar una versión ya reemplazada no cambia nada del corte: sigue el mismo motivo', async () => {
+    const { w, run, sources, card } = notCut([60_000, 60_000]);
+    w.db.rows('import_sources', { id: sources[1].id })[0].origin_ref = `replaces_source:${sources[0].id}`;
+    await remove(w, run, sources[0].id);
+    expect(cardOf(w, card)).toMatchObject({ suggested: { details: { can_split: false, reason: IMPOSSIBLE.reason } } });
+    expect(runOf(w, run)).toMatchObject({ split_part: 1, error_detail: { row_limit: IMPOSSIBLE } });
+  });
+
+  it('sin analizar («Dividir» pedido y la cola no respondió): también se quita la marca si cabe, y si no, sigue', async () => {
+    for (const [rows, group] of [[30_000, null], [70_000, GROUP]] as const) {
+      const { w, run, sources } = notCut([60_000, rows], { status: 'uploaded', needs_input_reason: null, error_detail: null });
+      await remove(w, run, sources[0].id);
+      expect(runOf(w, run)).toMatchObject({ status: 'uploaded', split_group_id: group });
+    }
+  });
+
+  it('con la otra parte creada, la marca no se toca', async () => {
+    const { w, run, sources } = notCut([60_000, 30_000]);
+    seedRun(w, { split_group_id: GROUP, split_part: 2, status: 'ready' });
+    await remove(w, run, sources[0].id);
+    expect(runOf(w, run)).toMatchObject({ split_group_id: GROUP, split_part: 1 });
+  });
+});
+
 describeTwoStores('u6-27 · quitar un archivo contra Postgres (llaves reales, dos tiendas)', () => {
   jest.setTimeout(120_000);
   afterAll(() => closeTwoStoreHarness());
@@ -770,6 +839,26 @@ describeTwoStores('u6-27 · quitar un archivo contra Postgres (llaves reales, do
       // The run of B asked with the store of A: the lock and every read carry the store.
       await refused(serviceOf(h).remove({ ...loaded, id: b.run.id }, b.first), 404, 'IMPORT_RUN_NOT_FOUND');
       expect(await counts(h, b.run.id)).toEqual({ sources: 2, tables: 2, rows: 4, cards: 3 });
+    });
+  });
+
+  it('u5-27 · tras un corte imposible, si cabe se borra la marca de la importación y de sus archivos; la otra tienda queda igual', async () => {
+    await withTwoStores(async (h) => {
+      const [a, b] = [await analyzedRun(h, h.a), await analyzedRun(h, h.b)];
+      const group = randomUUID();
+      for (const { run } of [a, b]) {
+        await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { split_group_id: group, split_part: 1 } });
+        await h.tx.import_sources.updateMany({ where: { run_id: run.id, store_id: run.store_id }, data: { split_group_id: group } });
+      }
+      const loaded = (await h.tx.import_runs.findFirstOrThrow({ where: { id: a.run.id } })) as any;
+      await serviceOf(h).remove(loaded, a.first);
+      const marks = async (id: number) => {
+        const run = await h.tx.import_runs.findFirstOrThrow({ where: { id } });
+        const sources = await h.tx.import_sources.findMany({ where: { run_id: id } });
+        return [run.split_group_id, run.split_part, ...sources.map((s) => s.split_group_id)];
+      };
+      expect(await marks(a.run.id)).toEqual([null, null, null]);
+      expect(await marks(b.run.id)).toEqual([group, 1, group, group]);
     });
   });
 });
