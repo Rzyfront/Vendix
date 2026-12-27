@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
-import { Router } from '@angular/router';
+import { Params, Router } from '@angular/router';
 import { Location } from '@angular/common';
 import { Observable, from, of } from 'rxjs';
 import { catchError, switchMap } from 'rxjs/operators';
@@ -178,6 +178,7 @@ export class EnvironmentSwitchService {
     storeSlug?: string,
     /** Screen to open once switched; the environment's home by default. */
     redirectPath?: string,
+    queryParams?: Params,
   ): Promise<boolean> {
     try {
       if (targetEnvironment === 'STORE_ADMIN' && !storeSlug) {
@@ -285,7 +286,7 @@ export class EnvironmentSwitchService {
         await this.waitForAuthStateSync();
 
         // 10. Navegar al dashboard del nuevo entorno
-        reloading = !(await this.redirectToEnvironment(targetEnvironment, redirectPath));
+        reloading = !(await this.redirectToEnvironment(targetEnvironment, redirectPath, queryParams));
       } finally {
         // Con recarga completa en curso no se re-monta: la página se va.
         if (!reloading) this.routeManager.resumeOutlet();
@@ -407,6 +408,7 @@ export class EnvironmentSwitchService {
   private async redirectToEnvironment(
     targetEnvironment: SwitchTargetEnvironment,
     redirectPath?: string,
+    queryParams?: Params,
   ): Promise<boolean> {
     // The partner app has no dashboard: it starts on its merchants (S18).
     const redirect_path =
@@ -416,6 +418,10 @@ export class EnvironmentSwitchService {
         : targetEnvironment === 'STORE_ADMIN' && hasStoredHomeScreen()
           ? '/admin' // QUI-1395: la pantalla de inicio que eligió la persona.
           : '/admin/dashboard');
+    // Full reload: the parameters must survive it too.
+    const reload_url = queryParams
+      ? `${redirect_path}?${new URLSearchParams(queryParams)}`
+      : redirect_path;
     try {
       // Delay intencional para que la transición sea suave (600ms)
       // Esto da tiempo a que el spinner se vea y el estado de NgRx se asiente
@@ -424,16 +430,17 @@ export class EnvironmentSwitchService {
       // Navegar a la nueva ruta
       const navigated = await this.router.navigate([redirect_path], {
         replaceUrl: true, // No crear historial de la transición
+        ...(queryParams ? { queryParams } : {}),
       });
 
       if (!navigated) {
-        window.location.href = redirect_path;
+        window.location.href = reload_url;
         return false;
       }
       return true;
     } catch (error) {
       console.error('❌ Error redirecting to environment:', error);
-      window.location.href = redirect_path;
+      window.location.href = reload_url;
       return false;
     }
   }
