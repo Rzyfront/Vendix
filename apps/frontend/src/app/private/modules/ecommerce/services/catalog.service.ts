@@ -1,10 +1,12 @@
 import type { PlanQuote, PlanQuoteBody, PlanQuotePriceMode } from '../../../../shared/utils/plan-quote.util';
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpHeaders, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
-import { map } from 'rxjs/operators';
+import { Observable, of } from 'rxjs';
+import { map, shareReplay, switchMap, tap } from 'rxjs/operators';
 import { TenantFacade } from '../../../../core/store/tenant/tenant.facade';
 import { environment } from '../../../../../environments/environment';
+import { quickFiltersEnabled } from '../utils/quick-filters.util';
+import { ImageSizes } from '../../../../shared/utils/image-sizes.util';
 
 /**
  * Promotional descriptor returned by the catalog endpoints for product
@@ -149,6 +151,9 @@ export interface EcommerceProduct {
   /** Tax-inclusive regular price from the same server resolver as final_price. */
   regular_final_price?: number;
   image_url: string | null;
+  image_url_sizes?: ImageSizes | null;
+  /** Miniatura; puede no existir: mostrarla con `AppImageDirective`. */
+  thumbnail_url?: string | null;
   weight?: number | null;
   pricing_type?: 'unit' | 'weight';
   product_type?: 'physical' | 'service';
@@ -255,6 +260,7 @@ export interface ProductVariantDetail {
   effective_track_inventory: boolean;
   attributes: any;
   image_url: string | null;
+  image_url_sizes?: ImageSizes | null;
   is_on_sale: boolean;
   sale_price: number | null;
   service_duration_minutes?: number | null;
@@ -302,7 +308,7 @@ export interface PublicServicePlan {
 }
 
 export interface ProductDetail extends EcommerceProduct {
-  images: { id: number; image_url: string; is_main: boolean }[];
+  images: { id: number; image_url: string; image_url_sizes?: ImageSizes | null; is_main: boolean }[];
   variants: ProductVariantDetail[];
   reviews: {
     id: number;
@@ -333,7 +339,10 @@ export interface Category {
   slug: string;
   description: string | null;
   image_url: string | null;
+  image_url_sizes?: ImageSizes | null;
   is_featured?: boolean;
+  /** Solo con `mark_products`: tiene productos visibles en la tienda. */
+  has_products?: boolean;
 }
 
 export interface Brand {
@@ -341,6 +350,7 @@ export interface Brand {
   name: string;
   slug?: string;
   logo_url: string | null;
+  logo_url_sizes?: ImageSizes | null;
   is_featured?: boolean;
 }
 
@@ -440,6 +450,7 @@ export interface MenuItemProduct {
   has_variants: boolean;
   variant_count: number;
   image_url: string | null;
+  image_url_sizes?: ImageSizes | null;
 }
 
 export interface MenuItem {
@@ -482,10 +493,21 @@ export interface PublicMenusResponse {
   menus: PublicMenu[];
 }
 
+type CategoriesResponse = { success: boolean; data: Category[] };
+
+interface SharedRequest {
+  expires_at: number;
+  response$: Observable<unknown>;
+}
+
+/** Lo que tarda en armarse una página; pasado esto se vuelve a consultar. */
+const SAME_LOAD_WINDOW_MS = 5000;
+
 @Injectable({
   providedIn: 'root',
 })
 export class CatalogService {
+  private readonly shared_requests = new Map<string, SharedRequest>();
   private api_url = `${environment.apiUrl}/ecommerce/catalog`;
   private promotions_api_url = `${environment.apiUrl}/ecommerce/promotions`;
 
@@ -578,19 +600,45 @@ export class CatalogService {
   /**
    * `with_products` (QUI-1292, filtros rápidos): solo las categorías con
    * productos visibles en la tienda en línea.
+   *
+   * Con los filtros rápidos encendidos el inicio necesita las dos listas: se
+   * pide una sola vez con todas marcadas y aquí se separan.
    */
   getCategories(
     options: { with_products?: boolean } = {},
-  ): Observable<{ success: boolean; data: Category[] }> {
+  ): Observable<CategoriesResponse> {
+    const customConfig = this.domain_service.getCurrentDomainConfig()?.customConfig;
+    if (!quickFiltersEnabled(customConfig)) return this.fetchCategories(options);
+
+    return this.shareOnce('categories', () =>
+      this.fetchCategories({ mark_products: true }),
+    ).pipe(
+      switchMap((response) => {
+        if (!options.with_products) return of(response);
+        const all = response?.data ?? [];
+        // Una API anterior no marca las categorías: se le pide la lista corta.
+        if (all.some((category) => category.has_products === undefined)) {
+          return this.fetchCategories(options);
+        }
+        return of({
+          ...response,
+          data: all.filter((category) => category.has_products),
+        });
+      }),
+    );
+  }
+
+  private fetchCategories(options: {
+    with_products?: boolean;
+    mark_products?: boolean;
+  }): Observable<CategoriesResponse> {
     let params = new HttpParams();
     if (options.with_products) params = params.set('with_products', 'true');
-    return this.http.get<{ success: boolean; data: Category[] }>(
-      `${this.api_url}/categories`,
-      {
-        headers: this.getHeaders(),
-        params,
-      },
-    );
+    if (options.mark_products) params = params.set('mark_products', 'true');
+    return this.http.get<CategoriesResponse>(`${this.api_url}/categories`, {
+      headers: this.getHeaders(),
+      params,
+    });
   }
 
   getBrands(): Observable<{ success: boolean; data: Brand[] }> {
@@ -603,12 +651,41 @@ export class CatalogService {
   }
 
   getPublicConfig(): Observable<{ success: boolean; data: any }> {
-    return this.http.get<{ success: boolean; data: any }>(
-      `${this.api_url}/config/public`,
-      {
-        headers: this.getHeaders(),
-      },
+    // El marco de la tienda y la página la necesitan al mismo tiempo.
+    return this.shareOnce('public-config', () =>
+      this.http.get<{ success: boolean; data: any }>(
+        `${this.api_url}/config/public`,
+        {
+          headers: this.getHeaders(),
+        },
+      ),
     );
+  }
+
+  /**
+   * Varias piezas de una misma carga piden lo mismo: comparten la respuesta
+   * mientras viaja y unos segundos más. No es un caché del catálogo: al navegar
+   * o recargar se consulta de nuevo. Un error no se recuerda.
+   */
+  private shareOnce<T>(name: string, fetch: () => Observable<T>): Observable<T> {
+    const storeId = this.domain_service.getCurrentDomainConfig()?.store_id;
+    const key = `${name}:${storeId ?? ''}`;
+    const current = this.shared_requests.get(key);
+    if (current && Date.now() < current.expires_at) {
+      return current.response$ as Observable<T>;
+    }
+    const entry: SharedRequest = {
+      expires_at: Number.POSITIVE_INFINITY,
+      response$: fetch().pipe(
+        tap({
+          next: () => (entry.expires_at = Date.now() + SAME_LOAD_WINDOW_MS),
+          error: () => (entry.expires_at = 0),
+        }),
+        shareReplay({ bufferSize: 1, refCount: false }),
+      ),
+    };
+    this.shared_requests.set(key, entry);
+    return entry.response$ as Observable<T>;
   }
 
   /**

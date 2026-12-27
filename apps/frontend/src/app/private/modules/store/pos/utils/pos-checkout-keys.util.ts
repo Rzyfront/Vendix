@@ -11,6 +11,10 @@
  */
 export const QUICK_SALE_KEY = 'Enter';
 
+/** El buscador de productos: el del catálogo gráfico y el del POS en tabla (QUI-1224). */
+const PRODUCT_SEARCH_SELECTOR =
+  'app-pos-product-selection app-inputsearch, app-pos-document-search app-inputsearch';
+
 /** True when the focused element is a text-entry control (keys must stay with it). */
 export function isTextEntryTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -32,7 +36,7 @@ export function isCheckoutShortcutTarget(
 ): boolean {
   if (!(target instanceof HTMLElement) || target === document.body) return true;
   if (target instanceof HTMLInputElement) {
-    if (!target.closest('app-pos-product-selection app-inputsearch')) return false;
+    if (!target.closest(PRODUCT_SEARCH_SELECTOR)) return false;
     const text = target.value.trim();
     return !text || text === consumedQuery;
   }

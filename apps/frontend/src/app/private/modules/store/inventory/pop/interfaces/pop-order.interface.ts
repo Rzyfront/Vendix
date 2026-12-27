@@ -213,6 +213,13 @@ export interface CreatePurchaseOrderRequest {
   scan_attachment?: PopScanAttachment;
 }
 
+/** ¿Alguien dijo ya si esta compra lleva IVA? Encenderlo es decirlo. */
+export function isVatDeclared(
+  state: Pick<PopCartState, 'has_vat' | 'vat_declared'>,
+): boolean {
+  return state.has_vat || state.vat_declared === true;
+}
+
 /**
  * Convert cart state to create purchase order request
  */
@@ -236,7 +243,11 @@ export function cartToPurchaseOrderRequest(
         // seeded default rate (19) would leak to the backend and contaminate
         // cost/deductible-IVA. `prices_include_tax` per-line override is only
         // meaningful when VAT is on (mixed invoices).
-        tax_rate: cartState.has_vat ? Number(item.tax_rate) || 0 : 0,
+        // Sin respuesta de la persona no viaja tasa: el servidor guarda la línea
+        // como «sin confirmar» y no la aprueba hasta que alguien lo diga.
+        ...(isVatDeclared(cartState)
+          ? { tax_rate: cartState.has_vat ? Number(item.tax_rate) || 0 : 0 }
+          : {}),
         tax_type: item.taxes?.length ? 'iva' : (item.tax_type ?? 'iva'),
         // QUI-855: multi-impuesto gateado por el maestro igual que la tasa.
         // No vacío ⇒ el backend lo usa; el par legacy tax_rate/tax_type queda

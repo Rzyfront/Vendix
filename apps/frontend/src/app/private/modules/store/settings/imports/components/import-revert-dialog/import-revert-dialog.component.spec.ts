@@ -11,7 +11,7 @@ import {
 } from '../../../../../../../shared/constants/imports-contract';
 import { importRevertReasonText } from '../../constants/copy/revert';
 import { importReviewProviders, importTableFixture } from '../../pages/run/review/review.testing';
-import { type ImportRevertRetry, recallImportRevert } from '../../services/revert.api';
+import type { ImportRevertRetry } from '../../services/revert.api';
 import { importRunViewFixture } from '../../state/import-run.testing';
 import { ImportRevertDialogComponent } from './import-revert-dialog.component';
 import { importRevertBlockedFixture, importRevertPreviewFixture, importRevertRecordsFixture } from './import-revert.testing';
@@ -109,7 +109,6 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     expect(start.request.body).toEqual({ scope: 'all' });
     start.flush({ data: { public_id: 'rev-1', run_public_id: 'imp_test_1' } });
     expect(events).toEqual(['started:rev-1']);
-    expect(recallImportRevert('imp_test_1')).toBe('rev-1');
   });
 
   it('productos con cantidad: 384 y 14, no el doble; el inventario va con su producto y las categorías, aparte', () => {
@@ -196,7 +195,7 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     expect(part('approval-request')).toBe('');
   });
 
-  it('134 bloqueados: 20 a la vista, luego los que envía el servidor y cuántos más hay', () => {
+  it('134 bloqueados: 20 a la vista, luego los 100 que envía el servidor y cuántos más hay; se descargan todos', async () => {
     open(productsRun());
     answer({ to_revert: 1, blocked: importRevertBlockedFixture(100), blocked_total: 134 });
     expect(part('to-revert')).toBe('Se deshará 1 registro');
@@ -207,6 +206,73 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
     press('blocked-more');
     expect(count()).toBe(101);
     expect(part('blocked')).toContain('y 34 más');
+
+    const saved: string[] = [];
+    spyOn(HTMLAnchorElement.prototype, 'click').and.callFake(function (this: HTMLAnchorElement) {
+      saved.push(this.download);
+    });
+    press('blocked-download');
+    const request = http.expectOne(`${RUN}/revert/blocked`);
+    // The same selection of the preview.
+    expect([request.request.body, request.request.responseType]).toEqual([{ scope: 'all' }, 'blob']);
+    request.flush(new Blob(['x']));
+    fixture.detectChanges();
+    expect(saved).toEqual(['importacion-123-bloqueados.xlsx']);
+
+    press('blocked-download');
+    http.expectOne(`${RUN}/revert/blocked`).flush(
+      new Blob([JSON.stringify({ message: 'No tienes permiso para deshacer Productos.' })], { type: 'application/json' }),
+      { status: 403, statusText: 'Forbidden' },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    fixture.detectChanges();
+    expect(clean(el().querySelector('app-import-revert-download [role="alert"]'))).toBe('No tienes permiso para deshacer Productos.');
+  });
+
+  it('una aprobación rechazada dice quién y por qué, y no se cuenta como en espera; un bloqueado dice su texto', () => {
+    open(productsRun());
+    answer({
+      to_revert: 5,
+      records: [importRevertRecordsFixture('inventory_adjustments', { reverted: 5, blocked: 3, approval: 1 })],
+      blocked_records: [
+        { ...importRevertBlockedFixture(1, 'approval_required')[0], label: 'Camiseta · XL', message: 'Rechazada por Marta Ruiz: El conteo ya se cerró' },
+      ],
+      approval: {
+        required: 4,
+        requested: 4,
+        approved: 0,
+        rejected: 3,
+        pending: 1,
+        unrequested: 0,
+        rejections: [
+          { by: 'Marta Ruiz', reason: 'El conteo ya se cerró', count: 1 },
+          { by: null, reason: null, count: 2 },
+        ],
+      },
+    });
+    const rejected = Array.from(el().querySelectorAll('[data-testid="approval-rejected"]')).map(clean);
+    expect(rejected).toEqual(['Rechazada por Marta Ruiz: El conteo ya se cerró', '2 aprobaciones rechazadas']);
+    expect(part('approval')).toContain('1 ajuste necesita aprobación');
+    expect(part('blocked')).toContain('3 ajustes de inventario no se pueden deshacer');
+    press('blocked-toggle');
+    expect(clean(el().querySelector('[data-testid="blocked"] li'))).toBe(
+      'productos_siigo.xlsx · Hoja1, fila 2 · Camiseta · XL · Rechazada por Marta Ruiz: El conteo ya se cerró',
+    );
+  });
+
+  it('rechazada a otra persona: se dice quién y por qué, y quien mira todavía puede solicitar la suya', () => {
+    open(productsRun());
+    answer({
+      to_revert: 5,
+      records: [importRevertRecordsFixture('inventory_adjustments', { reverted: 5, blocked: 1 })],
+      approval: {
+        required: 1, requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 1,
+        rejections: [{ by: 'Marta Ruiz', reason: 'El conteo ya se cerró', count: 1 }],
+      },
+    });
+    expect(part('approval')).toContain('Rechazada por Marta Ruiz: El conteo ya se cerró');
+    expect(part('approval')).not.toContain('necesita aprobación');
+    expect(el().querySelector('[data-testid="approval-request"]')).not.toBeNull();
   });
 
   it('por módulo: quitar uno vuelve a calcular; lo que depende de otro va marcado y fijo, con su motivo', () => {
@@ -267,8 +333,11 @@ describe('Diálogo Deshacer (u5-06a, §9.5 · §14.4)', () => {
   it('si lo elegido arrastra un módulo sin permiso, no se puede confirmar', () => {
     open(productsRun({ stock_entry: { applies: false } as ImportRunView['stock_entry'] }));
     answer({ missing_permissions: [{ target: 'inventory_adjustments' }] });
-    answer({ missing_permissions: [{ target: 'inventory_adjustments' }], dragged: [{ target: 'inventory_adjustments', count: 40 }] });
+    answer({ missing_permissions: [{ target: 'inventory_adjustments' }], dragged: [{ target: 'inventory_adjustments', count: 40 }], blocked: importRevertBlockedFixture(2), blocked_total: 2 });
     expect(part('missing-permission')).toContain('Inventario cargado');
+    // The server would refuse the file too.
+    expect(part('blocked')).toContain('2');
+    expect(fixture.nativeElement.querySelector('[data-testid="blocked-download"]')).toBeNull();
     expect(confirmButton().disabled).toBeTrue();
   });
 

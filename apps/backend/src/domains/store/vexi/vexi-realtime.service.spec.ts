@@ -878,7 +878,7 @@ describe('VexiRealtimeService G session authority', () => {
       run(() =>
         service.executeSessionToolCall(sessionId, 'read_product', { id: 7 }),
       ),
-    ).rejects.toThrow('Insufficient permissions');
+    ).rejects.toThrow('no tiene permiso para usar');
     expect(read).not.toHaveBeenCalled();
   });
 

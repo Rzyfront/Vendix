@@ -34,6 +34,8 @@ const EXISTING_CODES: string[] = [
   IMPORT_CHOICE_CODES.changed,
   IMPORT_CHOICE_CODES.repeated,
   IMPORT_CHOICE_CODES.nothing,
+  // Chosen to change, and another row of the file goes instead of it.
+  IMPORT_OUTCOME_CODES.duplicateInFile,
 ];
 
 /** A code of a module as it comes; anything that does not look like one is not kept. */

@@ -1,4 +1,5 @@
 import {
+  IsDateString,
   IsIn,
   IsInt,
   IsOptional,
@@ -10,7 +11,10 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 
-const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+/** `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm`, store wall clock. */
+const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}(T([01]\d|2[0-3]):[0-5]\d)?$/;
+const DATE_MESSAGE = (field: string) =>
+  `${field} debe ser una fecha real con formato AAAA-MM-DD, con hora opcional (AAAA-MM-DDTHH:mm)`;
 
 /**
  * Query of `GET /store/withholding-tax/received-certificates` (QUI-576): sales
@@ -45,14 +49,18 @@ export class ReceivedCertificatesQueryDto {
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   search?: string;
 
-  /** Sale date from (inclusive), `YYYY-MM-DD` in the store timezone. */
+  /** Sale date from (inclusive), `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm` in the store timezone. */
   @IsOptional()
-  @Matches(DATE_ONLY, { message: 'date_from debe tener el formato YYYY-MM-DD' })
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE('date_from') })
+  // `strict` rejects impossible days (2026-02-30) the regex lets through.
+  @IsDateString({ strict: true }, { message: DATE_MESSAGE('date_from') })
   date_from?: string;
 
-  /** Sale date to (inclusive), `YYYY-MM-DD` in the store timezone. */
+  /** Sale date to (inclusive), `YYYY-MM-DD` or `YYYY-MM-DDTHH:mm` in the store timezone. */
   @IsOptional()
-  @Matches(DATE_ONLY, { message: 'date_to debe tener el formato YYYY-MM-DD' })
+  @Matches(LOCAL_DATE, { message: DATE_MESSAGE('date_to') })
+  // `strict` rejects impossible days (2026-02-30) the regex lets through.
+  @IsDateString({ strict: true }, { message: DATE_MESSAGE('date_to') })
   date_to?: string;
 
   /** `with` = has a certificate, `without` = still missing. */

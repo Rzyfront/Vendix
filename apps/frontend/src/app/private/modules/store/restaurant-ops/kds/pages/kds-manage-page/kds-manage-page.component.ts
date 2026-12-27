@@ -50,6 +50,7 @@ import type {
 import { StoreSettingsService } from '../../../../settings/general/services/store-settings.service';
 import { KDS_COLUMNS, KdsColumn } from '../../interfaces/kitchen-ticket.interface';
 import { VoiceModeSelectorComponent } from '../../../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Gestión de estaciones de KDS y sus turnos — QUI-651.
@@ -72,6 +73,7 @@ import { VoiceModeSelectorComponent } from '../../../../../../../shared/componen
   selector: 'app-kds-manage-page',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
     ReactiveFormsModule,
     StickyHeaderComponent,

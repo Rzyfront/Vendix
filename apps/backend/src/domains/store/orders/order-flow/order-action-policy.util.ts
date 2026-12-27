@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { FinancialSplitErrors } from 'src/common/errors/financial-split-error-codes';
 import { ErrorCodes } from 'src/common/errors/error-codes';
 import {
@@ -24,11 +24,16 @@ import {
 } from '../shared/emptied-order.util';
 import {
   getSettledOrderAmount,
+  getPaidTowardSale,
+  getReturnedChargesAmount,
   isOrderFullyPaid,
   getCompletedRefundAmount,
+  refundedBeforeDelivery,
 } from '../../payments/services/payment-validator.service';
+import type { ReplacementInvoiceBlock } from '../utils/invoice-lock.util';
+import type { refundedOnCancelledLines } from '../shared/refund-cancelled-lines.util';
 import { unbookedPaymentAmount } from '../../payments/utils/payment-sale-share.util';
-import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
+import { routeUndeliveredAmount } from '../../payments/utils/route-undelivered-payment.util';
 
 /**
  * order-truth-and-invoice-tz plan — Step 1.
@@ -66,6 +71,9 @@ export interface OrderActionResult {
 export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   active_financial_split_id?: number | null;
   grand_total?: Prisma.Decimal | number | string | null;
+  /** `orders.tip_amount`: without it a returned charge is not recognized
+   * (`returnedCharges`). */
+  tip_amount?: Prisma.Decimal | number | string | null;
   /** Persisted `orders.remaining_balance` and `orders.payment_form`; used by
    * {@link getUnpaidBalanceForFinish}. Absent means "not loaded" (permissive). */
   remaining_balance?: Prisma.Decimal | number | string | null;
@@ -87,7 +95,13 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
     state?: string | null;
     amount?: Prisma.Decimal | number | string;
     payment_id?: number | null;
+    subtotal_refund?: Prisma.Decimal | number | string | null;
+    tax_refund?: Prisma.Decimal | number | string | null;
+    shipping_refund?: Prisma.Decimal | number | string | null;
     notes?: string | null;
+    order_effect?: string | null;
+    order_discount_amount?: Prisma.Decimal | number | string | null;
+    refund_items?: Parameters<typeof refundedOnCancelledLines>[0][number]['refund_items'];
   }>;
   /** Hotel folio of the order, when loaded (its life cycle belongs to Hotelería). */
   lodging_folio?: { id: number } | null;
@@ -107,6 +121,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   /** QUI-1311 — resuelto por el llamador (`findReopenInvoiceBlock`): factura
    * que impide volver a abrir una orden sin ítems activos. */
   reopenInvoiceBlock?: 'issued' | 'draft' | null;
+  /** QUI-1341 — resuelto por el llamador (`findReplacementInvoiceBlock`) solo en
+   * una venta a crédito sin ítems activos. */
+  replacementInvoiceBlock?: ReplacementInvoiceBlock | null;
   /** QUI-1311 — orden en la que ya siguió (`findOrderLinks`). */
   continues_in?: { id: number } | null;
   /** QUI-1311 — resuelto por el llamador (`hasOpenServiceSession`). */
@@ -118,6 +135,11 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
    * refunding it from Órdenes would return the money twice (mirrors `RefundFlowService.previewRefund`). */
   hasLiveDepositAdvance?: boolean;
 }
+
+type ReactivationSnapshot = Pick<
+  OrderActionSnapshot,
+  'state' | 'lodging_folio' | 'payment_form' | 'continues_in'
+>;
 
 /** Roles are free-form strings from `RequestContextService.getRoles()` /
  * `@Roles()` — the codebase mixes case (`'owner'`/`'OWNER'`), so every check
@@ -142,9 +164,9 @@ function hasSettledPayment(order: { payments?: ReadonlyArray<{ state: string }> 
 
 /**
  * QUI-1210 — credit sale (`payment_form === '2'`) that already received an
- * abono. Cancelling a line recalculates the order total, but the balance, the
- * installments and the receivable of a credit belong to the payment plan and
- * do not follow it: the customer would keep owing the cancelled line.
+ * abono. Without one, cancelling a line also lowers the balance, the
+ * installments and the receivable (`lowerCreditDebtInTx`). With one it is
+ * rejected: the money already received has to be returned first.
  *
  * An abono taken in Cuentas por Cobrar leaves no `payments` row, only
  * `orders.total_paid` (QUI-979), so both facts count.
@@ -168,17 +190,29 @@ function isFinancialSplitLocked(order: OrderActionSnapshot): boolean {
  * take a narrower `{grand_total, payments, refunds}` shape than this file's
  * richer `OrderActionSnapshot`. Adapt rather than cast — keeps this the one
  * place that has to know both shapes. */
-function toSettlementSnapshot(order: OrderActionSnapshot) {
+function toSettlementSnapshot(
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'payments' | 'refunds'>,
+) {
   return {
     grand_total: order.grand_total,
+    tip_amount: order.tip_amount,
     payments: (order.payments ?? []).map((p) => ({
+      id: p.id,
       state: p.state,
       amount: p.amount ?? 0,
       withheld_amount: p.withheld_amount ?? 0,
+      gateway_response: p.gateway_response,
     })),
     refunds: (order.refunds ?? []).map((r) => ({
       state: r.state ?? '',
       amount: r.amount ?? 0,
+      payment_id: r.payment_id,
+      subtotal_refund: r.subtotal_refund,
+      tax_refund: r.tax_refund,
+      shipping_refund: r.shipping_refund,
+      order_effect: r.order_effect,
+      order_discount_amount: r.order_discount_amount,
+      refund_items: r.refund_items,
     })),
   };
 }
@@ -209,8 +243,19 @@ export function canPay(order: OrderActionSnapshot): OrderActionResult {
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
   }
-  const settlement = toSettlementSnapshot(order);
-  if (isOrderFullyPaid(settlement, getSettledOrderAmount(settlement))) {
+  if (isOrderFullyPaid(toSettlementSnapshot(order))) {
+    return { enabled: false, reason: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code };
+  }
+  // Con dinero recibido y sin saldo no hay qué cobrar (p. ej. la ruta condonó lo
+  // no entregado). Misma regla de saldo que «Finalizar»; `payOrder` es más
+  // estrecho: solo rechaza por esto si una ruta condonó algo.
+  if (
+    (order.state === 'delivered' || order.state === 'finished') &&
+    order.payment_form !== '2' &&
+    order.remaining_balance != null &&
+    (order.payments ?? []).some((p) => p.state === 'succeeded' || p.state === 'captured') &&
+    !(getUnpaidBalanceForFinish(order) > 0.01)
+  ) {
     return { enabled: false, reason: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code };
   }
   return { enabled: true };
@@ -540,30 +585,43 @@ function isZeroAmount(
  *  - no settled payment (succeeded/captured/partially_refunded/refunded):
  *    balance = grand_total - 0 = grand_total;
  *  - otherwise balance = remaining_balance, forced to 0 when the settled sum
- *    already covers grand_total (stale-balance safety).
+ *    already covers grand_total (stale-balance safety), with the same rule as
+ *    `canPay` (`getPaidTowardSale`);
+ *  - a charge returned without its products is owed again even if
+ *    remaining_balance did not follow it. Only that part: the rest of the
+ *    column may have been written off on purpose (route «solo lo entregado»).
  * `resultingRemaining` (the `remaining_balance` the same write persists, e.g.
  * payOrder's `settledBalanceMetadata`) takes precedence over everything: the
  * guard judges the RESULTING balance, not the previous one.
  */
 export function getUnpaidBalanceForFinish(
-  order: Pick<OrderActionSnapshot, 'grand_total' | 'remaining_balance' | 'payment_form' | 'payments'>,
+  order: Pick<
+    OrderActionSnapshot,
+    | 'grand_total' | 'tip_amount' | 'remaining_balance' | 'payment_form'
+    | 'active_financial_split_id' | 'payments' | 'refunds'
+  >,
   resultingRemaining?: Prisma.Decimal | number | string | null,
 ): number {
   if (order.payment_form === '2') return 0;
   if (order.grand_total === undefined || order.grand_total === null) return 0;
-  const grand = Number(order.grand_total);
+  // Lo que una ruta no entregó y salió del pago pendiente ya no se debe.
+  const grand = new Prisma.Decimal(order.grand_total)
+    .minus(routeUndeliveredAmount(order.payments))
+    .toNumber();
   if (!(grand > 0)) return 0;
   if (resultingRemaining !== undefined && resultingRemaining !== null) {
     return Math.max(0, Number(resultingRemaining));
   }
-  const settled = (order.payments ?? [])
-    .filter((p) => SETTLED_PAYMENT_STATES.has(p.state))
-    // QUI-576: lo saldado incluye la retención sufrida del cobro POS.
-    .reduce((sum, p) => sum + settledPaymentAmount(p), 0);
-  const hasSettled = (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
-  if (!hasSettled) return grand;
-  if (settled >= grand - 0.01) return 0;
-  return Math.max(0, Number(order.remaining_balance ?? 0));
+  if (!hasSettledPayment(order)) return grand;
+  const settlement = toSettlementSnapshot(order);
+  const owed = grand - getPaidTowardSale(settlement).toNumber();
+  const { tolerance } = refundedBeforeDelivery(settlement.refunds);
+  if (owed <= Math.max(tolerance, 0.01)) return 0;
+  // A split check is charged by account, never from the order.
+  const returned = order.active_financial_split_id
+    ? 0
+    : getReturnedChargesAmount(settlement).toNumber();
+  return Math.max(Number(order.remaining_balance ?? 0), Math.min(returned, owed), 0);
 }
 
 /**
@@ -674,6 +732,13 @@ export function pushEmptiedOrderExits(
       ...canEditOrder(order, ctx),
     });
   }
+  if (order.payment_form === '2') {
+    actions.push({
+      code: 'replace_credit_sale',
+      label_key: 'ORD_ACTION_REPLACE_CREDIT_SALE',
+      ...canReplaceCreditSale(order),
+    });
+  }
   if (!(CANCELABLE_ORDER_STATES as ReadonlyArray<string>).includes(order.state)) {
     actions.push({ code: 'cancel', label_key: 'ORD_ACTION_CANCEL', ...canCancel(order) });
   }
@@ -720,16 +785,52 @@ export function canReopenEmptiedOrder(order: OrderActionSnapshot): OrderActionRe
   return { enabled: true };
 }
 
+/**
+ * QUI-1341 — «Hacer venta nueva para este cliente» en una venta a crédito sin
+ * ítems activos. La deuda registrada no se reescribe: se hace otra venta y esta
+ * se cancela por la vía de siempre, que anula deuda y cuotas y devuelve los
+ * abonos. Por eso exige lo mismo que cancelarla, más que no tenga factura
+ * vigente. La comparten el botón y `CreditSaleReplacementService`.
+ */
+export function canReplaceCreditSale(order: OrderActionSnapshot): OrderActionResult {
+  if (order.payment_form !== '2' || !isEmptiedOrder(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_REPLACE_NOT_AVAILABLE_001.code };
+  }
+  if (order.continues_in) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_CONTINUED_001.code };
+  }
+  if (order.replacementInvoiceBlock === 'issued') {
+    return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
+  }
+  if (order.replacementInvoiceBlock === 'not_creditable') {
+    return { enabled: false, reason: ErrorCodes.ORD_REPLACE_INVOICE_001.code };
+  }
+  if (order.replacementInvoiceBlock === 'draft') {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DRAFT_INVOICE_001.code };
+  }
+  if (order.openServiceSession) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_SERVICE_SESSION_001.code };
+  }
+  if (hasPendingRefund(order.refunds)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_REFUND_PENDING_001.code };
+  }
+  if (order.undeliveredDispatchNote) {
+    return { enabled: false, reason: ErrorCodes.ORD_EMPTIED_DISPATCH_PENDING_001.code };
+  }
+  return canCancel(order);
+}
+
 /** `reactivate` — mirrors `OrderFlowService.reactivateOrder`'s guards:
  * `ORD_STATUS_001` unless `state === 'cancelled'`, and QUI-1063
  * `ORD_RESERVATION_LOCKED_001` when the order is the folio of a hotel
  * reservation (its life cycle belongs to the reservation). `lodging_folio`
  * `undefined` means "not loaded" (permissive), same convention as the rest. */
-export function canReactivate(order: {
-  state: string;
-  lodging_folio?: { id: number } | null;
-}): OrderActionResult {
+export function canReactivate(order: ReactivationSnapshot): OrderActionResult {
   if (order.state !== 'cancelled') return { enabled: false };
+  // QUI-1341 — reemplazada por otra venta: reactivarla reviviría la deuda anulada.
+  if (order.payment_form === '2' && order.continues_in) {
+    return { enabled: false, reason: ErrorCodes.ORD_REACTIVATE_REPLACED_001.code };
+  }
   if (order.lodging_folio) {
     return { enabled: false, reason: ErrorCodes.ORD_RESERVATION_LOCKED_001.code };
   }
@@ -743,7 +844,7 @@ export function canReactivate(order: {
  * caller that never resolved `ctx.roles` stays gated only by state —
  * `RolesGuard` remains the real enforcement point at the HTTP layer. */
 export function canReactivateAsRole(
-  order: { state: string; lodging_folio?: { id: number } | null },
+  order: ReactivationSnapshot,
   ctx: OrderActionRoleContext,
 ): OrderActionResult {
   if (ctx.roles && !isOwnerOrAdmin(ctx)) {
@@ -1089,8 +1190,7 @@ export function canCollectViaShip(
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
   }
-  const settlement = toSettlementSnapshot(order);
-  if (isOrderFullyPaid(settlement, getSettledOrderAmount(settlement))) {
+  if (isOrderFullyPaid(toSettlementSnapshot(order))) {
     return { enabled: false, reason: ErrorCodes.ORD_PAY_ALREADY_PAID_001.code };
   }
   return { enabled: true };

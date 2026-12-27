@@ -98,6 +98,21 @@ export class PaymentTimeoutCleanupJob {
                 },
               },
             },
+            // Contra entrega (`ON_DELIVERY`), por la misma razón: se cobra al
+            // entregar. «Registrar Pago» también la deja por cobrar en órdenes
+            // de WhatsApp o de la tienda en línea, no solo en las del POS.
+            {
+              NOT: {
+                payments: {
+                  some: {
+                    state: 'pending',
+                    store_payment_method: {
+                      system_payment_method: { processing_mode: 'ON_DELIVERY' },
+                    },
+                  },
+                },
+              },
+            },
             // QUI-1311: una orden que quedó sin ítems activos no se cierra
             // sola; la tienda decide entre cancelarla y modificarla. Espejo de
             // `isEmptiedOrder`, en positivo: `refunded_qty` nulo haría que un

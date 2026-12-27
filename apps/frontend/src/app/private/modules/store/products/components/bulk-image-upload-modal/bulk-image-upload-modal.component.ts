@@ -1,6 +1,7 @@
 import {Component, inject, input, output, effect, signal, computed, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { NgClass } from '@angular/common';
+import { firstValueFrom } from 'rxjs';
 import { ProductsService } from '../../services/products.service';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
 import { BulkUploadFileInfo } from '../../../bulk-uploads/bulk-upload-log.interface';
@@ -18,6 +19,10 @@ import {
   BulkImageAnalysisResult,
   BulkImageUploadResult,
 } from '../../interfaces/bulk-image-analysis.interface';
+import { lightenImageZip } from '../../utils/lighten-image-zip';
+
+/** Carpetas SKU por petición: ninguna dura tanto como para cortarse. */
+const SKUS_PER_PART = 10;
 
 @Component({
   selector: 'app-bulk-image-upload-modal',
@@ -228,8 +233,13 @@ import {
             <div class="flex flex-col items-center justify-center py-8 gap-3">
               <app-icon name="loader" [size]="36" class="text-primary animate-spin"></app-icon>
               <div class="text-center">
-                <p class="text-sm text-gray-900 font-medium">Analizando archivo ZIP...</p>
-                <p class="text-xs text-gray-500 mt-1">Verificando SKUs y formatos de imagen</p>
+                @if (preparing(); as progress) {
+                  <p class="text-sm text-gray-900 font-medium">Preparando fotos...</p>
+                  <p class="text-xs text-gray-500 mt-1">{{ progress.done }} de {{ progress.total }}</p>
+                } @else {
+                  <p class="text-sm text-gray-900 font-medium">Analizando archivo ZIP...</p>
+                  <p class="text-xs text-gray-500 mt-1">Verificando SKUs y formatos de imagen</p>
+                }
               </div>
             </div>
           }
@@ -365,7 +375,11 @@ import {
               <app-icon name="loader" [size]="36" class="text-primary animate-spin"></app-icon>
               <div class="text-center">
                 <p class="text-sm text-gray-900 font-medium">Subiendo imágenes...</p>
-                <p class="text-xs text-gray-500 mt-1">Esto puede tomar unos momentos</p>
+                @if (uploadResults(); as partial) {
+                  <p class="text-xs text-gray-500 mt-1">{{ partial.total_skus_processed }} de {{ partial.total_skus }} SKUs</p>
+                } @else {
+                  <p class="text-xs text-gray-500 mt-1">Esto puede tomar unos momentos</p>
+                }
               </div>
             </div>
           }
@@ -485,6 +499,9 @@ import {
         <!-- Step 2 -->
         @if (!showingIntro() && currentStep() === 2 && !isUploading()) {
           <app-button variant="outline" (clicked)="onCancel()">Cerrar</app-button>
+          @if (uploadError()) {
+            <app-button variant="primary" (clicked)="uploadParts()">Continuar carga</app-button>
+          }
         }
       </div>
     </app-modal>
@@ -530,7 +547,11 @@ export class BulkImageUploadModalComponent {
   // Analysis state
   readonly isAnalyzing = signal(false);
   readonly analysisResult = signal<BulkImageAnalysisResult | null>(null);
+  /** Fotos ya reducidas en el navegador, antes de enviar el ZIP. */
+  readonly preparing = signal<{ done: number; total: number } | null>(null);
   private sessionId: string | null = null;
+  /** Cambia al cerrar: lo que siga en curso ya no toca la pantalla. */
+  private run = 0;
 
   // Upload state
   readonly isUploading = signal(false);
@@ -634,7 +655,16 @@ export class BulkImageUploadModalComponent {
       this.uploadComplete.emit();
     }
     this.isOpenChange.emit(false);
+    // Con una parte en curso la carga sigue sola y el servidor borra el ZIP al final.
+    const results = this.uploadResults();
+    const finished = !!results && (results.next_offset ?? null) === null;
+    if (this.sessionId && !this.isUploading() && !finished) this.discardSession(this.sessionId);
     this.resetState();
+  }
+
+  /** Si falla no importa: el ZIP queda sin uso y la persona ya cerró. */
+  private discardSession(sessionId: string): void {
+    this.productsService.cancelBulkImagesSession(sessionId).subscribe({ error: () => undefined });
   }
 
   resetState() {
@@ -647,6 +677,8 @@ export class BulkImageUploadModalComponent {
     this.isDragging.set(false);
     this.isAnalyzing.set(false);
     this.analysisResult.set(null);
+    this.preparing.set(null);
+    this.run++;
     this.sessionId = null;
     this.fileInfo = {};
     this.isUploading.set(false);
@@ -721,7 +753,7 @@ export class BulkImageUploadModalComponent {
   }
 
   // Step 0 -> 1: Analyze
-  analyzeFile() {
+  async analyzeFile() {
     const file = this.selectedFile();
     if (!file) return;
 
@@ -729,8 +761,19 @@ export class BulkImageUploadModalComponent {
     this.uploadError.set(null);
     this.currentStep.set(1);
 
-    this.productsService.analyzeBulkImages(file).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+    const run = this.run;
+    const light = await lightenImageZip(file, (done, total) => {
+      if (run === this.run) this.preparing.set({ done, total });
+    });
+    if (run !== this.run) return;
+    this.preparing.set(null);
+
+    this.productsService.analyzeBulkImages(light.file, light.source_hash).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (result) => {
+        if (run !== this.run) {
+          this.discardSession(result.session_id);
+          return;
+        }
         this.isAnalyzing.set(false);
         this.analysisResult.set(result);
         this.sessionId = result.session_id;
@@ -745,6 +788,7 @@ export class BulkImageUploadModalComponent {
         }
       },
       error: (error) => {
+        if (run !== this.run) return;
         this.isAnalyzing.set(false);
         this.currentStep.set(0);
         this.uploadError.set(
@@ -764,28 +808,70 @@ export class BulkImageUploadModalComponent {
       return;
     }
 
-    this.isUploading.set(true);
     this.currentStep.set(2);
+    await this.uploadParts();
+  }
 
-    this.productsService.uploadBulkImagesFromSession(this.sessionId, this.fileInfo).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (result) => {
-        this.isUploading.set(false);
-        this.uploadResults.set(result);
+  /**
+   * Carga el ZIP por partes, sumando resultados. Si una falla, se puede
+   * continuar desde ahí. Cerrar la ventana no la detiene.
+   */
+  async uploadParts() {
+    const sessionId = this.sessionId;
+    if (!sessionId || this.isUploading()) return;
+    const run = this.run;
+    const fileInfo = this.fileInfo;
+    let total = this.uploadResults();
+    let offset: number | null = total?.next_offset ?? 0;
 
-        if (result.failed > 0 || result.skipped > 0) {
-          this.toastService.warning('La carga se completó con algunos errores u omisiones.');
-        } else {
-          this.toastService.success(`${result.successful} producto(s) actualizados exitosamente`);
-        }
-      },
-      error: (error) => {
-        this.isUploading.set(false);
-        this.uploadError.set(
-          typeof error === 'string' ? error : error?.error?.message || error?.message || 'Error en la carga',
+    this.uploadError.set(null);
+    this.isUploading.set(true);
+    try {
+      while (offset !== null) {
+        const part: BulkImageUploadResult = await firstValueFrom(
+          this.productsService.uploadBulkImagesFromSession(sessionId, fileInfo, {
+            offset,
+            limit: SKUS_PER_PART,
+          }),
         );
-        this.toastService.error('Error en la carga masiva de imágenes');
-      },
-    });
+        total = this.addPart(total, part);
+        offset = part.next_offset ?? null;
+        if (run === this.run) this.uploadResults.set(total);
+      }
+      if (total && (total.failed > 0 || total.skipped > 0)) {
+        this.toastService.warning('La carga se completó con algunos errores u omisiones.');
+      } else {
+        this.toastService.success(`${total?.successful ?? 0} producto(s) actualizados exitosamente`);
+      }
+    } catch (error: unknown) {
+      this.toastService.error('Error en la carga masiva de imágenes');
+      if (run === this.run) {
+        const failure = error as { error?: { message?: string }; message?: string };
+        this.uploadError.set(
+          typeof error === 'string'
+            ? error
+            : failure?.error?.message || failure?.message || 'Error en la carga',
+        );
+      }
+    } finally {
+      if (run === this.run) this.isUploading.set(false);
+    }
+  }
+
+  private addPart(
+    total: BulkImageUploadResult | null,
+    part: BulkImageUploadResult,
+  ): BulkImageUploadResult {
+    if (!total) return part;
+    return {
+      ...part,
+      success: total.success && part.success,
+      total_skus_processed: total.total_skus_processed + part.total_skus_processed,
+      successful: total.successful + part.successful,
+      failed: total.failed + part.failed,
+      skipped: total.skipped + part.skipped,
+      results: [...total.results, ...part.results],
+    };
   }
 
   formatFileSize(bytes: number): string {

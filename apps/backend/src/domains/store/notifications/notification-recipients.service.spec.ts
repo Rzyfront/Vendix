@@ -112,6 +112,34 @@ describe('NotificationRecipientsService.classify', () => {
   });
 });
 
+describe('NotificationRecipientsService.workflowEmail (QUI-1395)', () => {
+  const build = (found: { email: string | null } | null) => {
+    const findFirst = jest.fn().mockResolvedValue(found);
+    return { service: new NotificationRecipientsService({ users: { findFirst } } as any), findFirst };
+  };
+
+  it('vinculado a la tienda, o dueño o administrador de su organización sin vínculo', async () => {
+    const { service, findFirst } = build({ email: ' duena@tienda.co ' });
+    expect(await service.workflowEmail(STORE_ID, 5)).toBe('duena@tienda.co');
+    expect(findFirst.mock.calls[0][0].where).toEqual({
+      id: 5,
+      state: { notIn: ['inactive', 'suspended', 'archived'] },
+      OR: [
+        { store_users: { some: { store_id: STORE_ID } } },
+        {
+          organizations: { stores: { some: { id: STORE_ID } } },
+          user_roles: { some: { store_id: null, roles: { name: { in: ['owner', 'admin'] } } } },
+        },
+      ],
+    });
+  });
+
+  it('sin alcance o sin correo: null', async () => {
+    expect(await build(null).service.workflowEmail(STORE_ID, 5)).toBeNull();
+    expect(await build({ email: ' ' }).service.workflowEmail(STORE_ID, 5)).toBeNull();
+  });
+});
+
 describe('NotificationRecipientsService.userIdsByRoles (QUI-1196)', () => {
   function buildRoles(assignments: { user_id: number | null }[]) {
     const userRolesFindMany = jest.fn().mockResolvedValue(assignments);

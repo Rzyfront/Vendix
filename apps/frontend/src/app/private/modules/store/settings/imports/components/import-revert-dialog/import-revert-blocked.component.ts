@@ -12,6 +12,7 @@ const FIRST_BLOCKED = 20;
 /**
  * «14 no se pueden deshacer · Ver cuáles»: file, place, record and reason, as
  * the server names them. The ones waiting for an approval have their own line.
+ * What goes inside (the download) is painted under the list.
  */
 @Component({
   selector: 'app-import-revert-blocked',
@@ -52,6 +53,7 @@ const FIRST_BLOCKED = 20;
             }
           </ul>
         }
+        <ng-content />
       </div>
     }
   `,
@@ -85,7 +87,7 @@ export class ImportRevertBlockedComponent {
   readonly lines = computed(() =>
     (this.all() ? this.listed() : this.listed().slice(0, FIRST_BLOCKED)).map((item) => ({
       place: [item.file_name, item.locator, item.label].filter(Boolean).join(' · '),
-      reason: importRevertReasonText(item.revert_reason, item.effect_kind),
+      reason: item.message ?? importRevertReasonText(item.revert_reason, item.effect_kind),
     })),
   );
   readonly hidden = computed(() => this.listed().length - this.lines().length);

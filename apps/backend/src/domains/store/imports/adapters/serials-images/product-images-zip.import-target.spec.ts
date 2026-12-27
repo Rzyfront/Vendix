@@ -49,7 +49,7 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
   afterAll(closeTwoStoreHarness);
 
   const setup = (h: TwoStoreHarness, s3 = new MemoryS3()) => {
-    const writer = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper());
+    const writer = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper(), forbidden('bulk image sessions'));
     const target = new ProductImagesZipImportTarget({ withoutScope: () => h.tx } as never, writer, s3, [0, 1, 1]);
     return { s3, target };
   };
@@ -343,7 +343,7 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
   it('entre Revisar y Cargar, o durante la carga, el parecido pasa a ganar: la fila lo dice y no queda foto suelta', async () => {
     await withTwoStores(async (h) => {
       const s3 = new MemoryS3();
-      const real = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper());
+      const real = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper(), forbidden('bulk image sessions'));
       const tag = unique('w');
       const wanted = await createProduct(h, h.a, { sku: `${tag}_01`, updated_at: '2026-02-01 00:00:00' });
       const other = await createProduct(h, h.a, { sku: `${tag}-01`, updated_at: '2026-01-01 00:00:00' });
@@ -377,7 +377,7 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
   it('si el deshacer no se confirma, la foto sigue en S3', async () => {
     await withTwoStores(async (h) => {
       const s3 = new MemoryS3();
-      const writer = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper());
+      const writer = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper(), forbidden('bulk image sessions'));
       // The other connection still sees the row: the undo rolled back.
       const outside = { product_images: { count: async () => 1 } };
       const target = new ProductImagesZipImportTarget({ withoutScope: () => h.tx } as never, writer, s3, [0, 1]);

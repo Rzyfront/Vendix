@@ -9,6 +9,7 @@ import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { StoreUsersManagementService } from '../../services/store-users-management.service';
 import * as StoreUsersActions from '../actions/store-users.actions';
 import { selectStoreUsersState } from '../selectors/store-users.selectors';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 @Injectable()
 export class StoreUsersEffects {
@@ -32,7 +33,7 @@ export class StoreUsersEffects {
         this.usersService
           .getUsers({
             page: state.page,
-            limit: state.limit,
+            limit: initialPageSize(state.limit),
             search: state.search || undefined,
             state: state.state_filter || undefined,
           })

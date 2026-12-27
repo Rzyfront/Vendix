@@ -80,22 +80,7 @@ export class FiscalInvoiceThresholdService {
     };
 
     if (params.has_customer) return not_enforced;
-
-    const invoicing_enabled = await this.fiscalGate.isAreaEnabled(
-      params.organization_id,
-      params.store_id,
-      'invoicing',
-    );
-    if (!invoicing_enabled) return not_enforced;
-
-    // F5-R8 (Q6 = A · R5): with emission held by pending setup items the sale
-    // is charged without an invoice (and marked); demanding an identified
-    // buyer for an invoice that cannot be emitted would block the sale.
-    const automation = await this.processReadiness?.isAreaAutomationReady(
-      'invoicing',
-      { organization_id: params.organization_id, store_id: params.store_id },
-    );
-    if (automation?.code === ErrorCodes.INVOICING_PENDING_001.code) {
+    if (!(await this.limitApplies(params.organization_id, params.store_id))) {
       return not_enforced;
     }
 
@@ -117,6 +102,63 @@ export class FiscalInvoiceThresholdService {
       exceeds: total > limit_cop,
       year,
     };
+  }
+
+  /**
+   * QUI-1396 — the limit itself, for the screens that warn about it. Same
+   * answer as `evaluate({ total_amount: 0, has_customer: false })`, with the
+   * year, the gate and the UVT read at the same time instead of one by one.
+   *
+   * Read-only screens only: the sale keeps `assertInvoiceNotRequired`, which
+   * runs inside a transaction and must not take several pool connections.
+   */
+  async readLimit(params: {
+    organization_id: number;
+    store_id: number | null;
+    year: Promise<number>;
+  }): Promise<UvtThresholdEvaluation> {
+    const uvt = params.year.then((year) =>
+      this.resolveUvt(params.organization_id, year),
+    );
+    // Its failure only matters when the limit applies (same as `evaluate`).
+    uvt.catch(() => undefined);
+    const [year, applies] = await Promise.all([
+      params.year,
+      this.limitApplies(params.organization_id, params.store_id),
+    ]);
+    const uvt_value = applies ? await uvt : null;
+    if (uvt_value === null) {
+      return { enforced: false, uvt_value: null, limit_cop: null, exceeds: false, year };
+    }
+    return {
+      enforced: true,
+      uvt_value,
+      limit_cop: uvt_value * POS_EQUIVALENT_DOCUMENT_UVT_LIMIT,
+      exceeds: false,
+      year,
+    };
+  }
+
+  /** Whether the store is under the limit at all: invoicing on and able to emit. */
+  private async limitApplies(
+    organization_id: number,
+    store_id: number | null,
+  ): Promise<boolean> {
+    const invoicing_enabled = await this.fiscalGate.isAreaEnabled(
+      organization_id,
+      store_id,
+      'invoicing',
+    );
+    if (!invoicing_enabled) return false;
+
+    // F5-R8 (Q6 = A · R5): with emission held by pending setup items the sale
+    // is charged without an invoice (and marked); demanding an identified
+    // buyer for an invoice that cannot be emitted would block the sale.
+    const automation = await this.processReadiness?.isAreaAutomationReady(
+      'invoicing',
+      { organization_id, store_id },
+    );
+    return automation?.code !== ErrorCodes.INVOICING_PENDING_001.code;
   }
 
   /**

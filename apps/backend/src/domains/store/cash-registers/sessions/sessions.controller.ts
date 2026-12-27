@@ -24,6 +24,8 @@ import { OpenSessionDto } from '../dto/open-session.dto';
 import { CloseSessionDto } from '../dto/close-session.dto';
 import { CreateMovementDto } from '../dto/create-movement.dto';
 import { QuerySessionDto } from '../dto/query-session.dto';
+import { ExplainReversalDto, SessionReversalsQueryDto } from '../dto/session-reversals.dto';
+import { SessionReversalsService } from './session-reversals.service';
 import { SessionProductsQueryDto } from '../dto/session-products-query.dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import {
@@ -55,6 +57,7 @@ export class SessionsController {
     private readonly sessions_service: SessionsService,
     private readonly movements_service: MovementsService,
     private readonly response_service: ResponseService,
+    private readonly session_reversals: SessionReversalsService,
   ) {}
 
   // --- Static routes FIRST ---
@@ -89,12 +92,25 @@ export class SessionsController {
     );
   }
 
+  @Get('difference-total')
+  @Permissions('store:cash_registers:read')
+  async getDifferenceTotal() {
+    return this.response_service.success(
+      await this.sessions_service.getDifferenceTotal(),
+    );
+  }
+
   // --- SSE routes ---
 
   @Sse(':id/ai-summary')
   @Permissions('store:cash_registers:read')
-  streamAISummary(@Param('id') id: string): Observable<MessageEvent> {
-    return this.sessions_service.streamClosingSummary(+id);
+  streamAISummary(
+    @Param('id') id: string,
+    @Query('regenerate') regenerate?: string,
+  ): Observable<MessageEvent> {
+    return this.sessions_service.streamClosingSummary(+id, {
+      regenerate: regenerate === 'true',
+    });
   }
 
   // --- Parameter routes AFTER ---
@@ -186,6 +202,42 @@ export class SessionsController {
     );
   }
 
+  /**
+   * QUI-1378 — órdenes canceladas o devueltas de la sesión, por páginas. Mismo
+   * permiso y misma compuerta de cierre ciego que el reporte del cierre.
+   */
+  @Get(':id/reversals')
+  @Permissions('store:cash_registers:read')
+  async getReversals(
+    @Param('id') id: string,
+    @Query() query: SessionReversalsQueryDto,
+  ) {
+    await this.assertReversalsAvailable(+id);
+    return this.response_service.success(await this.session_reversals.list(+id, query));
+  }
+
+  /**
+   * QUI-1378 — aclara qué se hizo con un producto entregado y cancelado. Mismo
+   * permiso que cancelar un producto ya entregado; no mueve inventario.
+   */
+  @Post(':id/reversals/:key/explanation')
+  @Permissions('store:orders:order_flow:cancel_delivered')
+  @HttpCode(HttpStatus.CREATED)
+  async explainReversal(
+    @Param('id') id: string,
+    @Param('key') key: string,
+    @Body() dto: ExplainReversalDto,
+  ) {
+    await this.assertReversalsAvailable(+id);
+    await this.session_reversals.explain(+id, key, dto);
+    return this.response_service.success(null, 'Explicación guardada');
+  }
+
+  private async assertReversalsAvailable(id: number): Promise<void> {
+    const status = await this.sessions_service.getSessionStatus(id);
+    await this.sessions_service.assertCloseReportAvailable(status);
+  }
+
   @Get(':id/pending-orders')
   @Permissions('store:cash_registers:read')
   async getPendingOrders(
@@ -231,11 +283,8 @@ export class SessionsController {
   @Permissions('store:cash_registers:movements')
   async getMovements(@Param('sessionId') sessionId: string) {
     // QUI-1171 — caja abierta con cierre ciego: solo movimientos manuales.
-    const status = await this.sessions_service.getSessionStatus(+sessionId);
-    const movements = await this.sessions_service.visibleMovements(
-      status,
-      await this.movements_service.findBySession(+sessionId),
-    );
+    const movements =
+      await this.sessions_service.getVisibleSessionMovements(+sessionId);
     return this.response_service.success(movements);
   }
 

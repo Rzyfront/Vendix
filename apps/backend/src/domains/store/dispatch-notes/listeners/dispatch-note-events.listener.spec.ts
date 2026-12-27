@@ -426,6 +426,9 @@ describe('DispatchNoteEventsListener — handleReceived → recepción de OC por
           typeof row[key] === 'string' && row[key].includes(cond.contains)
         );
       }
+      if (cond && typeof cond === 'object' && 'gte' in cond) {
+        return row[key] != null && row[key] >= cond.gte;
+      }
       return row[key] === cond;
     });
 
@@ -751,6 +754,7 @@ describe('DispatchNoteEventsListener — handleReceived → recepción de OC por
     // parte del contrato.
     prismaMock.inventory_movements.rows.push({
       id: 77,
+      organization_id: 1,
       notes: 'Purchase receipt remisión #12 [DN-RCP#12]',
     });
     prismaMock.purchase_order_items.rows.push(poLine(501, 1));
@@ -777,6 +781,27 @@ describe('DispatchNoteEventsListener — handleReceived → recepción de OC por
       items: [{ id: 501, quantity_received: 3 }],
       notes: RECEIPT_NOTES,
     });
+  });
+
+  it.each([
+    ['del mismo día', new Date('2026-12-20T15:00:00Z')],
+    ['sin fecha', null],
+  ])('(j2) QUI-1396: re-disparo con un movimiento propio %s ⇒ no vuelve a mover stock', async (_label, created_at) => {
+    prismaMock.inventory_movements.rows.push({
+      id: 78,
+      organization_id: 1,
+      created_at,
+      notes: `Purchase receipt remisión #${NOTE_ID} [DN-RCP#${NOTE_ID}]`,
+    });
+    const note = buildPoReceiptNote([buildItem()], {
+      purchase_order_id: null,
+      created_at: new Date('2026-12-20T14:00:00Z'),
+    });
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+
+    await listener.handleReceived(receivedEvent(note));
+
+    expect(stockLevelManagerMock.updateStock).not.toHaveBeenCalled();
   });
 
   it('(k) colisión de substring en purchase_order_receptions (`remisión #12`) NO salta la delegación de la remisión #1', async () => {
@@ -1282,6 +1307,11 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       dispatch_notes: { findFirst: jest.fn() },
       withoutScope: jest.fn(() => prismaMock),
       inventory_movements: { findMany: jest.fn().mockResolvedValue([]) },
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+      products: { findMany: jest.fn().mockResolvedValue([]) },
+      recipes: { findMany: jest.fn().mockResolvedValue([]) },
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
+      $transaction: jest.fn(async (cb: any) => cb(prismaMock)),
     };
     stockLevelManagerMock = {
       updateStock: jest.fn().mockResolvedValue({ cost_snapshot: null }),
@@ -1314,6 +1344,75 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
     ]);
   });
 
+  it('QUI-1376: un paquete devuelto vuelve en sus unidades', async () => {
+    const note = buildReturnNote([item({ return_disposition: 'restock' })], {
+      related_dispatch_id: 900,
+    });
+    prismaMock.dispatch_notes.findFirst
+      .mockResolvedValueOnce(note)
+      .mockResolvedValue({ order_id: 3000 });
+    prismaMock.order_items.findMany.mockResolvedValue([
+      { id: 1, product_id: 71, product_variant_id: null, quantity: 2, stock_units_consumed: 100 },
+    ]);
+
+    await listener.handleReceived(event(note));
+
+    expect(stockLevelManagerMock.updateStock.mock.calls[0][0]).toMatchObject({
+      product_id: 71,
+      quantity_change: 50,
+    });
+  });
+
+  it('QUI-1376: un combo devuelto repone sus componentes, no el combo', async () => {
+    const note = buildReturnNote([item({ return_disposition: 'restock' })]);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+    prismaMock.products.findMany.mockResolvedValue([{ id: 71 }]);
+    prismaMock.recipes.findMany.mockImplementation(async ({ where }: any) =>
+      where.product_id.in.includes(71)
+        ? [
+            {
+              product_id: 71,
+              yield_quantity: 1,
+              waste_percent: 0,
+              items: [
+                {
+                  component_product_id: 80,
+                  quantity: 6,
+                  waste_percent: 0,
+                  waste_mode: 'percent',
+                  waste_absolute: 0,
+                  component_product: {
+                    id: 80,
+                    name: 'Componente',
+                    product_type: 'physical',
+                    track_inventory: true,
+                    is_combo: false,
+                  },
+                },
+              ],
+            },
+          ]
+        : [],
+    );
+
+    await listener.handleReceived(event(note));
+
+    expect(
+      stockLevelManagerMock.updateStock.mock.calls.map((c: any[]) => [
+        c[0].product_id,
+        c[0].quantity_change,
+      ]),
+    ).toEqual([[80, 6]]);
+  });
+
+  it('QUI-1376: si no se puede reponer, la recepción falla y se puede reintentar', async () => {
+    const note = buildReturnNote([item({ return_disposition: 'restock' })]);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
+    stockLevelManagerMock.updateStock.mockRejectedValue(new Error('sin bodega'));
+
+    await expect(listener.handleReceived(event(note))).rejects.toThrow('sin bodega');
+  });
+
   it('a return whose lines are all discarded moves no stock', async () => {
     const note = buildReturnNote([
       item({ id: 1, return_disposition: 'discard', disposition_reason: 'roto' }),
@@ -1340,9 +1439,24 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
     prismaMock.dispatch_notes.findFirst.mockResolvedValue(note);
     // No previous VOID-REV, but the original return movement exists.
     prismaMock.inventory_movements.findFirst = jest.fn().mockResolvedValue(null);
+    // QUI-1376 — a return received before the presentation fix put back 2 units
+    // for 2 boxes: voiding takes out what that movement says.
     prismaMock.inventory_movements.findMany.mockResolvedValue([
-      { id: 5, notes: `Customer return remisión #${note.id}` },
+      {
+        id: 5,
+        notes: `Customer return remisión #${note.id}`,
+        product_id: 72,
+        product_variant_id: null,
+        to_location_id: 10,
+        quantity: 2,
+      },
     ]);
+    prismaMock.dispatch_notes.findFirst.mockResolvedValue({ ...note, order_id: 7777 });
+    prismaMock.order_items = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 1, product_id: 72, product_variant_id: null, quantity: 2, stock_units_consumed: 100 },
+      ]),
+    };
 
     await listener.handleVoided({
       dispatch_note_id: note.id,

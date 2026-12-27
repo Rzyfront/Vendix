@@ -120,6 +120,24 @@ describe('PaymentTimeoutCleanupJob', () => {
       });
     });
 
+    it('contra entrega: un domicilio por cobrar al entregar no se cancela a las 2 horas, sin importar el canal', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        NOT: {
+          payments: {
+            some: {
+              state: 'pending',
+              store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY' } },
+            },
+          },
+        },
+      });
+    });
+
     it('QUI-1311: una orden que quedó sin ítems activos no se cierra sola', async () => {
       const { job, prisma } = buildJob();
 

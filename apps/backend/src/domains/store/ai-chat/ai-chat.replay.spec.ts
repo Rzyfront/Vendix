@@ -129,7 +129,7 @@ describe('H chat reattachment revalidates current access before transport lookup
       expect(execute).toHaveBeenCalledTimes(1);
     });
   });
-  it('wires disconnect through the real chat generator, drains and persists cancellation without re-consuming intent', async () => {
+  it('a disconnect only detaches the reader; stopping the turn drains and persists the cancellation without re-consuming intent', async () => {
     const conversation = {
       id: 7,
       store_id: 1,
@@ -229,8 +229,19 @@ describe('H chat reattachment revalidates current access before transport lookup
         service.sendMessageStream(7, 'opaque', client.signal),
       );
       await running;
+      const live = collect(
+        service.sendMessageStream(7, 'opaque', undefined, {
+          after_sequence: 0,
+        }),
+      );
       client.abort();
-      const terminalFrames = await draining;
+      // The person left: their stream ends, the turn does not.
+      expect((await draining).at(-1)).not.toMatchObject({ type: 'done' });
+      expect(prisma.ai_messages.create).toHaveBeenCalledTimes(1);
+      (
+        service as unknown as { streamReplay: ChatStreamReplay<never> }
+      ).streamReplay.stop('opaque', 7);
+      const terminalFrames = await live;
       expect(terminalFrames.at(-1)).toMatchObject({
         type: 'done',
         message_id: 2,

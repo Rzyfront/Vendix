@@ -80,6 +80,8 @@ export class TemplateFlowTriggersListener {
   /** Ecommerce/webhook payments emit `payment.received` instead of `order.paid`. */
   @OnEvent('payment.received', { async: true })
   async onPaymentReceived(event: OrderRef): Promise<void> {
+    // El recaudo de una planilla viaja sin `order_id` a propósito.
+    if (!event?.order_id) return;
     await this.safely('paid', async () => {
       const order = await this.loadOrder(event);
       if (order && this.isFullyPaid(order)) await this.handlePaid(event);

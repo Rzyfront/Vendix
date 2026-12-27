@@ -58,10 +58,10 @@ describe('FiscalConfigChecklistService', () => {
     };
     const prisma = { withoutScope: jest.fn(() => unscoped) };
     const fiscalStatus = {
-      buildWizardPrefill: jest
-        .fn()
-        .mockResolvedValue(overrides.prefill ?? completePrefill),
-      read: jest.fn().mockResolvedValue(overrides.status ?? activeStatus),
+      readChecklistSources: jest.fn().mockResolvedValue({
+        prefill: overrides.prefill ?? completePrefill,
+        emission_sources: overrides.status ?? activeStatus,
+      }),
     };
 
     const pending = {
@@ -326,8 +326,33 @@ describe('FiscalConfigChecklistService', () => {
 
     const result = await service.build(context as any);
 
-    expect(pending.all).toHaveBeenCalledWith({ organization_id: 1, store_id: 10 });
+    expect(pending.all).toHaveBeenCalledWith(
+      { organization_id: 1, store_id: 10 },
+      expect.any(Function),
+    );
     expect(result.emission_pending).toEqual(emission_pending);
+  });
+
+  it('QUI-1396: lee las fuentes una sola vez y se las pasa a la lista de pendientes', async () => {
+    const { service, pending, fiscalStatus } = createService();
+    pending.all.mockImplementation(async (_ctx: unknown, read: () => Promise<unknown>) => {
+      expect(await read()).toBe(activeStatus);
+      return {};
+    });
+
+    await service.build(context as any);
+
+    expect(fiscalStatus.readChecklistSources).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1396: si las fuentes no se pueden leer, el error sale igual', async () => {
+    const { service, fiscalStatus } = createService();
+    fiscalStatus.readChecklistSources.mockRejectedValue(
+      new Error('store_id is required when fiscal_scope is STORE'),
+    );
+    await expect(service.build(context as any)).rejects.toThrow(
+      'store_id is required when fiscal_scope is STORE',
+    );
   });
 
   it('default_taxes is the sales-tax item with the sales-tax CTA', async () => {

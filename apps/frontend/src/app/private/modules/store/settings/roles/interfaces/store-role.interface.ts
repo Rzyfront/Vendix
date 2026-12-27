@@ -59,6 +59,8 @@ export interface RolePermissionsResponse {
   role_id: number;
   permission_ids: number[];
   total_permissions: number;
+  /** Different people with the role, not assignments. */
+  people_count?: number;
 }
 
 // ── Rol → Usuarios (QUI-72) ────────────────────────────────────────────

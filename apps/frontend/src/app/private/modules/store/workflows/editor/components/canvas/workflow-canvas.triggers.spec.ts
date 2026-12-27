@@ -79,6 +79,13 @@ describe('QUI-1258 · WorkflowCanvasComponent con disparadores', () => {
     expect(store.dirty()).toBeFalse();
   });
 
+  it('mover un nodo hacia abajo no refresca la página', () => {
+    const [manual] = store.draft()!.triggers!.map((t) => t.id);
+    for (const node of [`canvas-trigger-${manual}`, 'canvas-node-atender']) {
+      expect(q(node)!.hasAttribute('data-no-pull-refresh')).withContext(node).toBeTrue();
+    }
+  });
+
   it('el nodo «Disparador» pide el evento; al elegirlo queda en el lienzo sin crear etapas', async () => {
     q('library-pick-trigger')!.click();
     await fixture.whenStable();

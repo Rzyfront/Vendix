@@ -76,6 +76,7 @@ import {
   roundMoney,
   sumQuantities,
 } from '../../../settings/imports/services/document-lines.api';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /** Item capture mode for the picker step. */
 type ImportMode = 'manual' | 'excel' | 'ai';
@@ -141,6 +142,7 @@ interface PendingLink {
   selector: 'app-dispatch-wizard-item-picker-step',
   standalone: true,
   imports: [
+    AppImageDirective,
     EmptyStateComponent,
     IconComponent,
     InputComponent,
@@ -229,7 +231,8 @@ interface PendingLink {
                   >
                     @if (product.image_url || product.image) {
                       <img
-                        [src]="product.image_url || product.image"
+                        [appImage]="product.image_url || product.image"
+                        display="112px"
                         [alt]="product.name"
                         class="w-full h-full object-cover"
                       />
@@ -520,7 +523,8 @@ interface PendingLink {
                     >
                       @if (item.product_image_url) {
                         <img
-                          [src]="item.product_image_url"
+                          [appImage]="item.product_image_url"
+                          display="112px"
                           [alt]="item.product_name"
                           class="w-full h-full object-cover"
                         />

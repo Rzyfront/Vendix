@@ -214,6 +214,96 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(customers.updateCustomerAddress).not.toHaveBeenCalled();
   });
 
+  it('QUI-1312: an address typed in a chat enters as a new one, never over a saved one', () => {
+    const state = cart();
+    mount({ ...state, linkedOrderId: null, shippingContext: null } as unknown as CartState);
+    component.prefillTypedAddress({
+      address_line1: 'calle 10 #5-20', city: 'Cali', state_province: 'Valle del Cauca', country_code: 'CO',
+    } as never);
+    fixture.detectChanges();
+    expect(component.addressId()).toBeNull();
+    expect(component.address()?.address_line1).toBe('calle 10 #5-20');
+    expect(component.address()?.city).toBe('Cali');
+    expect(customers.createCustomerAddress).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1312: only what the person does marks the address as made by hand', () => {
+    const state = cart();
+    mount({ ...state, linkedOrderId: null, shippingContext: null } as unknown as CartState);
+    const typed = {
+      address_line1: 'calle 10 #5-20', city: 'Cali', state_province: 'Valle del Cauca', country_code: 'CO',
+    } as never;
+    const form = () => {
+      const view = renderClientDeliveryDetails();
+      view.detectChanges();
+      const debug = view.rootNodes
+        .map((node) => getDebugNode(node))
+        .filter((node): node is DebugElement => node instanceof DebugElement)
+        .map((node) => node.query(By.directive(AddressFormFieldsComponent)))
+        .find((node) => !!node);
+      return debug!.componentInstance as AddressFormFieldsComponent;
+    };
+    expect(component.addressByHand()).toBeFalse();
+    component.onSavedAddressTap(33);
+    expect(component.addressByHand()).toBeTrue();
+    component.prefillTypedAddress(typed);
+    const fields = form();
+    fixture.detectChanges();
+    expect(component.addressByHand()).toBeFalse();
+    // Only the pin of the map, without typing anything.
+    fields.onLocated({ lat: 3.4, lng: -76.5 });
+    expect(component.address()).toEqual(
+      jasmine.objectContaining({ address_line1: 'calle 10 #5-20', latitude: 3.4, longitude: -76.5, pin_confirmed: true }),
+    );
+    expect(component.addressByHand()).toBeTrue();
+    // Placed again with its pin: it is not an edit.
+    component.prefillTypedAddress(component.address()!);
+    fixture.detectChanges();
+    expect(component.addressByHand()).toBeFalse();
+  });
+
+  describe('QUI-1312: a saved address corrected in a chat order', () => {
+    const open = (orderOnly: boolean) => {
+      fixture.componentRef.setInput('addressForOrderOnly', orderOnly);
+      mount({ ...cart(), linkedOrderId: null, shippingContext: null } as unknown as CartState);
+      component.editSavedAddress(33);
+      fixture.detectChanges();
+    };
+    const edited = { ...originalAddress, address_line1: 'Calle 10 #5-28' };
+
+    it('travels whole and without the id of the old one', () => {
+      open(true);
+      expect(component.buildShippingContext()?.shippingAddressId).toBe(33);
+      component.onAddressChange(edited, true);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBeUndefined();
+      expect(context.shippingAddress).toEqual(jasmine.objectContaining({
+        address_line1: 'Calle 10 #5-28', address_line2: 'Piso 2', city: 'Cali', postal_code: '760001',
+        latitude: 3.45, longitude: -76.5, recipient_phone: '3001234567',
+      }));
+      expect(customers.updateCustomerAddress).not.toHaveBeenCalled();
+      // Written back as it was: it is the saved one again.
+      component.onAddressChange({ ...originalAddress }, true);
+      expect(component.buildShippingContext()?.shippingAddressId).toBe(33);
+    });
+
+    it('only its pin moved also counts', () => {
+      open(true);
+      component.onAddressChange({ ...originalAddress, latitude: 3.4, longitude: -76.4, pin_confirmed: true }, false);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBeUndefined();
+      expect(context.shippingAddress).toEqual(jasmine.objectContaining({ latitude: 3.4, longitude: -76.4 }));
+    });
+
+    it('at the register nothing changes', () => {
+      open(false);
+      component.onAddressChange(edited, true);
+      const context = component.buildShippingContext()!;
+      expect(context.shippingAddressId).toBe(33);
+      expect(context.shippingAddress.address_line2).toBeUndefined();
+    });
+  });
+
   it('navigation and the real form initial country/municipality callbacks are not edits', () => {
     mount();
     component.goToShipSubStep(1);
@@ -1533,6 +1623,158 @@ describe('PosShippingStepComponent — preserve order shipping and explicit edit
     expect(fixture.debugElement.query(By.css('app-selector'))).toBeTruthy();
     expect(component.shippingRateId()).toBe(201);
     expect(component.shippingCost()).toBe(7000);
+  });
+
+  /**
+   * Como cajero en el Punto de Venta, si el cobro o el borrador se rechaza
+   * porque cambió el envío, quiero que siga elegida la tarifa que yo puse,
+   * con su valor nuevo, para no cobrar otra sin darme cuenta.
+   */
+  describe('recotizar un envío rechazado conserva la tarifa elegida', () => {
+    const rejected = { details: { client_shipping_cost: 9500 } };
+    const newSale = () => {
+      const state = cart();
+      state.shippingContext = undefined;
+      state.linkedOrderId = null;
+      return state;
+    };
+    const answer = (request: Subject<PosShippingOption[]>, options: PosShippingOption[]) => {
+      request.next(options);
+      fixture.detectChanges();
+    };
+    /** Venta nueva con dos tarifas del método 1 y la segunda (202) elegida. */
+    const chooseSecond = (state = newSale()) => {
+      mount(state);
+      answer(latestQuote(), [quote(1, 7000, 201), quote(1, 9500, 202)]);
+      component.onRateSelected(202);
+      fixture.detectChanges();
+      expect(component.shippingRateId()).toBe(202);
+    };
+    const reject = () => {
+      component.requoteRejectedShipping(rejected);
+      fixture.detectChanges();
+    };
+
+    it('sigue la segunda con su costo, impuesto y total nuevos', () => {
+      chooseSecond();
+      reject();
+      answer(latestQuote(), [
+        quote(1, 7500, 201),
+        { ...quote(1, 11900, 202), base: 10000, shipping_tax_amount: 1900, tax_is_inclusive: false },
+      ]);
+      expect(component.shippingRateId()).toBe(202);
+      expect(component.shippingCost()).toBe(11900);
+      expect(component.shippingTaxBreakdown()).toEqual({ base: 10000, tax: 1900, taxIsInclusive: false });
+      expect(component.totalWithShipping()).toBe(12900);
+      expect(calculate).toHaveBeenCalledTimes(2);
+    });
+
+    it('si la recotización falla y se reintenta, la elección no se pierde', () => {
+      chooseSecond();
+      reject();
+      latestQuote().error({ status: 503 });
+      fixture.detectChanges();
+      expect(component.shippingRateId()).toBeNull();
+      component.retryQuote();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      expect(component.shippingRateId()).toBe(202);
+      expect(component.shippingCost()).toBe(9900);
+    });
+
+    it('dos rechazos seguidos y la respuesta vieja al final no cambian la elección', () => {
+      chooseSecond();
+      reject();
+      const stale = latestQuote();
+      reject();
+      const fresh = latestQuote();
+      expect(fresh).not.toBe(stale);
+      answer(fresh, [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      answer(stale, [quote(1, 1000, 201), quote(1, 2000, 202)]);
+      expect(component.shippingRateId()).toBe(202);
+      expect(component.shippingCost()).toBe(9900);
+
+      reject();
+      answer(latestQuote(), [quote(1, 7600, 201), quote(1, 9950, 202)]);
+      expect(component.shippingRateId()).toBe(202);
+      expect(component.shippingCost()).toBe(9950);
+    });
+
+    it('si la elegida ya no viene, queda la primera y no revive después', () => {
+      chooseSecond();
+      reject();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 8800, 203)]);
+      expect(component.shippingRateId()).toBe(201);
+      expect(component.shippingCost()).toBe(7500);
+      component.retryQuote();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      expect(component.shippingRateId()).toBe(201);
+    });
+
+    it('orden existente con otra dirección: conserva la elegida y, si ya no viene, vuelve a la original', () => {
+      mount();
+      component.selectSavedAddress(1);
+      fixture.detectChanges();
+      answer(latestQuote(), [quote(7, 7000, 87), quote(7, 8000, 88), quote(7, 9500, 89)]);
+      expect(component.shippingRateId()).toBe(88);
+      component.onRateSelected(89);
+      fixture.detectChanges();
+      reject();
+      answer(latestQuote(), [quote(7, 7100, 87), quote(7, 8100, 88), quote(7, 9600, 89)]);
+      expect(component.shippingRateId()).toBe(89);
+      expect(component.shippingCost()).toBe(9600);
+      reject();
+      answer(latestQuote(), [quote(7, 7100, 87), quote(7, 8100, 88)]);
+      expect(component.shippingRateId()).toBe(88);
+      expect(component.shippingCost()).toBe(8100);
+    });
+
+    it('cambiar de método y volver, con la recotización en vuelo, no arrastra la elección', () => {
+      chooseSecond();
+      reject();
+      component.selectShippingMethod(originalMethod);
+      fixture.detectChanges();
+      component.selectShippingMethod(firstMethod);
+      fixture.detectChanges();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      expect(component.shippingRateId()).toBe(201);
+    });
+
+    it('cambiar de dirección con la recotización en vuelo no arrastra la elección', () => {
+      chooseSecond();
+      reject();
+      component.selectSavedAddress(33);
+      fixture.detectChanges();
+      answer(latestQuote(), [quote(1, 7500, 201), quote(1, 9900, 202)]);
+      expect(component.shippingRateId()).toBe(201);
+    });
+
+    it('envío original sin tocar y precio puesto a mano: el rechazo no recotiza', () => {
+      mount();
+      reject();
+      expect(calculate).not.toHaveBeenCalled();
+      expect(component.shippingRateId()).toBe(88);
+      expect(component.shippingCost()).toBe(12500.5);
+
+      component.onShippingCostChange(4000);
+      fixture.detectChanges();
+      reject();
+      expect(calculate).not.toHaveBeenCalled();
+      expect(component.shippingRateId()).toBe(88);
+      expect(component.shippingCost()).toBe(4000);
+    });
+
+    it('recogida en tienda: recotiza y queda la primera, como antes', () => {
+      const pickup: PosShippingMethod = { id: 9, name: 'Recoger en tienda', type: 'pickup', is_active: true };
+      mount(newSale(), [firstMethod, pickup]);
+      component.selectShippingMethod(pickup);
+      fixture.detectChanges();
+      answer(pickupQuotes[pickupQuotes.length - 1], [quote(9, 0, 301), quote(9, 2000, 302)]);
+      component.onRateSelected(302);
+      reject();
+      answer(pickupQuotes[pickupQuotes.length - 1], [quote(9, 0, 301), quote(9, 2500, 302)]);
+      expect(component.shippingRateId()).toBe(301);
+      expect(component.shippingCost()).toBe(0);
+    });
   });
 
   // Zoneless: sin zone.js/testing, `fakeAsync` no existe en este arnés (ver

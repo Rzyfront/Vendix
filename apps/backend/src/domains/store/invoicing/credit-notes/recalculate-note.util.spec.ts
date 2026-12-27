@@ -300,6 +300,27 @@ describe('recalculateNote', () => {
     expect(output.taxes.reduce((sum, row) => sum.plus(row.tax_amount), new Prisma.Decimal(0))).toEqual(new Prisma.Decimal(6075));
   });
 
+  it('nota parcial de exento + excluido: desglosa por línea y conserva la marca (QUI-1208)', () => {
+    const base = sourceInvoice();
+    const run = (iva_excluded: boolean) => {
+      const exempt = tax({ tax_rate: '0', tax_amount: '0.00', taxable_amount: '22500.00' });
+      const result = calcResult({ headerTaxes: [exempt], lineTaxes: [exempt] });
+      result.lines.push({ ...result.lines[0], index: 1, taxes: [] });
+      return recalculateNote(
+        calculatorWith(result),
+        { ...base, invoice_items: [...base.invoice_items, { ...base.invoice_items[0], id: 502, iva_excluded }] },
+        [501, 502].map((source_invoice_item_id) => ({ source_invoice_item_id, quantity: 1, unit_price: 270000, discount_amount: 0 })),
+      );
+    };
+
+    const marked = run(true);
+    expect(marked.items.map((i) => i.iva_excluded ?? false)).toEqual([false, true]);
+    expect(marked.taxes).toHaveLength(1);
+    expect(marked.taxes[0].line_index).toBe(0);
+    // Sin marca: fila agregada de cabecera, como siempre.
+    expect(run(false).taxes[0].line_index).toBeUndefined();
+  });
+
   it('rejects explicit empty and foreign source selections before calling the calculator', () => {
     const calculator = calculatorWith(calcResult());
     expect(() => recalculateNote(calculator, sourceInvoice(), [])).toThrow(VendixHttpException);

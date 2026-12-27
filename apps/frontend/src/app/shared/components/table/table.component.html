@@ -143,7 +143,7 @@
                       (click)="onImageClick(column, item, $event)"
                     >
                       @if (getNestedValue(item, column.key)) {
-                        <img [src]="getNestedValue(item, column.key)"
+                        <img [appImage]="getNestedValue(item, column.key)" display="112px"
                           [alt]="column.label" class="cell-image"
                           onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                       }

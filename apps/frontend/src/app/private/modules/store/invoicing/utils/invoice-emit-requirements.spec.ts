@@ -126,7 +126,7 @@ describe('toEmitRequirements', () => {
       ]),
     );
     expect(rows[0].action).toEqual({
-      label: 'Ir a Resoluciones',
+      label: 'Ir a Impuestos y numeración',
       kind: 'navigate',
       target: '/admin/invoicing/resolutions',
     });

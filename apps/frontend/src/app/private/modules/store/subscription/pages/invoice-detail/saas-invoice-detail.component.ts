@@ -7,7 +7,7 @@ import {
   DestroyRef,
 } from '@angular/core';
 import { CurrencyPipe, DecimalPipe } from '@angular/common';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -24,6 +24,7 @@ import {
   InvoiceSplitBreakdown,
 } from '../../interfaces/store-subscription.interface';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 interface InvoicePayment {
   id: number | string;
@@ -96,14 +97,13 @@ const PAYMENT_STATE_BADGE_CLASS: Record<string, string> = {
     EmptyStateComponent,
     CurrencyPipe,
     DecimalPipe,
-    RouterLink,
   ],
   templateUrl: './saas-invoice-detail.component.html',
   styleUrls: ['./saas-invoice-detail.component.scss'],
 })
 export class SaasInvoiceDetailComponent implements OnInit {
+  private readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
-  private router = inject(Router);
   private destroyRef = inject(DestroyRef);
   private subscriptionService = inject(StoreSubscriptionService);
   private toastService = inject(ToastService);
@@ -220,7 +220,7 @@ export class SaasInvoiceDetailComponent implements OnInit {
   }
 
   goBack(): void {
-    this.router.navigate(['/admin/subscription/history']);
+    this.panelHistory.back('/admin/subscription/history');
   }
 
   /**

@@ -1,7 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { Store } from '@ngrx/store';
-import { of, EMPTY } from 'rxjs';
+import { Action, Store } from '@ngrx/store';
+import { EMPTY, Observable, of } from 'rxjs';
 import { map, mergeMap, switchMap, catchError, tap, withLatestFrom } from 'rxjs/operators';
 import { ReportsActions } from './reports.actions';
 import {
@@ -17,7 +17,10 @@ import {
 } from './reports.selectors';
 import { ReportsDataService } from '../services/reports-data.service';
 import { getReportById } from '../config/report-registry';
-import { ReportExportService } from '../services/report-export.service';
+import { ReportDefinition } from '../interfaces/report.interface';
+import { DateRangeFilter } from '../../analytics/interfaces/analytics.interface';
+import { reportRange } from '../utils/report-period.util';
+import { ReportDownloadService } from '../../../../../shared/services/report-download.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
 
@@ -42,7 +45,7 @@ export class ReportsEffects {
   private actions$ = inject(Actions);
   private store = inject(Store);
   private reportsDataService = inject(ReportsDataService);
-  private reportExportService = inject(ReportExportService);
+  private downloads = inject(ReportDownloadService);
   private toastService = inject(ToastService);
 
   selectReportAndLoad$ = createEffect(() =>
@@ -162,7 +165,7 @@ export class ReportsEffects {
 
         return this.reportsDataService
           .fetchReportData(report.dataEndpoint, report, {
-            dateRange: report.requiresDateRange ? dateRange : undefined,
+            dateRange: reportRange(report, dateRange),
             fiscalPeriodId: report.requiresFiscalPeriod ? fiscalPeriodId : undefined,
             page: currentPage,
             limit: itemsPerPage,
@@ -197,9 +200,10 @@ export class ReportsEffects {
       withLatestFrom(
         this.store.select(selectSelectedReport),
         this.store.select(selectDateRange),
+        this.store.select(selectFiscalPeriodId),
         this.store.select(selectDataFilters),
       ),
-      switchMap(([, report, dateRange, dataFilters]) => {
+      switchMap(([, report, dateRange, fiscalPeriodId, dataFilters]) => {
         // Export is a single, authoritative flow: the backend generates the XLSX
         // (full dataset, store-TZ dates, correct aggregation). The UI only offers
         // the button when the report declares an `exportEndpoint`, so a missing
@@ -208,24 +212,7 @@ export class ReportsEffects {
           return of(ReportsActions.exportReportFailure({ error: 'Este reporte no admite exportación' }));
         }
 
-        return this.reportsDataService.exportFromBackend(
-          report.exportEndpoint,
-          report.requiresDateRange ? dateRange : undefined,
-          reportExtraParams(dataFilters),
-        ).pipe(
-          tap((blob) => {
-            this.reportExportService.downloadBlob(blob, report.exportFilename);
-            this.toastService.success('Reporte exportado correctamente');
-          }),
-          map(() => ReportsActions.exportReportSuccess()),
-          catchError((error) =>
-            of(
-              ReportsActions.exportReportFailure({
-                error: error.error?.message || error.message || 'Error al exportar el reporte',
-              }),
-            ),
-          ),
-        );
+        return this.downloadReport(report, report.exportEndpoint, dateRange, fiscalPeriodId, dataFilters);
       }),
     ),
   );
@@ -236,31 +223,15 @@ export class ReportsEffects {
       withLatestFrom(
         this.store.select(selectSelectedReport),
         this.store.select(selectDateRange),
+        this.store.select(selectFiscalPeriodId),
         this.store.select(selectDataFilters),
       ),
-      switchMap(([, report, dateRange, dataFilters]) => {
+      switchMap(([, report, dateRange, fiscalPeriodId, dataFilters]) => {
         if (!report || !report.pdfEndpoint) {
           return of(ReportsActions.exportReportFailure({ error: 'Este reporte no admite exportación a PDF' }));
         }
 
-        return this.reportsDataService.exportFromBackend(
-          report.pdfEndpoint,
-          report.requiresDateRange ? dateRange : undefined,
-          reportExtraParams(dataFilters),
-        ).pipe(
-          tap((blob) => {
-            this.reportExportService.downloadBlob(blob, report.exportFilename, 'pdf');
-            this.toastService.success('Reporte exportado correctamente');
-          }),
-          map(() => ReportsActions.exportReportSuccess()),
-          catchError((error) =>
-            of(
-              ReportsActions.exportReportFailure({
-                error: error.error?.message || error.message || 'Error al exportar el reporte',
-              }),
-            ),
-          ),
-        );
+        return this.downloadReport(report, report.pdfEndpoint, dateRange, fiscalPeriodId, dataFilters, 'pdf');
       }),
     ),
   );
@@ -277,4 +248,30 @@ export class ReportsEffects {
       ),
     { dispatch: false },
   );
+
+  /**
+   * Descarga con los mismos parámetros que la pantalla. El resultado lo avisa el
+   * servicio de descargas; aquí solo se suelta el «descargando».
+   */
+  private downloadReport(
+    report: ReportDefinition,
+    endpoint: string,
+    dateRange: DateRangeFilter,
+    fiscalPeriodId: number | null,
+    dataFilters: Record<string, string | null>,
+    extension: 'xlsx' | 'pdf' = 'xlsx',
+  ): Observable<Action> {
+    const range = reportRange(report, dateRange);
+    const extraParams = reportExtraParams(dataFilters);
+    if (report.requiresFiscalPeriod && fiscalPeriodId) {
+      extraParams['fiscal_period_id'] = String(fiscalPeriodId);
+    }
+    return this.downloads
+      .file(this.reportsDataService.exportFromBackend(endpoint, range, extraParams), {
+        base: report.exportFilename,
+        range: report.periodMode === 'snapshot' ? undefined : range,
+        extension,
+      })
+      .pipe(map(() => ReportsActions.exportReportSuccess()));
+  }
 }

@@ -11,6 +11,7 @@ import {
   PosStockScope,
   InventorySettings,
 } from '../../../../../core/models/store-settings.interface';
+import { PriceTier, ProductPriceTierOverride } from '../../price-tiers/interfaces';
 import { requiresRegisterScopedLookup } from '../utils/register-stock-gate.util';
 import {
   StockSourcingSuggestionQuery,
@@ -142,6 +143,35 @@ export interface Product {
    * con esa presentación ya aplicada, sin preguntarle nada al cajero.
    */
   scanned_price_tier_id?: number | null;
+  /**
+   * La presentación leída con su precio, para venderla sin abrir las listas.
+   * `null` = ya no está activa. Ausente = el servidor aún no la entrega.
+   */
+  scanned_presentation?: ScannedPresentation | null;
+}
+
+/** Datos de precio y empaque que usa el carrito para una presentación. */
+export type PresentationTier = Pick<
+  PriceTier,
+  | 'id'
+  | 'name'
+  | 'discount_percentage'
+  | 'adjustment_type'
+  | 'adjustment_value'
+  | 'amount_scope'
+  | 'is_package_unit'
+  | 'units_per_package'
+>;
+
+export type PresentationOverride = Pick<
+  ProductPriceTierOverride,
+  'price_tier_id' | 'variant_id' | 'override_price' | 'override_units_per_package'
+>;
+
+export interface ScannedPresentation {
+  barcode: string;
+  tier: PresentationTier;
+  overrides: PresentationOverride[];
 }
 
 /** Resultado de buscar un producto por su código de balanza. */
@@ -257,6 +287,8 @@ export interface SearchFilters {
    * order (SERVICE_PLAN_030). Only sent when true.
    */
   exclude_plans?: boolean;
+  /** QUI-1312 — solo estos productos (máx. 1000), con los demás filtros encima. */
+  ids?: number[];
   /**
    * Orden por defecto de la grilla del POS: antepone los productos marcados
    * como destacados (`is_featured`). Sólo se envía en la carga sin búsqueda ni
@@ -521,6 +553,10 @@ export class PosProductService {
 
     if (filters.exclude_plans) {
       query.exclude_plans = 'true';
+    }
+
+    if (filters.ids?.length) {
+      query.ids = filters.ids.join(',');
     }
 
     // Orden por defecto de la grilla (destacados → más vendidos). Se serializa
@@ -940,6 +976,9 @@ export class PosProductService {
         ...(product.scanned_price_tier_id !== undefined && {
           scanned_price_tier_id: product.scanned_price_tier_id ?? null,
         }),
+        ...(product.scanned_presentation !== undefined && {
+          scanned_presentation: product.scanned_presentation ?? null,
+        }),
         // Campos de servicio y reserva
         product_type: product.product_type || 'physical',
         requires_booking: product.requires_booking === true,
@@ -1020,6 +1059,21 @@ export class PosProductService {
     return this.http.get<Product>(`${this.apiUrl}/${id}`).pipe(
       catchError((error: any) => {
         return of(null);
+      }),
+    );
+  }
+
+  /**
+   * El producto como lo entrega el catálogo del POS: precio, impuestos, listas
+   * habilitadas y variantes. `null` si no se pudo leer o llegó sin precio.
+   */
+  getCatalogProductById(id: string): Observable<Product | null> {
+    return this.getProductById(id).pipe(
+      map((response: any) => {
+        const detail = response?.data ?? response;
+        return detail?.id != null && detail.base_price != null
+          ? (this.transformProducts([detail])[0] as Product)
+          : null;
       }),
     );
   }

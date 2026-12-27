@@ -65,6 +65,8 @@ La cantidad no se pierde: si no sale en las tarjetas de estadísticas ni en la p
 | `isLoading` | `boolean` | `false` | Estado de carga del menú |
 | `showOptions` | `boolean` | `true` | Oculta el menú si el listado no tiene filtros ni acciones |
 
+Los filtros se abren siempre en el panel adaptable (`[adaptive]` de `app-options-dropdown`): una, dos o tres columnas según cuántos haya, pantalla completa en celular, chips para quitarlos y búsqueda en las listas largas. Un rango de fechas es UN filtro `date-range` con `calendar: true` (y `withTime: true` si el servidor filtra por hora), no dos filtros `date`.
+
 ## Espacios para contenido propio
 
 Por defecto (entre el buscador y las opciones), `barStart` (a la izquierda del buscador), `barEnd` (después de las opciones) y `barBelow` (línea propia debajo). Dentro de un `@if` deja **un solo** elemento raíz: con más de uno, Angular lo manda al espacio por defecto.

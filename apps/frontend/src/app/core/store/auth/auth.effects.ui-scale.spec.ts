@@ -1,4 +1,5 @@
 import { signal } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { provideMockActions } from '@ngrx/effects/testing';
@@ -14,6 +15,7 @@ import { OnboardingWizardService } from '../../services/onboarding-wizard.servic
 import { PlanIntentRedirectService } from '../../services/plan-intent-redirect.service';
 import { ThemeService } from '../../services/theme.service';
 import { TokenRefreshTimerService } from '../../services/token-refresh-timer.service';
+import { ReadingPreferencesService } from '../../services/reading-preferences.service';
 import { UiScaleService } from '../../services/ui-scale.service';
 import { ConfigFacade } from '../config';
 import { TenantFacade } from '../tenant';
@@ -28,6 +30,7 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
     TestBed.configureTestingModule({
       providers: [
         AuthEffects,
+        provideHttpClient(),
         provideMockActions(() => actions$),
         provideMockStore(),
         { provide: AuthService, useValue: authService },
@@ -71,6 +74,21 @@ describe('AuthEffects — tamaño de la interfaz guardado en la cuenta (QUI-1229
     expect(scale.level()).toBe('large');
     login({ theme_mode: 'dark' });
     expect(scale.level()).toBe('compact');
+    sub.unsubscribe();
+  });
+
+  it('QUI-1395: al iniciar sesión llegan sus listas, hora, contraste y movimiento', () => {
+    const { actions$, effects } = setup();
+    const reading = TestBed.inject(ReadingPreferencesService);
+    const sub = effects.applyThemeEffect$.subscribe();
+    const login = (config: Record<string, unknown>) =>
+      actions$.next({ type: AuthActions.loginSuccess.type, user_settings: { config } } as Action);
+
+    login({ reading: { page_size: 50, density: 'compact' } });
+    expect(reading.preferences().page_size).toBe(50);
+    expect(reading.preferences().density).toBe('compact');
+    login({ preferences: { theme_mode: 'dark' } });
+    expect(reading.isFactory()).toBeTrue();
     sub.unsubscribe();
   });
 

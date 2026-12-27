@@ -12,6 +12,9 @@ import {
   resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
 import type { Prisma } from '@prisma/client';
+import { claimEffectStep } from '../utils/route-effects.util';
+import { stopPaymentLines } from '../utils/stop-payment-breakdown';
+import type { DispatchCodPaymentResult } from '../../orders/order-flow/order-flow.service';
 
 export interface PaymentReceivedInput {
   store_id: number;
@@ -25,6 +28,17 @@ export interface PaymentReceivedInput {
   payment_method: string;
   user_id: number | undefined;
   withholding_breakdown?: { retefuente?: number; reteiva?: number; reteica?: number };
+  /**
+   * Pago ya registrado en la orden por esta parada (QUI-1376). Sin él el
+   * evento sale sin `payment_id` y el puente
+   * `PaymentFromDispatchRouteListener` lo registra.
+   */
+  registered?: Extract<
+    DispatchCodPaymentResult,
+    { already_registered: false }
+  > | null;
+  /** Llave del pago cuando la parada cobró con varios medios. */
+  correlation_key?: string;
 }
 
 export interface RecordedCashMovementEvent {
@@ -39,17 +53,6 @@ export interface RecordedCashMovementEvent {
   user_id: number;
 }
 
-interface RefundInput {
-  store_id: number;
-  route_id: number;
-  stop_id: number;
-  dispatch_note_id: number;
-  sales_order_id: number | null;
-  amount: number;
-  user_id: number | undefined;
-  reason: string;
-}
-
 interface WithholdingInput {
   store_id: number;
   organization_id?: number;
@@ -58,9 +61,14 @@ interface WithholdingInput {
   dispatch_note_id: number;
   customer_id: number;
   sales_order_id: number | null;
+  /** Orden de la remisión: ata la retención a su venta. */
+  order_id?: number | null;
+  /** Lo que se entregó y cobra: sin lo que volvió en la entrega parcial. */
   net_amount: number;
   breakdown: { retefuente?: number; reteiva?: number; reteica?: number };
   user_id: number | undefined;
+  /** Note of the settle where these rows are marked as saved. */
+  history_id?: number;
 }
 
 /**
@@ -202,6 +210,10 @@ export class CashSettlementService {
    *   cash_in/cash_out y trataría un `sale` como retiro; el asiento del
    *   recaudo ya lo genera `payment.received` (igual que POS, que tampoco lo
    *   emite para sus movimientos `sale`).
+   * - `cash_variance`: el recaudo entra por lo esperado, pero al cajón llega lo
+   *   que entregó el conductor. La diferencia sale (faltante) o entra (sobrante)
+   *   en la misma tx: ya se contabiliza con el cierre de la ruta, y sin este
+   *   movimiento el arqueo de la caja la contaba otra vez.
    */
   async recordRouteCloseMovements(
     tx: any,
@@ -211,16 +223,20 @@ export class CashSettlementService {
       route_number: string;
       session_id: number;
       responsible_user_id: number;
+      /** Entregado menos esperado, en efectivo. */
+      cash_variance?: number;
       stops: Array<{
         id: number;
         result?: string | null;
         is_prepaid: boolean;
         payment_method?: string | null;
+        payment_breakdown?: unknown;
         collected_amount?: unknown;
         anticipo_amount?: unknown;
       }>;
     },
   ) {
+    await this.recordRouteCashVariance(tx, input);
     const eligible = input.stops.filter(
       (s) =>
         (s.result === 'delivered' || s.result === 'partial') && !s.is_prepaid,
@@ -239,21 +255,21 @@ export class CashSettlementService {
     const byMethod = new Map<string, { amount: number; stops: number }>();
     for (const s of eligible) {
       if (legacySet.has(`dispatch_route:${input.route_id}:stop:${s.id}`)) continue;
-      const amount = Number(s.collected_amount || 0);
-      if (!(amount > 0)) continue;
-      let method = s.payment_method;
-      if (!method) {
-        // A1/B20: método nulo con cobro > 0 = 'cash' únicamente en el cierre de ruta.
-        this.logger.warn(
-          `Ruta #${input.route_id} parada #${s.id}: cobro ${amount} sin payment_method; se asume 'cash' en el cierre`,
-        );
-        method = 'cash';
+      for (const { method: line_method, amount } of stopPaymentLines(s)) {
+        let method = line_method;
+        if (!method) {
+          // A1/B20: método nulo con cobro > 0 = 'cash' únicamente en el cierre de ruta.
+          this.logger.warn(
+            `Ruta #${input.route_id} parada #${s.id}: cobro ${amount} sin payment_method; se asume 'cash' en el cierre`,
+          );
+          method = 'cash';
+        }
+        if (!shouldRecordCashMovement(method)) continue;
+        const cur = byMethod.get(method) ?? { amount: 0, stops: 0 };
+        cur.amount += amount;
+        cur.stops += 1;
+        byMethod.set(method, cur);
       }
-      if (!shouldRecordCashMovement(method)) continue;
-      const cur = byMethod.get(method) ?? { amount: 0, stops: 0 };
-      cur.amount += amount;
-      cur.stops += 1;
-      byMethod.set(method, cur);
     }
 
     // QUI-893: "Registrar Pagos No Efectivo" off → only the cash total enters
@@ -311,13 +327,56 @@ export class CashSettlementService {
     return created;
   }
 
+  private async recordRouteCashVariance(
+    tx: any,
+    input: {
+      store_id: number;
+      route_id: number;
+      route_number: string;
+      session_id: number;
+      responsible_user_id: number;
+      cash_variance?: number;
+    },
+  ): Promise<void> {
+    const variance = Math.round((input.cash_variance ?? 0) * 100) / 100;
+    if (variance === 0) return;
+    const reference = `dispatch_route:${input.route_id}:close:variance`;
+    const existing = await tx.cash_register_movements.findFirst({
+      where: { store_id: input.store_id, reference },
+      select: { id: true },
+    });
+    if (existing) return;
+    await tx.cash_register_movements.create({
+      data: {
+        session_id: input.session_id,
+        store_id: input.store_id,
+        user_id: input.responsible_user_id,
+        type: variance < 0 ? 'cash_out' : 'cash_in',
+        amount: Math.abs(variance),
+        payment_method: 'cash',
+        reference,
+        notes: `${variance < 0 ? 'Faltante' : 'Sobrante'} de la ruta ${input.route_number}`,
+        source_type: 'dispatch_route_variance',
+        source_id: input.route_id,
+      } as Prisma.cash_register_movementsUncheckedCreateInput,
+    });
+  }
+
   emitCashMovementRecorded(event: RecordedCashMovementEvent | null): void {
     if (event) this.eventEmitter.emit('cash_register.movement', event);
   }
 
   async emitPaymentReceived(
     input: PaymentReceivedInput,
-    _options: { cashMovementHandled?: boolean } = {},
+    options: {
+      cashMovementHandled?: boolean;
+      /** Resolve only when every listener has finished (quick close). */
+      awaitListeners?: boolean;
+      /** Receives the running listeners, to know when they finished. */
+      track?: (work: unknown) => void;
+      /** Sent again after a restart: listeners first look for what they did. */
+      replayed?: boolean;
+    } = {},
   ) {
     // Resolve organization_id from store if missing
     let organization_id = input.organization_id;
@@ -391,8 +450,15 @@ export class CashSettlementService {
       0,
     );
 
-    this.eventEmitter.emit('payment.received', {
-      payment_id: null,
+    // QUI-1376 — con el pago registrado, el evento lleva la venta como la lleva
+    // el POS: base, impuesto por tipo, flete y descuento de lo que se cobró.
+    const registered = input.registered ?? null;
+    const sale = registered?.sale ?? null;
+    // Lo que de verdad saldó la orden: si otro pago llegó primero, es menos.
+    const amount = registered?.amount ?? input.amount;
+
+    const payload = {
+      payment_id: registered?.payment_id ?? null,
       source_type: 'dispatch_route',
       source_id: input.route_id,
       stop_id: input.stop_id,
@@ -401,13 +467,17 @@ export class CashSettlementService {
       order_id: null,
       sales_order_id: input.sales_order_id,
       dispatch_note_id: input.dispatch_note_id,
-      amount: input.amount,
+      ...(registered ? { order_number: registered.order_number } : {}),
+      ...(input.correlation_key
+        ? { correlation_key: input.correlation_key }
+        : {}),
+      amount,
       // With withholding the sale value is cash + retention; without it the
       // payload stays byte-identical to the legacy one.
       subtotal_amount:
         withholdingTotal > 0
-          ? Math.round((input.amount + withholdingTotal) * 100) / 100
-          : input.amount,
+          ? Math.round((amount + withholdingTotal) * 100) / 100
+          : amount,
       tax_amount: 0,
       tax_breakdown: [],
       withholding_breakdown: withholdingLines,
@@ -415,11 +485,20 @@ export class CashSettlementService {
       currency: 'COP',
       payment_method: input.payment_method,
       user_id: input.user_id,
+      ...(sale ?? {}),
       ...(isCreditOrderCollection ? { credit_order_collection: true } : {}),
       ...(accountingOrderId != null
         ? { accounting_order_id: accountingOrderId }
         : {}),
-    });
+      ...(options.replayed ? { replayed: true } : {}),
+    };
+    if (options.awaitListeners) {
+      await this.eventEmitter.emitAsync('payment.received', payload);
+    } else if (options.track && typeof this.eventEmitter.emitAsync === 'function') {
+      options.track(this.eventEmitter.emitAsync('payment.received', payload));
+    } else {
+      this.eventEmitter.emit('payment.received', payload);
+    }
   }
 
   // NOTA: `emitCreditSale` fue eliminado. En ruta DSD no hay venta a crédito:
@@ -428,74 +507,9 @@ export class CashSettlementService {
   // `accounts_receivable` ni emite `credit_sale.created`. El gate de negocio
   // vive en `RouteFlowService.prepareSettle` (DISPATCH_ROUTE_COLLECTION_MISMATCH).
 
-  async emitRefundCompleted(input: RefundInput) {
-    // Change handed back at the door (`change_amount`) is informative only:
-    // `collected_amount` is already net of it (route-flow `settleStop`), so the
-    // driver hands in exactly the collected cash and route close records that
-    // net amount in the settler's session. Writing a cash movement here would
-    // count the change twice, so this method never touches the cash drawer
-    // (QUI-893). It only keeps the refunds row / `refund.completed` trace.
-    if (input.sales_order_id && input.user_id) {
-      try {
-        const refund = await this.prisma.refunds.create({
-          data: {
-            order_id: input.sales_order_id,
-            customer_id: null,
-            amount: input.amount,
-            subtotal_refund: input.amount,
-            tax_refund: 0,
-            shipping_refund: 0,
-            currency: 'COP',
-            reason: input.reason,
-            state: 'completed',
-            refund_method: 'cash_on_route',
-            processed_by_user_id: input.user_id,
-            requested_at: new Date(),
-            processed_at: new Date(),
-          },
-        });
-        this.eventEmitter.emit('refund.completed', {
-          refund_id: refund.id,
-          source_type: 'dispatch_route_change',
-          source_id: input.stop_id,
-          route_id: input.route_id,
-          dispatch_note_id: input.dispatch_note_id,
-          store_id: input.store_id,
-          amount: input.amount,
-          subtotal: input.amount,
-          tax: 0,
-          tax_amount: 0,
-          tax_breakdown: [],
-          shipping: 0,
-          is_full_refund: false,
-          user_id: input.user_id,
-        });
-        return refund;
-      } catch (err) {
-        this.logger.warn(
-          `[emitRefundCompleted] Could not persist refund row, emitting event only: ${(err as Error).message}`,
-        );
-      }
-    } else {
-      // No sales_order_id — still emit for accounting to record the change.
-      this.eventEmitter.emit('refund.completed', {
-        source_type: 'dispatch_route_change',
-        source_id: input.stop_id,
-        route_id: input.route_id,
-        dispatch_note_id: input.dispatch_note_id,
-        store_id: input.store_id,
-        amount: input.amount,
-        subtotal: input.amount,
-        tax: 0,
-        tax_amount: 0,
-        tax_breakdown: [],
-        shipping: 0,
-        is_full_refund: false,
-        user_id: input.user_id,
-      });
-    }
-    return null;
-  }
+  // NOTA (QUI-1376): `change_amount` (vueltas) es informativo. Lo recaudado ya
+  // viene neto, así que no es una devolución: no crea `refunds` ni emite
+  // `refund.completed`.
 
   /**
    * Persists withholding SUFFERED by the store when a withholding-agent customer
@@ -547,6 +561,7 @@ export class CashSettlementService {
       'reteica',
     ];
     const created: Array<{ id: number; withholding_type: string; amount: number }> = [];
+    const rows: Prisma.withholding_calculationsUncheckedCreateInput[] = [];
 
     for (const type of types) {
       const amount = Number(input.breakdown?.[type] || 0);
@@ -568,23 +583,44 @@ export class CashSettlementService {
         continue;
       }
 
-      const row = await this.prisma.withholding_calculations.create({
-        data: {
-          organization_id,
-          store_id: input.store_id,
-          customer_id: input.customer_id,
-          concept_id: concept.id,
-          role: 'suffered',
-          counterparty_type: 'customer',
-          withholding_type: type,
-          base_amount: base,
-          withholding_rate: amount / base,
-          withholding_amount: amount,
-          uvt_value_used: 0,
-          year,
-        },
+      rows.push({
+        organization_id,
+        store_id: input.store_id,
+        customer_id: input.customer_id,
+        ...(input.order_id != null ? { order_id: input.order_id } : {}),
+        concept_id: concept.id,
+        role: 'suffered',
+        counterparty_type: 'customer',
+        withholding_type: type,
+        base_amount: base,
+        withholding_rate: amount / base,
+        withholding_amount: amount,
+        uvt_value_used: 0,
+        year,
       });
-      created.push({ id: row.id, withholding_type: type, amount });
+    }
+
+    const write = async (
+      client: Pick<Prisma.TransactionClient, 'withholding_calculations'>,
+    ) => {
+      for (const data of rows) {
+        const row = await client.withholding_calculations.create({ data });
+        created.push({
+          id: row.id,
+          withholding_type: String(data.withholding_type),
+          amount: Number(data.withholding_amount),
+        });
+      }
+    };
+    const { history_id } = input;
+    if (rows.length > 0 && history_id != null) {
+      // The rows and the note that they exist are saved together: finishing the
+      // settle after a restart does not repeat them.
+      await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        if (await claimEffectStep(tx, history_id, 'withholding')) await write(tx);
+      });
+    } else {
+      await write(this.prisma);
     }
 
     if (created.length) {

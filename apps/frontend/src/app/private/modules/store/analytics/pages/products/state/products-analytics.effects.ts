@@ -16,6 +16,8 @@ import {
   selectSortOrder,
 } from './products-analytics.selectors';
 import { ProductsAnalyticsQueryDto } from '../../../interfaces/products-analytics.interface';
+import { DateRangeSyncService } from '../../../../shared/services/date-range-sync.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
 
 @Injectable()
 export class ProductsAnalyticsEffects {
@@ -23,6 +25,8 @@ export class ProductsAnalyticsEffects {
   private store = inject(Store);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
+  private dateRangeSync = inject(DateRangeSyncService);
+  private downloads = inject(ReportDownloadService);
 
   loadSummary$ = createEffect(() =>
     this.actions$.pipe(
@@ -130,6 +134,16 @@ export class ProductsAnalyticsEffects {
     ),
   );
 
+  /** El período elegido aquí sigue puesto en las demás vistas del módulo. */
+  shareRange$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(ProductsActions.setDateRange),
+        tap(({ dateRange }) => this.dateRangeSync.setDateRange(dateRange)),
+      ),
+    { dispatch: false },
+  );
+
   filterChanged$ = createEffect(() =>
     this.actions$.pipe(
       ofType(ProductsActions.setDateRange, ProductsActions.setGranularity),
@@ -173,23 +187,12 @@ export class ProductsAnalyticsEffects {
       withLatestFrom(this.store.select(selectDateRange)),
       mergeMap(([, dateRange]) => {
         const query: ProductsAnalyticsQueryDto = { date_range: dateRange };
-        return this.analyticsService.exportProductsAnalytics(query).pipe(
-          tap((blob) => {
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `productos_${new Date().toISOString().split('T')[0]}.xlsx`;
-            a.click();
-            window.URL.revokeObjectURL(url);
-            this.toastService.success('Reporte exportado correctamente');
-          }),
-          map(() => ProductsActions.exportProductsReportSuccess()),
-          catchError((error) =>
-            of(ProductsActions.exportProductsReportFailure({
-              error: error.error?.message || error.message || 'Error al exportar el reporte',
-            })),
-          ),
-        );
+        return this.downloads
+          .file(this.analyticsService.exportReport('products', query), {
+            base: 'productos',
+            range: dateRange,
+          })
+          .pipe(map(() => ProductsActions.exportProductsReportSuccess()));
       }),
     ),
   );
@@ -202,7 +205,6 @@ export class ProductsAnalyticsEffects {
           ProductsActions.loadTopSellersFailure,
           ProductsActions.loadProductsTrendsFailure,
           ProductsActions.loadProductsTableFailure,
-          ProductsActions.exportProductsReportFailure,
         ),
         tap(({ error }) => this.toastService.error(error)),
       ),

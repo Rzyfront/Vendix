@@ -171,6 +171,9 @@ export class CurrencyInputDirective implements ControlValueAccessor {
     // Allow Ctrl/Cmd shortcuts (copy, paste, select all, cut, undo, redo)
     if (event.ctrlKey || event.metaKey) return;
 
+    // Teclas de función: son atajos de la pantalla o del navegador, no texto.
+    if (/^F\d{1,2}$/.test(event.key)) return;
+
     // Allow digits
     if (event.key >= '0' && event.key <= '9') return;
 

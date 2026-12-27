@@ -126,6 +126,33 @@ describe('crm-segments.tools · segmentos CRM', () => {
     }
   });
 
+  describe('listas acotadas', () => {
+    it('list_crm_segments corta y dice el total real', async () => {
+      const { byName } = buildTools();
+      const out = await run(byName.list_crm_segments, { limit: 1 });
+      expect(out.data.segments).toHaveLength(1);
+      expect(out.data.total).toBe(2);
+      expect(out.data.has_more).toBe(true);
+    });
+
+    it('get_crm_segment_members no entrega correo ni teléfono sin detail', async () => {
+      const { byName, deps } = buildTools();
+      deps.crmSegmentsService.customers.mockResolvedValue({
+        data: [{ id: 1, first_name: 'Ana', email: 'a@x.co', phone: '300' }],
+        meta: { total: 30, page: 1, limit: 25, totalPages: 2 },
+      });
+      const brief = await run(byName.get_crm_segment_members, { segment_id: 5 });
+      expect(JSON.stringify(brief)).not.toMatch(/a@x\.co|"phone"/);
+      expect(brief.data).toMatchObject({ total: 30, has_more: true });
+
+      const full = await run(byName.get_crm_segment_members, {
+        segment_id: 5,
+        detail: true,
+      });
+      expect(full.data.customers[0]).toMatchObject({ email: 'a@x.co', phone: '300' });
+    });
+  });
+
   describe('find_customers_by_criteria', () => {
     it('devuelve ids con tope y bandera truncated', async () => {
       const ids = Array.from(

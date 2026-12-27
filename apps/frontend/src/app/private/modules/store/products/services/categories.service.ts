@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
+import { uploadCompressed } from '../../../../../shared/utils/compress-image';
 import { environment } from '../../../../../../environments/environment';
 
 interface ApiResponse<T> {
@@ -178,17 +179,19 @@ export class CategoriesService {
   }
 
   uploadCategoryImage(file: File): Observable<CategoryImageUploadResponse> {
-    const formData = new FormData();
-    formData.append('file', file);
+    return uploadCompressed(file, 'photo', (light) => {
+      const formData = new FormData();
+      formData.append('file', light);
 
-    return this.http
-      .post<
-        ApiResponse<CategoryImageUploadResponse>
-      >(`${this.apiUrl}/store/categories/upload-image`, formData)
-      .pipe(
-        map((response) => response.data),
-        catchError(this.handleError),
-      );
+      return this.http
+        .post<
+          ApiResponse<CategoryImageUploadResponse>
+        >(`${this.apiUrl}/store/categories/upload-image`, formData)
+        .pipe(
+          map((response) => response.data),
+          catchError(this.handleError),
+        );
+    });
   }
 
   toggleCategoryState(

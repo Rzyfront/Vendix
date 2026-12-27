@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma, store_subscription_state_enum } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { changeUserConfig } from '@common/utils/user-config.util';
 
 /** The plan chosen on the landing is remembered for 7 days. */
 export const INTENDED_PLAN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -162,38 +163,20 @@ export class IntendedPlanService {
       throw new BadRequestException('El plan elegido no está disponible');
     }
     input = { ...input, plan: code };
-    const row = await this.prisma.user_settings.findUnique({
-      where: { user_id: userId },
-    });
-    const config = ((row?.config as Record<string, any>) ?? {}) as Record<
-      string,
-      any
-    >;
     const next = buildIntendedPlan(input);
-    const prev = config.intended_plan;
-    if (
-      prev &&
-      isFresh(prev, new Date()) &&
-      prev.plan === next.plan &&
-      (prev.billing_cycle ?? null) === next.billing_cycle
-    ) {
-      next.chosen_at = prev.chosen_at;
-      next.reminder_sent_at = prev.reminder_sent_at ?? null;
-    }
-    const merged = {
-      ...config,
-      intended_plan: next,
-    } as unknown as Prisma.InputJsonValue;
-    if (row) {
-      await this.prisma.user_settings.update({
-        where: { user_id: userId },
-        data: { config: merged },
-      });
-    } else {
-      await this.prisma.user_settings.create({
-        data: { user_id: userId, config: merged },
-      });
-    }
+    await changeUserConfig(this.prisma, userId, (config) => {
+      const prev = config.intended_plan;
+      if (
+        prev &&
+        isFresh(prev, new Date()) &&
+        prev.plan === next.plan &&
+        (prev.billing_cycle ?? null) === next.billing_cycle
+      ) {
+        next.chosen_at = prev.chosen_at;
+        next.reminder_sent_at = prev.reminder_sent_at ?? null;
+      }
+      return { ...config, intended_plan: next };
+    });
     return next;
   }
 
@@ -230,16 +213,9 @@ export class IntendedPlanService {
   }
 
   async clear(userId: number): Promise<void> {
-    const row = await this.prisma.user_settings.findUnique({
-      where: { user_id: userId },
-    });
-    const config = (row?.config as Record<string, any>) ?? {};
-    if (!('intended_plan' in config)) return;
-    const { intended_plan: _drop, ...rest } = config;
-    await this.prisma.user_settings.update({
-      where: { user_id: userId },
-      data: { config: rest as Prisma.InputJsonValue },
-    });
+    await changeUserConfig(this.prisma, userId, ({ intended_plan, ...rest }) =>
+      intended_plan === undefined ? null : rest,
+    );
   }
   /**
    * S8: stores the owner can buy a plan for, the last used one

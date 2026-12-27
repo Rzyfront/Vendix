@@ -12,7 +12,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import type { ItemListCardConfig } from '../../../../../../shared/components';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { SuperadminTenantApiService } from '../../services/superadmin-tenant-api.service';
 import { TenantContextStore } from '../../state/tenant-context.store';
 import {
@@ -165,7 +165,7 @@ export class TenantStoresComponent implements OnInit {
         subscription_key: state ? (SUBSCRIPTION_BADGE[state] ?? 'pending') : 'pending',
         subscription_text: state ? (SUBSCRIPTION_STATE_LABEL[state] ?? state) : 'Sin plan',
         cutoff_text: s.subscription?.current_period_end
-          ? formatStoreDateTime(s.subscription.current_period_end, 'America/Bogota')
+          ? formatPanelDateTime(s.subscription.current_period_end, 'America/Bogota')
           : '—',
         dian_text: dianSummary(s.dian),
       };

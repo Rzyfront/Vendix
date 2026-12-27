@@ -7,7 +7,11 @@ import {
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { StockLevelManager } from './stock-level-manager.service';
-import { SellableStockAllocator } from './sellable-stock-allocator.service';
+import {
+  SellableStockAllocator,
+  type SellableStockLevel,
+} from './sellable-stock-allocator.service';
+import { stockBatchOf } from '../helpers/stock-batch.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 
 /**
@@ -595,6 +599,15 @@ export class StockValidatorService {
           )
         : null;
 
+    const together =
+      stockBatchOf(opts.tx) && opts.consumeLocationId == null
+        ? await this.readAvailabilityTogether(
+            products,
+            opts,
+            restrictedLocationIds,
+          )
+        : null;
+
     for (const entry of aggregates.values()) {
       const product = productById.get(entry.product_id);
       // No podemos validar un producto que no existe; ese error es de otra
@@ -612,8 +625,10 @@ export class StockValidatorService {
 
       // QUI-1013: an exact consumption location is honoured even when it is
       // not sellable (`includeLocationIds` + `restrictToLocationIds` = only it).
-      const levels =
-        opts.consumeLocationId != null
+      const identity = `${entry.product_id}-${entry.product_variant_id ?? 'null'}`;
+      const levels = together
+        ? (together.levels.get(identity) ?? [])
+        : opts.consumeLocationId != null
           ? await this.sellableStockAllocator.getSellableLevels(
               product.store_id,
               entry.product_id,
@@ -640,7 +655,9 @@ export class StockValidatorService {
         0,
       );
 
-      if (opts.kind === 'product' && opts.orderId != null) {
+      if (together) {
+        available += together.ownReserved.get(identity) ?? 0;
+      } else if (opts.kind === 'product' && opts.orderId != null) {
         const ownReservation = await db.stock_reservations.aggregate({
           where: {
             reserved_for_type: 'order',
@@ -677,6 +694,60 @@ export class StockValidatorService {
     }
 
     return insufficient;
+  }
+
+  /** Saldos vendibles y reservas propias de todas las líneas, en dos consultas. */
+  private async readAvailabilityTogether(
+    products: Array<{ id: number; store_id: number }>,
+    opts: {
+      orderId?: number;
+      tx?: Prisma.TransactionClient;
+      kind: 'product' | 'ingredient';
+    },
+    restrictedLocationIds: number[] | null,
+  ): Promise<{
+    levels: Map<string, SellableStockLevel[]>;
+    ownReserved: Map<string, number>;
+  }> {
+    const idsByStore = new Map<number, number[]>();
+    for (const product of products) {
+      const ids = idsByStore.get(product.store_id) ?? [];
+      ids.push(product.id);
+      idsByStore.set(product.store_id, ids);
+    }
+    const levels = new Map<string, SellableStockLevel[]>();
+    for (const [storeId, ids] of idsByStore) {
+      const own = await this.sellableStockAllocator.getSellableLevelsByIdentity(
+        storeId,
+        ids,
+        opts.tx,
+      );
+      for (const [identity, rows] of own) levels.set(identity, rows);
+    }
+
+    const ownReserved = new Map<string, number>();
+    if (opts.kind === 'product' && opts.orderId != null) {
+      const db: any = opts.tx ?? this.prisma;
+      const rows = await db.stock_reservations.findMany({
+        where: {
+          reserved_for_type: 'order',
+          reserved_for_id: opts.orderId,
+          status: 'active',
+          ...(restrictedLocationIds && {
+            location_id: { in: restrictedLocationIds },
+          }),
+        },
+        select: { product_id: true, product_variant_id: true, quantity: true },
+      });
+      for (const row of rows) {
+        const identity = `${row.product_id}-${row.product_variant_id ?? 'null'}`;
+        ownReserved.set(
+          identity,
+          (ownReserved.get(identity) ?? 0) + Number(row.quantity ?? 0),
+        );
+      }
+    }
+    return { levels, ownReserved };
   }
 
   private buildProductInsufficientMessage(

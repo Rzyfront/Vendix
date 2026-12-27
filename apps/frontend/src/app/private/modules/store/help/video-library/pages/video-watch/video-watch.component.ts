@@ -19,6 +19,7 @@ import { Video, TimestampBookmark } from '../../models/video.model';
 import { VideoPlayerComponent } from '../../components/video-player/video-player.component';
 import { VideoCardComponent } from '../../components/video-card/video-card.component';
 import { VideoShareModalComponent } from '../../components/video-share-modal/video-share-modal.component';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-video-watch',
@@ -35,13 +36,14 @@ import { VideoShareModalComponent } from '../../components/video-share-modal/vid
   template: `
     <div class="max-w-7xl mx-auto p-3 sm:p-4 md:p-6 w-full">
       <!-- Back to Feed link -->
-      <a
-        routerLink="/admin/help/videos"
+      <button
+        type="button"
+        (click)="panelHistory.back('/admin/help/videos')"
         class="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 mb-4 transition-colors cursor-pointer"
       >
         <app-icon name="arrow-left" [size]="14"></app-icon>
-        <span>Volver a la biblioteca</span>
-      </a>
+        <span>Volver</span>
+      </button>
 
       @if (isLoading()) {
         <div class="flex justify-center items-center py-32">
@@ -196,6 +198,7 @@ import { VideoShareModalComponent } from '../../components/video-share-modal/vid
   `,
 })
 export class VideoWatchComponent implements OnInit {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
   private videoService = inject(VideoLibraryService);
   private breadcrumbService = inject(BreadcrumbService);

@@ -45,7 +45,8 @@ describe('SettingsService — aviso al cambiar el NIT con la DIAN activa (C7e)',
       },
       $transaction: jest.fn(async (fn: any) =>
         fn({
-          store_settings: { upsert: jest.fn().mockResolvedValue({}) },
+          $queryRaw: jest.fn(),
+          store_settings: { findUnique: prisma.store_settings.findUnique, upsert: jest.fn().mockResolvedValue({}) },
           stores: { update: txStoresUpdate },
         }),
       ),

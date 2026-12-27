@@ -26,6 +26,7 @@ import {
   IcaStoreStatus,
   OrgIcaService,
 } from './services/org-ica.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 
@@ -310,7 +311,7 @@ export class OrgIcaComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly pageSize = PAGE_SIZE;
+  readonly pageSize = initialPageSize(PAGE_SIZE);
 
   /** F7-R19: ICA declaration by municipality with per-store detail. */
   readonly periodOptions = buildPeriodOptions(new Date().getUTCFullYear());
@@ -540,7 +541,7 @@ export class OrgIcaComponent {
     return this.service
       .getRates({
         page: this.page(),
-        limit: PAGE_SIZE,
+        limit: this.pageSize,
         search: this.searchTerm().trim() || undefined,
       })
       .pipe(

@@ -1,8 +1,8 @@
-import { Component, inject, input } from '@angular/core';
+import { Component, computed, inject, input } from '@angular/core';
 
 // Import shared components
 import { StatsComponent } from '../../../../../../shared/components/index';
-import { ExtendedOrderStats } from '../../interfaces/order.interface';
+import { OrderStats } from '../../interfaces/order.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 
 @Component({
@@ -15,7 +15,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 export class OrderStatsComponent {
   private currencyService = inject(CurrencyFormatService);
 
-  readonly stats = input<ExtendedOrderStats>({
+  readonly stats = input<OrderStats>({
     total_orders: 0,
     total_revenue: 0,
     pending_orders: 0,
@@ -23,10 +23,6 @@ export class OrderStatsComponent {
     cancelled_orders: 0,
     refunded_orders: 0,
     average_order_value: 0,
-    ordersGrowthRate: 0,
-    pendingGrowthRate: 0,
-    completedGrowthRate: 0,
-    revenueGrowthRate: 0,
   });
 
   constructor() {
@@ -52,16 +48,10 @@ export class OrderStatsComponent {
     return this.currencyService.formatCompactStat(value);
   }
 
-  // Calcular porcentaje de crecimiento
-  getGrowthPercentage(growthRate: number): string {
-    const sign = growthRate >= 0 ? '+' : '';
-    return `${sign}${growthRate.toFixed(1)}%`;
-  }
-
-  // Determinar clase CSS según el crecimiento
-  getGrowthClass(growthRate: number): string {
-    if (growthRate > 0) return 'text-green-600';
-    if (growthRate < 0) return 'text-red-600';
-    return 'text-gray-600';
-  }
+  /** Órdenes creadas este mes contra el mismo tramo del mes anterior; vacío sin base. */
+  readonly ordersGrowthText = computed<string | undefined>(() => {
+    const rate = this.stats().orders_growth_rate;
+    if (rate == null) return undefined;
+    return `${rate >= 0 ? '+' : ''}${rate.toFixed(1)}% vs mes ant.`;
+  });
 }

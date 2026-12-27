@@ -64,7 +64,7 @@ export function createVexDesignTools({
         response: JSON.stringify(
           buildToolErrorEnvelope(
             toolName,
-            'No hay tienda activa en el contexto del request.',
+            'No hay una tienda activa en esta sesión.',
             'Vuelve a abrir el editor desde tu tienda e inténtalo de nuevo.',
           ),
         ),
@@ -84,7 +84,7 @@ export function createVexDesignTools({
           buildToolErrorEnvelope(
             toolName,
             'Falta la conversación activa del editor de diseño.',
-            'Usa esta herramienta únicamente dentro del chat lateral del editor de apps.',
+            'Esto se hace en el chat lateral del editor de apps: ábrelo allí.',
           ),
         ),
       };
@@ -121,7 +121,7 @@ export function createVexDesignTools({
       version: '1',
       requiredPermissions: ['store:apps:manage', 'store:settings:update'],
       description:
-        'PROPONE cambiar el logo de la TIENDA EN LÍNEA (el que ven los visitantes en el inicio de la tienda) por una imagen de la galería de ESTA tienda. No aplica nada: el dueño lo confirma con un botón en el chat. Úsala solo si piden el logo de la tienda; para el logo de una página usa set_brand.',
+        'Propone cambiar el logo de la tienda en línea (el que ven los visitantes en el inicio) por una imagen de la galería de esta tienda; no lo aplica. Úsala para «pon esta foto como logo de la tienda». No la uses para el logo de una página (vex_design_patch, operación set_brand). Requiere el chat de diseño del editor con una app abierta y el media_id de una imagen de la galería (vex_design_read). El dueño confirma con un botón en el chat. Devuelve la propuesta, aún pendiente.',
       parameters: {
         type: 'object',
         properties: {
@@ -150,7 +150,7 @@ export function createVexDesignTools({
             buildToolErrorEnvelope(
               'vex_design_propose_store_logo',
               result.error,
-              'Usa un media_id de la galería de esta tienda.',
+              'Toma un media_id de la galería con vex_design_read, dentro del chat del editor.',
             ),
           );
         }
@@ -172,7 +172,7 @@ export function createVexDesignTools({
       readOnly: true,
       requiredPermissions: ['store:apps:manage'],
       description:
-        'Devuelve el borrador actual de la app abierta en el constructor: bloques con id, tipo, enabled, props relevantes, tokens de tema e imágenes disponibles en la galería de la tienda.',
+        'Muestra el borrador de la página abierta en el editor. Úsala para «qué secciones tiene la página» o antes de cambiar algo. No la uses para cambiar nada (vex_design_patch) ni para deshacer (vex_design_discard). Requiere el chat de diseño del editor con una app abierta. Devuelve los bloques con id, tipo, si están visibles y sus propiedades, el tema, cuántos cambios se pueden deshacer y hasta 20 imágenes recientes de la galería.',
       parameters: {
         type: 'object',
         properties: {
@@ -220,7 +220,7 @@ export function createVexDesignTools({
       version: '1',
       requiredPermissions: ['store:apps:manage'],
       description:
-        'Aplica UNA sola operación validada al borrador de la app abierta (nunca guarda ni publica) y devuelve el documento resultante + un resumen legible. Operaciones: set_theme (tokens cerrados de tema), set_block_prop (solo props del catálogo del bloque o "hero"), set_block_media (imagen de la galería por media_id entero, nunca URL externa), add_block, remove_block, reorder_blocks, apply_preset (presets por industria) y set_brand (logo de la página pública con un media_id de la galería y/o colores #RRGGBB de la marca de la página; no cambia el logo del panel ni los Ajustes de la tienda). Los enlaces de video (video_url) y de publicación (link_url de testimonios) sí se escriben con set_block_prop como URL https. En la landing (app_kind=landing) el borrador son secciones con id real (sin portada virtual): se muestran u ocultan con set_block_prop prop="hidden", el logo se asigna con set_block_media block_id="theme" prop="logo_url", set_theme usa las claves de la landing, y apply_preset y set_brand no existen.',
+        'Cambia una sola cosa en el borrador de la página abierta; nunca guarda ni publica. Úsala para «cambia el color principal» o «quita la sección de testimonios». No la uses para ver qué hay (vex_design_read), deshacer (vex_design_discard) ni cambiar el logo de la tienda en línea (vex_design_propose_store_logo). Requiere el chat de diseño del editor con una app abierta. Operaciones: set_theme (solo los valores de tema permitidos), set_block_prop (solo propiedades del catálogo del bloque o de "hero"), set_block_media (imagen de la galería por media_id entero, nunca una URL externa), add_block, remove_block, reorder_blocks, apply_preset (diseños por industria) y set_brand (logo de la página pública con un media_id de la galería y/o colores #RRGGBB de la marca de la página; no cambia el logo del panel ni los Ajustes de la tienda). Los enlaces de video (video_url) y de publicación (link_url de testimonios) sí se escriben con set_block_prop como URL https. En la landing (app_kind=landing) las secciones tienen id real (sin portada virtual), se muestran u ocultan con set_block_prop prop="hidden", el logo se asigna con set_block_media block_id="theme" prop="logo_url", set_theme usa las claves de la landing, y apply_preset y set_brand no existen. Devuelve el resumen del cambio y el borrador resultante.',
       parameters: {
         type: 'object',
         properties: {
@@ -238,7 +238,7 @@ export function createVexDesignTools({
           tokens: {
             type: 'object',
             description:
-              'Solo para set_theme: objeto con tokens cerrados de tema (ej. surface_color, text_color, primary_color, heading_font, radius). Usa null para limpiar un token.',
+              'Solo para set_theme: objeto con valores de tema permitidos (ej. surface_color, text_color, primary_color, heading_font, radius). Usa null para limpiar uno.',
           },
           block_id: {
             type: 'string',
@@ -271,15 +271,15 @@ export function createVexDesignTools({
           },
           position: {
             type: 'number',
-            description: 'Opcional en add_block: posición 0-based donde insertar.',
+            description: 'Opcional en add_block: posición donde insertar (la primera es 0).',
           },
           id: {
             type: 'string',
-            description: 'Opcional en add_block: id slug del nuevo bloque.',
+            description: 'Opcional en add_block: id del nuevo bloque (minúsculas y guiones).',
           },
           enabled: {
             type: 'boolean',
-            description: 'Opcional en add_block: si inicia visible (default true).',
+            description: 'Opcional en add_block: si inicia visible (por defecto true).',
           },
           props: {
             type: 'object',
@@ -369,7 +369,7 @@ export function createVexDesignTools({
       version: '1',
       requiredPermissions: ['store:apps:manage'],
       description:
-        'Descarta el último cambio aplicado al borrador de la app abierta (deshacer del borrador, nunca afecta la versión publicada).',
+        'Deshace el último cambio del borrador; nunca afecta la versión publicada. Úsala para «deshaz eso» o «déjalo como antes del último cambio». No la uses para cambiar algo puntual (vex_design_patch) ni para ver el borrador (vex_design_read). Requiere el chat de diseño del editor y al menos un cambio hecho. Devuelve qué se deshizo y el borrador resultante.',
       parameters: {
         type: 'object',
         properties: {
@@ -402,7 +402,7 @@ export function createVexDesignTools({
             buildToolErrorEnvelope(
               'vex_design_discard',
               result.error,
-              'No había cambios por deshacer en esta conversación.',
+              'Mira cómo está el borrador con vex_design_read; desde ahí se cambia con vex_design_patch.',
             ),
           );
         }

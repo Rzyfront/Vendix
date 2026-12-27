@@ -17,6 +17,7 @@ import type {
 } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Conciliación de las cuentas de inventario (Mapeos) vs inventario (C5, Ola 3) — papel de trabajo de
@@ -317,7 +318,7 @@ export class InventoryReconciliationComponent {
     {
       key: 'snapshot_at',
       label: 'Snapshot usado',
-      transform: (v) => (v ? new Date(v).toLocaleString() : '-'),
+      transform: (v) => (v ? new Date(v).toLocaleString(undefined, panelHour()) : '-'),
     },
     {
       key: 'quantity_on_hand',

@@ -39,6 +39,11 @@ describe('OrdersService — contrato titular (BE-2)', () => {
     // QUI-1284 — findOne: abonos de Cartera sin `payment_id`.
     ar_payments: { findMany: jest.fn(async () => []) },
     users: { findMany: jest.fn(async () => []) },
+    // QUI-1012 — findOne: rastro de entrega de una venta cerrada sin programar.
+    withoutScope: () => ({
+      order_events: { findMany: async () => [], count: async () => 0 },
+      kitchen_ticket_items: { count: async () => 0 },
+    }),
   };
   const orderFlow = { forceOrderState: jest.fn(), cancelOrder: jest.fn() };
   const invoicing = { update: jest.fn() };
@@ -367,19 +372,16 @@ describe('OrdersService — contrato titular (BE-2)', () => {
       expect(prisma.orders.update).toHaveBeenCalled();
     });
 
-    it('cambio solo de alias no consulta la guarda (findOne siempre resuelve sus dos lecturas de invoices)', async () => {
+    it('cambio solo de alias no consulta la guarda (findOne lee las facturas una sola vez)', async () => {
       prisma.orders.findFirst.mockResolvedValue({ ...draftOrder });
       prisma.orders.update.mockResolvedValue({
         ...draftOrder,
         customer_alias: 'Mesa 5',
       });
       await service.update(924, { customer_alias: 'Mesa 5' } as any);
-      // findOne() siempre resuelve `hasIssuedSalesInvoice` (solo
-      // sales_invoice, para available_actions) y `active_sales_invoice`
-      // (los tres tipos, para el pre-chequeo de titular): 2 lecturas. La
-      // guarda de titular no corre para alias, así que no hay una tercera
-      // lectura ni propagación.
-      expect(prisma.invoices.findFirst).toHaveBeenCalledTimes(2);
+      // La guarda usa `findFirst`; findOne() resuelve todo con una lectura.
+      expect(prisma.invoices.findFirst).not.toHaveBeenCalled();
+      expect(prisma.invoices.findMany).toHaveBeenCalledTimes(1);
       expect(invoicing.update).not.toHaveBeenCalled();
       expect(prisma.orders.update).toHaveBeenCalled();
     });
@@ -460,16 +462,22 @@ describe('OrdersService — contrato titular (BE-2)', () => {
   });
 
   describe('findOne — active_sales_invoice (release-854 paso 2)', () => {
+    const invoice = (over: Record<string, unknown>) => ({
+      invoice_type: 'sales_invoice',
+      status: 'accepted',
+      customer_id: 12,
+      financial_account_id: null,
+      ...over,
+    });
     it('NC como última factura + sales_invoice aceptada → active_sales_invoice.status === accepted', async () => {
       prisma.orders.findFirst.mockResolvedValue({
         ...draftOrder,
         invoices: [{ id: 90, invoice_type: 'credit_note', status: 'accepted' }],
       });
-      prisma.invoices.findFirst.mockResolvedValue({
-        id: 77,
-        status: 'accepted',
-        customer_id: 12,
-      });
+      prisma.invoices.findMany.mockResolvedValue([
+        invoice({ id: 90, invoice_type: 'credit_note' }),
+        invoice({ id: 77 }),
+      ]);
 
       const result = await service.findOne(924);
 
@@ -478,41 +486,46 @@ describe('OrdersService — contrato titular (BE-2)', () => {
         status: 'accepted',
         fully_reversed: false,
       });
-      // Dos lecturas separadas de `invoices.findFirst`: una acotada a
-      // `sales_invoice` (alimenta `hasIssuedSalesInvoice`/
-      // `available_actions`, espejo de
-      // `findBlockingSalesInvoiceForPaymentCancel`) y otra ampliada a los
-      // tres tipos de documento electrónico (alimenta `active_sales_invoice`
-      // / la guarda de titular).
-      expect(prisma.invoices.findFirst).toHaveBeenCalledWith(
+      // QUI-1396: una sola lectura, con todas las facturas vigentes de la orden.
+      expect(prisma.invoices.findFirst).not.toHaveBeenCalled();
+      expect(prisma.invoices.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.invoices.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: expect.objectContaining({
-            order_id: 924,
-            invoice_type: 'sales_invoice',
-            status: { notIn: ['voided', 'cancelled'] },
-          }),
-        }),
-      );
-      expect(prisma.invoices.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: expect.objectContaining({
-            order_id: 924,
-            invoice_type: {
-              in: ['sales_invoice', 'export_invoice', 'pos_equivalent_document'],
-            },
-            status: { notIn: ['voided', 'cancelled'] },
-          }),
+          where: { order_id: 924, status: { notIn: ['voided', 'cancelled'] } },
+          orderBy: { id: 'desc' },
         }),
       );
     });
 
+    it.each(['export_invoice', 'pos_equivalent_document'])(
+      '%s vigente cuenta como titular; la más reciente gana',
+      async (invoice_type) => {
+        prisma.orders.findFirst.mockResolvedValue({ ...draftOrder });
+        prisma.invoices.findMany.mockResolvedValue([
+          invoice({ id: 80, invoice_type, status: 'sent' }),
+          invoice({ id: 77 }),
+        ]);
+        const result = await service.findOne(924);
+        expect(result.active_sales_invoice).toMatchObject({ id: 80, status: 'sent' });
+      },
+    );
+
+    it('la factura de una cuenta dividida no es el titular', async () => {
+      prisma.orders.findFirst.mockResolvedValue({ ...draftOrder });
+      prisma.invoices.findMany.mockResolvedValue([
+        invoice({ id: 81, financial_account_id: 5 }),
+      ]);
+      const result = await service.findOne(924);
+      expect(result.active_sales_invoice).toBeNull();
+      expect(result.account_invoices).toHaveLength(1);
+    });
+
     it('factura accepted revertida por completo → fully_reversed true (la fila se conserva)', async () => {
       prisma.orders.findFirst.mockResolvedValue({ ...draftOrder });
-      prisma.invoices.findFirst.mockResolvedValue({
-        id: 77,
-        status: 'accepted',
-        customer_id: 12,
-      });
+      prisma.invoices.findMany.mockResolvedValue([
+        invoice({ id: 90, invoice_type: 'credit_note' }),
+        invoice({ id: 77 }),
+      ]);
       creditBalance.isFullyReversedByAcceptedNotes.mockResolvedValue(true);
       const result = await service.findOne(924);
       expect(result.active_sales_invoice).toEqual({

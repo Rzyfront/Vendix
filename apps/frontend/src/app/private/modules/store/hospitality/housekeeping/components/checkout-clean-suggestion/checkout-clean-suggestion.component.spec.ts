@@ -89,7 +89,7 @@ describe('CheckoutCleanSuggestionComponent — limpieza sugerida al check-out', 
   it('pone primero al personal del rol de limpieza en la lista recomendada', () => {
     const options = component.staffOptions();
     expect(options.map((o) => o.value)).toEqual([2, 1, 0]);
-    // The role is named as in Configuración › Usuarios (hospitality glossary).
+    // The role is named as in Configuración → Equipo y acceso (hospitality glossary).
     expect(options[0].label).toBe(`Luz Gómez · ${HOSPITALITY_TERMS.housekeeper}`);
     expect(options[0].description).toContain('Recomendada');
     expect(options[1].description).toContain('Otro personal');
@@ -148,7 +148,7 @@ describe('CheckoutCleanSuggestionComponent — limpieza sugerida al check-out', 
     expect(component.drafts()[0].userId).toBe(0);
     const notice = host().querySelector('[data-testid="checkout-clean-no-staff"]');
     expect(notice?.textContent).toContain(`«${HOSPITALITY_TERMS.housekeeper}»`);
-    expect(notice?.textContent).toContain('Configuración › Usuarios');
+    expect(notice?.textContent).toContain('Configuración → Equipo y acceso');
     // The rest of the staff stays a manual choice.
     expect(component.staffOptions().map((o) => o.value)).toEqual([1, 0]);
   });

@@ -40,6 +40,7 @@ import {
   CreateChartAccountDto,
 } from '../../interfaces/superadmin-fiscal.interface';
 import { SuperadminFiscalService } from '../../services/superadmin-fiscal.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface NewAccountForm {
   code: FormControl<string>;
@@ -281,7 +282,7 @@ export class ChartOfAccountsComponent {
   readonly modalOpen = signal<boolean>(false);
   readonly pagination = signal({
     page: 1,
-    limit: 20,
+    limit: initialPageSize(20),
     total: 0,
     totalPages: 0,
   });

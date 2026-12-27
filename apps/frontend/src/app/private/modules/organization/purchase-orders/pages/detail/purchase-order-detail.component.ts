@@ -6,6 +6,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { tap } from 'rxjs';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
 import { DatePipe } from '@angular/common';
 
@@ -20,12 +21,14 @@ import {
   ToastService,
   DialogService,
 } from '../../../../../../shared/components/index';
+import { PurchaseTaxConfirmService } from '../../../../../../shared/components/purchase-tax-confirm-modal';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   OrgPurchaseOrderRow,
   OrgPurchaseOrdersService,
 } from '../../services/org-purchase-orders.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 const STATUS_LABELS: Record<string, string> = {
   draft: 'Borrador',
@@ -60,6 +63,7 @@ const STATUS_BADGE_COLORS: Record<string, StickyHeaderBadgeColor> = {
   selector: 'vendix-org-purchase-order-detail',
   standalone: true,
   imports: [
+    PanelDatePipe,
     RouterModule,
     CurrencyPipe,
     DatePipe,
@@ -113,13 +117,13 @@ const STATUS_BADGE_COLORS: Record<string, StickyHeaderBadgeColor> = {
               <div>
                 <p class="text-xs text-text-secondary">Fecha</p>
                 <p class="font-medium text-text-primary">
-                  {{ p.created_at ? (p.created_at | date: 'medium') : '—' }}
+                  {{ p.created_at ? (p.created_at | panelDate: 'medium') : '—' }}
                 </p>
               </div>
               <div>
                 <p class="text-xs text-text-secondary">Fecha esperada</p>
                 <p class="font-medium text-text-primary">
-                  {{ p.expected_date ? (p.expected_date | date: 'shortDate') : '—' }}
+                  {{ p.expected_date ? (p.expected_date | panelDate: 'shortDate') : '—' }}
                 </p>
               </div>
               <div>
@@ -355,6 +359,7 @@ export class OrgPurchaseOrderDetailComponent {
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
+  private readonly purchaseTaxConfirm = inject(PurchaseTaxConfirmService);
   private readonly currencyPipe = inject(CurrencyPipe);
 
   readonly loading = signal(true);
@@ -514,13 +519,21 @@ export class OrgPurchaseOrderDetailComponent {
     });
     if (!ok) return;
     this.actionLoading.set(true);
-    this.service
-      .approve(p.id)
+    let taxesSaved = false;
+    this.purchaseTaxConfirm
+      .approve(
+        () => this.service.approve(p.id),
+        (lines) =>
+          this.service
+            .confirmLineTaxes(p.id, lines)
+            .pipe(tap(() => (taxesSaved = true))),
+      )
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
-          this.toast.success('Orden aprobada');
+        next: (approved) => {
           this.actionLoading.set(false);
+          if (!approved) return;
+          this.toast.success('Orden aprobada');
           this.fetch(p.id);
         },
         error: (err) => {
@@ -528,6 +541,8 @@ export class OrgPurchaseOrderDetailComponent {
           this.toast.error(
             this.errors.humanize(err, 'No se pudo aprobar la orden.'),
           );
+          // El IVA ya cambió el total aunque la aprobación no pasara.
+          if (taxesSaved) this.fetch(p.id);
         },
       });
   }

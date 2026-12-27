@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { firstValueFrom, Observable, of } from 'rxjs';
+import { firstValueFrom, Observable, of, throwError } from 'rxjs';
 import { catchError, map, shareReplay, tap } from 'rxjs/operators';
 import { PriceTier, ProductPriceTierOverride } from '../interfaces';
 import { PriceTiersService } from './price-tiers.service';
@@ -35,7 +35,8 @@ export class PriceTierCacheService {
    * call, subsequent subscribers reuse the cached result.
    *
    * Errors are mapped to an empty array so the calling UI degrades gracefully
-   * to "no tiers available" instead of breaking the cart flow.
+   * to "no tiers available" instead of breaking the cart flow. A failed read
+   * is not remembered: the next caller asks again.
    */
   getActiveTiers(): Observable<PriceTier[]> {
     if (!this.activeTiers$) {
@@ -49,7 +50,10 @@ export class PriceTierCacheService {
                 a.name.localeCompare(b.name),
             ),
           ),
-          catchError(() => of([] as PriceTier[])),
+          catchError(() => {
+            this.activeTiers$ = null;
+            return of([] as PriceTier[]);
+          }),
           shareReplay({ bufferSize: 1, refCount: false }),
         );
     }
@@ -63,13 +67,28 @@ export class PriceTierCacheService {
   getProductOverrides(
     productId: number,
   ): Observable<ProductPriceTierOverride[]> {
+    return this.readProductOverrides(productId).pipe(
+      catchError(() => of([] as ProductPriceTierOverride[])),
+    );
+  }
+
+  /**
+   * Same read, but a failure reaches the caller: "could not read them" is not
+   * "this product has none". A failed read is not remembered.
+   */
+  readProductOverrides(
+    productId: number,
+  ): Observable<ProductPriceTierOverride[]> {
     if (!Number.isFinite(productId) || productId <= 0) {
       return of([]);
     }
     let cached = this.overridesCache.get(productId);
     if (!cached) {
       cached = this.priceTiersService.getProductOverrides(productId).pipe(
-        catchError(() => of([] as ProductPriceTierOverride[])),
+        catchError((error: unknown) => {
+          this.overridesCache.delete(productId);
+          return throwError(() => error);
+        }),
         shareReplay({ bufferSize: 1, refCount: false }),
       );
       this.overridesCache.set(productId, cached);

@@ -6,6 +6,7 @@ import {
   HttpStatus,
   Param,
   Post,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { ApiOperation, ApiProperty, ApiPropertyOptional, PartialType } from '@nestjs/swagger';
@@ -20,6 +21,8 @@ import {
   IsOptional,
   Min,
 } from 'class-validator';
+import type { Response } from 'express';
+import { sendXlsxReport } from '@common/reports/report-response.util';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
@@ -30,6 +33,7 @@ import {
 } from '../contracts/imports-contract';
 import {
   ImportRevertService,
+  type ImportRevertFile,
   type ImportRevertRequest,
   type ImportRevertRetry,
   type ImportRevertScopeKind,
@@ -102,6 +106,14 @@ export class ImportRevertsController {
     return this.responseService.success(preview, summary);
   }
 
+  @ApiOperation({ summary: 'Descargar todos los bloqueados de lo elegido, con su motivo (XLSX, solo lectura)' })
+  @Post(':public_id/revert/blocked')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.revert)
+  async blocked(@Param('public_id') publicId: string, @Body() dto: ImportRevertRequestDto, @Res() res: Response): Promise<void> {
+    this.send(res, await this.reverts.blockedFile(publicId, dto));
+  }
+
   @ApiOperation({ summary: 'Deshacer una importación (en segundo plano, dentro de la ventana de 7 días)' })
   @Post(':public_id/revert')
   @HttpCode(HttpStatus.ACCEPTED)
@@ -122,10 +134,28 @@ export class ImportRevertsController {
     );
   }
 
+  @ApiOperation({ summary: 'El último deshacer de la importación, de cualquier persona; `null` si no hay' })
+  @Get(':public_id/reverts/latest')
+  @Permissions(IMPORT_PERMISSIONS.revert, IMPORT_PERMISSIONS.read, IMPORT_PERMISSIONS.use)
+  async latest(@Param('public_id') publicId: string) {
+    return this.responseService.success(await this.reverts.latest(publicId));
+  }
+
+  @ApiOperation({ summary: 'Descargar los bloqueados como los dejó el último deshacer (XLSX), también vencido el plazo' })
+  @Get(':public_id/reverts/latest/blocked')
+  @Permissions(IMPORT_PERMISSIONS.revert)
+  async latestBlocked(@Param('public_id') publicId: string, @Res() res: Response): Promise<void> {
+    this.send(res, await this.reverts.latestBlockedFile(publicId));
+  }
+
   @ApiOperation({ summary: 'Estado de un deshacer' })
   @Get(':public_id/reverts/:revert_public_id')
   @Permissions(IMPORT_PERMISSIONS.revert, IMPORT_PERMISSIONS.read, IMPORT_PERMISSIONS.use)
   async status(@Param('public_id') publicId: string, @Param('revert_public_id') revertPublicId: string) {
     return this.responseService.success(await this.reverts.status(publicId, revertPublicId));
+  }
+
+  private send(res: Response, file: ImportRevertFile): void {
+    sendXlsxReport(res, file.buffer, file.filename);
   }
 }

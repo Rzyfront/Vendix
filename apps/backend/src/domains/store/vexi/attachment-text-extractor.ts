@@ -724,3 +724,194 @@ export async function readPdfText(
     throw error;
   }
 }
+
+// ── Extractos bancarios (QUI-1330) ──────────────────────────────────────────
+
+/** Texto con su lugar en la página; `y` crece hacia abajo. */
+export interface PositionedText {
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+}
+
+export type PositionedPdf =
+  | { status: 'ok'; pages: PositionedText[][] }
+  /** El PDF pide clave, o la que llegó no lo abre. */
+  | { status: 'password_required' | 'password_incorrect' };
+
+const PDF_LAYOUT_TIMEOUT_MS = 15_000;
+
+/**
+ * Igual que `PDF_WORKER_SOURCE`, con la posición de cada texto y la clave
+ * opcional. La clave solo existe en la memoria del worker, que se cierra al
+ * terminar; un PDF con más páginas del tope se rechaza en vez de leerse a
+ * medias.
+ */
+const PDF_LAYOUT_WORKER_SOURCE = `
+const { parentPort, workerData } = require('node:worker_threads');
+const { pathToFileURL } = require('node:url');
+
+(async () => {
+  const lib = await import(pathToFileURL(workerData.pdfjsPath).href);
+  const task = lib.getDocument({
+    data: new Uint8Array(
+      workerData.bytes.buffer,
+      workerData.bytes.byteOffset,
+      workerData.bytes.byteLength,
+    ),
+    ...(workerData.password ? { password: workerData.password } : {}),
+    isEvalSupported: false,
+    enableXfa: false,
+    useSystemFonts: false,
+    disableRange: true,
+    disableStream: true,
+    disableAutoFetch: true,
+    useWorkerFetch: false,
+    useWasm: false,
+    verbosity: 0,
+  });
+  let result;
+  try {
+    const doc = await task.promise;
+    if (doc.numPages > workerData.maxPages) throw new Error('too many pages');
+    const pages = [];
+    let size = 0;
+    for (let n = 1; n <= doc.numPages; n++) {
+      const page = await doc.getPage(n);
+      const { transform } = page.getViewport({ scale: 1 });
+      const content = await page.getTextContent();
+      const items = [];
+      for (const item of content.items) {
+        const text = (item.str ?? '').trim();
+        if (!text) continue;
+        size += text.length;
+        const at = lib.Util.transform(transform, item.transform);
+        items.push({ text, x: at[4], y: at[5], width: item.width || 0 });
+      }
+      if (size > workerData.maxTextChars) throw new Error('too much text');
+      pages.push(items);
+    }
+    result = { status: 'ok', pages };
+  } catch (error) {
+    if (error?.name !== 'PasswordException') throw error;
+    result = {
+      status: workerData.password ? 'password_incorrect' : 'password_required',
+    };
+  } finally {
+    await task.destroy().catch(() => undefined);
+  }
+  parentPort.postMessage(result);
+})().catch((error) => {
+  setImmediate(() => {
+    throw error;
+  });
+});
+`;
+
+/** Textos de un PDF con su posición, para reconstruir tablas. */
+export async function readPdfLayout(
+  buffer: Buffer,
+  password?: string,
+  timeoutMs = PDF_LAYOUT_TIMEOUT_MS,
+): Promise<PositionedPdf> {
+  if (buffer.length > MAX_PDF_BYTES) {
+    throw new AttachmentUnreadableError(PDF_UNREADABLE_MESSAGE);
+  }
+  try {
+    return await runParseInWorker<PositionedPdf>({
+      label: 'PDF',
+      source: PDF_LAYOUT_WORKER_SOURCE,
+      workerData: {
+        pdfjsPath: require.resolve('pdfjs-dist/legacy/build/pdf.mjs'),
+        bytes: buffer,
+        password: password || undefined,
+        maxPages: MAX_PDF_PAGES,
+        maxTextChars: MAX_TEXT_CHARS,
+      },
+      timeoutMs,
+      heapMb: PDF_WORKER_HEAP_MB,
+    });
+  } catch (error) {
+    // El mensaje del lector puede citar el contenido: solo va el tipo.
+    logger.warn(`PDF layout not read: ${(error as Error)?.name}`);
+    throw new AttachmentUnreadableError(PDF_UNREADABLE_MESSAGE);
+  }
+}
+
+/** Celda tal como está guardada: una fecha de Excel llega `AAAA-MM-DD`. */
+export type SheetCell = string | number | null;
+
+const XLSX_UNREADABLE_MESSAGE =
+  'No pudimos leer el Excel. Si tiene clave, quítasela; si no, vuelve a guardarlo e inténtalo otra vez.';
+const MAX_XLS_BYTES = 10 * 1024 * 1024;
+
+/**
+ * Valores guardados, no el texto con formato: «m/d/yy» recorta el año y cada
+ * formato redondea distinto. `raw` evita que SheetJS adivine fechas y números
+ * cuando el «.xls» del banco es en realidad HTML o texto.
+ */
+const XLSX_VALUES_WORKER_SOURCE = `
+const { parentPort, workerData } = require('node:worker_threads');
+const XLSX = require(workerData.xlsxPath);
+const bytes = Buffer.from(workerData.bytes.buffer, workerData.bytes.byteOffset, workerData.bytes.byteLength);
+const workbook = XLSX.read(bytes, { type: 'buffer', cellNF: true, raw: true, sheetRows: workerData.maxRows + 1 });
+const date1904 = !!workbook.Workbook?.WBProps?.date1904;
+const pad = (n) => String(n).padStart(2, '0');
+const value = (cell) => {
+  if (!cell || cell.v === undefined || cell.v === null || cell.t === 'e') return null;
+  if (cell.t !== 'n') return String(cell.v);
+  if (cell.z && XLSX.SSF.is_date(cell.z)) {
+    const at = XLSX.SSF.parse_date_code(cell.v, { date1904 });
+    if (at && at.y) return at.y + '-' + pad(at.m) + '-' + pad(at.d);
+  }
+  return cell.v;
+};
+const sheets = [];
+for (const name of workbook.SheetNames.slice(0, workerData.maxSheets)) {
+  const sheet = workbook.Sheets[name];
+  if (!sheet || !sheet['!ref']) continue;
+  const range = XLSX.utils.decode_range(sheet['!fullref'] || sheet['!ref']);
+  if (range.e.r - range.s.r + 1 > workerData.maxRows) throw new Error('too many rows');
+  const last = Math.min(range.e.c, range.s.c + 99);
+  const rows = [];
+  for (let r = range.s.r; r <= range.e.r; r++) {
+    const row = [];
+    for (let c = range.s.c; c <= last; c++) row.push(value(sheet[XLSX.utils.encode_cell({ r, c })]));
+    rows.push(row);
+  }
+  sheets.push(rows);
+}
+parentPort.postMessage(sheets);
+`;
+
+/** Hojas de un Excel (.xlsx o .xls) con el valor guardado de cada celda. */
+export async function readSheetValues(
+  buffer: Buffer,
+  timeoutMs = XLSX_PARSE_TIMEOUT_MS,
+): Promise<SheetCell[][][]> {
+  const is_zip = buffer.subarray(0, 2).toString('latin1') === 'PK';
+  const problem = is_zip
+    ? spreadsheetLimitProblem(buffer)
+    : buffer.length > MAX_XLS_BYTES
+      ? 'El Excel pesa más de 10 MB. Guarda solo las hojas que necesitas.'
+      : null;
+  if (problem) throw new AttachmentUnreadableError(problem);
+  try {
+    return await runParseInWorker<SheetCell[][][]>({
+      label: 'XLSX',
+      source: XLSX_VALUES_WORKER_SOURCE,
+      workerData: {
+        xlsxPath: require.resolve('xlsx'),
+        bytes: buffer,
+        maxRows: MAX_ROWS_PER_SHEET,
+        maxSheets: MAX_XLSX_SHEETS,
+      },
+      timeoutMs,
+      heapMb: XLSX_WORKER_HEAP_MB,
+    });
+  } catch (error) {
+    logger.warn(`XLSX values not read: ${(error as Error)?.name}`);
+    throw new AttachmentUnreadableError(XLSX_UNREADABLE_MESSAGE);
+  }
+}

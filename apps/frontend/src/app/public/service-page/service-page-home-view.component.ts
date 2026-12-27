@@ -34,6 +34,8 @@ import {
   formatArrivalTime,
   isDaySpanService,
 } from '../../private/modules/store/reservations/utils/service-duration.util';
+import { AppImageDirective } from '../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../shared/utils/image-sizes.util';
 
 /**
  * The service list of a service page as it is drawn (F6-B): the owner's
@@ -50,7 +52,7 @@ import {
 @Component({
   selector: 'app-service-page-home-view',
   standalone: true,
-  imports: [RouterModule, IconComponent, CurrencyPipe, ProductComplementsComponent, AppPageViewComponent, AppPageProductsViewComponent],
+  imports: [AppImageDirective, RouterModule, IconComponent, CurrencyPipe, ProductComplementsComponent, AppPageViewComponent, AppPageProductsViewComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -100,7 +102,7 @@ import {
       <article class="flex overflow-hidden rounded-2xl border border-border bg-surface" [attr.data-service]="service.slug">
         <a [routerLink]="['/products', service.slug]" class="block w-28 shrink-0 bg-surface-secondary sm:w-40">
           @if (service.image_url) {
-            <img [src]="service.image_url" [alt]="service.name" loading="lazy" class="h-full w-full object-cover" />
+            <img [appImage]="service.image_url" display="160px" [coverRatio]="1" [alt]="service.name" loading="lazy" class="h-full w-full object-cover" />
           } @else {
             <span class="flex h-full w-full items-center justify-center text-text-secondary">
               <app-icon name="calendar" [size]="28" />
@@ -183,7 +185,7 @@ import {
                 <article class="overflow-hidden rounded-xl border border-border bg-surface">
                   <div class="aspect-square bg-surface-secondary">
                     @if (item.image_url) {
-                      <img [src]="item.image_url" [alt]="item.name" class="h-full w-full object-cover" />
+                      <img [appImage]="item.image_url" [display]="IMAGE_DISPLAY.card" [coverRatio]="1" [alt]="item.name" class="h-full w-full object-cover" />
                     }
                   </div>
                   <p class="truncate px-3 py-2 text-sm font-medium text-text-primary">{{ item.name }}</p>
@@ -212,6 +214,8 @@ import {
   `,
 })
 export class ServicePageHomeViewComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   private readonly router = inject(Router);
 
   readonly activeChip = 'border-primary bg-primary text-white';

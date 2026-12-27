@@ -41,6 +41,7 @@ import {
   cardTerminalDue,
 } from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 const STATUS_LABELS: Record<DispatchNoteStatus, string> = {
   draft: 'Borrador',
@@ -492,13 +493,13 @@ export class DispatchNoteDetailComponent {
 
   formatDateTime(date: string | undefined): string {
     if (!date) return '-';
-    return new Date(date).toLocaleString('es-CO', {
+    return new Date(date).toLocaleString('es-CO', panelHour({
       year: 'numeric',
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 
   getUserName(user: any): string {

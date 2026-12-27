@@ -27,6 +27,7 @@ import {
 } from './dto';
 import { SkipSubscriptionGate } from '../subscriptions/decorators/skip-subscription-gate.decorator';
 import { gateLiveBellEvent, isStaffBellEvent, memoizeLiveFlows } from './notification-bell-stream.filter';
+import { NoticeSilenceService } from './silence/notice-silence.service';
 import { NotificationFlowPolicyService } from './flows/notification-flow-policy.service';
 
 @Controller('store/notifications')
@@ -38,6 +39,7 @@ export class NotificationsController {
     private readonly my_notifications: MyNotificationsService,
     private readonly response_service: ResponseService,
     private readonly flow_policy: NotificationFlowPolicyService,
+    private readonly silence: NoticeSilenceService,
   ) {}
 
   /** One flow read per live signal and store, shared by every open staff panel. */
@@ -263,6 +265,11 @@ export class NotificationsController {
         gateLiveBellEvent(payload, (flow_key) => this.liveFlows(store_id, flow_key)),
       ),
       filter((payload) => payload !== null),
+      // QUI-1395: en su horario sin molestar o en pausa, el aviso entra a la
+      // campana sin sonar.
+      concatMap(async (payload) =>
+        isStaff && user_id != null ? this.silence.hush(store_id, user_id, payload) : payload,
+      ),
       map(
         (payload) =>
           ({

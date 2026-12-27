@@ -121,6 +121,84 @@ describe('InvoiceRetryListener', () => {
     );
   });
 
+  describe.each(['support_document', 'support_adjustment_note'])(
+    'un %s en proceso (QUI-1382)',
+    (invoice_type) => {
+      it.each([
+        ['accepted', 'markSuccess'],
+        ['rejected', 'markSuccess'],
+        ['not_received', 'markSuccess'],
+        ['in_process', 'markFailed'],
+      ] as const)('con respuesta %s solo consulta, nunca reenvía', async (outcome, closes) => {
+        const { listener, invoice_flow, retry_queue } = createListener({
+          prisma: {
+            invoices: {
+              findFirst: jest.fn().mockResolvedValue({
+                id: 55,
+                status: 'sent',
+                invoice_type,
+                invoice_number: 'DS100',
+              }),
+            },
+          },
+          invoice_flow: {
+            send: jest.fn(),
+            confirmSupportDocument: jest.fn().mockResolvedValue({ outcome }),
+          },
+        });
+
+        await listener.handleInvoiceRetry(event);
+
+        expect(invoice_flow.confirmSupportDocument).toHaveBeenCalledWith(55);
+        expect(invoice_flow.send).not.toHaveBeenCalled();
+        expect(retry_queue.markSuccess).toHaveBeenCalledTimes(closes === 'markSuccess' ? 1 : 0);
+        expect(retry_queue.markFailed).toHaveBeenCalledTimes(closes === 'markFailed' ? 1 : 0);
+      });
+    },
+  );
+
+  describe('un documento soporte rechazado (QUI-1382)', () => {
+    const retry = async (pending: boolean, outcome?: string) => {
+      const setup = createListener({
+        prisma: {
+          invoices: {
+            findFirst: jest.fn().mockResolvedValue({
+              id: 55,
+              status: 'rejected',
+              invoice_type: 'support_document',
+              invoice_number: 'DS100',
+            }),
+          },
+        },
+        invoice_flow: {
+          send: jest.fn(),
+          hasUnconfirmedSupport: jest.fn().mockResolvedValue(pending),
+          confirmSupportDocument: jest.fn().mockResolvedValue({ outcome }),
+        },
+      });
+      await setup.listener.handleInvoiceRetry(event);
+      expect(setup.invoice_flow.send).not.toHaveBeenCalled();
+      return setup;
+    };
+
+    it('sin envío pendiente cierra el reintento: lo reenvía la persona', async () => {
+      const { invoice_flow, retry_queue } = await retry(false);
+      expect(invoice_flow.confirmSupportDocument).not.toHaveBeenCalled();
+      expect(retry_queue.markSuccess).toHaveBeenCalledWith(10);
+    });
+
+    it('con el reenvío sin respuesta consulta, y cada consulta gasta un intento', async () => {
+      const { retry_queue } = await retry(true, 'in_process');
+      expect(retry_queue.markFailed).toHaveBeenCalledTimes(1);
+      expect(retry_queue.reschedule).not.toHaveBeenCalled();
+    });
+
+    it('si la DIAN lo rechaza de nuevo, no lo vuelve a enviar', async () => {
+      const { retry_queue } = await retry(true, 'rejected');
+      expect(retry_queue.markSuccess).toHaveBeenCalledWith(10);
+    });
+  });
+
   it('closes the queue item without re-sending when the invoice is already accepted', async () => {
     const { listener, invoice_flow, retry_queue } = createListener({
       prisma: {

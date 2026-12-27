@@ -14,6 +14,8 @@ import {
   MovementsService,
   REFUND_CASH_MOVEMENT_KEY,
 } from '../../../cash-registers/movements/movements.service';
+import { InvoiceFlowService } from '../../../invoicing/invoice-flow/invoice-flow.service';
+import { SUPPORT_SETTLEMENT_KEY } from '../../../invoicing/support-documents/support-document-settlement.constants';
 
 /**
  * Reintenta asientos automáticos fallidos. Reejecuta `postAutoEntry` con el
@@ -66,6 +68,11 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         strict: false,
       });
       await movements.deliverRefundCashMovement(failure_id);
+      return;
+    }
+
+    if (failure.handler_key === SUPPORT_SETTLEMENT_KEY) {
+      await this.completeSupportSettlement(failure);
       return;
     }
 
@@ -178,6 +185,9 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
               user_id: payload.user_id,
             });
           }
+          if (posted && payload.expense_kind === 'vendor_support_document') {
+            await this.auto_entry_service.settleSupportDocumentEntry(payload);
+          }
           return posted;
         },
       );
@@ -241,6 +251,41 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       this.logger.error(
         `Retry of auto-entry failure #${failure_id} failed: ${error.message}`,
       );
+      throw error;
+    }
+  }
+
+  /**
+   * QUI-1382: los efectos de un documento soporte aceptado que fallaron. El
+   * servicio los aplica una sola vez y cierra él mismo la fila.
+   */
+  private async completeSupportSettlement(failure: {
+    id: number;
+    organization_id: number;
+    store_id: number | null;
+    source_id: number | null;
+    event_payload: unknown;
+  }): Promise<void> {
+    const { user_id } = (failure.event_payload ?? {}) as {
+      user_id?: number | null;
+    };
+    try {
+      await RequestContextService.run(
+        {
+          is_super_admin: false,
+          is_owner: false,
+          store_id: failure.store_id ?? undefined,
+          organization_id: failure.organization_id,
+          user_id: user_id ?? undefined,
+          request_id: `accounting-retry-${failure.id}`,
+        },
+        () =>
+          this.moduleRef
+            .get(InvoiceFlowService, { strict: false })
+            .completeSupportSettlement(Number(failure.source_id)),
+      );
+    } catch (error) {
+      await this.failure_service.recordAttempt(failure.id, error as Error);
       throw error;
     }
   }

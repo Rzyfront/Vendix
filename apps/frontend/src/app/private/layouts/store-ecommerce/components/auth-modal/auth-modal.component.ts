@@ -30,6 +30,8 @@ import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.
 import { MARKETING_CONSENT_COPY } from '../../../../../shared/constants/marketing-consent.constants';
 import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { ImageSizes, LOGO_WIDTH } from '../../../../../shared/utils/image-sizes.util';
 import { RateLimitLockModalComponent } from '../../../../../shared/components/rate-limit-lock-modal/rate-limit-lock-modal.component';
 import {
   LoginLockedModalComponent,
@@ -48,6 +50,7 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
   selector: 'app-auth-modal',
   standalone: true,
   imports: [
+    AppImageDirective,
     ReactiveFormsModule,
     ModalComponent,
     ButtonComponent,
@@ -76,7 +79,10 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
         <div class="mb-4">
           @if (storeLogo()) {
             <img
-              [src]="storeLogo()"
+              [appImage]="storeLogo()"
+              [imageSizes]="storeLogoSizes()"
+              [fixedWidth]="logoWidth"
+              [eager]="true"
               [alt]="storeName()"
               class="h-12 w-auto object-contain"
             />
@@ -408,6 +414,8 @@ export class AuthModalComponent {
   readonly isOpen = input(false);
   readonly initialMode = input<'login' | 'register' | 'forgot'>('login');
   readonly storeLogo = input<string | null>(null);
+  readonly storeLogoSizes = input<ImageSizes | null>(null);
+  protected readonly logoWidth = LOGO_WIDTH;
   readonly storeName = input('Tienda');
   readonly closed = output<void>();
 

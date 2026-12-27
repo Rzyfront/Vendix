@@ -469,15 +469,17 @@ export function buildScoreExpression(
   // espeja `normalizeSearchText` (símbolos→espacio) para que 'CAFE-001' case
   // con 'cafe 001'; es bonus-only (no toca recall ni GIN), así que un
   // locale raro como mucho pierde +20, jamás filas.
+  // `OFFSET 0` no cambia el resultado: obliga a mirar solo las variantes del
+  // producto encontrado. Sin él, Postgres recorre las de TODAS las tiendas.
   const foldCode = (col: string): string =>
     `btrim(regexp_replace(${canon(col)}, '[^[:alnum:] ]+', ' ', 'g'))`;
   const identitySku =
     `(CASE WHEN ${foldCode('p.sku')} = ${queryRef}::text OR EXISTS ` +
-    `(SELECT 1 FROM public.product_variants v3 WHERE v3.product_id = p.id AND ${foldCode('v3.sku')} = ${queryRef}::text) ` +
+    `(SELECT 1 FROM public.product_variants v3 WHERE v3.product_id = p.id AND ${foldCode('v3.sku')} = ${queryRef}::text OFFSET 0) ` +
     `THEN ${weightNumber(SEARCH_SCORE_BONUSES.skuExact)} ELSE 0 END)`;
   const identityBarcode =
     `(CASE WHEN ${foldCode('p.barcode')} = ${queryRef}::text OR EXISTS ` +
-    `(SELECT 1 FROM public.product_variants v4 WHERE v4.product_id = p.id AND ${foldCode('v4.barcode')} = ${queryRef}::text) ` +
+    `(SELECT 1 FROM public.product_variants v4 WHERE v4.product_id = p.id AND ${foldCode('v4.barcode')} = ${queryRef}::text OFFSET 0) ` +
     `THEN ${weightNumber(SEARCH_SCORE_BONUSES.barcodeExact)} ELSE 0 END)`;
   return (
     `(${perToken.join(' + ')}) + ${weightNumber(SEARCH_SCORE_BONUSES.fullCoverage)} + ` +
@@ -518,6 +520,7 @@ export interface TrigramRankedQuery {
  * Query rankeada: ids+score de LA página + ORDER BY espejo de
  * `compareSearchRank` (score→coverage→featured→created_at→id, F-019).
  * `created_at DESC NULLS LAST`: NULL saca epoch 0 en JS ⇒ va al fondo.
+ * `total` es el conjunto completo (la ventana se calcula antes del LIMIT).
  */
 export function buildTrigramRankedQuery(
   storeId: number,
@@ -550,7 +553,7 @@ export function buildTrigramRankedQuery(
   const offsetRef = acc.push(offset);
   const where = [...filterClauses, ...recallClauses].join(' AND ');
   const sql =
-    `SELECT p.id AS id, (${scoreExpr}) AS score, ${clean.length} AS coverage ` +
+    `SELECT p.id AS id, (${scoreExpr}) AS score, ${clean.length} AS coverage, COUNT(*) OVER()::int AS total ` +
     `FROM public.products p WHERE ${where} ` +
     `ORDER BY score DESC, coverage DESC, p.is_featured DESC, p.created_at DESC NULLS LAST, p.id DESC ` +
     `LIMIT ${limitRef}::int OFFSET ${offsetRef}::int`;

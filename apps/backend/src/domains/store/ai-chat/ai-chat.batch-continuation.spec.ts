@@ -2,6 +2,7 @@ import { AIChatService } from './ai-chat.service';
 import { VexiStreamIntentService } from '../vexi/vexi-stream-intent.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
+  appliedReadBackNote,
   buildBatchContextNote,
   buildBatchContinuationGoal,
   findUnnarratedDecidedBatch,
@@ -82,8 +83,8 @@ function buildHarness(opts: {
   agentText?: string;
   agentThrows?: boolean;
   /**
-   * Simulates the client disconnecting mid-turn: the controller aborts the
-   * signal and the loop returns `aborted` before (or after) any model text.
+   * Simulates a turn stopped mid-way («Detener»): the loop returns `aborted`
+   * before (or after) any model text.
    */
   agentAbort?: { controller: AbortController; afterText?: string };
 } = {}) {
@@ -268,6 +269,30 @@ async function drain(gen: AsyncGenerator<any>): Promise<any[]> {
 }
 
 describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', () => {
+  describe('appliedReadBackNote (QUI-1371)', () => {
+    const row = (name: string, readback?: string) => ({
+      role: 'tool',
+      tool_calls: [{ name, ...(readback && { readback }) }],
+    });
+
+    it('carries what the single writes read back since the last message of the person', () => {
+      const note = appliedReadBackNote([
+        row('viejo', 'guardado: {"precio":1}'),
+        { role: 'user' },
+        { role: 'assistant' },
+        row('update_product', 'guardado: {"precio":777}'),
+        row('create_crm_tag', 'sin confirmar. No lo repitas.'),
+      ]);
+      expect(note).toContain('update_product: aplicado [guardado: {"precio":777}]');
+      expect(note).toContain('create_crm_tag: aplicado [sin confirmar. No lo repitas.]');
+      expect(note).not.toContain('viejo');
+    });
+
+    it('is empty when nothing was read back', () => {
+      expect(appliedReadBackNote([{ role: 'user' }, row('x')])).toBe('');
+    });
+  });
+
   describe('buildBatchContinuationGoal', () => {
     it('approved batch includes real applied step results and forbids auto-approving next writes', () => {
       const goal = buildBatchContinuationGoal(makeBatch());
@@ -436,6 +461,34 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
       });
     });
 
+    it('QUI-1371: after a single approved write, the goal carries that it could not be read back', async () => {
+      const h = buildHarness({
+        batch: null,
+        messages: [
+          { id: 1, role: 'user', content: 'crea la etiqueta', created_at: new Date() },
+          {
+            id: 2,
+            role: 'tool',
+            content: '',
+            created_at: new Date(),
+            tool_calls: [
+              { name: 'create_crm_tag', readback: 'sin confirmar. No lo repitas.' },
+            ],
+          },
+        ],
+      });
+      await h.runInCtx(async () => {
+        const streamId = await h.service.createStreamIntent(445, {
+          continuation: 'approved',
+          skip_user_message: true,
+        });
+        await drain(h.service.sendMessageStream(445, streamId));
+        expect(h.runAgentStream.mock.calls[0][0].goal).toContain(
+          'create_crm_tag: aplicado [sin confirmar. No lo repitas.]',
+        );
+      });
+    });
+
     it('double trigger / second tab is a silent no-op and never invokes the model twice', async () => {
       const h = buildHarness();
       await h.runInCtx(async () => {
@@ -545,7 +598,7 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
       });
     });
 
-    it('a continuation cut by the client (signal) before any model text stays unnarrated: lock released and reload offers it again', async () => {
+    it('a continuation stopped before any model text stays unnarrated: lock released and reload offers it again', async () => {
       const controller = new AbortController();
       const h = buildHarness({ agentAbort: { controller } });
       await h.runInCtx(async () => {
@@ -554,9 +607,7 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
           batch_id: BATCH_UUID,
           skip_user_message: true,
         });
-        const frames = await drain(
-          h.service.sendMessageStream(445, streamId, controller.signal),
-        );
+        const frames = await drain(h.service.sendMessageStream(445, streamId));
         expect(controller.signal.aborted).toBe(true);
         expect(frames[frames.length - 1].type).toBe('done');
         // The honest «se detuvo» notice is still saved…
@@ -603,7 +654,7 @@ describe('QUI-1295 · Write-batch continuation (pure helpers + AIChatService)', 
           batch_id: BATCH_UUID,
           skip_user_message: true,
         });
-        await drain(h.service.sendMessageStream(445, streamId, controller.signal));
+        await drain(h.service.sendMessageStream(445, streamId));
         const row = h.createdMessages.find((m) => m.role === 'assistant');
         expect(row.metadata.continuation_batch_id).toBe(BATCH_UUID);
         expect(

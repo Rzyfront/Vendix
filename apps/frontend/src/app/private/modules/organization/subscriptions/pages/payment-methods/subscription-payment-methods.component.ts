@@ -11,6 +11,7 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PaymentMethodsService } from '../../../../store/settings/payments/services/payment-methods.service';
 import { StorePaymentMethod } from '../../../../store/settings/payments/interfaces/payment-methods.interface';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-subscription-payment-methods',
@@ -144,6 +145,7 @@ import { StorePaymentMethod } from '../../../../store/settings/payments/interfac
   `,
 })
 export class SubscriptionPaymentMethodsComponent implements OnInit {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
   private currencyService = inject(CurrencyFormatService);
   private toastService = inject(ToastService);
@@ -198,7 +200,7 @@ export class SubscriptionPaymentMethodsComponent implements OnInit {
   }
 
   goBack(): void {
-    history.back();
+    this.panelHistory.back('/admin/subscriptions');
   }
 
   addPaymentMethod(): void {

@@ -172,6 +172,7 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
         create: jest.fn(),
       },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
       order_events: {
         findFirst: jest.fn().mockResolvedValue(
           lastOverrideAmount == null ? null : { amount: lastOverrideAmount },

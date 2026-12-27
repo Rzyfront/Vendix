@@ -61,6 +61,7 @@ import {
 
 // Import styles (CSS instead of SCSS to avoid loader issues)
 import './stores.component.css';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-stores',
@@ -95,7 +96,7 @@ export class StoresComponent implements OnInit, OnChanges {
   readonly isLoading = signal(false);
   readonly searchTerm = signal('');
   readonly selectedOrganization = signal('');
-  readonly pagination = signal({ page: 1, limit: 10, total: 0, totalPages: 0 });
+  readonly pagination = signal({ page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 });
 
   // Filter states
   filterForm: FormGroup;

@@ -33,6 +33,7 @@ describe('Vex: regla de honestidad en el prompt (sin reemplazo de texto)', () =>
       getAvailableDefinitions: jest.fn(() => names.map(def)),
       getDeniedPermissions: jest.fn(() => []),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: () => true,
       get: (n: string) =>
         names.includes(n) ? { name: n, domain: 'products' } : undefined,

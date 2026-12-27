@@ -23,7 +23,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   BAND_LABELS,
   BAND_VARIANTS,
@@ -35,8 +35,12 @@ import {
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { bankAccountLabel, methodLabel, originLabel, VARIANT_COLOR } from '../../utils/payment-center-view.util';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
+
+const LIST_URL: ListUrlConfig = { path: '/admin/payments/queue', rules: {} };
 
 /** Verde del asistente: verificado, sin ambigüedad y con aviso confiable (ticket 10, 32). */
 export function isBatchValidatable(item: PaymentCenterItem): boolean {
@@ -78,7 +82,16 @@ export class PaymentsQueuePageComponent implements OnInit {
   private readonly storeSettings = inject(StoreSettingsFacade);
   private readonly currency = inject(CurrencyFormatService);
 
-  readonly filters = signal<PaymentCenterFilters>({ page: 1, limit: PAGE_SIZE });
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly restored = this.listUrl.read(LIST_URL);
+  /** Sólo pinta el texto con el que se abrió; lo que se escribe llega por `searchChange`. */
+  readonly initialSearch = this.restored.search;
+
+  readonly filters = signal<PaymentCenterFilters>({
+    page: this.restored.page,
+    limit: initialPageSize(PAGE_SIZE),
+    search: this.restored.search || undefined,
+  });
   readonly rows = signal<PaymentCenterItem[]>([]);
   readonly total = signal(0);
   readonly totalPages = signal(1);
@@ -171,12 +184,12 @@ export class PaymentsQueuePageComponent implements OnInit {
 
   onSearch(term: string): void {
     this.filters.update((f) => ({ ...f, search: term.trim() || undefined, page: 1 }));
-    this.load();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.load();
+    this.saveAndLoad();
   }
 
   open(item: PaymentCenterItem): void {
@@ -254,7 +267,13 @@ export class PaymentsQueuePageComponent implements OnInit {
   }
 
   private formatDate(value: unknown): string {
-    return typeof value === 'string' && value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return typeof value === 'string' && value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
+  }
+
+  private saveAndLoad(): void {
+    const { search, page } = this.filters();
+    this.listUrl.write(LIST_URL, { search: search ?? '', page: page ?? 1, values: {} });
+    this.load();
   }
 
   private load(): void {
@@ -267,6 +286,11 @@ export class PaymentsQueuePageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          const last = lastPageIfEmptied(result.data.length, result.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.rows.set(result.data);
           this.total.set(result.total);
           this.totalPages.set(result.totalPages);

@@ -12,6 +12,10 @@ import {
   yearsOfRange,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import {
+  ADJUSTMENT_SOURCE,
+  ROUNDING_SOURCE,
+} from '../bank-reconciliation/statement-causes.util';
 
 type EntryStatus = 'draft' | 'posted' | 'voided';
 
@@ -19,6 +23,12 @@ const VALID_TRANSITIONS: Record<EntryStatus, EntryStatus[]> = {
   draft: ['posted'],
   posted: ['voided'],
   voided: [],
+};
+
+const STATUS_LABEL: Record<string, string> = {
+  draft: 'en borrador',
+  posted: 'contabilizado',
+  voided: 'anulado',
 };
 
 const ENTRY_INCLUDE = {
@@ -178,6 +188,34 @@ export async function voidEntryWithReversal(
     },
   });
 
+  // QUI-1330 (H8): un asiento de una conciliación completada con el método
+  // nuevo no se anula. Va después del update: ya con el asiento bloqueado, se
+  // ve la conciliación que se haya completado al mismo tiempo.
+  const reconciled = await tx.bank_reconciliation_matches.findFirst({
+    where: {
+      OR: [
+        { accounting_entry_id: entry.id },
+        { items: { some: { accounting_entry_id: entry.id } } },
+      ],
+      reconciliation: { status: 'completed', closing_basis: { not: null } },
+    },
+    select: { id: true },
+  });
+  // El redondeo del periodo no tiene movimiento con el que cruzarse.
+  const adjusted =
+    reconciled ??
+    (await tx.bank_reconciliation_adjustments.findFirst({
+      where: {
+        accounting_entry_id: entry.id,
+        status: 'approved',
+        reconciliation: { status: 'completed', closing_basis: { not: null } },
+      },
+      select: { id: true },
+    }));
+  if (adjusted) {
+    throw new VendixHttpException(ErrorCodes.ACC_ENTRY_RECONCILED);
+  }
+
   // Generate reversal entry number
   const year = new Date().getFullYear();
   const prefix = `AE-${year}-`;
@@ -265,6 +303,9 @@ export interface VoidPlacementEntry {
   entry_number: string;
   entry_date: Date;
   accounting_entity_id: number | null;
+  /** QUI-1330: an adjustment of an open month keeps its own period. */
+  fiscal_period_id?: number;
+  source_type?: string | null;
   total_debit: unknown;
   fiscal_period: { name: string; status: string };
 }
@@ -273,7 +314,7 @@ export interface VoidPlacementEntry {
 export interface VoidPlacement {
   fiscal_period_id: number;
   entry_date: Date;
-  description_suffix: string;
+  description_suffix?: string;
 }
 
 /**
@@ -303,6 +344,10 @@ export type VoidPlacementBlockReason =
  * the entry is of the current year and no declaration covering its date was
  * presented; otherwise the void stops with «Requiere decisión del contador»
  * and the impact in view. Open month: the reversal stays in the same period.
+ *
+ * QUI-1330: la reversión de un ajuste de conciliación lleva además la fecha
+ * del original. Con la de hoy, el mes que se está conciliando se queda con
+ * el gasto anulado.
  */
 export async function resolveVoidPlacement(
   entry: VoidPlacementEntry,
@@ -315,7 +360,16 @@ export async function resolveVoidPlacement(
   now: Date = new Date(),
 ): Promise<VoidPlacement | null> {
   const period = entry.fiscal_period;
-  if (period.status === 'open') return null;
+  if (period.status === 'open') {
+    return entry.fiscal_period_id != null &&
+      (entry.source_type === ADJUSTMENT_SOURCE ||
+        entry.source_type === ROUNDING_SOURCE)
+      ? {
+          fiscal_period_id: entry.fiscal_period_id,
+          entry_date: entry.entry_date,
+        }
+      : null;
+  }
 
   const entry_year = new Date(entry.entry_date).getUTCFullYear();
   const amount = Number(entry.total_debit);
@@ -480,8 +534,9 @@ export class JournalEntryFlowService {
       VALID_TRANSITIONS[current_status as EntryStatus] || [];
     if (!valid_targets.includes(target_status)) {
       throw new ConflictException(
-        `Invalid status transition: cannot change from '${current_status}' to '${target_status}'. ` +
-          `Valid transitions from '${current_status}': [${valid_targets.join(', ') || 'none (terminal state)'}]`,
+        target_status === 'posted'
+          ? `Solo se contabilizan asientos en borrador y este está ${STATUS_LABEL[current_status] ?? current_status}.`
+          : `Solo se anulan asientos contabilizados y este está ${STATUS_LABEL[current_status] ?? current_status}.`,
       );
     }
   }
@@ -499,14 +554,15 @@ export class JournalEntryFlowService {
     if (Math.abs(total_debit - total_credit) > 0.001) {
       throw new VendixHttpException(
         ErrorCodes.ACC_VALIDATE_001,
-        `Cannot post: total debit (${total_debit}) does not equal total credit (${total_credit})`,
+        `El asiento no cuadra: débitos ${formatMoney(total_debit)} y créditos ${formatMoney(total_credit)}.`,
       );
     }
 
     // Validate fiscal period is open
     if (entry.fiscal_period.status !== 'open') {
-      throw new ConflictException(
-        `Cannot post entry: fiscal period '${entry.fiscal_period.name}' is '${entry.fiscal_period.status}'`,
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_NOT_OPEN,
+        `El asiento no se puede contabilizar: el periodo «${entry.fiscal_period.name}» no está abierto.`,
       );
     }
 
@@ -588,6 +644,10 @@ export class JournalEntryFlowService {
    * `resolveVoidPlacement`). `db` is additive (u3-02): a caller already inside
    * a transaction passes its `tx` so the reads see the same snapshot; without
    * it the scoped client is used, as before.
+   *
+   * QUI-1330: la reversión de un ajuste de conciliación lleva además la fecha
+   * del original. Con la de hoy, el mes que se está conciliando se queda con
+   * el gasto anulado.
    */
   resolveVoidPlacement(
     entry: VoidPlacementEntry,

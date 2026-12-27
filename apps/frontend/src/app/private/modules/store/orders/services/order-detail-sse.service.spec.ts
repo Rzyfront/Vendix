@@ -116,6 +116,46 @@ describe('OrderDetailSseService — order.production_status_changed', () => {
 
     expect(service.lastRelevantEvent()).toBeNull();
   });
+
+  /** Forma real del aviso de cocina en `/store/orders/stream`: sin `data`. */
+  const kitchen = (type: string, order_id: number) => ({
+    data: JSON.stringify({ type, ticket: { order_id }, ts: 1 }),
+  });
+
+  it('QUI-1368: la Barra marca listo → avisa solo a la orden abierta, sin recarga completa', async () => {
+    service.connect(914);
+    await flush();
+    lastInstance.onopen();
+    expect(service.kitchenChange()).toBe(0);
+    lastInstance.onmessage(kitchen('ticket.ready', 777));
+    lastInstance.onmessage(kitchen('ticket.otro', 914));
+    expect(service.kitchenChange()).toBe(0);
+    lastInstance.onmessage(kitchen('ticket.ready', 914));
+    expect(service.kitchenChange()).toBe(1);
+    expect(service.lastRelevantEvent()).toBeNull();
+
+    service.disconnect();
+    expect(service.kitchenChange()).toBe(0);
+  });
+
+  it('QUI-1368: al volver de un corte pide releer lo que pasó sin conexión', async () => {
+    jasmine.clock().install();
+    try {
+      service.connect(914);
+      await flush();
+      lastInstance.onopen();
+      const first = lastInstance;
+      first.onerror();
+      jasmine.clock().tick(1_000);
+      await flush();
+      expect(lastInstance).not.toBe(first);
+      expect(service.kitchenChange()).toBe(0);
+      lastInstance.onopen();
+      expect(service.kitchenChange()).toBe(1);
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
 });
 
 describe('applyProductionOrderStatus — badge en vivo', () => {

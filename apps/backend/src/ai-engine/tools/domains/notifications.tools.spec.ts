@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { createNotificationTools } from './notifications.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
 
@@ -222,7 +223,7 @@ describe('notifications.tools · D-12 list / D-13 manage', () => {
 
       const answer = JSON.parse(await tool.handler!(args, CONTEXT as any));
       expect(markRead).toHaveBeenCalledWith(901);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen: 'Notificación #901 marcada como leída.',
         notification_id: 901,
       });
@@ -249,7 +250,7 @@ describe('notifications.tools · D-12 list / D-13 manage', () => {
         await tool.handler!({ action: 'mark-all-read' }, CONTEXT as any),
       );
       expect(markAllRead).toHaveBeenCalled();
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen: 'Campana al día: 2 marcada(s) como leídas.',
       });
     });
@@ -300,10 +301,10 @@ describe('notifications.tools · D-12 list / D-13 manage', () => {
 
       const preview = await tool.preview!(args, CONTEXT as any);
       expect(preview.status).toBe('error');
-      expect(preview.message).toMatch(/notification_type_enum/);
+      expect(preview.message).toMatch(/usa un tipo de notificación/);
 
       const answer = JSON.parse(await tool.handler!(args, CONTEXT as any));
-      expect(answer.error).toMatch(/notification_type_enum/);
+      expect(answer.error).toMatch(/no es un tipo de notificación/);
       expect(updateSubscription).not.toHaveBeenCalled();
     });
 

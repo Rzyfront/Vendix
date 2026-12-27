@@ -13,6 +13,8 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { DialogService, EmptyStateComponent } from '../../../../../../shared/components/index';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pipes/currency';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * QUI-1058 — abrir el detalle de una ruta inexistente o de otra tienda dejaba
@@ -60,7 +62,7 @@ describe('PlanillaDetailPageComponent ruta no encontrada (QUI-1058)', () => {
     })
       .overrideComponent(PlanillaDetailPageComponent, {
         set: {
-          imports: [CommonModule, CurrencyPipe, EmptyStateComponent],
+          imports: [CommonModule, CurrencyPipe, PanelDatePipe, EmptyStateComponent],
           schemas: [NO_ERRORS_SCHEMA],
         },
       })
@@ -111,7 +113,7 @@ describe('PlanillaDetailPageComponent ruta no encontrada (QUI-1058)', () => {
     expect(fixture.nativeElement.textContent).toContain('Por cobrar con datáfono');
   });
 
-  it('404 (inexistente o de otra tienda) muestra «Ruta no encontrada» y vuelve a Rutas', async () => {
+  it('404 (inexistente o de otra tienda) muestra «Ruta no encontrada» y vuelve a Rutas con sus filtros', async () => {
     service.getOne.and.returnValue(httpError(404, 'Ruta no encontrada'));
     await render();
 
@@ -121,8 +123,12 @@ describe('PlanillaDetailPageComponent ruta no encontrada (QUI-1058)', () => {
     expect(actionButton().textContent).toContain('Volver a Rutas');
     expect(toast.error).not.toHaveBeenCalled();
 
+    const params = { status: 'closed', page: '3' };
+    spyOn(TestBed.inject(ListUrlStateService), 'returnParams')
+      .withArgs('/admin/orders/rutas')
+      .and.returnValue(params);
     actionButton().click();
-    expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/orders/rutas']);
+    expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/orders/rutas'], { queryParams: params });
   });
 
   it('un id no numérico muestra «Ruta no encontrada» sin llamar a la API', async () => {

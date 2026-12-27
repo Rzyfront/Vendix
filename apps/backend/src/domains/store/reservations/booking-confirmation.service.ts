@@ -8,6 +8,7 @@ import { AvailabilityService } from './availability.service';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { releasePlanSeatsForBookingInTx } from './service-plans/service-plan-seats.util';
 import { isStationOnlyBooking } from './station-only-booking.util';
+import { TablesService } from '../tables/tables.service';
 
 /** Statuses a confirm/cancel link can still act on; any later state is final for the link. */
 const TOKEN_ACTIONABLE_STATUSES: booking_status_enum[] = ['pending', 'confirmed'];
@@ -21,6 +22,7 @@ export class BookingConfirmationService {
     private readonly eventEmitter: EventEmitter2,
     private readonly availabilityService: AvailabilityService,
     @Optional() private readonly allocationCoordinator?: ServiceAllocationCoordinator,
+    @Optional() private readonly tablesService?: TablesService,
   ) {}
 
   async sendConfirmationRequest(
@@ -229,6 +231,17 @@ export class BookingConfirmationService {
         await releasePlanSeatsForBookingInTx(tx, booking.id);
       });
       this.logger.log(`Booking ${booking.id} cancelled via token`);
+
+      // QUI-1396 — el plano deja de mostrar la reserva; ya está guardado.
+      if (booking.table_id != null) {
+        try {
+          this.tablesService?.announceTableChanged(booking.store_id, booking.table_id);
+        } catch (error: unknown) {
+          this.logger.warn(
+            `No se pudo avisar la mesa ${booking.table_id}: ${error instanceof Error ? error.message : error}`,
+          );
+        }
+      }
 
       this.eventEmitter.emit('booking.cancelled', {
         store_id: booking.store_id,

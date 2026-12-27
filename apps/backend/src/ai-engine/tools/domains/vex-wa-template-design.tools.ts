@@ -130,7 +130,7 @@ export function createVexWaTemplateDesignTools({
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
       description:
-        'Devuelve el borrador de la plantilla de WhatsApp abierta en el editor ({ design, variable_bindings }) y el veredicto del validador (problemas en español). Léela siempre antes de vex_wa_template_apply.',
+        'Muestra el borrador de la plantilla de WhatsApp abierta en el editor. Úsala para «¿qué dice esta plantilla?» y siempre antes de vex_wa_template_apply. No la uses para cambiarla (vex_wa_template_apply) ni para plantillas de correo (vex_email_read). Requiere estar en «Diseñar con Vex» del editor de plantillas de WhatsApp y un plan que incluya ese diseño. Devuelve el diseño, los datos de cada variable ({ design, variable_bindings }) y el veredicto del validador con los problemas en español.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },
@@ -169,7 +169,7 @@ export function createVexWaTemplateDesignTools({
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
       description:
-        'Reemplaza el borrador de la plantilla de WhatsApp abierta por la plantilla COMPLETA que envías ({ design, variable_bindings }; parte de la que leíste con vex_wa_template_read). El validador decide: si hay problemas NO aplica nada y devuelve la lista para corregir y reenviar. Solo una plantilla válida llega a la persona como propuesta. Nunca guarda la plantilla ni la envía a Meta.',
+        'Reemplaza el borrador de la plantilla de WhatsApp abierta por la plantilla COMPLETA que envías ({ design, variable_bindings }; parte de la de vex_wa_template_read). Úsala para «hazla más corta» o «agrega un botón». No la uses para enviar mensajes ni para plantillas de correo (vex_email_apply). Requiere estar en «Diseñar con Vex» del editor de plantillas y un plan que lo incluya. Devuelve el resumen; si el validador halla problemas NO aplica nada y devuelve la lista para corregir y reenviar. Solo una plantilla válida llega a la persona como propuesta; nunca se guarda ni se envía a Meta.',
       parameters: {
         type: 'object',
         properties: {
@@ -229,7 +229,7 @@ export function createVexWaTemplateDesignTools({
       requiredPermissions: [PERMISSION],
       permissionCheck: canManageChannel,
       description:
-        'Deshace el último cambio que aplicaste al borrador de la plantilla en esta conversación.',
+        'Deshace el último cambio que aplicaste al borrador de la plantilla de WhatsApp en esta conversación. Úsala para «deshaz eso» o «vuelve a la anterior». No la uses para borrar plantillas guardadas ni cambios hechos a mano por la persona. Requiere estar en «Diseñar con Vex» del editor de plantillas, un plan que lo incluya y un cambio tuyo por deshacer. Devuelve el resumen de lo deshecho y cuántos cambios quedan.',
       parameters: {
         type: 'object',
         properties: { conversation_id: CONVERSATION_ARG },

@@ -132,4 +132,9 @@ describe('ListSearchBarComponent (QUI-1352)', () => {
     await fixture.whenStable();
     expect(fixture.debugElement.query(By.directive(OptionsDropdownComponent))).toBeNull();
   });
+
+  it('todas las listas usan el panel de filtros que se acomoda', () => {
+    const options = fixture.debugElement.query(By.directive(OptionsDropdownComponent));
+    expect((options.componentInstance as OptionsDropdownComponent).adaptive()).toBeTrue();
+  });
 });

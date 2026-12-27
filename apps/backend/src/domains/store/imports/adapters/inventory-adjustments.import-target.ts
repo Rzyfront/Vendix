@@ -120,6 +120,8 @@ import type { ImportRunStockPreview, RunStockCatalog, RunStockOwner } from './im
 
 /** `reason_code` of the compensating adjustment of an undo (§9.4). */
 export const INVENTORY_IMPORT_REVERT_REASON_CODE = 'import_revert';
+/** What a flow governs to hold an adjustment. */
+const ADJUSTMENT_OPERATION = 'inventory_adjustment.create' as const;
 
 /** Adjustment types a `stock_adjustment` row may carry (`schema.prisma`). */
 export const STOCK_ADJUSTMENT_TYPES = [
@@ -212,6 +214,11 @@ export interface InventoryApprovalCounts {
   approved: number;
   rejected: number;
   pending: number;
+  /**
+   * Only of an undo: the rejected items, with the request that says who and
+   * why. Also the ones somebody else asked for: `rejected` only counts the own.
+   */
+  rejections?: { item_id: number; gate_id: number }[];
 }
 
 /** Result of one stock row: the frozen contract plus what the runner records. */
@@ -454,6 +461,69 @@ export type RowPlan = WritePlan | { skip: string } | { error: string; code: stri
 type ApprovalState =
   | { state: 'free' | 'missing' }
   | { state: 'approved' | 'pending' | 'rejected'; decision: GateDecision; gate: GateRow };
+
+/** Compensation of one item of an undo and how its request is. */
+interface RevertApproval {
+  item_id: number;
+  dto: CreateAdjustmentDto;
+  state: ApprovalState['state'];
+  /** The request that said no, whoever asked for it; `null` while another one can still say yes. */
+  rejected_gate_id: number | null;
+  waits: boolean;
+}
+
+/** What `revertApprovals` needs of a request. */
+interface RevertGate {
+  id: number;
+  entity_id: number;
+  status: GateRow['status'];
+  amount: string | null;
+  consumed_at: Date | null;
+  requested_by_user_id: number | null;
+  hash: string | null;
+}
+
+/** What the compensations of an undo read of the store, once for all its items. */
+interface RevertReads {
+  runs: ReadonlyMap<number, { organization_id: number; number: number }>;
+  /** By `positionKey`. */
+  stock: ReadonlyMap<string, StockRow>;
+  /** Requests of each product, the newest revision first. */
+  gates: ReadonlyMap<number, readonly RevertGate[]>;
+}
+
+const stockRowOf = (row: StockRow): StockRow => ({
+  id: toId(row.id),
+  quantity_on_hand: toNum(row.quantity_on_hand ?? 0),
+  quantity_reserved: toNum(row.quantity_reserved ?? 0),
+  cost_per_unit: row.cost_per_unit,
+});
+
+const positionKey = (at: { product_id: number | null; variant_id: number | null; location_id: number | null }): string =>
+  `${at.product_id}:${at.variant_id ?? 0}:${at.location_id}`;
+
+const revertDescription = (runNumber: number): string => `Reversión de importación #${runNumber}`;
+
+/** How a request is for an adjustment that moves `amount`: an approved one is used once and up to its amount. */
+function gateStateOf(
+  gate: { status: string; amount: unknown; consumed_at: Date | null },
+  amount: number,
+): 'pending' | 'rejected' | 'approved' | 'missing' {
+  if (gate.status === 'pending' || gate.status === 'rejected') return gate.status;
+  const approved = gate.amount === null ? null : Number(gate.amount);
+  const usable = gate.status === 'approved' && !gate.consumed_at && (approved === null || Math.abs(amount) <= approved);
+  return usable ? 'approved' : 'missing';
+}
+
+function effectsByItem(effects: readonly ImportRunEffect[]): Map<number, ImportRunEffect[]> {
+  const out = new Map<number, ImportRunEffect[]>();
+  for (const effect of effects) {
+    const list = out.get(effect.item_id);
+    if (list) list.push(effect);
+    else out.set(effect.item_id, [effect]);
+  }
+  return out;
+}
 
 export interface Catalog {
   /** By the SKU as the file wrote it. */
@@ -889,15 +959,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
           AND s."location_id" = ${locationId}
         LIMIT 1`,
     );
-    const row = found[0];
-    return row
-      ? {
-          id: toId(row.id),
-          quantity_on_hand: toNum(row.quantity_on_hand ?? 0),
-          quantity_reserved: toNum(row.quantity_reserved ?? 0),
-          cost_per_unit: row.cost_per_unit,
-        }
-      : null;
+    return found[0] ? stockRowOf(found[0]) : null;
   }
 
   /**
@@ -1453,22 +1515,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       },
       orderBy: { revision: 'desc' },
     })) as GateRow | null;
-    if (!gate) return { state: 'missing' };
-    if (gate.status === 'pending') {
-      return { state: 'pending', decision: { status: 'pending', gate }, gate };
-    }
-    if (gate.status === 'rejected') {
-      return { state: 'rejected', decision: { status: 'rejected', gate }, gate };
-    }
-    const approvedAmount = gate.amount === null ? null : Number(gate.amount);
-    if (
-      gate.status === 'approved' &&
-      !gate.consumed_at &&
-      (approvedAmount === null || Math.abs(input.amount) <= approvedAmount)
-    ) {
-      return { state: 'approved', decision: { status: 'approved', gate }, gate };
-    }
-    return { state: 'missing' };
+    const state = gate ? gateStateOf(gate, input.amount) : 'missing';
+    return !gate || state === 'missing' ? { state: 'missing' } : { state, decision: { status: state, gate }, gate };
   }
 
   /**
@@ -1478,9 +1526,15 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * transaction, §13.4 P2028).
    */
   private storeIsGoverned(): Promise<boolean> {
+    return this.governs();
+  }
+
+  /** Whether a flow governs an adjustment of `amount` units, of any amount without it. */
+  private governs(amount?: number): Promise<boolean> {
     return operationIsGoverned(
       this.prisma as unknown as Parameters<typeof operationIsGoverned>[0],
-      'inventory_adjustment.create',
+      ADJUSTMENT_OPERATION,
+      amount,
     );
   }
 
@@ -1599,7 +1653,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   /** The requests of items whose stock is of the store of the context. */
   protected async askRevertApprovals(items: ImportRunItem[], db: Db): Promise<InventoryApprovalCounts> {
     const governed = await this.storeIsGoverned();
-    const plan = governed ? await this.revertApprovals(await this.itemsToUndo(items, db), db) : [];
+    const plan = governed ? await this.itemsToUndo(items, db).then((undo) => this.revertApprovals(undo.items, db, undo.effects)) : [];
     return this.requestGate(plan.map((p) => p.dto), db, Number(RequestContextService.getStoreId()));
   }
 
@@ -1613,12 +1667,84 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   protected async readRevertApprovals(items: ImportRunItem[], db: Db): Promise<InventoryApprovalCounts> {
     const counts = { required: 0, approved: 0, rejected: 0, pending: 0 };
     if (!(await this.storeIsGoverned())) return counts;
-    for (const { state } of await this.revertApprovals(await this.itemsToUndo(items, db), db)) {
+    const rejections: NonNullable<InventoryApprovalCounts['rejections']> = [];
+    const undo = await this.itemsToUndo(items, db);
+    for (const { item_id, state, rejected_gate_id } of await this.revertApprovals(undo.items, db, undo.effects)) {
       if (state === 'free') continue;
       counts.required += 1;
       if (state !== 'missing') counts[state] += 1;
+      if (rejected_gate_id !== null) rejections.push({ item_id, gate_id: rejected_gate_id });
     }
-    return counts;
+    return rejections.length > 0 ? { ...counts, rejections } : counts;
+  }
+
+  /**
+   * Who said no, read from the requests: a result with thousands of
+   * adjustments that wait reads nothing else when nobody rejected any.
+   * `closed` = out of time: nothing is undone nor asked for any more, so what
+   * was answered stands whatever happened to the stock afterwards. In time it
+   * is so for the ones that something else keeps.
+   */
+  async revertRejections(items: ImportRunItem[], db: Db, closed: boolean): Promise<{ item_id: number; gate_id: number }[]> {
+    const storeId = Number(RequestContextService.getStoreId());
+    return this.readRevertRejections(items.filter((item) => item.store_id === storeId), db, closed);
+  }
+
+  /** The same for items whose stock is of the store of the context. */
+  protected async readRevertRejections(
+    items: ImportRunItem[],
+    db: Db,
+    closed: boolean,
+  ): Promise<{ item_id: number; gate_id: number }[]> {
+    const first = items[0];
+    if (!first) return [];
+    const store: ImportTenantScope = { store_id: first.store_id };
+    // The last answer to each request of the undo of this import.
+    const asked = await rows<{ id: number; status: string; product_id: number; variant_id: number | null; location_id: number | null }>(
+      db,
+      importScopedSql`
+        SELECT DISTINCT ON (g."entity_id", g."request" ->> 'hash') g."id", g."status"::text AS status, g."entity_id" AS product_id,
+          (g."request" #>> '{args,0,product_variant_id}')::int AS variant_id,
+          (g."request" #>> '{args,0,location_id}')::int AS location_id
+        FROM "workflow_approval_gates" g
+        WHERE ${tenantSql({ store_id: this.gateStoreId(first.store_id) }, 'g')}
+          AND g."operation" = ${ADJUSTMENT_OPERATION} AND g."entity_type" = 'product'
+          AND g."request" #>> '{args,0,reason_code}' = ${INVENTORY_IMPORT_REVERT_REASON_CODE}
+          AND g."request" #>> '{args,0,description}' = ${revertDescription(await this.runNumber(db, first))}
+        ORDER BY g."entity_id", g."request" ->> 'hash', g."revision" DESC`,
+    );
+    const products = [...new Set(asked.filter((g) => g.status === 'rejected').map((g) => toId(g.product_id)))];
+    if (products.length === 0) return [];
+    const placed = await rows<{ item_id: string; product_id: number; variant_id: number | null; location_id: number | null }>(
+      db,
+      importScopedSql`
+        SELECT f."item_id"::text AS item_id, f."product_id", f."variant_id", f."location_id" FROM "import_run_effects" f
+        WHERE f."run_id" = ${first.run_id} AND ${tenantSql(store, 'f')} AND f."kind" = 'inventory_adjustment'
+          AND f."item_id" = ANY(${items.map((item) => item.id)}::bigint[]) AND f."product_id" = ANY(${products}::int[])`,
+    );
+    const answers = new Map<string, typeof asked>();
+    for (const gate of asked) {
+      const key = positionKey(gate);
+      answers.set(key, [...(answers.get(key) ?? []), gate]);
+    }
+    const answered = (list: typeof placed) =>
+      list.flatMap((at) => {
+        const given = answers.get(positionKey(at)) ?? [];
+        // One that nobody answered, or that was approved, is not a no.
+        if (given.length === 0 || given.some((gate) => gate.status !== 'rejected')) return [];
+        return [{ item_id: Number(at.item_id), gate_id: Math.max(...given.map((gate) => toId(gate.id))) }];
+      });
+    if (closed) return answered(placed);
+    const ids = new Set(placed.map((p) => Number(p.item_id)));
+    const undo = await this.itemsToUndo(items.filter((item) => ids.has(item.id)), db);
+    const plan = await this.revertApprovals(undo.items, db, undo.effects);
+    // What stays for another reason too (sold since) has no compensation to
+    // compare with: what was answered stands, as when out of time.
+    const compared = new Set(plan.map((p) => p.item_id));
+    return [
+      ...plan.flatMap(({ item_id, rejected_gate_id }) => (rejected_gate_id === null ? [] : [{ item_id, gate_id: rejected_gate_id }])),
+      ...answered(placed.filter((at) => !compared.has(Number(at.item_id)))),
+    ];
   }
 
   /**
@@ -1626,10 +1752,94 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * for another reason is not undone, so it asks for nothing and moves no
    * stock. Both have to agree, or a request would never match.
    */
-  private async itemsToUndo(items: ImportRunItem[], db: Db): Promise<ImportRunItem[]> {
-    const { probed, signals } = await this.activityBesidesGate(items, { tx: db, now: new Date() });
+  private async itemsToUndo(items: ImportRunItem[], db: Db): Promise<{ items: ImportRunItem[]; effects: ImportRunEffect[] }> {
+    const { probed, effects, signals } = await this.activityBesidesGate(items, { tx: db, now: new Date() });
     const stays = new Set(signals.map((signal) => signal.item_id));
-    return probed.filter((item) => !stays.has(item.id));
+    return { items: probed.filter((item) => !stays.has(item.id)), effects };
+  }
+
+  /** Runs, stock and requests of `items`, in three reads whatever their number. */
+  private async revertReads(items: readonly ImportRunItem[], db: Db, effects: ReadonlyMap<number, ImportRunEffect[]>): Promise<RevertReads> {
+    const store: ImportTenantScope = { store_id: items[0].store_id };
+    const runs = new Map(
+      (
+        await rows<{ id: number; organization_id: number; number: number }>(
+          db,
+          importScopedSql`SELECT r."id", r."organization_id", r."number" FROM "import_runs" r
+            WHERE r."id" = ANY(${[...new Set(items.map((item) => item.run_id))]}::int[]) AND ${tenantSql(store, 'r')}`,
+        )
+      ).map((r) => [toId(r.id), { organization_id: toId(r.organization_id), number: toNum(r.number) }]),
+    );
+    const at = items.flatMap((item) => {
+      const effect = effects.get(item.id)?.find((e) => e.kind === 'inventory_adjustment');
+      return effect && effect.product_id !== null && effect.location_id !== null ? [effect] : [];
+    });
+    const organizationId = runs.get(items[0].run_id)?.organization_id;
+    if (at.length === 0 || organizationId === undefined) return { runs, stock: new Map(), gates: new Map() };
+    const levels = await rows<StockRow & { product_id: number; variant_id: number | null; location_id: number }>(
+      db,
+      importScopedSql`
+        SELECT s."id", s."product_id", s."product_variant_id" AS variant_id, s."location_id",
+          s."quantity_on_hand", s."quantity_reserved", s."cost_per_unit"::text AS cost_per_unit
+        FROM "stock_levels" s
+        JOIN "inventory_locations" l ON l."id" = s."location_id"
+        WHERE ${tenantSql({ organization_id: organizationId }, 'l')}
+          AND s."product_id" = ANY(${[...new Set(at.map((e) => e.product_id as number))]}::int[])
+          AND s."location_id" = ANY(${[...new Set(at.map((e) => e.location_id as number))]}::int[])`,
+    );
+    const gates = await rows<RevertGate>(
+      db,
+      importScopedSql`
+        SELECT g."id", g."entity_id", g."status"::text AS status, g."amount"::text AS amount, g."consumed_at",
+          g."requested_by_user_id", g."request" ->> 'hash' AS hash
+        FROM "workflow_approval_gates" g
+        WHERE ${tenantSql({ store_id: this.gateStoreId(items[0].store_id) }, 'g')}
+          AND g."operation" = ${ADJUSTMENT_OPERATION} AND g."entity_type" = 'product'
+          AND g."entity_id" = ANY(${[...new Set(at.map((e) => e.product_id as number))]}::int[])
+        ORDER BY g."revision" DESC`,
+    );
+    const byProduct = new Map<number, RevertGate[]>();
+    for (const gate of gates) {
+      const id = toId(gate.entity_id);
+      const list = byProduct.get(id);
+      if (list) list.push(gate);
+      else byProduct.set(id, [gate]);
+    }
+    return { runs, stock: new Map(levels.map((level) => [positionKey(level), stockRowOf(level)])), gates: byProduct };
+  }
+
+  /**
+   * {@link approvalOf} of a compensation over what `revertReads` read. The
+   * amount is the one of `adjustmentGateInput`: what moves from the stock of
+   * now; without a stock record no request exists.
+   */
+  private async revertApprovalOf(
+    dto: CreateAdjustmentDto,
+    current: StockRow | null,
+    gates: readonly RevertGate[],
+    governs: (amount: number) => Promise<boolean>,
+  ): Promise<Pick<RevertApproval, 'state' | 'rejected_gate_id'>> {
+    const amount = current ? Math.abs(Number(dto.quantity_after) - current.quantity_on_hand) : 0;
+    if (!current || !(await governs(amount))) return { state: 'free', rejected_gate_id: null };
+    const request = { method: GATE_RETRY_BY_REQUESTER, args: [dto] };
+    // The latest request of each person for this same compensation.
+    const asked = new Map<number | null, RevertGate>();
+    const hashes = new Map<number | null, string>();
+    for (const gate of gates) {
+      const who = gate.requested_by_user_id;
+      if (asked.has(who)) continue;
+      const hash = hashes.get(who) ?? gateRequestHash(ADJUSTMENT_OPERATION, 'product', dto.product_id, who, request);
+      hashes.set(who, hash);
+      if (gate.hash === hash) asked.set(who, gate);
+    }
+    const own = asked.get(RequestContextService.getUserId() ?? null);
+    const state = own ? gateStateOf(own, amount) : 'missing';
+    if (own && state === 'rejected') return { state, rejected_gate_id: toId(own.id) };
+    if (state !== 'missing') return { state, rejected_gate_id: null };
+    const states = [...asked.values()].map((gate) => ({ id: toId(gate.id), state: gateStateOf(gate, amount) }));
+    const open = states.some((gate) => gate.state === 'pending' || gate.state === 'approved');
+    const rejected = open ? [] : states.filter((gate) => gate.state === 'rejected').map(({ id }) => id);
+    return { state, rejected_gate_id: rejected.length > 0 ? Math.max(...rejected) : null };
   }
 
   /**
@@ -1644,20 +1854,44 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   private async revertApprovals(
     items: readonly ImportRunItem[],
     db: Db,
-    effectsOf?: (item: ImportRunItem) => ImportRunEffect[],
+    effects: readonly ImportRunEffect[],
     /** Fail closed (the probe): told of an item whose gate cannot be read, instead of throwing. */
     onError?: (item: ImportRunItem, error: Error) => void,
-  ): Promise<{ item_id: number; dto: CreateAdjustmentDto; state: ApprovalState['state']; waits: boolean }[]> {
-    const out: { item_id: number; dto: CreateAdjustmentDto; state: ApprovalState['state']; waits: boolean }[] = [];
+  ): Promise<RevertApproval[]> {
+    const out: RevertApproval[] = [];
+    if (items.length === 0) return out;
+    const own = effectsByItem(effects);
+    let reads: RevertReads;
+    try {
+      reads = await this.revertReads(items, db, own);
+    } catch (error) {
+      if (!onError) throw error;
+      for (const item of items) onError(item, error as Error);
+      return out;
+    }
+    const byAmount = new Map<number, Promise<boolean>>();
+    const governs = (amount: number): Promise<boolean> => {
+      const known = byAmount.get(amount) ?? this.governs(amount);
+      byAmount.set(amount, known);
+      return known;
+    };
     const onHand = new Map<string, number>();
     const waiting = new Set<string>();
     for (const item of [...items].sort((a, b) => b.id - a.id)) {
       try {
-        const comp = await this.compensationFor(item, db, effectsOf?.(item), onHand);
+        const comp = await this.compensationFor(item, db, own.get(item.id) ?? [], onHand, reads);
         if (!comp || !('dto' in comp)) continue;
-        const { state } = await this.approvalOf(comp.dto, db, item.store_id);
+        const { state, rejected_gate_id } = await this.revertApprovalOf(
+          comp.dto, comp.current, reads.gates.get(comp.dto.product_id) ?? [], governs,
+        );
         const settled = state === 'free' || state === 'approved';
-        out.push({ item_id: item.id, dto: comp.dto, state, waits: !settled || waiting.has(comp.key) });
+        out.push({
+          item_id: item.id,
+          dto: comp.dto,
+          state,
+          rejected_gate_id,
+          waits: !settled || waiting.has(comp.key),
+        });
         if (state === 'rejected') continue;
         onHand.set(comp.key, Number(comp.dto.quantity_after));
         if (!settled) waiting.add(comp.key);
@@ -2310,6 +2544,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     effects?: ImportRunEffect[],
     /** Stock that later items of the same undo leave, by `key` ({@link revertApprovals}). */
     onHand?: ReadonlyMap<string, number>,
+    /** What was already read for all of them. */
+    reads?: RevertReads,
   ): Promise<
     | { key: string; dto: CreateAdjustmentDto; adjustment: ImportRunEffect; current: StockRow | null; change: number }
     | { blocked: RevertBlockReason; incomplete?: true }
@@ -2324,19 +2560,21 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     if (adjustment.ref_id === null || adjustment.product_id === null || adjustment.location_id === null) {
       return { blocked: 'not_found', incomplete: true };
     }
-    const organizationId = await this.organizationOf(db, item);
     const change = Math.trunc(Number(adjustment.qty ?? 0));
-    const current = await this.stockOf(
-      db,
-      organizationId,
-      adjustment.product_id as number,
-      adjustment.variant_id,
-      adjustment.location_id as number,
-    );
-    const key = `${adjustment.product_id}:${adjustment.variant_id ?? 0}:${adjustment.location_id}`;
+    const key = positionKey(adjustment);
+    const run = reads?.runs.get(item.run_id);
+    const current = run
+      ? (reads?.stock.get(key) ?? null)
+      : await this.stockOf(
+          db,
+          await this.organizationOf(db, item),
+          adjustment.product_id as number,
+          adjustment.variant_id,
+          adjustment.location_id as number,
+        );
     const after = (onHand?.get(key) ?? current?.quantity_on_hand ?? 0) - change;
     if (after < 0) return { blocked: 'stock_moved_after' };
-    const runNumber = await this.runNumber(db, item);
+    const runNumber = run?.number ?? (await this.runNumber(db, item));
     return {
       key,
       dto: {
@@ -2346,7 +2584,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         type: 'manual_correction',
         quantity_after: after,
         reason_code: INVENTORY_IMPORT_REVERT_REASON_CODE,
-        description: `Reversión de importación #${runNumber}`,
+        description: revertDescription(runNumber),
       } as CreateAdjustmentDto,
       adjustment,
       current,
@@ -2382,7 +2620,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const plan = await this.revertApprovals(
       probed.filter((item) => !stays.has(item.id)),
       ctx.tx,
-      (item) => effects.filter((e) => e.item_id === item.id),
+      effects,
       (item, error) => {
         this.logger.warn(
           `import undo ${ctx.revert_public_id}: gate of item ${item.id} not evaluated: ${error.message}`,

@@ -1,6 +1,7 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createRecipeTools } from '../../../ai-engine/tools/domains/menus.tools';
+import { createBulkRecipeTools } from '../../../ai-engine/tools/domains/bulk-recipes.tools';
 import { RecipesController } from './recipes.controller';
 import { RecipesService } from './recipes.service';
 import { ComboComponentsService } from './combo-components.service';
@@ -35,6 +36,10 @@ export class RecipesModule implements OnModuleInit {
   onModuleInit(): void {
     this.toolRegistry.registerMany(
       createRecipeTools({ recipesService: this.recipesService }),
+    );
+    // `create_recipes`: varias recetas con sus insumos en una sola aprobación.
+    this.toolRegistry.registerMany(
+      createBulkRecipeTools({ recipesService: this.recipesService }),
     );
   }
 }

@@ -4,6 +4,10 @@ import { OrganizationPrismaService } from '../../../prisma/services/organization
 import { OrganizationOrderQueryDto } from './dto/organization-order-query.dto';
 import { Prisma } from '@prisma/client';
 import { ResponseService } from '@common/responses/response.service';
+import {
+  localInstantFilter,
+  resolveOrganizationTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { RequestContextService } from '@common/context/request-context.service';
 import { OrderPdfBuilder, OrderPdfData } from './services/order-pdf.builder';
 
@@ -83,6 +87,15 @@ export class OrganizationOrdersService {
     return { store_id: { in: storeIds } };
   }
 
+  /** Día (y hora) locales de la organización, con el último día completo. */
+  private async createdAtRange(date_from?: string, date_to?: string) {
+    const tz = await resolveOrganizationTimezoneOrDefault(
+      this.prisma,
+      this.requireOrgId(),
+    );
+    return localInstantFilter(date_from, date_to, tz);
+  }
+
   async findAll(query: OrganizationOrderQueryDto) {
     const { page = 1, limit = 50, sort = 'created_at', order = 'desc' } = query;
 
@@ -117,15 +130,10 @@ export class OrganizationOrdersService {
     }
 
     if (query.date_from || query.date_to) {
-      where.created_at = {};
-      if (query.date_from) {
-        where.created_at.gte = new Date(query.date_from);
-      }
-      if (query.date_to) {
-        const endDate = new Date(query.date_to);
-        endDate.setHours(23, 59, 59, 999);
-        where.created_at.lte = endDate;
-      }
+      where.created_at = await this.createdAtRange(
+        query.date_from,
+        query.date_to,
+      );
     }
 
     if (query.min_amount || query.max_amount) {
@@ -357,15 +365,7 @@ export class OrganizationOrdersService {
     const where: Prisma.ordersWhereInput = { ...scopedWhere };
 
     if (dateFrom || dateTo) {
-      where.created_at = {};
-      if (dateFrom) {
-        where.created_at.gte = new Date(dateFrom);
-      }
-      if (dateTo) {
-        const endDate = new Date(dateTo);
-        endDate.setHours(23, 59, 59, 999);
-        where.created_at.lte = endDate;
-      }
+      where.created_at = await this.createdAtRange(dateFrom, dateTo);
     }
 
     const [orders, ordersByStatus, ordersByStore] = await Promise.all([

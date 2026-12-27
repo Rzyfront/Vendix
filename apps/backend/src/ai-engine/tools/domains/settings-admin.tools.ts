@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import {
   RegisteredTool,
   ToolExecutionContext,
@@ -8,6 +9,12 @@ import { StoreRolesService } from '../../../domains/store/roles/store-roles.serv
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
+import {
+  TOOL_ERROR_NEXT_STEPS,
+  toolErrorMessage,
+  toolFailure,
+} from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
 
 /**
  * Familia settings-admin de Vexi (pasos 7+12, track B). 6 reads P0
@@ -98,11 +105,6 @@ const isFiscalArea = (value: unknown): value is FiscalArea =>
   typeof value === 'string' &&
   (FISCAL_AREAS as readonly string[]).includes(value);
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -117,7 +119,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'settings-admin'));
     }
   };
 
@@ -222,6 +224,58 @@ function isValidRoleId(value: unknown): value is number {
   );
 }
 
+/** Claves cuyo valor de texto nunca se devuelve. */
+const SECRET_KEY = /(api_?key|secret|token|password|private_?key|certificate)/i;
+/** Datos de contacto y cuentas: solo con `detail=true`. */
+const CONTACT_KEY =
+  /(^|_)(email|emails|phone|phones|account_number|iban|card_number)$/i;
+
+function isText(value: unknown): boolean {
+  return (
+    typeof value === 'string' ||
+    (Array.isArray(value) && value.some((v) => typeof v === 'string'))
+  );
+}
+
+function redactSettings(value: unknown, detail: boolean): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSettings(item, detail));
+  }
+  if (value === null || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    const hidden =
+      isText(item) &&
+      (SECRET_KEY.test(key) || (!detail && CONTACT_KEY.test(key)));
+    if (!hidden) out[key] = redactSettings(item, detail);
+  }
+  return out;
+}
+
+const ROLE_USERS_CAP = 50;
+
+/** Estado y pasos de las áreas iniciadas, sin los datos internos del asistente. */
+function compactWizardResult(result: unknown, areas: unknown): unknown {
+  const read = result as Record<string, any> | null | undefined;
+  if (!read?.fiscal_status) return read ?? null;
+  const block = read.fiscal_status;
+  const selected: Record<string, unknown> = {};
+  for (const area of areas as FiscalArea[]) {
+    const current = block[area];
+    if (!current) continue;
+    selected[area] = {
+      state: current.state,
+      current_step: current.wizard?.current_step ?? null,
+      step_sequence: current.wizard?.step_sequence ?? [],
+    };
+  }
+  return {
+    organization_id: read.organization_id,
+    store_id: read.store_id,
+    fiscal_status: selected,
+  };
+}
+
 function parseIdArray(value: unknown): number[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
   const ids = value.map((v) => Number(v));
@@ -252,7 +306,7 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Lee la configuración de la tienda por secciones (general, checkout, pos, receipts, inventory, branding, panel_ui, restaurant, vexi, etc.). Acepta `sections` para devolver solo las pedidas; sin el parámetro devuelve todas. Branding es solo lectura por esta vía: el asistente no edita identidad visual. Úsala para "cómo está configurado X" o antes de explicar cualquier comportamiento de la tienda.',
+        'Muestra la configuración de la tienda por secciones. Úsala para «cómo está configurado el POS» o «qué colores tiene mi tienda». No la uses para la identidad fiscal (get_fiscal_data) ni para los datos básicos del negocio (get_business_snapshot). No tiene requisitos. Devuelve la sección general y la lista de las demás; con sections, las pedidas; con detail=true, todas, con correos y teléfonos. Las claves y contraseñas nunca salen. El diseño de marca es solo lectura: no lo edites por aquí. Míralo antes de explicar cómo se comporta la tienda.',
       parameters: {
         type: 'object',
         properties: {
@@ -260,7 +314,12 @@ export function createSettingsAdminTools(
             type: 'array',
             items: { type: 'string', enum: [...SETTINGS_SECTIONS] },
             description:
-              'Secciones a devolver. Omitido devuelve todas las secciones.',
+              'Secciones a devolver. Por defecto solo general (todas con detail=true).',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye todas las secciones, correos y teléfonos (por defecto false).',
           },
         },
       },
@@ -289,12 +348,24 @@ export function createSettingsAdminTools(
           string,
           unknown
         >;
-        if (requested === undefined || requested === null) return { settings };
+        const detail = args.detail === true;
+        const all = requested === undefined || requested === null;
+        const sections = all
+          ? detail
+            ? Object.keys(settings)
+            : ['general']
+          : (requested as string[]);
         const filtered: Record<string, unknown> = {};
-        for (const section of requested as string[]) {
-          filtered[section] = settings[section] ?? null;
+        for (const section of sections) {
+          filtered[section] = redactSettings(settings[section] ?? null, detail);
         }
-        return { settings: filtered };
+        if (!all || detail) return { settings: filtered };
+        return {
+          settings: filtered,
+          sections_available: SETTINGS_SECTIONS.filter((s) => s in settings),
+          aviso:
+            'Solo se muestra la sección general. Pide otras con sections, o todas con detail=true.',
+        };
       }),
     },
 
@@ -305,7 +376,7 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Lee la identidad fiscal (NIT, dígito de verificación, razón social, dirección fiscal, municipio, responsabilidades, régimen, CIIU, tipo de persona) ya resuelta según el alcance fiscal: bajo ORGANIZATION devuelve el bloque de la organización, bajo STORE el de la tienda. Úsala para "cuál es el NIT", "qué responsabilidades tiene" o antes de explicar cualquier cifra fiscal.',
+        'Muestra la identidad fiscal: NIT, razón social, dirección fiscal, responsabilidades, régimen y CIIU. Úsala para «cuál es mi NIT» o «qué responsabilidades tengo». No la uses para saber si cada área está activa (get_fiscal_status) ni para si se factura por tienda o consolidado (get_operating_scope). No tiene requisitos. Devuelve los datos de la organización si factura con un solo NIT; si no, los de la tienda. Míralo antes de explicar cualquier cifra fiscal.',
       parameters: {
         type: 'object',
         properties: {},
@@ -328,7 +399,7 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Lee el estado fiscal por área (invoicing, accounting, payroll): INACTIVE, WIP, ACTIVE o LOCKED, con motivos de bloqueo y fechas. Acepta `area` para filtrar un área. Es la señal confiable de "este comercio ya hizo el trabajo fiscal" — no la confundas con fiscal_data parcialmente diligenciado. Úsala para "estamos activos en facturación" o antes de proponer cualquier emisión.',
+        'Muestra cómo va la activación fiscal de facturación, contabilidad y nómina: inactiva, en proceso, activa o bloqueada. Úsala para «ya estamos activos en facturación». No la uses para el resumen fiscal general (get_fiscal_overview) ni para el NIT (get_fiscal_data). No tiene requisitos. Es la señal confiable de que el trabajo fiscal está hecho; datos a medio llenar no lo son. Míralo antes de proponer cualquier emisión. Devuelve estado, motivos de bloqueo y fechas. Ejemplo: {"area":"invoicing"}',
       parameters: {
         type: 'object',
         properties: {
@@ -392,18 +463,43 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Lista los roles visibles de la tienda (sistema + organización heredados + tienda) con sus permisos, alcance derivado y conteo de usuarios, más el resumen del panel (totales por alcance). Úsala para "qué roles hay", "quién puede X" o como primer paso de la auditoría "¿por qué no veo X?"; el detalle de un rol se lee con get_role_permissions.',
+        'Lista los roles que se ven en la tienda con su alcance y cuántos usuarios tiene cada uno. Úsala para «qué roles hay» o como primer paso de «por qué no veo tal cosa». No la uses para el detalle de un rol (get_role_permissions) ni para listar personas (list_store_users). No tiene requisitos. Devuelve por páginas los roles con su id y cuántos permisos tienen, más los totales por alcance; con detail=true incluye los permisos de cada rol.',
       parameters: {
         type: 'object',
-        properties: {},
+        properties: {
+          ...pageParameters(50),
+          detail: {
+            type: 'boolean',
+            description:
+              'Incluye los permisos de cada rol (por defecto false).',
+          },
+        },
       },
       requiredPermissions: [PERM_USERS_READ],
-      handler: guard(async () => {
+      handler: guard(async (args) => {
         const [roles, stats] = await Promise.all([
           deps.rolesService.findAll(),
           deps.rolesService.getStats(),
         ]);
-        return { roles, stats };
+        const { rows, page } = pageRows(
+          roles as Array<Record<string, any>>,
+          args,
+          50,
+        );
+        return {
+          roles: rows.map((role) => ({
+            id: role.id,
+            name: role.name,
+            description: role.description,
+            scope: role.scope,
+            is_system_role: role.is_system_role,
+            users_count: role._count?.user_roles ?? null,
+            permissions_count: role.permissions?.length ?? 0,
+            ...(args.detail === true ? { permissions: role.permissions } : {}),
+          })),
+          stats,
+          ...page,
+        };
       }),
     },
 
@@ -414,7 +510,7 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Lee el detalle de un rol: permisos asignados (ids + etiquetas), total y usuarios con el rol asignado. Recibe `role_id` (ver ids en list_store_roles) e `include_users` (por defecto true). Úsala para "qué puede hacer el Cajero" o "quién tiene este rol".',
+        'Muestra qué permite un rol y quién lo tiene. Úsala para «qué puede hacer el Cajero» o «quién es supervisor». No la uses para listar los roles (list_store_roles) ni para ver los permisos que se pueden otorgar (list_available_permissions). Requiere role_id (de list_store_roles). Devuelve el rol, sus permisos por páginas y los usuarios que lo tienen (hasta 50, con total); con detail=true, también sus correos.',
       parameters: {
         type: 'object',
         properties: {
@@ -426,6 +522,11 @@ export function createSettingsAdminTools(
             type: 'boolean',
             description:
               'Incluye los usuarios con el rol asignado. Por defecto true.',
+          },
+          ...pageParameters(100, 200),
+          detail: {
+            type: 'boolean',
+            description: 'Incluye el correo de cada usuario (por defecto false).',
           },
         },
         required: ['role_id'],
@@ -445,6 +546,19 @@ export function createSettingsAdminTools(
           deps.rolesService.findOne(role_id),
           deps.rolesService.getRolePermissions(role_id),
         ]);
+        const { rows: labels, page: labelPage } = pageRows(
+          role.permissions,
+          args,
+          100,
+          200,
+        );
+        const { rows: ids, page: idPage } = pageRows(
+          permissions.permission_ids,
+          args,
+          100,
+          200,
+        );
+        const cut = [labelPage, idPage].find((page) => page.has_more);
         const result: Record<string, unknown> = {
           role: {
             id: role.id,
@@ -452,14 +566,26 @@ export function createSettingsAdminTools(
             description: role.description,
             scope: role.scope,
             is_system_role: role.is_system_role,
-            permissions: role.permissions,
+            permissions: labels,
             users_count: role._count?.user_roles ?? null,
           },
-          permission_ids: permissions.permission_ids,
+          permission_ids: ids,
           total_permissions: permissions.total_permissions,
+          ...(cut ?? {}),
         };
         if (include_users) {
-          result.users = await deps.rolesService.listRoleUsers(role_id);
+          const users = (await deps.rolesService.listRoleUsers(
+            role_id,
+          )) as Array<Record<string, any>>;
+          result.users = users.slice(0, ROLE_USERS_CAP).map((entry) => {
+            if (args.detail === true || !entry.user) return entry;
+            const { email: _email, ...user } = entry.user;
+            return { ...entry, user };
+          });
+          if (users.length > ROLE_USERS_CAP) {
+            result.users_total = users.length;
+            result.users_aviso = `Solo se muestran ${ROLE_USERS_CAP} de ${users.length} usuarios.`;
+          }
         }
         return result;
       }),
@@ -471,8 +597,13 @@ export function createSettingsAdminTools(
       version: '1',
       domain: 'settings-admin',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_operating_scope',
+        preset: { view: 'fiscal' },
+        when: (args) => args.view === 'fiscal',
+      },
       description:
-        'Lee los alcances de la organización: fiscal (STORE = cada tienda su propio NIT; ORGANIZATION = un NIT consolidado) y operativo (STORE = tiendas aisladas; ORGANIZATION = datos compartidos), más si la combinación es inválida (operativo STORE con fiscal ORGANIZATION). Úsala para "facturamos por tienda o consolidado" o antes de explicar reportes por NIT.',
+        'Dice si cada tienda factura con su propio NIT o la organización con uno solo, y si las tiendas comparten datos. Úsala para «facturamos por tienda o consolidado» antes de explicar reportes por NIT. No la uses para el NIT en sí (get_fiscal_data) ni para cambiarlo (migrate_fiscal_scope). No tiene requisitos. Avisa si la combinación es inválida: tiendas separadas con un solo NIT. Devuelve ambos alcances y su significado.',
       parameters: {
         type: 'object',
         properties: {},
@@ -506,7 +637,7 @@ export function createSettingsAdminTools(
       version: '1',
       domain: 'settings-admin',
       description:
-        'Actualiza la identidad fiscal de la tienda (NIT, razón social, dirección fiscal, responsabilidades, régimen, CIIU, municipio). Cadena: lee primero get_fiscal_data (F-83) y get_fiscal_status (F-85). Solo lleva las llaves recibidas: nunca inventa ni defaultea el régimen tributario. Bajo alcance fiscal ORGANIZATION el service rechaza (el dato vive en la organización).',
+        'Cambia la identidad fiscal de la tienda: NIT, razón social, dirección, responsabilidades, régimen, CIIU o municipio. Úsala para «cambia mi razón social». No la uses para consultarla (get_fiscal_data) ni para activar un área fiscal (start_fiscal_wizard). Requiere que la tienda lleve su propio NIT: si lo lleva la organización, se cambia en el panel de la organización. Lee antes get_fiscal_data y get_fiscal_status. Envía solo lo que cambia; nunca inventes ni supongas el régimen tributario. Devuelve la identidad guardada.',
       parameters: {
         type: 'object',
         properties: {
@@ -526,11 +657,11 @@ export function createSettingsAdminTools(
             description:
               'Solo si el usuario lo declaró explícitamente. Ausente se deja ausente.',
           },
-          ciiu: { type: 'string' },
-          fiscal_address: { type: 'string' },
-          country: { type: 'string' },
-          department: { type: 'string' },
-          city: { type: 'string' },
+          ciiu: { type: 'string', description: 'Actividad económica CIIU.' },
+          fiscal_address: { type: 'string', description: 'Dirección fiscal.' },
+          country: { type: 'string', description: 'País.' },
+          department: { type: 'string', description: 'Departamento.' },
+          city: { type: 'string', description: 'Ciudad.' },
           tax_responsibilities: {
             type: 'array',
             items: { type: 'string' },
@@ -540,11 +671,20 @@ export function createSettingsAdminTools(
             type: 'string',
             enum: ['monthly', 'bimonthly', 'four_monthly'],
           },
-          tax_scheme: { type: 'string' },
-          is_withholding_agent: { type: 'boolean' },
-          is_self_withholder: { type: 'boolean' },
-          municipality_code: { type: 'string' },
-          ciiu_code: { type: 'string' },
+          tax_scheme: { type: 'string', description: 'Esquema tributario DIAN.' },
+          is_withholding_agent: {
+            type: 'boolean',
+            description: 'Si es agente retenedor.',
+          },
+          is_self_withholder: {
+            type: 'boolean',
+            description: 'Si es autorretenedor.',
+          },
+          municipality_code: {
+            type: 'string',
+            description: 'Código de municipio.',
+          },
+          ciiu_code: { type: 'string', description: 'Código CIIU.' },
         },
       },
       requiredPermissions: [PERM_FISCAL_DATA_WRITE],
@@ -585,7 +725,7 @@ export function createSettingsAdminTools(
         } catch (error: any) {
           return previewError(
             'Identidad fiscal',
-            `No se pudo leer la identidad actual: ${describeError(error)}.`,
+            `No se pudo leer la identidad actual: ${toolErrorMessage(error)}.`,
             'settings-admin',
           );
         }
@@ -614,12 +754,25 @@ export function createSettingsAdminTools(
         if (!patch) {
           return {
             error: 'Sin cambios: pasa al menos un campo fiscal.',
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Lee get_fiscal_data (F-83) y reintenta con los campos a corregir.',
+              'Mira los datos actuales con get_fiscal_data y envía los campos a corregir.',
           };
         }
         const fiscal_data = await deps.settingsService.updateFiscalData(patch);
-        return { updated: true, fiscal_data: fiscal_data ?? null };
+        return {
+          updated: true,
+          fiscal_data: fiscal_data ?? null,
+          ...(await readBack(
+            () => deps.settingsService.getFiscalData(),
+            (fresh: any) => ({
+              datos_fiscales: Object.fromEntries(
+                Object.keys(patch).map((key) => [key, fresh[key] ?? null]),
+              ),
+            }),
+            'get_fiscal_data',
+          )),
+        };
       }),
     },
 
@@ -629,7 +782,7 @@ export function createSettingsAdminTools(
       version: '1',
       domain: 'settings-admin',
       description:
-        'Inicia el asistente de activación fiscal en las áreas pedidas (invoicing, accounting, payroll): las pasa a WIP con su secuencia de pasos. Cadena: lee primero get_fiscal_status (F-85). Un área LOCKED no se puede reiniciar.',
+        'Activa con un asistente fiscal la facturación, la contabilidad o la nómina y las deja en proceso. Úsala para «activa facturación y contabilidad». No la uses para ver cómo va (get_fiscal_status) ni para cambiar el NIT o la razón social (update_fiscal_data). Requiere que el área no esté bloqueada: una con registros fiscales no se reinicia. Lee antes get_fiscal_status. Devuelve el estado y los pasos de las áreas iniciadas.',
       parameters: {
         type: 'object',
         properties: {
@@ -665,7 +818,7 @@ export function createSettingsAdminTools(
         if (!context.organization_id) {
           return previewError(
             'Activación fiscal',
-            'Sin organización en contexto: el wizard se inicia dentro de una sesión autenticada.',
+            'No hay organización en esta sesión: vuelve a entrar a tu tienda para iniciar la activación fiscal.',
             'settings-admin',
           );
         }
@@ -678,7 +831,7 @@ export function createSettingsAdminTools(
         } catch (error: any) {
           return previewError(
             'Activación fiscal',
-            `No se pudo leer el estado fiscal: ${describeError(error)}.`,
+            `No se pudo leer el estado fiscal: ${toolErrorMessage(error)}.`,
             'settings-admin',
           );
         }
@@ -688,7 +841,7 @@ export function createSettingsAdminTools(
         if (locked.length > 0) {
           return previewError(
             'Activación fiscal',
-            `No se puede reiniciar: ${locked.map((a) => FISCAL_AREA_LABELS[a]).join(', ')} está(n) LOCKED (ya tienen registros fiscales).`,
+            `No se puede reiniciar: ${locked.map((a) => FISCAL_AREA_LABELS[a]).join(', ')} está(n) bloqueada(s): ya tienen registros fiscales. Mira el motivo con get_fiscal_status.`,
             'settings-admin',
           );
         }
@@ -714,12 +867,14 @@ export function createSettingsAdminTools(
         ) {
           return {
             error: 'Áreas inválidas: usa invoicing, accounting y/o payroll.',
-            next_step: 'Lee get_fiscal_status (F-85) y reintenta.',
+            error_code: 'INVALID_ARGS',
+            next_step: 'Mira las áreas y su estado con get_fiscal_status.',
           };
         }
         if (!context.organization_id) {
           return {
             error: 'Sin organización en contexto.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Reintenta dentro de una sesión autenticada.',
           };
         }
@@ -734,9 +889,10 @@ export function createSettingsAdminTools(
         );
         if (locked.length > 0) {
           return {
-            error: `Área(s) LOCKED: ${locked.join(', ')}.`,
+            error: `No se puede reiniciar, está(n) bloqueada(s): ${locked.map((a) => FISCAL_AREA_LABELS[a]).join(', ')}.`,
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Un área bloqueada ya tiene registros fiscales y no se reinicia.',
+              'Un área bloqueada ya tiene registros fiscales y no se reinicia. Mira el motivo con get_fiscal_status.',
           };
         }
         const result = await deps.fiscalStatusService.startWizard({
@@ -745,7 +901,26 @@ export function createSettingsAdminTools(
           selected_areas: [...new Set(areas)] as FiscalArea[],
           changed_by_user_id: context.user_id ?? null,
         });
-        return { started: true, fiscal_status: result ?? null };
+        return {
+          started: true,
+          fiscal_status: compactWizardResult(result, args.selected_areas),
+          ...(await readBack(
+            () =>
+              deps.fiscalStatusService.read(
+                context.organization_id!,
+                context.store_id ?? null,
+              ),
+            (fresh: any) => ({
+              areas: [...new Set(areas as FiscalArea[])].map((area) => ({
+                area,
+                estado: fresh.fiscal_status[area]?.state ?? null,
+                paso_actual:
+                  fresh.fiscal_status[area]?.wizard?.current_step ?? null,
+              })),
+            }),
+            'get_fiscal_status',
+          )),
+        };
       }),
     },
 
@@ -756,15 +931,16 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Lista los permisos activos asignables a roles de tienda (espacio store:*), con id, nombre y descripción. Acepta `search` para filtrar por texto. Úsala para "qué permisos existen" o como tercer paso de la cadena de roles (F-87/F-88/F-89) antes de proponer assign_role_permissions.',
+        'Lista los permisos que se pueden dar a un rol de tienda, con id, nombre y descripción. Úsala para «qué permisos hay de inventario». No la uses para ver los que ya tiene un rol (get_role_permissions) ni para otorgarlos (assign_role_permissions). No tiene requisitos. Acepta search para filtrar por texto. Antes de otorgar permisos, mira el rol con list_store_roles y get_role_permissions y saca aquí los id. Devuelve por páginas, con el total.',
       parameters: {
         type: 'object',
         properties: {
           search: {
             type: 'string',
             description:
-              'Filtra por subcadena en nombre o descripción (insensible a mayúsculas).',
+              'Filtra por texto en el nombre o la descripción (por defecto todos).',
           },
+          ...pageParameters(100, 200),
         },
       },
       requiredPermissions: [PERM_USERS_READ],
@@ -782,8 +958,9 @@ export function createSettingsAdminTools(
               .toLowerCase()
               .includes(term),
         );
+        const { rows, page } = pageRows(filtered, args, 100, 200);
         return {
-          permissions: filtered.map((p) => ({
+          permissions: rows.map((p) => ({
             id: p.id,
             name: p.name,
             description: p.description ?? null,
@@ -791,6 +968,7 @@ export function createSettingsAdminTools(
             method: p.method ?? null,
           })),
           total: filtered.length,
+          ...(page.has_more || page.aviso ? page : {}),
         };
       }),
     },
@@ -801,7 +979,7 @@ export function createSettingsAdminTools(
       version: '1',
       domain: 'settings-admin',
       description:
-        'Otorga permisos store:* a un rol de tienda editable (solo admin: exige store:users:update). Cadena: list_store_roles (F-87) → get_role_permissions (F-88) → list_available_permissions (F-89) para resolver ids. NUNCA otorga superadmin:* ni nada fuera de store:*: esos ids se rechazan antes de tocar el service. Roles de sistema u organización son de solo lectura desde la tienda.',
+        'Da más permisos de tienda a un rol. Úsala para «que el rol Mostrador pueda hacer descuentos». No la uses para cambiar los roles de una persona (assign_store_user_roles) ni para crear un rol (create_store_role). Requiere un rol propio de la tienda (los de sistema y organización no se editan) y permisos de editar usuarios. Primero list_store_roles, luego get_role_permissions y list_available_permissions para los id. Solo permisos de tienda: nunca de superadministrador. Devuelve el rol y lo otorgado.',
       parameters: {
         type: 'object',
         properties: {
@@ -826,7 +1004,7 @@ export function createSettingsAdminTools(
         if (!isValidRoleId(role_id)) {
           return previewError(
             'Asignar permisos',
-            'role_id inválido: consíguelo con list_store_roles (F-87).',
+            'role_id inválido: consíguelo con list_store_roles.',
             'settings-admin',
           );
         }
@@ -849,7 +1027,14 @@ export function createSettingsAdminTools(
         } catch (error: any) {
           return previewError(
             'Asignar permisos',
-            `No se pudo leer el rol o sus permisos: ${describeError(error)}.`,
+            `No se pudo leer el rol o sus permisos: ${toolErrorMessage(error)}.`,
+            'settings-admin',
+          );
+        }
+        if (role?.scope && role.scope !== 'store') {
+          return previewError(
+            `Rol ${role.name ?? role_id}`,
+            TOOL_ERROR_NEXT_STEPS.ROLE_SCOPE_001,
             'settings-admin',
           );
         }
@@ -860,7 +1045,7 @@ export function createSettingsAdminTools(
         if (unknown.length > 0) {
           return previewError(
             `Rol ${role?.name ?? role_id}`,
-            `IDs no asignables a roles de tienda: ${unknown.join(', ')}. Solo se otorgan permisos store:* activos (ver F-89); superadmin:* jamás se otorga por esta vía.`,
+            `IDs no asignables a roles de tienda: ${unknown.join(', ')}. Solo se otorgan permisos store:* activos (ver list_available_permissions); superadmin:* jamás se otorga por esta vía.`,
             'settings-admin',
           );
         }
@@ -904,8 +1089,9 @@ export function createSettingsAdminTools(
         if (!isValidRoleId(role_id) || !permission_ids) {
           return {
             error: 'role_id o permission_ids inválidos.',
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Resuelve ids con list_store_roles (F-87) y list_available_permissions (F-89).',
+              'Consigue los id con list_store_roles y list_available_permissions.',
           };
         }
         const available = (await deps.rolesService.getAvailablePermissions()) as Array<
@@ -919,18 +1105,33 @@ export function createSettingsAdminTools(
         if (rejected.length > 0) {
           return {
             error: `Rechazado: ${rejected.join(', ')} no es otorgable (solo store:* activos; superadmin:* jamás).`,
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Pide solo IDs de list_available_permissions (F-89).',
+              'Pide solo IDs de list_available_permissions.',
           };
         }
-        const updated = await deps.rolesService.assignPermissions(role_id, {
-          permission_ids,
-        } as any);
+        const updated: unknown = await deps.rolesService.assignPermissions(
+          role_id,
+          { permission_ids } as any,
+        );
         return {
           assigned: true,
           role_id,
           role_name: (updated as any)?.name ?? null,
           permission_ids,
+          ...(await readBack(
+            () => deps.rolesService.getRolePermissions(role_id),
+            (fresh: any) => {
+              const saved = new Set<number>(fresh.permission_ids.map(Number));
+              const faltantes = permission_ids.filter((id) => !saved.has(id));
+              return {
+                total_permisos: saved.size,
+                confirmados: permission_ids.length - faltantes.length,
+                faltantes: faltantes.slice(0, 50),
+              };
+            },
+            'get_role_permissions',
+          )),
         };
       }),
     },
@@ -941,7 +1142,7 @@ export function createSettingsAdminTools(
       version: '1',
       domain: 'settings-admin',
       description:
-        'Crea un rol personalizado de tienda con nombre (2-50 caracteres) y descripción opcional. Cadena: list_store_roles (F-87) para verificar que el nombre no colisione con un rol visible (sistema, heredado o de tienda). Los permisos se otorgan después con assign_role_permissions (F-90).',
+        'Crea un rol personalizado de la tienda para sus empleados, sin permisos todavía. Úsala para «crea el rol Mesero». No la uses para darle permisos (assign_role_permissions) ni para asignarlo a una persona (assign_store_user_roles). Requiere un nombre de 2 a 50 caracteres que no exista entre los roles visibles, incluidos los de sistema y heredados (míralos con list_store_roles). Después otorga permisos con assign_role_permissions. Devuelve el rol creado con su id.',
       parameters: {
         type: 'object',
         properties: {
@@ -975,7 +1176,7 @@ export function createSettingsAdminTools(
         } catch (error: any) {
           return previewError(
             `Rol ${name}`,
-            `No se pudo verificar colisión de nombre: ${describeError(error)}.`,
+            `No se pudo verificar colisión de nombre: ${toolErrorMessage(error)}.`,
             'settings-admin',
           );
         }
@@ -1006,7 +1207,7 @@ export function createSettingsAdminTools(
               : []),
           ],
           message:
-            'El rol nace sin permisos: otórgalos con assign_role_permissions (F-90).',
+            'El rol nace sin permisos: otórgalos con assign_role_permissions.',
           domain: 'settings-admin',
         };
       },
@@ -1015,6 +1216,7 @@ export function createSettingsAdminTools(
         if (name.length < 2 || name.length > 50) {
           return {
             error: 'El nombre del rol debe tener entre 2 y 50 caracteres.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Reintenta con un nombre válido y único en la tienda.',
           };
         }
@@ -1028,7 +1230,8 @@ export function createSettingsAdminTools(
         ) {
           return {
             error: `Ya existe un rol visible con el nombre "${name}".`,
-            next_step: 'Elige otro nombre; revisa los existentes con F-87.',
+            error_code: 'INVALID_ARGS',
+            next_step: 'Elige otro nombre; revisa los existentes con list_store_roles.',
           };
         }
         const created = await deps.rolesService.create({
@@ -1045,6 +1248,16 @@ export function createSettingsAdminTools(
             description: (created as any)?.description ?? null,
             scope: (created as any)?.scope ?? null,
           },
+          ...(await readBack(
+            () => deps.rolesService.findOne(Number((created as any)?.id)),
+            (fresh: any) => ({
+              id: fresh.id,
+              nombre: fresh.name,
+              descripcion: fresh.description ?? null,
+              alcance: fresh.scope ?? null,
+            }),
+            'list_store_roles',
+          )),
         };
       }),
     },
@@ -1056,10 +1269,17 @@ export function createSettingsAdminTools(
       domain: 'settings-admin',
       readOnly: true,
       description:
-        'Lee el alcance operativo de la organización (STORE = tiendas aisladas; ORGANIZATION = datos operativos compartidos) más el fiscal para detectar la combinación inválida (operativo STORE con fiscal ORGANIZATION). Úsala para "las tiendas comparten inventario". Cambiar el alcance fiscal no se hace desde Vex: es del panel de la organización (migrate_fiscal_scope lo explica).',
+        'Dice si las tiendas de la organización comparten inventario, proveedores y compras o trabajan cada una por su lado, y si facturan con un solo NIT o cada una con el suyo. Úsala para «mis tiendas comparten inventario», «facturamos por tienda o consolidado» o «quiero facturar todo con un solo NIT». No la uses para el NIT en sí (get_fiscal_data). No tiene requisitos. Avisa si la combinación es inválida: tiendas separadas con un solo NIT. Devuelve ambos alcances y su significado. No los cambia: eso se hace en el panel de la organización, en Configuración › Modo fiscal; díselo así a la persona y nunca digas que se cambió.',
       parameters: {
         type: 'object',
-        properties: {},
+        properties: {
+          view: {
+            type: 'string',
+            enum: ['operating', 'fiscal'],
+            description:
+              'Qué alcance explicar: operating (por defecto) o fiscal, el del NIT.',
+          },
+        },
       },
       requiredPermissions: [PERM_SETTINGS_READ],
       handler: guard(async (_args, context) => {
@@ -1095,8 +1315,9 @@ export function createSettingsAdminTools(
       version: '2',
       domain: 'settings-admin',
       readOnly: true,
+      orgPanelOnly: true,
       description:
-        'Úsala cuando pidan cambiar o migrar el alcance fiscal (un NIT por tienda o un NIT consolidado para la organización). Desde Vex en la tienda NO se puede: responde siempre con el error que indica hacerlo en el panel de la organización. Repítelo a la persona; nunca digas que se cambió.',
+        'Responde cuando piden cambiar de un NIT por tienda a uno consolidado, o al revés: aquí no se puede hacer. Úsala para «quiero facturar todo con un solo NIT». No la uses para consultar el alcance actual (get_operating_scope) ni para cambiar los datos del NIT (update_fiscal_data). Requiere hacerse en el panel de la organización, en Configuración › Modo fiscal, por eso no cambia nada. Devuelve ese aviso: repítelo a la persona; nunca digas que se cambió.',
       parameters: {
         type: 'object',
         properties: {
@@ -1112,7 +1333,7 @@ export function createSettingsAdminTools(
         JSON.stringify({
           error: FISCAL_SCOPE_MIGRATION_ORG_ONLY,
           next_step:
-            'Repite el mensaje a la persona tal cual. Si quiere ver el alcance actual, usa get_fiscal_scope.',
+            'Repite el mensaje a la persona tal cual. Si quiere ver el alcance actual, usa get_operating_scope.',
         }),
     },
   ];

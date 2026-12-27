@@ -832,7 +832,7 @@ export class ThemeService {
 
   /**
    * Alias legacy de applyStylePreset. Mantiene compatibilidad con llamadores
-   * que solo conocían el eje estilo (settings-modal, effects antiguos).
+   * que solo conocían el eje estilo (effects antiguos).
    * @deprecated usar applyThemePreferences / applyStylePreset.
    */
   async applyUserTheme(theme: 'default' | 'aura' | 'monocromo' | 'glass' | string): Promise<void> {
@@ -1086,8 +1086,9 @@ export class ThemeService {
   }
 
   private isGoogleFont(fontName: string): boolean {
+    // Inter no está: ya viene del dominio propio (styles.scss).
     const googleFonts = [
-      'Inter', 'Roboto', 'Open Sans', 'Lato', 'Montserrat',
+      'Roboto', 'Open Sans', 'Lato', 'Montserrat',
       'Poppins', 'Nunito', 'Ubuntu', 'Raleway', 'Work Sans',
     ];
     return googleFonts.includes(fontName);

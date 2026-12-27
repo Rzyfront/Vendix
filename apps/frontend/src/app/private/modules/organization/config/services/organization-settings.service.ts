@@ -1,6 +1,7 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, tap, map, catchError, of, throwError } from 'rxjs';
+import { uploadCompressed } from '../../../../../shared/utils/compress-image';
 import { environment } from '../../../../../../environments/environment';
 import {
   OrganizationSettings,
@@ -109,20 +110,22 @@ export class OrganizationSettingsService {
   private uploadOrganizationAsset(
     file: File,
   ): Observable<OrganizationAssetUploadResult> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('entityType', 'logos');
-    formData.append('isMainImage', 'true');
+    return uploadCompressed(file, 'logo', (light) => {
+      const formData = new FormData();
+      formData.append('file', light);
+      formData.append('entityType', 'logos');
+      formData.append('isMainImage', 'true');
 
-    return this.http
-      .post<unknown>(`${environment.apiUrl}/upload`, formData)
-      .pipe(
-        map((response) => this.extractUploadResult(response)),
-        catchError((err) => {
-          this.error.set(extractApiErrorMessage(err));
-          return throwError(() => err);
-        }),
-      );
+      return this.http
+        .post<unknown>(`${environment.apiUrl}/upload`, formData)
+        .pipe(
+          map((response) => this.extractUploadResult(response)),
+          catchError((err) => {
+            this.error.set(extractApiErrorMessage(err));
+            return throwError(() => err);
+          }),
+        );
+    });
   }
 
   private normalizeSettingsResponse(

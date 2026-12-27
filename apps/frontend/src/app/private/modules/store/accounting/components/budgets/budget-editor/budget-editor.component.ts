@@ -18,6 +18,7 @@ import {
   SelectorOption,
   IconComponent} from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 
 const MONTH_KEYS = [
   'month_01', 'month_02', 'month_03', 'month_04',
@@ -51,6 +52,7 @@ interface EditorLine {
   templateUrl: './budget-editor.component.html',
   styleUrls: ['./budget-editor.component.scss']})
 export class BudgetEditorComponent {
+  private readonly panelHistory = inject(PanelHistoryService);
   private destroyRef = inject(DestroyRef);
 private route = inject(ActivatedRoute);
   private router = inject(Router);
@@ -104,7 +106,7 @@ private route = inject(ActivatedRoute);
   constructor() {
     this.budget_id = Number(this.route.snapshot.paramMap.get('budgetId'));
     if (!this.budget_id) {
-      this.router.navigate(['/store/accounting/budgets']);
+      this.router.navigate(['/admin/accounting/budgets']);
       return;
     }
     this.loadBudget();
@@ -125,7 +127,7 @@ private loadBudget(): void {
         error: () => {
           this.toast_service.show({ variant: 'error', description: 'Error al cargar presupuesto' });
           this.loading.set(false);
-          this.router.navigate(['/store/accounting/budgets']);
+          this.router.navigate(['/admin/accounting/budgets']);
         }});
   }
 
@@ -288,11 +290,11 @@ private loadBudget(): void {
   }
 
   goBack(): void {
-    this.router.navigate(['/store/accounting/budgets']);
+    this.panelHistory.back('/admin/accounting/budgets');
   }
 
   goToVariance(): void {
-    this.router.navigate(['/store/accounting/budgets', this.budget_id, 'variance']);
+    this.router.navigate(['/admin/accounting/budgets', this.budget_id, 'variance']);
   }
 
   formatCurrency(value: number): string {

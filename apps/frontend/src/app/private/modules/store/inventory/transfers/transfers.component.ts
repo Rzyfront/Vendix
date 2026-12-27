@@ -10,7 +10,7 @@ import { map } from 'rxjs/operators';
 import { StatsComponent } from '../../../../../shared/components/stats/stats.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
-import { SelectorOption } from '../../../../../shared/components/index';
+import { FilterValues, SelectorOption } from '../../../../../shared/components/index';
 import { environment } from '../../../../../../environments/environment';
 import { TransfersService } from './services';
 import { TransferListComponent } from './components/transfer-list.component';
@@ -35,6 +35,23 @@ import {
   TransferQuery,
   CreateTransferRequest,
   CompleteTransferItem} from './interfaces';
+import { ListUrlConfig, ListUrlStateService, urlOneOf } from '../../../../../shared/services/list-url-state.service';
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/inventory/transfers',
+  rules: {
+    status: urlOneOf([
+      'pending',
+      'approved',
+      'in_transit',
+      'partially_received',
+      'received',
+      'closed_with_loss',
+      'cancelled',
+    ]),
+    alert: urlOneOf(['with_alert']),
+  },
+};
 
 @Component({
   selector: 'app-transfers',
@@ -94,6 +111,8 @@ import {
       <app-transfer-list
         [transfers]="transfers()"
         [isLoading]="loading()"
+        [searchValue]="searchTerm()"
+        [filterValues]="filterValues()"
         (search)="onSearch($event)"
         (filterChange)="onFilterChange($event)"
         (clearFilters)="onClearFilters()"
@@ -156,6 +175,7 @@ export class TransfersComponent implements OnInit {
   private dialogService = inject(DialogService);
   private http = inject(HttpClient);
   private router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
 
   stats = signal<TransferStats>({
     total: 0,
@@ -174,9 +194,8 @@ export class TransfersComponent implements OnInit {
   selectedTransfer = signal<StockTransfer | null>(null);
   locationOptions = signal<SelectorOption[]>([]);
 
-  searchTerm = '';
-  statusFilter = '';
-  alertFilter = false;
+  readonly searchTerm = signal('');
+  readonly filterValues = signal<FilterValues>({});
 
   constructor() {
     openDocumentFromQuery(
@@ -187,6 +206,9 @@ export class TransfersComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    const { search, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.filterValues.set(values);
     this.loadStats();
     this.loadTransfers();
     this.loadLocations();
@@ -209,10 +231,12 @@ loadStats(): void {
 
   loadTransfers(): void {
     this.loading.set(true);
+    const search = this.searchTerm();
+    const { status, alert } = this.filterValues();
     const query: TransferQuery = {
-      ...(this.searchTerm && { search: this.searchTerm }),
-      ...(this.statusFilter && { status: this.statusFilter as any }),
-      ...(this.alertFilter && { with_alert: true })};
+      ...(search && { search }),
+      ...(status ? { status: status as TransferQuery['status'] } : {}),
+      ...(alert === 'with_alert' && { with_alert: true })};
 
     this.transfersService
       .getAll(query)
@@ -289,20 +313,27 @@ loadStats(): void {
   }
 
   onSearch(term: string): void {
-    this.searchTerm = term;
-    this.loadTransfers();
+    this.searchTerm.set(term);
+    this.saveAndLoad();
   }
 
-  onFilterChange(values: Record<string, any>): void {
-    this.statusFilter = values['status'] || '';
-    this.alertFilter = values['alert'] === 'with_alert';
-    this.loadTransfers();
+  onFilterChange(values: FilterValues): void {
+    this.filterValues.set(values);
+    this.saveAndLoad();
   }
 
   onClearFilters(): void {
-    this.searchTerm = '';
-    this.statusFilter = '';
-    this.alertFilter = false;
+    this.searchTerm.set('');
+    this.filterValues.set({});
+    this.saveAndLoad();
+  }
+
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: 1,
+      values: this.filterValues(),
+    });
     this.loadTransfers();
   }
 

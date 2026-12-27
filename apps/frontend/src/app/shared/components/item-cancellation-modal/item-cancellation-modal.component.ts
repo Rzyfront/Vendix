@@ -3,6 +3,12 @@ import { Component, computed, effect, input, model, output, signal } from '@angu
 import { ModalComponent } from '../modal/modal.component';
 import { ButtonComponent } from '../button/button.component';
 import { ReasonChipsComponent } from '../reason-chips/reason-chips.component';
+import {
+  applyReason,
+  CANCEL_REASON_PRESETS,
+  OTHER_REASON_HINT,
+  reasonNeedsDetail,
+} from '../../constants/cancel-reasons.constant';
 import { QuantityControlComponent } from '../quantity-control/quantity-control.component';
 import { CurrencyPipe } from '../../pipes/currency/currency.pipe';
 import type {
@@ -132,11 +138,20 @@ export class ItemCancellationModalComponent {
     this.isOpen.set(false);
   }
 
+  pickReason(reason: string): void {
+    this.reason.set(applyReason(this.reason(), reason, CANCEL_REASON_PRESETS));
+    this.localError.set(null);
+  }
+
   onConfirm(): void {
     if (this.inFlight()) return;
     const reason = this.reason().trim();
     if (reason.length < 3 || reason.length > 500) {
       this.localError.set('El motivo debe tener entre 3 y 500 caracteres.');
+      return;
+    }
+    if (reasonNeedsDetail(reason)) {
+      this.localError.set(`${OTHER_REASON_HINT}.`);
       return;
     }
     this.localError.set(null);

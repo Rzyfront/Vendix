@@ -33,6 +33,20 @@ export class CommissionCalculatorService {
     return this.calculateWithClient(params, this.prisma);
   }
 
+  /** Comisión ya guardada de un pago, si la hay. */
+  async findForPayment(payment_id: number, store_id: number) {
+    const existing = await this.prisma.commission_calculations.findFirst({
+      where: { store_id, source_type: 'payment', source_id: payment_id },
+    });
+    return existing
+      ? {
+          rule_id: existing.commission_rule_id as number,
+          commission_amount: Number(existing.commission_amount),
+          detail: existing.calculation_detail,
+        }
+      : null;
+  }
+
   private async calculateWithClient(params: { payment_id: number; amount: number; payment_method: string; store_id: number }, client: Pick<StorePrismaService, 'commission_rules' | 'commission_calculations'>) {
     const now = new Date();
 

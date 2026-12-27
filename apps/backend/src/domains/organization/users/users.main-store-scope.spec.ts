@@ -41,6 +41,7 @@ function build() {
       update: jest.fn(),
       findUnique: jest.fn(async () => ({ main_store_id: null })),
     },
+    $queryRaw: jest.fn(),
     user_settings: { findFirst: jest.fn(async () => null), create: jest.fn() },
     user_roles: { findMany: jest.fn(async () => []), deleteMany: jest.fn() },
     roles: { findMany: jest.fn(async () => [{ name: 'employee' }]) },

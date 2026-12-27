@@ -107,7 +107,7 @@ export const SETTINGS_TRANSITION_GUARDS: SettingsTransitionGuard[] = [
         detail:
           `No se puede deshabilitar la caja registradora: la tienda tiene ` +
           `${count} ${plural}${names ? ` en ${names}` : ''}. ` +
-          `Ciérralas desde Caja Registradora antes de continuar.`,
+          `Ciérralas en Finanzas › Cajas antes de continuar.`,
         metadata: { open_sessions: count, registers },
       };
     },

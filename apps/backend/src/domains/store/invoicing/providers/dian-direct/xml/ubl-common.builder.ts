@@ -60,7 +60,16 @@ export interface DianAddressFields {
   department_code?: string;
   department_name?: string;
   country_code?: string;
+  /** Nombre del país fuera de Colombia, cuando el documento lo exige. */
+  country_name?: string;
   postal_code?: string;
+}
+
+/** `cac:InvoiceLine/cac:InvoicePeriod` del documento soporte (DSFC01–DSFC04). */
+export interface UblPurchasePeriod {
+  start_date: string;
+  code: string;
+  description: string;
 }
 
 /**
@@ -696,6 +705,7 @@ export class UblCommonBuilder {
     parent: any,
     issuer: DianIssuerData,
     numbering_prefix?: string,
+    address_role: DianAddressRole = 'emisor',
   ): void {
     const supplier = parent.ele(UBL_NAMESPACES.CAC, 'AccountingSupplierParty');
     // AdditionalAccountID = tipo de persona/organización ('1' Jurídica default,
@@ -716,7 +726,7 @@ export class UblCommonBuilder {
     UblCommonBuilder.buildAddress(
       party.ele(UBL_NAMESPACES.CAC, 'PhysicalLocation'),
       issuer,
-      'emisor',
+      address_role,
     );
 
     // Tax scheme
@@ -745,7 +755,7 @@ export class UblCommonBuilder {
       .att('listName', 'No aplica')
       .txt(toDianTaxLevelCode(issuer.tax_scheme));
 
-    UblCommonBuilder.buildRegistrationAddress(tax_scheme, issuer, 'emisor');
+    UblCommonBuilder.buildRegistrationAddress(tax_scheme, issuer, address_role);
 
     // `cac:TaxScheme` se valida como PAR (ID, Name). El anexo exige `cbc:Name`
     // junto a `cbc:ID` y la DIAN notifica FAJ41 «el contenido de este elemento
@@ -1365,14 +1375,18 @@ export class UblCommonBuilder {
     // Colombia: «Debe informar literal "Colombia"». Estaba CABLEADO a
     // «Colombia» pase lo que pase, así que una dirección con
     // `IdentificationCode` extranjero salía nombrando a Colombia — el mismo
-    // defecto que el municipio inventado, un nivel más arriba. No hay catálogo
-    // de nombres de país en el repo, así que fuera de Colombia se omite en vez
-    // de traducir el ISO a un nombre a ojo.
-    if (country_code === DIAN_COLOMBIA_COUNTRY_CODE) {
+    // defecto que el municipio inventado, un nivel más arriba. Fuera de Colombia
+    // se omite salvo que el llamador traiga el nombre de la tabla de la DIAN: el
+    // vendedor de un documento soporte lo exige (DSAJ17b).
+    const country_name =
+      country_code === DIAN_COLOMBIA_COUNTRY_CODE
+        ? 'Colombia'
+        : address.country_name;
+    if (country_name) {
       country
         .ele(UBL_NAMESPACES.CBC, 'Name')
         .att('languageID', 'es')
-        .txt('Colombia');
+        .txt(country_name);
     }
   }
 
@@ -2303,10 +2317,13 @@ export class UblCommonBuilder {
     items: UblDocumentLine[],
     taxes: ProviderInvoiceTax[],
     currency: string,
+    /** Solo el documento soporte: cuándo y cómo se hizo la compra. */
+    purchase_period?: UblPurchasePeriod,
   ): void {
     UblCommonBuilder.buildDocumentLines(parent, items, taxes, currency, {
       line_element: 'InvoiceLine',
       quantity_element: 'InvoicedQuantity',
+      purchase_period,
     });
   }
 
@@ -2353,6 +2370,7 @@ export class UblCommonBuilder {
         | 'InvoicedQuantity'
         | 'CreditedQuantity'
         | 'DebitedQuantity';
+      purchase_period?: UblPurchasePeriod;
     },
   ): void {
     let allowance_id = 0;
@@ -2389,6 +2407,14 @@ export class UblCommonBuilder {
         .ele(UBL_NAMESPACES.CBC, 'LineExtensionAmount')
         .att('currencyID', currency)
         .txt(dianLineExtension(item));
+
+      if (options.purchase_period) {
+        const { start_date, code, description } = options.purchase_period;
+        const period = line.ele(UBL_NAMESPACES.CAC, 'InvoicePeriod');
+        period.ele(UBL_NAMESPACES.CBC, 'StartDate').txt(start_date);
+        period.ele(UBL_NAMESPACES.CBC, 'DescriptionCode').txt(code);
+        period.ele(UBL_NAMESPACES.CBC, 'Description').txt(description);
+      }
 
       // Allowance/charge for discount. `cbc:ID` consecutivo por documento
       // (FBE02), contador local a esta llamada: nada persiste entre documentos.

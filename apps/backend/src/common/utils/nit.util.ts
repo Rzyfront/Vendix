@@ -71,6 +71,24 @@ export function dianPartyId(
   return isNit ? normalizeNit(raw).number : onlyDigits(raw);
 }
 
+/**
+ * Identificación del vendedor de un documento soporte (`NumSNO` del CUDS y
+ * `cbc:CompanyID` del XML).
+ *
+ * El anexo de la Res. 000167/2021 admite letras cuando el vendedor no es
+ * residente (DSAJ21) y define `NumSNO` como ese mismo valor «sin puntos ni
+ * guiones»: las letras de un pasaporte SÍ entran a la huella.
+ */
+export function dianSellerId(
+  raw: string | null | undefined,
+  document_type?: string | null,
+): string {
+  const type = (document_type ?? '').trim().toUpperCase();
+  return type === '31' || type === 'NIT'
+    ? normalizeNit(raw).number
+    : (raw ?? '').replace(/[^0-9A-Za-z]/g, '');
+}
+
 export function normalizeNit(raw: string | null | undefined): {
   number: string;
   dv: string;

@@ -36,6 +36,7 @@ import {
   storeClock,
   weekDays,
 } from '../../utils/scheduling-calendar.util';
+import { PanelClockPipe } from '../../../../../../shared/pipes/panel-clock.pipe';
 
 /** Tinte por grupo de estado (tokens, sin colores fijos). */
 export const STATUS_GROUP_TONE: Record<SchedulingStatusGroup, string> = {
@@ -77,7 +78,7 @@ const MONTH_CELL_LIMIT = 3;
   selector: 'app-event-calendar',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent],
+  imports: [PanelClockPipe, IconComponent],
   styles: [
     `
       :host {
@@ -263,7 +264,7 @@ const MONTH_CELL_LIMIT = 3;
                 class="absolute right-1 -translate-y-1/2 text-xs text-text-secondary"
                 [style.top.%]="(i / hours().length) * 100"
               >
-                {{ h }}
+                {{ h | panelClock }}
               </span>
             }
           </div>

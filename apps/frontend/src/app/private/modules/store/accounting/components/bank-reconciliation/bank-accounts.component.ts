@@ -21,6 +21,7 @@ import { injectImportEntry } from '../../../../../../shared/services/import-entr
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
 import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
+import { bankReconciliationPath } from './bank-reconciliation-path.util';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import {
   BankAccount,
@@ -68,7 +69,7 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
         ></app-stats>
         <app-stats
           title="Balance Total"
-          [value]="stats().total_balance"
+          [value]="stats().balance_hidden ? '—' : stats().total_balance"
           iconName="dollar-sign"
           iconBgColor="bg-purple-100"
           iconColor="text-purple-600"
@@ -283,6 +284,7 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
                         </div>
                       }
                       <div class="mt-1">
+                        @if (account.current_balance !== null) {
                         <span
                           class="text-sm font-semibold"
                           [class]="
@@ -293,6 +295,7 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
                         >
                           {{ account.current_balance | currency: 0 }}
                         </span>
+                        }
                         @if (account.unreconciled_count) {
                           <span
                             class="ml-2 text-[10px] bg-warning-light text-warning px-1.5 py-0.5 rounded-full font-bold"
@@ -344,12 +347,18 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
                   <div
                     class="col-span-2 text-sm text-right font-semibold"
                     [class]="
-                      account.current_balance >= 0
-                        ? 'text-success'
-                        : 'text-error'
+                      account.current_balance === null
+                        ? 'text-text-secondary'
+                        : account.current_balance >= 0
+                          ? 'text-success'
+                          : 'text-error'
                     "
                   >
-                    {{ account.current_balance | currency: 0 }}
+                    @if (account.current_balance === null) {
+                      —
+                    } @else {
+                      {{ account.current_balance | currency: 0 }}
+                    }
                     @if (account.unreconciled_count) {
                       <span
                         class="ml-1 text-[10px] bg-warning-light text-warning px-1.5 py-0.5 rounded-full font-bold"
@@ -411,6 +420,7 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
         [isOpen]="isImportModalOpen()"
         (isOpenChange)="isImportModalOpen.set($event)"
         [bankAccounts]="editableAccounts()"
+        [newFlow]="newFlow()"
         (importComplete)="loadAccounts()"
       ></vendix-statement-import-modal>
     </div>
@@ -434,6 +444,11 @@ export class BankAccountsComponent {
   isFormModalOpen = signal(false);
   isImportModalOpen = signal(false);
   selectedAccount = signal<BankAccount | null>(null);
+
+  /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
+  newFlow = signal(false);
+  /** QUI-1438: no se pudo saber cuál usa la tienda; se avisa y no se adivina. */
+  flowFailed = signal(false);
 
   isOrgScope = computed(
     () => this.scopeContext()?.fiscal_scope === 'ORGANIZATION',
@@ -472,6 +487,9 @@ export class BankAccountsComponent {
       total: all.length,
       active: all.filter((a) => a.status === 'active').length,
       total_balance: all.reduce((sum, a) => sum + (a.current_balance || 0), 0),
+      // Cuentas compartidas de otra persona: no hay saldo que sumar.
+      balance_hidden:
+        all.length > 0 && all.every((a) => a.current_balance === null),
       pending_transactions: all.reduce(
         (sum, a) => sum + (a.unreconciled_count || 0),
         0,
@@ -480,7 +498,24 @@ export class BankAccountsComponent {
   });
 
   constructor() {
+    this.loadFlow();
     this.loadAccounts();
+  }
+
+  private loadFlow(): void {
+    this.reconciliationService
+      .getCapabilities()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          this.flowFailed.set(false);
+          this.newFlow.set(res.data?.enabled === true);
+        },
+        error: (err) => {
+          this.flowFailed.set(true);
+          this.toastService.error(parseApiError(err).userMessage);
+        },
+      });
   }
 
   loadAccounts(): void {
@@ -566,18 +601,22 @@ export class BankAccountsComponent {
 
   openImportModal(): void {
     if (!this.canImportStatements()) return;
+    if (this.flowFailed()) {
+      this.loadFlow();
+      return;
+    }
     this.isImportModalOpen.set(true);
   }
 
   navigateToReconciliations(): void {
     this.router.navigate([
-      '/store/accounting/bank-reconciliation/reconciliations',
+      `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/reconciliations`,
     ]);
   }
 
   navigateToUnassignedPayments(): void {
     this.router.navigate([
-      '/store/accounting/bank-reconciliation/unassigned-payments',
+      `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/unassigned-payments`,
     ]);
   }
 

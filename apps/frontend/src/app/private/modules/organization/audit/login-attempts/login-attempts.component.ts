@@ -24,6 +24,7 @@ import {
   ItemListCardConfig,
 } from '../../../../../shared/components';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 interface StatItem {
   title: string;
@@ -210,7 +211,7 @@ export class LoginAttemptsComponent implements OnInit {
 
   pagination = {
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   };

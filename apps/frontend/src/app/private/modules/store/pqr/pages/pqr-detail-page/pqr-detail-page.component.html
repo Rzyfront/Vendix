@@ -1,8 +1,8 @@
 <section class="pqr-detail-page">
-  <a class="back-link" (click)="goBack()">
+  <button type="button" class="back-link" (click)="goBack()">
     <app-icon name="chevron-left" [size]="14"></app-icon>
-    Volver al listado
-  </a>
+    Volver
+  </button>
 
   @if (loading() && !detail()) {
   <div class="loading">Cargando…</div>
@@ -21,7 +21,7 @@
     <div class="ticket-meta">
       <span>
         <app-icon name="calendar" [size]="14"></app-icon>
-        Creado {{ d.created_at | date: 'medium' }}
+        Creado {{ d.created_at | panelDate: 'medium' }}
       </span>
       @if (d.assigned_to) {
       <span>
@@ -32,7 +32,7 @@
       @if (d.first_response_at) {
       <span>
         <app-icon name="message-circle" [size]="14"></app-icon>
-        Primera respuesta {{ d.first_response_at | date: 'short' }}
+        Primera respuesta {{ d.first_response_at | panelDate: 'short' }}
       </span>
       }
     </div>
@@ -88,7 +88,7 @@
           <header class="comment-header">
             <strong>{{ c.author_name }}</strong>
             <span class="comment-meta">
-              {{ commentAuthorLabel(c.author_type) }} · {{ c.created_at | date: 'medium' }}
+              {{ commentAuthorLabel(c.author_type) }} · {{ c.created_at | panelDate: 'medium' }}
               @if (c.is_internal) {
               <span class="badge badge--internal">Nota interna</span>
               } @else if (c.author_email === d.requester_email) {
@@ -270,7 +270,7 @@
             <span class="muted">
               {{ h.old_status || 'No registrado' }} → {{ h.new_status }}
             </span>
-            <span>{{ h.created_at | date: 'short' }}</span>
+            <span>{{ h.created_at | panelDate: 'short' }}</span>
             @if (h.change_reason) {
             <p class="reason">{{ h.change_reason }}</p>
             }

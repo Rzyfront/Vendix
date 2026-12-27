@@ -23,7 +23,7 @@ import {
 import { PosPaymentService } from '../services/pos-payment.service';
 import { PosTicketService } from '../services/pos-ticket.service';
 import { formatSaleAmount } from '../utils/line-units.util';
-import { formatPosDateTime } from '../utils/pos-date-time.util';
+import { POS_DATE_TIME_FORMAT, formatPosDateTime } from '../utils/pos-date-time.util';
 import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -53,7 +53,9 @@ import {
   type ShouldAutoPrintDispatchTicketContext,
 } from '../../../../../shared/services/print/dispatch-ticket-autoprint';
 import type { PrintTrigger } from '../../../../../shared/services/print';
+import type { PrintOptions } from '../models/ticket.model';
 import { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
+import { dispatchTicketLineTexts } from '../../dispatch-ticket/utils/dispatch-ticket-line.util';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import {
   DispatchMethodSelectorModalComponent,
@@ -72,6 +74,7 @@ import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kit
 import { saleKitchenTicketIds } from '../utils/sale-kitchen-tickets.util';
 import { cartOptionLines } from '../models/cart.model';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-pos-order-confirmation',
@@ -222,6 +225,12 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
               <div class="confirm-sum-row confirm-sum-discount">
                 <span>Descuento total:</span>
                 <span>-{{ formatCurrency(orderDiscount) }}</span>
+              </div>
+            }
+            @if (derivedOrderShipping() > 0) {
+              <div class="confirm-sum-row" data-testid="confirm-shipping">
+                <span>Envío:</span>
+                <span>{{ formatCurrency(derivedOrderShipping()) }}</span>
               </div>
             }
             @if (printsVatBreakdown()) {
@@ -945,6 +954,11 @@ export class PosOrderConfirmationComponent {
       state !== 'draft' &&
       state !== 'created';
   });
+  /** Recoger en la tienda pasa por el flujo de envío, pero no va a domicilio. */
+  private readonly isPickupSale = computed(() => {
+    const order = this.orderData();
+    return order?.isPickupSale === true || order?.delivery_type === 'pickup';
+  });
   /** Con las cinco acciones (abono con envío) el tamaño normal corta los textos. */
   readonly footerRowSize = computed<'sm' | 'md'>(() =>
     this.derivedIsShippingSale() && this.isPartialOrder() ? 'sm' : 'md',
@@ -978,12 +992,17 @@ export class PosOrderConfirmationComponent {
     );
   });
   readonly derivedModalTitle = computed(() => {
-    if (this.derivedIsShippingSale()) return '¡Pedido con Envío!';
+    if (this.derivedIsShippingSale()) {
+      return this.isPickupSale() ? '¡Pedido para Recoger!' : '¡Pedido con Envío!';
+    }
     return this.derivedIsPaid()
       ? '¡Venta Completada!'
       : '¡Orden Guardada!';
   });
   readonly derivedModalSubtitle = computed(() => {
+    if (this.derivedIsShippingSale() && this.isPickupSale()) {
+      return `Pedido #${this.derivedOrderNumber()} registrado para recoger en la tienda.`;
+    }
     if (this.derivedIsShippingSale()) {
       return `Pedido #${this.derivedOrderNumber()} registrado con envío a domicilio. Listo para despacho.`;
     }
@@ -1001,6 +1020,7 @@ export class PosOrderConfirmationComponent {
     formatPosDateTime(
       this.orderData()?.created_at,
       this.settingsFacade.timezone(),
+      panelHour(POS_DATE_TIME_FORMAT),
     ),
   );
   readonly derivedCustomerName = computed(() => {
@@ -1143,6 +1163,12 @@ export class PosOrderConfirmationComponent {
   readonly derivedOrderDiscount = computed(() => {
     const d = this.orderData();
     return Number(d?.invoice?.discount_amount ?? d?.discount_amount ?? d?.discount ?? 0);
+  });
+  /** Con factura, el subtotal ya incluye el envío: no se repite. */
+  readonly derivedOrderShipping = computed(() => {
+    const d = this.orderData();
+    if (d?.invoice?.subtotal_amount != null) return 0;
+    return Number(d?.shipping_cost ?? 0) || 0;
   });
   readonly derivedInvoiceDataToken = computed(() => this.orderData()?.invoiceDataToken ?? this.orderData()?.invoice_data_token);
   readonly derivedInvoiceDataQrUrl = computed(() => {
@@ -1817,6 +1843,7 @@ private authFacade = inject(AuthFacade);
       subtotal: this.derivedOrderSubtotal() ?? this.orderSubtotal,
       tax: this.derivedOrderTax() ?? this.orderTax,
       discount: this.derivedOrderDiscount() ?? this.orderDiscount,
+      ...(this.derivedOrderShipping() > 0 ? { shipping: this.derivedOrderShipping() } : {}),
       total: this.derivedOrderTotal() ?? this.orderTotal,
       paymentMethod: this.paymentInfo?.method || 'Pago',
       paymentBreakdown: this.paymentBreakdown ?? undefined,
@@ -1861,11 +1888,17 @@ private authFacade = inject(AuthFacade);
       invoiceDataQrUrl: this.derivedInvoiceDataQrUrl(),
       electronicInvoice: this.electronicInvoice() ?? undefined };
 
-    this.ticketService.printTicket(ticketData, { printReceipt: true, trigger }).subscribe({
+    let announced = false;
+    const options: PrintOptions = {
+      printReceipt: true,
+      trigger,
+      onAnnounced: () => (announced = true),
+    };
+    this.ticketService.printTicket(ticketData, options).subscribe({
       next: (success: boolean) => {
         this.finishPrinting();
         if (success) {
-          this.toastService.success('Ticket enviado a impresión');
+          if (!announced) this.toastService.success('Ticket enviado a impresión');
         } else if (trigger === 'explicit') {
           this.toastService.error('Error al imprimir ticket');
         }
@@ -1947,7 +1980,7 @@ private authFacade = inject(AuthFacade);
     }
     if (enabled.length === 0) {
       this.toastService.warning(
-        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Ajustes > Logística.',
+        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.',
       );
       return;
     }
@@ -2707,6 +2740,7 @@ private authFacade = inject(AuthFacade);
         productName: item.product_name || item.name || 'Producto',
         orderedQty: Number(item.quantity || 0),
         dispatchedQty: Number(item.quantity || 0),
+        ...(item.dispatch_texts ?? dispatchTicketLineTexts(item)),
       }),
     );
 
@@ -2720,7 +2754,10 @@ private authFacade = inject(AuthFacade);
     return {
       orderId: order?.id,
       orderNumber: this.derivedOrderNumber(),
-      dateFormatted: this.derivedCurrentDate(),
+      dateFormatted: formatPosDateTime(
+        this.orderData()?.created_at,
+        this.settingsFacade.timezone(),
+      ),
       storeName,
       customer: {
         name: this.derivedCustomerName(),

@@ -65,7 +65,7 @@ describe('AgentRuntimeConfigService.getAgentStatuses', () => {
     expect(vex.reason).toBe('El plan de la tienda no incluye Vex.');
     expect(vexi.state).toBe('off_by_store');
     expect(vexi.reason).toBe(
-      'La tienda no ha publicado a Vexi en sus apps públicas (Ajustes → Agentes IA).',
+      'La tienda no ha publicado a Vexi en sus apps públicas (Configuración → Inteligencia artificial).',
     );
   });
 

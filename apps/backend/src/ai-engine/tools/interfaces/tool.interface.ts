@@ -101,6 +101,21 @@ export const FISCAL_RESPONSIBILITY_VALUES: readonly FiscalResponsibility[] = [
   'strict',
 ];
 
+/**
+ * A read that now lives inside another one that did almost the same. It keeps
+ * its own handler, limits and errors; the model only sees the tool it joined.
+ * The registry never lists it: it turns its name into an alias and runs it
+ * when the call asks for it (`when`). Both must open with the same permissions.
+ */
+export interface ToolMerge {
+  /** Tool that answers for this one from now on. */
+  tool: string;
+  /** Arguments a call by the old name needs to land here. */
+  preset?: Readonly<Record<string, unknown>>;
+  /** Whether a call to `tool` with these arguments is for this one. */
+  when: (args: Record<string, any>) => boolean;
+}
+
 export interface RegisteredTool {
   name: string;
   domain: string;
@@ -146,10 +161,28 @@ export interface RegisteredTool {
    * everywhere it gates the tool (offer, preview and execution).
    */
   permissionCheck?: (held: readonly string[]) => boolean;
+  /** Set on a read that joined another one. See {@link ToolMerge}. */
+  mergedInto?: ToolMerge;
+  /**
+   * Arguments this tool needs when the call is not for one of the tools that
+   * joined it: its published schema cannot require them any more.
+   */
+  requiredAlone?: string[];
+  /**
+   * Only of use from the organization panel: a store is never offered it.
+   * Presentation, not permission — the role decides as always.
+   */
+  orgPanelOnly?: boolean;
   access?: 'public';
   /** Written reason a public tool needs no permission. Required with `access`. */
   accessReason?: string;
   requiresConfirmation?: boolean;
+  /**
+   * The handler checks each row of its list against the approved state and sets
+   * aside only the ones that moved. A batch that waited then runs it instead of
+   * expiring whole because one row changed.
+   */
+  revalidatesRows?: boolean;
   /**
    * FV0 — responsibility notice of a fiscal or accounting write. The registry
    * copies it onto every `ToolPreview` it hands out, so the confirmation and
@@ -275,6 +308,12 @@ export interface ToolCompensation {
   }) => Promise<string>;
 }
 
+/**
+ * Argument where the registry signs `ToolPreview.approvedState`. Never part of
+ * a tool's schema: whatever a caller sends here is replaced by the preview.
+ */
+export const APPROVED_STATE_ARG = '_approved_state';
+
 export interface ToolPreview {
   status: 'ok' | 'warning' | 'error';
   /** Human-readable subject of the change: "Coca Cola 1L", not "#4821". */
@@ -308,6 +347,18 @@ export interface ToolPreview {
    * tool's own preview), so the card shows the responsibility notice.
    */
   fiscalResponsibility?: FiscalResponsibility;
+  /**
+   * How many records the card changes, for tools that take a whole list. The
+   * batch adds them up to keep one approval within its limit.
+   */
+  affectedRecords?: number;
+  /**
+   * What the card is showing, for a handler that must refuse whatever moved
+   * between the proposal and the approval. The registry takes it out of the
+   * preview and signs it with the arguments (`APPROVED_STATE_ARG`), so click,
+   * plan, batch and voice all hand the handler the state that was approved.
+   */
+  approvedState?: Record<string, unknown>;
 }
 
 export interface ToolRegistrationFn {

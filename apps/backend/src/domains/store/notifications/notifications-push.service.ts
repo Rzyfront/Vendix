@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 
 const webpush = require('web-push');
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import { NoticeSilenceService } from './silence/notice-silence.service';
 
 @Injectable()
 export class NotificationsPushService implements OnModuleInit {
@@ -9,7 +10,10 @@ export class NotificationsPushService implements OnModuleInit {
   private vapid_public_key = '';
   private vapid_configured = false;
 
-  constructor(private readonly global_prisma: GlobalPrismaService) {}
+  constructor(
+    private readonly global_prisma: GlobalPrismaService,
+    private readonly silence: NoticeSilenceService,
+  ) {}
 
   /**
    * Read VAPID keys AFTER SecretsManagerService has loaded them into process.env.
@@ -57,7 +61,8 @@ export class NotificationsPushService implements OnModuleInit {
   /**
    * Send push notification to all subscribed users in a store.
    * Queries notification_subscriptions for users with in_app: true for the given type,
-   * then sends to their push_subscriptions.
+   * then sends to their push_subscriptions. Whoever is in quiet hours or paused
+   * their notices (QUI-1395) keeps only the bell.
    * Fire-and-forget — never throws.
    */
   async sendToStore(
@@ -79,7 +84,10 @@ export class NotificationsPushService implements OnModuleInit {
 
       if (active_subs.length === 0) return;
 
-      const user_ids = active_subs.map((s: any) => s.user_id);
+      const wanted: number[] = active_subs.map((s: any) => s.user_id);
+      const silent = await this.silence.silentPeople(store_id, wanted, type, 'device');
+      const user_ids = wanted.filter((user_id) => !silent.has(user_id));
+      if (user_ids.length === 0) return;
 
       // Get push subscriptions for those users
       const push_subs = await this.global_prisma.push_subscriptions.findMany({
@@ -97,7 +105,8 @@ export class NotificationsPushService implements OnModuleInit {
   /**
    * Send push notification to a single user within a store. Used for
    * targeted notifications (e.g. "your appointment is starting now" → only
-   * the assigned provider, never the whole store).
+   * the assigned provider, never the whole store). The caller already decided
+   * that it may ring: a test the person asks for goes out even in quiet hours.
    * Fire-and-forget — never throws.
    */
   async sendToUser(
@@ -199,6 +208,15 @@ export class NotificationsPushService implements OnModuleInit {
         user_agent,
       },
     });
+  }
+
+  /** Relectura de Vex: ¿quedó guardado este endpoint? No expone las llaves. */
+  async hasSubscription(store_id: number, user_id: number, endpoint: string) {
+    const found = await this.global_prisma.push_subscriptions.findFirst({
+      where: { store_id, user_id, endpoint },
+      select: { id: true },
+    });
+    return found !== null;
   }
 
   /**

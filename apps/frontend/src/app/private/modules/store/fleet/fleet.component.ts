@@ -14,6 +14,7 @@ import {
   VehicleListQuery,
 } from './interfaces/vehicle.interface';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-fleet',
@@ -70,7 +71,7 @@ export class FleetComponent {
   readonly total_items = signal(0);
 
   // Filters / pagination
-  readonly filters = signal<VehicleListQuery>({ page: 1, limit: 10 });
+  readonly filters = signal<VehicleListQuery>({ page: 1, limit: initialPageSize(10) });
   private search_term = '';
   private is_active_filter: boolean | undefined = undefined;
 

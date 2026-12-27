@@ -147,9 +147,9 @@
                 }
                 <p class="meta">
                   Reserva #{{ req.booking.booking_number }} ·
-                  Solicitado {{ req.requested_at | date: 'short' }}
+                  Solicitado {{ req.requested_at | panelDate: 'short' }}
                   @if (req.decided_at) {
-                    · {{ req.status === 'approved' ? 'Aprobado' : req.status === 'rejected' ? 'Rechazado' : 'Cancelado' }} el {{ req.decided_at | date: 'short' }}
+                    · {{ req.status === 'approved' ? 'Aprobado' : req.status === 'rejected' ? 'Rechazado' : 'Cancelado' }} el {{ req.decided_at | panelDate: 'short' }}
                   }
                 </p>
               </div>

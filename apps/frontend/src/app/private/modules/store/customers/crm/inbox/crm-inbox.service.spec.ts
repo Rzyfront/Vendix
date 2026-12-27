@@ -72,3 +72,29 @@ describe('CrmInboxService · cliente de la conversación (QUI-1256)', () => {
     expect((await created).customer?.id).toBe(90);
   });
 });
+
+describe('CrmInboxService · orden desde el chat (QUI-1312)', () => {
+  it('sends only the chosen messages to read and the reviewed order to create', async () => {
+    TestBed.configureTestingModule({
+      providers: [provideZonelessChangeDetection(), provideHttpClient(), provideHttpClientTesting()],
+    });
+    const service = TestBed.inject(CrmInboxService);
+    const http = TestBed.inject(HttpTestingController);
+
+    const read = firstValueFrom(service.orderDraft(2, [10, 11]));
+    const draft = http.expectOne(`${service.baseUrl}/2/order-draft`);
+    expect(draft.request.method).toBe('POST');
+    expect(draft.request.body).toEqual({ message_ids: [10, 11] });
+    draft.flush({ success: true, data: { ai_status: 'ok', lines: [] } });
+    expect((await read).ai_status).toBe('ok');
+
+    const body = { message_ids: [10], client_request_id: 'req-0001', sale: { items: [] } };
+    const made = firstValueFrom(service.createOrder(2, body as never));
+    const create = http.expectOne(`${service.baseUrl}/2/orders`);
+    expect(create.request.method).toBe('POST');
+    expect(create.request.body).toEqual(body);
+    create.flush({ success: true, data: { order_id: 90, order_number: 'ORD90', replayed: false } });
+    expect((await made).order_id).toBe(90);
+    http.verify();
+  });
+});

@@ -75,7 +75,7 @@
           @if (deadline.at) {
             <p class="text-xs text-text-secondary">
               Fecha límite:
-              {{ deadline.at | date: "dd MMM yyyy, HH:mm" : undefined : "es" }}
+              {{ deadline.at | panelDate: "dd MMM yyyy, HH:mm" : undefined : "es" }}
             </p>
           }
         </div>

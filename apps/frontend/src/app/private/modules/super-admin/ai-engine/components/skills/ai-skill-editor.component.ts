@@ -9,7 +9,6 @@ import {
   output,
   signal,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Observable } from 'rxjs';
@@ -31,6 +30,7 @@ import {
 } from '../../../../../../shared/components/index';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { markdownToHtml } from '../../../../../../shared/utils/markdown.util';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 const SKILL_KEY_PATTERN = /^[a-z][a-z0-9_-]*$/;
 
@@ -53,8 +53,8 @@ function markLines(source: string, other: string): DiffRow[] {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelDatePipe,
     ReactiveFormsModule,
-    DatePipe,
     BadgeComponent,
     ButtonComponent,
     CardComponent,
@@ -277,7 +277,7 @@ function markLines(source: string, other: string): DiffRow[] {
                         }
                       </span>
                       <span class="block text-xs text-text-secondary">
-                        {{ v.author?.name || 'Sin autor' }} · {{ v.created_at | date: 'dd/MM/yyyy HH:mm' }}
+                        {{ v.author?.name || 'Sin autor' }} · {{ v.created_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                       </span>
                       @if (v.change_note) {
                         <span class="block text-xs text-text-secondary break-words">{{ v.change_note }}</span>

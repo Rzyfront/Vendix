@@ -20,7 +20,7 @@ import {
 } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { CrmAutomaticBadgeComponent } from '../../shared/crm-automatic-badge.component';
 import { CrmEmailsService } from '../crm-emails.service';
 import {
@@ -444,7 +444,7 @@ export class EmailDetailModalComponent {
   }
 
   protected date(iso: string): string {
-    return formatStoreDateTime(iso, this.settings.timezone());
+    return formatPanelDateTime(iso, this.settings.timezone());
   }
 
   protected eventLabel(type: string): string {

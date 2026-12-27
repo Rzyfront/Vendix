@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { Router } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { QuickFiltersBarComponent } from './quick-filters-bar.component';
 import { CatalogService, Category } from '../../services/catalog.service';
 
@@ -72,10 +72,30 @@ describe('QuickFiltersBarComponent (QUI-1292)', () => {
     expect(el.querySelector('.scrollable-tab--active')).toBeNull();
   });
 
+  it('mientras llegan las categorías reserva el mismo alto, sin píldoras que se puedan tocar', () => {
+    const pending = new Subject<{ success: boolean; data: Category[] }>();
+    catalog.getCategories.and.returnValue(pending);
+    const fixture = setup();
+    const el: HTMLElement = fixture.nativeElement;
+    const placeholder = el.querySelector('[data-testid="quick-filters-placeholder"]') as HTMLElement;
+    const reserved = placeholder.offsetHeight;
+
+    expect(reserved).toBeGreaterThan(0);
+    expect(placeholder.getAttribute('aria-hidden')).toBe('true');
+    expect(el.querySelector('[data-testid^="quick-filter-"]')).toBeNull();
+
+    pending.next({ success: true, data: [category(3, 'Bebidas')] });
+    fixture.detectChanges();
+    expect(el.querySelector('[data-testid="quick-filters-placeholder"]')).toBeNull();
+    const bar = el.querySelector('[data-testid="quick-filters-bar"]') as HTMLElement;
+    expect(bar.offsetHeight).toBe(reserved);
+  });
+
   it('sin categorías o con error no deja una fila vacía', () => {
     catalog.getCategories.and.returnValue(throwError(() => new Error('x')));
     const fixture = setup();
 
     expect(fixture.nativeElement.querySelector('[data-testid="quick-filters-bar"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.quick-filters-bar')).toBeNull();
   });
 });

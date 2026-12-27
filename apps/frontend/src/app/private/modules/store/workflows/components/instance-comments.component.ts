@@ -7,7 +7,7 @@ import {
   TextareaComponent,
   ToastService,
 } from '../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { InstanceComment } from '../interfaces/workflow-ops.interfaces';
 import { WorkflowsApiService } from '../services/workflows-api.service';
 import { toWorkflowError } from '../utils/workflow-errors.util';
@@ -76,7 +76,7 @@ export class WorkflowInstanceCommentsComponent {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   onDraft(value: string | null): void {

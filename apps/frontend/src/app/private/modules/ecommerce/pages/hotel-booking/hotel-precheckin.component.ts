@@ -11,15 +11,15 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormArray, FormBuilder, FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
+import { BadgeComponent } from '../../../../../shared/components/badge/badge.component';
+import { ButtonComponent } from '../../../../../shared/components/button/button.component';
+import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { InputComponent } from '../../../../../shared/components/input/input.component';
 import {
-  BadgeComponent,
-  ButtonComponent,
-  IconComponent,
-  InputComponent,
   SelectorComponent,
   SelectorOption,
-  ToggleComponent,
-} from '../../../../../shared/components/index';
+} from '../../../../../shared/components/selector/selector.component';
+import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
 import { DOCUMENT_TYPES } from '../../../../../shared/constants/document-types';
 import { CountryService } from '../../../../../core/services/country.service';
 import {

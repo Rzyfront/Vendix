@@ -7,6 +7,7 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { isPrismaBusyError } from '@common/errors';
+import { stockBatchOf } from '../shared/helpers/stock-batch.helper';
 import {
   CreateTransactionDto,
   TransactionQueryDto,
@@ -60,29 +61,34 @@ export class InventoryTransactionsService {
           unit_cost: data.unitCost ?? null,
           total_cost: data.totalCost ?? null,
         },
-        include: {
-          products: {
-            select: {
-              id: true,
-              name: true,
-              sku: true,
-            },
-          },
-          product_variants: {
-            select: {
-              id: true,
-              sku: true,
-            },
-          },
-          users: {
-            select: {
-              id: true,
-              username: true,
-              first_name: true,
-              last_name: true,
-            },
-          },
-        },
+        // En una tanda (cobro, entrega) solo se usa la fila: sin relaciones.
+        ...(stockBatchOf(tx)
+          ? {}
+          : {
+              include: {
+                products: {
+                  select: {
+                    id: true,
+                    name: true,
+                    sku: true,
+                  },
+                },
+                product_variants: {
+                  select: {
+                    id: true,
+                    sku: true,
+                  },
+                },
+                users: {
+                  select: {
+                    id: true,
+                    username: true,
+                    first_name: true,
+                    last_name: true,
+                  },
+                },
+              },
+            }),
       });
     } catch (error) {
       // An expired transaction (P2028) or an exhausted pool (P2024) is not a
