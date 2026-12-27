@@ -1,8 +1,8 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, signal, viewChild } from '@angular/core';
 import { ReactiveFormsModule, FormBuilder, FormControl, Validators } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { startWith } from 'rxjs';
+import { EMPTY, map, startWith } from 'rxjs';
 
 import {
   AlertBannerComponent,
@@ -31,6 +31,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 import { formatDateOnlyUTC, toLocalDateString } from '../../../../../../shared/utils/date.util';
 import {
+  NotePrefixNoticeComponent,
   ResolutionsInUseCardComponent,
   deactivatedResolutionsToast,
   extractDeactivatedResolutionIds,
@@ -42,6 +43,8 @@ import {
   requirementsFor,
   RESOLUTION_DOCUMENT_TYPES,
   type FiscalDocumentType,
+  type NotePrefixLookup,
+  type NotePrefixTaken,
   ResolutionArchiveModalComponent,
   type ResolutionsInUseResponse,
 } from '../../../../../../shared/components/dian';
@@ -72,6 +75,7 @@ import {
     InputComponent,
     ListSearchBarComponent,
     ModalComponent,
+    NotePrefixNoticeComponent,
     ReactiveFormsModule,
     ResponsiveDataViewComponent,
     SaveRequirementsModalComponent,
@@ -240,6 +244,15 @@ import {
             />
           </div>
 
+          @if (resolutionModalOpen()) {
+            <app-note-prefix-notice
+              [documentType]="selectedType()"
+              [prefix]="usedSeries() ? null : formValue().prefix"
+              [lookup]="notePrefixLookup()"
+              (taken)="onNotePrefixTaken($event)"
+            />
+          }
+
           <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <app-input
               label="Rango desde"
@@ -310,7 +323,7 @@ import {
           <app-button
             variant="primary"
             [loading]="savingResolution()"
-            [disabled]="!formValid() || savingResolution()"
+            [disabled]="!formValid() || savingResolution() || checkingPrefix()"
             (clicked)="submitResolution()"
           >
             {{ editingResolution() ? 'Actualizar' : 'Crear' }}
@@ -340,6 +353,7 @@ import {
           [busy]="archiveBusy()"
           [requirePrefix]="archiveRequirePrefix()"
           [errorMessage]="archiveError()"
+          [notePrefixLookup]="archivePrefixLookup()"
           (confirmed)="confirmArchive(row, $event)"
           (cancelled)="cancelArchive()"
         />
@@ -672,6 +686,24 @@ export class OrgInvoiceResolutionsComponent {
     this.resolutionForm.statusChanges.pipe(startWith(this.resolutionForm.status)),
     { initialValue: this.resolutionForm.status },
   );
+  readonly formValue = toSignal(
+    this.resolutionForm.valueChanges.pipe(
+      map(() => this.resolutionForm.getRawValue()),
+    ),
+    { initialValue: this.resolutionForm.getRawValue() },
+  );
+  private readonly formStoreId = computed(() => this.formValue().store_id);
+  /** QUI-1431 · El NIT es el de la tienda elegida: sin tienda no hay qué revisar. */
+  readonly notePrefixLookup = computed(() => this.prefixLookupFor(this.formStoreId()));
+  readonly archivePrefixLookup = computed(() => {
+    const row = this.pendingArchive();
+    return this.prefixLookupFor(row ? this.rowStoreId(row) : null);
+  });
+
+  private readonly notePrefixNotice = viewChild(NotePrefixNoticeComponent);
+  /** El aviso de prefijo aún no llega: «Guardar» lo espera. */
+  readonly checkingPrefix = computed(() => this.notePrefixNotice()?.checking() ?? false);
+
   readonly formValid = computed(() => this.formStatus() === 'VALID');
 
   constructor() {
@@ -685,6 +717,11 @@ export class OrgInvoiceResolutionsComponent {
         this.selectedType.set(type ?? 'sales_invoice');
         this.applyTypeRules();
       });
+
+    // QUI-1431 · El prefijo libre propuesto era para el NIT de la tienda anterior.
+    this.resolutionForm.controls.store_id.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.restoreDefaultPrefix());
 
     // QUI-1141 · Elegir la resolución reemplazada propone sus mismas tiendas.
     this.replacesControl.valueChanges
@@ -901,6 +938,32 @@ export class OrgInvoiceResolutionsComponent {
     this.resolutionForm.updateValueAndValidity();
   }
 
+  private prefixLookupFor(storeId: number | null): NotePrefixLookup {
+    return (documentType, prefix) =>
+      storeId ? this.service.checkNotePrefix(storeId, documentType, prefix) : EMPTY;
+  }
+
+  /** Vuelve al prefijo por defecto si el campo conserva el sembrado. */
+  private restoreDefaultPrefix(): void {
+    const seed = this.seededInternal;
+    const type = this.selectedType();
+    const control = this.resolutionForm.controls.prefix;
+    if (!seed || !isFiscalDocumentType(type) || control.value !== seed.prefix) return;
+    const prefix = requirementsFor(type).internal_series_prefix ?? '';
+    if (prefix === seed.prefix) return;
+    this.seededInternal = { ...seed, prefix };
+    control.setValue(prefix);
+  }
+
+  /** Cambia solo el prefijo que sembró el formulario, nunca el escrito. */
+  onNotePrefixTaken({ prefix, suggestedPrefix }: NotePrefixTaken): void {
+    const control = this.resolutionForm.controls.prefix;
+    const seed = this.seededInternal;
+    if (!suggestedPrefix || seed?.prefix !== prefix || control.value !== prefix) return;
+    this.seededInternal = { ...seed, prefix: suggestedPrefix };
+    control.setValue(suggestedPrefix);
+  }
+
   /**
    * QUI-1141 · En un alta propone la resolución que la nueva reemplaza (la
    * vencida, agotada, inactiva o por vencer del mismo tipo) y,
@@ -920,6 +983,7 @@ export class OrgInvoiceResolutionsComponent {
   }
 
   submitResolution(): void {
+    if (this.checkingPrefix()) return;
     if (this.resolutionForm.invalid) {
       this.resolutionForm.markAllAsTouched();
       return;

@@ -300,6 +300,14 @@ export interface DianNumberingRangeApplyReport {
   results: DianNumberingRangeApplyResult[];
 }
 
+/** QUI-1431 · Respuesta de `{rail}/resolutions/note-prefix`. */
+export interface NotePrefixCheck {
+  /** Otra cuenta con el mismo NIT ya usa el prefijo en ese tipo de nota. */
+  used_elsewhere: boolean;
+  /** Prefijo libre para proponer en su lugar. */
+  suggested_prefix: string | null;
+}
+
 /** Tope que acepta el backend en una sola petición. */
 export const DIAN_NUMBERING_RANGE_APPLY_MAX = 50;
 
@@ -352,6 +360,17 @@ export class DianConfigApiService {
   getResolutionsInUse(): Observable<ApiResponse<ResolutionsInUseResponse>> {
     return this.http.get<ApiResponse<ResolutionsInUseResponse>>(
       this.getApiUrl('resolutions/in-use'),
+    );
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el mismo NIT ya usa ese prefijo de notas? */
+  checkNotePrefix(
+    documentType: string,
+    prefix: string,
+  ): Observable<ApiResponse<NotePrefixCheck>> {
+    return this.http.get<ApiResponse<NotePrefixCheck>>(
+      this.getApiUrl('resolutions/note-prefix'),
+      { params: { document_type: documentType, prefix } },
     );
   }
 

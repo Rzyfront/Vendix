@@ -103,6 +103,11 @@ export type {
   ResolutionsInUseResponse,
   NoteSeriesRow,
 } from './resolutions-in-use.util';
+export { NotePrefixNoticeComponent } from './note-prefix-notice/note-prefix-notice.component';
+export type {
+  NotePrefixLookup,
+  NotePrefixTaken,
+} from './note-prefix-notice/note-prefix-notice.component';
 export { ResolutionsInUseCardComponent } from './resolutions-in-use-card/resolutions-in-use-card.component';
 export {
   ResolutionArchiveModalComponent,

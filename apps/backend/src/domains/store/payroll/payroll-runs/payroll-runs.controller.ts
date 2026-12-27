@@ -125,6 +125,14 @@ export class PayrollRunsController {
     );
   }
 
+  /** Notice shown before «Calcular» when the year has no legal figures. */
+  @Get(':id/legal-values-notice')
+  @Permissions('store:payroll:runs:read')
+  async getLegalValuesNotice(@Param('id') id: string) {
+    const result = await this.payroll_flow_service.getLegalValuesNotice(+id);
+    return this.response_service.success(result);
+  }
+
   @Post(':id/calculate')
   @RequireProcessReady('payroll_settlement')
   @HttpCode(HttpStatus.OK)
