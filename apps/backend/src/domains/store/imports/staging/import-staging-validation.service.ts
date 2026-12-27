@@ -1,0 +1,1680 @@
+import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { isDeepStrictEqual } from 'util';
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { IMPORT_LIMITS, type ImportExistingChoice } from '../contracts/import-decisions';
+import {
+  isImportTargetKey,
+  type FieldSpec,
+  type ImportDecisionKind,
+  type ImportRowIssue,
+  type ImportTableNotice,
+  type ImportRowValidation,
+  type ImportStagingRow,
+  type MovementKind,
+} from '../contracts/imports-contract';
+import { decideHomonyms, derivedIssues, type HomonymRow } from '../match/import-existing.core';
+import {
+  IMPORT_EXISTING_CODES,
+  hasExistingHooks,
+  importKeepsExisting,
+  type ImportExistingHooks,
+  type ImportExistingVerdict,
+  type ImportMatchRow,
+} from '../match/import-existing.types';
+import {
+  IMPORT_CHOICE_CODES,
+  IMPORT_CHOSEN_MOVEMENT,
+  IMPORT_CHOSEN_STOCK_MOVEMENT,
+  applyExistingChoice,
+  choiceRecordOf,
+  hasChoiceHooks,
+  importReadCtx,
+  isChangingChoice,
+  isChosenRow,
+  isImportExistingChoice,
+  mappedFields,
+  shownChanges,
+  shownCountRow,
+  type ImportChosenRow,
+  type ImportShownChanges,
+} from '../match/import-existing-choice';
+import { IMPORT_MATCHED_OTHER_STORE } from '../match/import-existing.types';
+import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file-repeats';
+import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
+import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
+import { stockColumnMovement } from '../apply/import-apply.types';
+import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
+import {
+  documentTablePage,
+  documentTotalDigest,
+  isDocumentTable,
+  validateDocumentExtraction,
+  type DocumentCheckResult,
+  type DocumentCheckRow,
+  type DocumentCheckTable,
+  type DocumentDoubt,
+} from '../extract/document/document-extraction.validator';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import {
+  ImportStagingDecisionsService,
+} from './import-staging-decisions.service';
+import {
+  IMPORT_LOOKUPS,
+  IMPORT_REACTIVATE_DATA_KEY,
+  ImportStagingRepository,
+  type ImportLookupHit,
+  type ImportLookupSpec,
+  type StagingDuplicateGroup,
+  type StagingTenant,
+} from './import-staging.repository';
+import {
+  applyStructural,
+  columnRef,
+  compileLayout,
+  entryRef,
+  fieldReadings,
+  layoutRow,
+  matchKeyOf,
+  mergedColumn,
+  readColumnMap,
+  readLayoutOps,
+  readRaw,
+  rowData,
+  tableColumns,
+  virtualColumns,
+  writtenTexts,
+  type CompiledLayout,
+  type FieldReading,
+} from './staging-layout';
+import {
+  isTargetNotice,
+  STAGING_IGNORED_TABLE_STATUSES,
+  isStagingTableReplaced,
+  type StagingRaw,
+  type StagingRowRecord,
+  type StagingRowUpdate,
+  type StagingRunRecord,
+  type StagingTableRecord,
+  type ImportTargetCard,
+  type ImportValidationPass,
+} from './staging.types';
+
+/** Minimal handler surface the validation needs (registry entries, F0 or v2). */
+interface ValidatingHandler {
+  matchKeys: readonly (readonly string[])[];
+  fields?: readonly FieldSpec[];
+  validateRows(
+    rows: ImportStagingRow[],
+    scope: {
+      table_id: string;
+      run_id?: number;
+      movement?: MovementKind;
+      decisions?: Partial<Record<ImportDecisionKind, string>>;
+      pass?: Map<string, unknown>;
+    },
+  ): Promise<ImportRowValidation[]>;
+  /** Key of a row in the file, when its `matchKeys` need normalizing to be compared; `null` = as written. */
+  matchKeyOf?(data: Record<string, unknown>): string | null;
+  /**
+   * What a row that repeats the key of another one still adds to that same
+   * `record` (another address of a customer); `null` = nothing. A row that
+   * adds something new is not left out by the `duplicate` card.
+   */
+  repeatedAdds?(data: Record<string, unknown>): { record: string; adds: string } | null;
+  /**
+   * Cards the target decides about its own table, and their kinds. Opened,
+   * refreshed or withdrawn with every validation. In such a table a row
+   * depends on the others (a PUC account on its parent), so it is always
+   * validated whole. A target that lists `reactivate_inactive` also decides
+   * its inactive records by itself.
+   */
+  decisionKinds?: readonly ImportDecisionKind[];
+  decisionCards?(scope: {
+    table_id: string;
+    run_id?: number;
+    movement?: MovementKind;
+    decisions?: Partial<Record<ImportDecisionKind, string>>;
+  } & ImportValidationPass): Promise<readonly ImportTargetCard[]>;
+  /** What the target says of its table as a whole, with the same answers ({@link IMPORT_TARGET_NOTICES}). */
+  tableNotices?(scope: { table_id: string } & ImportValidationPass): Promise<readonly ImportTableNotice[]>;
+  /**
+   * Other tables of the run that make ONE record with this one (the pages of
+   * an invoice, u4-07) or repeat it: they are validated again when this one
+   * changes. `regroup`: every table whose record could be another one if this
+   * table joined, left or changed its printed header.
+   */
+  documentTables?(scope: { table_id: string; run_id: number; regroup?: boolean }): Promise<readonly string[]>;
+}
+
+interface TableValidationContext {
+  run: StagingRunRecord;
+  tenant: StagingTenant;
+  table: StagingTableRecord;
+  layout: CompiledLayout;
+  columns: { ref: string; field: string }[];
+  /** What each field of the target expects of its cell (`rowData`). */
+  fields: ReadonlyMap<string, FieldReading>;
+  handler: ValidatingHandler | null;
+  lookup: ImportLookupSpec | null;
+  /** Rule of the repeated rows (§18.4.1); `null` when the target or the movement has none. */
+  existing: ImportExistingHooks | null;
+  /** What that rule says of rows that stay in the load, by row id. */
+  notices: Map<number, ImportRowIssue[]>;
+  decisions: Partial<Record<ImportDecisionKind, string>>;
+  /** Resolver hits of this pass, by row id (`null` = looked up, no record). */
+  hits: Map<number, ImportLookupHit | null>;
+  /** What the target read of the other tables of the run in this pass. */
+  pass: Map<string, unknown>;
+  /** Stops a long pass between pages (`revalidateTable`). */
+  checkpoint?: () => Promise<void>;
+}
+
+const PAGE = IMPORT_LIMITS.validatePageSize;
+
+/** Rows compared at once with the records of the store: each comparison reads all of them, whatever the rows are. */
+const MATCH_PAGE = PAGE * 5;
+
+/** Answer of the `document_total` card. It names the difference: another one is asked again. */
+const ACCEPT_DOCUMENT_TOTAL = 'accept:';
+
+const STOCK_TARGET = 'inventory_adjustments';
+const INITIAL_STOCK = 'initial_stock';
+
+/** The stock target says which warehouses a table has to choose from. */
+type AsksLocation = Pick<InventoryAdjustmentsImportTarget, 'locationCard'>;
+
+/** The stock target says what counting a product the store already has does to its stock. */
+type CountsExisting = Pick<InventoryAdjustmentsImportTarget, 'existingCounts' | 'approvalCard'>;
+
+const OPENING_TARGET = 'opening_balances';
+const SEGMENT_TARGET = 'crm_segment_members';
+const ORG_STOCK_TARGET = 'org_inventory_adjustments';
+
+/** The segments target says which ones a table has to choose from. */
+type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
+
+const isInitialStockSheet = (table: Pick<StagingTableRecord, 'target_key' | 'movement'>): boolean =>
+  table.target_key === STOCK_TARGET && table.movement === INITIAL_STOCK;
+
+/** What the homonyms of a file need of its rows. */
+const HOMONYM_COLUMNS = { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, existing_choice: true } as const;
+type HomonymRecord = Pick<StagingRowRecord, keyof typeof HOMONYM_COLUMNS>;
+
+/** Rows that repeat the name of another one of the file: left out, or asking for a document to be created apart. */
+const KEPT_HOMONYM = { action: { in: ['skip', 'error'] }, matched_by: 'name', existing_id: null } satisfies Prisma.import_staging_rowsWhereInput;
+
+const DUPLICATE_OPTIONS = [
+  { value: 'keep_last', label: 'Quedarme con la última' },
+  { value: 'keep_first', label: 'Quedarme con la primera' },
+  { value: 'review', label: 'Revisarlas una por una' },
+];
+
+const REACTIVATE_OPTIONS = [
+  { value: 'reactivate', label: 'Reactivarlos' },
+  { value: 'skip', label: 'Omitirlos' },
+];
+
+const issue = (code: string, message: string, severity: 'error' | 'warning' = 'warning'): ImportRowIssue => ({
+  code,
+  message,
+  severity,
+});
+
+const DUPLICATE_ISSUE = issue('duplicate_in_file', 'Esta fila se repite en el archivo: solo se tiene en cuenta la otra.');
+const REACTIVATE_ISSUE = issue('will_reactivate', 'Se reactivará');
+const INACTIVE_ISSUE = issue('inactive_record', 'El registro existe pero está inactivo: decide si reactivarlo.');
+const INACTIVE_SKIPPED_ISSUE = issue('inactive_skipped', 'El registro está inactivo: la fila se omite.');
+const NOTHING_TO_CHANGE_ISSUE = issue(IMPORT_CHOICE_CODES.nothing, 'El archivo dice lo mismo que ya tienes: esta fila no cambia nada.');
+const ARCHIVED_NEW_ISSUE = issue(
+  'archived_record_new',
+  'Se creará un registro nuevo: el anterior quedó archivado.',
+);
+
+/** Issues of the repeated rows a validation of the target does not know about. */
+const EXISTING_NOTICE_CODES: ReadonlySet<string> = new Set([
+  IMPORT_EXISTING_CODES.derived,
+  IMPORT_EXISTING_CODES.conflict,
+  IMPORT_EXISTING_CODES.sameName,
+  IMPORT_EXISTING_CODES.sameNameInFile,
+]);
+
+/**
+ * What a target says about bringing back an archived record. A table that only
+ * creates never does it, so on a row with two keys of two records it would
+ * advise a movement that is off.
+ */
+const REACTIVATION_CODES: ReadonlySet<string> = new Set([
+  'will_reactivate',
+  'reactivation_keeps_data',
+  'reactivate_inactive',
+  'reactivate_needs_update',
+]);
+
+/**
+ * What a target says of a row it takes for a new record, or for one it cannot
+ * change: a chosen row already has its record (§18.4.3).
+ */
+const CREATE_ONLY_CODES: ReadonlySet<string> = new Set([
+  ...REACTIVATION_CODES,
+  'required',
+  'missing_legal_name',
+  'name_or_document_required',
+  'customer_exists',
+  'exists_in_store',
+  'not_found_for_update',
+  // The code may be its own: the plan of the row says if another one has it.
+  'barcode_in_use',
+]);
+
+const existingNotices = (errors: unknown): ImportRowIssue[] =>
+  (Array.isArray(errors) ? (errors as ImportRowIssue[]) : []).filter((i) => EXISTING_NOTICE_CODES.has(i?.code));
+
+const statusOf = (issues: ImportRowIssue[]): 'valid' | 'warning' | 'error' =>
+  issues.some((i) => i.severity === 'error')
+    ? 'error'
+    : issues.some((i) => i.severity === 'warning')
+      ? 'warning'
+      : 'valid';
+
+const keyText = (value: unknown): string | null => {
+  if (value === undefined || value === null) return null;
+  const text = String(value).trim().toLowerCase();
+  return text ? text : null;
+};
+
+/** Equal as stored: whatever the order `jsonb` gives the keys back in. */
+const sameJson = (a: unknown, b: unknown): boolean => isDeepStrictEqual(JSON.parse(JSON.stringify(a)), JSON.parse(JSON.stringify(b)));
+
+const dataOf = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/**
+ * Stages 5–7 of the gateway over the staging (§3.1): projection of every row
+ * through the table's layout and column map, in-file duplicates by
+ * `match_key` in SQL, existing records by the batched relation resolver,
+ * `validateRows` in pages of 500 and the reactivation rule of §9.4. No AI.
+ */
+@Injectable()
+export class ImportStagingValidationService {
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly repo: ImportStagingRepository,
+    private readonly registry: ImportTargetRegistry,
+    private readonly decisions: ImportStagingDecisionsService,
+  ) {}
+
+  /**
+   * Whole table: after the analysis, a mapping or layout change, a move.
+   * `checkpoint` (analysis only) runs before each page and stops the work by
+   * throwing; running it again starts the table over. `regrouped`: the
+   * {@link documentTables} read before a change of module or of printed header.
+   * `documents: false` when the caller checks the document once, after its
+   * last table.
+   */
+  async revalidateTable(
+    run: StagingRunRecord,
+    tableId: bigint,
+    checkpoint?: () => Promise<void>,
+    { documents = true, regrouped }: { documents?: boolean; regrouped?: readonly bigint[] } = {},
+  ): Promise<void> {
+    const table = await this.validateTable(run, tableId, checkpoint);
+    const pages = await this.documentTables(run, table, regrouped !== undefined);
+    await this.revalidateDocuments(run, [...(regrouped ?? []), ...pages].filter((id) => id !== table.id), checkpoint);
+    await this.revalidateStockSheets(run, table, checkpoint);
+    if (documents && isDocumentTable(table)) await this.validateDocuments(run, table.source_id, checkpoint);
+  }
+
+  /**
+   * Tables whose document depends on `table` (u4-07). With `regroup`, the ones
+   * a change of its module or header can put in another document: read before
+   * the change and validated after it, because by then `table` may have left.
+   */
+  async documentTables(run: StagingRunRecord, table: StagingTableRecord, regroup = true): Promise<bigint[]> {
+    const ids = await this.handlerOf(table)?.documentTables?.({ table_id: table.id.toString(), run_id: run.id, regroup });
+    return (ids ?? []).map((id) => BigInt(id));
+  }
+
+  /** Validates again the tables of `ids` that are still part of a document. */
+  async revalidateDocuments(run: StagingRunRecord, ids: readonly bigint[], checkpoint?: () => Promise<void>): Promise<void> {
+    if (ids.length === 0) return;
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, id: { in: [...new Set(ids)] } },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const table of tables) {
+      if (this.makesDocuments(table)) await this.validateTable(run, table.id, checkpoint);
+    }
+  }
+
+  /** Several tables may make one record of the module of `table`. */
+  makesDocuments(table: StagingTableRecord): boolean {
+    return !isStagingTableReplaced(table) && !!this.handlerOf(table)?.documentTables;
+  }
+
+  /** {@link revalidateTable} without the stock sheets that depend on the table. */
+  private async validateTable(run: StagingRunRecord, tableId: bigint, checkpoint?: () => Promise<void>): Promise<StagingTableRecord> {
+    const ctx = { ...(await this.contextOf(run, tableId)), checkpoint };
+
+    // 1. Projection, page by page (resets actions; duplicates come next).
+    await this.forEachPage(ctx, async (rows) => {
+      await this.repo.updateRows(ctx.tenant, run.id, rows.map((row) => this.project(ctx, row)));
+    });
+
+    await this.syncSegmentCard(ctx);
+
+    // 2. In-file duplicates of the whole table (GROUP BY match_key).
+    const groups = ctx.handler ? await this.repo.duplicateGroups(ctx.tenant, run.id, tableId) : [];
+    await this.applyDuplicates(ctx, groups, groups.map((g) => g.match_key));
+
+    // 3. Resolver over the whole table first, so `validateRows` (and the
+    //    siblings it reads back from the staging) already sees the record each
+    //    row matched (§3.1 etapa 6 before etapa 7).
+    await this.forEachPage(ctx, async (rows) => {
+      await this.markExisting(ctx, rows);
+      for (let i = 0; i < rows.length; i += PAGE) await this.resolvePage(ctx, rows.slice(i, i + PAGE));
+    }, MATCH_PAGE);
+
+    // 4. Cards of the target, then validateRows + reactivation, page by page:
+    //    the rows are told with the answers that still hold.
+    await this.syncTargetCards(ctx);
+    await this.syncTargetNotices(ctx);
+    let personInactive = 0;
+    await this.forEachPage(ctx, async (rows) => {
+      personInactive += await this.validatePage(ctx, rows);
+    });
+    await this.syncReactivationCard(ctx, personInactive, true);
+
+    // 5. Homonyms inside the file, in the order of its sheets and rows, among
+    //    the rows that will be created (§18.4.1, R21-6): decided here once,
+    //    never at load. Also when the table is no longer of customers: the next
+    //    sheets were compared with it.
+    await this.revalidateHomonyms(run, ctx.table, checkpoint);
+    await this.syncFileRepeats(run, ctx.table);
+    await this.syncLocationCard(ctx);
+    await this.syncCounts(ctx);
+
+    const total = await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: tableId } });
+    await this.prisma.import_tables.updateMany({
+      where: { id: tableId, run_id: run.id },
+      data: { row_count: total },
+    });
+    return ctx.table;
+  }
+
+  /**
+   * An edited subset and its siblings (rows that share an old or new match
+   * key): «editar una celda revalida la fila y sus hermanas». The whole
+   * table when its target decides it as one ({@link decidesWholeTable}).
+   * `documents: false` when the caller checks the document once, after its
+   * last page.
+   */
+  async revalidateRows(run: StagingRunRecord, tableId: bigint, rowIds: bigint[], { documents = true } = {}): Promise<void> {
+    if (rowIds.length === 0) return;
+    const ctx = await this.contextOf(run, tableId);
+    if (this.decidesWholeTable(ctx.table)) return this.revalidateTable(run, tableId);
+    if (this.comparesWholeTable(ctx.table)) {
+      await this.validateTable(run, tableId);
+      if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
+      return;
+    }
+    // What the rows said before the edit also decided the ones with their name.
+    const before = ctx.existing?.homonymOf ? await this.rowsByIds(run.id, tableId, rowIds) : [];
+    const touched = await this.validateSubset(ctx, rowIds);
+    if (ctx.existing?.homonymOf) await this.redecideHomonyms(ctx, before, touched);
+    await this.syncFileRepeats(run, ctx.table);
+    await this.syncLocationCard(ctx);
+    await this.syncCounts(ctx);
+    if (['products', 'customers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+    if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
+  }
+
+  /**
+   * Check of what was read from the documents of the run, or of one file (E4,
+   * §7.2, u4-03): leaves in each row its doubts and its confidence, in each
+   * table what the check found, and asks about a printed total that is not the
+   * sum of the lines. By whole file, because a document goes on from one page
+   * (and table) to the next. The lines written by hand for a page of the file
+   * count too.
+   */
+  async validateDocuments(run: StagingRunRecord, sourceId?: number, checkpoint?: () => Promise<void>): Promise<void> {
+    const tables = ((await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, ...(sourceId !== undefined ? { source_id: sourceId } : {}) },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[]).filter((table) => isDocumentTable(table) && !isStagingTableReplaced(table));
+    if (!tables.length) return;
+    // «Reintentar errores» only brings the rows that failed: what the document
+    // prints is not the sum of those.
+    const retried = new Set(
+      run.parent_run_id === null
+        ? []
+        : (
+            (await this.prisma.import_tables.findMany({
+              where: { run_id: run.id, row_ledger: { path: ['retry'], equals: true } },
+              select: { id: true },
+            })) as { id: bigint }[]
+          ).map(({ id }) => id.toString()),
+    );
+    const pageOf = (table: StagingTableRecord) => documentTablePage(table) ?? 0;
+    for (const id of new Set(tables.map((table) => table.source_id))) {
+      const mine = tables.filter((table) => table.source_id === id).sort((a, b) => pageOf(a) - pageOf(b) || (a.id < b.id ? -1 : 1));
+      const source = (await this.prisma.import_sources.findFirst({
+        where: { id, run_id: run.id },
+        select: { format_class: true },
+      })) as { format_class: string | null } | null;
+      const rows = new Map<string, StagingRowRecord>();
+      const read: DocumentCheckTable[] = [];
+      for (const table of mine) {
+        read.push({ ...(await this.documentTable(run, table, source?.format_class === 'image', rows, checkpoint)), partial: retried.has(table.id.toString()) });
+      }
+      const result = validateDocumentExtraction(read);
+      await this.saveDocumentDoubts(run, rows, result);
+      for (const table of mine) {
+        const stored = table.document_header;
+        const header: Record<string, unknown> = Array.isArray(stored) ? { detected: stored } : { ...dataOf(stored) };
+        delete header.check;
+        const check = result.tables.get(table.id.toString());
+        const document_header = { ...header, ...(check ? { check } : {}) };
+        // An edit reads every table of the file; most of them stay the same.
+        if (sameJson(document_header, stored ?? {})) continue;
+        await this.prisma.import_tables.updateMany({
+          where: { id: table.id, run_id: run.id },
+          // With the header of the document, which is purged with the staging (D15).
+          data: { document_header: document_header as unknown as Prisma.InputJsonValue },
+        });
+      }
+      await this.syncDocumentTotalCards(run, mine, result);
+    }
+  }
+
+  /** `rows` and the ones that take the same choice: a product goes with its variants (§18.4.3). */
+  async choiceGroup(run: StagingRunRecord, tableId: bigint, rows: StagingRowRecord[]): Promise<bigint[]> {
+    const ctx = await this.contextOf(run, tableId);
+    const own = rows.map((row) => row.id);
+    const { existing } = ctx;
+    if (!existing || !hasChoiceHooks(existing) || !existing.choiceGroup) return own;
+    const together = await existing.choiceGroup(rows.map((row) => this.stagingRow(ctx, row)), this.scopeOf(ctx));
+    return [...new Set([...own, ...together.map(BigInt)])];
+  }
+
+  /**
+   * Two rows are the same member when they find the same customer, whatever
+   * they say (his email in one, his phone in the other): no `match_key` tells
+   * it, so an edit validates the whole table again. Otherwise the row left out
+   * for repeating the edited one would stay out. The same with the warehouses
+   * of an organization, which a row names with or without its store (u3-19).
+   */
+  comparesWholeTable(table: Pick<StagingTableRecord, 'target_key'>): boolean {
+    return table.target_key === SEGMENT_TARGET || table.target_key === ORG_STOCK_TARGET;
+  }
+
+  /**
+   * Stock sheets of the run after `table` changed or left the load (§18.4.2):
+   * they only load the stock of what the run creates, whichever sheet comes
+   * first, and never twice for one product. A stock sheet only decides about
+   * the ones after it. `null`: a whole file left the run.
+   */
+  async revalidateStockSheets(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key' | 'movement'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: STOCK_TARGET, movement: INITIAL_STOCK },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (table && (sheet.id === table.id || (isInitialStockSheet(table) && sheet.id < table.id))) continue;
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
+    await this.revalidateOpeningBalances(run, table, checkpoint);
+    await this.revalidateSegmentSheets(run, table, checkpoint);
+  }
+
+  /**
+   * Segment sheets of the run after its customers changed or left the load
+   * (u3-22): the people they name may be the ones that sheet creates,
+   * whichever sheet comes first.
+   */
+  private async revalidateSegmentSheets(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    if (table && table.target_key !== 'customers') return;
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: SEGMENT_TARGET },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
+  }
+
+  /**
+   * Opening balances of the run after its chart of accounts, or another
+   * opening balance, changed or left the load (§6.3): their accounts may be
+   * the ones that chart creates, and only the first balance loads.
+   */
+  private async revalidateOpeningBalances(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    const own = table?.target_key === OPENING_TARGET;
+    if (table && !own && table.target_key !== 'chart_of_accounts') return;
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: OPENING_TARGET },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (own && sheet.id <= table.id) continue;
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
+  }
+
+  /**
+   * Card `location` (§5.3.2, §14.5): with several warehouses and rows with
+   * stock that do not say theirs, the person chooses one for the table. Until
+   * then the run cannot be loaded: that stock would be left out. A warehouse
+   * that is no longer active stops being an answer and the card opens again.
+   */
+  private async syncLocationCard({ run, table, handler }: TableValidationContext): Promise<void> {
+    if (!handler || (table.target_key !== STOCK_TARGET && table.target_key !== 'products')) return;
+    const asks = table.target_key === STOCK_TARGET || stockColumnMovement(table.column_map) !== null;
+    const target = this.registry.get(STOCK_TARGET) as unknown as Partial<AsksLocation> | undefined;
+    const card = asks ? await target?.locationCard?.(run.store_id, run.id, table) : null;
+    if (!card) return this.decisions.obsolete(run.id, table.id, 'location');
+    const { options, unavailable } = card;
+    await this.decisions.ensure(run, {
+      kind: 'location',
+      table_id: table.id,
+      impact: 'high',
+      options,
+      ...(unavailable ? { details: { unavailable } } : {}),
+    });
+  }
+
+  /**
+   * Counts of the products the store already had whose record the person chose
+   * to change (§18.4.3): the quantity of each one at its warehouse, before and
+   * after, and the `approval` card when a flow of the store governs them. The
+   * card is asked over every count of the table, also after the edit of a few
+   * rows; without counts there is nothing to approve.
+   */
+  private async syncCounts(ctx: TableValidationContext): Promise<void> {
+    const { run, table, existing } = ctx;
+    if (table.target_key !== 'products') return;
+    const target = this.registry.get(STOCK_TARGET) as unknown as Partial<CountsExisting> | undefined;
+    const counted: ImportMatchRow[] = [];
+    if (existing && hasChoiceHooks(existing) && target?.existingCounts && stockColumnMovement(table.column_map) !== null) {
+      let cursor = 0n;
+      for (;;) {
+        const rows = (await this.prisma.import_staging_rows.findMany({
+          where: { run_id: run.id, table_id: table.id, action: 'update', excluded: false, matched_by: { not: null }, id: { gt: cursor } },
+          orderBy: { id: 'asc' },
+          take: PAGE,
+        })) as StagingRowRecord[];
+        counted.push(...(await this.countPage(ctx, target.existingCounts.bind(target), rows)));
+        if (rows.length < PAGE) break;
+        cursor = rows[rows.length - 1].id;
+      }
+    }
+    // Left out by the person: the answer stands while there is something to count.
+    if (counted.length > 0 && ctx.decisions.approval === 'exclude') return;
+    const governed = counted.flatMap((row) => {
+      const stock = shownChanges(row.raw)?.stock;
+      return stock ? [shownCountRow(row, stock)] : [];
+    });
+    const card = governed.length > 0 ? await target?.approvalCard?.(governed, { movement: IMPORT_CHOSEN_STOCK_MOVEMENT, decisions: ctx.decisions }) : null;
+    if (!card) return this.decisions.obsolete(run.id, table.id, 'approval');
+    await this.decisions.ensure(run, {
+      kind: 'approval',
+      table_id: table.id,
+      impact: 'high',
+      options: card.options,
+      details: { governed: card.governed, message: card.message },
+    });
+  }
+
+  /** Keeps the count of each row next to what else it changes; returns the rows that bring one. */
+  private async countPage(
+    ctx: TableValidationContext,
+    existingCounts: CountsExisting['existingCounts'],
+    rows: readonly StagingRowRecord[],
+  ): Promise<ImportMatchRow[]> {
+    const asked = rows.flatMap((row) => {
+      const shown = shownChanges(row.raw);
+      return shown?.count ? [{ row, shown, count: shown.count }] : [];
+    });
+    if (asked.length === 0) return [];
+    const { run, table } = ctx;
+    const found = await existingCounts(run.store_id, run.id, table.id.toString(), asked.map(({ row, count }) => ({ row_id: Number(row.id), ...count })));
+    const updates = asked.map(({ row, shown, count }): StagingRowUpdate => {
+      const { stock, issue: note } = found.get(Number(row.id)) ?? {};
+      const { stock: _stock, stock_note, ...rest } = shown;
+      const next: ImportShownChanges = { ...rest, count, ...(stock ? { stock } : {}), ...(note ? { stock_note: { code: note.code, message: note.message } } : {}) };
+      const own = new Set<string>([IMPORT_CHOICE_CODES.nothing, ...(stock_note ? [stock_note.code] : [])]);
+      const prior = (Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : []).filter((i) => !own.has(i.code));
+      const same = shown.changes.length === 0 && !stock && !shown.creates?.length;
+      const errors = [...prior, ...(same ? [NOTHING_TO_CHANGE_ISSUE] : []), ...(note ? [note] : [])];
+      const raw = { ...readRaw(row.raw), shown: next };
+      Object.assign(row, { raw });
+      return { id: row.id, raw, errors, ...(note?.severity === 'error' ? { action: 'error', status: 'error' } : {}) };
+    });
+    await this.repo.updateRows(ctx.tenant, run.id, updates);
+    return asked.map(({ row }) => ({ ...this.stagingRow(ctx, row), raw: { ...readRaw(row.raw) } }));
+  }
+
+  /**
+   * The warehouses of the store changed after the review: the cards of the
+   * «Cantidad» of its Products tables, the tables whose module asks for a
+   * warehouse by itself (purchases, u4-07), and the stock sheets, whose rows
+   * may also name a warehouse.
+   */
+  async refreshLocations(run: StagingRunRecord): Promise<void> {
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const table of tables) {
+      if (isStagingTableReplaced(table)) continue;
+      if (table.target_key === 'products') {
+        const ctx = await this.contextOf(run, table.id);
+        await this.syncLocationCard(ctx);
+        await this.syncCounts(ctx);
+      } else if (this.isTargetCard(table, 'location')) await this.validateTable(run, table.id);
+    }
+    await this.revalidateStockSheets(run, null);
+  }
+
+  /**
+   * Card `segment` (§2.3 M12): with several segments and rows that do not say
+   * theirs, the person chooses one for the table. It asks before the rows are
+   * validated, so a choice that is no longer offered never reaches them.
+   */
+  private async syncSegmentCard(ctx: TableValidationContext): Promise<void> {
+    const { run, table, handler } = ctx;
+    if (!handler || table.target_key !== SEGMENT_TARGET) return;
+    const options = await (handler as unknown as Partial<AsksSegment>).segmentOptions?.(run.store_id, run.id, table);
+    if (options) await this.decisions.ensure(run, { kind: 'segment', table_id: table.id, impact: 'low', options });
+    else await this.decisions.obsolete(run.id, table.id, 'segment');
+    ctx.decisions = await this.decisions.resolvedOf(run.id, table.id);
+  }
+
+  /** {@link revalidateRows} without the homonyms of the file; returns the ids it validated. */
+  private async validateSubset(ctx: TableValidationContext, rowIds: bigint[]): Promise<bigint[]> {
+    const { run } = ctx;
+    const tableId = ctx.table.id;
+    let subset = await this.rowsByIds(run.id, tableId, rowIds);
+    // The rows whose verdict depended on what these said before the edit…
+    subset = await this.withTogether(ctx, subset, subset);
+    const oldKeys = subset.map((r) => r.match_key).filter((k): k is string => !!k);
+    let projected = subset.map((row) => this.project(ctx, row));
+    await this.repo.updateRows(ctx.tenant, run.id, projected);
+    if (ctx.existing) {
+      // …and on what they say now.
+      const before = subset.length;
+      const now = (await this.rowsByIds(run.id, tableId, subset.map((r) => r.id))).filter((r) => !r.excluded);
+      subset = await this.withTogether(ctx, subset, now);
+      const added = subset.slice(before);
+      oldKeys.push(...added.map((r) => r.match_key).filter((k): k is string => !!k));
+      const more = added.map((row) => this.project(ctx, row));
+      await this.repo.updateRows(ctx.tenant, run.id, more);
+      projected = [...projected, ...more];
+    }
+    const newKeys = projected.map((u) => u.match_key).filter((k): k is string => !!k);
+    const keys = [...new Set([...oldKeys, ...newKeys])];
+
+    if (ctx.handler && keys.length) {
+      const groups = await this.repo.duplicateGroups(ctx.tenant, run.id, tableId, keys);
+      await this.applyDuplicates(ctx, groups, keys, true);
+    }
+    // Every sibling (keyset pages, no cap), then `validateRows` in pages of
+    // at most 500 like the whole-table pass.
+    const siblings: StagingRowRecord[] = [];
+    for (let i = 0; i < keys.length; i += PAGE) {
+      const slice = keys.slice(i, i + PAGE);
+      let cursor: bigint | null = null;
+      for (;;) {
+        const page = (await this.prisma.import_staging_rows.findMany({
+          where: {
+            run_id: run.id,
+            table_id: tableId,
+            match_key: { in: slice },
+            ...(cursor !== null ? { id: { gt: cursor } } : {}),
+          },
+          orderBy: { id: 'asc' },
+          take: PAGE,
+        })) as StagingRowRecord[];
+        siblings.push(...page);
+        if (page.length < PAGE) break;
+        cursor = page[page.length - 1].id;
+      }
+    }
+    const ids = new Set(subset.map((r) => r.id.toString()));
+    const seen = new Set<string>();
+    const all = [
+      ...(await this.rowsByIds(run.id, tableId, subset.map((r) => r.id))),
+      ...siblings.filter((r) => !ids.has(r.id.toString())),
+    ].filter((r) => !seen.has(r.id.toString()) && !!seen.add(r.id.toString()));
+    let personInactive = 0;
+    for (let i = 0; i < all.length; i += MATCH_PAGE) await this.markExisting(ctx, all.slice(i, i + MATCH_PAGE));
+    for (let i = 0; i < all.length; i += PAGE) {
+      const page = all.slice(i, i + PAGE);
+      await this.resolvePage(ctx, page);
+      personInactive += await this.validatePage(ctx, page);
+    }
+    await this.syncReactivationCard(ctx, personInactive, false);
+    return all.map((r) => r.id);
+  }
+
+  /**
+   * Homonyms of the file of `table`, after that table changed as a whole or
+   * left the load: its rows and the ones of the sheets after it, which are
+   * compared with it. A previous sheet never depends on a later one.
+   */
+  async revalidateHomonyms(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'source_id'>,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    const tables = await this.homonymTables(run, table.source_id);
+    if (!tables.some((t) => t.id >= table.id)) return;
+    for (const next of tables.filter((t) => t.id > table.id)) {
+      const kept = await this.homonymRows(run.id, { table_id: next.id, ...KEPT_HOMONYM }, checkpoint);
+      await this.releaseHomonyms(run, next.id, kept.map((row) => row.id));
+    }
+    const rows: HomonymRecord[] = [];
+    for (const { id } of tables) rows.push(...(await this.homonymRows(run.id, { table_id: id, action: 'create' }, checkpoint)));
+    await this.markHomonyms(run, tables, rows);
+  }
+
+  /** A row of the table may change the verdict of any other (the hierarchy of the PUC). */
+  decidesWholeTable(table: StagingTableRecord): boolean {
+    return !!this.handlerOf(table)?.decisionCards;
+  }
+
+  /** The card is one the module of the table opens: its answer changes the rows. */
+  isTargetCard(table: StagingTableRecord, kind: string): boolean {
+    return (this.handlerOf(table)?.decisionKinds as readonly string[] | undefined)?.includes(kind) ?? false;
+  }
+
+  // ─── Steps ──────────────────────────────────────────────────────────────
+
+  /** A table as the check of the document reads it; its rows go to `seen`. */
+  private async documentTable(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    photo: boolean,
+    seen: Map<string, StagingRowRecord>,
+    checkpoint?: () => Promise<void>,
+  ): Promise<DocumentCheckTable> {
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const map = readColumnMap(table.column_map);
+    const tablePage = documentTablePage(table) ?? 1;
+    const rows: DocumentCheckRow[] = [];
+    let width = map.reduce((max, e) => (typeof e.column_index === 'number' ? Math.max(max, e.column_index + 1) : max), 0) + layout.merges.length;
+    let headerCells: string[] | null = null;
+    for (let last = 0; ; ) {
+      await checkpoint?.();
+      const page = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: run.id, table_id: table.id, row_number: { gt: last } },
+        orderBy: { row_number: 'asc' },
+        take: PAGE,
+      })) as StagingRowRecord[];
+      for (const row of page) {
+        const id = row.id.toString();
+        const raw = readRaw(row.raw);
+        seen.set(id, row);
+        width = Math.max(width, raw.cells.length);
+        if (row.row_ref === layout.headerRowRef) headerCells = applyStructural(raw.cells, layout);
+        const refOf = (index: number) => columnRef(mergedColumn(index, layout));
+        rows.push({
+          id,
+          row_number: row.row_number,
+          page: Number(/^\d+:p(\d+):/.exec(row.row_ref)?.[1] ?? tablePage),
+          values: layoutRow(row.row_ref, raw, layout),
+          read: Object.fromEntries(applyStructural(raw.cells, layout).map((cell, i) => [columnRef(i), cell])),
+          excluded: row.excluded,
+          edited: new Set(Object.keys(raw.edits ?? {})),
+          uncertain: (raw.uncertain ?? []).map(refOf),
+          unrecovered: (raw.unrecovered ?? []).map(refOf),
+          ...(raw.doubt ? { doubt: raw.doubt } : {}),
+        });
+      }
+      if (page.length < PAGE) break;
+      last = page[page.length - 1].row_number;
+    }
+    return {
+      id: table.id.toString(),
+      page: tablePage,
+      included: !STAGING_IGNORED_TABLE_STATUSES.includes(table.status),
+      photo,
+      manual: table.is_manual,
+      columns: tableColumns(width, map, layout, headerCells).map(({ ref, header, field }) => ({ ref, header, field })),
+      rows,
+      header: table.document_header,
+    };
+  }
+
+  /** Doubts and confidence of the rows that changed. */
+  private async saveDocumentDoubts(run: StagingRunRecord, rows: ReadonlyMap<string, StagingRowRecord>, result: DocumentCheckResult): Promise<void> {
+    const text = (doubts: readonly DocumentDoubt[]) => JSON.stringify(doubts.map((d) => [d.column, d.code, d.message]));
+    const updates: StagingRowUpdate[] = [];
+    for (const [id, { doubts, confidence }] of result.rows) {
+      const row = rows.get(id);
+      if (!row) continue;
+      const raw = readRaw(row.raw);
+      const before = row.extraction_confidence == null ? null : Number(row.extraction_confidence);
+      const same = text(raw.doubts ?? []) === text(doubts) && (raw.doubts !== undefined || !raw.doubt);
+      if (same && before === confidence) continue;
+      updates.push({ id: row.id, ...(same ? {} : { raw: { ...raw, doubts } }), extraction_confidence: confidence });
+    }
+    const tenant = { store_id: run.store_id, organization_id: run.organization_id };
+    for (let i = 0; i < updates.length; i += PAGE) await this.repo.updateRows(tenant, run.id, updates.slice(i, i + PAGE));
+  }
+
+  /**
+   * Card `document_total` (§7.5): the table does not load while the total of
+   * its document does not match, unless the person accepts THAT difference.
+   * One per document, on its first table that is going to be loaded.
+   */
+  private async syncDocumentTotalCards(run: StagingRunRecord, tables: readonly StagingTableRecord[], result: DocumentCheckResult): Promise<void> {
+    const asked = new Set<string>();
+    for (const { table_ids, total } of result.totals) {
+      if (total.balanced) continue;
+      const table = tables.find((t) => table_ids.includes(t.id.toString()) && !!t.target_key && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status));
+      if (!table) continue;
+      asked.add(table.id.toString());
+      await this.decisions.ensure(run, {
+        kind: 'document_total',
+        table_id: table.id,
+        impact: 'high',
+        options: [{ value: `${ACCEPT_DOCUMENT_TOTAL}${documentTotalDigest(total)}`, label: 'Cargar con la diferencia' }],
+        // The figures are data of the document: the view adds them (§4.2 rule 3).
+        details: { lines: total.line_count },
+      });
+    }
+    for (const card of await this.decisions.list(run.id)) {
+      if (card.kind !== 'document_total' || card.table_id === null || asked.has(card.table_id.toString())) continue;
+      if (tables.some((t) => t.id === card.table_id)) await this.decisions.obsolete(run.id, card.table_id, 'document_total');
+    }
+  }
+
+  private async contextOf(run: StagingRunRecord, tableId: bigint): Promise<TableValidationContext> {
+    const table = (await this.prisma.import_tables.findFirst({
+      where: { id: tableId, run_id: run.id },
+      omit: { row_ledger: true },
+    })) as StagingTableRecord | null;
+    if (!table) throw new Error(`import_tables ${tableId} not found in run ${run.id}`);
+    const ignored = STAGING_IGNORED_TABLE_STATUSES.includes(table.status);
+    const target = table.target_key && isImportTargetKey(table.target_key) ? table.target_key : null;
+    const handler = this.handlerOf(table);
+    const existing = this.existingOf(table);
+    const decidesInactive = this.isTargetCard(table, 'reactivate_inactive');
+    const mapped = readColumnMap(table.column_map)
+      .filter((e) => !!e.field)
+      .map((e) => ({ ref: entryRef(e), field: e.field as string }))
+      .filter((c): c is { ref: string; field: string } => !!c.ref);
+    const columns = [...mapped, ...virtualColumns(existing?.derivedFields ?? [], mapped)];
+    return {
+      run,
+      tenant: { store_id: run.store_id, organization_id: run.organization_id },
+      table,
+      layout: compileLayout(readLayoutOps(table.layout_ops)),
+      columns,
+      fields: fieldReadings(handler?.fields ?? []),
+      handler,
+      // With the rule of the repeated rows a record of the store, archived or
+      // not, is never reactivated nor updated by the table.
+      lookup: !ignored && target && !existing && !decidesInactive ? (IMPORT_LOOKUPS[target] ?? null) : null,
+      existing,
+      notices: new Map(),
+      decisions: await this.decisions.resolvedOf(run.id, tableId),
+      hits: new Map(),
+      pass: new Map(),
+    };
+  }
+
+  private handlerOf(table: StagingTableRecord): ValidatingHandler | null {
+    if (STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) return null;
+    if (!table.target_key || !isImportTargetKey(table.target_key)) return null;
+    return (this.registry.get(table.target_key) as unknown as ValidatingHandler | undefined) ?? null;
+  }
+
+  /** Rule of the repeated rows of the table, or `null`. */
+  private existingOf(table: StagingTableRecord): ImportExistingHooks | null {
+    const handler = this.handlerOf(table);
+    return handler && hasExistingHooks(handler) && importKeepsExisting(table.movement) ? handler : null;
+  }
+
+  private async forEachPage(
+    ctx: TableValidationContext,
+    fn: (rows: StagingRowRecord[]) => Promise<void>,
+    size: number = PAGE,
+  ): Promise<void> {
+    let cursor: bigint | null = null;
+    for (;;) {
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: {
+          run_id: ctx.run.id,
+          table_id: ctx.table.id,
+          ...(cursor !== null ? { id: { gt: cursor } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: size,
+      })) as StagingRowRecord[];
+      if (rows.length === 0) return;
+      await ctx.checkpoint?.();
+      await fn(rows);
+      cursor = rows[rows.length - 1].id;
+      if (rows.length < size) return;
+    }
+  }
+
+  private async rowsByIds(runId: number, tableId: bigint, ids: bigint[]): Promise<StagingRowRecord[]> {
+    return (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: runId, table_id: tableId, id: { in: ids } },
+      orderBy: { id: 'asc' },
+    })) as StagingRowRecord[];
+  }
+
+  /** Row → layout → field data + match key. Excluded rows keep their state. */
+  private project(ctx: TableValidationContext, row: StagingRowRecord): StagingRowUpdate {
+    const raw = readRaw(row.raw);
+    const values = layoutRow(row.row_ref, raw, ctx.layout);
+    if (!values) {
+      return {
+        id: row.id,
+        raw: { ...raw, layout_dropped: true },
+        excluded: true,
+        status: 'excluded',
+        match_key: null,
+      };
+    }
+    const wasDropped = !!raw.layout_dropped;
+    const nextRaw: StagingRaw | undefined = wasDropped ? { ...raw, layout_dropped: undefined } : undefined;
+    if (nextRaw) delete nextRaw.layout_dropped;
+    const read = rowData(values, ctx.columns, ctx.fields, writtenTexts(raw, ctx.layout));
+    // A missing SKU or supplier code comes from another cell of the row
+    // before anything compares it (R21-4).
+    const { data, issue: derived } = ctx.existing ? ctx.existing.deriveKeys(read) : { data: read, issue: undefined };
+    const match_key = ctx.handler ? (ctx.handler.matchKeyOf?.(data) ?? matchKeyOf(data, ctx.handler.matchKeys)) : null;
+    if (row.excluded && !wasDropped) {
+      return { id: row.id, data, match_key, status: 'excluded' };
+    }
+    return {
+      id: row.id,
+      data,
+      match_key,
+      action: 'create',
+      status: 'valid',
+      // The resolver sets it again for the current target and key: a record
+      // matched under another module or an old key never travels along.
+      existing_id: null,
+      matched_by: null,
+      errors: derived ? [derived] : [],
+      excluded: false,
+      ...(nextRaw ? { raw: nextRaw } : {}),
+    };
+  }
+
+  /**
+   * The `duplicate` card (§14.5: «7 SKU se repiten», keep the last one by
+   * default) and the rows it leaves out (`skip` with a warning).
+   */
+  private async applyDuplicates(
+    ctx: TableValidationContext,
+    groups: StagingDuplicateGroup[],
+    keys: string[],
+    subset = false,
+  ): Promise<void> {
+    const { run, table } = ctx;
+    const staying = await this.rowsThatAdd(ctx, groups);
+    // The card is only about the rows that say nothing new, and the one it keeps.
+    const repeated = groups
+      .map((g) => ({ ...g, count: g.count - Math.max(0, (staying.get(g.match_key)?.size ?? 0) - 1) }))
+      .filter((g) => g.count > 1);
+    if (!subset) {
+      if (repeated.length === 0) {
+        await this.decisions.obsolete(run.id, table.id, 'duplicate');
+        return;
+      }
+    }
+    let choice = ctx.decisions.duplicate ?? null;
+    if (repeated.length > 0) {
+      const card = await this.decisions.ensure(run, {
+        kind: 'duplicate',
+        table_id: table.id,
+        impact: 'low',
+        options: DUPLICATE_OPTIONS,
+        suggested: 'keep_last',
+        suggested_by: 'rule',
+        resolve_with_suggestion: true,
+        details: subset ? undefined : { keys: repeated.length, rows: repeated.reduce((n, g) => n + g.count, 0) },
+      });
+      const chosen = card.chosen && typeof card.chosen === 'object' ? (card.chosen as { value?: string }).value : null;
+      choice = chosen ?? choice ?? 'keep_last';
+      ctx.decisions = { ...ctx.decisions, duplicate: choice };
+    }
+    if (keys.length === 0) return;
+    const byKey = new Map(repeated.map((g) => [g.match_key, g]));
+    const updates: StagingRowUpdate[] = [];
+    for (let i = 0; i < keys.length; i += PAGE) {
+      const slice = keys.slice(i, i + PAGE);
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: run.id, table_id: table.id, match_key: { in: slice }, excluded: false },
+        select: { id: true, row_number: true, match_key: true, action: true, errors: true },
+      })) as Pick<StagingRowRecord, 'id' | 'row_number' | 'match_key' | 'action' | 'errors'>[];
+      for (const row of rows) {
+        const group = row.match_key ? byKey.get(row.match_key) : undefined;
+        const stay = group && staying.get(group.match_key);
+        const loser =
+          !!group &&
+          (choice === 'keep_last' || choice === 'keep_first') &&
+          (stay ? !stay.has(row.id) : row.row_number !== (choice === 'keep_last' ? group.last_row : group.first_row));
+        const derived = derivedIssues(row.errors);
+        // `markExisting` runs next over these rows and says again what they repeat.
+        const fresh = { existing_id: null, matched_by: null };
+        if (loser) updates.push({ id: row.id, action: 'skip', status: 'warning', errors: [...derived, DUPLICATE_ISSUE], ...fresh });
+        else if (subset && row.action === 'skip') updates.push({ id: row.id, action: 'create', status: 'valid', errors: derived, ...fresh });
+      }
+    }
+    for (let i = 0; i < updates.length; i += PAGE) {
+      await this.repo.updateRows(ctx.tenant, run.id, updates.slice(i, i + PAGE));
+    }
+  }
+
+  /**
+   * Rows that stay of each group of `groups` where one adds something of its
+   * own to the record it repeats (`repeatedAdds`): the one the card keeps and
+   * the ones that add. Among three or more, a row that brings nothing gives its
+   * place to the next one that does: nobody chose to lose it. A record the
+   * store already has is not loaded twice: its rows follow the card as they are.
+   */
+  private async rowsThatAdd(ctx: TableValidationContext, groups: readonly StagingDuplicateGroup[]): Promise<Map<string, Set<bigint>>> {
+    const { handler, existing } = ctx;
+    const out = new Map<string, Set<bigint>>();
+    if (!handler?.repeatedAdds || !existing) return out;
+    for (let i = 0; i < groups.length; i += MATCH_PAGE) {
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: ctx.run.id, table_id: ctx.table.id, match_key: { in: groups.slice(i, i + MATCH_PAGE).map((g) => g.match_key) }, excluded: false },
+        omit: { raw: true },
+        orderBy: { row_number: ctx.decisions.duplicate === 'keep_first' ? 'asc' : 'desc' },
+      })) as StagingRowRecord[];
+      const saved = new Set<string>();
+      for (let j = 0; j < rows.length; j += MATCH_PAGE) {
+        const page = rows.slice(j, j + MATCH_PAGE);
+        const verdicts = await existing.findExisting(page.map((row) => this.stagingRow(ctx, row)), this.scopeOf(ctx));
+        for (const row of page) if (verdicts.get(Number(row.id))?.kind === 'skip') saved.add(row.match_key as string);
+      }
+      const many = new Set(groups.filter((g) => g.count > 2).map((g) => g.match_key));
+      // The first row of each key is the one the card keeps.
+      const kept = new Map<string, { record: string; seen: Set<string>; ids: Set<bigint>; moved: boolean } | null>();
+      for (const row of rows) {
+        const key = row.match_key as string;
+        if (saved.has(key)) continue;
+        const own = handler.repeatedAdds(dataOf(row.data));
+        const first = kept.get(key);
+        if (own && (first === undefined || (first === null && many.has(key)))) {
+          kept.set(key, { record: own.record, seen: new Set([own.adds]), ids: new Set([row.id]), moved: first === null });
+        } else if (first === undefined) kept.set(key, null);
+        else if (first && own && own.record === first.record && !first.seen.has(own.adds)) {
+          first.seen.add(own.adds);
+          first.ids.add(row.id);
+        }
+      }
+      for (const [key, first] of kept) if (first && (first.moved || first.ids.size > 1)) out.set(key, first.ids);
+    }
+    return out;
+  }
+
+  /**
+   * Repeated rows (§18.4.1): the ones that repeat a record of the store stay
+   * in the table as «Ya existe» or «Posible repetido» and are never loaded; a
+   * row with two keys of two records is an error.
+   */
+  private async markExisting(ctx: TableValidationContext, rows: StagingRowRecord[]): Promise<void> {
+    const live = rows.filter((row) => !row.excluded);
+    if (!ctx.existing || live.length === 0) return;
+    const verdicts = await ctx.existing.findExisting(live.map((row) => this.stagingRow(ctx, row)), this.scopeOf(ctx));
+    const updates: StagingRowUpdate[] = [];
+    for (const row of live) {
+      const verdict = verdicts.get(Number(row.id));
+      if (!verdict) continue;
+      // Already out as a repeated row of the file: only a record with its same
+      // key says more about it.
+      const left_out = row.action === 'skip';
+      if (verdict.kind !== 'skip') {
+        if (!left_out) ctx.notices.set(Number(row.id), [verdict.issue]);
+        continue;
+      }
+      if (left_out && verdict.matched_by === 'name') continue;
+      const chosen = this.choiceFor(row, verdict);
+      const next = applyExistingChoice(verdict, left_out ? 'keep' : chosen.existing_choice);
+      const update = {
+        action: next.action,
+        status: next.action === 'error' ? ('error' as const) : ('warning' as const),
+        matched_by: next.matched_by,
+        existing_id: next.existing_id,
+        // Chosen to change and out for repeating another row: it says why nothing happens with it.
+        errors: [...derivedIssues(row.errors), next.issue, ...(left_out && isChangingChoice(chosen.existing_choice) ? [DUPLICATE_ISSUE] : [])],
+        ...chosen,
+      };
+      Object.assign(row, update);
+      updates.push({ id: row.id, ...update });
+    }
+    for (let i = 0; i < updates.length; i += PAGE) await this.repo.updateRows(ctx.tenant, ctx.run.id, updates.slice(i, i + PAGE));
+  }
+
+  /**
+   * The choice of a repeated row is for the record it repeats (§18.4.3): a row
+   * edited until it repeats another one goes back to «Dejar como está», so
+   * nobody changes a record they did not choose. «Crear aparte» stays: it is
+   * about the row, and changing its key is what it asks for.
+   */
+  private choiceFor(
+    row: StagingRowRecord,
+    verdict: Extract<ImportExistingVerdict, { kind: 'skip' }>,
+  ): { existing_choice: ImportExistingChoice; raw?: StagingRaw } {
+    const choice = isImportExistingChoice(row.existing_choice) ? row.existing_choice : 'keep';
+    const raw = readRaw(row.raw);
+    const { chosen_for, ...rest } = raw;
+    if (isChangingChoice(choice)) {
+      const record = choiceRecordOf(verdict, dataOf(row.data));
+      if (chosen_for === record) return { existing_choice: choice };
+      if (chosen_for === undefined) return { existing_choice: choice, raw: { ...raw, chosen_for: record } };
+    }
+    return { existing_choice: choice === 'create_separate' ? choice : 'keep', ...(chosen_for === undefined ? {} : { raw: rest }) };
+  }
+
+  /** Tables of a file whose rows are compared by name, in the order the person sees them. */
+  private async homonymTables(run: StagingRunRecord, source_id: number): Promise<StagingTableRecord[]> {
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, source_id },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    return tables.filter((table) => !isStagingTableReplaced(table) && !!this.existingOf(table)?.homonymOf);
+  }
+
+  /** Rows of the run in `where` without what the file says in their cells (`raw`). */
+  private async homonymRows(
+    runId: number,
+    where: Prisma.import_staging_rowsWhereInput,
+    checkpoint?: () => Promise<void>,
+  ): Promise<HomonymRecord[]> {
+    const out: HomonymRecord[] = [];
+    for (;;) {
+      const last = out[out.length - 1];
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: { AND: [where, last ? { id: { gt: last.id } } : {}], run_id: runId, excluded: false },
+        select: HOMONYM_COLUMNS,
+        orderBy: { id: 'asc' },
+        take: PAGE,
+      })) as HomonymRecord[];
+      if (rows.length > 0) await checkpoint?.();
+      out.push(...rows);
+      if (rows.length < PAGE) return out;
+    }
+  }
+
+  /** Rows left out for their name are validated again as new ones, before their name is decided again. */
+  private async releaseHomonyms(run: StagingRunRecord, tableId: bigint, ids: readonly bigint[]): Promise<void> {
+    if (ids.length === 0) return;
+    const ctx = await this.contextOf(run, tableId);
+    for (let i = 0; i < ids.length; i += PAGE) await this.validateSubset(ctx, ids.slice(i, i + PAGE));
+  }
+
+  /**
+   * Homonyms after an edit: every row of the file, of any of its sheets, with
+   * a name the `touched` rows had `before` or have now.
+   */
+  private async redecideHomonyms(ctx: TableValidationContext, before: StagingRowRecord[], touched: bigint[]): Promise<void> {
+    const { run, existing } = ctx;
+    if (!existing) return;
+    const tables = await this.homonymTables(run, ctx.table.source_id);
+    const now: StagingRowRecord[] = [];
+    for (let i = 0; i < touched.length; i += PAGE) now.push(...(await this.rowsByIds(run.id, ctx.table.id, touched.slice(i, i + PAGE))));
+    const named = await existing.rowsTogether([...before, ...now].map((row) => this.stagingRow(ctx, row)), {
+      ...this.scopeOf(ctx),
+      table_ids: tables.map((table) => table.id.toString()),
+    });
+    const together = [...new Set([...touched.map(Number), ...named])];
+    const read = async (where: Prisma.import_staging_rowsWhereInput): Promise<HomonymRecord[]> => {
+      const rows: HomonymRecord[] = [];
+      for (let i = 0; i < together.length; i += PAGE) {
+        rows.push(...(await this.homonymRows(run.id, { ...where, id: { in: together.slice(i, i + PAGE).map(BigInt) } })));
+      }
+      return rows;
+    };
+    const kept = await read(KEPT_HOMONYM);
+    for (const { id } of tables) {
+      await this.releaseHomonyms(run, id, kept.filter((row) => row.table_id === id).map((row) => row.id));
+    }
+    await this.markHomonyms(run, tables, await read({ action: 'create' }));
+  }
+
+  /**
+   * Same name and no key of their own, among rows of the file that will be
+   * created. Running it again over the same rows leaves them the same.
+   */
+  private async markHomonyms(
+    run: StagingRunRecord,
+    tables: readonly StagingTableRecord[],
+    rows: readonly HomonymRecord[],
+  ): Promise<void> {
+    const byId = new Map(tables.map((table) => [table.id, { sheet: table.locator, hooks: this.existingOf(table) }]));
+    const verdicts = decideHomonyms(
+      rows.flatMap((row): HomonymRow[] => {
+        const table = byId.get(row.table_id);
+        if (!table?.hooks?.homonymOf) return [];
+        const { row_ref, row_number, table_id } = row;
+        return [{ id: Number(row.id), row_ref, row_number, table_id, sheet: table.sheet, ...table.hooks.homonymOf(dataOf(row.data)) }];
+      }),
+    );
+    const updates: StagingRowUpdate[] = [];
+    for (const row of rows) {
+      const verdict = verdicts.get(Number(row.id));
+      if (verdict?.kind === 'skip') {
+        // It repeats another row, not the record the person chose to change.
+        const existing_choice = row.existing_choice === 'create_separate' ? row.existing_choice : 'keep';
+        const next = applyExistingChoice(verdict, existing_choice);
+        updates.push({
+          id: row.id,
+          action: next.action,
+          status: next.action === 'error' ? 'error' : 'warning',
+          matched_by: next.matched_by,
+          existing_id: next.existing_id,
+          errors: [...derivedIssues(row.errors), next.issue],
+          existing_choice,
+        });
+        continue;
+      }
+      const prior = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
+      const noticed = prior.some((i) => i.code === IMPORT_EXISTING_CODES.sameNameInFile);
+      if (!verdict && !noticed) continue;
+      const errors = [...prior.filter((i) => i.code !== IMPORT_EXISTING_CODES.sameNameInFile), ...(verdict ? [verdict.issue] : [])];
+      updates.push({ id: row.id, status: statusOf(errors), errors });
+    }
+    const tenant = { store_id: run.store_id, organization_id: run.organization_id };
+    for (let i = 0; i < updates.length; i += PAGE) await this.repo.updateRows(tenant, run.id, updates.slice(i, i + PAGE));
+  }
+
+  /**
+   * Notices about a key two rows of the file share, in any of its sheets
+   * (`fileRepeats`): only the rows whose notice changed are written.
+   */
+  async syncFileRepeats(run: StagingRunRecord, table: Pick<StagingTableRecord, 'source_id'>): Promise<void> {
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, source_id: table.source_id },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    const byHooks = new Map<ImportFileRepeatHooks, StagingTableRecord[]>();
+    for (const own of tables) {
+      const hooks = isStagingTableReplaced(own) ? null : this.existingOf(own);
+      if (hooks && hasFileRepeats(hooks)) byHooks.set(hooks, [...(byHooks.get(hooks) ?? []), own]);
+    }
+    const tenant = { store_id: run.store_id, organization_id: run.organization_id };
+    for (const [hooks, own] of byHooks) {
+      const table_ids = own.map((t) => t.id.toString());
+      const notices = await hooks.fileRepeats({ run_id: run.id, store_id: run.store_id, table_ids });
+      const codes = new Set(hooks.fileRepeatCodes);
+      const told = await this.repo.rowsWithIssue(tenant, run.id, table_ids, [...codes]);
+      const ids = [...new Set([...told, ...[...notices.keys()].map(BigInt)])];
+      for (let i = 0; i < ids.length; i += PAGE) {
+        const rows = (await this.prisma.import_staging_rows.findMany({
+          where: { run_id: run.id, id: { in: ids.slice(i, i + PAGE) } },
+          select: { id: true, action: true, status: true, errors: true },
+        })) as Pick<StagingRowRecord, 'id' | 'action' | 'status' | 'errors'>[];
+        const updates = rows.flatMap((row): StagingRowUpdate[] => {
+          const prior = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
+          const notice = notices.get(Number(row.id));
+          const before = prior.filter((i) => codes.has(i.code));
+          if (before.length === (notice ? 1 : 0) && before[0]?.message === notice?.message) return [];
+          const errors = [...prior.filter((i) => !codes.has(i.code)), ...(notice ? [notice] : [])];
+          return [{ id: row.id, errors, ...(row.action === 'skip' || row.status === 'excluded' ? {} : { status: statusOf(errors) }) }];
+        });
+        await this.repo.updateRows(tenant, run.id, updates);
+      }
+    }
+  }
+
+  /** `subset` plus the rows of the table whose verdict depends on `rows`. */
+  private async withTogether(
+    ctx: TableValidationContext,
+    subset: StagingRowRecord[],
+    rows: StagingRowRecord[],
+  ): Promise<StagingRowRecord[]> {
+    // The ones compared by name go apart, over the whole file (`redecideHomonyms`).
+    if (!ctx.existing || ctx.existing.homonymOf || rows.length === 0) return subset;
+    // As rows of the table, whatever their state: an excluded row still
+    // decided the others until now.
+    const asked = rows.map((row): ImportMatchRow => ({
+      ...this.stagingRow(ctx, row),
+      action: 'create',
+      status: 'valid',
+      matched_by: null,
+    }));
+    const known = new Set(subset.map((row) => row.id.toString()));
+    const others = (await ctx.existing.rowsTogether(asked, this.scopeOf(ctx))).filter((id) => !known.has(String(id)));
+    if (others.length === 0) return subset;
+    return [...subset, ...(await this.rowsByIds(ctx.run.id, ctx.table.id, [...new Set(others)].map(BigInt)))];
+  }
+
+  private stagingRow(ctx: TableValidationContext, r: StagingRowRecord): ImportMatchRow {
+    return {
+      id: Number(r.id),
+      table_id: r.table_id.toString(),
+      row_ref: r.row_ref,
+      row_number: r.row_number,
+      data: dataOf(r.data),
+      action: r.action as ImportStagingRow['action'],
+      status: r.status as ImportStagingRow['status'],
+      existing_id: this.resolvedExisting(ctx, r),
+      issues: [],
+      group_key: r.group_key,
+      match_key: r.match_key,
+      matched_by: r.matched_by ?? null,
+      existing_choice: (r.existing_choice ?? null) as ImportStagingRow['existing_choice'],
+    };
+  }
+
+  private scopeOf(ctx: TableValidationContext) {
+    return {
+      table_id: ctx.table.id.toString(),
+      run_id: ctx.run.id,
+      ...(ctx.table.movement ? { movement: ctx.table.movement as MovementKind } : {}),
+      decisions: ctx.decisions,
+      pass: ctx.pass,
+    };
+  }
+
+  /** Resolver + `validateRows` + reactivation for one page; returns person-inactive rows. */
+  private async validatePage(ctx: TableValidationContext, rows: StagingRowRecord[]): Promise<number> {
+    const live = rows.filter((r) => !r.excluded);
+    if (live.length === 0) return 0;
+    const byId = new Map(live.map((r) => [Number(r.id), r]));
+
+    await this.resolvePage(ctx, live);
+    const hits = new Map<number, ImportLookupHit>();
+    for (const row of live) {
+      const hit = ctx.hits.get(Number(row.id));
+      if (hit) hits.set(Number(row.id), hit);
+    }
+    let reverted = new Set<number>();
+    if (ctx.lookup?.reactivate) {
+      const inactiveIds = [...new Set([...hits.values()].filter((h) => h.inactive).map((h) => h.id))];
+      if (inactiveIds.length) reverted = await this.repo.revertedCreations(ctx.tenant, ctx.lookup.entity, inactiveIds, ctx.lookup.tenant);
+    }
+
+    // A repeated row is decided by its choice, whatever it is: for the target
+    // it stays out, as part of its table.
+    const stagingRows = live.map((row): ImportMatchRow => {
+      const asked = this.stagingRow(ctx, row);
+      return ctx.existing && asked.matched_by && asked.action !== 'skip' ? { ...asked, action: 'skip', status: 'warning' } : asked;
+    });
+    const validations: ImportRowValidation[] = ctx.handler
+      ? await ctx.handler.validateRows(stagingRows, this.scopeOf(ctx))
+      : stagingRows.map((r) => ({
+          row_id: r.id,
+          status: r.action === 'skip' ? 'warning' : 'valid',
+          action: r.action === 'skip' ? 'skip' : 'create',
+          existing_id: r.existing_id ?? null,
+          issues: [],
+        }));
+
+    // Rows of other pages the target answered for (same key as one of these):
+    // what they repeat is already in the staging.
+    const others = new Map<number, StagingRowRecord>();
+    if (ctx.existing) {
+      const missing = validations.filter((v) => !byId.has(v.row_id)).map((v) => BigInt(v.row_id));
+      if (missing.length) {
+        for (const row of await this.rowsByIds(ctx.run.id, ctx.table.id, missing)) others.set(Number(row.id), row);
+      }
+    }
+    const answered = validations.filter((v) => {
+      const other = others.get(v.row_id);
+      // A repeated row out of this pass was decided by its choice: another row says nothing of it.
+      if (other?.matched_by) return false;
+      return !(ctx.existing && v.action === 'skip' && (other || byId.get(v.row_id)?.matched_by));
+    });
+
+    let personInactive = 0;
+    const choice = ctx.decisions.reactivate_inactive ?? null;
+    const updates: StagingRowUpdate[] = answered.map((v) => {
+      const row = byId.get(v.row_id);
+      const hit = hits.get(v.row_id);
+      const kept =
+        ctx.existing && v.action !== 'skip'
+          ? row
+            ? [...derivedIssues(row.errors), ...(ctx.notices.get(v.row_id) ?? [])]
+            : existingNotices(others.get(v.row_id)?.errors)
+          : [];
+      const conflict = kept.some((i) => i.code === IMPORT_EXISTING_CODES.conflict);
+      const issues = [...kept, ...(v.issues ?? []).filter((i) => !conflict || !REACTIVATION_CODES.has(i.code))];
+      let status = kept.length > 0 ? statusOf(issues) : v.status;
+      const action = status === 'error' && v.action !== 'skip' ? 'error' : v.action;
+      if (row && row.action === 'skip' && v.action === 'skip') {
+        // Kept out by the duplicate card: keep its warning (and its status).
+        const prior = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
+        for (const p of prior) if (!issues.some((i) => i.code === p.code)) issues.push(p);
+        if (status === 'valid') status = statusOf(issues);
+      }
+      const update: StagingRowUpdate = {
+        id: BigInt(v.row_id),
+        action,
+        status,
+        // The handler decides: it received the resolver's match as input. Two
+        // keys of two records are no match, and one may be of another store.
+        existing_id: conflict ? null : (v.existing_id ?? null),
+        errors: issues,
+        // Stock of a product the store already had: the row counts as «Ya existe».
+        ...(issues.some((i) => i.code === IMPORT_OUTCOME_CODES.stockOfExisting) ? { matched_by: 'sku' } : {}),
+        ...(v.data ? { data: v.data } : {}),
+      };
+      if (hit?.inactive && v.action !== 'skip' && row) {
+        if (ctx.lookup?.reactivate) {
+          const byImport = reverted.has(hit.id);
+          if (byImport || choice === 'reactivate') {
+            // The record exists (inactive): «no existe para actualizar» does not apply.
+            for (let i = issues.length - 1; i >= 0; i--) if (issues[i].code === 'not_found_for_update') issues.splice(i, 1);
+            update.action = issues.some((i) => i.severity === 'error') ? 'error' : 'update';
+            update.existing_id = hit.id;
+            // The reactivation patch travels under a reserved key: merged into
+            // the data it would overwrite a FieldSpec field (customers'
+            // `state` is «Departamento»).
+            update.data = { ...(v.data ?? dataOf(row.data)), [IMPORT_REACTIVATE_DATA_KEY]: { ...ctx.lookup.reactivate } };
+            update.raw = { ...readRaw(row.raw), before: hit.before };
+            issues.push(REACTIVATE_ISSUE);
+          } else if (choice === 'skip') {
+            update.action = 'skip';
+            issues.push(INACTIVE_SKIPPED_ISSUE);
+          } else {
+            personInactive++;
+            issues.push(INACTIVE_ISSUE);
+          }
+        } else {
+          issues.push(ARCHIVED_NEW_ISSUE);
+        }
+        update.status = update.action === 'skip' ? 'warning' : statusOf(issues);
+        update.errors = issues;
+      }
+      return update;
+    });
+    await this.repo.updateRows(ctx.tenant, ctx.run.id, updates);
+    await this.validateChosen(ctx, live);
+    return personInactive;
+  }
+
+  /**
+   * Rows whose record the person chose to change (§18.4.3): what the file
+   * says wrong in them, and what they change now. That «antes y después» is
+   * kept in the row: the load compares it before writing.
+   */
+  private async validateChosen(ctx: TableValidationContext, live: readonly StagingRowRecord[]): Promise<void> {
+    const { existing, handler } = ctx;
+    const chosen = live.flatMap((row): (ImportChosenRow & { record: StagingRowRecord })[] => {
+      const asked = this.stagingRow(ctx, row);
+      return isChosenRow(asked) && isChangingChoice(row.existing_choice) ? [{ ...asked, choice: row.existing_choice, record: row }] : [];
+    });
+    if (!existing || !handler || !hasChoiceHooks(existing) || chosen.length === 0) return;
+    // Of a customer of another store only the link is added: its cells say nothing.
+    const own = chosen.filter((row) => row.matched_by !== IMPORT_MATCHED_OTHER_STORE);
+    const issues = new Map<number, ImportRowIssue[]>();
+    if (own.length > 0) {
+      const asked = own.map(({ record: _record, choice: _choice, ...row }) => ({ ...row, action: 'update' as const, status: 'valid' as const }));
+      const validations = await handler.validateRows(asked, { ...this.scopeOf(ctx), movement: IMPORT_CHOSEN_MOVEMENT, pass: new Map() });
+      // The email a row was recognised by is of its own record, whatever document it brings.
+      const byEmail = new Set(own.filter((row) => row.matched_by === 'email').map((row) => row.id));
+      for (const v of validations) {
+        const found = (v.issues ?? []).filter((i) => i.severity === 'error' && !CREATE_ONLY_CODES.has(i.code));
+        issues.set(v.row_id, found.filter((i) => !(i.code === 'email_in_use' && byEmail.has(v.row_id))));
+      }
+    }
+    const mapped = mappedFields(ctx.table.column_map);
+    const plans = await existing.planExisting(chosen, { mapped }, importReadCtx(this.prisma, ctx.run, RequestContextService.getContext() ?? {}));
+    const updates = chosen.map((row): StagingRowUpdate => {
+      const plan = plans.get(row.id);
+      const found = [...(issues.get(row.id) ?? []), ...(plan?.issues ?? [])];
+      const prior = Array.isArray(row.record.errors) ? (row.record.errors as ImportRowIssue[]) : [];
+      const failed = found.some((i) => i.severity === 'error');
+      const { issues: _issues, ...shown } = plan ?? { changes: [], issues: [] };
+      // A quantity may still change its stock: `syncCounts` says whether it does.
+      const same = !!plan && shown.changes.length === 0 && !shown.count && !shown.creates?.length && row.matched_by !== IMPORT_MATCHED_OTHER_STORE;
+      const { stock_note } = shown;
+      if (stock_note) found.push({ field: 'stock_quantity', ...stock_note, severity: 'warning' });
+      return {
+        id: row.record.id,
+        action: failed ? 'error' : 'update',
+        status: failed ? 'error' : 'warning',
+        errors: [...prior, ...(same && !failed ? [NOTHING_TO_CHANGE_ISSUE] : []), ...found],
+        raw: { ...readRaw(row.record.raw), shown },
+      };
+    });
+    await this.repo.updateRows(ctx.tenant, ctx.run.id, updates);
+  }
+
+  /**
+   * Batched relation resolver (§3.1 etapa 6, `= ANY($1)` with the explicit
+   * tenant): looks up the rows of this pass not resolved yet, remembers the
+   * hits and stores each row's active match in `existing_id` (null without
+   * one), so a sibling read back from the staging carries it too.
+   */
+  private async resolvePage(ctx: TableValidationContext, rows: StagingRowRecord[]): Promise<void> {
+    const lookup = ctx.lookup;
+    if (!lookup) return;
+    const pending = rows.filter((r) => !r.excluded && !ctx.hits.has(Number(r.id)));
+    if (pending.length === 0) return;
+    const keyOfRow = new Map<number, string>();
+    for (const row of pending) {
+      const key = keyText(dataOf(row.data)[lookup.key_field]);
+      if (key) keyOfRow.set(Number(row.id), key);
+    }
+    const found = keyOfRow.size ? await this.repo.lookup(lookup, ctx.tenant, [...new Set(keyOfRow.values())]) : new Map();
+    const updates: StagingRowUpdate[] = [];
+    for (const row of pending) {
+      const key = keyOfRow.get(Number(row.id));
+      const hit = (key ? found.get(key) : undefined) ?? null;
+      ctx.hits.set(Number(row.id), hit);
+      const existing = hit && !hit.inactive ? hit.id : null;
+      if (row.existing_id !== existing) {
+        row.existing_id = existing;
+        updates.push({ id: row.id, existing_id: existing });
+      }
+    }
+    if (updates.length) await this.repo.updateRows(ctx.tenant, ctx.run.id, updates);
+  }
+
+  /** `existing_id` handed to `validateRows`: the resolver's when the target has one. */
+  private resolvedExisting(ctx: TableValidationContext, row: StagingRowRecord): number | null {
+    if (!ctx.lookup) return row.existing_id;
+    const hit = ctx.hits.get(Number(row.id));
+    return hit && !hit.inactive ? hit.id : null;
+  }
+
+  /**
+   * Cards of the target over the whole table; the ones that no longer apply
+   * are withdrawn. A card that asks again takes its answer out of this pass,
+   * and what depended on it is worked out once more.
+   */
+  private async syncTargetCards(ctx: TableValidationContext): Promise<void> {
+    const { handler, run, table } = ctx;
+    if (!handler?.decisionCards) return;
+    const cards = await handler.decisionCards(this.scopeOf(ctx));
+    const reopened = new Set<string>();
+    for (const { kind, impact, options, message, details, subject } of cards) {
+      const saved = await this.decisions.ensure(run, { kind, table_id: table.id, impact, options, details: { ...details, message }, subject });
+      if (saved.status === 'open' && ctx.decisions[kind]) reopened.add(kind);
+    }
+    const open = new Set(cards.map((card) => card.kind));
+    for (const kind of handler.decisionKinds ?? []) {
+      if (!open.has(kind)) await this.decisions.obsolete(run.id, table.id, kind);
+    }
+    if (reopened.size === 0) return;
+    ctx.decisions = Object.fromEntries(Object.entries(ctx.decisions).filter(([kind]) => !reopened.has(kind)));
+    ctx.pass = new Map();
+    await this.syncTargetCards(ctx);
+  }
+
+  /** The notices of the target replace the ones it gave before; the rest of the table's stay. */
+  private async syncTargetNotices(ctx: TableValidationContext): Promise<void> {
+    const { handler, run, table } = ctx;
+    if (!handler?.tableNotices) return;
+    const own = await handler.tableNotices(this.scopeOf(ctx));
+    const [fresh] = (await this.prisma.import_tables.findMany({
+      where: { id: table.id, run_id: run.id },
+      select: { decided_by: true },
+    })) as Pick<StagingTableRecord, 'decided_by'>[];
+    const stored = (fresh ?? table).decided_by;
+    const decided = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, unknown>) : {};
+    const before = Array.isArray(decided.notices) ? (decided.notices as unknown[]) : [];
+    const notices = [...before.filter((n) => !isTargetNotice(n)), ...own];
+    if (isDeepStrictEqual(notices, before)) return;
+    table.decided_by = { ...decided, notices } as unknown as StagingTableRecord['decided_by'];
+    await this.prisma.import_tables.updateMany({
+      where: { id: table.id, run_id: run.id },
+      data: { decided_by: table.decided_by as unknown as Prisma.InputJsonValue },
+    });
+  }
+
+  /**
+   * «3 cuentas estaban desactivadas · Reactivarlas · Omitirlas» (§14.5, high
+   * impact for accounts only): only for records a PERSON deactivated; one an importer undo
+   * deactivated is reactivated without asking (§9.4).
+   */
+  private async syncReactivationCard(ctx: TableValidationContext, rows: number, complete: boolean): Promise<void> {
+    if (ctx.existing && complete) {
+      // Nothing is reactivated: a card of another movement has nothing to ask.
+      if (!ctx.decisions.reactivate_inactive) await this.decisions.obsolete(ctx.run.id, ctx.table.id, 'reactivate_inactive');
+      return;
+    }
+    if (!ctx.lookup?.reactivate) return;
+    if (rows > 0) {
+      await this.decisions.ensure(ctx.run, {
+        kind: 'reactivate_inactive',
+        table_id: ctx.table.id,
+        // D13: high impact is only stock and accounting. Customers and
+        // suppliers keep the card (it still holds «Importar») without
+        // blocking «Listo».
+        impact: ctx.lookup.entity === 'chart_of_accounts' ? 'high' : 'low',
+        options: REACTIVATE_OPTIONS,
+        details: complete ? { rows } : undefined,
+      });
+    } else if (complete && !ctx.decisions.reactivate_inactive) {
+      await this.decisions.obsolete(ctx.run.id, ctx.table.id, 'reactivate_inactive');
+    }
+  }
+}

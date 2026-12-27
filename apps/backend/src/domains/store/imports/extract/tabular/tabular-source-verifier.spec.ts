@@ -3,11 +3,9 @@ import { IMPORT_LIMITS } from '../../contracts/import-decisions';
 import { computeBulkFileFingerprint } from '../../../bulk-uploads/bulk-file-fingerprint.util';
 import { ImportParseSemaphore } from './parse-semaphore';
 import {
-  IMPORT_SPLIT_OFFER_LABEL,
   ImportRowLimitError,
   importRowLimitMessage,
   importRowLimit,
-  importRowLimitOffers,
   importRunRowLimit,
 } from './tabular-limits';
 import { verifyImportSource } from './tabular-source-verifier';
@@ -20,7 +18,7 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
   jest.setTimeout(180_000);
 
   describe('cheap count and row_limit in `uploaded`', () => {
-    it('73.412 CSV rows → row_limit {rows: 73412, max: 50000, can_split: null}', async () => {
+    it('73.412 CSV rows → row_limit {rows: 73412, max: 50000, can_split: false}', async () => {
       const result = await verifyImportSource(
         { buffer: csv(73_412), file_name: 'productos.csv' },
         options(),
@@ -32,7 +30,8 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
         rows: 73_412,
         max: 50_000,
         split_max: 100_000,
-        can_split: null,
+        can_split: false,
+        reason: 'Tu archivo tiene 73.412 filas y podemos leer hasta 50.000. Divide el archivo y súbelo por partes',
       });
       // Above 10.000 rows the legacy path never had it: no C4 fingerprint.
       expect(result.content_fingerprint).toBeNull();
@@ -54,7 +53,7 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
         options(),
       );
       expect(result.tables).toEqual([{ table_key: 's1', locator: 'Datos1', rows: 73_412 }]);
-      expect(result.row_limit).toMatchObject({ rows: 73_412, max: 50_000, can_split: null });
+      expect(result.row_limit).toMatchObject({ rows: 73_412, max: 50_000, can_split: false });
     });
 
     it('73.412 × 40 xlsx: the cheap count fits the thread heap and answers row_limit, not out of memory', async () => {
@@ -65,7 +64,7 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
       );
       expect(result.error).toBeUndefined();
       expect(result.row_count_estimate).toBe(73_412);
-      expect(result.row_limit).toMatchObject({ rows: 73_412, max: 50_000, can_split: null });
+      expect(result.row_limit).toMatchObject({ rows: 73_412, max: 50_000, can_split: false });
     });
 
     it('an xlsx whose <dimension> declares 200.000 rows but has 30 → 30 rows, no row_limit', async () => {
@@ -105,16 +104,13 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
       });
     });
 
-    it('the message carries the count, the cap and the offer «Dividir en 2 importaciones»', () => {
+    it('the message carries the count, the cap and what to do; nothing offers to split the run', () => {
       expect(importRowLimitMessage(73_412)).toBe(
-        'Tu archivo tiene 73.412 filas; el máximo por importación es 50.000',
+        'Tu archivo tiene 73.412 filas y podemos leer hasta 50.000. Divide el archivo y súbelo por partes',
       );
-      expect(importRowLimitOffers(73_412)).toContain(IMPORT_SPLIT_OFFER_LABEL);
-      expect(importRowLimitOffers(120_000)).not.toContain(IMPORT_SPLIT_OFFER_LABEL);
       const error = new ImportRowLimitError(73_412);
-      expect(error.message).toContain('el máximo por importación es 50.000');
-      expect(error.offers).toEqual(['Dividir en 2 importaciones', 'Quitar archivo']);
-      expect(error.row_limit).toMatchObject({ rows: 73_412, can_split: null });
+      expect(error.message).toContain('podemos leer hasta 50.000');
+      expect(error.row_limit).toMatchObject({ rows: 73_412, can_split: false, reason: error.message });
       // The cap is per run: two sources of 30.000 publish it too.
       expect(importRunRowLimit([30_000, 30_000])).toMatchObject({ rows: 60_000 });
       expect(importRunRowLimit([30_000, null])).toBeUndefined();
@@ -134,7 +130,6 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
       expect(limit?.reason).toBe(
         'Tu archivo tiene datos más allá de la fila 100.000, con muchas filas en blanco en medio. Quita las filas en blanco (o divide el archivo) y vuelve a subirlo',
       );
-      expect(importRowLimitOffers(30_000, { atLeast: true })).toEqual(['Quitar archivo']);
       // Without the cut nothing changes: 30.000 rows fit.
       expect(importRowLimit(30_000)).toBeUndefined();
     });
@@ -145,13 +140,10 @@ describe('verifyImportSource (u1-04, §3.1 etapa 0, §12.1 punto 1)', () => {
       const limit = importRowLimit(60_000, { atLeast: true });
       expect(limit).toMatchObject({ rows: 60_000, max: 50_000, can_split: false });
       expect(limit?.reason).toContain('con muchas filas en blanco en medio');
-      expect(importRowLimitOffers(60_000, { atLeast: true })).toEqual(['Quitar archivo']);
       const error = new ImportRowLimitError(60_000, 100_000, true);
       expect(error.row_limit).toMatchObject({ can_split: false });
-      expect(error.offers).toEqual(['Quitar archivo']);
-      // An exact count in the same range keeps the split offer (u2-10 decides).
-      expect(importRowLimit(60_000)).toMatchObject({ can_split: null });
-      expect(importRowLimitOffers(60_000)).toContain(IMPORT_SPLIT_OFFER_LABEL);
+      // Neither does an exact count (u6-00): the person divides the file.
+      expect(importRowLimit(60_000)).toMatchObject({ can_split: false });
     });
 
     it('JSON and pasted free text: JSON is counted, free text is known only after reading', async () => {

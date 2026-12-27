@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import {
   DEFAULT_ACCOUNT_MAPPINGS,
@@ -6,6 +8,7 @@ import {
   deriveBalanceGroupRows,
   mappingBalanceGroup,
 } from '../../../../common/services/data/default-account-mappings.data';
+import { SYSTEM_ACCOUNT_MEANINGS } from '../../../../common/services/data/system-account-meanings.data';
 import { AccountMappingService } from './account-mapping.service';
 
 /**
@@ -30,6 +33,8 @@ const plan: Row[] = [
   ['280510', 'Anticipos de clientes en billetera', 'liability', 'credit'],
   ['240802', 'IVA generado', 'liability', 'credit'],
   ['240805', 'IVA generado servicios', 'liability', 'credit'],
+  ['370505', 'Utilidades Acumuladas', 'equity', 'credit'],
+  ['370510', 'Saldos de apertura', 'equity', 'credit'],
 ].map(([code, name, account_type, nature], i) => ({
   id: i + 1,
   organization_id: 1,
@@ -500,5 +505,60 @@ describe('r14 H2 · parejas que crean y drenan el mismo saldo', () => {
     expect(code('layaway.payment.customer_advance')).toBe('280510');
     expect(code('layaway.cancelled.advance')).toBe('280510');
     expect(code('wallet.topup.customer_advance')).toBe('280505');
+  });
+});
+
+/**
+ * u3-10 (Perla, 2026-12-23, importador-universal.md §18.6.1): one opening
+ * account. The stock's initial load follows «Apertura: patrimonio».
+ */
+describe('u3-10 · una sola cuenta de apertura', () => {
+  const CANONICAL = 'opening_balance.equity';
+  const DERIVED = 'inventory.initial_load.equity';
+  const MIGRATION = readFileSync(
+    join(__dirname, '../../../../../prisma/migrations/20270606090000_opening_equity_mapping_copy/migration.sql'),
+    'utf8',
+  );
+
+  it('el grupo tiene solo esas dos llaves y las dos significan lo mismo', () => {
+    const group = MAPPING_BALANCE_GROUPS.find((g) => g.id === 'opening_equity')!;
+    expect([group.canonical_key, ...group.member_keys]).toEqual([CANONICAL, DERIVED]);
+    expect(DEFAULT_ACCOUNT_MAPPINGS[CANONICAL]).toEqual({ code: '370505', description: 'Apertura: patrimonio' });
+    expect(DEFAULT_ACCOUNT_MAPPINGS[DERIVED].code).toBe(DEFAULT_ACCOUNT_MAPPINGS[CANONICAL].code);
+    expect(SYSTEM_ACCOUNT_MEANINGS['370505']).toMatchObject({ account_type: 'equity', nature: 'credit' });
+  });
+
+  it('cambiar la canónica mueve la carga inicial de inventario y la apertura', async () => {
+    const { service } = build();
+    await service.upsertMapping(1, CANONICAL, idOf('370510'));
+    for (const key of [CANONICAL, DERIVED]) {
+      expect(await service.resolveForPosting(1, key)).toMatchObject({ account_code: '370510', origin: 'user' });
+    }
+  });
+
+  it('guardar la de inventario guarda la canónica', async () => {
+    const { service, rows } = build();
+    await service.upsertMapping(1, DERIVED, idOf('370510'));
+    expect(rows.map((r) => [r.mapping_key, r.account_id])).toEqual([[CANONICAL, idOf('370510')]]);
+  });
+
+  it('una elección anterior a la migración conserva su cuenta con la fila copiada', async () => {
+    const before = [{ mapping_key: DERIVED, code: '370510' }];
+    expect(await build(before).service.resolveForPosting(1, DERIVED)).toMatchObject({ account_code: '370505' });
+    const { service } = build([...before, { mapping_key: CANONICAL, code: '370510' }]);
+    for (const key of [CANONICAL, DERIVED]) {
+      expect(await service.resolveForPosting(1, key)).toMatchObject({ account_code: '370510', origin: 'user' });
+    }
+  });
+
+  it('la migración solo inserta, solo copia elecciones de una persona y no pisa la canónica', () => {
+    const sql = MIGRATION.replace(/--[^\n]*/g, '');
+    expect(sql).toMatch(/INSERT INTO "accounting_account_mappings"/);
+    expect(sql).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|DROP|ALTER)\b/i);
+    expect(sql).toMatch(/"origin" = 'user'/);
+    expect(sql).toMatch(/"is_active" = true/);
+    expect(sql).toMatch(/NOT EXISTS/);
+    expect(sql).toMatch(/"store_id" IS NOT DISTINCT FROM/);
+    for (const header of ['DATA IMPACT:', 'Approval:', 'Snapshot:']) expect(MIGRATION).toContain(header);
   });
 });

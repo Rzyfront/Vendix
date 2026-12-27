@@ -14,6 +14,7 @@ import {
 import {
   IMPORT_AI_APPLICATIONS,
   IMPORT_AI_APP_KEYS,
+  linkImportDocumentExtractVisionConfig,
 } from './import-ai.application';
 import { CRM_CHAT_ORDER_DRAFT_APPLICATION } from './crm-chat-order-ai.application';
 import { BANK_RECONCILIATION_CAUSES_APPLICATION } from './bank-reconciliation-ai.application';
@@ -1926,6 +1927,9 @@ Genera el JSON de la landing page por defecto siguiendo el esquema exacto del sy
   await linkKnowledgeEmbeddingAppWhenAvailable(client);
 
   await linkTextAppsWhenNoDefault(client, apps);
+
+  // Importador universal (u4-02, D14): OpenRouter vision config only.
+  await linkImportDocumentExtractVisionConfig(client as never);
 
   return { appsCreated, appsSkipped };
 }
