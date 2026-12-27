@@ -84,6 +84,7 @@
         <tbody>
           @for (item of data(); track $index; let i = $index) {
             <tr [class]="getRowClasses(i)" (click)="onRowClick(item)"
+              [attr.tabindex]="rowFocusable() ? 0 : null" (keydown.enter)="onRowEnter(item, $event)"
               [class.clickable-row]="true"
               [ngClass]="rowClass() ? rowClass()!(item, i) : ''">
               <!-- Selection cell (only when selectable) -->
@@ -246,7 +247,7 @@
                                   @if (getActionIcon(action, item)) {
                                     <app-icon [name]="getActionIcon(action, item)" [size]="12"></app-icon>
                                   }
-                                  @if (!getActionIcon(action, item) || size() === 'lg') {
+                                  @if (!getActionIcon(action, item) || size() === 'lg' || action.showLabel) {
                                     <span>{{ getActionLabel(action, item) }}</span>
                                   }
                                 </button>
@@ -260,7 +261,7 @@
                                 @if (getActionIcon(action, item)) {
                                   <app-icon [name]="getActionIcon(action, item)" [size]="12"></app-icon>
                                 }
-                                @if (!getActionIcon(action, item) || size() === 'lg') {
+                                @if (!getActionIcon(action, item) || size() === 'lg' || action.showLabel) {
                                   <span>{{ getActionLabel(action, item) }}</span>
                                 }
                               </button>

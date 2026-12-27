@@ -76,7 +76,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
     try { TestBed.resetTestingModule(); } finally { if (clockInstalled) { jasmine.clock().uninstall(); clockInstalled = false; } }
   });
 
-  function core(): TableAction[] { return [component.viewAction, component.printAction, component.cancelAction]; }
+  function core(): TableAction[] { return [component.sendAction, component.printAction, component.cancelAction]; }
   async function render(): Promise<void> { component.orders.set([order()]); await fixture.whenStable(); }
 
   it('constructor prepends KDS exactly once while preserving desktop core order', () => {
@@ -101,9 +101,9 @@ describe('OrdersListComponent semantic mobile actions', () => {
   });
   it('selects by object identity even when desktop is reordered and labels/icons collide', () => {
     const kitchen = extra('Cancelar orden'); kitchen.icon = 'x-circle';
-    component.viewAction.label = () => 'Traducido'; component.printAction.label = 'Traducido';
+    component.sendAction.label = () => 'Traducido'; component.printAction.label = 'Traducido';
     component.cancelAction.label = 'Traducido';
-    component.actions = [kitchen, component.cancelAction, component.printAction, component.viewAction];
+    component.actions = [kitchen, component.cancelAction, component.printAction, component.sendAction];
     expect(component.mobileActions()).toEqual([...core(), kitchen]);
     expect(component.actions[0]).toBe(kitchen);
   });
@@ -125,9 +125,9 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(dialog.prompt).not.toHaveBeenCalled(); expect(service.updateOrderStatus).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalledTimes(1);
   });
-  it('view callback emits once and never changes order status', () => {
+  it('tocar la fila abre el detalle una vez y no cambia el estado', () => {
     const emitted = jasmine.createSpy('viewOrder'); component.viewOrder.subscribe(emitted);
-    component.viewAction.action(order());
+    component.handleViewOrder('12');
     expect(emitted).toHaveBeenCalledOnceWith('12'); expect(service.updateOrderStatus).not.toHaveBeenCalled();
   });
   it('print callback invokes the original printer exactly once', async () => {
@@ -161,7 +161,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
   it('production card cancel click does not also trigger view and preserves single PATCH', async () => {
     const viewed = jasmine.createSpy('viewed'); component.viewOrder.subscribe(viewed); await render();
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
-    const button = cards.queryAll(By.css('.footer-action-btn'))[2];
+    const button = cards.queryAll(By.css('.footer-action-btn'))[1];
     button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
     expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho'); expect(viewed).not.toHaveBeenCalled();
   });
@@ -290,10 +290,11 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
     expect(cards.componentInstance.getDirectActions(item)).toEqual([...core(), component.kitchenAction]);
     const buttons = cards.queryAll(By.css('.footer-action-btn'));
-    expect(buttons.length).toBe(4);
-    buttons[3].triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
+    // «Enviar» no sale sin forma de despacho; las demás siguen a la vista.
+    expect(buttons.length).toBe(3);
+    buttons[2].triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
     expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(1); expect(service.updateOrderStatus).not.toHaveBeenCalled();
-    expect(buttons[3].nativeElement.getAttribute('title')).toBeNull();
-    expect(buttons[2].nativeElement.getAttribute('aria-label')).toBe('Cancelar orden: ORD-12');
+    expect(buttons[2].nativeElement.getAttribute('title')).toBeNull();
+    expect(buttons[1].nativeElement.getAttribute('aria-label')).toBe('Cancelar orden: ORD-12');
   });
 });

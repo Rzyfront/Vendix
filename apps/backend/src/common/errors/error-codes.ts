@@ -7333,6 +7333,12 @@ export const ErrorCodes = {
     devMessage:
       'Order is not in a state that allows generating a dispatch note',
   },
+  DSP_ORDER_CONCURRENT_001: {
+    code: 'DSP_ORDER_CONCURRENT_001',
+    httpStatus: 409,
+    devMessage:
+      'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
+  },
   DSP_ORDER_DELIVERY_001: {
     code: 'DSP_ORDER_DELIVERY_001',
     httpStatus: 400,

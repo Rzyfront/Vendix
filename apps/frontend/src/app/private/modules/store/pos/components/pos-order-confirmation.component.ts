@@ -11,7 +11,7 @@ import {
   DestroyRef } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { Subscription, firstValueFrom, switchMap, timeout } from 'rxjs';
+import { Subscription, timeout } from 'rxjs';
 
 
 import {
@@ -24,7 +24,6 @@ import { PosPaymentService } from '../services/pos-payment.service';
 import { PosTicketService } from '../services/pos-ticket.service';
 import { formatSaleAmount } from '../utils/line-units.util';
 import { POS_DATE_TIME_FORMAT, formatPosDateTime } from '../utils/pos-date-time.util';
-import { RepartosService } from '../../../store-delivery/services/repartos.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { Store } from '@ngrx/store';
@@ -64,7 +63,7 @@ import {
 } from '../../orders/components/dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 import { CourierNameModalComponent } from '../../orders/components/courier-name-modal/courier-name-modal.component';
 import { GenerateDispatchWizardComponent } from '../../orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component';
-import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
+import { OrderDispatchFlowService } from '../../orders/services/order-dispatch-flow.service';
 import {
   StoreOrdersService,
   CreateAddressPayload,
@@ -74,7 +73,6 @@ import { ShippingAddressModalComponent } from '../../orders/components/shipping-
 import { KitchenTicketPrintService } from '../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { saleKitchenTicketIds } from '../utils/sale-kitchen-tickets.util';
 import { cartOptionLines } from '../models/cart.model';
-import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
@@ -93,6 +91,7 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
     GenerateDispatchWizardComponent,
     ShippingAddressModalComponent,
 ],
+  providers: [OrderDispatchFlowService],
   template: `
     <app-modal
       [isOpen]="isOpen() && !isDispatchFlowOpen()"
@@ -528,7 +527,7 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
     <app-generate-dispatch-wizard
       [isOpen]="showDispatchModal()"
       [order]="fullDispatchOrder()"
-      (generated)="onDispatchGenerated()"
+      (generated)="onDispatchGenerated($event)"
       (requestAddress)="onDispatchNeedsAddress()"
       (closed)="showDispatchModal.set(false)"
     ></app-generate-dispatch-wizard>
@@ -914,8 +913,12 @@ export class PosOrderConfirmationComponent {
    * por un `output()` y no por el `await` que lo encendía.
    */
   readonly creatingInvoice = signal(false);
+  private readonly dispatchFlow = inject(OrderDispatchFlowService).connect({
+    orderId: () => this.orderId,
+    completed: () => this.startNewSale(),
+  });
   /** Loading del botón "Despachar" (envío al pool de reparto). */
-  readonly dispatching = signal(false);
+  readonly dispatching = this.dispatchFlow.dispatching;
 
   /**
    * Señal que indica si la auto-impresión está en espera de que la DIAN
@@ -1329,8 +1332,6 @@ export class PosOrderConfirmationComponent {
 private authFacade = inject(AuthFacade);
   private toastService = inject(ToastService);
   private ticketService = inject(PosTicketService);
-  private repartosService = inject(RepartosService);
-  private readonly dispatchNotesService = inject(DispatchNotesService);
   private readonly storeOrdersService = inject(StoreOrdersService);
   private currencyService = inject(CurrencyFormatService);
   private store = inject(Store);
@@ -1989,317 +1990,57 @@ private authFacade = inject(AuthFacade);
     this.viewDetail.emit(this.orderId);
   }
 
-  /** Chooser del método de despacho (QUI-844): solo ventas con envío. */
-  showDispatchSelector = signal(false);
   /**
-   * Mientras el flujo de despacho está abierto o ejecutándose (vía directa
-   * sin modal: pool/entrega), el ticket se oculta. Al cerrar/cancelar, el
-   * ticket vuelve; al completar, se va a nueva venta.
+   * Despacho desde la venta (QUI-844). El flujo vive en `OrderDispatchFlowService`,
+   * compartido con el listado de órdenes; aquí se expone a la plantilla. Mientras
+   * está abierto el ticket se oculta: al cancelar vuelve, al completar arranca
+   * una nueva venta.
    */
-  readonly isDispatchFlowOpen = computed(
-    () =>
-      this.showDispatchSelector() ||
-      this.showCourierNameModal() ||
-      this.showDispatchModal() ||
-      this.showShippingAddressModal() ||
-      this.dispatching(),
-  );
-  /** Nombre del domiciliario para "Entrega completa". */
-  showCourierNameModal = signal(false);
-  /** Wizard de remisión con ruta ("Crear remisión con ruta de despacho"). */
-  showDispatchModal = signal(false);
-  /**
-   * QUI-844 — métodos que la tienda ofrece, con `?? true` para tiendas
-   * persistidas antes de estos flags (todo habilitado, como antes).
-   */
-  readonly enabledDispatchMethods = computed<DispatchMethod[]>(() => {
-    const dispatch = this.settingsFacade.dispatch();
-    const methods: Array<{ method: DispatchMethod; flag: boolean }> = [
-      { method: 'with-note', flag: dispatch?.enable_dispatch_with_remision ?? true },
-      { method: 'direct', flag: dispatch?.enable_dispatch_direct_delivery ?? true },
-      { method: 'to-dispatch', flag: dispatch?.enable_dispatch_to_pool ?? true },
-    ];
-    return methods.filter((m) => m.flag).map((m) => m.method);
-  });
+  readonly showDispatchSelector = this.dispatchFlow.showDispatchSelector;
+  readonly isDispatchFlowOpen = this.dispatchFlow.isDispatchFlowOpen;
+  readonly showCourierNameModal = this.dispatchFlow.showCourierNameModal;
+  readonly showDispatchModal = this.dispatchFlow.showDispatchModal;
+  readonly enabledDispatchMethods = this.dispatchFlow.enabledDispatchMethods;
+  readonly fullDispatchOrder = this.dispatchFlow.fullDispatchOrder;
+  readonly showShippingAddressModal = this.dispatchFlow.showShippingAddressModal;
+  readonly savingShippingAddress = this.dispatchFlow.savingShippingAddress;
+  readonly editingAddressId = this.dispatchFlow.editingAddressId;
+  readonly editingInitialAddress = this.dispatchFlow.editingInitialAddress;
 
-  /**
-   * "Despachar" (solo ventas con envío): abre el selector con los métodos
-   * habilitados (QUI-844). Con uno solo activo se ejecuta directo sin modal.
-   */
   dispatchOrder(): void {
-    if (!this.orderId || this.dispatching()) return;
-    const enabled = this.enabledDispatchMethods();
-    if (enabled.length === 1) {
-      this.onDispatchMethodSelected(enabled[0]);
-      return;
-    }
-    if (enabled.length === 0) {
-      this.toastService.warning(
-        'Esta tienda no tiene ningún método de despacho habilitado. Actívalo en Configuración → Industria → Despachos.',
-      );
-      return;
-    }
-    this.showDispatchSelector.set(true);
+    this.dispatchFlow.dispatchOrder();
   }
 
-  /**
-   * Orden completa con relaciones (`order_items`, dirección de envío) para el
-   * wizard. El resumen del POS (`orderData`) no trae esas relaciones y el
-   * wizard la rechazaría como "sin dirección / sin items despachables".
-   */
-  readonly fullDispatchOrder = signal<any>(null);
-  /** Modal de dirección de envío (crear/editar) dentro del flujo POS. */
-  showShippingAddressModal = signal(false);
-  savingShippingAddress = signal(false);
-  editingAddressId = signal<number | null>(null);
-  editingInitialAddress = signal<any>(null);
-
-  /** Enruta el método elegido a su flujo (misma matriz que order-details). */
   onDispatchMethodSelected(method: DispatchMethod): void {
-    this.showDispatchSelector.set(false);
-    switch (method) {
-      case 'with-note':
-        this.openDispatchWizard();
-        break;
-      case 'direct':
-        this.showCourierNameModal.set(true);
-        break;
-      case 'to-dispatch':
-        this.publishOrderToPool();
-        break;
-      default: {
-        const _exhaustive: never = method;
-        return _exhaustive;
-      }
-    }
+    this.dispatchFlow.onDispatchMethodSelected(method);
   }
 
-  /** "Enviar a despacho": publica al pool (idempotente) y arranca nueva venta. */
-  private publishOrderToPool(): void {
-    if (!this.orderId || this.dispatching()) return;
-    this.dispatching.set(true);
-    this.repartosService
-      .publishToPool(Number(this.orderId))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res) => {
-          this.dispatching.set(false);
-          // Idempotente: si ya estaba publicada se dice así, no "enviada".
-          if (res?.already_pooled) {
-            this.toastService.info(
-              'La orden ya estaba en el pool de despacho, esperando repartidor',
-            );
-          } else {
-            this.toastService.success('Orden enviada a despacho');
-          }
-          this.startNewSale();
-        },
-        error: (err: any) => {
-          this.dispatching.set(false);
-          this.toastService.error(
-            err?.message || 'No se pudo enviar la orden a despacho',
-          );
-        },
-      });
-  }
-
-  /** Confirm del modal de domiciliario: corre la entrega completa. */
   onCourierNameConfirmed(name: string): void {
-    this.showCourierNameModal.set(false);
-    void this.directFullDelivery(name);
+    this.dispatchFlow.onCourierNameConfirmed(name);
   }
 
-  /** Cancel del modal de domiciliario: aborta sin crear nada. */
   onCourierNameClosed(): void {
-    this.showCourierNameModal.set(false);
+    this.dispatchFlow.onCourierNameClosed();
   }
 
-  /**
-   * "Entrega completa": crea una remisión confirmada SIN ruta y la marca como
-   * entregada (mismos 2 endpoints que order-details). Al terminar arranca una
-   * nueva venta; ante un fallo se avisa y se aborta.
-   */
-  private async directFullDelivery(courierName: string): Promise<void> {
-    const orderId = this.orderId;
-    if (!orderId || this.dispatching()) return;
-    this.dispatching.set(true);
-    try {
-      const note = await firstValueFrom(
-        this.dispatchNotesService.createFromOrder(Number(orderId), {
-          target_status: 'confirmed',
-          route_assignment: { mode: 'none' },
-          items: [],
-        }),
-      );
-      await firstValueFrom(
-        this.dispatchNotesService.deliver(note.id, { courier_name: courierName }),
-      );
-      this.toastService.success('Orden entregada');
-      this.startNewSale();
-    } catch (err: any) {
-      this.toastService.error(
-        err?.error?.message ||
-          err?.message ||
-          'No se pudo completar la entrega directa',
-      );
-    } finally {
-      this.dispatching.set(false);
-    }
+  onDispatchGenerated(dispatchNoteId: number): void {
+    this.dispatchFlow.onDispatchGenerated(dispatchNoteId);
   }
 
-  /** Remisión generada desde el wizard: avisa y arranca una nueva venta. */
-  onDispatchGenerated(): void {
-    this.showDispatchModal.set(false);
-    this.toastService.success('Remisión generada');
-    this.startNewSale();
-  }
-
-  /**
-   * "Crear remisión": carga la orden completa y abre el wizard. Sin las
-   * relaciones el wizard no puede validar dirección ni items.
-   */
-  private openDispatchWizard(): void {
-    const orderId = this.orderId;
-    if (!orderId || this.dispatching()) return;
-    this.dispatching.set(true);
-    this.storeOrdersService
-      .getOrderById(String(orderId))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (order: any) => {
-          this.dispatching.set(false);
-          const data = order && typeof order === 'object' && 'success' in order
-            ? (order.data ?? order)
-            : order;
-          if (!data) {
-            this.toastService.error('No se pudo cargar la orden para despachar');
-            return;
-          }
-          this.fullDispatchOrder.set(data);
-          this.showDispatchModal.set(true);
-        },
-        error: (err: any) => {
-          this.dispatching.set(false);
-          this.toastService.error(
-            err?.message || 'No se pudo cargar la orden para despachar',
-          );
-        },
-      });
-  }
-
-  /** El wizard pidió dirección: abre el modal de captura en modo crear. */
   onDispatchNeedsAddress(): void {
-    if (!this.fullDispatchOrder()) return;
-    this.editingAddressId.set(null);
-    this.editingInitialAddress.set(null);
-    this.showShippingAddressModal.set(true);
+    this.dispatchFlow.onDispatchNeedsAddress();
   }
 
-  /** Guarda la edición de la dirección y refresca la orden del wizard. */
   onDispatchAddressEdit(event: { addressId: number; payload: UpdateAddressPayload }): void {
-    if (this.savingShippingAddress()) return;
-    this.savingShippingAddress.set(true);
-    this.storeOrdersService
-      .updateAddress(event.addressId, event.payload)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.savingShippingAddress.set(false);
-          this.showShippingAddressModal.set(false);
-          this.refreshDispatchOrder();
-          this.toastService.success('Dirección de entrega actualizada');
-        },
-        error: (err: unknown) => {
-          this.savingShippingAddress.set(false);
-          this.toastService.error(
-            err instanceof Error ? err.message : 'No se pudo actualizar la dirección',
-          );
-        },
-      });
+    this.dispatchFlow.onDispatchAddressEdit(event);
   }
 
-  /** Crea la dirección, la asigna a la orden y refresca el wizard. */
   onDispatchAddressSubmit(payload: CreateAddressPayload): void {
-    const order = this.fullDispatchOrder();
-    if (!order || this.savingShippingAddress()) return;
-    this.savingShippingAddress.set(true);
-    this.storeOrdersService
-      .createCustomerAddress(payload)
-      .pipe(
-        switchMap((address: any) =>
-          this.storeOrdersService.updateOrderShippingAddress(
-            String(order.id),
-            Number(address.id),
-          ),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe({
-        next: (updated: any) => {
-          const data = updated?.data ?? updated;
-          if (data) this.fullDispatchOrder.set(data);
-          else this.refreshDispatchOrder();
-          this.savingShippingAddress.set(false);
-          this.showShippingAddressModal.set(false);
-          this.toastService.success('Dirección de entrega asignada a la orden');
-        },
-        error: (err: unknown) => {
-          this.savingShippingAddress.set(false);
-          this.toastService.error(
-            err instanceof Error ? err.message : 'No se pudo asignar la dirección',
-          );
-        },
-      });
+    this.dispatchFlow.onDispatchAddressSubmit(payload);
   }
 
-  /**
-   * «Usar esta ubicación»: asigna una ubicación guardada del cliente como
-   * destino de la orden (sin crear dirección nueva) y deja seguir con la
-   * remisión. Antes el POS no escuchaba este evento y el botón no hacía nada.
-   */
   onDispatchLocationSelected(addressId: number): void {
-    const order = this.fullDispatchOrder();
-    if (!order || this.savingShippingAddress()) return;
-    this.savingShippingAddress.set(true);
-    this.storeOrdersService
-      .updateOrderShippingAddress(String(order.id), Number(addressId))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (updated: any) => {
-          const data = updated?.data ?? updated;
-          if (data) this.fullDispatchOrder.set(data);
-          else this.refreshDispatchOrder();
-          this.savingShippingAddress.set(false);
-          this.showShippingAddressModal.set(false);
-          this.toastService.success('Ubicación asignada a la orden');
-        },
-        error: (err: unknown) => {
-          this.savingShippingAddress.set(false);
-          this.toastService.error(
-            parseApiError(err).userMessage || 'No se pudo asignar la ubicación',
-          );
-        },
-      });
-  }
-
-  /** Recarga la orden completa del wizard (tras guardar dirección). */
-  private refreshDispatchOrder(): void {
-    const order = this.fullDispatchOrder();
-    if (!order?.id) return;
-    this.storeOrdersService
-      .getOrderById(String(order.id))
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (fresh: any) => {
-          const data = fresh && typeof fresh === 'object' && 'success' in fresh
-            ? (fresh.data ?? fresh)
-            : fresh;
-          if (data) this.fullDispatchOrder.set(data);
-        },
-        error: () => {
-          // La dirección ya quedó guardada; el wizard revalida con lo que tiene.
-        },
-      });
+    this.dispatchFlow.onDispatchLocationSelected(addressId);
   }
 
   /**

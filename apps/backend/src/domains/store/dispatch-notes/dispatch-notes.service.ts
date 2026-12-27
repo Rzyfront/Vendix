@@ -2054,6 +2054,14 @@ export class DispatchNotesService {
       throw new VendixHttpException(ErrorCodes.DSP_ROUTE_ASSIGN_001);
     }
 
+    // QUI-1460 — última remisión ANTES de leer la orden: dentro de la
+    // transacción, otra más nueva significa que alguien despachó a la vez.
+    const last_note = await this.prisma.dispatch_notes.findFirst({
+      where: { order_id },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    });
+
     // Fetch the order with items (store-scoped via StorePrismaService).
     // Includes the shipping address (snapshot JSON + populated relation) so we
     // can validate it exists and snapshot it on the remisión.
@@ -2408,6 +2416,11 @@ export class DispatchNotesService {
     // its carrier only AFTER the commit (a rolled-back tx emits nothing).
     let attached_route = null as CarrierRouteNoticeRow | null;
     const dispatch_note = await this.prisma.$transaction(async (tx) => {
+      await this.assertNotDispatchedMeanwhile(tx, {
+        order_id,
+        store_id,
+        last_note_id: last_note?.id ?? 0,
+      });
       const dispatch_number =
         await this.dispatchNumberGenerator.generateNextNumber(store_id);
 
@@ -2530,6 +2543,31 @@ export class DispatchNotesService {
     }
 
     return dispatch_note;
+  }
+
+  /**
+   * QUI-1460 — doble toque o dos personas a la vez: una sola remisión. Las
+   * validaciones de `createFromOrder` leen fuera de la transacción; aquí se
+   * bloquea la orden y se comprueba que nadie la despachó mientras tanto. Un
+   * segundo despacho hecho DESPUÉS (entrega parcial) no se toca.
+   */
+  private async assertNotDispatchedMeanwhile(
+    tx: Prisma.TransactionClient,
+    scope: { order_id: number; store_id: number; last_note_id: number },
+  ): Promise<void> {
+    const { order_id, store_id, last_note_id } = scope;
+    const [order] = await tx.$queryRaw<Array<{ state: string }>>`
+      SELECT state::text AS state FROM orders
+      WHERE id = ${order_id} AND store_id = ${store_id}
+      FOR UPDATE
+    `;
+    const newer = await tx.dispatch_notes.findFirst({
+      where: { order_id, id: { gt: last_note_id }, status: { not: 'voided' } },
+      select: { id: true },
+    });
+    if (newer || (order?.state !== 'processing' && order?.state !== 'pending_payment')) {
+      throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+    }
   }
 
   /**

@@ -859,6 +859,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   DSP_ORDER_DELIVERY_001: 'Las entregas en el acto no generan remisión.',
   DSP_ORDER_STATE_001:
     'Esta orden no admite remisión en su estado actual. Revísala antes de despacharla.',
+  DSP_ORDER_CONCURRENT_001:
+    'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
 
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: 'No se encontró tarifa ICA para el municipio.',

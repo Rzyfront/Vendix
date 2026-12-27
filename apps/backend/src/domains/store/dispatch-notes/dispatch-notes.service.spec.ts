@@ -240,7 +240,9 @@ describe('DispatchNotesService — flete (shipping_cost) en la remisión', () =>
 
       let capturedCreateData: any;
       const txMock = {
+        $queryRaw: jest.fn().mockResolvedValue([{ state: order.state }]),
         dispatch_notes: {
+          findFirst: jest.fn().mockResolvedValue(null),
           create: jest.fn(async ({ data }: any) => {
             capturedCreateData = data;
             return { id: 900, ...data };
@@ -303,7 +305,9 @@ describe('DispatchNotesService — flete (shipping_cost) en la remisión', () =>
 
       let capturedCreateData: any;
       const txMock = {
+        $queryRaw: jest.fn().mockResolvedValue([{ state: order.state }]),
         dispatch_notes: {
+          findFirst: jest.fn().mockResolvedValue(null),
           create: jest.fn(async ({ data }: any) => {
             capturedCreateData = data;
             return { id: 901, ...data };

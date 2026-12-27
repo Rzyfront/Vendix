@@ -170,6 +170,7 @@ import {
   canEditOrder,
   pushEmptiedOrderExits,
   canDispatchOrder,
+  canSendFromList,
   canManualShip,
   canReadyForPickupBeforePayment,
   canDirectDeliver,
@@ -1800,7 +1801,7 @@ export class OrdersService {
         take: limit,
         orderBy,
         include: {
-          stores: { select: { id: true, name: true, store_code: true } },
+          stores: { select: { id: true, name: true, store_code: true, industries: true } },
           order_items: {
             select: {
               id: true,
@@ -1925,6 +1926,7 @@ export class OrdersService {
         return {
           ...listOrder,
           cancellation_policy,
+          can_send: this.canSendOrder(order),
           // Lo que «Cancelar» le pedirá devolver a Wompi.
           ...(wompiMoney.gt(0) ? { wompi_money: wompiMoney.toNumber() } : {}),
           // QUI-1311 — lo que «Cancelar» le devolverá al cliente.
@@ -2002,6 +2004,21 @@ export class OrdersService {
     const policy = getOrderCancellationPolicy(snapshot);
     const blocker = getEmptiedCancelBlocker(snapshot);
     return blocker ? { ...policy, can_cancel: false, reason_code: blocker } : policy;
+  }
+
+  /** QUI-1460 — ¿la orden ofrece «Enviar»? Una sin productos activos, no. */
+  private canSendOrder(
+    order: Parameters<typeof canSendFromList>[0] &
+      Parameters<typeof isEmptiedOrder>[0] & { stores?: { industries?: unknown } | null },
+  ): boolean {
+    return (
+      !isEmptiedOrder(order) &&
+      canSendFromList(order, {
+        isRestaurant: storeIsRestaurant(
+          order.stores?.industries as Parameters<typeof storeIsRestaurant>[0],
+        ),
+      })
+    );
   }
 
   /** Store-scoped labels for the sales-list payment-method filter. */

@@ -17,6 +17,7 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
   let service: DispatchNotesService;
   let prismaMock: any;
   let txCreate: jest.Mock;
+  let txMock: any;
   let dispatchFulfillmentMock: any;
 
   const STORE_ID = 100;
@@ -80,10 +81,16 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
       order_id: data.order_id,
       sales_order_id: null,
     }));
-    const txMock = { dispatch_notes: { create: txCreate } };
+    txMock = {
+      $queryRaw: jest.fn().mockResolvedValue([{ state: 'processing' }]),
+      dispatch_notes: { create: txCreate, findFirst: jest.fn().mockResolvedValue(null) },
+    };
     prismaMock = {
       orders: { findFirst: jest.fn() },
-      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_notes: {
+        findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue({ id: 5 }),
+      },
       stock_reservations: {
         findFirst: jest.fn().mockResolvedValue({ location_id: LOCATION_ID }),
       },
@@ -108,6 +115,43 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
   });
 
   afterEach(() => jest.restoreAllMocks());
+
+  describe('QUI-1460 — dos personas despachan la misma orden a la vez', () => {
+    it('bloquea la orden y busca una remisión más nueva antes de crear la suya', async () => {
+      await runCreate([orderItem()], 5);
+
+      expect(txMock.$queryRaw.mock.calls[0][0].join('?')).toContain('FOR UPDATE');
+      expect(txMock.dispatch_notes.findFirst.mock.calls[0][0].where).toEqual({
+        order_id: ORDER_ID,
+        id: { gt: 5 },
+        status: { not: 'voided' },
+      });
+      expect(txMock.dispatch_notes.findFirst.mock.invocationCallOrder[0]).toBeGreaterThan(
+        txMock.$queryRaw.mock.invocationCallOrder[0],
+      );
+      expect(txCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('si la otra persona ya creó la remisión, no crea una segunda', async () => {
+      prismaMock.orders.findFirst.mockResolvedValue(orderWith([orderItem()]));
+      txMock.dispatch_notes.findFirst.mockResolvedValue({ id: 6 });
+
+      await expect(service.createFromOrder(ORDER_ID, { items: [] } as any)).rejects.toMatchObject({
+        errorCode: 'DSP_ORDER_CONCURRENT_001',
+      });
+      expect(txCreate).not.toHaveBeenCalled();
+    });
+
+    it('si la orden ya salió de «En proceso», tampoco', async () => {
+      prismaMock.orders.findFirst.mockResolvedValue(orderWith([orderItem()]));
+      txMock.$queryRaw.mockResolvedValue([{ state: 'shipped' }]);
+
+      await expect(service.createFromOrder(ORDER_ID, { items: [] } as any)).rejects.toMatchObject({
+        errorCode: 'DSP_ORDER_CONCURRENT_001',
+      });
+      expect(txCreate).not.toHaveBeenCalled();
+    });
+  });
 
   it('blocks whole-order remisión while a prepared line still waits for kitchen, even alongside a direct product', async () => {
     prismaMock.orders.findFirst.mockResolvedValue(orderWith([
@@ -514,16 +558,22 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
         return row;
       });
       const txMock = {
+        $queryRaw: jest.fn().mockResolvedValue([{ state: 'processing' }]),
         dispatch_notes: {
           create: txCreate,
-          findFirst: jest.fn().mockResolvedValue({
-            id: 7,
-            order_id: ORDER_ID,
-            grand_total: 297500,
-            needs_collection: true,
-            invoice: null,
-            order: { remaining_balance: 297500 },
-          }),
+          // La búsqueda de una remisión simultánea (`id > última`) no halla nada.
+          findFirst: jest.fn().mockImplementation(async ({ where }: any) =>
+            where.id?.gt !== undefined
+              ? null
+              : {
+                  id: 7,
+                  order_id: ORDER_ID,
+                  grand_total: 297500,
+                  needs_collection: true,
+                  invoice: null,
+                  order: { remaining_balance: 297500 },
+                },
+          ),
           findMany: jest.fn().mockResolvedValue([]),
           count: jest.fn().mockResolvedValue(0),
         },

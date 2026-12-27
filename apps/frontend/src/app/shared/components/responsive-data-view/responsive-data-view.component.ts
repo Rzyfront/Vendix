@@ -79,6 +79,7 @@ export type { ItemListCardConfig, ItemListSize };
           [selectable]="selectable()"
           [rowIdKey]="rowIdKey()"
           [rowLabelKey]="rowLabelKey()"
+          [rowFocusable]="rowFocusable()"
           [(selectedIds)]="selectedIds"
           (sort)="sort.emit($event)"
           (rowClick)="rowClick.emit($event)"
@@ -103,6 +104,7 @@ export type { ItemListCardConfig, ItemListSize };
           [selectable]="selectable()"
           [rowIdKey]="rowIdKey()"
           [rowLabelKey]="rowLabelKey()"
+          [rowFocusable]="rowFocusable()"
           [(selectedIds)]="selectedIds"
           (itemClick)="rowClick.emit($event)"
           (actionClick)="actionClick.emit($event)"
@@ -164,6 +166,8 @@ export class ResponsiveDataViewComponent {
    * lector de pantalla diga lo mismo en escritorio y en móvil.
    */
   readonly rowLabelKey = input<string | null>(null);
+  /** Opt-in: abrir la fila o tarjeta también con Tab y Enter. */
+  readonly rowFocusable = input<boolean>(false);
   readonly selectedIds = model<Set<string | number>>(new Set<string | number>());
 
   // Empty state enhanced inputs

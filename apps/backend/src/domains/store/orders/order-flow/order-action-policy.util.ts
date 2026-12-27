@@ -1124,6 +1124,28 @@ export function canDispatchOrder(order: DispatchFlowSnapshot): OrderActionResult
   return { enabled: canOfferDispatchFlow(order) && canGenerateRemisionFlow(order) };
 }
 
+/**
+ * QUI-1460 — «Enviar» del listado: la misma regla de `dispatch_order`, y además
+ * que quede algo por enviar (`createFromOrder` rechaza una orden ya remitida
+ * por completo). La hoja la calcula de la fila: ninguna consulta extra.
+ */
+export function canSendFromList(
+  order: Omit<DispatchFlowSnapshot, 'isKitchenOrder' | 'hasPendingKitchen'> & {
+    dispatch_fulfillment?: string | null;
+    order_items?: ReadonlyArray<KitchenHandoffLine> | null;
+  },
+  ctx: KitchenHandoffContext,
+): boolean {
+  if (order.dispatch_fulfillment === 'full') return false;
+  const items = order.order_items ?? [];
+  return canDispatchOrder({
+    state: order.state,
+    delivery_type: order.delivery_type,
+    isKitchenOrder: items.some((item) => (item.kitchen_ticket_items ?? []).length > 0),
+    hasPendingKitchen: hasKitchenLinesAwaitingHandoff(items, ctx),
+  }).enabled;
+}
+
 /** `manual_ship` — `pending_payment` only: a shipping/direct-delivery/other
  * order that can offer dispatch but cannot generate a remisión (a kitchen
  * order not going home) ships directly instead of through the wizard. */
