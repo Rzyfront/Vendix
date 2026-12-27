@@ -347,6 +347,7 @@ src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/email-signature-verifier.service.spec.ts
 src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
+src/domains/store/payment-validation/services/payment-bank-guide.service.spec.ts
 src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
 src/domains/store/payment-validation/services/payment-matching.service.spec.ts
 src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
