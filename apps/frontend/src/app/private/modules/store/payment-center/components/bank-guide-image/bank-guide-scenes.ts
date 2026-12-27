@@ -24,7 +24,7 @@ export const GUIDE_SCENES = {
     alt: 'Ilustración de la app del banco con la opción de alertas y notificaciones resaltada',
     bar: 'App de tu banco',
     items: [
-      { kind: 'title', text: 'Seguridad' },
+      { kind: 'title', text: 'Menú' },
       { kind: 'text', text: 'Cambiar clave' },
       { kind: 'button', text: 'Alertas y notificaciones', hl: true },
       { kind: 'text', text: 'Mis datos' },
@@ -37,7 +37,7 @@ export const GUIDE_SCENES = {
     items: [
       { kind: 'title', text: 'Alertas y notificaciones' },
       { kind: 'field', text: 'Correo', value: 'pagos@mitienda.example', hl: true },
-      { kind: 'toggle', text: 'Transferencias recibidas', on: true, hl: true },
+      { kind: 'toggle', text: 'Dinero recibido', on: true, hl: true },
     ],
   },
   'bank-mail': {
