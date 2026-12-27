@@ -51,6 +51,19 @@ export function storedPurchaseDueRule(settings: unknown): PurchaseDueRuleValue |
   };
 }
 
+/**
+ * Para las entradas que reemplazan toda la configuración: `next` queda con la
+ * regla guardada, nunca con la que haya recibido.
+ */
+export function keepStoredPurchasesSettings(
+  next: Record<string, unknown>,
+  stored: unknown,
+): void {
+  const saved = (stored as Record<string, unknown> | null | undefined)?.[PURCHASES_SETTINGS_KEY];
+  if (saved) next[PURCHASES_SETTINGS_KEY] = saved;
+  else delete next[PURCHASES_SETTINGS_KEY];
+}
+
 /** Las columnas de `purchase_orders` para una regla. */
 export function purchaseDueColumns(value: PurchaseDueRuleValue) {
   return {
@@ -111,6 +124,52 @@ export async function linkPoSchedulesToAp(
   }
 }
 
+const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
+
+interface Installment {
+  scheduled_date: Date;
+  amount: Prisma.Decimal | number;
+  paid_amount: Prisma.Decimal | number;
+}
+
+const unpaidCents = (s: Installment) => cents(s.amount) - cents(s.paid_amount);
+
+/**
+ * La cuota que da el vencimiento con «próxima» o «última», entre las que faltan
+ * por pagar y en orden de fecha. `balance` es lo que se debe de verdad: si solo
+ * llegó parte de la mercancía, las últimas cuotas todavía no se deben, igual que
+ * en `pendingInstallments`.
+ */
+function dueInstallment(
+  rule: string | null | undefined,
+  pending: Installment[],
+  balance?: unknown,
+): Installment | undefined {
+  const unpaid = pending.filter((s) => unpaidCents(s) > 0);
+  if (rule === 'next_installment') return unpaid[0];
+  if (rule !== 'last_installment') return undefined;
+  if (balance === undefined) return unpaid.at(-1);
+  let left = cents(balance);
+  return unpaid
+    .filter((s) => {
+      const owed = left > 0;
+      left -= unpaidCents(s);
+      return owed;
+    })
+    .at(-1);
+}
+
+/**
+ * Vencimiento de una compra a cuotas que aún no tiene cuenta por pagar: la cuota
+ * que dice su regla. `null` con «días» o sin regla: el plazo empieza al recibir.
+ */
+export function plannedDueDate(
+  rule: string | null | undefined,
+  pending: Installment[],
+): Date | null {
+  return dueInstallment(rule, pending)?.scheduled_date ?? null;
+}
+
 export interface PayableDueState {
   due_date: Date;
   status: string;
@@ -146,17 +205,13 @@ export async function refreshInstallmentDueDate(
       status: true,
       days_overdue: true,
       paid_amount: true,
+      balance: true,
     },
   });
   if (!ap?.source_id || !AP_OWED_STATUSES.includes(ap.status)) return null;
 
   await linkPoSchedulesToAp(tx, ap.source_id, accounts_payable_id);
-  const installments: Array<{
-    scheduled_date: Date;
-    amount: Prisma.Decimal | number;
-    paid_amount: Prisma.Decimal | number;
-    status: string;
-  }> = await tx.ap_payment_schedules.findMany({
+  const installments: Array<Installment & { status: string }> = await tx.ap_payment_schedules.findMany({
     where: {
       accounts_payable_id,
       purchase_order_schedule: { purchase_order_id: ap.source_id },
@@ -170,10 +225,11 @@ export async function refreshInstallmentDueDate(
   if (terms.payment_due_rule === 'days') {
     due_date = dueAfterDays(ap.issue_date, terms.payment_due_days ?? DEFAULT_DUE_DAYS);
   } else {
-    const unpaid = installments.filter(
-      (s) => s.status === 'scheduled' && Number(s.amount) > Number(s.paid_amount ?? 0),
+    const chosen = dueInstallment(
+      terms.payment_due_rule,
+      installments.filter((s) => s.status === 'scheduled'),
+      ap.balance,
     );
-    const chosen = terms.payment_due_rule === 'last_installment' ? unpaid.at(-1) : unpaid[0];
     // Se canceló todo el calendario: la cuenta conserva la fecha que tenía.
     if (!chosen) return null;
     due_date = chosen.scheduled_date;

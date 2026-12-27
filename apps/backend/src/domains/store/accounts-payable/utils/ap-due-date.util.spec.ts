@@ -30,6 +30,7 @@ function build(
     status: 'open',
     days_overdue: 0,
     paid_amount: 0,
+    balance: 900_000,
     ...account,
   };
   const tx = {
@@ -80,6 +81,16 @@ describe('refreshInstallmentDueDate', () => {
     const b = build(TRES);
     await b.refresh('days', { payment_due_days: 45 });
     expect(b.row.due_date).toEqual(dueAfterDays(day('2027-01-05'), 45));
+  });
+
+  it.each([
+    ['solo llegó mercancía por la primera', 300_000, '2027-01-20'],
+    ['llegó parte de la segunda', 450_000, '2027-02-20'],
+    ['llegó todo', 900_000, '2027-03-20'],
+  ])('«última cuota» es la última que de verdad se debe: %s', async (_name, balance, due) => {
+    const { row, refresh } = build(TRES, { balance });
+    await refresh('last_installment');
+    expect(row.due_date).toEqual(day(due));
   });
 
   it('solo escribe la fecha y si está vencida, nunca un saldo; repetirla no escribe', async () => {

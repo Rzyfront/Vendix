@@ -115,9 +115,10 @@ export class PurchaseOrderDueRuleComponent {
       : purchaseDueRuleLabel(payment_due_rule, payment_due_days);
   });
   protected readonly origin = computed(() => {
-    const { payment_due_date, payment_due_rule_custom } = this.purchaseOrder();
+    const { payment_due_date, payment_due_rule, payment_due_rule_custom } = this.purchaseOrder();
     if (payment_due_date) return 'Fecha escogida a mano';
-    return payment_due_rule_custom ? 'Solo para esta compra' : 'Sin regla propia';
+    if (payment_due_rule_custom) return 'Solo para esta compra';
+    return payment_due_rule ? 'Tomada de la configuración de la tienda' : 'El plazo de siempre';
   });
   protected readonly canChange = computed(() => {
     const { payment_due_date, payment_status, status } = this.purchaseOrder();

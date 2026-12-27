@@ -153,7 +153,7 @@ export class PurchasesEditor {
             (open_purchases === 1
               ? 'Tienes 1 compra a cuotas por pagar.'
               : `Tienes ${open_purchases} compras a cuotas por pagar.`) +
-            ' Solo cambia la fecha de vencimiento, no el saldo. Las pagadas no cambian.',
+            ' Solo cambia la fecha de vencimiento, no el saldo. Las pagadas y las que tienen su propia regla no cambian.',
           confirmText: 'También las abiertas',
           cancelText: 'Solo compras nuevas',
         });

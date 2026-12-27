@@ -35,7 +35,13 @@ describe('PurchaseOrderDueRuleComponent (QUI-1453)', () => {
   it('una compra sin regla guardada vence a los 30 días de siempre', async () => {
     const { text } = await render({});
     expect(text).toContain('A los 30 días');
+    expect(text).toContain('El plazo de siempre');
     expect(text).toContain('Cambiar');
+  });
+
+  it('dice que la regla viene de la configuración', async () => {
+    const { text } = await render({ payment_due_rule: 'next_installment' });
+    expect(text).toContain('Tomada de la configuración de la tienda');
   });
 
   it('dice la regla propia de la compra', async () => {

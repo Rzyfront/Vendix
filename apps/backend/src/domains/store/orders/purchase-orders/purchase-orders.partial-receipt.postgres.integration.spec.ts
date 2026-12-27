@@ -1684,6 +1684,10 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
       const last = await play(A_CUOTAS, [{ receive: [1] }, { receive: [2] }]);
       expect(await debt(last.po)).toMatchObject({ due: CUOTAS[2], balance: 900_000 });
 
+      // Mientras solo se debe lo de la primera cuota, vence con ella.
+      const partial = await play(A_CUOTAS, [{ receive: [1] }]);
+      expect(await debt(partial.po)).toMatchObject({ due: CUOTAS[0], balance: 300_000 });
+
       await save({ rule: 'days', days: 45, apply_to_open: false });
       const { po } = await play(A_CUOTAS, [{ receive: [3] }]);
       const { due, in30 } = await debt(po);
