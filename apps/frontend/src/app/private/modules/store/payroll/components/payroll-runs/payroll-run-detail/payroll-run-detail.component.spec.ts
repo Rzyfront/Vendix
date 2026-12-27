@@ -180,7 +180,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
 
   it('approved + plan without electronic payroll: the main button pays, it does not send', async () => {
     await setup('approved', false);
-    fixture.componentInstance.onNextStep();
+    void fixture.componentInstance.onNextStep();
+    await settle();
     expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
     expect(store.dispatch).not.toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
   });
@@ -189,7 +190,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
     await setup('approved', true);
     expect(text()).not.toContain(LITERAL);
     expect(text()).toContain('Enviada');
-    fixture.componentInstance.onNextStep();
+    void fixture.componentInstance.onNextStep();
+    await settle();
     expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
   });
 
@@ -212,7 +214,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       expect(text()).not.toContain('Enviada');
       expect(text()).toContain('no tiene activa la habilitación de nómina electrónica');
       expect(text()).not.toContain('Tu plan no incluye la nómina electrónica');
-      fixture.componentInstance.onNextStep();
+      void fixture.componentInstance.onNextStep();
+      await settle();
       expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
       expect(store.dispatch).not.toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
     });
@@ -221,14 +224,16 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       await setup('approved', false, false);
       expect(text()).toContain('Marcar Pagada');
       expect(text()).toContain('Tu plan no incluye la nómina electrónica');
-      fixture.componentInstance.onNextStep();
+      void fixture.componentInstance.onNextStep();
+      await settle();
       expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
     });
 
     it('plan completo y habilitación activa (can_transmit=true): envía a la DIAN', async () => {
       await setup('approved', true, true);
       expect(text()).not.toContain(LITERAL);
-      fixture.componentInstance.onNextStep();
+      void fixture.componentInstance.onNextStep();
+      await settle();
       expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
     });
 
