@@ -23,7 +23,13 @@ describe('FiscalScopeMigrationService', () => {
 
   const createService = (client: any) =>
     new FiscalScopeMigrationService(
-      { withoutScope: () => client } as any,
+      // Volver a «por tienda» también mira si quedan anticipos sin cruzar.
+      {
+        withoutScope: () => ({
+          accounting_entries: nothingToTransfer().accounting_entries,
+          ...client,
+        }),
+      } as any,
       { invalidateFiscalScopeCache: jest.fn() } as any,
       { log: jest.fn() } as any,
     );

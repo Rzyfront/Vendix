@@ -1085,7 +1085,10 @@ describe('AutoEntryService postAutoEntry — omisiones instrumentadas (C.9)', ()
         ...overrides.prisma,
       } as any,
       { resolveForPosting: jest.fn().mockResolvedValue(null) } as any,
-      { resolveAccountingEntityForFiscal: jest.fn() } as any,
+      {
+        resolveAccountingEntityForFiscal: jest.fn(),
+        getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+      } as any,
       {
         isAreaEnabled: jest.fn().mockResolvedValue(true),
         isSubflowEnabled: jest.fn().mockResolvedValue(true),

@@ -297,6 +297,7 @@ describe('planFiscalScopeTransfer (QUI-1451)', () => {
     const result = await plan({
       stores: [store(1, 'Norte', NIT)],
       configs: [config(5, 1, NIT)],
+      resolutions: [resolution(7, 1, 'NOR')],
       advances,
     });
     expect(result.summary.missing).toEqual(
