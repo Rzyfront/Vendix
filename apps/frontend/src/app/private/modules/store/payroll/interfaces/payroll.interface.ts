@@ -552,6 +552,7 @@ export interface DianStatusView {
   payroll_number: string;
   current_status: string;
   dian_status: DianStatusResponse;
+  accounting_warnings?: string[];
 }
 
 /** Per-item send result inside the DIAN send summary. */
@@ -573,6 +574,7 @@ export interface DianSendResult {
     message?: string;
     item_results: DianItemResult[];
   };
+  accounting_warnings?: string[];
 }
 
 /** Body for POST runs/:id/items/:itemId/send-adjustment (Nota de Ajuste 103). */

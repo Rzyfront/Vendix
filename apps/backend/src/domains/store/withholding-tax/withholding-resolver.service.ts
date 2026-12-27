@@ -12,6 +12,7 @@ import {
   WithholdingTypeValue,
   buildWithholdingAccountRole,
 } from 'src/common/interfaces/withholding-breakdown.interface';
+import { isLaborWithholdingConcept } from './labor-withholding-concept.util';
 import {
   CounterpartyType,
   deriveCounterpartyType,
@@ -26,6 +27,7 @@ import {
 export interface EvaluableConcept {
   id?: number;
   code: string;
+  name?: string | null;
   /** decimal fraction, e.g. 0.025 */
   rate: number;
   /** threshold expressed in UVT (multiplied by uvtValue inside evaluate). */
@@ -303,6 +305,9 @@ export class WithholdingResolverService {
         // (a) sólo se autorretiene quien tiene la calidad de autorretenedor.
         if (params.tenant.is_self_withholder !== true) continue;
 
+        // (a2) QUI-1417: los salarios no se venden; su concepto es solo de nómina.
+        if (isLaborWithholdingConcept(concept)) continue;
+
         // (b) no hay autorretención de IVA: la figura del art. 437-2 E.T. la
         // practica siempre la contraparte.
         if (concept.withholding_type === 'reteiva') continue;
@@ -514,6 +519,7 @@ export class WithholdingResolverService {
       ({ concept: c, rate, min_uvt_threshold }) => ({
         id: c.id,
         code: c.code,
+        name: c.name,
         rate,
         min_uvt_threshold,
         withholding_type: c.withholding_type as WithholdingTypeValue,

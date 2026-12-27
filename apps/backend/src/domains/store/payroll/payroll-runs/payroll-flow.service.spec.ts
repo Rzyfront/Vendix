@@ -750,9 +750,115 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       const run = withRetention({ status: 'accepted', dian_status: 'accepted' });
       const { service, prisma } = createService(run, null, fullPlan(), { id: 1 });
 
-      await RequestContextService.run(ctx, () => service.pay(run.id));
+      const paid: any = await RequestContextService.run(ctx, () =>
+        service.pay(run.id),
+      );
 
       expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+      // No proof of when it was sent: it is not repeated, but it is said.
+      expect(paid.accounting_warnings).toEqual([
+        expect.stringContaining('no pudimos confirmar'),
+      ]);
+    });
+
+    describe('QUI-1417 (M1): la DIAN aceptó y la retención no se pudo registrar', () => {
+      const accepted = (overrides: any = {}) =>
+        withRetention({
+          status: 'sent',
+          dian_status: 'accepted',
+          cune: 'cune-1',
+          sent_at: new Date('2026-05-03T00:00:00Z'),
+          ...overrides,
+        });
+      const pay = (service: PayrollFlowService): Promise<any> =>
+        RequestContextService.run(ctx, () => service.pay(50));
+
+      it('al pagar se reintenta y queda registrada una sola vez, sin aviso', async () => {
+        const { service, prisma } = createService(accepted(), null, fullPlan(), { id: 1 });
+        const paid = await pay(service);
+        expect(paid.status).toBe('paid');
+        expect(paid.accounting_warnings).toBeUndefined();
+        expect(prisma.withholding_calculations.create).toHaveBeenCalledTimes(1);
+      });
+
+      it('si al pagar sigue faltando el concepto, lo avisa', async () => {
+        const { service, prisma } = createService(accepted(), null, fullPlan(), { id: 1 });
+        prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+        const paid = await pay(service);
+        expect(paid.accounting_warnings).toEqual([
+          expect.stringContaining('Falta el concepto «Salarios y pagos laborales»'),
+        ]);
+      });
+
+      it('con la marca no la repite ni avisa', async () => {
+        const { service, prisma } = createService(
+          accepted({ applied_rules: { withholdings_booked: true } }),
+          null,
+          fullPlan(),
+          { id: 1 },
+        );
+        const paid = await pay(service);
+        expect(paid.accounting_warnings).toBeUndefined();
+        expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+      });
+
+      it('enviada antes del corte puede estar registrada sin marca: no la duplica y pide revisarla', async () => {
+        const { service, prisma } = createService(
+          accepted({ sent_at: new Date('2025-12-01T00:00:00Z') }),
+          null,
+          fullPlan(),
+          { id: 1 },
+        );
+        const paid = await pay(service);
+        expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+        expect(paid.accounting_warnings).toEqual([
+          expect.stringContaining('no pudimos confirmar'),
+        ]);
+      });
+
+      it('«Enviar a la DIAN» avisa; en una nómina ya pagada no promete otro intento', async () => {
+        for (const [status, text] of [
+          ['approved', 'Se vuelve a intentar al marcar la nómina como pagada'],
+          ['paid', 'debe sumarla tu contador'],
+        ]) {
+          const { service, prisma, dianProvider } = createService(
+            withRetention({ status }),
+            null,
+            fullPlan(),
+            { id: 1 },
+          );
+          jest
+            .spyOn(service as any, 'assertPayrollEnablementReady')
+            .mockResolvedValue(undefined);
+          prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+          dianProvider.sendPayroll.mockResolvedValue({
+            success: true,
+            cune: 'cune-1',
+            raw_response: { results: [{ employee_document: '123', success: true }] },
+          });
+          const sent: any = await RequestContextService.run(ctx, () =>
+            service.sendToDian(50),
+          );
+          expect(sent.accounting_warnings).toEqual([expect.stringContaining(text)]);
+        }
+      });
+
+      it('la consulta de estado que la acepta también avisa', async () => {
+        const { service, prisma, dianProvider } = createService(
+          accepted({ dian_status: 'pending' }),
+          null,
+          fullPlan(),
+          { id: 1 },
+        );
+        prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+        dianProvider.checkStatus.mockResolvedValue({ status: 'accepted' });
+        const view: any = await RequestContextService.run(ctx, () =>
+          service.getDianStatus(50),
+        );
+        expect(view.accounting_warnings).toEqual([
+          expect.stringContaining('Falta el concepto'),
+        ]);
+      });
     });
   });
 
@@ -1607,10 +1713,13 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       const { service, prisma, eventEmitter } = createService(run, providerOk);
       prisma.withholding_concepts.findFirst.mockResolvedValue(null);
 
-      await RequestContextService.run(requestContext, () =>
+      const sent: any = await RequestContextService.run(requestContext, () =>
         service.send(run.id),
       );
 
+      expect(sent.accounting_warnings).toEqual([
+        expect.stringContaining('La DIAN aceptó la nómina, pero su retención'),
+      ]);
       expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
       // Acceptance flow still completes and emits accounting event
       expect(eventEmitter.emit).toHaveBeenCalledWith(

@@ -52,6 +52,7 @@ import {
   PayrollRun,
   PayrollItem,
   PayrollNovelty,
+  DianStatusValue,
   DianStatusView,
 } from '../../../interfaces/payroll.interface';
 import { PayrollService } from '../../../services/payroll.service';
@@ -243,7 +244,7 @@ export const PAYROLL_PLAN_NOTICE =
                   <div class="mt-2">
                     <app-button variant="primary" size="sm" (clicked)="onSendDian()" [loading]="dianLoading()">
                       <app-icon slot="icon" name="send" [size]="14" class="mr-1"></app-icon>
-                      {{ dianStatusView() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
+                      {{ dianStatus() ? 'Reenviar a la DIAN' : 'Enviar a la DIAN' }}
                     </app-button>
                   </div>
                 }
@@ -661,17 +662,25 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return id != null ? (this.dianStatusByRun()[id] ?? null) : null;
   });
 
-  readonly dianAccepted = computed(
-    () => this.dianStatusView()?.dian_status?.status === 'accepted',
-  );
+  /**
+   * What DIAN answered: the final answer polled in this session or, without
+   * it, the one saved in the run (a reload must not read «No enviado»).
+   */
+  readonly dianStatus = computed<DianStatusValue | null>(() => {
+    const polled = this.dianStatusView()?.dian_status?.status ?? null;
+    if (polled === 'accepted' || polled === 'rejected') return polled;
+    const saved = this.payrollRun()?.dian_status;
+    return saved === 'accepted' || saved === 'rejected' ? saved : polled;
+  });
+
+  readonly dianAccepted = computed(() => this.dianStatus() === 'accepted');
 
   readonly dianCune = computed<string | null>(
-    () => this.dianStatusView()?.dian_status?.cune ?? null,
+    () => this.dianStatusView()?.dian_status?.cune ?? this.payrollRun()?.cune ?? null,
   );
 
   readonly dianBadge = computed<{ label: string; variant: BadgeVariant }>(() => {
-    const status = this.dianStatusView()?.dian_status?.status;
-    switch (status) {
+    switch (this.dianStatus()) {
       case 'accepted':
         return { label: 'Aceptado', variant: 'success' };
       case 'rejected':
@@ -1131,6 +1140,13 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       }
 
       const nextStatus = nextStatusMap[currentStatus];
+      // QUI-1417: something is left to fix (the withholding); paying is its
+      // last retry, so the person decides when.
+      if (nextStatus !== 'paid' && action.payrollRun?.accounting_warnings?.length) {
+        this.quickProcessEnabled.set(false);
+        this.stopFastTrack();
+        return;
+      }
       if (nextStatus === 'paid') {
         // All done
         setTimeout(() => this.stopFastTrack(), 500);

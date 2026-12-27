@@ -25,6 +25,11 @@ import {
   operationIsGoverned,
 } from '../../workflows/gates/approval-gate';
 import { AuditResource, AuditService } from '../../../../common/audit/audit.service';
+import {
+  LABOR_WITHHOLDING_CONCEPT_CODE,
+  LABOR_WITHHOLDING_CONCEPT_NAME,
+  hasLaborConceptName,
+} from '../../withholding-tax/labor-withholding-concept.util';
 import { voidEntryWithReversal } from '../../accounting/journal-entries/journal-entry-flow.service';
 
 type PayrollStatus =
@@ -138,10 +143,6 @@ const STATUS_LABELS_ES: Record<string, string> = {
   cancelled: 'Cancelada',
 };
 
-/** Concepto de retefuente laboral sembrado por withholding-tax.seed.ts */
-const LABOR_WITHHOLDING_CONCEPT_CODE = 'RTE_SALARIOS';
-/** Name the notices ask for; a concept created by hand is recognized by it. */
-const LABOR_WITHHOLDING_CONCEPT_NAME = 'Salarios y pagos laborales';
 const WITHHOLDING_CONCEPTS_PLACE_ES =
   'Contabilidad → Retenciones y declaraciones → Tipos de retención';
 
@@ -159,17 +160,18 @@ const LABOR_WITHHOLDING_UNEXPECTED_ES =
  */
 const withholdingsPendingWarning = (problem: string) =>
   `La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} Se vuelve a intentar al marcar la nómina como pagada.`;
+/** QUI-1417: same, when it was the DIAN acceptance that should record it. */
+const withholdingsPendingOnDianWarning = (problem: string) =>
+  `La DIAN aceptó la nómina, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} Se vuelve a intentar al marcar la nómina como pagada.`;
+/**
+ * QUI-1417: accepted by DIAN before the tracking cutoff (or the cutoff cannot
+ * be read): it may be recorded without the marker, so it is not repeated.
+ */
+const WITHHOLDINGS_UNVERIFIED_ON_PAY_ES =
+  'La nómina quedó pagada, pero no pudimos confirmar que su retención en la fuente esté en la declaración de retenciones. Pide a tu contador que lo revise antes de presentarla.';
 /** Nothing retries a paid run: the accountant adds it to the declaration. */
 const withholdingsFailedOnPayWarning = (problem: string) =>
   `La nómina quedó pagada, pero su retención en la fuente sigue sin llegar a la declaración de retenciones. ${problem} La retención de esta nómina debe sumarla tu contador al presentar la declaración.`;
-
-const normalizeConceptName = (name: string | null | undefined) =>
-  (name ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .toLowerCase();
 
 const PAYROLL_RUN_INCLUDE = {
   store: {
@@ -714,6 +716,58 @@ export class PayrollFlowService {
   }
 
   /**
+   * QUI-1417: books the withholding when DIAN accepts the run and returns the
+   * notices for the person, if it could not. An already paid run has no later
+   * retry.
+   */
+  private async bookWithholdingsOnDianAcceptance(
+    run: any,
+    previous_dian_status: string | null | undefined,
+  ): Promise<string[]> {
+    const problem = await this.persistAcceptedRunWithholdings(
+      run,
+      previous_dian_status,
+    );
+    if (!problem) return [];
+    return [
+      run.status === 'paid'
+        ? withholdingsFailedOnPayWarning(problem)
+        : withholdingsPendingOnDianWarning(problem),
+    ];
+  }
+
+  /**
+   * Last attempt to book a run's withholding, when it is paid. Returns the
+   * notice for the person, or null when nothing is pending.
+   *
+   * QUI-1417: a run DIAN accepted without the marker is retried only when it
+   * was sent after the tracking cutoff: from then on every booking stamps the
+   * marker, so its absence proves the withholding is missing. Before it, the
+   * rows may exist unmarked and booking again would declare them twice.
+   */
+  private async bookPendingWithholdingsOnPay(
+    run: any,
+    can_transmit: boolean,
+  ): Promise<string | null> {
+    if (run.dian_status === 'accepted') {
+      const has_retention = (run.payroll_items || []).some(
+        (item: any) => Number(item?.deductions?.retention || 0) > 0,
+      );
+      if (!has_retention || run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) {
+        return null;
+      }
+      const cutoff = await this.getWithholdingsTrackingFrom();
+      if (!cutoff || !run.sent_at || new Date(run.sent_at) < cutoff) {
+        return WITHHOLDINGS_UNVERIFIED_ON_PAY_ES;
+      }
+    } else if (can_transmit) {
+      return null; // booked when DIAN accepts it
+    }
+    const problem = await this.persistAcceptedRunWithholdings(run, null);
+    return problem ? withholdingsFailedOnPayWarning(problem) : null;
+  }
+
+  /**
    * Creates the run's `withholding_calculations` rows through `client` (the
    * service or a transaction) and returns their ids; null when no item has
    * retention. Throws on failure; the caller stamps the run's marker.
@@ -825,9 +879,8 @@ export class PayrollFlowService {
       },
       orderBy: { id: 'asc' },
     });
-    const expected_name = normalizeConceptName(LABOR_WITHHOLDING_CONCEPT_NAME);
-    const named = concepts.filter(
-      (concept) => normalizeConceptName(concept.name) === expected_name,
+    const named = concepts.filter((concept) =>
+      hasLaborConceptName(concept.name),
     );
     const active = named.filter((concept) => concept.is_active);
     if (active.length === 1) return active[0];
@@ -1070,15 +1123,22 @@ export class PayrollFlowService {
       `Payroll run #${id} sent to provider: ${provider_response.success ? 'OK' : 'FAILED'}`,
     );
 
+    let accounting_warnings: string[] = [];
     if (provider_response.success) {
-      await this.persistAcceptedRunWithholdings(updated, run.dian_status);
+      accounting_warnings = await this.bookWithholdingsOnDianAcceptance(
+        updated,
+        run.dian_status,
+      );
       this.emitPayrollDianAcceptedAccounting(
         updated,
         RequestContextService.getContext()?.user_id,
       );
     }
 
-    return this.withTransmission(updated);
+    return {
+      ...(await this.withTransmission(updated)),
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
+    };
   }
 
   /**
@@ -1101,11 +1161,13 @@ export class PayrollFlowService {
 
     // FQ3 r1 · P2-1: a store that does not transmit retries the withholdings
     // its approval could not book (or an approval from before this release).
-    // The marker keeps it idempotent; the DIAN path books on acceptance.
+    // The marker keeps it idempotent. QUI-1417: so does a run DIAN already
+    // accepted whose withholding could not be booked then.
     const can_transmit = await this.canTransmitPayroll(run);
-    const withholdings_problem = can_transmit
-      ? null
-      : await this.persistAcceptedRunWithholdings(run, run.dian_status);
+    const withholdings_warning = await this.bookPendingWithholdingsOnPay(
+      run,
+      can_transmit,
+    );
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const paid = await tx.payroll_runs.update({
@@ -1154,10 +1216,8 @@ export class PayrollFlowService {
     return {
       ...updated,
       can_transmit,
-      ...(withholdings_problem && {
-        accounting_warnings: [
-          withholdingsFailedOnPayWarning(withholdings_problem),
-        ],
+      ...(withholdings_warning && {
+        accounting_warnings: [withholdings_warning],
       }),
     };
   }
@@ -1672,8 +1732,12 @@ export class PayrollFlowService {
       `Payroll run #${id} sent to DIAN: ${sent_count} sent, ${failed_count} failed`,
     );
 
+    let accounting_warnings: string[] = [];
     if (provider_response.success) {
-      await this.persistAcceptedRunWithholdings(updated, run.dian_status);
+      accounting_warnings = await this.bookWithholdingsOnDianAcceptance(
+        updated,
+        run.dian_status,
+      );
       this.emitPayrollDianAcceptedAccounting(
         updated,
         RequestContextService.getContext()?.user_id,
@@ -1690,6 +1754,7 @@ export class PayrollFlowService {
         message: provider_response.message,
         item_results,
       },
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
 
@@ -1792,6 +1857,7 @@ export class PayrollFlowService {
       run.cune,
     );
 
+    let accounting_warnings: string[] = [];
     // If status changed to accepted, update the payroll run
     if (status_response.status === 'accepted' && run.status === 'sent') {
       const updated = await this.prisma.payroll_runs.update({
@@ -1803,7 +1869,10 @@ export class PayrollFlowService {
         },
         include: PAYROLL_RUN_DETAIL_INCLUDE,
       });
-      await this.persistAcceptedRunWithholdings(updated, run.dian_status);
+      accounting_warnings = await this.bookWithholdingsOnDianAcceptance(
+        updated,
+        run.dian_status,
+      );
       this.emitPayrollDianAcceptedAccounting(
         updated,
         RequestContextService.getContext()?.user_id,
@@ -1827,6 +1896,7 @@ export class PayrollFlowService {
       payroll_number: run.payroll_number,
       current_status: run.status,
       dian_status: status_response,
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
 }

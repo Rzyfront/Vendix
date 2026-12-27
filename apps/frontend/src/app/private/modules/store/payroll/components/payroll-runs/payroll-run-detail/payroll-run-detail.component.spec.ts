@@ -4,7 +4,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideMockStore, MockStore } from '@ngrx/store/testing';
 import { provideMockActions } from '@ngrx/effects/testing';
-import { NEVER, of, throwError } from 'rxjs';
+import { NEVER, Observable, Subject, of, throwError } from 'rxjs';
 import {
   PayrollRunDetailComponent,
   PAYROLL_PLAN_NOTICE,
@@ -16,6 +16,8 @@ import { AccessGateService } from '../../../../../../../core/services/access-gat
 import { PayrollRun } from '../../../interfaces/payroll.interface';
 import * as selectors from '../../../state/selectors/payroll.selectors';
 import {
+  approvePayrollRun,
+  approvePayrollRunSuccess,
   calculatePayrollRun,
   payPayrollRun,
   regularizePayrollRunWithholdings,
@@ -47,6 +49,7 @@ const run = (status: PayrollRun['status']): PayrollRun =>
 describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () => {
   let fixture: ComponentFixture<PayrollRunDetailComponent>;
   let store: MockStore;
+  let actions$: Observable<any> = NEVER;
   const emission = signal<boolean | null>(null);
   const getLegalValuesNotice = jasmine.createSpy('getLegalValuesNotice');
   const confirm = jasmine.createSpy('confirm');
@@ -68,6 +71,7 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
 
   beforeEach(() => {
+    actions$ = NEVER;
     TestBed.configureTestingModule({
       imports: [PayrollRunDetailComponent],
       providers: [
@@ -86,7 +90,7 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
             { selector: selectors.selectBankExportLoading, value: false },
           ],
         }),
-        provideMockActions(() => NEVER),
+        provideMockActions(() => actions$),
         {
           provide: PayrollService,
           useValue: { getNovelties: () => of({ data: [] }), getLegalValuesNotice },
@@ -288,6 +292,54 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       expect(fixture.componentInstance.quickProcessEnabled()).toBeFalse();
       expect(fixture.componentInstance.cancelConfirmStep()).toBe(0);
       expect(fixture.componentInstance.revertConfirm()).toBeFalse();
+    });
+  });
+
+  describe('QUI-1417: avisos de retención y estado de la DIAN guardado', () => {
+    for (const warned of [true, false]) {
+      it(`«Procesar Completo» ${warned ? 'se detiene en «Aprobada» si falta la retención' : 'sin avisos sigue hasta pagar'}`, async () => {
+        const answers = new Subject<any>();
+        actions$ = answers;
+        await setup('calculated', false, false);
+        fixture.componentInstance.quickProcessEnabled.set(true);
+        await fixture.componentInstance.onFastTrack();
+        expect(store.dispatch).toHaveBeenCalledWith(approvePayrollRun({ id: 77 }));
+
+        answers.next(
+          approvePayrollRunSuccess({
+            payrollRun: {
+              ...run('approved'),
+              can_transmit: false,
+              ...(warned && { accounting_warnings: ['Falta el concepto'] }),
+            },
+          }),
+        );
+        await settle();
+
+        const paid = (store.dispatch as jasmine.Spy).calls
+          .allArgs()
+          .some(([action]) => action.type === payPayrollRun.type);
+        expect(paid).toBe(!warned);
+        expect(fixture.componentInstance.fastTracking()).toBe(!warned);
+        expect(fixture.componentInstance.quickProcessEnabled()).toBe(!warned);
+      });
+    }
+
+    it('una nómina ya aceptada por la DIAN lo dice al recargar y no ofrece enviarla otra vez', async () => {
+      await setup('paid', true, true);
+      expect(text()).toContain('Enviar a la DIAN');
+      fixture.componentRef.setInput('payrollRun', {
+        ...run('paid'),
+        can_transmit: true,
+        dian_status: 'accepted',
+        cune: 'cune-guardado',
+      });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(text()).toContain('Aceptado');
+      expect(text()).toContain('cune-guardado');
+      expect(text()).not.toMatch(/(Enviar|Reenviar) a la DIAN/);
     });
   });
 

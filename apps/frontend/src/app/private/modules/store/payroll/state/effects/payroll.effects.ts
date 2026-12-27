@@ -436,11 +436,9 @@ export class PayrollEffects {
         this.toastService.success(messages[action.type] || 'Operación exitosa');
         // FQ3 r1 · P2-1: an accounting step that did not complete is shown,
         // never swallowed.
-        const warnings = (action as { payrollRun?: { accounting_warnings?: string[] } })
-          .payrollRun?.accounting_warnings ?? [];
-        for (const warning of warnings) {
-          this.toastService.warning(warning, 'Revisa la contabilidad', 12000);
-        }
+        this.showAccountingWarnings(
+          (action as { payrollRun?: { accounting_warnings?: string[] } }).payrollRun,
+        );
       }),
     ), { dispatch: false }
   );
@@ -730,6 +728,22 @@ export class PayrollEffects {
       }),
     ), { dispatch: false }
   );
+
+  /** QUI-1417: the withholding the DIAN acceptance could not record. */
+  dianAccountingWarningsToast$ = createEffect(() =>
+    this.actions$.pipe(
+      ofType(PayrollActions.sendToDianSuccess, PayrollActions.loadDianStatusSuccess),
+      tap((action) =>
+        this.showAccountingWarnings('result' in action ? action.result : action.status),
+      ),
+    ), { dispatch: false }
+  );
+
+  private showAccountingWarnings(source?: { accounting_warnings?: string[] } | null): void {
+    for (const warning of source?.accounting_warnings ?? []) {
+      this.toastService.warning(warning, 'Revisa la contabilidad', 12000);
+    }
+  }
 
   dianFailureToast$ = createEffect(() =>
     this.actions$.pipe(
