@@ -321,11 +321,8 @@ export class ServiceStationsService {
   }
 
   async update(id: number, dto: UpdateServiceStationDto) {
-    const sells = this.bookingOffer && (dto.booking_offer || (await this.prisma.service_stations.findFirst({
-      where: { id, store_id: this.storeId },
-      select: { is_bookable: true },
-    }))?.is_bookable);
-    return sells ? this.exclusive(() => this.updateStation(id, dto)) : this.updateStation(id, dto);
+    // Always by turn: another person may be starting to offer this station right now.
+    return this.exclusive(() => this.updateStation(id, dto));
   }
 
   private async updateStation(id: number, rawDto: UpdateServiceStationDto) {
@@ -379,9 +376,9 @@ export class ServiceStationsService {
       await offer.assertJoinKeepsPrice(dto, dto.booking_offer.join_station_id, id);
     }
     const before = offer ? await offer.snapshot(id) : null;
-    // Its first own service: the bookings it already has keep today's conditions, before any new rule is written.
-    if (offer && before && dto.booking_offer?.enabled && !current.is_bookable) {
-      before.frozen = await offer.freezeLiveBookings(id);
+    // The bookings these stations already have keep today's conditions, before any new rule is written.
+    if (offer && before && (dto.booking_offer?.enabled || current.is_bookable)) {
+      before.frozen = await offer.freezeLiveBookings(before.stations.map((station) => station.id));
     }
     try {
       await this.prisma.service_stations.updateMany({
@@ -565,6 +562,7 @@ export class ServiceStationsService {
     this.assertPrepayTemplateCoherent(rules);
     const storeId = this.storeId;
     const now = new Date();
+    const frozen = await this.freezeBookingsOfType(stationType);
     const result = await this.prisma.$transaction(async (tx) => {
       await this.assertTemplateFitsHeirs(tx, storeId, stationType, rules);
       const saved = await tx.service_station_type_rules.upsert({
@@ -578,9 +576,22 @@ export class ServiceStationsService {
         data: { ...this.depositRulesData(rules), updated_at: now },
       });
       return { ...saved, applied_to: applied.count };
+    }).catch(async (error: unknown) => {
+      await this.bookingOffer?.unfreeze(frozen);
+      throw error;
     });
     const not_refreshed = await this.refreshOffersOfType(stationType);
     return { ...result, not_refreshed };
+  }
+
+  /** QUI-1413: the bookings of the heirs that are booked keep the rules they were made with. */
+  private async freezeBookingsOfType(stationType: string): Promise<number[]> {
+    if (!this.bookingOffer) return [];
+    const heirs = await this.prisma.service_stations.findMany({
+      where: { store_id: this.storeId, station_type: stationType, inherits_type_rules: true, is_bookable: true },
+      select: { id: true },
+    });
+    return heirs.length ? this.bookingOffer.freezeLiveBookings(heirs.map((heir) => heir.id)) : [];
   }
 
   /**

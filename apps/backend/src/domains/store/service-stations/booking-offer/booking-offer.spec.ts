@@ -205,11 +205,48 @@ describe('StationBookingOfferService (QUI-1413)', () => {
       expect(early.rows[0].station_terms).toBe(Prisma.DbNull);
     });
 
-    it('an ordinary save of a bookable station freezes nothing', async () => {
+    const keepsHalf = (row: Row, terms: unknown) =>
+      expect(withStationTerms({ ...row }, terms)).toMatchObject({ booking_prepay_mode: 'partial', cancel_refund_hours: 24, cancel_retention_mode: 'percent' });
+
+    it('a later save of a bookable station keeps them too, and never rewrites the ones already kept', async () => {
       const { stations, rows, row } = arrange();
       Object.assign(row, { is_bookable: true });
-      await stations.update(1, { ...full, booking_offer: { enabled: true } } as any);
-      expect(rows[0].station_terms).toBeNull();
+      const kept = { product_id: 50, rules: { booking_prepay_mode: 'none' } };
+      rows.push(allocation(5, { station_terms: kept }));
+      await stations.update(1, full as any);
+      expect(row.booking_prepay_mode).toBe('full');
+      keepsHalf(row, rows[0].station_terms);
+      expect(rows[4].station_terms).toBe(kept);
+    });
+
+    it('a change in one equal station keeps the bookings of the others', async () => {
+      const { stations, rows, row, prisma } = arrange();
+      Object.assign(row, { is_bookable: true, booking_product_id: 90 });
+      const mate = station(2, { ...half, is_bookable: true, booking_product_id: 90 });
+      prisma.service_stations.rows.push(mate);
+      prisma.products.rows.push({ id: 90, store_id: STORE, name: 'Mesa', service_duration_minutes: 60 });
+      await stations.update(1, full as any);
+      expect(mate.booking_prepay_mode).toBe('full');
+      keepsHalf(mate, rows[3].station_terms);
+    });
+
+    it('new rules of the type keep them, and a template that is refused leaves them as they were', async () => {
+      const save = async (upsert: jest.Mock) => {
+        const built = arrange();
+        Object.assign(built.row, { is_bookable: true, booking_product_id: 90, station_type: 'cava', inherits_type_rules: true });
+        built.prisma.products.rows.push({ id: 90, store_id: STORE, name: 'Mesa', service_duration_minutes: 60 });
+        built.prisma.service_station_type_rules = { upsert };
+        const done = built.stations.saveTypeRules('cava', { rules: full } as any);
+        return { ...built, done };
+      };
+      const ok = await save(jest.fn(async () => ({ station_type: 'cava' })));
+      await ok.done;
+      expect(ok.row.booking_prepay_mode).toBe('full');
+      keepsHalf(ok.row, ok.rows[0].station_terms);
+
+      const refused = await save(jest.fn().mockRejectedValue(new Error('refused')));
+      await expect(refused.done).rejects.toThrow('refused');
+      expect(refused.rows[0].station_terms).toBe(Prisma.DbNull);
     });
   });
 
@@ -348,7 +385,10 @@ describe('StationBookingOfferService (QUI-1413)', () => {
     }));
     const { prisma } = setup(rows);
     prisma.service_station_type_rules = { upsert: jest.fn(async () => ({ station_type: 'cava' })) };
-    const offer = { apply: jest.fn(async (id: number) => { if (id === 2) throw new Error('down'); }) };
+    const offer = {
+      apply: jest.fn(async (id: number) => { if (id === 2) throw new Error('down'); }),
+      freezeLiveBookings: jest.fn(async () => []),
+    };
     const stations = new ServiceStationsService(prisma as any, {} as any, offer as any);
     jest.spyOn((stations as any).logger, 'error').mockImplementation(() => undefined);
 

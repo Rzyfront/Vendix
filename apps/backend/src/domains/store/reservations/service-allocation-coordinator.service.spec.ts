@@ -221,6 +221,30 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       expect(tx.service_allocations.create.mock.calls[0][0].data.station_terms).toEqual(manual);
     });
 
+    describe('reserva nueva de un servicio que no es el propio de la estación', () => {
+      const half = { booking_prepay_mode: 'partial', booking_prepay_percent: '50', cancel_refund_hours: 24, cancel_retention_mode: 'all' };
+      const book = async (station: Record<string, unknown>, input: Record<string, unknown> = {}) => {
+        const { coordinator, tx } = build({ legacyRows: [], station: { booking_duration_mode: 'free', booking_product_id: 99, ...half, ...station } });
+        tx.service_station_rate_windows = { findMany: jest.fn().mockResolvedValue([]) };
+        await coordinator.allocateBooking(tx, { ...baseInput, ...input });
+        return tx.service_allocations.create.mock.calls[0][0].data.station_terms;
+      };
+
+      it('la estación se reserva: guarda el abono y el plazo de hoy, sin tocar el precio del servicio', async () => {
+        const saved = await book({ is_bookable: true }, { endTime: '12:00' });
+        expect(saved).toMatchObject({ product_id: 5, manual_service: true, duration_minutes: 120, rules: { booking_prepay_mode: 'partial', booking_prepay_percent: '50', cancel_refund_hours: 24 } });
+      });
+
+      it('la estación sola, sin servicio, también las guarda', async () => {
+        expect(await book({ is_bookable: true, service_optional: true }, { productId: null })).toMatchObject({ product_id: null, manual_service: true });
+      });
+
+      it('su servicio propio no queda marcado como manual y una estación que no se reserva no guarda nada', async () => {
+        expect(await book({ is_bookable: true, booking_product_id: 5 })).not.toHaveProperty('manual_service');
+        expect(await book({ is_bookable: false, booking_product_id: null })).toBeUndefined();
+      });
+    });
+
     it('una reserva nueva o de otra estación sigue exigiendo el vínculo (STATION_001)', async () => {
       const { coordinator, tx } = build();
       tx.service_station_services.findFirst.mockResolvedValue(null);

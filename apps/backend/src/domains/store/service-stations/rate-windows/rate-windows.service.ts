@@ -44,7 +44,7 @@ export class RateWindowsService {
 
   /** Replace-all: the posted set becomes the station's whole rate-window set. */
   async setRateWindows(stationId: number, dto: SetStationRateWindowsDto) {
-    const station = await this.assertStation(stationId);
+    await this.assertStation(stationId);
     const invalid = validateRateWindows(dto.windows);
     if (invalid) {
       throw new BadRequestException(
@@ -87,7 +87,9 @@ export class RateWindowsService {
       );
     }
     const save = async () => {
-      const stationIds = await this.stationsSharing(stationId, station.booking_product_id);
+      // Read inside the turn: another save may have just grouped this station.
+      const { booking_product_id } = await this.assertStation(stationId);
+      const stationIds = await this.stationsSharing(stationId, booking_product_id);
       await this.prisma.$transaction(async (tx: any) => {
         for (const station_id of stationIds) {
           await tx.service_station_rate_windows.deleteMany({ where: { store_id: storeId, station_id } });
@@ -96,7 +98,7 @@ export class RateWindowsService {
       });
     };
     // A station joining the group at the same time copies these windows: one save at a time.
-    await (station.booking_product_id ? withStationOfferLock(this.prisma, storeId, save) : save());
+    await withStationOfferLock(this.prisma, storeId, save);
     return this.getRateWindows(stationId);
   }
 }

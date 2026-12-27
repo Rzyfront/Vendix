@@ -140,22 +140,22 @@ export class StationBookingOfferService {
   }
 
   /**
-   * The bookings a station already has keep the conditions of today when it starts offering its own service: the
-   * same save may bring other rules. Call it before writing them. Returns the allocations it froze.
+   * The bookings these stations already have keep the conditions of today when a save may bring other rules. Only
+   * those without frozen conditions are written. Call it before writing the rules. Returns the allocations it froze.
    */
-  async freezeLiveBookings(stationId: number): Promise<number[]> {
+  async freezeLiveBookings(stationIds: number[]): Promise<number[]> {
     const store_id = this.storeId;
-    const [station, windows, rows] = await Promise.all([
-      this.load(stationId),
+    const [stations, windows, rows] = await Promise.all([
+      this.prisma.service_stations.findMany({ where: { store_id, id: { in: stationIds } } }),
       this.prisma.service_station_rate_windows.findMany({
-        where: { store_id, station_id: stationId, is_active: true },
+        where: { store_id, station_id: { in: stationIds }, is_active: true },
         orderBy: [{ weekday: 'asc' }, { block_order: 'asc' }],
-        select: RATE_WINDOW_SELECT,
+        select: { ...RATE_WINDOW_SELECT, station_id: true },
       }),
       this.prisma.service_allocations.findMany({
         where: {
           store_id,
-          station_id: stationId,
+          station_id: { in: stationIds },
           station_terms: { equals: Prisma.DbNull },
           booking: {
             is: {
@@ -165,6 +165,7 @@ export class StationBookingOfferService {
         },
         select: {
           id: true,
+          station_id: true,
           booking: {
             select: {
               product_id: true,
@@ -180,22 +181,25 @@ export class StationBookingOfferService {
         },
       }),
     ]);
-    // Bookings of the same service and length share their terms: one write for all of them.
+    const stationById = new Map(stations.map((station) => [station.id, station] as const));
+    // Bookings of the same station, service and length share their terms: one write for all of them.
     const groups = new Map<string, { terms: Prisma.InputJsonObject; ids: number[] }>();
-    for (const { id, booking } of rows) {
-      if (!booking) continue;
+    for (const { id, station_id, booking } of rows) {
+      const station = stationById.get(station_id);
+      if (!booking || !station) continue;
+      const own = booking.product_id !== null && booking.product_id === station.booking_product_id;
       const terms = buildStationTerms(
         station,
         {
           id: booking.product_id,
-          manual: true,
+          manual: !own,
           rental_pricing_mode: booking.product?.rental_pricing_mode,
           service_duration_minutes:
             bookedMinutes(booking) ?? booking.product_variants?.service_duration_minutes ?? booking.product?.service_duration_minutes,
         },
-        windows,
+        windows.filter((window) => window.station_id === station_id),
       );
-      const key = `${booking.product_id}:${terms.rental_pricing_mode}:${terms.duration_minutes}`;
+      const key = `${station_id}:${booking.product_id}:${terms.rental_pricing_mode}:${terms.duration_minutes}`;
       const group: { terms: Prisma.InputJsonObject; ids: number[] } = groups.get(key) ?? { terms, ids: [] };
       group.ids.push(id);
       groups.set(key, group);

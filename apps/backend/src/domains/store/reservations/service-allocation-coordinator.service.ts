@@ -137,7 +137,7 @@ export class ServiceAllocationCoordinator {
 
     const liveStation = await tx.service_stations.findFirst({
       where: { id: stationId, store_id: input.storeId, status: 'active', capacity: 1 },
-      select: { id: true, booking_duration_mode: true, open_end_block_minutes: true, rental_block_minutes: true, service_optional: true, provider_optional: true, booking_product_id: true },
+      select: { id: true, booking_duration_mode: true, open_end_block_minutes: true, rental_block_minutes: true, service_optional: true, provider_optional: true, is_bookable: true, booking_product_id: true },
     });
     const stationService = liveStation && !stationOnly && await tx.service_station_services.findFirst({
       where: { store_id: input.storeId, station_id: stationId, product_id: input.productId! },
@@ -344,9 +344,19 @@ export class ServiceAllocationCoordinator {
 
     if (options.checkOnly) return null;
 
+    // Every booking of a station that takes bookings keeps today's conditions. For a service that is not the
+    // station's own, only the station rules are frozen: its price and its tax stay in the catalog.
+    const isOwnService = product.id !== null && station.booking_product_id === product.id;
     const stationTerms = accepted?.terms
-      ?? (product.id !== null && station.booking_product_id === product.id
-        ? await this.currentTerms(tx, input.storeId, stationId, product)
+      ?? (isOwnService || station.is_bookable
+        ? await this.currentTerms(tx, input.storeId, stationId, isOwnService
+          ? product
+          : {
+              id: product.id,
+              manual: true,
+              rental_pricing_mode: product.rental_pricing_mode,
+              service_duration_minutes: isOpenEnded ? duration : requestedMinutes,
+            })
         : null);
 
     let allocation: { id: number };
