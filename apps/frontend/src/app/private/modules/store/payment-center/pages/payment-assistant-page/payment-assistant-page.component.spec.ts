@@ -259,6 +259,21 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
       expect(api.update).not.toHaveBeenCalled();
     });
 
+    it('says the receipt is not reviewed only while the AI is off', async () => {
+      const note = 'Con la IA apagada no se revisa el comprobante.';
+      for (const enabled of [false, true]) {
+        const fixture = setup(settings({ enabled: true, ai: { available: true, enabled } }));
+        await flush();
+        dialog.confirm.and.resolveTo(false);
+        const option = buttons(fixture)[1];
+        expect((option.textContent ?? '').includes(note)).toBe(!enabled);
+        option.click();
+        await flush();
+        expect((dialog.confirm.calls.mostRecent().args[0].message ?? '').includes(note)).toBe(!enabled);
+        TestBed.resetTestingModule();
+      }
+    });
+
     it('confirming turns it on and shows who and when', async () => {
       const fixture = setup(settings({ enabled: true }));
       await flush();

@@ -282,18 +282,24 @@ export class PaymentAutoValidationService {
         ],
       },
       select: {
-        id: true, state: true, created_at: true, bank_account_id: true, store_payment_method_id: true,
+        id: true, state: true, created_at: true, paid_at: true, bank_account_id: true, store_payment_method_id: true,
         gateway_response: true, orders: { select: { channel: true } },
       },
     });
     const twins = others.filter((other) => {
       if (other.store_payment_method_id == null && surelyNotTransfer(other.gateway_response)) return false;
       if (other.bank_account_id != null && other.bank_account_id !== payment.bank_account_id) return false;
-      // En caja el cobro y el aviso son casi simultáneos: uno muy anterior es de otro
-      // dinero. Si aún no se confirma, el dinero puede tardar lo mismo que en línea.
-      const minutesBefore = (at - (other.created_at ?? occurredAt).getTime()) / 60_000;
-      const settledAtRegister = other.orders?.channel === 'pos' && PAID_STATES.includes(other.state);
-      return minutesBefore <= (settledAtRegister ? settings.pos_window_minutes : settings.window_after_minutes);
+      // En caja el cobro y el aviso son casi simultáneos: uno COBRADO mucho antes es
+      // de otro dinero. Si se pidió antes (una mesa) y se confirmó cerca del aviso o
+      // después, o aún no se confirma, el dinero pudo tardar lo mismo que en línea.
+      // La venta directa del POS no guarda `paid_at`: se cobró al crearse.
+      const minutesBefore = (date: Date) => (at - date.getTime()) / 60_000;
+      const createdAt = other.created_at ?? occurredAt;
+      const settledEarlier =
+        other.orders?.channel === 'pos' &&
+        PAID_STATES.includes(other.state) &&
+        minutesBefore(other.paid_at ?? createdAt) > settings.pos_window_minutes;
+      return !settledEarlier && minutesBefore(createdAt) <= settings.window_after_minutes;
     });
     const requests = await db.payment_requests.findMany({
       where: {
@@ -320,8 +326,8 @@ export class PaymentAutoValidationService {
 
   /**
    * Transferencias que se cobran fuera de una orden: abonos de separados y de
-   * Cuentas por cobrar, hospedaje, anticipos de servicios y recargas de
-   * billetera. Ninguna puede enlazar su aviso, así que una sola basta para dudar.
+   * Cuentas por cobrar, remisiones sin orden cobradas en ruta, hospedaje,
+   * anticipos de servicios y recargas de billetera. Ninguna puede enlazar su aviso, así que una sola basta para dudar.
    * Sin método guardado también cuenta: pudo ser transferencia.
    */
   private async hasTransferOutsideOrders(
@@ -359,6 +365,23 @@ export class PaymentAutoValidationService {
       select,
     });
     if (receivable) return true;
+
+    // Con orden, el recaudo de la ruta ya está en `payments`.
+    const routeStop = await db.dispatch_route_stops.findFirst({
+      where: {
+        settled_at: { gte: from },
+        dispatch_note: { store_id: storeId, order_id: null },
+        OR: [
+          {
+            collected_amount: payment.amount,
+            OR: [{ payment_method: null }, { payment_method: { notIn: ['cash', 'card', 'mixed'] } }],
+          },
+          { payment_breakdown: { path: ['transfer'], equals: payment.amount } },
+        ],
+      },
+      select,
+    });
+    if (routeStop) return true;
 
     // La reserva pagada desde su página de pago ya está en `payment_requests`.
     const lodging = await db.lodging_reservation_payments.findFirst({

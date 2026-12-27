@@ -356,6 +356,7 @@ export class PaymentAssistantPageComponent {
         message:
           `El asistente dará por recibidas, sin que nadie las revise, las transferencias de hasta ${this.formatMoney(s.auto_max_amount)} con puntaje de ${s.auto_threshold} o más. ` +
           'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura. ' +
+          (s.ai.enabled ? '' : 'Con la IA apagada no se revisa el comprobante. ') +
           'Al activarla aceptas ese riesgo y la responsabilidad de revisar cada pago que valide. Aplica a los pagos que se registren desde ahora.',
         confirmText: 'Activar y asumir el riesgo',
         cancelText: 'Cancelar',

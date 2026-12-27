@@ -311,6 +311,9 @@
                     } @else {
                       Valida solo las transferencias con aviso auténtico del banco, valor exacto, tu cuenta de destino, un
                       único pago que coincide, sin alertas en el comprobante, con puntaje desde el umbral y dentro del tope.
+                      @if (!s.ai.enabled) {
+                        Con la IA apagada no se revisa el comprobante.
+                      }
                     }
                   </span>
                 </button>

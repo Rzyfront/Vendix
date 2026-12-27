@@ -25,6 +25,7 @@ const STORE_TABLES = [
 /** Sin `store_id` propio: el alcance va por su dueño. */
 const OWNED_TABLES: Record<string, string> = {
   layaway_payments: 'layaway_plan', ar_payments: 'accounts_receivable', wallet_transactions: 'wallet',
+  dispatch_route_stops: 'dispatch_note',
 };
 const OUTSIDE_ORDERS = [...Object.keys(OWNED_TABLES), 'service_deposits', 'lodging_deposits', 'lodging_reservation_payments'];
 
@@ -253,6 +254,15 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     ['otra transferencia igual en espera de confirmar, en una mesa abierta', (s) => {
       s.twins = [{ id: 11, order_id: 911, state: 'pending', created_at: new Date(NOTICE_AT.getTime() - 3600_000), bank_account_id: null, orders: { channel: 'pos' } }];
     }],
+    ...([['después del aviso', 5], ['poco antes del aviso', -10]] as const).map(([when, minutes]): [string, (s: ReturnType<typeof build>['state']) => void] => [
+      `otra transferencia igual pedida en una mesa hace una hora y confirmada ${when}`,
+      (s) => {
+        s.twins = [{
+          id: 11, order_id: 911, state: 'succeeded', bank_account_id: null, orders: { channel: 'pos' },
+          created_at: new Date(NOTICE_AT.getTime() - 3600_000), paid_at: new Date(NOTICE_AT.getTime() + minutes * 60_000),
+        }];
+      },
+    ]),
     ['cobro igual sin medio de pago guardado', (s) => {
       s.twins = [{ id: 11, state: 'succeeded', created_at: REGISTERED, bank_account_id: null, store_payment_method_id: null, gateway_response: { payment_type: 'direct' }, orders: { channel: 'pos' } }];
     }],
@@ -298,10 +308,28 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     expect(t.state.payment.state).toBe('pending');
   });
 
+  it('confirmar tarde la transferencia de una mesa no libera su aviso para el pago de otro cliente', async () => {
+    const t = build();
+    const table: any = {
+      id: 11, order_id: 911, state: 'pending', bank_account_id: null, orders: { channel: 'pos' },
+      created_at: new Date(NOTICE_AT.getTime() - 40 * 60_000), paid_at: null,
+    };
+    t.state.twins = [table];
+    expect(await t.sweep()).toBe(0);
+    Object.assign(table, { state: 'succeeded', paid_at: new Date(NOTICE_AT.getTime() + 5 * 60_000) });
+    expect(await t.sweep()).toBe(0);
+    expect(await t.run(() => t.service.explain(REF))).toMatchObject({ reasons: [{ code: 'other_payment_same_amount' }] });
+    expectUntouched(t);
+  });
+
   it('un cobro igual en caja muy anterior al aviso, o a otra cuenta, no lo frena', async () => {
     const t = build();
     t.state.twins = [
       { id: 11, state: 'succeeded', created_at: new Date(NOTICE_AT.getTime() - 3600_000), bank_account_id: 3, orders: { channel: 'pos' } },
+      {
+        id: 13, state: 'succeeded', bank_account_id: 3, orders: { channel: 'pos' },
+        created_at: new Date(NOTICE_AT.getTime() - 3600_000), paid_at: new Date(NOTICE_AT.getTime() - 1800_000),
+      },
       { id: 12, state: 'succeeded', created_at: REGISTERED, bank_account_id: 8, orders: { channel: 'ecommerce' } },
     ];
     expect(await t.sweep()).toBe(1);

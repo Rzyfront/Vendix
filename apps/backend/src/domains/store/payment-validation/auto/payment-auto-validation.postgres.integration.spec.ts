@@ -192,6 +192,20 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
         arrival_date: new Date('2027-07-01'), departure_date: new Date('2027-07-02'),
       },
     });
+  const routeStop = async (tag: string, data: Record<string, unknown>) => {
+    const route = await db.dispatch_routes.create({
+      data: { store_id: storeId, route_number: tag, planned_date: new Date() },
+    });
+    const note = await db.dispatch_notes.create({
+      data: { store_id: storeId, customer_id: userId, customer_name: 'Ana', dispatch_number: tag },
+    });
+    return db.dispatch_route_stops.create({
+      data: {
+        route_id: route.id, dispatch_note_id: note.id, stop_sequence: 1, status: 'delivered', result: 'delivered',
+        settled_at: new Date(), ...data,
+      },
+    });
+  };
   const origins: Array<[string, (amount: number, tag: string) => Promise<unknown>]> = [
     ['abono de un separado', async (amount, tag) =>
       db.layaway_plans.create({
@@ -255,6 +269,23 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
       await db.payments.update({ where: { id: other.paymentId }, data: { bank_account_id: null } });
       return db.orders.update({ where: { id: other.orderId }, data: { state: 'draft', channel: 'pos' } });
     }],
+    ['transferencia pedida desde la mesa hace una hora y confirmada después del aviso', async (amount) => {
+      const other = await pendingTransfer(amount);
+      await db.payments.update({
+        where: { id: other.paymentId },
+        data: { state: 'succeeded', bank_account_id: null, created_at: new Date(Date.now() - 3600_000), paid_at: new Date() },
+      });
+      return db.orders.update({ where: { id: other.orderId }, data: { state: 'processing', channel: 'pos' } });
+    }],
+    ...([
+      ['por transferencia', { payment_method: 'transfer' }],
+      ['en efectivo y transferencia', { payment_method: 'mixed' }],
+    ] as const).map(([how, data]): [string, (amount: number, tag: string) => Promise<unknown>] => [
+      `remisión sin orden cobrada en ruta ${how}`,
+      (amount, tag) => routeStop(tag, data.payment_method === 'mixed'
+        ? { ...data, collected_amount: amount + 5_000, payment_breakdown: { cash: 5_000, transfer: amount } }
+        : { ...data, collected_amount: amount }),
+    ]),
     ['comprobante rechazado', async (amount) => {
       const other = await pendingTransfer(amount);
       return db.payment_validation_records.create({
@@ -344,7 +375,7 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
     expect(await db.coupons.findUniqueOrThrow({ where: { id: coupon.id } })).toMatchObject({ current_uses: 2 });
   });
 
-  it('una recarga en efectivo o una reserva pagada desde su página no frenan', async () => {
+  it('una recarga o una ruta en efectivo, o una reserva pagada desde su página, no frenan', async () => {
     const amount = nextAmount();
     await bankNotice(amount);
     const wallet = await db.wallets.findFirstOrThrow({ where: { store_id: storeId } });
@@ -360,6 +391,7 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
         status: 'completed', paid_at: new Date(), transaction_id: 'payment_request:1',
       },
     });
+    await routeStop(`E${run % 1_000_000}`, { payment_method: 'cash', collected_amount: amount });
     const { ref } = await pendingTransfer(amount);
     expect(await asOwner(() => server().validateOne(ref))).toBe(true);
   });

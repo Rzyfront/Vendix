@@ -21,7 +21,8 @@ const READS = new Set(['findFirst', 'findMany', 'count']);
  * Esta fachada agrega `store_id` a cada lectura de las tablas de la tienda, para
  * repetir el mismo cruce (`PaymentMatchingService`) dentro de la transacción sin
  * ver datos de otra. `payments`, los usos de cupón, los abonos (separados y
- * cartera) y la billetera ya van acotados por su orden, plan, cuenta o billetera, y el resto usa ids que salieron de la configuración de la tienda.
+ * cartera), las paradas de ruta y la billetera ya van acotados por su orden, plan,
+ * cuenta, remisión o billetera, y el resto usa ids que salieron de la configuración de la tienda.
  */
 export function storeScopedTx(tx: any, storeId: number): StorePrismaService {
   const scopedModel = (model: any) =>
