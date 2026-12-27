@@ -34,21 +34,48 @@ describe('Conciliación bancaria nueva (interruptor encendido)', () => {
   afterEach(() => jest.restoreAllMocks());
 
   describe('interruptor y base de comparación', () => {
-    it('apagado sin clave, con otro valor, sin tienda o si no se puede leer', async () => {
-      const read = (settings: unknown) => {
-        world.prisma.store_settings.findFirst = async () => ({ settings });
-        return world.access.isEnabled();
-      };
-      expect(await read(null)).toBe(false);
-      expect(await read({})).toBe(false);
-      expect(await read({ bank_reconciliation: { enabled: 'true' } })).toBe(
-        false,
-      );
-      expect(await read({ bank_reconciliation: { enabled: true } })).toBe(true);
+    const stored = (row: unknown) => {
+      world.prisma.store_settings.findFirst = async () => row;
+      return world.access.isEnabled();
+    };
+
+    it('encendida en la tienda nueva, sin ajustes o sin la clave (QUI-1438)', async () => {
+      expect(await stored(null)).toBe(true);
+      expect(await stored({ settings: null })).toBe(true);
+      expect(await stored({ settings: {} })).toBe(true);
+      expect(
+        await stored({
+          settings: { bank_reconciliation: { allow_reopen: false } },
+        }),
+      ).toBe(true);
+      expect(
+        await stored({ settings: { bank_reconciliation: { enabled: true } } }),
+      ).toBe(true);
+    });
+
+    it('la tienda que la apagó sigue apagada', async () => {
+      expect(
+        await stored({ settings: { bank_reconciliation: { enabled: false } } }),
+      ).toBe(false);
+    });
+
+    it('si no se puede leer el ajuste avisa, no elige un flujo', async () => {
       world.prisma.store_settings.findFirst = async () => {
         throw new Error('db');
       };
-      expect(await world.access.isEnabled()).toBe(false);
+      const unreadable = code(
+        ErrorCodes.BANK_RECONCILIATION_SETTINGS_UNREADABLE,
+      );
+      await expect(world.access.isEnabled()).rejects.toMatchObject(unreadable);
+      await expect(world.statement.capabilities()).rejects.toMatchObject(
+        unreadable,
+      );
+      await expect(world.reconciliations.findAll({})).rejects.toMatchObject(
+        unreadable,
+      );
+    });
+
+    it('sin tienda en la sesión no hay interruptor que leer', async () => {
       as({ store_id: undefined });
       expect(await world.access.isEnabled()).toBe(false);
     });

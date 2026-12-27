@@ -417,7 +417,8 @@ export class UnassignedPaymentsComponent {
       .getCapabilities()
       .pipe(
         map((res) => res.data?.enabled === true),
-        catchError(() => of(false)),
+        // Sin respuesta, la ruta real del módulo (la de `/store` no existe).
+        catchError(() => of(true)),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((enabled) =>
