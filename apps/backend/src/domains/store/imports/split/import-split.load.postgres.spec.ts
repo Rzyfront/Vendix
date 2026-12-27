@@ -4,6 +4,7 @@ jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec')
 import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import { Client } from 'pg';
 import type { TestingModule } from '@nestjs/testing';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -28,6 +29,7 @@ import type { MovementKind } from '../contracts/imports-contract';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportsController } from '../imports.controller';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { ImportRunsService } from '../runs/import-runs.service';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportRunViewService } from '../staging/import-run-view.service';
 import { ImportStagingValidationService } from '../staging/import-staging-validation.service';
@@ -427,5 +429,53 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     expect(tree(saved)).toContainEqual([`P-${t}`, [`P-${t}-38`]]);
     // The repeated names were never joined: each row still loads, or fails, on its own.
     expect((await rowsOf(part2)).map((r) => r.group_key)).toEqual([...new Set((await rowsOf(part2)).map((r) => r.row_ref))]);
+  });
+
+  it('corte en curso y «Nueva importación» en la misma tienda: no espera, y los números no se repiten; la otra tienda sigue con los suyos', async () => {
+    const [a, b] = [await createStore('A'), await createStore('B')];
+    const t = uid();
+    const run = await review(a, [productsSheet(['A', 'B', 'C', 'D'].map((n): Cells => [`Silla ${n} ${t}`, `${n}-${t}`, '', '', 9_000, 4_000]))]);
+    const first = (await current(run)).number;
+    // «Nueva importación», as the service of the screen writes it.
+    const create = (store: SpecStore): Promise<{ number: number }> =>
+      (ImportRunsService.prototype as any).createWithNextNumber.call({ prisma }, store.store_id, (number: number) => ({
+        number,
+        organization_id: store.organization_id,
+        user_id: store.user_id,
+        status: 'uploaded',
+      }));
+    // The cut stops halfway: another session holds the table whose count it writes at the end.
+    const holder = new Client({ connectionString: process.env.DATABASE_URL });
+    await holder.connect();
+    let cutting: Promise<[Run, Run]> | undefined;
+    let created: { number: number } | 'waits';
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM import_tables WHERE id = $1 FOR UPDATE', [String(run.tables[0])]);
+      cutting = divide(a, run);
+      cutting.catch(() => undefined);
+      for (let i = 0; ; i++) {
+        const { rows } = await holder.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`,
+        );
+        if (rows.length) break;
+        if (i > 200) throw new Error('the cut never reached the table');
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const pending = create(a);
+      created = await Promise.race([pending, new Promise<'waits'>((resolve) => setTimeout(() => resolve('waits'), 5_000))]);
+      await holder.query('COMMIT');
+      await pending;
+    } finally {
+      await holder.end();
+    }
+    const [, part2] = await cutting;
+    expect(created).toMatchObject({ number: first + 1 });
+    expect((await current(part2)).number).toBe(first + 2);
+    expect((await create(a)).number).toBe(first + 3);
+    expect((await create(b)).number).toBe(1);
+    const numbers = (await db().import_runs.findMany({ where: { store_id: a.store_id } })).map((r: any) => r.number);
+    expect(new Set(numbers).size).toBe(numbers.length);
+    expect(Math.min(...numbers)).toBeGreaterThan(0);
   });
 });
