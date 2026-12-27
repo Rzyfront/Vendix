@@ -8,6 +8,8 @@ import {
   Delete,
   Put,
   Query,
+  HttpCode,
+  HttpStatus,
   UseGuards,
   ParseIntPipe,
 } from '@nestjs/common';
@@ -19,6 +21,7 @@ import { UpdateProviderDto } from './dto/update-provider.dto';
 import { UpsertProviderScheduleDto } from './dto/upsert-provider-schedule.dto';
 import { CreateProviderExceptionDto } from './dto/create-provider-exception.dto';
 import { AssignServiceDto } from './dto/assign-service.dto';
+import { BulkProviderServicesDto } from './dto/bulk-provider-services.dto';
 import { AssignStationsDto } from './dto/assign-stations.dto';
 import { AvailabilityOverviewQueryDto } from '../dto/availability-overview-query.dto';
 import { ServiceIndustryGuard } from '../../../../common/guards/service-industry.guard';
@@ -154,6 +157,25 @@ export class ProvidersController {
     return this.responseService.created(
       result,
       'Servicio asignado exitosamente',
+    );
+  }
+
+  /** QUI-1425: partial failures answer 200 with one result per service. */
+  @Post(':id/services/bulk')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('store:reservations:update')
+  async bulkUpdateServices(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: BulkProviderServicesDto,
+  ) {
+    const result = await this.providersService.bulkUpdateServices(
+      id,
+      dto.action,
+      dto.product_ids,
+    );
+    return this.responseService.success(
+      result,
+      'Servicios del proveedor actualizados',
     );
   }
 

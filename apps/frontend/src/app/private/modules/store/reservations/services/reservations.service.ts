@@ -27,7 +27,7 @@ import {
   CreateRescheduleRequestDto,
   DecideRescheduleRequestDto,
 } from '../interfaces/reservation.interface';
-import { AvailableProviderUser, FreeProvidersAtTime, ProviderConflictsAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
+import { AvailableProviderUser, BulkProviderServicesResult, FreeProvidersAtTime, ProviderConflictsAtTime, RescheduleRequest } from '../interfaces/reservation.interface';
 
 // Re-export so consumers (reschedule-requests-page, reschedule-requests-panel)
 // can import the type from the service module. The interface lives in
@@ -806,6 +806,20 @@ export class ReservationsService {
 
   removeServiceFromProvider(providerId: number, productId: number): Observable<void> {
     return this.http.delete<any>(`${this.apiUrl}/providers/${providerId}/services/${productId}`);
+  }
+
+  /** QUI-1425: one request for the whole selection (max 100, same as `getBookableServices`). */
+  bulkUpdateProviderServices(
+    providerId: number,
+    action: 'assign' | 'remove',
+    productIds: number[],
+  ): Observable<BulkProviderServicesResult> {
+    return this.http
+      .post<{ data: BulkProviderServicesResult }>(`${this.apiUrl}/providers/${providerId}/services/bulk`, {
+        action,
+        product_ids: productIds,
+      })
+      .pipe(map((response) => response.data));
   }
 
   getProviderSchedule(providerId: number): Observable<ProviderSchedule[]> {
