@@ -1189,7 +1189,8 @@ export class SubscriptionAccessService {
     try {
       const notification = await this.prisma.notifications.findFirst({
         where: { store_id: storeId, type },
-        orderBy: { id: 'desc' },
+        // Mismo orden que el índice `[store_id, type, created_at]` (QUI-1439).
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         select: { id: true },
       });
       return notification?.id ?? null;

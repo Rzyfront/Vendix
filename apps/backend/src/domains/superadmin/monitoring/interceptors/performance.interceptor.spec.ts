@@ -1,8 +1,11 @@
 import { SSE_METADATA } from '@nestjs/common/constants';
-import { Controller, NotFoundException, Sse } from '@nestjs/common';
+import { Controller, Get, NotFoundException, ServiceUnavailableException, Sse } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { get } from 'http';
 import { EMPTY, Observable, Subject, interval, lastValueFrom, map, of, throwError } from 'rxjs';
+import { AllExceptionsFilter } from '../../../../common/filters/http-exception.filter';
+import { currentRequestTiming } from '../../../../common/observability/request-timing';
+import { requestTimingMiddleware } from '../../../../common/observability/slow-requests';
 import { PerformanceCollectorService } from '../services/performance-collector.service';
 import { PerformanceMetricsService } from '../services/performance-metrics.service';
 import { PerformanceInterceptor } from './performance.interceptor';
@@ -65,6 +68,21 @@ describe('PerformanceInterceptor — latencia para el bot de monitoreo (QUI-1010
     const interceptor = new PerformanceInterceptor(collector as never, alerts as never);
     await lastValueFrom(interceptor.intercept(contextFor(handler), { handle: () => of('a', 'b') }));
     expect(alerts.captureSlowRequest).not.toHaveBeenCalled();
+  });
+
+  it('un rechazo (4xx) también cuenta como lento; el 5xx no se avisa dos veces (QUI-1439)', async () => {
+    const alerts = { captureSlowRequest: jest.fn() };
+    const interceptor = new PerformanceInterceptor(collector as never, alerts as never);
+    const fail = (error: Error) =>
+      lastValueFrom(
+        interceptor.intercept(contextFor(() => undefined), { handle: () => throwError(() => error) }),
+      );
+    await expect(fail(new ServiceUnavailableException())).rejects.toThrow();
+    expect(alerts.captureSlowRequest).not.toHaveBeenCalled();
+    await expect(fail(new NotFoundException())).rejects.toThrow();
+    expect(alerts.captureSlowRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ route: '/api/store/x', statusCode: 404 }),
+    );
   });
 
   it('sin el bot (proveedor opcional) sigue midiendo', async () => {
@@ -220,6 +238,47 @@ describe('PerformanceInterceptor — conexión en vivo real por HTTP (QUI-1396)'
       expect(collector.getBuffer()).toEqual([
         expect.objectContaining({ method: 'GET', path: '/live', statusCode: 200, live: true }),
       ]);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+@Controller()
+class BusyController {
+  @Get('busy')
+  async busy(): Promise<never> {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    currentRequestTiming()?.noteQuery('SELECT id FROM orders WHERE store_id = $1', 20_100);
+    throw new ServiceUnavailableException();
+  }
+}
+
+describe('Aviso de error — por HTTP conserva la consulta que frenó la acción (QUI-1439)', () => {
+  it('quien avisa del 503 todavía ve los tiempos de esa petición', async () => {
+    let seen: string | undefined;
+    const sink = {
+      captureHttpFailure: jest.fn(() => {
+        seen = currentRequestTiming()?.slowestQuery?.shape;
+      }),
+    };
+    const moduleRef = await Test.createTestingModule({ controllers: [BusyController] }).compile();
+    const app = moduleRef.createNestApplication({ logger: false });
+    app.use(requestTimingMiddleware);
+    app.useGlobalInterceptors(new PerformanceInterceptor(new PerformanceCollectorService()));
+    app.useGlobalFilters(new AllExceptionsFilter(sink));
+    await app.listen(0, '127.0.0.1');
+    try {
+      const { port } = app.getHttpServer().address();
+      const status = await new Promise((resolve, reject) => {
+        get({ host: '127.0.0.1', port, path: '/busy', agent: false }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode));
+        }).on('error', reject);
+      });
+      expect(status).toBe(503);
+      expect(sink.captureHttpFailure).toHaveBeenCalledTimes(1);
+      expect(seen).toBe('SELECT … FROM orders WHERE store_id = $1');
     } finally {
       await app.close();
     }

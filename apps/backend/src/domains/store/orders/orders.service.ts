@@ -1561,11 +1561,19 @@ export class OrdersService {
         // the users-relation predicates can only match orders of this store.
         OR: [
           { order_number: { contains: search, mode: 'insensitive' } },
-          { users: { first_name: { contains: search, mode: 'insensitive' } } },
-          { users: { last_name: { contains: search, mode: 'insensitive' } } },
-          { users: { email: { contains: search, mode: 'insensitive' } } },
-          { users: { legal_name: { contains: search, mode: 'insensitive' } } },
-          { users: { phone: { contains: search, mode: 'insensitive' } } },
+          // QUI-1439: un solo `users`. Con uno por campo la base unía la tabla
+          // de clientes cinco veces, y otra vez para contar.
+          {
+            users: {
+              OR: [
+                { first_name: { contains: search, mode: 'insensitive' } },
+                { last_name: { contains: search, mode: 'insensitive' } },
+                { email: { contains: search, mode: 'insensitive' } },
+                { legal_name: { contains: search, mode: 'insensitive' } },
+                { phone: { contains: search, mode: 'insensitive' } },
+              ],
+            },
+          },
           { customer_alias: { contains: search, mode: 'insensitive' } },
         ],
       }),
@@ -8573,70 +8581,40 @@ export class OrdersService {
   }
 
   async getStats(): Promise<OrderStatsDto> {
-    // Auto-scoped
-    const where: Prisma.ordersWhereInput = {};
+    // Auto-scoped. QUI-1439: una sola lectura por estado; antes eran cinco
+    // conteos y una suma que recorrían las mismas órdenes de la tienda.
+    const [byState, ordersGrowthRate] = await Promise.all([
+      this.prisma.orders.groupBy({
+        by: ['state'],
+        _count: { _all: true },
+        _sum: { grand_total: true },
+      }),
+      this.ordersMonthGrowth(),
+    ]);
+    const rowsOf = (...states: order_state_enum[]) =>
+      byState.filter((row) => states.includes(row.state));
+    const countOf = (...states: order_state_enum[]) =>
+      rowsOf(...states).reduce((total, row) => total + row._count._all, 0);
 
-    const [
-      totalOrders,
-      totalRevenue,
-      pendingOrders,
-      completedOrders,
-      cancelledOrders,
-      refundedOrders,
-      ordersGrowthRate,
-    ] =
-      await Promise.all([
-        this.prisma.orders.count({ where }),
-        this.prisma.orders.aggregate({
-          where: {
-            ...where,
-            state: {
-              in: ['shipped', 'delivered', 'finished'] as order_state_enum[],
-            },
-          },
-          _sum: { grand_total: true },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: {
-              in: [
-                'created',
-                'pending_payment',
-                'processing',
-              ] as order_state_enum[],
-            },
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: {
-              in: ['delivered', 'finished'] as order_state_enum[],
-            },
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: 'cancelled' as order_state_enum,
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: 'refunded' as order_state_enum,
-          },
-        }),
-        this.ordersMonthGrowth(),
-      ]);
-
+    const totalOrders = byState.reduce((total, row) => total + row._count._all, 0);
+    const pendingOrders = countOf('created', 'pending_payment', 'processing');
+    const completedOrders = countOf('delivered', 'finished');
+    const cancelledOrders = countOf('cancelled');
+    const refundedOrders = countOf('refunded');
+    const revenueRows = rowsOf('shipped', 'delivered', 'finished');
+    // Sin órdenes vendidas responde 0 (número), como antes.
+    const totalRevenue: any = revenueRows.length
+      ? revenueRows.reduce(
+          (total, row) => total.plus(row._sum.grand_total ?? 0),
+          new Prisma.Decimal(0),
+        )
+      : 0;
     const averageOrderValue =
-      totalOrders > 0 ? (totalRevenue._sum.grand_total || 0) / totalOrders : 0;
+      totalOrders > 0 ? totalRevenue / totalOrders : 0;
 
     return {
       total_orders: totalOrders,
-      total_revenue: totalRevenue._sum.grand_total || 0,
+      total_revenue: totalRevenue,
       pending_orders: pendingOrders,
       completed_orders: completedOrders,
       cancelled_orders: cancelledOrders,

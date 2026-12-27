@@ -67,6 +67,8 @@ src/common/ai-ingest/extraction/ai-extraction.log-context.spec.ts
 src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
+src/common/platform-alerts/platform-alert-policy.spec.ts
+src/common/platform-alerts/platform-alert.service.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
 src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
@@ -125,6 +127,7 @@ src/domains/store/accounts-payable/accounts-payable.late-withholding.spec.ts
 src/domains/store/accounts-payable/accounts-payable.schedules.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
+src/domains/store/accounts-receivable/jobs/credit-installment-reminders.job.spec.ts
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
 src/domains/store/ai-chat/ai-chat.batch-continuation.spec.ts
 src/domains/store/ai-chat/chat-turn-journal.spec.ts
@@ -248,6 +251,7 @@ src/domains/store/invoicing/invoicing.service.unclosed-residual.spec.ts
 src/domains/store/invoicing/one-shot-emission.service.spec.ts
 src/domains/store/invoicing/pos/pos-fiscal-emission.service.spec.ts
 src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
+src/domains/store/invoicing/providers/fiscal-production-readiness.service.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
 src/domains/store/invoicing/utils/cross-tenant-numbering-guard.util.spec.ts
@@ -271,6 +275,7 @@ src/domains/store/membership-plans/utils/plan-charge.util.spec.ts
 src/domains/store/memberships/member-bulk-scanner.controller.spec.ts
 src/domains/store/memberships/memberships.renew-tax.spec.ts
 src/domains/store/menus/menus.service.spec.ts
+src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
 src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
@@ -330,6 +335,7 @@ src/domains/store/orders/shared/order-arithmetic.guard.spec.ts
 src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
+src/domains/store/orders/utils/pos-order-number.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
 src/domains/store/payment-validation/ai/adapters/payment-classifier.adapter.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-orchestrator.service.spec.ts
@@ -422,6 +428,7 @@ src/domains/store/reservations/providers/providers.service.spec.ts
 src/domains/store/reservations/rental-prepay/rental-prepay.service.spec.ts
 src/domains/store/reservations/reservation-deposits.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
+src/domains/store/scheduled-orders/jobs/scheduled-order-reminders.job.spec.ts
 src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
@@ -544,6 +551,9 @@ src/email/email.service.spec.ts
 src/email/outbound-log/delivery-reason.spec.ts
 src/email/outbound-log/email-send-sites.audit.spec.ts
 src/email/outbound-log/outbound-email-recorder.service.spec.ts
+src/jobs/booking-proximity.job.spec.ts
+src/jobs/booking-reminders.job.spec.ts
+src/jobs/membership-aforo.job.spec.ts
 src/jobs/ap-aging-update.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts
