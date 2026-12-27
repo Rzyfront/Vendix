@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {
   asIntegerRatio,
   toStockUnitsByFactor,
@@ -3004,7 +3005,7 @@ export class PosCartModalComponent {
       await this.ticketPrint.printTicket(currentState);
     } catch (error) {
       console.error('Error al imprimir el ticket:', error);
-      this.toastService.error('No se pudo imprimir el ticket');
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el ticket'));
     } finally {
       this.ticketPrinting.set(false);
     }

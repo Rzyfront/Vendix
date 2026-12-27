@@ -558,6 +558,7 @@ describe('ServiceStationsService — defaults y múltiplo del bloque (S7-h, S7-f
       data_collection_templates: { findFirst: jest.fn().mockResolvedValue({ id: 5, station_type: 'cava' }) },
       service_station_services: { findMany: jest.fn().mockResolvedValue([]) },
       service_station_providers: { findMany: jest.fn().mockResolvedValue([]) },
+      service_station_rate_windows: { count: jest.fn().mockResolvedValue(1) },
       $transaction: jest.fn(async (cb: any) => cb(tx)),
     };
     service = new ServiceStationsService(prisma as unknown as StorePrismaService, { assertCategoryAssignable: jest.fn() } as any);
@@ -617,7 +618,9 @@ describe('ServiceStationsService — defaults y múltiplo del bloque (S7-h, S7-f
     prisma.service_station_services.findMany.mockResolvedValue([
       { product: { service_duration_minutes: 45, rental_pricing_mode: 'station_rate' } },
     ]);
-    await run(() => service.update(2, { name: 'Sala 1b', rental_block_minutes: 30 } as any));
+    const saved = await run(() => service.update(2, { name: 'Sala 1b', rental_block_minutes: 30 } as any));
+    // QUI-1413: the form warns that some hours have another price.
+    expect(saved.has_rate_windows).toBe(true);
     const blockChecks = prisma.service_station_services.findMany.mock.calls.filter((c: any[]) => c[0]?.where?.product);
     expect(blockChecks).toHaveLength(0);
     expect(prisma.service_stations.updateMany).toHaveBeenCalled();

@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { validateRateWindows } from '../../../../common/utils/rate-window.util';
 import { SetStationRateWindowsDto } from '../dto/station-rates.dto';
+import { withStationOfferLock } from '../booking-offer/station-offer-lock.util';
 
 @Injectable()
 export class RateWindowsService {
@@ -14,12 +15,23 @@ export class RateWindowsService {
     return store_id;
   }
 
+  /** Equal stations sell the same service (QUI-1413), so their special hours are the same too. */
+  private async stationsSharing(stationId: number, bookingProductId: number | null | undefined): Promise<number[]> {
+    if (!bookingProductId) return [stationId];
+    const mates = await this.prisma.service_stations.findMany({
+      where: { store_id: this.storeId, booking_product_id: bookingProductId, id: { not: stationId } },
+      select: { id: true },
+    });
+    return [stationId, ...mates.map((mate) => mate.id)];
+  }
+
   private async assertStation(stationId: number) {
     const station = await this.prisma.service_stations.findFirst({
       where: { id: stationId, store_id: this.storeId },
-      select: { id: true },
+      select: { id: true, booking_product_id: true },
     });
     if (!station) throw new NotFoundException('Estación no encontrada');
+    return station;
   }
 
   async getRateWindows(stationId: number) {
@@ -74,10 +86,19 @@ export class RateWindowsService {
         }),
       );
     }
-    await this.prisma.$transaction(async (tx: any) => {
-      await tx.service_station_rate_windows.deleteMany({ where: { store_id: storeId, station_id: stationId } });
-      if (rows.length) await tx.service_station_rate_windows.createMany({ data: rows });
-    });
+    const save = async () => {
+      // Read inside the turn: another save may have just grouped this station.
+      const { booking_product_id } = await this.assertStation(stationId);
+      const stationIds = await this.stationsSharing(stationId, booking_product_id);
+      await this.prisma.$transaction(async (tx: any) => {
+        for (const station_id of stationIds) {
+          await tx.service_station_rate_windows.deleteMany({ where: { store_id: storeId, station_id } });
+          if (rows.length) await tx.service_station_rate_windows.createMany({ data: rows.map((row) => ({ ...row, station_id })) });
+        }
+      });
+    };
+    // A station joining the group at the same time copies these windows: one save at a time.
+    await withStationOfferLock(this.prisma, storeId, save);
     return this.getRateWindows(stationId);
   }
 }

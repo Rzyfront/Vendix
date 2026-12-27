@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { ProviderNamePipe } from '../../../../../../shared/pipes/provider-name/provider-name.pipe';
 import {
   isReplacementNote,
@@ -6642,10 +6643,19 @@ export class OrderDetailsPageComponent {
       await this.documentPrintService.printGatewayHtml(
         ticket.html,
         ticket.copies ?? 1,
+        {
+          direct: {
+            document: 'refund_ticket',
+            documentId: refund.id,
+            orderId: refund.order_id,
+            title: `Reembolso #${refund.id}`,
+            geometry: ticket.geometry,
+          },
+        },
       );
     } catch (err) {
       console.error('Error printing refund ticket:', err);
-      this.toastService.error('No se pudo imprimir el tiquete del reembolso.');
+      this.toastService.error(printFailureMessage(err, 'No se pudo imprimir el tiquete del reembolso.'));
     } finally {
       this.printingRefundId.set(null);
     }
@@ -6839,7 +6849,7 @@ export class OrderDetailsPageComponent {
       await this.ticketService.printOrderTicket(orderData.id);
     } catch (err) {
       console.error('Error generating ticket:', err);
-      this.toastService.error('Error al generar el ticket');
+      this.toastService.error(printFailureMessage(err, 'Error al generar el ticket'));
     }
   }
 
@@ -6868,7 +6878,7 @@ export class OrderDetailsPageComponent {
       );
     } catch (err) {
       console.error('[QUI-764b] Error al imprimir tiquete de despacho:', err);
-      this.toastService.error('No se pudo imprimir el tiquete de despacho');
+      this.toastService.error(printFailureMessage(err, 'No se pudo imprimir el tiquete de despacho'));
     }
   }
 
