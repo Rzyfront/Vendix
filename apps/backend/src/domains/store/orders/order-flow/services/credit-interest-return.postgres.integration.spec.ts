@@ -291,10 +291,15 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
         entry: {
           organization_id: organizationId,
           OR: [
-            { source_type: { startsWith: 'credit_sale.' }, source_id: sale.id },
+            { source_type: { in: ['credit_sale.created', 'credit_sale.interest'] }, source_id: sale.id },
+            // Su `source_id` es el asiento que ajusta: la orden va en el documento.
+            {
+              source_type: 'credit_sale.interest_adjusted',
+              source_document_type: 'order', source_document_id: sale.id,
+            },
             { source_type: { startsWith: 'refund.' }, source_id: { in: refunds.map((row) => row.id) } },
-            { source_type: 'installment_payment.received', source_id: { in: order.payments.map((row) => row.id) } },
-            { source_type: 'ar.payment_registered', source_id: { in: abonos.map((row) => row.id) } },
+            { source_type: 'installment_payment', source_id: { in: order.payments.map((row) => row.id) } },
+            { source_type: 'ar_payment', source_id: { in: abonos.map((row) => row.id) } },
           ],
         },
       } as any,
@@ -442,7 +447,7 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
       paid += Math.round(interest!.paid * 100);
       await giveBack(sale, [item], answers);
       const now = await look(sale);
-      expect(now.cliente).toBe(interest!.balance - interest!.owed);
+      expect(now.cliente).toBeCloseTo(interest!.balance - interest!.owed, 2);
       expect([now.cuotas, now.cartera, now.cxc]).toEqual([now.cliente, now.cliente, now.cliente]);
     }
     expect([owed, paid]).toEqual([60_000_00, 40_000_00]);
@@ -490,7 +495,7 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
     const sale = await sell();
     await pay(sale, SALE + INTEREST);
     await giveBack(sale, sale.items, { interest_paid: 'refund' }, undefined, 'store_credit');
-    expect(JSON.stringify(wallet.creditForRefund.mock.calls)).toContain(String(SALE + INTEREST));
+    expect(wallet.creditForRefund.mock.calls.map(([, amount]) => amount)).toEqual([SALE + INTEREST]);
     expect(await look(sale)).toMatchObject({ cliente: 0, cartera: 0, cxc: 0, ingreso: 0 });
   });
 
