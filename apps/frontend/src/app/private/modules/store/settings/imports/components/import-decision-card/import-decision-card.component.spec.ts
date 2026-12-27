@@ -263,14 +263,14 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
   describe('cuadre de apertura (D16)', () => {
     const plug = (code: string, label: string) => ({ value: `plug:${code}:1000.00:credit`, label: `Cuadrar contra ${label}` });
     let found: { id: number; code: string; name: string };
-    let asked: { prefixes?: string[] }[];
+    let asked: { codePrefixes?: string[] }[];
     const openPlug = (accounts: ImportDecisionView['options']): HTMLElement => {
       asked = [];
-      const search = (_term: string, options: { prefixes?: string[] }) => {
+      const search = (_term: string, options: { codePrefixes?: string[] }) => {
         asked.push(options);
         return of({ items: [{ ...found, account_type: 'equity', accepts_entries: true }], total: 1, hasMore: false });
       };
-      TestBed.overrideProvider(ChartAccountLookupService, { useValue: { search } });
+      TestBed.overrideProvider(ChartAccountLookupService, { useValue: { search, firstPage: (options: { codePrefixes?: string[] }) => search('', options) } });
       return show({
         kind: 'opening_plug',
         impact: 'high',
@@ -301,7 +301,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       mark(el, 0);
       expect(el.querySelector('app-account-select')!.textContent).toContain('E-1');
       await pick(el);
-      expect(asked[0].prefixes).toContain('E-7');
+      expect(asked[0].codePrefixes).toContain('E-7');
       button(el, 'Guardar decisión').click();
       expect(answers).toEqual([{ value: 'plug:E-7:1000.00:credit' }]);
     });

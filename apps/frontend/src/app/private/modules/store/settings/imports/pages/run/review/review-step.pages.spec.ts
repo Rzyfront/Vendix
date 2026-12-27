@@ -563,16 +563,16 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         invoice({ table_id, handoff_url, target: target as ImportReviewTable['target'], movement: 'document_lines', delivery: 'assistant', document_header: undefined });
       await open({
         can_confirm: false,
-        tables: [lines('10', '/compra', 'purchase_orders'), lines('11', '/remision', 'dispatch_notes')],
+        tables: [lines('10', '/admin/compra', 'purchase_orders'), lines('11', '/admin/remision', 'dispatch_notes')],
         sources: [invoicePdf],
       });
       const go = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
       await press(primary());
-      expect(go.calls.mostRecent().args[0]).toBe('/compra');
+      expect(go.calls.mostRecent().args[0]).toBe('/admin/compra');
       fixture.componentInstance.showTable('11');
       await answerReads();
       await press(primary());
-      expect(go.calls.mostRecent().args[0]).toBe('/remision');
+      expect(go.calls.mostRecent().args[0]).toBe('/admin/remision');
     });
 
     it('con productos además de las líneas, las líneas no se suman a «Cargar»', async () => {
@@ -813,7 +813,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(asked).toHaveBeenCalledOnceWith('load');
     });
 
-    it('una fila en blanco no es algo escrito: avisa, y «Escribir a mano» usa esa fila en vez de agregar otra', async () => {
+    it('una fila en blanco no es algo escrito: avisa, y «Escribirla» usa esa fila en vez de agregar otra', async () => {
       const manual = importTableFixture({
         table_id: '20', extracted_by: 'manual', locator: 'pág. 2', unwritten: true, counts: importCountsFixture({ total: 1, error: 1 }),
       });
@@ -821,7 +821,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       await open({ sources: [invoicePdf], tables: [importTableFixture(), manual] });
       const zone = strip('manual:20')!;
       expect(flat(zone)).toContain('Todavía no escribiste nada de la pág. 2');
-      await press(byText('Escribir a mano', zone));
+      await press(byText('Escribirla', zone));
       await answerReads();
       http.expectNone((req) => req.method !== 'GET');
       expect(fixture.componentInstance.review.table()?.table_id).toBe('20');
@@ -880,7 +880,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         issues: [{ field: 'account_code', code: 'account_missing', message: `La cuenta X-${n} no existe`, severity: 'error' }],
       }),
     );
-    await open({ tables: [importTableFixture({ target: 'opening_balances', movement: 'opening_balance', counts: importCountsFixture({ total: 3, create: 1, error: 2 }) })] });
+    server.counts = { '*': 60, account_code: 40 };
+    await open({ tables: [importTableFixture({ target: 'opening_balances', movement: 'opening_balance', counts: importCountsFixture({ total: 61, create: 1, error: 60 }) })] });
     await press(el().querySelector<HTMLButtonElement>('[data-filter="error"]')!);
     await answerReads();
     const groups = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li')).map(flat);
@@ -889,7 +890,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     expect(groups[0]).toContain('Elegir cuenta');
     expect(groups[0]).toContain('Crear en el PUC');
     const [first] = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li'));
-    byText('Excluir', first)!.click();
+    // Cuenta las de esa cuenta en todas las páginas, no solo las que se ven.
+    byText('Excluir estas 40 filas', first)!.click();
     const out = await accept('PATCH', '/tables/10/rows/bulk');
     expect(out.request.body).toEqual({
       revision: 5,
