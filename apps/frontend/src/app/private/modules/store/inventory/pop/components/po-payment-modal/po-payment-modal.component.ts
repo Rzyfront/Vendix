@@ -173,6 +173,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
         <app-purchase-withholding-notice
           [sourceId]="order()?.id ?? null"
           [balance]="remaining()"
+          [payment]="amountValue()"
           [advance]="activeView() === 'plan'"
         />
       }

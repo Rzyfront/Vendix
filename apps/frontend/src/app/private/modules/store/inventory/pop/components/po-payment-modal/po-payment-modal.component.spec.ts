@@ -801,7 +801,7 @@ describe('PoPaymentModalComponent — pago por cuota (QUI-714)', () => {
           provide: WithholdingTaxService,
           useValue: {
             getPurchaseNotice: () =>
-              of({ status: 'none', amount: 0, paid_on_document: 0, paid_on_order: 0, purchase_balance: 0, payment_deductions: [], has_adjustments: false, only_withholding_left: false }),
+              of({ status: 'late', amount: 200, paid_on_document: 0, paid_on_order: 0, purchase_balance: 0, payment_deductions: [{ amount: 50, own: false }, { amount: 200, own: true }], has_adjustments: false, only_withholding_left: false }),
           },
         },
         { provide: AiScanJobService, useValue: aiScanJobsStub },
@@ -858,6 +858,16 @@ describe('PoPaymentModalComponent — pago por cuota (QUI-714)', () => {
     expect(submitAndCaptureBody().allocations).toEqual([
       { payment_schedule_id: 12, amount: 150 },
     ]);
+  });
+
+  it('QUI-1422: el aviso de retención calcula con la cuota, no con todo el saldo', () => {
+    open({ presetScheduleId: 12, presetAmount: 150, presetDate: '2026-10-20' });
+    fixture.detectChanges();
+
+    const notice = text('[data-testid="purchase-withholding-notice"]');
+    expect(notice).toContain('si registras $150.00, se descuentan $50.00 en total y salen $100.00');
+    expect(notice).not.toContain('se descuenta sola');
+    expect(component.amountValue()).toBe(150);
   });
 
   it('abono parcial: un monto menor al saldo abona la cuota sin darla por pagada', () => {

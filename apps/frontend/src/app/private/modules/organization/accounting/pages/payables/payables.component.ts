@@ -364,6 +364,7 @@ import { NO_SUPPLIER_NAME, installmentRemaining } from '../../../../store/accoun
                 [source]="payableData.source_type"
                 [sourceId]="payableData.source_id"
                 [balance]="payableData.balance"
+                [payment]="paymentAmount()"
                 [load]="loadPurchaseNotice"
               />
             }
@@ -481,6 +482,11 @@ export class OrgPayablesComponent {
     reference: [''],
     bank_export_ref: [''],
     notes: [''],
+  });
+
+  /** Monto escrito: el aviso de retención dice lo que descuenta ese pago. */
+  readonly paymentAmount = toSignal(this.payment_form.controls.amount.valueChanges, {
+    initialValue: null,
   });
 
   private readonly payment_status = toSignal(this.payment_form.statusChanges, {

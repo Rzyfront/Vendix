@@ -49,10 +49,11 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
       .querySelector('[data-testid="purchase-withholding-notice"]')
       ?.textContent.trim() ?? '';
 
-  const render = async (balance: number | string = 2380000) => {
+  const render = async (balance: number | string = 2380000, payment: number | null = null) => {
     const fixture = TestBed.createComponent(PurchaseWithholdingNoticeComponent);
     fixture.componentRef.setInput('sourceId', 3);
     fixture.componentRef.setInput('balance', balance);
+    fixture.componentRef.setInput('payment', payment);
     await fixture.whenStable();
     return fixture;
   };
@@ -141,6 +142,63 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
       get.and.returnValue(of(settled));
       expect(text(await render(107000))).toContain('se descuentan $50000 en total y salen $57000');
     }
+  });
+
+  it('al pagar una cuota: calcula con el monto escrito, no con todo el saldo', async () => {
+    const own = { amount: 107000, own: true };
+    const other = { amount: 50000, own: false };
+    get.and.returnValue(of(notice({ status: 'late', payment_deductions: [other, own] })));
+    const fixture = await render(2380000, 100000);
+    expect(text(fixture)).toContain('retención pendiente de $107000 que este pago no alcanza a descontar');
+    expect(text(fixture)).toContain('Se descuenta en un pago posterior que la cubra');
+    expect(text(fixture)).toContain('si registras $100000, se descuentan $50000 en total y salen $50000');
+    expect(text(fixture)).not.toContain('se descuenta sola');
+    // Cambia al escribir; sin un monto válido vuelve al saldo.
+    fixture.componentRef.setInput('payment', 200000);
+    await fixture.whenStable();
+    expect(text(fixture)).toContain('se descuentan $157000 en total y salen $43000');
+    fixture.componentRef.setInput('payment', 0);
+    await fixture.whenStable();
+    expect(text(fixture)).toContain('se descuentan $157000 en total y salen $2223000');
+
+    // Solo la propia: la cuota no la cubre y al proveedor se le entrega completa.
+    get.and.returnValue(of(notice({ status: 'late', payment_deductions: [own] })));
+    const quota = text(await render(2380000, 100000));
+    expect(quota).toContain('no alcanza a descontar');
+    expect(quota).toContain('Entrégale al proveedor el mismo valor que registres');
+    expect(quota).not.toContain('se descuenta sola');
+    // Lo que queda después tampoco la cubriría.
+    expect(text(await render(150000, 100000))).toContain('confirma con tu contador');
+
+    // Practicada: lo sugerido sigue siendo del saldo completo.
+    get.and.returnValue(of(notice({ payment_deductions: [other] })));
+    const practiced = text(await render(2380000, 100000));
+    expect(practiced).toContain('Del saldo completo, registra un pago de $2273000');
+    expect(practiced).toContain('si registras $100000, se descuentan $50000 en total y salen $50000');
+    // Una cuota que no descuenta la aplazada no convierte ese pago en entrega completa.
+    const small = text(await render(2380000, 40000));
+    expect(small).toContain('si registras $2273000, se descuentan $50000 en total y salen $2223000');
+    expect(small).not.toContain('págale');
+  });
+
+  it('cuando el pago no alcanza para todas, solo anuncia las que descuenta', async () => {
+    const own = { amount: 107000, own: true };
+    const other = { amount: 50000, own: false };
+    // La propia es más antigua: para la aplazada ya no queda.
+    get.and.returnValue(of(notice({ status: 'late', payment_deductions: [own, other] })));
+    const message = text(await render(120000));
+    expect(message).toContain('se descuenta sola la retención pendiente de esta compra: $107000');
+    expect(message).toContain('Entrégale al proveedor el monto del pago menos ese valor');
+    expect(message).not.toContain('aplazadas');
+
+    // De dos aplazadas solo cabe una.
+    get.and.returnValue(
+      of(notice({ status: 'none', payment_deductions: [other, { amount: 80000, own: false }] })),
+    );
+    expect(text(await render(100000))).toContain(
+      'también descuenta las que alcanza a cubrir: si registras $100000, se descuentan $50000 en total y salen $50000',
+    );
+    expect(text(await render(500000))).toContain('que el pago también descuenta: si registras $500000');
   });
 
   it('abono del plan: no promete descuentos que el abono no hace', async () => {
@@ -242,6 +300,15 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     expect(get).toHaveBeenCalledOnceWith('purchase_order', 3);
     expect(text(purchase)).toContain('págale $2273000 al proveedor');
     expect(purchase.componentInstance.form.value.amount).toBe(2380000);
+
+    // El aviso sigue el monto escrito.
+    get.and.returnValue(
+      of(notice({ status: 'none', payment_deductions: [{ amount: 50000, own: false }] })),
+    );
+    const typed = await open('purchase_order');
+    typed.componentInstance.form.controls.amount.setValue(100000);
+    await typed.whenStable();
+    expect(text(typed)).toContain('si registras $100000, se descuentan $50000 en total y salen $50000');
 
     // La del documento soporte ya viene neta, pero no descuenta lo pagado en la orden.
     get.calls.reset();

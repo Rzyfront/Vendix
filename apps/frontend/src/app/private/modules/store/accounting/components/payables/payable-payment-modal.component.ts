@@ -1,5 +1,5 @@
 import {Component, input, output, model, signal, OnChanges, SimpleChanges, inject, DestroyRef} from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 
@@ -66,6 +66,7 @@ import {
               [source]="payableData.source_type"
               [sourceId]="payableData.source_id"
               [balance]="payableData.balance"
+              [payment]="paymentAmount()"
             />
           }
 
@@ -162,6 +163,9 @@ export class PayablePaymentModalComponent implements OnChanges {
     bank_export_ref: [''],
     notes: [''],
   });
+
+  /** Monto escrito: el aviso de retención dice lo que descuenta ese pago. */
+  readonly paymentAmount = toSignal(this.form.controls.amount.valueChanges, { initialValue: null });
 
   get formatted_balance(): string {
     const pay = this.payable();

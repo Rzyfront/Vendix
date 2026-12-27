@@ -111,6 +111,10 @@ describe('OrgPayablesComponent — aviso de retención al pagar', () => {
     });
     await fixture.whenStable();
     expect(notice()).toContain('se descuentan $50000 en total y salen $2330000');
+    // Con otro monto, el aviso dice lo que descuenta ese pago.
+    fixture.componentInstance.payment_form.controls.amount.setValue(100000);
+    await fixture.whenStable();
+    expect(notice()).toContain('si registras $100000, se descuentan $50000 en total y salen $50000');
   });
 
   it('la del documento soporte avisa lo ya pagado en la orden', async () => {

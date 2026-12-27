@@ -64,6 +64,8 @@ export class PurchaseWithholdingNoticeComponent {
   );
   /** Saldo que propone la ventana; no trae descontada la retención. */
   readonly balance = input<number | string>(0);
+  /** Monto escrito en la ventana: una cuota o un abono descuentan distinto que todo el saldo. */
+  readonly payment = input<number | string | null>(null);
   /** El abono de «Configurar plan»: el servidor no le descuenta ninguna retención. */
   readonly advance = input(false);
 
@@ -100,7 +102,7 @@ export class PurchaseWithholdingNoticeComponent {
         if (notice.only_withholding_left) {
           return `Retención estimada de toda la compra: ${money(notice.amount)}. De esta compra, lo que queda corresponde a esa retención, no al proveedor. ${PURCHASE_WITHHOLDING_WHERE}${this.settledDeferredText(notice, money)}`;
         }
-        return `Retención estimada de toda la compra: ${money(notice.amount)}. ${this.payingLabel()} no la descuenta. ${PURCHASE_WITHHOLDING_WHERE}${this.deferredText(notice, this.proposed(), money)}`;
+        return `Retención estimada de toda la compra: ${money(notice.amount)}. ${this.payingLabel()} no la descuenta. ${PURCHASE_WITHHOLDING_WHERE}${this.deferredText(notice, this.paying(), money)}`;
       case 'practiced':
         return this.practicedText(notice, money);
       case 'late':
@@ -110,15 +112,15 @@ export class PurchaseWithholdingNoticeComponent {
       case 'paid_on_order':
         return `Por esta misma compra ya se pagaron ${money(notice.amount)} en la orden de compra. Esta cuenta no los descuenta: réstalos para no pagarle dos veces al proveedor.`;
       case 'paid_on_document':
-        return `Por esta misma compra ya se pagaron ${money(notice.amount)} en la cuenta del documento soporte. Este saldo no los descuenta: réstalos para no pagarle dos veces al proveedor.${this.deferredText(notice, this.proposed(), money)}`;
+        return `Por esta misma compra ya se pagaron ${money(notice.amount)} en la cuenta del documento soporte. Este saldo no los descuenta: réstalos para no pagarle dos veces al proveedor.${this.deferredText(notice, this.paying(), money)}`;
       case 'unknown':
         if (this.source() === 'support_document') {
           return 'No pudimos confirmar si esta compra ya se pagó en la orden de compra. Revísala antes de pagar.';
         }
-        return `No pudimos confirmar la retención de esta compra. Revísala antes de pagar.${this.deferredText(notice, this.proposed(), money)}`;
+        return `No pudimos confirmar la retención de esta compra. Revísala antes de pagar.${this.deferredText(notice, this.paying(), money)}`;
       default:
         // Sin nada propio por avisar, el pago igual descuenta las aplazadas.
-        return this.deferredText(notice, this.proposed(), money).trim() || null;
+        return this.deferredText(notice, this.paying(), money).trim() || null;
     }
   });
 
@@ -128,7 +130,7 @@ export class PurchaseWithholdingNoticeComponent {
     money: (value: number) => string,
   ): string {
     const { amount, paid_on_document } = notice;
-    const deferred = this.deferredText(notice, this.proposed(), money);
+    const deferred = this.deferredText(notice, this.paying(), money);
     const paid =
       paid_on_document > 0
         ? ` Además, ya se pagaron ${money(paid_on_document)} en la cuenta del documento soporte y este saldo no los descuenta: réstalos para no pagarle dos veces al proveedor.`
@@ -143,14 +145,22 @@ export class PurchaseWithholdingNoticeComponent {
     if (amount <= 0) {
       return `Esta compra tiene una retención pendiente que todavía no se puede calcular porque falta la UVT del año. Este pago no la descuenta: confirma con tu contador antes de pagar.${deferred}${paid}`;
     }
-    if (this.proposed() < amount) {
+    const balance = this.proposed();
+    const payment = this.paying();
+    if (balance < amount) {
       return `Esta compra tiene una retención pendiente de ${money(amount)}, mayor que el saldo. Este pago no la descuenta: confirma con tu contador antes de pagar.${deferred}${paid}`;
     }
+    if (payment < amount || (deferred && !this.deductionOf(notice, payment).own)) {
+      const pending = `Esta compra tiene una retención pendiente de ${money(amount)} que este pago no alcanza a descontar`;
+      // Lo que queda después de este pago todavía puede cubrirla.
+      if (round2(balance - payment) < amount) {
+        return `${pending}: confirma con tu contador antes de pagar.${deferred}${paid}`;
+      }
+      const same = deferred ? '' : ' Entrégale al proveedor el mismo valor que registres.';
+      return `${pending}. Se descuenta en un pago posterior que la cubra.${same}${deferred}${paid}`;
+    }
     if (deferred) {
-      const own = this.deductionOf(notice, this.proposed()).own;
-      return own
-        ? `Al registrar el pago se descuenta sola la retención pendiente de esta compra: ${money(amount)}.${deferred}${paid}`
-        : `Esta compra tiene una retención pendiente de ${money(amount)} que este pago no alcanza a descontar: confirma con tu contador antes de pagar.${deferred}${paid}`;
+      return `Al registrar el pago se descuenta sola la retención pendiente de esta compra: ${money(amount)}.${deferred}${paid}`;
     }
     return `Al registrar el pago se descuenta sola la retención pendiente de esta compra: ${money(amount)}. Entrégale al proveedor el monto del pago menos ese valor. Si pagas menos de ${money(amount)}, no se descuenta.${paid}`;
   }
@@ -163,19 +173,27 @@ export class PurchaseWithholdingNoticeComponent {
     return Number(this.balance()) || 0;
   }
 
+  /** Lo que se va a registrar. Sin un monto válido, el saldo que propone la ventana. */
+  private paying(): number {
+    const payment = Number(this.payment()) || 0;
+    return payment > 0 ? Math.min(payment, this.proposed()) : this.proposed();
+  }
+
   /** Lo que descuenta un pago de `payment`: mismo orden y tope que el servidor. */
   private deductionOf(
     { payment_deductions }: PurchaseWithholdingNotice,
     payment: number,
-  ): { total: number; own: boolean } {
+  ): { total: number; own: boolean; deferred: number } {
     let available = round2(payment);
     let own = false;
+    let deferred = 0;
     for (const deduction of payment_deductions) {
       if (deduction.amount > available + 0.005) continue;
       available = round2(available - deduction.amount);
-      own ||= deduction.own;
+      if (deduction.own) own = true;
+      else deferred++;
     }
-    return { total: round2(payment - available), own };
+    return { total: round2(payment - available), own, deferred };
   }
 
   /**
@@ -192,10 +210,14 @@ export class PurchaseWithholdingNoticeComponent {
         ? ' Este proveedor tiene retenciones aplazadas de otras compras. Este abono no las descuenta: entrégale al proveedor el mismo valor que registres.'
         : '';
     }
-    // Una que no cabe en el pago tampoco cabe en uno menor.
-    if (!notice.payment_deductions.some((d) => !d.own && d.amount <= payment + 0.005)) return '';
-    const { total } = this.deductionOf(notice, payment);
-    return ` Este proveedor tiene retenciones aplazadas de otras compras que el pago también descuenta: si registras ${money(payment)}, se descuentan ${money(total)} en total y salen ${money(round2(payment - total))}. Con otro monto puede cambiar.`;
+    // Solo las que alcanza a cubrir lo que queda después de las anteriores.
+    const { total, deferred } = this.deductionOf(notice, payment);
+    if (deferred === 0) return '';
+    const all = deferred === notice.payment_deductions.filter((d) => !d.own).length;
+    const which = all
+      ? 'que el pago también descuenta'
+      : 'y el pago también descuenta las que alcanza a cubrir';
+    return ` Este proveedor tiene retenciones aplazadas de otras compras ${which}: si registras ${money(payment)}, se descuentan ${money(total)} en total y salen ${money(round2(payment - total))}. Con otro monto puede cambiar.`;
   }
 
   /** Al proveedor ya no se le debe: el abono no descuenta nada y no hay qué entregar. */
@@ -203,7 +225,7 @@ export class PurchaseWithholdingNoticeComponent {
     notice: PurchaseWithholdingNotice,
     money: (value: number) => string,
   ): string {
-    return this.advance() ? '' : this.deferredText(notice, this.proposed(), money);
+    return this.advance() ? '' : this.deferredText(notice, this.paying(), money);
   }
 
   /** El pago del documento soporte nunca descuenta la tardía; el de la orden sí. */
@@ -236,7 +258,7 @@ export class PurchaseWithholdingNoticeComponent {
     }
     if (notice.has_adjustments) {
       parts.push('Tiene notas de ajuste: confirma con tu contador cuánto falta pagarle al proveedor.');
-      parts.push(this.deferredText(notice, this.proposed(), money).trim());
+      parts.push(this.deferredText(notice, this.paying(), money).trim());
     } else {
       // Con recepción parcial la cuenta trae solo lo recibido y la retención es
       // de toda la compra: se dice lo que falta de la compra, no de este saldo.
@@ -253,10 +275,14 @@ export class PurchaseWithholdingNoticeComponent {
       } else if (partial) {
         parts.push(
           `La retención es de toda la compra y este saldo es solo de una parte: por la compra completa faltan ${money(left)} para el proveedor.`,
-          this.deferredText(notice, Math.min(balance, left), money).trim(),
+          this.deferredText(notice, Math.min(this.paying(), left), money).trim(),
         );
       } else {
-        const deferred = this.deferredText(notice, left, money).trim();
+        // Si el monto escrito no descuenta aplazadas, se dice lo del pago sugerido.
+        const deferred = (
+          this.deferredText(notice, Math.min(this.paying(), left), money) ||
+          this.deferredText(notice, left, money)
+        ).trim();
         parts.push(
           deferred && !this.advance()
             ? `Del saldo completo, registra un pago de ${money(left)}. ${deferred}`
