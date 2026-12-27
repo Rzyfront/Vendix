@@ -1,7 +1,7 @@
 import { signal, type EnvironmentProviders, type Provider, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
@@ -841,6 +841,8 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
   const summary = () => service.getCurrentState().summary;
 
   const getExhaustedPromotions = jasmine.createSpy('getExhaustedPromotions');
+  const validateCoupon = jasmine.createSpy('validateCoupon');
+  const warning = jasmine.createSpy('warning');
 
   function setup(activePromo: unknown): void {
     localStorage.removeItem('vendix_pos_cart_1');
@@ -850,7 +852,8 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
         ...cartProviders(null),
         PosCartService,
         PriceResolverService,
-        { provide: PosApiService, useValue: loose({ getActivePromotions: () => of([activePromo]), getExhaustedPromotions }) },
+        { provide: ToastService, useValue: loose({ warning }) },
+        { provide: PosApiService, useValue: loose({ getActivePromotions: () => of([activePromo]), getExhaustedPromotions, validateCoupon }) },
         { provide: PosProductService, useValue: loose({}) },
         { provide: PosStationBookingService, useValue: loose({}) },
         {
@@ -924,6 +927,59 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
     service.setCustomer(null).subscribe();
     TestBed.tick();
     expect(summary().total).toBe(39700);
+  });
+
+  describe('QUI-1404: cupón del 10 % puesto antes de elegir al cliente que agotó la promoción', () => {
+    const tenPercent = (_code: string, base: number) =>
+      of({ data: {
+        valid: true, kind: 'coupon', coupon_id: 9, coupon_code: 'DIEZ',
+        discount_type: 'PERCENTAGE', discount_value: 10, discount_amount: Math.round(base * 10) / 100,
+      } });
+    const chooseAna = () => {
+      service.setCustomer({ id: 99, first_name: 'Ana' } as any).subscribe();
+      TestBed.tick();
+      TestBed.tick();
+    };
+
+    beforeEach(() => {
+      validateCoupon.calls.reset();
+      warning.calls.reset();
+      validateCoupon.and.callFake(tenPercent);
+      getExhaustedPromotions.and.returnValue(of({ data: [5] }));
+      setup({
+        ...promo, type: 'percentage', value: 10, promotion_products: [{ product_id: 1 }], per_customer_limit: 1,
+      });
+      service.validateDiscountCode('DIEZ').subscribe((v) => service.applyCouponDiscount(v));
+      TestBed.tick();
+      expect(summary().total).toBe(33417);
+      expect(validateCoupon).toHaveBeenCalledTimes(1);
+    });
+
+    it('el cupón se recalcula: $36.630, lo mismo que se cobra', () => {
+      chooseAna();
+      expect(validateCoupon).toHaveBeenCalledTimes(2);
+      expect(validateCoupon.calls.mostRecent().args.slice(0, 3)).toEqual(['DIEZ', 40700, 99]);
+      expect(summary().total).toBe(36630);
+      expect(warning).not.toHaveBeenCalled();
+    });
+
+    it('si el cupón ya no se puede usar, sale y se avisa', () => {
+      validateCoupon.and.returnValue(throwError(() => ({ error: { message: 'Cupón agotado' } })));
+      chooseAna();
+      expect(service.getAppliedCoupon()).toBeNull();
+      expect(summary().total).toBe(40700);
+      expect(warning).toHaveBeenCalledOnceWith('Se quitó el código "DIEZ": Cupón agotado');
+    });
+
+    it('si el cajero lo quitó mientras se validaba, no vuelve', () => {
+      const reply = new Subject<any>();
+      validateCoupon.and.returnValue(reply);
+      chooseAna();
+      service.removeCoupon();
+      tenPercent('DIEZ', 40700).subscribe((response) => reply.next(response));
+      expect(service.getAppliedCoupon()).toBeNull();
+      expect(summary().total).toBe(40700);
+    });
   });
 
   it('editar el precio recalcula la promoción en porcentaje', () => {

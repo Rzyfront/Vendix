@@ -52,7 +52,6 @@ import { PosScaleService } from '../services/pos-scale.service';
 import { BookingSchedulerModalComponent } from '../../../../../shared/components/booking-scheduler-modal/booking-scheduler-modal.component';
 import { PosCartService } from '../services/pos-cart.service';
 import { PosPreCuentaPrintService } from '../services/pos-pre-cuenta-print.service';
-import { PosApiService } from '../services/pos-api.service';
 import {
   PriceTier,
   ProductPriceTierOverride,
@@ -2052,7 +2051,6 @@ export class PosCartModalComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly saleUnitService = inject(PosSaleUnitService);
   private readonly ticketPrint = inject(PosPreCuentaPrintService);
-  private readonly posApiService = inject(PosApiService);
   private readonly dialogService = inject(DialogService);
   private readonly scaleService = inject(PosScaleService);
 
@@ -3072,59 +3070,12 @@ export class PosCartModalComponent {
     const code = this.couponCode().trim().toUpperCase();
     if (!code) return;
 
-    const currentState = this.cartService.getCurrentState();
-    const subtotal = this.cartService.couponBase();
-    const customerId = currentState.customer?.id;
-    const productIds = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => parseInt(item.product.id))
-      .filter((id) => Number.isFinite(id));
-    const categoryIds = Array.from(
-      new Set(
-        currentState.items.flatMap((item) => {
-          const product = item.product as any;
-          const ids = Array.isArray(product.category_ids)
-            ? product.category_ids
-            : product.category_id
-              ? [product.category_id]
-              : [];
-          return ids
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id));
-        }),
-      ),
-    );
-    const couponItems = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => {
-        const product = item.product as any;
-        const itemCategoryIds = Array.isArray(product.category_ids)
-          ? product.category_ids
-          : product.category_id
-            ? [product.category_id]
-            : [];
-
-        return {
-          product_id: Number(item.product.id),
-          category_ids: itemCategoryIds
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id)),
-          line_total: Number(item.totalPrice || 0),
-          // Si el código resulta ser una promoción, el motor necesita
-          // cantidad y precio unitario (escalas por cantidad).
-          quantity: Number(item.quantity || 0),
-          unit_price: Number(item.finalPrice ?? 0),
-        };
-      })
-      .filter((item) => Number.isFinite(item.product_id));
-
     this.couponLoading.set(true);
-    this.posApiService
-      .validateCoupon(code, subtotal, customerId, productIds, categoryIds, couponItems)
+    this.cartService
+      .validateDiscountCode(code)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (response) => {
-          const validation = response?.data || response;
+        next: (validation) => {
           if (validation?.valid) {
             this.cartService
               .applyCouponDiscount(validation)

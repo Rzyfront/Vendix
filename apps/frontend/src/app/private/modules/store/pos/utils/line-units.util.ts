@@ -429,11 +429,12 @@ export function resolveStockUnitsConsumed(item: LineUnitsInput): number | null {
 }
 
 /**
- * Cantidad con la que la línea acumula tramos de promoción, la misma que
- * cuenta el backend (`payments.service.ts`, cotizador): paquetes × empaque en
- * una presentación; `quantity` en el resto. Una línea con unidad de venta ya
+ * Cantidad con la que la línea acumula tramos de promoción: paquetes × empaque
+ * en una presentación; `quantity` en el resto. Una línea con unidad de venta ya
  * trae `quantity` en unidad mínima (no se vuelve a multiplicar) y una pesada
- * cuenta 1 (el cotizador no recibe sus unidades de stock).
+ * cuenta 1 (el cotizador no recibe sus unidades de stock). El backend
+ * (`payments.service.ts`, cotizador) cuenta igual, salvo en productos por
+ * medida: allí cuenta unidades de precio (metros) y aquí la mínima (milímetros).
  */
 export function resolvePromotionTierQuantity(item: LineUnitsInput): number {
   const quantity = Number(item.quantity ?? 0) || 0;

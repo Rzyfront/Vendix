@@ -890,6 +890,7 @@ protected cartService = inject(PosCartService);
         a.selection === b.selection,
     },
   );
+  private readonly promotionsTotal = computed(() => this.cartService.promotionsTotal());
   couponCode = '';
   couponLoading = false;
 
@@ -1097,6 +1098,18 @@ protected cartService = inject(PosCartService);
           .applyPromotions(this.activePromotions())
           .pipe(takeUntilDestroyed(this.destroyRef))
           .subscribe();
+      });
+
+    // El cupón se calcula sobre lo que dejan las promociones: si ese total
+    // cambia, se valida otra vez. Aplicarlo no lo cambia, así que no hay ciclo.
+    toObservable(this.promotionsTotal)
+      .pipe(
+        skip(1),
+        switchMap(() => this.cartService.refreshDiscountCode()),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((warning) => {
+        if (warning) this.toastService.warning(warning);
       });
 
     // Re-apply promotions when a line changes. Solo mira datos que
@@ -2144,59 +2157,12 @@ protected cartService = inject(PosCartService);
     const code = this.couponCode?.trim().toUpperCase();
     if (!code) return;
 
-    const currentState = this.cartService.getCurrentState();
-    const subtotal = this.cartService.couponBase();
-    const customerId = currentState.customer?.id;
-    const productIds = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => parseInt(item.product.id))
-      .filter((id) => Number.isFinite(id));
-    const categoryIds = Array.from(
-      new Set(
-        currentState.items.flatMap((item) => {
-          const product = item.product as any;
-          const ids = Array.isArray(product.category_ids)
-            ? product.category_ids
-            : product.category_id
-              ? [product.category_id]
-              : [];
-          return ids
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id));
-        }),
-      ),
-    );
-    const couponItems = currentState.items
-      .filter((item) => item.itemType !== 'custom')
-      .map((item) => {
-        const product = item.product as any;
-        const itemCategoryIds = Array.isArray(product.category_ids)
-          ? product.category_ids
-          : product.category_id
-            ? [product.category_id]
-            : [];
-
-        return {
-          product_id: Number(item.product.id),
-          category_ids: itemCategoryIds
-            .map((id: string | number) => Number(id))
-            .filter((id: number) => Number.isFinite(id)),
-          line_total: Number(item.totalPrice || 0),
-          // Si el código resulta ser una promoción, el motor necesita
-          // cantidad y precio unitario (escalas por cantidad).
-          quantity: Number(item.quantity || 0),
-          unit_price: Number(item.finalPrice ?? 0),
-        };
-      })
-      .filter((item) => Number.isFinite(item.product_id));
-
     this.couponLoading = true;
-    this.posApiService
-      .validateCoupon(code, subtotal, customerId, productIds, categoryIds, couponItems)
+    this.cartService
+      .validateDiscountCode(code)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (response) => {
-          const validation = response?.data || response;
+        next: (validation) => {
           if (validation?.valid) {
             this.cartService
               .applyCouponDiscount(validation)

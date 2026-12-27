@@ -215,4 +215,17 @@ describe('PaymentsService — reparto por línea de la promoción (F1)', () => {
     );
     expect(split.promotionByLine).toBeNull();
   });
+
+  it('orden adoptada: dos líneas iguales no se cruzan si cambian la lista de precios o el peso', () => {
+    const line = { product_id: 1, product_variant_id: null, quantity: 1 };
+    const match = (dto: object, saved: object) =>
+      svc.matchDtoItemsToPersistedLines(
+        [line, { ...line, ...dto }],
+        [{ ...line, ...saved }, line],
+      );
+    expect(match({ applied_price_tier_id: 5 }, { applied_price_tier_id: 5 })).toEqual([1, 0]);
+    expect(match({ weight: 2.5 }, { weight: '2.500' })).toEqual([1, 0]);
+    // Sin ese dato en lo que manda la caja, se empareja como antes.
+    expect(match({}, { weight: '2.500' })).toEqual([1, 0]);
+  });
 });

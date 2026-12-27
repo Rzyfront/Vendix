@@ -3234,11 +3234,17 @@ export class PosCartService {
    * descuento menos las promociones que ya están puestas.
    */
   couponBase(): number {
-    const { appliedDiscounts, summary } = this.cartState();
-    const promotions = appliedDiscounts
-      .filter((d) => d.promotion_id != null && !this.isCodeDiscount(d))
-      .reduce((sum, d) => sum + d.amount, 0);
-    return Math.max(0, this.roundMoney(grossBeforeDiscount(summary) - promotions));
+    const gross = grossBeforeDiscount(this.cartState().summary);
+    return Math.max(0, this.roundMoney(gross - this.promotionsTotal()));
+  }
+
+  /** Lo que descuentan las promociones puestas, sin contar la casilla de código. */
+  promotionsTotal(): number {
+    return this.roundMoney(
+      this.cartState()
+        .appliedDiscounts.filter((d) => d.promotion_id != null && !this.isCodeDiscount(d))
+        .reduce((sum, d) => sum + d.amount, 0),
+    );
   }
 
   /**
@@ -3446,6 +3452,64 @@ export class PosCartService {
 
     this.cartState.set(newState);
     return of(newState);
+  }
+
+  /** Valida un código (cupón o promoción) sobre la compra actual del carrito. */
+  validateDiscountCode(code: string): Observable<any> {
+    const { items, customer } = this.cartState();
+    const lines = items
+      .filter((item) => item.itemType !== 'custom')
+      .map((item) => ({
+        product_id: Number(item.product.id),
+        category_ids: this.getItemCategoryIds(item),
+        line_total: Number(item.totalPrice || 0),
+        // Si el código resulta ser una promoción, el motor necesita
+        // cantidad y precio unitario (escalas por cantidad).
+        quantity: Number(item.quantity || 0),
+        unit_price: Number(item.finalPrice ?? 0),
+      }))
+      .filter((line) => Number.isFinite(line.product_id));
+    return this.posApi
+      .validateCoupon(
+        code,
+        this.couponBase(),
+        customer?.id,
+        lines.map((line) => line.product_id),
+        [...new Set(lines.flatMap((line) => line.category_ids))],
+        lines,
+      )
+      .pipe(map((response: any) => response?.data || response));
+  }
+
+  /**
+   * QUI-1404 — el código puesto se calculó sobre la compra menos las
+   * promociones de ese momento: si cambian, se valida de nuevo para mostrar lo
+   * que se cobrará. Si ya no se puede usar, se quita y emite el aviso para el
+   * cajero; en los demás casos emite `null`.
+   */
+  refreshDiscountCode(): Observable<string | null> {
+    const { appliedDiscounts, items } = this.cartState();
+    const applied = appliedDiscounts.find((d) => this.isCodeDiscount(d));
+    const code = applied?.coupon_code;
+    if (!applied || !code || items.length === 0) return of(null);
+    // Mientras respondía, el cajero pudo quitar el código o poner otro.
+    const isStillApplied = () =>
+      this.cartState().appliedDiscounts.some((d) => d.id === applied.id);
+    const drop = (reason?: string): string | null => {
+      if (!isStillApplied()) return null;
+      this.removeCoupon();
+      return `Se quitó el código "${code}": ${reason || 'no se pudo validar de nuevo'}`;
+    };
+    return this.validateDiscountCode(code).pipe(
+      map((validation) => {
+        if (!validation?.valid) return drop(validation?.message);
+        if (isStillApplied() && Number(validation.discount_amount) !== applied.amount) {
+          this.applyCouponDiscount(validation);
+        }
+        return null;
+      }),
+      catchError((error) => of(drop(error?.error?.message))),
+    );
   }
 
   /**

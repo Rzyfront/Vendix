@@ -145,8 +145,10 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
   let toastError: jasmine.Spy;
   let toastWarning: jasmine.Spy;
   let state: { items: unknown[]; linkedOrderId: number | null };
+  let validateDiscountCode: jasmine.Spy;
 
   beforeEach(() => {
+    validateDiscountCode = jasmine.createSpy('validateDiscountCode');
     state = { items: [{ id: 'l1', itemType: 'custom', product: {} }], linkedOrderId: null };
     printTicket = jasmine.createSpy('printTicket').and.resolveTo();
     toastError = jasmine.createSpy('error');
@@ -154,7 +156,7 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
     TestBed.configureTestingModule({
       imports: [PosCartModalComponent],
       providers: [
-        { provide: PosCartService, useValue: loose({ getCurrentState: () => state, couponBase: () => 37130 }) },
+        { provide: PosCartService, useValue: loose({ getCurrentState: () => state, validateDiscountCode }) },
         { provide: ToastService, useValue: loose({ error: toastError, warning: toastWarning }) },
         { provide: DialogService, useValue: loose({}) },
         {
@@ -168,7 +170,6 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
         { provide: PriceTierCacheService, useValue: loose({}) },
         { provide: PosSaleUnitService, useValue: loose({}) },
         { provide: PosPreCuentaPrintService, useValue: { printTicket } },
-        { provide: PosApiService, useValue: { validateCoupon: () => of(null) } },
         { provide: PosScaleService, useValue: loose({}) },
       ],
     });
@@ -182,11 +183,11 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
     expect(component.ticketPrinting()).toBeFalse();
   });
 
-  it('el cupón se valida sobre la compra que usará el cobro', () => {
-    const validateCoupon = spyOn(TestBed.inject(PosApiService), 'validateCoupon').and.returnValue(of(null));
+  it('el cupón se valida con el carrito, sobre la compra que usará el cobro', () => {
+    validateDiscountCode.and.returnValue(of(null));
     component.couponCode.set('diez');
     component.applyCoupon();
-    expect(validateCoupon.calls.mostRecent().args.slice(0, 2)).toEqual(['DIEZ', 37130]);
+    expect(validateDiscountCode).toHaveBeenCalledOnceWith('DIEZ');
   });
 
   it('carrito vacío: avisa y no imprime', async () => {
