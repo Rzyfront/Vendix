@@ -888,6 +888,7 @@ describe('SplitAccountsPanelComponent', () => {
         TestBed.overrideProvider(PosTicketService, { useValue: tickets });
         TestBed.overrideProvider(DocumentPrintService, { useValue: printer });
         TestBed.overrideProvider(PrintGatewayClientService, { useValue: gateway });
+        Object.assign(TestBed.inject(AuthFacade), { getCurrentUser: () => null });
         await create({ allowCreate: false });
         await component.printAccountTicket(
           account({ payment_state: 'paid', remaining_balance: '0.00', total_paid: '4000.00' }),
