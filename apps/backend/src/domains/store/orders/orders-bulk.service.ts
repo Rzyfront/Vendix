@@ -162,6 +162,9 @@ const NON_PRINTABLE_ORDER_STATES: ReadonlySet<order_state_enum> = new Set([
  * El tope de ids por lote lo impone el DTO (`@ArrayMaxSize`); el service no
  * re-valida.
  */
+/** Tope de `DispatchNotesService.createFromOrdersBatch` por llamada. */
+export const DISPATCH_BATCH_SIZE = 100;
+
 @Injectable()
 export class OrdersBulkService {
   private readonly logger = new Logger(OrdersBulkService.name);
@@ -880,33 +883,38 @@ export class OrdersBulkService {
     let failed = 0;
     if (ids.length === 0) return { total: 0, successful, failed, results };
 
-    // 1. Crear remisiones en lote reutilizando el seam existente.
-    let batchResult;
-    try {
-      batchResult = await this.dispatchNotesService.createFromOrdersBatch({
-        orders: ids,
-        target_status: 'confirmed',
-      } as any);
-    } catch (error: any) {
-      // Si el batch entero falla (p. ej. store context ausente), todas las
-      // órdenes se reportan como failed con el mismo code/mensaje.
-      return {
-        total: ids.length,
-        successful: 0,
-        failed: ids.length,
-        results: ids.map((id) => ({
-          id,
-          status: 'error' as BulkOrderItemStatus,
-          code: error?.code ?? 'ORD_BULK_CREATE_NOTES_FAIL',
-          message: error?.message ?? 'No se pudieron crear las remisiones',
-        })),
-      };
+    // 1. Crear remisiones en lote reutilizando el seam existente. Admite 100
+    //    órdenes por llamada y la selección hasta 300: se parte. Un grupo que
+    //    falla entero (p. ej. store context ausente) reporta todas sus órdenes
+    //    con el mismo code/mensaje y no tumba a los demás.
+    const rows: Awaited<
+      ReturnType<DispatchNotesService['createFromOrdersBatch']>
+    >['results'] = [];
+    for (let i = 0; i < ids.length; i += DISPATCH_BATCH_SIZE) {
+      const group = ids.slice(i, i + DISPATCH_BATCH_SIZE);
+      try {
+        const batch = await this.dispatchNotesService.createFromOrdersBatch({
+          orders: group,
+          target_status: 'confirmed',
+        } as any);
+        rows.push(...(batch.results ?? []));
+      } catch (error: any) {
+        failed += group.length;
+        results.push(
+          ...group.map((id) => ({
+            id,
+            status: 'error' as BulkOrderItemStatus,
+            code: error?.code ?? 'ORD_BULK_CREATE_NOTES_FAIL',
+            message: error?.message ?? 'No se pudieron crear las remisiones',
+          })),
+        );
+      }
     }
 
     // 2. Mapear el resultado del batch a nuestro contrato por orden.
     const createdNotes: Array<{ order_id: number; dispatch_note_id: number }> =
       [];
-    for (const row of batchResult.results ?? []) {
+    for (const row of rows) {
       if (row.status === 'created') {
         createdNotes.push({
           order_id: row.order_id,

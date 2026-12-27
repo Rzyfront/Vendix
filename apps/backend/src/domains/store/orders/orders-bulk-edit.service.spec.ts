@@ -1,0 +1,400 @@
+import 'reflect-metadata';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
+import { mockRequestContext } from 'src/testing/prisma-mock';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { BulkEditOrdersDto } from './dto/bulk-edit-orders.dto';
+import { OrderQueryDto } from './dto/order-query.dto';
+import { OrdersBulkEditController } from './orders-bulk-edit.controller';
+import { OrdersBulkEditService } from './orders-bulk-edit.service';
+import {
+  appendInternalNote,
+  hasInternalNote,
+  visibleInternalNote,
+} from './utils/internal-note.util';
+import { bulkOrderFilterConditions } from './utils/orders-list-filters.util';
+
+const order = (id: number, extra: object = {}) => ({
+  id,
+  order_number: `O-${id}`,
+  state: 'processing',
+  store_id: 1,
+  delivery_type: 'home_delivery',
+  dispatch_notes: [],
+  ...extra,
+});
+
+/** Remisión que ya va en la ruta de `driver`. */
+const onRoute = (id: number, driver: number | null) => ({
+  id,
+  dispatch_route_stops: [
+    {
+      route: {
+        route_number: `R-${id}`,
+        driver_user_id: driver,
+        is_primary_driver_external: false,
+        external_driver_name: null,
+      },
+    },
+  ],
+});
+
+describe('OrdersBulkEditService', () => {
+  function build(rows: object[]) {
+    const prisma: any = {
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+      $queryRaw: jest.fn(),
+      orders: {
+        findMany: jest.fn().mockResolvedValue(rows),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+      store_users: {
+        findFirst: jest.fn().mockResolvedValue({
+          user: { id: 9, first_name: 'Ana', last_name: 'Ruiz' },
+        }),
+      },
+      stores: { findFirst: jest.fn(), findUnique: jest.fn() },
+      store_settings: { findFirst: jest.fn(), findUnique: jest.fn() },
+      order_fulfillment_schedules: {
+        findFirst: jest.fn().mockResolvedValue({ id: 70 }),
+      },
+    };
+    const deps = {
+      orders: { changeSeller: jest.fn().mockResolvedValue(undefined) },
+      bulk: {
+        previewAssignRoute: jest.fn(async ({ ids }: { ids: number[] }) => ({
+          items: ids.map((id) => ({ id, status: 'ok' })),
+        })),
+      },
+      notes: {
+        createFromOrdersBatch: jest.fn(
+          async ({ orders }: { orders: number[] }) => ({
+            results: orders.map((id) => ({
+              status: 'created',
+              order_id: id,
+              dispatch_note_id: id + 1000,
+              dispatch_number: `D-${id}`,
+            })),
+          }),
+        ),
+      },
+      routes: { create: jest.fn().mockResolvedValue({ route_number: 'R-1' }) },
+      scheduled: { reschedule: jest.fn().mockResolvedValue({}) },
+      availability: {
+        assertSlotAvailable: jest.fn().mockResolvedValue({}),
+        getAvailability: jest.fn(),
+      },
+      settings: {
+        getSettings: jest
+          .fn()
+          .mockResolvedValue({ pos: { seller_code_enabled: true } }),
+      },
+      history: { record: jest.fn().mockResolvedValue(null) },
+      lease: {
+        acquire: jest.fn().mockResolvedValue({ release: jest.fn() }),
+        withLease: jest.fn(async (_id: number, fn: () => unknown) => fn()),
+      },
+    };
+    const service = new OrdersBulkEditService(
+      prisma,
+      deps.orders as any,
+      deps.bulk as any,
+      deps.notes as any,
+      deps.routes as any,
+      deps.scheduled as any,
+      deps.availability as any,
+      deps.settings as any,
+      deps.history as any,
+      deps.lease as any,
+    );
+    return { service, prisma, ...deps };
+  }
+
+  beforeEach(() => {
+    mockRequestContext({ store_id: 1, organization_id: 5, user_id: 7 });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  describe('vendedor', () => {
+    const sold = (id: number, seller: number) =>
+      order(id, {
+        users_orders_seller: { id: seller, first_name: 'X', last_name: 'Y' },
+        users_orders_created_by: null,
+      });
+    const dto = (ids: number[]): BulkEditOrdersDto => ({
+      ids,
+      action: 'seller',
+      seller_user_id: 9,
+    });
+
+    it('solo cambia las que tienen otro vendedor y dice por qué las demás no', async () => {
+      const t = build([sold(1, 3), sold(2, 9)]);
+      const preview = await t.service.preview(dto([1, 2, 99]));
+      expect(preview.items.map((item) => item.status)).toEqual([
+        'ok',
+        'skipped',
+        'error',
+      ]);
+      expect(preview).toMatchObject({ total: 3, ok: 1, skipped: 1, errors: 1 });
+
+      const result = await t.service.apply(dto([1, 2, 99]));
+      expect(t.orders.changeSeller.mock.calls).toEqual([[1, 9]]);
+      expect(result).toMatchObject({ successful: 2, failed: 1 });
+    });
+
+    it('una orden que falla no detiene a las demás', async () => {
+      const t = build([sold(1, 3), sold(2, 3)]);
+      t.orders.changeSeller.mockRejectedValueOnce(
+        new VendixHttpException(ErrorCodes.ORD_FIND_001),
+      );
+      const result = await t.service.apply(dto([1, 2]));
+      expect(result.results.map((row) => row.status)).toEqual(['error', 'ok']);
+    });
+
+    it('con la función apagada no toca nada', async () => {
+      const t = build([sold(1, 3)]);
+      t.settings.getSettings.mockResolvedValue({});
+      await expect(t.service.apply(dto([1]))).rejects.toMatchObject({
+        errorCode: 'SELLER_FEATURE_OFF_001',
+      });
+      expect(t.orders.changeSeller).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('mensajero', () => {
+    const dto = (ids: number[]): BulkEditOrdersDto => ({
+      ids,
+      action: 'carrier',
+      carrier_user_id: 9,
+      planned_date: '2026-12-28',
+    });
+
+    it('junta las nuevas y las remisiones sueltas en una sola ruta', async () => {
+      const t = build([
+        order(1),
+        order(2, { dispatch_notes: [{ id: 20, dispatch_route_stops: [] }] }),
+        order(3, { dispatch_notes: [onRoute(30, 9)] }),
+        order(4, { dispatch_notes: [onRoute(40, 8)] }),
+        order(5, { delivery_type: 'pickup' }),
+      ]);
+      const result = await t.service.apply(dto([1, 2, 3, 4, 5]));
+
+      expect(t.notes.createFromOrdersBatch).toHaveBeenCalledTimes(1);
+      expect(t.notes.createFromOrdersBatch.mock.calls[0][0].orders).toEqual([1]);
+      expect(t.routes.create).toHaveBeenCalledTimes(1);
+      const [route] = t.routes.create.mock.calls[0];
+      expect(route.driver_user_id).toBe(9);
+      expect(route.stops.map((stop: any) => stop.dispatch_note_id).sort()).toEqual(
+        [1001, 20],
+      );
+      const failed = result.results.filter((row) => row.status === 'error');
+      expect(failed.map((row) => row.id)).toEqual([4, 5]);
+      expect(failed[0].message).toContain('R-40');
+    });
+
+    it('repetirla no crea otra remisión ni otra ruta', async () => {
+      const t = build([order(1, { dispatch_notes: [onRoute(30, 9)] })]);
+      const result = await t.service.apply(dto([1]));
+      expect(result).toMatchObject({ successful: 1, failed: 0 });
+      expect(t.notes.createFromOrdersBatch).not.toHaveBeenCalled();
+      expect(t.routes.create).not.toHaveBeenCalled();
+    });
+
+    it('crea las remisiones de a 100', async () => {
+      const ids = Array.from({ length: 250 }, (_, i) => i + 1);
+      const t = build(ids.map((id) => order(id)));
+      const result = await t.service.apply(dto(ids));
+      expect(
+        t.notes.createFromOrdersBatch.mock.calls.map(([c]) => c.orders.length),
+      ).toEqual([100, 100, 50]);
+      expect(t.routes.create).toHaveBeenCalledTimes(1);
+      expect(result.successful).toBe(250);
+    });
+
+    it('si la ruta falla lo dice por orden, sin darlas por hechas', async () => {
+      const t = build([order(1)]);
+      t.routes.create.mockRejectedValue(new Error('sin número'));
+      const result = await t.service.apply(dto([1]));
+      expect(result).toMatchObject({ successful: 0, failed: 1 });
+      expect(result.results[0].message).toContain('sin número');
+    });
+  });
+
+  describe('fecha programada', () => {
+    const start = '2026-12-28T15:00:00.000Z';
+    const end = '2026-12-28T16:00:00.000Z';
+    const dto = (ids: number[]): BulkEditOrdersDto => ({
+      ids,
+      action: 'schedule',
+      start,
+      end,
+    });
+    const scheduled = (id: number, at: string, status = 'scheduled') =>
+      order(id, {
+        fulfillment_schedule: {
+          status,
+          scheduled_start: new Date(at),
+          scheduled_end: new Date(new Date(at).getTime() + 3_600_000),
+        },
+      });
+
+    it('respeta el cupo, omite las que ya están y explica las demás', async () => {
+      const t = build([
+        scheduled(1, start),
+        scheduled(2, '2026-12-29T15:00:00.000Z'),
+        scheduled(3, '2026-12-29T15:00:00.000Z'),
+        scheduled(4, '2026-12-29T15:00:00.000Z', 'delivered'),
+        order(5, { fulfillment_schedule: null }),
+      ]);
+      t.availability.getAvailability.mockResolvedValue([
+        {
+          day_capacity: null,
+          day_taken: 1,
+          slots: [{ start, end, capacity: 2, taken: 1 }],
+        },
+      ]);
+      const preview = await t.service.preview(dto([1, 2, 3, 4, 5]));
+      expect(preview.items.map((item) => item.status)).toEqual([
+        'skipped',
+        'ok',
+        'error',
+        'error',
+        'error',
+      ]);
+      expect(preview.items[2].code).toBe('SCHED_SLOT_FULL');
+
+      await t.service.apply(dto([1, 2, 3, 4, 5]));
+      expect(t.scheduled.reschedule.mock.calls).toEqual([[70, { start, end }]]);
+    });
+  });
+
+  describe('nota interna', () => {
+    const dto: BulkEditOrdersDto = {
+      ids: [1, 2],
+      action: 'note',
+      note: 'Llamar antes',
+    };
+
+    it('la agrega con historial y no la repite', async () => {
+      const t = build([
+        order(1, { internal_notes: 'Portería' }),
+        order(2, { internal_notes: 'Portería\nLlamar antes' }),
+      ]);
+      t.prisma.$queryRaw.mockResolvedValue([{ internal_notes: 'Portería' }]);
+      await t.service.apply(dto);
+      expect(t.prisma.orders.updateMany).toHaveBeenCalledTimes(1);
+      expect(t.prisma.orders.updateMany.mock.calls[0][0]).toMatchObject({
+        where: { id: 1, store_id: 1 },
+        data: { internal_notes: 'Portería\nLlamar antes' },
+      });
+      expect(t.history.record).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('nota interna dentro del sobre del flujo', () => {
+  it('conserva la metadata y sobrevive al siguiente cambio de estado', () => {
+    const raw = JSON.stringify({
+      _flow_metadata: { shipped_at: 'x', original_notes: 'Portería' },
+      notes: 'Portería',
+    });
+    const next = JSON.parse(appendInternalNote(raw, 'Llamar'));
+    expect(next).toEqual({
+      _flow_metadata: { shipped_at: 'x', original_notes: 'Portería\nLlamar' },
+      notes: 'Portería\nLlamar',
+    });
+    expect(hasInternalNote(JSON.stringify(next), 'Llamar')).toBe(true);
+    expect(hasInternalNote(JSON.stringify(next), 'Llam')).toBe(false);
+  });
+
+  it('trata un texto que parece JSON como nota escrita a mano', () => {
+    expect(visibleInternalNote('123')).toBe('123');
+    expect(appendInternalNote('123', 'Hola')).toBe('123\nHola');
+  });
+});
+
+describe('filtros de la edición masiva', () => {
+  const parse = (raw: object) => plainToInstance(OrderQueryDto, raw);
+  const errorsOf = (raw: object) =>
+    validateSync(parse(raw), {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    }).map((error) => error.property);
+
+  it('acepta varios valores, repetidos o con coma, y el valor único de antes', () => {
+    expect(parse({ route_ids: '3' }).route_ids).toEqual([3]);
+    expect(parse({ route_ids: ['3', '4'] }).route_ids).toEqual([3, 4]);
+    expect(parse({ invoice_status: 'none,rejected' }).invoice_status).toEqual([
+      'none',
+      'rejected',
+    ]);
+    // El nombre de una zona puede traer coma.
+    expect(parse({ table_zones: 'Patio, fondo' }).table_zones).toEqual([
+      'Patio, fondo',
+    ]);
+    expect(errorsOf({ invoice_status: 'none', min_total: '0' })).toEqual([]);
+  });
+
+  it('rechaza lo que no entiende en vez de ignorarlo', () => {
+    expect(
+      errorsOf({
+        route_ids: 'x',
+        min_total: 'abc',
+        invoice_status: 'none,otra',
+        category_ids: Array.from({ length: 51 }, (_, i) => i + 1),
+      }).sort(),
+    ).toEqual(['category_ids', 'invoice_status', 'min_total', 'route_ids']);
+  });
+
+  it('sin filtros no agrega condiciones; varios filtros se cruzan', () => {
+    expect(bulkOrderFilterConditions(parse({}), 1)).toEqual([]);
+    const and = bulkOrderFilterConditions(
+      parse({
+        invoice_status: 'none,invoiced',
+        delivery_type: 'pickup',
+        min_total: '10',
+        max_total: '20',
+        credit_balance: 'true',
+      }),
+      1,
+    );
+    expect(and).toHaveLength(5);
+    expect(and[0].OR).toHaveLength(2);
+    expect(and[2]).toEqual({ grand_total: { gte: 10, lte: 20 } });
+    expect(and[3]).toEqual({ payment_form: '2' });
+  });
+
+  it('un segmento sin clientes no trae todas las órdenes', () => {
+    expect(bulkOrderFilterConditions(parse({}), 1, [])).toEqual([
+      { customer_id: { in: [] } },
+    ]);
+  });
+});
+
+describe('OrdersBulkEditController: permisos', () => {
+  const request = (...names: string[]) => ({
+    user: {
+      roles: ['cashier'],
+      permissions: names.map((name) => ({ name, status: 'active' })),
+    },
+  });
+  const edit = jest.fn().mockResolvedValue({ failed: 0 });
+  const controller = new OrdersBulkEditController(
+    { apply: edit } as any,
+    {} as any,
+    { updated: (data: unknown) => data } as any,
+  );
+  const dto: BulkEditOrdersDto = { ids: [1], action: 'seller', seller_user_id: 2 };
+
+  it('exige el permiso del cambio individual además del masivo', async () => {
+    await expect(
+      controller.edit(dto, request('store:orders:bulk_update')),
+    ).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    expect(edit).not.toHaveBeenCalled();
+    await controller.edit(
+      dto,
+      request('store:orders:bulk_update', 'store:orders:seller:update'),
+    );
+    expect(edit).toHaveBeenCalledTimes(1);
+  });
+});
