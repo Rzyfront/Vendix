@@ -243,6 +243,29 @@ describe('VexVoiceAnnouncerService (QUI-1446)', () => {
     expect(spoken).toEqual(['Listo.', 'Listo.']);
   });
 
+  it('si entra a la caja mientras habla, calla y lo dice al salir', async () => {
+    const release = service.attach();
+    unsaid.set([turn]);
+    await flush();
+    claims()[0].flush({ data: { text: 'Listo.' } });
+    await flush();
+    url = '/admin/pos';
+    release();
+    expect(service.speaking()).toBeFalse();
+    await later();
+    expect(spoken).toEqual(['Listo.']);
+    url = '/admin/orders';
+    const leave = service.attach();
+    await later();
+    expect(spoken).toEqual(['Listo.', 'Listo.']);
+    expect(claims().length).toBe(0);
+    // Al abrir Vex ya no hace falta: ahí está la respuesta.
+    leave(true);
+    service.attach();
+    await later();
+    expect(spoken.length).toBe(2);
+  });
+
   it('con Vex abierto no habla: el muñequito no está a la vista', async () => {
     const release = service.attach();
     release();

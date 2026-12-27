@@ -1,4 +1,10 @@
 import {
+  TOOL_NOT_ALLOWED_CODE,
+  withExecutionContract,
+} from '../../../ai-engine/agent-execution.contract';
+import type { AgentResult } from '../../../ai-engine/ai-agent.service';
+import type { AIStreamChunk } from '../../../ai-engine/interfaces/ai-provider.interface';
+import {
   announcedOutcome,
   closingOf,
   progressOf,
@@ -29,6 +35,8 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
       { success: true, exhausted: true },
       { success: true, exhausted: true, execution: { outcome: 'partial' } },
       { success: true, cut_short: true, execution: { outcome: 'partial' } },
+      // Una consulta o acción quedó en error aunque Vex lo haya contado.
+      { success: true, tool_failed: true, execution: { outcome: 'partial' } },
       { plan_continue: true },
       { pending_continuation: true },
       { execution: { outcome: 'unknown_effect' } },
@@ -44,6 +52,45 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
     expect(
       announcedOutcome({ status: 'needs_approval', closing: 'incomplete' }),
     ).toEqual({ status: 'needs_approval', needs: 'approval' });
+  });
+
+  it('una herramienta que quedó en error no se anuncia como «Listo»', async () => {
+    const run = async (
+      ...calls: Array<[name: string, output: Record<string, unknown>]>
+    ) => {
+      async function* loop(): AsyncGenerator<AIStreamChunk, AgentResult> {
+        for (const [name, output] of calls)
+          yield {
+            type: 'tool_result',
+            tool: { id: name, name, summary: JSON.stringify(output) },
+          };
+        return {
+          content: 'Esto es lo que encontré.',
+          iterations: 2,
+          tools_used: [],
+          total_tokens: 1,
+          success: true,
+        };
+      }
+      const stream = withExecutionContract(loop());
+      let step = await stream.next();
+      while (!step.done) step = await stream.next();
+      return closingOf(step.value);
+    };
+    const error = { error: 'Falló la consulta', error_code: 'SYS_ERROR' };
+    const ok = { total: 10 };
+
+    expect(await run(['ventas', error])).toBe('incomplete');
+    expect(await run(['ventas', error], ['pedidos', ok])).toBe('incomplete');
+    // Se reintentó bien.
+    expect(await run(['ventas', error], ['ventas', ok])).toBeNull();
+    // Un nombre que no existe lo corrige el modelo con otra herramienta.
+    expect(
+      await run(
+        ['inventada', { ...error, error_code: TOOL_NOT_ALLOWED_CODE }],
+        ['ventas', ok],
+      ),
+    ).toBeNull();
   });
 
   it('cuenta el paso actual y no inventa avance si no lo conoce', () => {

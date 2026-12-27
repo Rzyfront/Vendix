@@ -34,6 +34,7 @@ export function closingOf(
     success?: boolean;
     exhausted?: boolean;
     cut_short?: boolean;
+    tool_failed?: boolean;
     aborted?: boolean;
     awaiting_input?: boolean;
     plan_continue?: boolean;
@@ -52,6 +53,7 @@ export function closingOf(
     result.success === false ||
     result.exhausted === true ||
     result.cut_short === true ||
+    result.tool_failed === true ||
     result.plan_continue === true ||
     result.pending_continuation === true ||
     UNFINISHED_OUTCOMES.includes(result.execution?.outcome ?? '') ||

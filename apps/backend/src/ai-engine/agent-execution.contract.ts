@@ -388,6 +388,13 @@ export async function* withExecutionContract(
     const criticalName = [...receipts.entries()].find(
       ([, r]) => r === critical,
     )?.[0];
+    // By tool, last call wins: a failure retried well does not count, nor does
+    // a made-up name the model corrected with a real tool.
+    const toolFailed = outstanding.some(
+      (r) =>
+        r.status === 'recoverable_error' &&
+        r.error_code !== TOOL_NOT_ALLOWED_CODE,
+    );
     const card = !!(result.pending_confirmation || result.pending_plan);
     const pendingWithoutCard =
       critical?.status === 'pending_confirmation' && !card;
@@ -477,7 +484,12 @@ export async function* withExecutionContract(
       yield { ...terminalError, execution };
     if (!result.aborted && !result.degenerate)
       yield { ...(done ?? { type: 'done' as const }), execution };
-    return { ...result, content, execution };
+    return {
+      ...result,
+      content,
+      execution,
+      ...(toolFailed ? { tool_failed: true } : {}),
+    };
   } catch (error) {
     // Preserve guard/HTTP semantics. The API boundary remains responsible for
     // transport errors; no permission failure becomes a successful HTTP result.

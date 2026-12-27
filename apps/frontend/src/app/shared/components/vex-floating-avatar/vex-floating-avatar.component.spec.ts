@@ -17,7 +17,6 @@ import {
   VEX_FAB_GREETINGS,
   VEX_FAB_GREETING_FRAME,
   VEX_FAB_MOOD_FRAMES,
-  VEX_FAB_MOOD_FRAME_MS,
   VEX_FAB_SCENES,
   VEX_FAB_POSITION_STORAGE_KEY,
   VEX_FAB_SETTLE_MS,
@@ -42,6 +41,7 @@ import {
   DEFAULT_READING_PREFERENCES,
   panelReading,
 } from '../../utils/panel-reading.util';
+import { VexFabClearDirective } from './vex-fab-clear.directive';
 import { VexPanelPresenceService } from './vex-panel-presence.service';
 
 @Component({ standalone: true, template: '' })
@@ -51,6 +51,16 @@ class BlankPage {}
  * Floating Vex button. The harness is zoneless: time runs on the Jasmine
  * clock and promises (router navigation) are flushed by hand.
  */
+@Component({
+  selector: 'app-page-with-payment-bar',
+  imports: [VexFabClearDirective],
+  template: `<div
+    appVexFabClear
+    style="position: fixed; bottom: 0; left: 0; right: 0; height: 69px"
+  ></div>`,
+})
+class PageWithPaymentBar {}
+
 describe('VexFloatingAvatarComponent', () => {
   let fixture: ComponentFixture<VexFloatingAvatarComponent>;
   let router: Router;
@@ -1604,11 +1614,15 @@ describe('VexFloatingAvatarComponent', () => {
 
       const { intro, loop } = VEX_FAB_SCENES.working;
       const seen = [activeFrame()];
-      for (let i = 1; i < intro.length + loop.length + 1; i++) {
-        tick(VEX_FAB_MOOD_FRAME_MS);
+      const stays = [700, 600, 380, 380, 380, 380, 380, 380, 380, 380, 900];
+      for (const ms of stays) {
+        tick(ms - 1);
+        expect(activeFrame()).toBe(seen[seen.length - 1]);
+        tick(1);
         seen.push(activeFrame());
       }
       expect(seen).toEqual([...intro, ...loop, loop[0]]);
+      expect(host.style.getPropertyValue('--vex-fab-crossfade')).toBe('120ms');
       expect(statusText()).toContain('Trabajando…');
       expect(statusText()).toContain('Paso 2 de 5');
 
@@ -1620,7 +1634,12 @@ describe('VexFloatingAvatarComponent', () => {
       await create();
       show('ready', { status: 'done' });
       loadMoodFrames();
-      tick(VEX_FAB_MOOD_FRAME_MS * 20);
+      const { intro } = VEX_FAB_SCENES.ready;
+      [600, 450, 450, 900].forEach((ms, i) => {
+        expect(activeFrame()).toBe(intro[i]);
+        tick(ms);
+      });
+      tick(20_000);
       expect(activeFrame()).toBe(VEX_FAB_SCENES.ready.still);
       expect(statusText()).toContain('¡Listo!');
       expect(fabLink().getAttribute('aria-label')).toBe('Abrir Vex: ¡Listo!');
@@ -1666,7 +1685,7 @@ describe('VexFloatingAvatarComponent', () => {
         loadMoodFrames();
         for (let i = 0; i < 6; i++) {
           expect(activeFrame()).toBe(VEX_FAB_SCENES.working.still);
-          tick(VEX_FAB_MOOD_FRAME_MS);
+          tick(900);
         }
         expect(
           getComputedStyle(host.querySelector('.vex-fab__float')!)
@@ -1710,6 +1729,47 @@ describe('VexFloatingAvatarComponent', () => {
       expect(position().y + offsetWidth).toBeLessThanOrEqual(
         window.innerHeight,
       );
+    });
+
+    it('sits on top of a payment bar, also at the biggest size, and goes back', async () => {
+      spyOnProperty(window, 'innerWidth', 'get').and.returnValue(360);
+      spyOnProperty(window, 'innerHeight', 'get').and.returnValue(740);
+      preferences.set({
+        ...DEFAULT_VEX_PREFERENCES,
+        size_desktop: 'xlarge',
+        size_mobile: 'xlarge',
+      });
+      await create();
+      const resting = position();
+      const barResized = async (): Promise<void> => {
+        await nextFrame();
+        await nextFrame();
+        render();
+      };
+
+      let page = TestBed.createComponent(PageWithPaymentBar);
+      page.detectChanges();
+      await barResized();
+      const size = byId('vex-floating-avatar').offsetWidth;
+      expect(position().y + size).toBeLessThanOrEqual(740 - 69);
+      expect(position().x).toBe(resting.x);
+      page.destroy();
+      render();
+      expect(position()).toEqual(resting);
+
+      // Dragged down there before: its height comes back too.
+      dragTo({ x: 40, y: 700 });
+      tick(VEX_FAB_SETTLE_MS);
+      const parked = position();
+      page = TestBed.createComponent(PageWithPaymentBar);
+      page.detectChanges();
+      await barResized();
+      expect(position().y + size).toBeLessThanOrEqual(740 - 69);
+      // A bar the breakpoint hides takes no room.
+      page.nativeElement.firstElementChild.style.display = 'none';
+      await barResized();
+      expect(position()).toEqual(parked);
+      page.destroy();
     });
 
     it('a tablet lying down keeps the size chosen for phone and tablet', async () => {

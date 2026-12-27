@@ -29,7 +29,11 @@ export const VEX_FAB_GREETING_FRAME = VEX_FAB_FRAMES.length - 1;
 // `src/assets/vex/fab/`. `node scripts/vex-dibujos.cjs <folder with the PNGs>`
 // writes them from the originals; no code changes.
 
-/** Shown after `VEX_FAB_FRAMES`, and downloaded only once Vex has worked. */
+/**
+ * Shown after `VEX_FAB_FRAMES`, and downloaded only once Vex has worked. They
+ * are 156×224: the smallest set that stays sharp at «Extra grande» (69×100) on
+ * a double density screen.
+ */
 export const VEX_FAB_MOOD_FRAMES: readonly string[] = [
   'assets/vex/fab/trabajando-1.webp',
   'assets/vex/fab/trabajando-2.webp',
@@ -62,7 +66,18 @@ const FAILED = NEEDS + 1;
 export const VEX_FAB_SCENES: Readonly<Record<VexMood, VexFabScene>> = {
   working: {
     intro: [WORKING, WORKING + 1],
-    loop: [WORKING + 2, WORKING + 3, WORKING + 2, WORKING + 3, WORKING + 4],
+    // Types for a good while and only now and then looks at the screen.
+    loop: [
+      WORKING + 2,
+      WORKING + 3,
+      WORKING + 2,
+      WORKING + 3,
+      WORKING + 2,
+      WORKING + 3,
+      WORKING + 2,
+      WORKING + 3,
+      WORKING + 4,
+    ],
     still: WORKING + 2,
   },
   ready: {
@@ -74,8 +89,21 @@ export const VEX_FAB_SCENES: Readonly<Record<VexMood, VexFabScene>> = {
   failed: { intro: [], loop: [FAILED], still: FAILED },
 };
 
-/** A calm beat: how long each drawing of a mood stays. */
-export const VEX_FAB_MOOD_FRAME_MS = 900;
+/**
+ * How long each drawing of `VEX_FAB_MOOD_FRAMES` stays, in the same order: the
+ * rhythm Rafael approved. The last three have nothing after them.
+ */
+const MOOD_FRAME_MS: readonly number[] = [
+  700, 600, 380, 380, 900, 600, 450, 450, 900, 0, 0, 0,
+];
+
+/** How long a drawing stays, by its index in the whole list of frames. */
+export function vexFabMoodFrameMs(index: number): number {
+  return MOOD_FRAME_MS[index - WORKING];
+}
+
+/** Short crossfade between two drawings of a mood; the greeting keeps its own. */
+export const VEX_FAB_MOOD_CROSSFADE_MS = 120;
 
 export const VEX_FAB_MOOD_TITLES: Readonly<Record<VexMood, string>> = {
   working: 'Trabajando…',

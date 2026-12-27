@@ -104,16 +104,21 @@ export class VexVoiceAnnouncerService {
     });
   }
 
-  /** El muñequito está a la vista. Devuelve cómo avisar que ya no. */
-  attach(): () => void {
+  /**
+   * El muñequito está a la vista. Devuelve cómo avisar que ya no, y si fue
+   * porque se abrió Vex: solo entonces lo que decía deja de hacer falta.
+   */
+  attach(): (vexOpened?: boolean) => void {
     this.hosts.update((count) => count + 1);
     if (this.held) void this.run();
     let released = false;
-    return () => {
+    return (vexOpened = false) => {
       if (released) return;
       released = true;
       this.hosts.update((count) => count - 1);
-      if (!this.hosts() && this.speaking()) this.pipeline.interrupt();
+      if (this.hosts() || !this.speaking()) return;
+      if (!vexOpened) this.held = this.current();
+      this.pipeline.interrupt();
     };
   }
 

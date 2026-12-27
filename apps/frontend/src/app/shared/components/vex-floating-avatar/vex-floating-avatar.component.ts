@@ -37,7 +37,7 @@ import {
   VEX_FAB_GREETINGS,
   VEX_FAB_GREETING_FRAME,
   VEX_FAB_MOOD_FRAMES,
-  VEX_FAB_MOOD_FRAME_MS,
+  VEX_FAB_MOOD_CROSSFADE_MS,
   VEX_FAB_MOOD_TITLES,
   VEX_FAB_ROUTE,
   VEX_FAB_SCENES,
@@ -46,6 +46,7 @@ import {
   VEX_FAB_WOBBLE_MS,
   nextVexFabCycleDelay,
   pickVexFabGreeting,
+  vexFabMoodFrameMs,
 } from './vex-floating-avatar.constants';
 
 /** True for `/admin/vex` and its children, not for look-alikes like `/admin/vexx`. */
@@ -102,7 +103,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
   host: {
     '(window:resize)': 'onViewportChange()',
     '(window:orientationchange)': 'onViewportChange()',
-    '[style.--vex-fab-crossfade]': "crossfadeMs + 'ms'",
+    '[style.--vex-fab-crossfade]': "crossfadeMs() + 'ms'",
     '[style.--vex-fab-size]': 'sizeVar()',
     '[style.--vex-fab-figure-width]': 'figureWidthVar()',
     '[style.--vex-fab-figure-height]': 'figureHeightVar()',
@@ -666,7 +667,9 @@ export class VexFloatingAvatarComponent {
   private readonly activity = inject(VexTurnActivityService);
   readonly vexRoute = this.activity.target;
   readonly voice = inject(VexVoiceAnnouncerService);
-  readonly crossfadeMs = VEX_FAB_CROSSFADE_MS;
+  readonly crossfadeMs = computed(() =>
+    this.activity.mood() ? VEX_FAB_MOOD_CROSSFADE_MS : VEX_FAB_CROSSFADE_MS,
+  );
 
   /** The drawings of the moods are only downloaded once one is needed. */
   private readonly moodSeen = signal(false);
@@ -915,7 +918,9 @@ export class VexFloatingAvatarComponent {
     // Vex speaks only while its figure is on screen.
     effect((onCleanup) => {
       if (this.vexOpen()) return;
-      onCleanup(untracked(() => this.voice.attach()));
+      const release = untracked(() => this.voice.attach());
+      // Leaving for the POS is not opening Vex: what it was saying waits.
+      onCleanup(() => release(untracked(() => this.vexOpen())));
     });
 
     // Opening Vex stops any cycle and the wait; closing it starts a fresh
@@ -1262,11 +1267,11 @@ export class VexFloatingAvatarComponent {
       return;
     }
     const { beat } = this.scene;
-    this.want(
+    const drawing =
       beat < intro.length
         ? intro[beat]
-        : loop[(beat - intro.length) % loop.length],
-    );
+        : loop[(beat - intro.length) % loop.length];
+    this.want(drawing);
     const rests = loop.length === 1 && beat >= intro.length;
     if (rests || this.document.hidden) return;
     this.moodTimer = setTimeout(() => {
@@ -1274,7 +1279,7 @@ export class VexFloatingAvatarComponent {
       if (!this.scene) return;
       this.scene.beat++;
       this.playScene();
-    }, VEX_FAB_MOOD_FRAME_MS);
+    }, vexFabMoodFrameMs(drawing));
   }
 
   /** Never a blank Vex: a drawing still on its way waits for its download. */
@@ -1424,7 +1429,7 @@ export class VexFloatingAvatarComponent {
     this.prevFrameTimer = setTimeout(() => {
       this.prevFrameTimer = null;
       this.prevFrame.set(null);
-    }, this.crossfadeMs);
+    }, this.crossfadeMs());
   }
 
   /** Back to frame 1 (crossfaded), no bubble, next cycle armed. */

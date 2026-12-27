@@ -467,6 +467,11 @@ export interface AgentResult {
    * known to be finished: never announce it as done.
    */
   cut_short?: boolean;
+  /**
+   * The last call of some tool ended in error. The model may still have closed
+   * well in prose, but the task is not announced as done.
+   */
+  tool_failed?: boolean;
   awaiting_input?: boolean;
   /** The turn was superseded by a newer one (`shouldAbort`); nothing was emitted. */
   aborted?: boolean;
