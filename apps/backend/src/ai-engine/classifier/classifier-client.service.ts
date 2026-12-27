@@ -4,6 +4,16 @@ import { GlobalPrismaService } from '../../prisma/services/global-prisma.service
 import { RequestContextService } from '../../common/context/request-context.service';
 import { AgentTraceService } from '../observability/agent-trace.service';
 import { checkAiBaseUrl, resolveConfigApiKey } from '../ai-config-security';
+import type { ClassifierPayload } from '../../domains/store/imports/contracts/import-target-handler.types';
+// Layer note: the platform client depends on the importer's payload builder on
+// purpose. §3.4 rule 9 needs the identity registry (`isBuiltClassifierPayload`)
+// to be the SAME module instance that built the payload; the builder, masker
+// and normalizer never import `ai-engine`, so there is no cycle. Keep it so.
+import {
+  isBuiltClassifierPayload,
+  isClassifierSafeText,
+  serializeClassifierPayload,
+} from '../../domains/store/imports/classify/payload-builder';
 
 /**
  * Generic typed-choice classifier client (OpenRouter: Decisions API or chat
@@ -224,6 +234,90 @@ export interface ClassifierBatchResult<Q extends ClassifierQuestions> {
   criteria_version?: string;
   usage: ClassifierUsage;
   latency_ms: number;
+  /**
+   * `askPayload` only (D14, §3.4 rule 10): `requested` when the body sent to
+   * OpenRouter asked it not to retain data (`provider.data_collection:
+   * 'deny'`), whatever the outcome of the call; `not_supported` when the
+   * endpoint host is not OpenRouter, or OpenRouter answered 404 «no endpoints
+   * found matching your data policy» and the same masked call was repeated
+   * once without the field.
+   * Best effort, never a gate. Absent on `ask`.
+   */
+  retention?: ClassifierRetention;
+}
+
+export type ClassifierRetention = 'requested' | 'not_supported';
+
+/**
+ * A K call of the importer: everything of `ClassifierRequest` except the
+ * state, which is ONLY the masked `ClassifierPayload` (§3.4 rule 9).
+ */
+export type ClassifierPayloadRequest<Q extends ClassifierQuestions> = Omit<
+  ClassifierRequest<Q>,
+  'state'
+>;
+
+/** OpenRouter provider routing that asks not to retain the data (D14). */
+export const NO_DATA_RETENTION_PROVIDER = Object.freeze({
+  data_collection: 'deny',
+} as const);
+
+/** How one call goes on the wire (only `askPayload` changes it). */
+interface WireOptions {
+  /** Add `provider: { data_collection: 'deny' }` when the endpoint is OpenRouter. */
+  denyDataCollection: boolean;
+}
+
+/**
+ * Per-call state of the no-retention request: `deny` is what the next POST
+ * sends; `dropped` records that OpenRouter refused the data policy (404) and
+ * the call went on without it (best effort, §3.4 rule 10).
+ */
+interface RetentionPolicy {
+  deny: boolean;
+  dropped: boolean;
+}
+
+/** Apps of the universal importer (`import_*`): K only through `askPayload`. */
+const IMPORT_APP_KEY_PREFIX = 'import_';
+
+function isImportAppKey(appKey: unknown): boolean {
+  return typeof appKey === 'string' && appKey.startsWith(IMPORT_APP_KEY_PREFIX);
+}
+
+/** The classifier endpoint is OpenRouter (by the resolved host, not by label). */
+function isOpenRouterOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return host === 'openrouter.ai' || host.endsWith('.openrouter.ai');
+  } catch {
+    return false;
+  }
+}
+
+const DEFAULT_WIRE: WireOptions = { denyDataCollection: false };
+
+/**
+ * §3.4 rule 9: every free text of a K request besides the payload must be
+ * app copy that masking leaves untouched. Malformed shapes pass here and are
+ * refused later by `normalizeQuestions` as before.
+ */
+function hasOnlySafeTexts(request: unknown): boolean {
+  const req = record(request);
+  if (!req) return true;
+  const texts: string[] = [];
+  if (typeof req.instructions === 'string') texts.push(req.instructions);
+  const questions = record(req.questions);
+  for (const [id, raw] of Object.entries(questions ?? {})) {
+    texts.push(id);
+    const q = record(raw);
+    if (typeof q?.instructions === 'string') texts.push(q.instructions);
+    for (const [choice, text] of Object.entries(record(q?.criteria) ?? {})) {
+      texts.push(choice);
+      if (typeof text === 'string') texts.push(text);
+    }
+  }
+  return texts.every((text) => isClassifierSafeText(text));
 }
 
 /**
@@ -260,6 +354,12 @@ interface ClassifierSettings {
   maxCallsPerTurn: number;
   criteriaVersion: string;
   minConfidence: number;
+  /**
+   * The resolved endpoint host is OpenRouter. Decided by where the body goes,
+   * never by the row's provider label: today `CLASSIFIER_ALLOWED_HOSTS` only
+   * admits openrouter.ai, so this is true unless that list is widened.
+   */
+  openRouter: boolean;
 }
 
 type Resolved =
@@ -305,7 +405,33 @@ interface CallBudget {
 
 type AttemptResult =
   | { ok: true; body: unknown }
-  | { ok: false; reason: ClassifierDegradation; retryable: boolean; status?: number };
+  | {
+      ok: false;
+      reason: ClassifierDegradation;
+      retryable: boolean;
+      status?: number;
+      /** 404 whose error says no endpoint matches the data policy (D14). */
+      dataPolicyRejected?: boolean;
+    };
+
+/**
+ * OpenRouter's 404 when no provider endpoint accepts `data_collection: 'deny'`
+ * («No endpoints found matching your data policy»). Any other 404 (unknown
+ * model, wrong path) is a plain HTTP error: no second POST.
+ */
+const DATA_POLICY_404 = /data[\s_-]*(policy|collection)/i;
+
+/** Reads only the error message of a 404 body; never logged nor returned. */
+async function isDataPolicy404(res: ClassifierHttpResponse): Promise<boolean> {
+  try {
+    const body = record(await res.json());
+    const error = record(body?.error);
+    const message = typeof error?.message === 'string' ? error.message : '';
+    return DATA_POLICY_404.test(message.slice(0, 500));
+  } catch {
+    return false;
+  }
+}
 
 const MIN_TIMEOUT_MS = 100;
 const MAX_JSON_MODE_REJECTIONS = 100;
@@ -515,11 +641,92 @@ export class ClassifierClientService {
     };
   }
 
-  /** Asks every question in one call. Never throws. */
+  /**
+   * Asks every question in one call. Never throws. Refuses the importer's
+   * apps (`import_*`) as `invalid_request` without I/O: their K takes only a
+   * masked `ClassifierPayload`, through `askPayload` (§3.4 rule 9).
+   */
   async ask<Q extends ClassifierQuestions>(
     profile: ClassifierProfile,
     request: ClassifierRequest<Q>,
     options: ClassifierAskOptions = {},
+  ): Promise<ClassifierBatchResult<Q>> {
+    if (isImportAppKey(profile?.appKey)) return this.refuse(profile, request);
+    return this.run(profile, request, options, DEFAULT_WIRE);
+  }
+
+  /** `invalid_request` without any I/O (rule 9 guards). */
+  private refuse<Q extends ClassifierQuestions>(
+    profile: ClassifierProfile,
+    request: ClassifierRequest<Q>,
+  ): ClassifierBatchResult<Q> {
+    const started = Date.now();
+    const span = this.safeStartSpan(request?.label);
+    const empty: UsageAcc = {
+      requests: 0,
+      reported: 0,
+      prompt: null,
+      completion: null,
+      total: null,
+      cost: null,
+    };
+    const refused = this.degraded(request, 'invalid_request', started, empty);
+    this.observe(profile, request?.label, refused, span);
+    return refused;
+  }
+
+  /**
+   * K of the universal importer (§3.4 rules 9 and 10): the state is ONLY a
+   * masked `ClassifierPayload` produced by `buildClassifierPayload` (a copy,
+   * a cast or a hand-built object is refused as `invalid_request` without
+   * any I/O), serialized exactly as `serializeClassifierPayload`. When the
+   * configured provider is OpenRouter the body asks it not to retain the
+   * data (`provider: { data_collection: 'deny' }`); otherwise the call goes
+   * the same, masked, without that field (`retention: 'not_supported'`),
+   * never degraded for that reason. Never throws.
+   *
+   * The app texts of the request (`instructions`, every question's
+   * `instructions`, criteria keys and descriptions) are static app copy:
+   * one that masking would change (a header, a cell value, an e-mail, a
+   * name) or that carries `#` refuses the call as `invalid_request` without
+   * I/O, so no free text reaches K outside the payload (rule 9).
+   *
+   * Identity, not shape: a payload re-read from
+   * `import_tables.classifier_payload` (job retry) is refused too; rebuild it
+   * with `buildClassifierPayload` (deterministic, same bytes and hash).
+   */
+  async askPayload<Q extends ClassifierQuestions>(
+    profile: ClassifierProfile,
+    payload: ClassifierPayload,
+    request: ClassifierPayloadRequest<Q>,
+    options: ClassifierAskOptions = {},
+  ): Promise<ClassifierBatchResult<Q>> {
+    if (
+      !isBuiltClassifierPayload(payload) ||
+      !hasOnlySafeTexts(request) ||
+      // Question ids travel inside the payload as written: app copy only.
+      !payload.questions.every((q) => isClassifierSafeText(q.id))
+    )
+      return this.refuse(profile, request as ClassifierRequest<Q>);
+    let state: string;
+    try {
+      state = serializeClassifierPayload(payload);
+    } catch {
+      state = '';
+    }
+    return this.run(
+      profile,
+      { ...request, state } as ClassifierRequest<Q>,
+      options,
+      { denyDataCollection: true },
+    );
+  }
+
+  private async run<Q extends ClassifierQuestions>(
+    profile: ClassifierProfile,
+    request: ClassifierRequest<Q>,
+    options: ClassifierAskOptions,
+    wire: WireOptions,
   ): Promise<ClassifierBatchResult<Q>> {
     const started = Date.now();
     const span = this.safeStartSpan(request?.label);
@@ -533,7 +740,7 @@ export class ClassifierClientService {
     };
     let result: ClassifierBatchResult<Q>;
     try {
-      result = await this.classify(profile, request, options, started, usage);
+      result = await this.classify(profile, request, options, started, usage, wire);
     } catch {
       // Defensive: classify() already maps every failure; nothing escapes.
       result = this.degraded(request, 'config_error', started, usage);
@@ -585,6 +792,7 @@ export class ClassifierClientService {
     options: ClassifierAskOptions,
     started: number,
     usage: UsageAcc,
+    wire: WireOptions,
   ): Promise<ClassifierBatchResult<Q>> {
     const questions = request ? normalizeQuestions(request.questions) : null;
     if (!questions || typeof request.state !== 'string')
@@ -599,10 +807,17 @@ export class ClassifierClientService {
         model: resolved.model,
       });
     const s = resolved.settings;
-    const extra = {
+    const extra: Partial<ClassifierBatchResult<Q>> = {
       adapter: s.adapter,
       model: s.model,
       criteria_version: s.criteriaVersion,
+      ...(wire.denyDataCollection
+        ? { retention: s.openRouter ? 'requested' : 'not_supported' }
+        : {}),
+    };
+    const policy: RetentionPolicy = {
+      deny: wire.denyDataCollection && s.openRouter,
+      dropped: false,
     };
     if (!request.state.trim())
       return this.degraded(request, 'empty_input', started, usage, extra);
@@ -618,8 +833,9 @@ export class ClassifierClientService {
     };
     const outcome =
       s.adapter === 'decisions'
-        ? await this.viaDecisions(request, questions, s, budget)
-        : await this.viaChat(request, questions, s, budget);
+        ? await this.viaDecisions(request, questions, s, budget, policy)
+        : await this.viaChat(request, questions, s, budget, policy);
+    if (policy.dropped) extra.retention = 'not_supported';
     if (!outcome.ok)
       return this.degraded(request, outcome.reason, started, usage, extra);
 
@@ -699,6 +915,7 @@ export class ClassifierClientService {
     questions: WireQuestion[],
     s: ClassifierSettings,
     budget: CallBudget,
+    policy: RetentionPolicy,
   ): Promise<AdapterOutcome> {
     const map: Record<string, unknown> = {};
     for (const q of questions)
@@ -707,8 +924,14 @@ export class ClassifierClientService {
         instructions: this.questionInstructions(request, q, s),
         criteria: q.criteria,
       };
-    const body = JSON.stringify({ model: s.model, state: request.state, questions: map });
-    const attempt = await this.send(s, body, budget);
+    const body = (deny: boolean) =>
+      JSON.stringify({
+        model: s.model,
+        state: request.state,
+        questions: map,
+        ...(deny ? { provider: NO_DATA_RETENTION_PROVIDER } : {}),
+      });
+    const attempt = await this.sendWithPolicy(s, body, budget, policy);
     if (!attempt.ok) return { ok: false, reason: attempt.reason };
 
     const raw = record(record(attempt.body)?.answers);
@@ -755,6 +978,7 @@ export class ClassifierClientService {
     questions: WireQuestion[],
     s: ClassifierSettings,
     budget: CallBudget,
+    policy: RetentionPolicy,
   ): Promise<AdapterOutcome> {
     const shape = `{${questions
       .map((q) => `"${q.id}": "<${Object.keys(q.criteria).join(' | ')}>"`)
@@ -794,7 +1018,7 @@ export class ClassifierClientService {
 
     const found: Record<string, string> = {};
     for (let turn = 0; turn < 2; turn++) {
-      const attempt = await this.sendChat(s, messages, budget);
+      const attempt = await this.sendChat(s, messages, budget, policy);
       if (!attempt.ok) return { ok: false, reason: attempt.reason };
       const parsed = parseChatAnswer(attempt.body, questions);
       if (parsed.kind === 'refusal') return { ok: false, reason: 'refusal' };
@@ -830,21 +1054,45 @@ export class ClassifierClientService {
     s: ClassifierSettings,
     messages: Array<{ role: string; content: string }>,
     budget: CallBudget,
+    policy: RetentionPolicy = { deny: false, dropped: false },
   ): Promise<AttemptResult> {
-    const payload = (json: boolean) =>
+    const payload = (json: boolean) => (deny: boolean) =>
       JSON.stringify({
         model: s.model,
         messages,
         ...s.chatParams,
         ...(json ? { response_format: { type: 'json_object' } } : {}),
+        ...(deny ? { provider: NO_DATA_RETENTION_PROVIDER } : {}),
       });
     const json = s.jsonMode && !this.jsonModeRejected.has(s.model);
-    const attempt = await this.send(s, payload(json), budget);
+    const attempt = await this.sendWithPolicy(s, payload(json), budget, policy);
     if (!attempt.ok && json && attempt.status === 400) {
       if (this.jsonModeRejected.size >= MAX_JSON_MODE_REJECTIONS)
         this.jsonModeRejected.clear();
       this.jsonModeRejected.add(s.model);
-      return this.send(s, payload(false), budget);
+      return this.sendWithPolicy(s, payload(false), budget, policy);
+    }
+    return attempt;
+  }
+
+  /**
+   * Best-effort no retention (§3.4 rule 10, never a gate): when OpenRouter
+   * answers 404 «no endpoints found matching your data policy» to a body that
+   * asks `data_collection: 'deny'`, the same masked body is sent once more
+   * without the field and the policy stays dropped for the rest of the call.
+   * Without `deny` this is exactly `send`.
+   */
+  private async sendWithPolicy(
+    s: ClassifierSettings,
+    body: (deny: boolean) => string,
+    budget: CallBudget,
+    policy: RetentionPolicy,
+  ): Promise<AttemptResult> {
+    const attempt = await this.send(s, body(policy.deny), budget);
+    if (!attempt.ok && policy.deny && attempt.dataPolicyRejected) {
+      policy.deny = false;
+      policy.dropped = true;
+      return this.send(s, body(false), budget);
     }
     return attempt;
   }
@@ -898,6 +1146,9 @@ export class ClassifierClientService {
           reason: 'http_error',
           status: res.status,
           retryable: res.status === 429 || res.status >= 500,
+          ...(res.status === 404 && (await isDataPolicy404(res))
+            ? { dataPolicyRejected: true }
+            : {}),
         };
       }
       try {
@@ -1018,6 +1269,7 @@ export class ClassifierClientService {
         maxCallsPerTurn,
         criteriaVersion: version,
         minConfidence,
+        openRouter: isOpenRouterOrigin(origin),
       },
     };
   }

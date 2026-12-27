@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { VexiAttachmentsService } from '../../vexi/vexi-attachments.service';
 import { sha256Hex } from '../../bulk-uploads/bulk-file-fingerprint.util';
+import { assertDeclaredFormat, assertFileFormat } from '../common/import-scope';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import type {
   ImportUploadUrlRequest,
@@ -159,6 +160,8 @@ export class ImportIngestService {
     this.assertTargetInContext(target);
     const key = this.sourceKey(target, request.sha256);
     const mime = this.assertMime(request.mime);
+    // Only its name so far: the analysis checks the bytes again (§16.1).
+    assertDeclaredFormat(request.file_name, mime);
     this.assertSize(request.size_bytes, declaredMaxBytes(request.file_name, mime));
 
     const expiresAt = new Date(Date.now() + IMPORT_UPLOAD_URL_TTL_SECONDS * 1000);
@@ -181,7 +184,7 @@ export class ImportIngestService {
    */
   async storeSmallSource(
     target: ImportIngestTarget,
-    input: { buffer: Buffer; mime: string; sha256?: string },
+    input: { buffer: Buffer; mime: string; file_name?: string; sha256?: string },
   ): Promise<ImportStoredObject> {
     this.assertTargetInContext(target);
     const mime = this.assertMime(input.mime);
@@ -192,6 +195,8 @@ export class ImportIngestService {
       );
     }
     this.assertSize(input.buffer.length, IMPORT_LIMITS.presignedUploadAboveBytes);
+    assertDeclaredFormat(input.file_name, mime);
+    assertFileFormat(input.buffer, input.file_name, mime);
 
     const sha256 = sha256Hex(input.buffer);
     if (input.sha256 !== undefined) {
@@ -274,6 +279,8 @@ export class ImportIngestService {
   async copyVexAttachment(
     target: ImportIngestTarget,
     attachmentId: string,
+    /** Throws to refuse the file by its bytes, before anything is copied. */
+    accept?: (sha256: string) => Promise<void> | undefined,
   ): Promise<ImportCopiedAttachment> {
     this.assertTargetInContext(target);
     const match = ATTACHMENT_HANDLE.exec(String(attachmentId ?? '').trim());
@@ -284,7 +291,14 @@ export class ImportIngestService {
         : null;
     if (!row) throw new VendixHttpException(ErrorCodes.IMPORT_ATTACHMENT_NOT_FOUND);
 
+    assertDeclaredFormat(row.original_name, row.mime_type);
+    // Prose saved as text only shows in its bytes.
+    if (row.mime_type.toLowerCase().startsWith('text/')) {
+      assertFileFormat(await this.s3.downloadFile(row.s3_key), row.original_name, row.mime_type);
+    }
+
     const { sha256, size } = await this.s3.hashObject(row.s3_key);
+    await accept?.(sha256);
     const key = this.sourceKey(target, sha256);
     const { versionId } = await this.s3.copyObjectEncrypted(row.s3_key, key);
     return {

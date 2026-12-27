@@ -80,6 +80,9 @@ const REVIEWED_DELETES = new Set([
   'DELETE /store/products/bulk-images/session/:id',
   'DELETE /store/inventory/adjustments/bulk/session/:id',
   'DELETE /store/customers/:customerId/crm/segments/:segmentId',
+  // Solo su autor y antes de cargar: un archivo o una fila escrita a mano.
+  'DELETE /store/imports/:public_id/sources/:source_id',
+  'DELETE /store/imports/:public_id/tables/:table_id/rows/:row_ref',
 ]);
 
 describe('guard de CI · catálogo de permisos (QUI-1393)', () => {

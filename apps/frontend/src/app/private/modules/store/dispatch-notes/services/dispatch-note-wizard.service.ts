@@ -1,4 +1,4 @@
-import { Injectable, signal, computed } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { Order, OrderItem, Product } from '../../orders/interfaces/order.interface';
 import {
   CreateDispatchFromOrderNewRouteDto,
@@ -16,6 +16,7 @@ import {
 } from '../../orders/utils/dispatch-line-value.util';
 import type { DispatchNoteExcelUpload } from '../utils/dispatch-note-bulk-upload.util';
 import { UNNAMED_CUSTOMER_LABEL } from '../../../../../shared/utils/customer-display-name.util';
+import type { MixedCost } from '../../settings/imports/services/document-lines.api';
 
 // ============================================================================
 // INTERFACES — order-first wizard (ref 2026-06-25)
@@ -108,6 +109,9 @@ export interface WizardTotals {
  */
 @Injectable()
 export class DispatchNoteWizardService {
+  /** Vive lo que el asistente, no lo que cada paso (se destruyen al navegar). */
+  readonly destroyRef = inject(DestroyRef);
+
   // --- Bidirectional state (step 0) ---
   readonly direction = signal<DispatchNoteDirection>('outbound');
   readonly subtype = signal<DispatchNoteSubtype>('customer_delivery');
@@ -117,6 +121,19 @@ export class DispatchNoteWizardService {
   readonly selectedOrder = signal<Order | null>(null);
   readonly customer = signal<WizardCustomer | null>(null);
   readonly items = signal<WizardItem[]>([]);
+
+  /**
+   * u5-20 — importación cuyas líneas ya están en `items`. `null` mientras no
+   * se tomen y cada vez que los ítems se vacían (cambio de tipo, cierre).
+   */
+  readonly placedImport = signal<string | null>(null);
+  /** u5-20 — avisos de esa importación ya cerrados, por línea (`documentLineDismissal`). */
+  readonly dismissedImportNotices = signal<ReadonlySet<string>>(new Set());
+  /**
+   * u5-28 — por `documentLineKey`, unidades que venían sin costo y tomaron el
+   * de otras del mismo producto.
+   */
+  readonly mixedImportCosts = signal<ReadonlyMap<string, MixedCost>>(new Map());
 
   // ── Verificación humana de los ítems precargados por IA (paso 2) ──────────
   // El bloque de verificación vive en el item-picker-step, pero el botón
@@ -513,6 +530,9 @@ export class DispatchNoteWizardService {
     this.selectedOrder.set(null);
     this.customer.set(null);
     this.items.set([]);
+    this.placedImport.set(null);
+    this.dismissedImportNotices.set(new Set());
+    this.mixedImportCosts.set(new Map());
   }
 
   updateItemQuantity(orderItemId: number, dispatchedQuantity: number): number {
@@ -625,6 +645,9 @@ export class DispatchNoteWizardService {
     this.selectedOrder.set(null);
     this.customer.set(null);
     this.items.set([]);
+    this.placedImport.set(null);
+    this.dismissedImportNotices.set(new Set());
+    this.mixedImportCosts.set(new Map());
     this.details.set({ currency: 'COP' });
     this.routeMode.set('none');
     this.selectedRouteId.set(null);
