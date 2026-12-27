@@ -124,7 +124,7 @@ export class HeroBannerComponent implements OnInit {
     }
   }
 
-  get banner_config(): HeroBannerConfig {
+  get banner_config(): HeroBannerConfig & { background_color: string } {
     const tenantConfig = this.domain_service.getCurrentTenantConfig();
     const current_slide = this.currentSlide();
     const bannerVal = this.banner();
@@ -145,6 +145,15 @@ export class HeroBannerComponent implements OnInit {
       cta_link: bannerVal.cta_link || '/catalog',
       show_overlay: bannerVal.show_overlay ?? true,
     };
+  }
+
+  /** Se ve cuando no hay foto. En oscuro se apaga para que se lea la letra blanca; en claro la
+      mezcla es el 100 %. Si la tienda eligió su color de letra, su fondo queda como lo dejó. */
+  protected heroBackground(): string {
+    const { background_color } = this.banner_config;
+    return this.banner().text_color
+      ? background_color
+      : `color-mix(in srgb, ${background_color} var(--dark-fill-share, 100%), #0f172a)`;
   }
 
   /** Altos máximos del banner en hero-banner.component.scss, con y sin logo. */

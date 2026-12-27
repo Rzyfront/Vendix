@@ -105,7 +105,7 @@
   padding: 8px 14px;
   border-radius: 8px;
   border: 1px solid var(--color-border, #e5e7eb);
-  background: #fff;
+  background: var(--dark-paper, #fff);
   color: var(--color-text-primary, #111827);
   font-size: 9px;
   font-weight: 600;
@@ -307,7 +307,7 @@
   border-color: var(--color-error, #dc2626);
   &:hover:not(:disabled) {
     background: var(--color-error, #dc2626);
-    color: #fff;
+    color: var(--dark-on-fill, #fff);
   }
   &:disabled { opacity: 0.6; cursor: not-allowed; }
 }
@@ -320,7 +320,7 @@
 }
 
 .btn-danger {
-  background: var(--color-error, #dc2626);
+  background: var(--dark-fill-error, var(--color-error, #dc2626));
   color: #fff;
   &:hover:not(:disabled) { background: #b91c1c; }
   &:disabled { opacity: 0.6; cursor: not-allowed; }
@@ -460,19 +460,19 @@ textarea {
 
   &--pending {
     background: rgba(245, 158, 11, 0.12);
-    color: #d97706;
+    color: var(--dark-ink-warning, #d97706);
   }
   &--approved {
     background: rgba(16, 185, 129, 0.12);
-    color: #059669;
+    color: var(--dark-ink-success, #059669);
   }
   &--rejected {
     background: rgba(244, 63, 94, 0.12);
-    color: #e11d48;
+    color: var(--dark-ink-error, #e11d48);
   }
   &--cancelled {
     background: rgba(107, 114, 128, 0.12);
-    color: #6b7280;
+    color: var(--dark-ink-soft, #6b7280);
   }
 }
 
@@ -493,7 +493,7 @@ textarea {
 .reason--decision {
   font-style: normal;
   border-left-color: #f43f5e;
-  color: #b91c1c;
+  color: var(--dark-ink-error, #b91c1c);
 }
 
 /* Custom data table — matches Vendix's data-table aesthetic so it
@@ -720,7 +720,7 @@ code {
   padding: 6px 12px;
   border-radius: 8px;
   border: 1px solid var(--color-border, #e5e7eb);
-  background: #fff;
+  background: var(--dark-paper, #fff);
   color: var(--color-text-primary, #111827);
   font-size: 9px;
   font-weight: 600;

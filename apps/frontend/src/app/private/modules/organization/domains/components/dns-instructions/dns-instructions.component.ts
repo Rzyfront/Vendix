@@ -59,8 +59,8 @@ interface DnsInstructionsData {
           <div class="flex items-center gap-2">
             <span class="px-2 py-1 text-xs font-medium rounded-full"
               [ngClass]="{
-                'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400': dnsData()!.dns_type === 'CNAME',
-                'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400': dnsData()!.dns_type === 'A'
+                'bg-blue-100 text-blue-700': dnsData()!.dns_type === 'CNAME',
+                'bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-300': dnsData()!.dns_type === 'A'
               }">
               {{ dnsData()!.dns_type }} Record
             </span>
@@ -143,7 +143,7 @@ interface DnsInstructionsData {
       }
 
       @if (error()) {
-        <div class="p-3 bg-red-50 dark:bg-red-900/20 rounded-lg border border-red-200">
+        <div class="p-3 bg-red-50 rounded-lg border border-red-200">
           <p class="text-xs text-red-700">
             {{ error() }}
           </p>

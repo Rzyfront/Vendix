@@ -59,10 +59,10 @@ import {
                   class="w-11 h-11 rounded-[10px] flex items-center justify-center shrink-0"
                   [style.background]="getIconBg(method.type)"
                 >
-                  <app-icon
+                  <app-icon class="vx-ink"
                     name="truck"
                     [size]="22"
-                    [style.color]="getIconColor(method.type)"
+                    [style.--vx-ink]="getIconColor(method.type)"
                   />
                 </div>
                 <!-- Info -->
@@ -149,13 +149,13 @@ export class ShippingMethodsModalComponent {
   // Helper methods
   getIconBg(type: string): string {
     const map: Record<string, string> = {
-      custom: '#F1F5F9',
-      pickup: '#ECFDF5',
+      custom: 'var(--dark-paper-soft, #F1F5F9)',
+      pickup: 'var(--dark-tint-success, #ECFDF5)',
       own_fleet: 'var(--color-info-100, #DBEAFE)',
       carrier: 'var(--color-warning-100, #FEF3C7)',
-      third_party_provider: 'var(--color-violet-50, #F5F3FF)',
+      third_party_provider: 'var(--dark-tint-violet, var(--color-violet-50, #F5F3FF))',
     };
-    return map[type] || '#F1F5F9';
+    return map[type] || 'var(--dark-paper-soft, #F1F5F9)';
   }
 
   getIconColor(type: string): string {
