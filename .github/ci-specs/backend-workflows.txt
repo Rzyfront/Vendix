@@ -325,6 +325,7 @@ src/domains/store/payments/payment-gateway.service.spec.ts
 src/domains/store/payments/payment-validator.service.spec.ts
 src/domains/store/payments/payments.module.processors.spec.ts
 src/domains/store/payments/payments.service.credit-replacement.spec.ts
+src/domains/store/payments/payments.service.find-all.spec.ts
 src/domains/store/payments/payments.service.spec.ts
 src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
