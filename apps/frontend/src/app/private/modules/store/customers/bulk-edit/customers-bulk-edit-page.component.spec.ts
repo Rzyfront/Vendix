@@ -6,6 +6,7 @@ import { of, Subject } from 'rxjs';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../shared/components/index';
 import { ListUrlStateService } from '../../../../../shared/services/list-url-state.service';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
 import { PanelHistoryService } from '../../../../../shared/services/panel-history.service';
 import { PriceTiersService } from '../../price-tiers/services/price-tiers.service';
 import { BulkCustomerFieldControlComponent } from './bulk-customer-field-control.component';
@@ -92,7 +93,11 @@ describe('«Borrar en todos» (QUI-1411)', () => {
   const render = async (key: BulkCustomerFieldKey, form: FormGroup) => {
     TestBed.configureTestingModule({
       imports: [BulkCustomerFieldControlComponent],
-      providers: [provideZonelessChangeDetection()],
+      // `app-input` la inyecta, y ella pide HttpClient y la tienda.
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CurrencyFormatService, useValue: {} },
+      ],
     });
     const fixture = TestBed.createComponent(BulkCustomerFieldControlComponent);
     fixture.componentRef.setInput('field', findBulkCustomerField(key));

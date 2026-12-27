@@ -545,7 +545,12 @@ describe('CustomersBulkEditService', () => {
   const withAccounts = (
     prisma: ReturnType<typeof createService>['prisma'],
     rows: ReturnType<typeof row>[],
-    matches: { staff?: number[]; debt?: number[]; credit?: number[] } = {},
+    matches: {
+      staff?: number[];
+      debt?: number[];
+      credit?: number[];
+      other_store?: number[];
+    } = {},
   ) =>
     prisma.users.findMany.mockImplementation(async ({ where, select }) => {
       if (select?.store_users) return rows;
@@ -556,7 +561,9 @@ describe('CustomersBulkEditService', () => {
           ? matches.credit
           : condition.OR
             ? matches.debt
-            : [];
+            : condition.store_users?.some?.store_id?.not
+              ? matches.other_store
+              : [];
       return (ids ?? []).map((id) => ({ id }));
     });
 
@@ -580,6 +587,19 @@ describe('CustomersBulkEditService', () => {
     ]);
     expect(result.items[0].message).toContain('Debe dinero');
     expect(result.items[1].message).toContain('saldo a favor');
+  });
+
+  it('desactivar a quien también es de otra tienda avisa que allá puede tener deuda o saldo', async () => {
+    const { service, prisma } = createService();
+    withAccounts(prisma, [row({ id: 10 })], { other_store: [10] });
+
+    const result = await service.preview(2, {
+      ids: [10],
+      changes: { state: 'inactive' },
+    });
+
+    expect(result.items[0].status).toBe('warning');
+    expect(result.items[0].message).toContain('donde puede tener deuda o saldo');
   });
 
   it('busca el sobrante de pagos en línea y descarta el que ya se resolvió', async () => {

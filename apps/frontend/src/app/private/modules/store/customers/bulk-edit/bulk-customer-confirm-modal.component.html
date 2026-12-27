@@ -5,6 +5,7 @@
   title="Confirmar edición masiva de clientes"
   subtitle="Revisa qué cambia en cada cliente antes de aplicar"
   [closeOnBackdrop]="false"
+  [canClose]="canClose"
 >
   <!-- ═══════════════ Calculando el dry-run ═══════════════════════════════ -->
   @if (stage() === 'previewing') {

@@ -640,7 +640,10 @@ export class CustomersBulkEditService {
     }
     if (account.other_store.has(row.id)) {
       warnings.push(
-        'También es cliente de otra tienda de tu organización: el cambio vale allá también.',
+        // Deuda y saldo solo se miran en esta tienda; allá no se consulta.
+        change.next === 'inactive'
+          ? 'También es cliente de otra tienda de tu organización: el cambio vale allá también, donde puede tener deuda o saldo.'
+          : 'También es cliente de otra tienda de tu organización: el cambio vale allá también.',
       );
     }
     return warnings;

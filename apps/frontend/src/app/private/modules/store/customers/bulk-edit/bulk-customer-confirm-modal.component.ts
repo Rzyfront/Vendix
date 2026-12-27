@@ -47,6 +47,7 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import type { Subscription } from 'rxjs';
 
 import {
   AlertBannerComponent,
@@ -142,6 +143,12 @@ export class BulkCustomerConfirmModalComponent {
   readonly requestError = signal<string | null>(null);
 
   readonly progress = this.bulkEditService.progress;
+
+  /** Con cambios ya enviándose no se cierra, tampoco con la X ni con Escape. */
+  readonly canClose = (): boolean => this.stage() !== 'applying';
+
+  /** Revisión en curso: se cancela al cerrar o al pedir otra. */
+  private previewRequest?: Subscription;
 
   readonly progressPercent = computed<number>(() => {
     const progress = this.progress();
@@ -307,12 +314,14 @@ export class BulkCustomerConfirmModalComponent {
   // ───────────────────────────────────────────────────────────────────────────
 
   private runPreview(): void {
+    // Una revisión atrasada traería otra selección, y es la que se aplica.
+    this.previewRequest?.unsubscribe();
     this.stage.set('previewing');
     this.previewResult.set(null);
     this.applyResult.set(null);
     this.requestError.set(null);
 
-    this.bulkEditService
+    this.previewRequest = this.bulkEditService
       .previewInBatches(this.ids(), this.changes(), this.resolveName())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -328,6 +337,7 @@ export class BulkCustomerConfirmModalComponent {
   }
 
   private reset(): void {
+    this.previewRequest?.unsubscribe();
     this.stage.set('previewing');
     this.previewResult.set(null);
     this.applyResult.set(null);

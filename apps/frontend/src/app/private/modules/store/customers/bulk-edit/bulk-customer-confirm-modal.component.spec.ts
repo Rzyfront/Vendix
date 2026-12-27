@@ -73,6 +73,8 @@ describe('BulkCustomerConfirmModalComponent', () => {
     return ids;
   };
 
+  const modalCanClose = () => fixture.componentInstance.canClose();
+
   afterEach(() => http.verify());
 
   it('si falla la revisión de un lote, a esos clientes no se les cambia nada', async () => {
@@ -113,5 +115,36 @@ describe('BulkCustomerConfirmModalComponent', () => {
     expect(fixture.componentInstance.canConfirm()).toBeFalse();
     fixture.componentInstance.onConfirm();
     http.expectNone((r) => r.url.endsWith('/bulk-edit'));
+  });
+
+  it('una revisión cancelada no reemplaza a la de la nueva selección', async () => {
+    await open([1, 2, 3]);
+    const cancelled = http.expectOne((r) => r.url.endsWith('/bulk-edit/preview'));
+    const modal = fixture.componentInstance;
+
+    modal.onClose();
+    await fixture.whenStable();
+    expect(cancelled.cancelled).toBeTrue();
+
+    fixture.componentRef.setInput('ids', [9]);
+    fixture.componentRef.setInput('changes', { person_type: null });
+    modal.modalOpen.set(true);
+    await fixture.whenStable();
+    answerPreview();
+
+    expect(modal.changingIds()).toEqual([9]);
+    modal.onConfirm();
+    expect(appliedIds()).toEqual([9]);
+  });
+
+  it('mientras se aplican los cambios no se puede cerrar', async () => {
+    await open([1]);
+    expect(modalCanClose()).toBeTrue();
+    answerPreview();
+    fixture.componentInstance.onConfirm();
+    expect(modalCanClose()).toBeFalse();
+
+    appliedIds();
+    expect(modalCanClose()).toBeTrue();
   });
 });

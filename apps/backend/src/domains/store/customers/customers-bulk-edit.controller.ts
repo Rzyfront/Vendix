@@ -33,8 +33,11 @@ import {
  * `store:customers:update` en el POST. Las lecturas del panel (listado e ids)
  * exigen `store:customers:read`, igual que el listado individual. Asignar
  * responsable y mover de segmento piden además su permiso del CRM, que valida
- * el servicio. No hay permiso nuevo: no se está concediendo ninguna capacidad que el CRUD no
- * concediera ya, solo aplicándola a N filas.
+ * el servicio. No hay permiso nuevo.
+ *
+ * Activar o desactivar es la excepción: la edición individual no cambia el
+ * estado, y aquí se permite con el mismo `store:customers:update`. Se revierte
+ * desde esta misma pantalla. (Archivar sigue pidiendo `store:customers:delete`.)
  *
  * `PermissionsGuard` resuelve por NOMBRE además de por ruta, y estas rutas no
  * están sembradas con `path`/`method`, así que el nombre es la vía efectiva.
