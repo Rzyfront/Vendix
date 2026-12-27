@@ -224,6 +224,13 @@ export class PayrollService {
     return this.http.post<ApiResponse<PayrollRun>>(this.getApiUrl('runs'), dto);
   }
 
+  /** Notice to confirm before calculating; `null` when there is none. */
+  getLegalValuesNotice(id: number): Observable<string | null> {
+    return this.http
+      .get<ApiResponse<{ notice: string | null }>>(this.getApiUrl(`runs/${id}/legal-values-notice`))
+      .pipe(map((res) => res.data?.notice ?? null));
+  }
+
   calculatePayrollRun(id: number): Observable<ApiResponse<PayrollRun>> {
     return this.http.post<ApiResponse<PayrollRun>>(this.getApiUrl(`runs/${id}/calculate`), {}).pipe(
       map((res) => ({ ...res, data: this.mapPayrollRun(res.data) })),

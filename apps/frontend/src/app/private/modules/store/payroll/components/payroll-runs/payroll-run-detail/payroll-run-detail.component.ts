@@ -82,6 +82,7 @@ import type {
   SelectorOption,
 } from '../../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { DialogService } from '../../../../../../../shared/components/dialog/dialog.service';
 import { PayrollItemDetailComponent } from '../payroll-item-detail/payroll-item-detail.component';
 import { AccessGateService } from '../../../../../../../core/services/access-gate.service';
 import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
@@ -599,6 +600,7 @@ export class PayrollRunDetailComponent {
 
   private currencyService = inject(CurrencyFormatService);
   private payrollService = inject(PayrollService);
+  private dialogService = inject(DialogService);
   private accessGate = inject(AccessGateService);
 
   readonly planNotice = PAYROLL_PLAN_NOTICE;
@@ -911,6 +913,10 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     this.loading.set(true);
     const status = run.status;
     const id = run.id;
+    if (status === 'draft' && !(await this.confirmLegalValues(id))) {
+      this.loading.set(false);
+      return;
+    }
 
     const actionMap: Record<string, () => void> = {
       draft: () => this.store.dispatch(calculatePayrollRun({ id })),
@@ -948,6 +954,32 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     }
   }
 
+  /**
+   * Before calculating: when the year of the period has no legal figures, or
+   * they could not be checked, the person decides.
+   */
+  private async confirmLegalValues(id: number): Promise<boolean> {
+    let notice: string | null;
+    try {
+      notice = await firstValueFrom(this.payrollService.getLegalValuesNotice(id));
+    } catch {
+      return this.dialogService.confirm({
+        title: 'No pudimos comprobar los valores del año',
+        message:
+          'No se pudo revisar si el salario mínimo y el auxilio de transporte del año están cargados. Puedes volver e intentarlo de nuevo.',
+        confirmText: 'Calcular así',
+        cancelText: 'Volver',
+      });
+    }
+    if (!notice) return true;
+    return this.dialogService.confirm({
+      title: 'Revisa el salario mínimo y el auxilio',
+      message: `${notice} Puedes corregirlo en la configuración de nómina.`,
+      confirmText: 'Calcular así',
+      cancelText: 'Volver',
+    });
+  }
+
   onRevertApproval(): void {
     const run = this.payrollRun();
     if (run) {
@@ -982,11 +1014,15 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
 
   // ── Fast-track ────────────────────────────────────────
 
-  onFastTrack(): void {
+  async onFastTrack(): Promise<void> {
     const run = this.payrollRun();
     if (!run) return;
-    this.fastTracking.set(true);
     this.loading.set(true);
+    if (run.status === 'draft' && !(await this.confirmLegalValues(run.id))) {
+      this.loading.set(false);
+      return;
+    }
+    this.fastTracking.set(true);
     // Do NOT recreate fastTrackCancel$ — just signal to cancel previous subscriptions
     this.fastTrackCancel$.next();
     this.dispatchNextStep(run.status, run.id);
