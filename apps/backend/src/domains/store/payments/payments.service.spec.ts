@@ -2479,7 +2479,7 @@ describe('PaymentsService', () => {
         jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-42');
         jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
         jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
-          ...row(), order_item_taxes: { create: [tax] },
+          ...row(), order_item_taxes: { create: [{ ...tax }] },
         });
         tenPercentOff();
         (couponsService.validate as jest.Mock).mockImplementation(async ({ code, cart_subtotal }: any) => ({
@@ -2561,7 +2561,7 @@ describe('PaymentsService', () => {
           },
         });
         const data = await createdOrder(
-          { ...row(), order_item_taxes: { create: [tax] } },
+          { ...row(), order_item_taxes: { create: [{ ...tax }] } },
           { items: [sold], coupon_id: 0, coupon_code: 'MARTES10' },
         );
         expect(data.coupon_id).toBeUndefined();
