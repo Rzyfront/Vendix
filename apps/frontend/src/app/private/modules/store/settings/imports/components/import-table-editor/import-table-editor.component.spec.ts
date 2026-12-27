@@ -128,6 +128,19 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
     expect(document.activeElement).toBe(cell(2, 1));
   });
 
+  it('una celda abierta mientras su fila se guarda: salir sin escribir no borra lo que llegó', async () => {
+    const empty = importRowFixture(2, { cells: [] });
+    show([empty]);
+    expect(fixture.componentInstance.writeRow(empty.row_ref)).toBeTrue();
+    await settle();
+    fixture.detectChanges();
+    fixture.componentRef.setInput('page', importRowsFixture([importRowFixture(2)]));
+    fixture.detectChanges();
+    await press('Enter');
+    expect(edits).toEqual([]);
+    expect(cell(1, 1).textContent).toContain('Producto 2');
+  });
+
   it('celda con error: aria-invalid y su mensaje debajo; el mensaje no se repite en «Qué hacer»', () => {
     const el = show([broken]);
     const wrong = cell(1, 2);

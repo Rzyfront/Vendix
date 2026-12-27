@@ -1576,11 +1576,19 @@ export class ReviewStepComponent {
       const rows = this.review.rows()?.rows;
       const row = wanted && (wanted === FIRST_ROW ? rows?.[0] : rows?.find((entry) => entry.row_ref === wanted));
       if (!row || !this.review.columns()) return;
-      untracked(() => {
+      const filled = untracked(() => {
         this.wantedRow.set(null);
-        this.fillRow(row);
+        return this.fillRow(row);
       });
-      this.afterRender(() => this.editor()?.writeRow(row.row_ref));
+      if (!filled) {
+        this.afterRender(() => this.editor()?.writeRow(row.row_ref));
+        return;
+      }
+      // It opens once its data are in, unless the person already went on with something else.
+      const tableId = untracked(this.tableId);
+      void filled.then(() => {
+        if (this.tableId() === tableId && !this.editor()?.editing()) this.wantedRow.set(row.row_ref);
+      });
     });
     // Another table is another document: the page on screen is the one it was read from.
     effect(() => {
@@ -1991,6 +1999,10 @@ export class ReviewStepComponent {
     const table = this.review.table();
     if (!table || this.asking()) return;
     const pages = await this.review.tablePages(table.table_id, this.tablePage());
+    if (pages.length === 0) {
+      this.toast.info(this.copy.reread.nothing);
+      return;
+    }
     await this.askReread('improve', { pages: pages.map((n) => ({ source_id: table.source_id, n })) });
   }
 
@@ -2039,17 +2051,18 @@ export class ReviewStepComponent {
 
   // ─── Internals ────────────────────────────────────────────────────────────
 
-  private fillRow(row: ImportReviewRow): void {
+  /** Saves the data that wait for a row just added; `null` when there are none. */
+  private fillRow(row: ImportReviewRow): Promise<boolean> | null {
     const table = this.review.table();
     const values = this.prefill;
     this.prefill = null;
-    if (!table || !values) return;
+    if (!table || !values) return null;
     const cells = Object.fromEntries(
       (this.review.columns()?.columns ?? [])
         .filter((column) => column.field !== null && column.field in values)
         .map((column) => [column.column, values[column.field as string]]),
     );
-    if (Object.keys(cells).length > 0) void this.review.editRow(table.table_id, row, cells);
+    return Object.keys(cells).length > 0 ? this.review.editRow(table.table_id, row, cells) : null;
   }
 
   private pageOfLooked(): number | null {

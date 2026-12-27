@@ -40,6 +40,8 @@ interface EditingCell {
   row_ref: string;
   column: string;
   value: string;
+  /** What the cell had when it opened: its row may be saved meanwhile. */
+  before: string;
 }
 
 /**
@@ -485,7 +487,7 @@ export class ImportTableEditorComponent {
 
   startEdit(line: ImportEditorRow, cell: ImportEditorCell): void {
     if (!this.editable(line, cell) || this.isEditing(line, cell)) return;
-    this.editing.set({ row_ref: line.row.row_ref, column: cell.column.ref, value: cell.value });
+    this.editing.set({ row_ref: line.row.row_ref, column: cell.column.ref, value: cell.value, before: cell.value });
     this.afterRender(() => {
       const editor = this.host.nativeElement.querySelector<HTMLInputElement>('[data-editor]');
       editor?.focus();
@@ -505,8 +507,7 @@ export class ImportTableEditorComponent {
     this.editing.set(null);
     if (refocus) this.afterRender(() => this.focusActive());
     const line = this.lines().find((entry) => entry.row.row_ref === editing.row_ref);
-    const before = line?.cells.find((cell) => cell.column.ref === editing.column)?.value;
-    if (line && editing.value !== before) {
+    if (line && editing.value !== editing.before) {
       this.cellsEdited.emit({ row: line.row, cells: { [editing.column]: editing.value } });
     }
   }

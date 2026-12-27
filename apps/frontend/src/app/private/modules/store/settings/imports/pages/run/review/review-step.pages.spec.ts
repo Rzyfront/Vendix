@@ -3,14 +3,15 @@ import { HttpTestingController, type TestRequest, provideHttpClientTesting } fro
 import { type WritableSignal, signal } from '@angular/core';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
-import { NEVER } from 'rxjs';
+import { NEVER, of } from 'rxjs';
 
 import { environment } from '../../../../../../../../../environments/environment';
 import { SubscriptionAccessService } from '../../../../../../../../core/services/subscription-access.service';
 import { ICON_REGISTRY } from '../../../../../../../../shared/components/icon/icons.registry';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
 import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/import-decisions';
-import type { ImportDecisionView, ImportSplitView } from '../../../../../../../../shared/constants/imports-contract';
+import { IMPORT_DEFERRED_KINDS, type ImportDecisionView, type ImportSplitView } from '../../../../../../../../shared/constants/imports-contract';
+import { ChartAccountLookupService } from '../../../../../../../../shared/services/chart-account-lookup.service';
 import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN } from '../../../components/import-table-editor/table-editor-model';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
 import type { ImportReviewColumns, ImportReviewRow, ImportReviewTable, ImportReviewView } from '../../../services/review.api';
@@ -695,6 +696,29 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(sent.request.body).toEqual({ revision: 5, pages, confirm_replace: true });
     });
 
+    for (const [pages, asked] of [[[2], [1, 3]], [[1, 2, 3], []]] as [number[], number[]][]) {
+      it(`«Mejorar con IA» deja quietas las páginas excluidas o escritas a mano (${pages.join(', ')} de 3)`, async () => {
+        server.rows['10'] = [importRowFixture(1, { row_ref: '1:p1:f1' }), importRowFixture(2, { row_ref: '1:p3:f1' })];
+        await open({
+          ai_consent: null,
+          sources: [importSourceFixture({ ...invoicePdf, pages_total: 3, pages_done: 3, pages_not_rereadable: pages })],
+          tables: [importTableFixture({ extracted_by: 'pdf_text', layout: 'raw' })],
+        });
+        await press(byText('Columnas'));
+        await press(byText('Mejorar con IA', dialog('app-import-column-mapper')));
+        await answerReads();
+        if (asked.length > 0) {
+          const dry = http.expectOne(`${RUN}/pages/reread`);
+          expect(dry.request.body).toEqual({ revision: 5, pages: asked.map((n) => ({ source_id: 1, n })) });
+          dry.flush(ok(preview(asked.length)));
+          await answerReads();
+          return;
+        }
+        http.expectNone(`${RUN}/pages/reread`);
+        expect(toast.info).toHaveBeenCalledOnceWith('No hay páginas que se puedan leer otra vez');
+      });
+    }
+
     it('sin saldo todavía: lo dice y no abre el modal', async () => {
       await open({
         can_confirm: false,
@@ -864,7 +888,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     });
   });
 
-  it('cuenta que no existe: «Elegir cuenta» y «Crear en el PUC» y «Excluir» solo las de esa cuenta', async () => {
+  /** Saldos con dos cuentas que no están en el PUC, ya en «Con errores». */
+  const openMissingAccounts = async (): Promise<void> => {
     server.columns['10'] = importColumnsFixture({
       columns: [
         { column: '0', header: 'Cuenta', samples: ['X-1'], field: 'account_code', decided_by: 'rule' },
@@ -884,6 +909,10 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     await open({ tables: [importTableFixture({ target: 'opening_balances', movement: 'opening_balance', counts: importCountsFixture({ total: 61, create: 1, error: 60 }) })] });
     await press(el().querySelector<HTMLButtonElement>('[data-filter="error"]')!);
     await answerReads();
+  };
+
+  it('cuenta que no existe: «Elegir cuenta» y «Crear en el PUC» y «Excluir» solo las de esa cuenta', async () => {
+    await openMissingAccounts();
     const groups = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li')).map(flat);
     expect(groups.length).toBe(2);
     expect(groups[0]).toContain('La cuenta X-2 no existe');
@@ -899,6 +928,73 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       exclude: true,
     });
     expect(queries.some((query) => query.includes('error_message='))).toBeTrue();
+  });
+
+  it('«Elegir cuenta»: se busca en el PUC y va su código, no su número, a todas las filas de esa cuenta', async () => {
+    const found = { id: 77, code: 'E-7', name: 'Caja general', account_type: 'asset', accepts_entries: true };
+    const lookup = TestBed.inject(ChartAccountLookupService);
+    spyOn(lookup, 'firstPage').and.returnValue(of({ items: [found], total: 1, hasMore: false }));
+    await openMissingAccounts();
+    const first = el().querySelector('ul[aria-label="Motivos de los errores"] li')!;
+    await press(byText('Elegir cuenta', first));
+    const modal = dialog('app-import-bulk-value-modal');
+    modal.querySelector<HTMLElement>('app-account-select [role="button"]')!.click();
+    await settle();
+    fixture.detectChanges();
+    byText('Caja general', modal)!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    fixture.detectChanges();
+    await press(byText('Aplicar a 40 filas', modal));
+    const sent = await accept('PATCH', '/tables/10/rows/bulk');
+    expect(sent.request.body).toEqual({
+      revision: 5,
+      filter: { error_code: 'account_missing', column: '0', message: 'La cuenta X-2 no existe' },
+      set: { column: '0', value: 'E-7' },
+    });
+  });
+
+  it('«Crear en el PUC»: la fila se abre con el código puesto, y salir sin escribir no lo borra', async () => {
+    // El plan de cuentas se enciende con su fase (D21).
+    const deferred = IMPORT_DEFERRED_KINDS as Record<string, unknown>;
+    const before = deferred['chart_of_accounts'];
+    delete deferred['chart_of_accounts'];
+    closeScope = () => {
+      if (before !== undefined) deferred['chart_of_accounts'] = before;
+    };
+    await openMissingAccounts();
+    server.columns['20'] = importColumnsFixture({
+      table_id: '20',
+      columns: [
+        { column: '0', header: 'Código', samples: [], field: 'code', decided_by: 'user' },
+        { column: '1', header: 'Nombre', samples: [], field: 'name', decided_by: 'user' },
+      ],
+      fields: [{ key: 'code', label: 'Código', required: true }, { key: 'name', label: 'Nombre', required: true }],
+    });
+    server.rows['20'] = [];
+    const chart = importTableFixture({
+      table_id: '20', target: 'chart_of_accounts', movement: 'chart_upsert', extracted_by: 'manual', locator: 'PUC', counts: importCountsFixture({}),
+    });
+    await press(byText('Crear en el PUC', el().querySelector('ul[aria-label="Motivos de los errores"] li')!));
+    server.counts = {};
+    const created = await accept('POST', '/tables', { tables: [...server.view.tables, chart] }, { table_id: '20' });
+    expect(created.request.body).toEqual({ revision: 5, target_key: 'chart_of_accounts', movement: 'chart_upsert', source_id: 1 });
+    const blank = importRowFixture(1, { row_ref: 'm:1', cells: [] });
+    server.rows['20'] = [blank];
+    await accept('POST', '/tables/20/rows', { tables: [server.view.tables[0], { ...chart, counts: importCountsFixture({ total: 1, create: 1 }) }] }, { row_refs: ['m:1'] });
+
+    const editor = (): HTMLInputElement | null => el().querySelector('[data-editor]');
+    expect(editor()).withContext('mientras se guarda').toBeNull();
+    const row = { ...blank, row_version: 2, cells: [{ column: '0', value: 'X-2' }, { column: '1', value: 'Caja 2' }] };
+    server.rows['20'] = [row];
+    const filled = await accept('PATCH', '/tables/20/rows/m%3A1', {}, { row });
+    expect((filled.request.body as { cells: object }).cells).toEqual({ '0': 'X-2', '1': 'Caja 2' });
+    expect(editor()!.value).toBe('X-2');
+    expect(document.activeElement).toBe(editor());
+
+    editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await answerReads();
+    http.expectNone((req) => req.method !== 'GET');
+    expect(editor()).toBeNull();
+    expect(flat(el().querySelector('app-import-table-editor tbody tr'))).toContain('X-2');
   });
 
   it('todos los iconos existen en el registro', () => {

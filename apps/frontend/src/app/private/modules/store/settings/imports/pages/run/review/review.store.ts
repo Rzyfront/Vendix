@@ -388,9 +388,14 @@ export class ReviewStore {
     return this.api.page(this.view()?.public_id ?? '', sourceId, page);
   }
 
-  /** Every page the rows of a table were read from, by its first and its last row. */
+  /**
+   * Every page the rows of a table were read from, by its first and its last
+   * row, without the ones left out or written by hand: those are not read again.
+   */
   async tablePages(tableId: string, fallback: number): Promise<number[]> {
     const id = this.view()?.public_id;
+    const sourceId = this.tables().find((table) => table.table_id === tableId)?.source_id;
+    const fixed = new Set(this.view()?.sources.find((source) => source.source_id === sourceId)?.pages_not_rereadable);
     const at = async (page: number): Promise<ImportRowsPage> =>
       firstValueFrom(this.api.rows(id ?? '', tableId, { page, page_size: 1 }));
     try {
@@ -398,9 +403,9 @@ export class ReviewStore {
       const last = first.total > 1 ? await at(first.total) : first;
       const from = importRowPage(first.rows[0]?.row_ref ?? '') ?? fallback;
       const to = Math.max(from, importRowPage(last.rows[0]?.row_ref ?? '') ?? from);
-      return Array.from({ length: to - from + 1 }, (_, index) => from + index);
+      return Array.from({ length: to - from + 1 }, (_, index) => from + index).filter((page) => !fixed.has(page));
     } catch {
-      return [fallback];
+      return [fallback].filter((page) => !fixed.has(page));
     }
   }
 
