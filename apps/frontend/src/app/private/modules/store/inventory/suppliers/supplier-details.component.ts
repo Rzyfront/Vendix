@@ -296,6 +296,23 @@ export class SupplierDetailsComponent implements OnInit {
     cancelled: '#dc2626',
   };
 
+  /** Los mismos nombres de estado que usa Cuentas por Pagar. */
+  private static readonly PAYABLE_LABELS: Record<string, string> = {
+    open: 'Abierta',
+    partial: 'Parcial',
+    overdue: 'Vencida',
+    paid: 'Pagada',
+    written_off: 'Castigada',
+  };
+
+  private static readonly PAYABLE_COLORS: Record<string, string> = {
+    open: '#d97706',
+    partial: '#d97706',
+    overdue: '#dc2626',
+    paid: '#16a34a',
+    written_off: '#6b7280',
+  };
+
   readonly orderColumns: TableColumn[] = [
     { key: 'order_number', label: 'Orden', priority: 1 },
     {
@@ -438,10 +455,10 @@ export class SupplierDetailsComponent implements OnInit {
     titleTransform: (item: any) => carteraOriginLabel(item ?? {}),
     badgeKey: 'status',
     badgeTransform: (value: any) =>
-      String(value) === 'open' ? 'Abierta' : 'Pagada',
+      SupplierDetailsComponent.PAYABLE_LABELS[String(value)] ?? String(value),
     badgeConfig: {
       type: 'custom',
-      colorMap: { open: '#d97706', paid: '#16a34a' },
+      colorMap: SupplierDetailsComponent.PAYABLE_COLORS,
       size: 'sm',
     },
     detailKeys: [

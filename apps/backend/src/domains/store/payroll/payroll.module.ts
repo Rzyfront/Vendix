@@ -20,6 +20,7 @@ import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { AuthModule } from '../../auth/auth.module';
 import { S3Module } from '../../../common/services/s3.module';
+import { PayrollTestSetModule } from './dian-test-set/payroll-test-set.module';
 import { PayrollProviderModule } from './providers/payroll-provider.module';
 import { EmployeesController } from './employees/employees.controller';
 import { EmployeesService } from './employees/employees.service';
@@ -58,6 +59,8 @@ import { createSettlementListTools } from '../../../ai-engine/tools/domains/stor
     PrismaModule,
     S3Module,
     PayrollProviderModule.register(),
+    // Electronic payroll test set and activation (QUI-1427).
+    PayrollTestSetModule,
     // FV3 · TV3: Vex reads/writes the minimal settings and exports the same
     // payroll reports. Neither module imports this one: no DI cycle.
     StorePayrollSettingsModule,

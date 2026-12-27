@@ -821,6 +821,32 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Payment method disabled',
   },
+  // QUI-1405: gateways of Conectores › Pagos.
+  PAY_GATEWAY_NOT_FOUND_001: {
+    code: 'PAY_GATEWAY_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'Esta pasarela de pago no está disponible.',
+  },
+  PAY_GATEWAY_NOT_CONNECTED_001: {
+    code: 'PAY_GATEWAY_NOT_CONNECTED_001',
+    httpStatus: 400,
+    devMessage: 'Conecta la pasarela en Conectores antes de activarla.',
+  },
+  PAY_GATEWAY_KEYS_001: {
+    code: 'PAY_GATEWAY_KEYS_001',
+    httpStatus: 400,
+    devMessage: 'Revisa las llaves de la pasarela.',
+  },
+  PAY_GATEWAY_UNREACHABLE_001: {
+    code: 'PAY_GATEWAY_UNREACHABLE_001',
+    httpStatus: 503,
+    devMessage: 'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
+  },
+  PAY_GATEWAY_CHARGE_IN_PROGRESS_001: {
+    code: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage: 'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
+  },
   PAY_PROCESSOR_001: {
     code: 'PAY_PROCESSOR_001',
     httpStatus: 502,

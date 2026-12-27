@@ -1,7 +1,10 @@
 import { Routes } from '@angular/router';
 
 import { ModuleTabsShellComponent } from '../../../../../shared/components/module-tabs-shell/module-tabs-shell.component';
-import { providePlatformDianApi } from './platform-dian-context.factory';
+import {
+  providePlatformDianApi,
+  providePlatformPayrollDianApi,
+} from './platform-dian-context.factory';
 import { PlatformInvoicingStore } from './platform-invoicing.store';
 
 /**
@@ -53,6 +56,13 @@ export const PLATFORM_INVOICING_ROUTES: Routes = [
           shortLabel: 'Doc. sop.',
           icon: 'file-input',
           route: '/super-admin/fiscal/invoicing/support-document',
+        },
+        {
+          id: 'payroll',
+          label: 'Nómina electrónica',
+          shortLabel: 'Nómina',
+          icon: 'users',
+          route: '/super-admin/fiscal/invoicing/payroll',
         },
         {
           id: 'profiles',
@@ -140,6 +150,14 @@ export const PLATFORM_INVOICING_ROUTES: Routes = [
           import(
             './pages/support-document/platform-support-document.component'
           ).then((c) => c.PlatformSupportDocumentComponent),
+      },
+      {
+        path: 'payroll',
+        providers: providePlatformPayrollDianApi(),
+        loadComponent: () =>
+          import(
+            '../../../../../shared/components/dian/dian-payroll-enablement/dian-payroll-enablement.component'
+          ).then((c) => c.DianPayrollEnablementComponent),
       },
       {
         path: 'profiles',

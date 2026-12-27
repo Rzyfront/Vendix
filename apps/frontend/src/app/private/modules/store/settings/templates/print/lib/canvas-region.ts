@@ -4,7 +4,7 @@ import {
   PrintFormatDefinition,
   PrintSectionDefinition,
 } from '../../../../../../../core/models/print-formats.model';
-import { PRINT_LOGO_DEFAULT_SIZE_MM } from '../../../../../../../core/lib/print-logo-size';
+import { defaultLogoSizeMm } from '../../../../../../../core/lib/print-logo-size';
 import {
   PRINT_IMAGE_DEFAULT_WIDTH_MM,
   PRINT_IMAGE_SECTION_TYPE,
@@ -33,11 +33,13 @@ const SECTION_HEIGHT_MM = 30; // placeholder for default section height
  */
 export function definitionToRegions(
   definition: PrintFormatDefinition,
+  formatType?: string | null,
 ): CanvasRegion[] {
   const regions: CanvasRegion[] = [];
   let cursorY = 0;
 
   if (definition.logo) {
+    const logoSizeMm = definition.logo.size_mm ?? defaultLogoSizeMm(formatType, definition.paper);
     regions.push({
       id: 'logo',
       kind: 'logo',
@@ -45,8 +47,8 @@ export function definitionToRegions(
       label: 'Logo de la Tienda',
       x_mm: 0,
       y_mm: 0,
-      width_mm: definition.logo.size_mm ?? PRINT_LOGO_DEFAULT_SIZE_MM,
-      height_mm: definition.logo.size_mm ?? PRINT_LOGO_DEFAULT_SIZE_MM,
+      width_mm: logoSizeMm,
+      height_mm: logoSizeMm,
       zIndex: 3,
     });
   }

@@ -122,7 +122,7 @@ import {
 import { DEFAULT_POS_AUTO_EMIT } from '../settings/interfaces/store-settings.interface';
 import { WompiClientFactory } from './processors/wompi/wompi.factory';
 import { WompiProcessor } from './processors/wompi/wompi.processor';
-import { WompiEnvironment } from './processors/wompi/wompi.types';
+import { wompiAccounts, wompiLookup } from './processors/wompi/wompi-accounts';
 import { WebhookHandlerService } from './services/webhook-handler.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { WithholdingFlowService } from '../withholding-tax/withholding-flow.service';
@@ -147,6 +147,7 @@ import {
   filterBankTransferConfigAccounts,
   hasLegacyBankTransferAccount,
 } from '../../../common/helpers/bank-account-availability.helper';
+import { holdsGatewayKeys } from './connectors/payment-gateways';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import {
   lineConsumesOwnStock,
@@ -160,6 +161,7 @@ import {
 import { stripBookingMarker } from '../../../common/utils/booking-note-marker.util';
 import { SerialNumberEnforcementService } from '../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../inventory/serial-numbers/inventory-serial-numbers.service';
+import { splitSerialLinks } from '../inventory/serial-numbers/receipt-link.util';
 import {
   AuditService,
   AuditResource,
@@ -1231,26 +1233,18 @@ export class PaymentsService {
       );
     }
 
-    const config = this.paymentEncryption.decryptConfig(
-      customConfig as Record<string, any>,
-      'wompi',
-    );
+    const accounts = wompiAccounts(customConfig, this.paymentEncryption);
 
-    if (!config.public_key || !config.private_key) {
+    if (!accounts[0].config.public_key || !accounts[0].config.private_key) {
       throw new BadRequestException('Credenciales Wompi incompletas');
     }
 
-    const wompiConfig = {
-      public_key: config.public_key,
-      private_key: config.private_key,
-      events_secret: config.events_secret || '',
-      integrity_secret: config.integrity_secret || '',
-      environment:
-        (config.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-
-    const cacheKey = `store-${payment.orders?.stores?.id ?? 'unknown'}`;
-    const client = this.wompiClientFactory.getClient(cacheKey, wompiConfig);
+    const client = wompiLookup(
+      this.wompiClientFactory,
+      `store-${payment.orders?.stores?.id ?? 'unknown'}`,
+      accounts,
+      payment.created_at,
+    );
 
     // Lookup priority — match WompiReconciliationService.reconcileOne and
     // CheckoutService.confirmWompiPayment to keep behavior consistent:
@@ -1486,7 +1480,8 @@ export class PaymentsService {
             },
           },
         },
-        store_payment_method: true,
+        // Never the keys of the gateway, not even encrypted (QUI-1405).
+        store_payment_method: { omit: { custom_config: true } },
         refunds: true,
       },
     });
@@ -10223,9 +10218,9 @@ export class PaymentsService {
         }
         usedTexts.add(text);
       }
-      if (existing.length && await tx.sales_document_serials.count({
-        where: { serial_number_id: { in: existing.map((row: any) => row.id) } },
-      })) {
+      // QUI-1424 — el enlace con la compra que lo trajo no impide venderlo.
+      const links = await splitSerialLinks(tx, existing.map((row: any) => row.id));
+      if (links.committed.length > 0) {
         throw new VendixHttpException(ErrorCodes.SERIAL_REQUIRED_001, 'Un serial ya está asociado a otro documento.');
       }
     }
@@ -10273,7 +10268,12 @@ export class PaymentsService {
     });
 
     return this.filterBankTransferAccountsForStore(
-      methods,
+      // QUI-1405: charging does not need the keys of the gateway.
+      methods.map((method) =>
+        method.custom_config && holdsGatewayKeys(method.system_payment_method?.type)
+          ? { ...method, custom_config: null }
+          : method,
+      ),
       storeId,
       user?.organization_id,
     );

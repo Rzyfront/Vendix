@@ -4,6 +4,7 @@ import {
   output,
   inject,
   computed,
+  linkedSignal,
   signal,
 } from '@angular/core';
 import { Store } from '@ngrx/store';
@@ -27,6 +28,7 @@ import {
   RetentionDetails,
   DianItemResult,
   DianAdjustmentPayload,
+  PayrollRun,
 } from '../../../interfaces/payroll.interface';
 import { sendAdjustment } from '../../../state/actions/payroll.actions';
 import {
@@ -161,8 +163,8 @@ const EMPTY_DERIVED: DerivedEntries = {
               <p class="text-[11px] text-[var(--color-text-secondary)] mt-1">Ajuste: {{ adjMsg }}</p>
             }
 
-            <!-- Accion: Nota de ajuste (tipo 103) para items rechazados -->
-            @if (itemRejected() && runId() != null) {
+            <!-- Accion: Nota de ajuste (tipo 103) -->
+            @if (canAdjust()) {
               @if (!showAdjustForm()) {
                 <div class="mt-2">
                   <app-button variant="outline" size="sm" (clicked)="openAdjustForm()" [loading]="adjustmentLoading()">
@@ -172,6 +174,10 @@ const EMPTY_DERIVED: DerivedEntries = {
                 </div>
               } @else {
                 <div class="mt-2 space-y-2">
+                  <p class="text-[11px] text-[var(--color-text-secondary)]">
+                    La nota reemplaza el documento en la DIAN con los valores que
+                    tiene hoy este pago. No cambia los montos.
+                  </p>
                   <div>
                     <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">CUNE predecesor</label>
                     <input type="text"
@@ -180,7 +186,7 @@ const EMPTY_DERIVED: DerivedEntries = {
                            class="w-full px-2 py-1.5 text-xs rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-primary)]" />
                   </div>
                   <div>
-                    <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">Documento predecesor</label>
+                    <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">Número del documento que reemplaza</label>
                     <input type="text"
                            [value]="adjPredecessorDoc()"
                            (input)="adjPredecessorDoc.set($any($event.target).value)"
@@ -441,6 +447,8 @@ export class PayrollItemDetailComponent {
   readonly item = input<PayrollItem | null>(null);
   /** Run id — required to dispatch a per-item adjustment note. */
   readonly runId = input<number | null>(null);
+  /** El servidor solo admite notas en una nómina enviada, aceptada o pagada. */
+  readonly runStatus = input<PayrollRun['status'] | null>(null);
   readonly isOpenChange = output<boolean>();
 
   private currencyService = inject(CurrencyFormatService);
@@ -530,9 +538,14 @@ export class PayrollItemDetailComponent {
   // ── DIAN per-item derived state ───────────────────────
   readonly dianItemResult = computed<DianItemResult | null>(() => {
     const doc = this.item()?.employee?.document_number;
-    const results = this.dianSendResult()?.dian_summary?.item_results;
-    if (!doc || !results) return null;
-    return results.find((r) => r.employee_document === doc) ?? null;
+    // El último envío de la sesión puede ser de otra nómina del mismo empleado.
+    const last = this.dianSendResult();
+    const results =
+      last?.payroll_run?.id === this.runId()
+        ? last?.dian_summary?.item_results
+        : undefined;
+    const sent = doc ? results?.find((r) => r.employee_document === doc) : null;
+    return sent ?? this.item()?.provider_response ?? null;
   });
 
   readonly adjustmentResult = computed(() => {
@@ -545,17 +558,38 @@ export class PayrollItemDetailComponent {
     return id != null ? (this.adjustmentLoadingByItem()[id] ?? false) : false;
   });
 
+  /**
+   * El documento vigente ante la DIAN: la nota que acaba de ser aceptada, la
+   * última guardada o la nómina original. Es el que cita la siguiente nota.
+   */
+  private readonly currentDocument = computed(() => {
+    const adjusted = this.adjustmentResult()?.adjustment_result;
+    const result = this.dianItemResult();
+    return adjusted?.success ? adjusted : (result?.last_adjustment ?? result);
+  });
+
   readonly itemCune = computed<string | null>(
     () =>
-      this.adjustmentResult()?.adjustment_result?.cune ??
-      this.dianItemResult()?.cune ??
-      null,
+      this.currentDocument()?.cune ?? null,
   );
 
   readonly itemRejected = computed(() => {
     const r = this.dianItemResult();
     return !!r && !r.success;
   });
+
+  /**
+   * Solo un documento aceptado se corrige con una nota. Uno rechazado o sin
+   * confirmar se reenvía: no hay documento que citar.
+   */
+  readonly canAdjust = computed(
+    () =>
+      this.runId() != null &&
+      ['sent', 'accepted', 'paid'].includes(this.runStatus() ?? '') &&
+      this.dianItemResult()?.last_adjustment?.adjustment_type !== '2' &&
+      !!this.dianItemResult()?.success &&
+      !!this.itemCune(),
+  );
 
   readonly hasDianInfo = computed(
     () => this.dianItemResult() !== null || this.adjustmentResult() !== null,
@@ -565,12 +599,21 @@ export class PayrollItemDetailComponent {
     () => {
       const adj = this.adjustmentResult();
       if (adj) {
+        if (adj.adjustment_result?.dian_status === 'pending') {
+          return { label: 'Ajuste sin confirmar', variant: 'warning' };
+        }
         return adj.adjustment_result?.success
           ? { label: 'Ajuste enviado', variant: 'success' }
           : { label: 'Ajuste fallido', variant: 'error' };
       }
       const r = this.dianItemResult();
       if (!r) return null;
+      if (r.dian_status === 'pending') {
+        return { label: 'Sin confirmar', variant: 'warning' };
+      }
+      if (r.dian_status === 'error') {
+        return { label: 'No enviado', variant: 'error' };
+      }
       return r.success
         ? { label: 'Enviado a DIAN', variant: 'success' }
         : { label: 'Rechazado', variant: 'error' };
@@ -578,7 +621,11 @@ export class PayrollItemDetailComponent {
   );
 
   // ── Adjustment note form (signal-backed, zoneless-safe) ──
-  readonly showAdjustForm = signal(false);
+  /** Se cierra al cambiar de pago: sus datos son los del documento anterior. */
+  readonly showAdjustForm = linkedSignal({
+    source: () => this.item()?.id,
+    computation: () => false,
+  });
   readonly adjPredecessorCune = signal('');
   readonly adjPredecessorDoc = signal('');
   readonly adjPredecessorDate = signal('');
@@ -600,9 +647,12 @@ export class PayrollItemDetailComponent {
   }
 
   openAdjustForm(): void {
-    this.adjPredecessorCune.set(this.dianItemResult()?.cune ?? '');
-    this.adjPredecessorDoc.set(this.item()?.employee?.document_number ?? '');
-    this.adjPredecessorDate.set(toUTCDateString(new Date()));
+    const current = this.currentDocument();
+    this.adjPredecessorCune.set(current?.cune ?? '');
+    this.adjPredecessorDoc.set(current?.document_number ?? '');
+    this.adjPredecessorDate.set(
+      current?.generation_date ?? toUTCDateString(new Date()),
+    );
     this.showAdjustForm.set(true);
   }
 

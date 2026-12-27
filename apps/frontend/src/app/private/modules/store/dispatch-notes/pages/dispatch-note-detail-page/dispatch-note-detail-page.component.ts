@@ -146,6 +146,7 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
       <app-dispatch-note-serials-modal
         [(isOpen)]="showSerialsModal"
         [items]="serialLines()"
+        [hint]="serialsHint()"
         (confirmed)="onSerialsConfirmed($event)"
       ></app-dispatch-note-serials-modal>
 
@@ -190,6 +191,11 @@ export class DispatchNoteDetailPageComponent {
   // QUI-431 — serial-selection modal state for confirming serialized notes.
   showSerialsModal = signal(false);
   serialLines = signal<DispatchNoteSerialLine[]>([]);
+  readonly serialsHint = computed(() =>
+    this.serialLines().some((line) => line.incoming)
+      ? 'Esta compra incluye productos con número de serie. Escribe uno por cada unidad que recibes antes de confirmar.'
+      : 'Esta remisión incluye productos serializados. Asigna a cada línea exactamente la cantidad de seriales despachados antes de confirmar.',
+  );
 
   /** QUI-1127 fase 2: destination picker of «Enviar reposición». */
   showReplacementModal = signal(false);
@@ -331,8 +337,10 @@ export class DispatchNoteDetailPageComponent {
         product_id: item.product_id,
         product_variant_id: item.product_variant_id ?? undefined,
         location_id: item.location_id ?? dn.dispatch_location_id ?? undefined,
-        dispatched_quantity: item.dispatched_quantity,
+        dispatched_quantity: item.serial_units ?? item.dispatched_quantity,
         product_name: item.product?.name ?? `Producto #${item.product_id}`,
+        // Compra: los que están en bodega son de otras unidades.
+        incoming: dn.subtype === 'purchase_receipt',
       }));
   }
 

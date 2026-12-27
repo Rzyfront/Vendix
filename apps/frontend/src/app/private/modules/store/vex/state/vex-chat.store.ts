@@ -1225,7 +1225,7 @@ export class VexChatStore {
     if (!deciding && !this.turnInFlight()) return;
     // Its thread is read again on return: this copy stays behind.
     this.loaded_ids.delete(String(numeric));
-    this.activity.watch(numeric);
+    this.activity.watch(numeric, this._voice_mode());
   }
 
   /** The person closed Vex or is looking at another chat. */
@@ -1235,8 +1235,9 @@ export class VexChatStore {
 
   /**
    * The decision finished applying with nobody in front: asks for the turn
-   * that follows without opening it (the server runs it alone), with no voice,
-   * and follows it from outside like any other.
+   * that follows without opening it (the server runs it alone) and follows it
+   * from outside like any other. If they left in voice mode, only its short
+   * summary is said at the end.
    */
   private continueFromOutside(
     numeric: number,
@@ -1252,7 +1253,7 @@ export class VexChatStore {
     )
       // Refused: another turn already works there, and that one is followed.
       .catch(() => undefined)
-      .then(() => this.activity.watch(numeric));
+      .then(() => this.activity.watch(numeric, this._voice_mode()));
   }
 
   /**
@@ -2768,7 +2769,11 @@ export class VexChatStore {
             void this.openIntent(generation, Number(conversation_id), text, {
               attachmentIds: attachment_ids.length ? attachment_ids : undefined,
             }).then(
-              () => this.activity.watch(Number(conversation_id)),
+              () =>
+                this.activity.watch(
+                  Number(conversation_id),
+                  this._voice_mode(),
+                ),
               (error: unknown) =>
                 this.patchMessage(conversation_id, user_message_id, {
                   send_failed: true,

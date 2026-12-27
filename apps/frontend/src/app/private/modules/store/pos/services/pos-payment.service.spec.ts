@@ -868,6 +868,21 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
   });
 
+  it('QUI-1405: si el pago puede seguir vivo en la otra cuenta de Wompi, dice eso y no invita a reintentar', async () => {
+    flowPayOrder.and.returnValue(of({
+      order: { state: 'pending_payment' }, payment: { id: 906 },
+    }));
+    processReservedPosPayment.and.returnValue(throwError(() => ({ status: 409, error: {
+      error_code: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001',
+      message: 'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
+    } })));
+    await expectAsync(firstValueFrom(service.processSaleWithPayment(cart, {
+      paymentMethod: { id: '5', type: 'wompi' },
+      metadata: { wompiPaymentMethod: { type: 'NEQUI', phone: '3001234567' } },
+      tip_amount: 100,
+    } as any, 'current_user'))).toBeRejectedWithError(/^Ya hay un pago en línea en proceso/);
+  });
+
   it('never resumes a pending reservation with a changed tip or method', async () => {
     flowPayOrder.and.returnValue(throwError(() => ({
       details: { stage: 'digital_payment_pending', payment_id: 905 },

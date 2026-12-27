@@ -3,9 +3,10 @@ import { DatePipe, DecimalPipe } from '@angular/common';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
-import { Store } from '@ngrx/store';
+import { Actions } from '@ngrx/effects';
+import { Action, Store } from '@ngrx/store';
 import { provideMockStore } from '@ngrx/store/testing';
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 
 import { JournalEntryDetailComponent } from './journal-entry-detail/journal-entry-detail.component';
 import { EntrySourceLinkComponent } from './entry-source-link/entry-source-link.component';
@@ -15,6 +16,7 @@ import { AccountingService } from '../../services/accounting.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { EntrySource, JournalEntry } from '../../interfaces/accounting.interface';
+import { createEntrySuccess } from '../../state/actions/accounting.actions';
 import { selectOpenFiscalPeriods } from '../../state/selectors/accounting.selectors';
 import { carteraOriginLabel } from '../shared/cartera-origin.label';
 
@@ -166,6 +168,7 @@ describe('Panel «Asientos contables» del documento (FT1 RT1.3)', () => {
 
 describe('Asiento manual · origen de la lista (FT1 RT1.5)', () => {
   function build() {
+    const actions = new Subject<Action>();
     const searchSourceDocuments = jasmine.createSpy('searchSourceDocuments').and.returnValue(
       of({
         success: true,
@@ -187,6 +190,7 @@ describe('Asiento manual · origen de la lista (FT1 RT1.5)', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideMockStore({ selectors: [{ selector: selectOpenFiscalPeriods, value: [] }] }),
+        { provide: Actions, useValue: new Actions(actions) },
         {
           provide: AccountingService,
           useValue: {
@@ -198,7 +202,7 @@ describe('Asiento manual · origen de la lista (FT1 RT1.5)', () => {
     });
     TestBed.overrideComponent(JournalEntryCreateComponent, { set: { template: '', imports: [] } });
     const fixture = TestBed.createComponent(JournalEntryCreateComponent);
-    return { component: fixture.componentInstance, searchSourceDocuments };
+    return { component: fixture.componentInstance, searchSourceDocuments, actions };
   }
 
   it('busca documentos existentes por número, tercero o fecha y solo acepta uno de la lista', async () => {
@@ -272,7 +276,7 @@ describe('Asiento manual · origen de la lista (FT1 RT1.5)', () => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date(2026, 2, 10));
     try {
-      const { component } = build();
+      const { component, actions } = build();
       const store = TestBed.inject(Store);
       const dispatch = spyOn(store, 'dispatch');
       component.onSourceTypeChange('invoice');
@@ -284,6 +288,9 @@ describe('Asiento manual · origen de la lista (FT1 RT1.5)', () => {
       component.lines.at(1).patchValue({ account_id: 2, credit_amount: 100 });
       component.onSubmit();
       expect(dispatch).toHaveBeenCalledTimes(1);
+      // The window clears only when the server confirms.
+      expect(component.source_document_id()).toBe(1045);
+      actions.next(createEntrySuccess({ entry: entry() }));
 
       // Reopened form, no source document: «Crear» must stay disabled.
       expect(component.source_document_id()).toBeNull();

@@ -22,6 +22,7 @@ import {
   updateResolutionSuccess,
 } from '../../state/actions/invoicing.actions';
 
+import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
 import {
   BadgeComponent,
   type BadgeVariant,
@@ -41,14 +42,13 @@ import {
   DianCertificatePanelComponent,
   DianEnablementInheritancePanelComponent,
   DianNumberingRangePanelComponent,
-  DianResolutionFormComponent,
+  DianPayrollEnablementComponent,
   DianSupportTestSetPanelComponent,
   DianTestSetPanelComponent,
   findNoteSeriesConflicts,
   isNoteSeriesType,
   noteSeriesActivationMessage,
   requirementsFor,
-  resolutionDocumentTypesFor,
   summarizeReadiness,
   warningDetail,
   type DianConfigurationType,
@@ -89,17 +89,15 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
  *
  * ## Nómina electrónica
  *
- * El eje `payroll` se ve como los demás —tiene certificado, set de pruebas y
- * estado propios— pero NO ofrece «Nueva resolución»: el DSPNE numera con su
- * propio consecutivo `NumNE` y la DIAN no emite Autorización de Numeración para
- * él. Exigirle un rango bloquearía su habilitación de forma permanente. En su
- * lugar se monta el formulario compartido, que detecta el caso y explica por
- * qué no hay nada que registrar.
+ * El eje `payroll` monta su propia guía (`app-dian-payroll-enablement`): el
+ * DSPNE numera con su consecutivo y la DIAN no emite Autorización de Numeración
+ * para él, así que nada de resoluciones ni del set de facturas le aplica.
  */
 @Component({
   selector: 'vendix-dian-axis-detail',
   standalone: true,
   imports: [
+    AlertBannerComponent,
     BadgeComponent,
     ButtonComponent,
     CardComponent,
@@ -110,7 +108,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     DianTestSetPanelComponent,
     DianEnablementInheritancePanelComponent,
     DianNumberingRangePanelComponent,
-    DianResolutionFormComponent,
+    DianPayrollEnablementComponent,
     DianSetupGuideComponent,
     ResolutionCreateComponent,
   ],
@@ -136,6 +134,24 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
             Esa habilitación no existe. Vuelve a la lista de habilitaciones DIAN.
           </p>
         </app-card>
+      } @else if (configurationType() === 'payroll') {
+        <!-- La nómina no usa resolución ni el set de las facturas: tiene su
+             propia guía de tres pasos. -->
+        <h1
+          class="text-base sm:text-lg font-semibold text-[var(--color-text-primary)] leading-tight"
+        >
+          {{ axisLabel() }}
+        </h1>
+        @if (fiscalScope() === 'ORGANIZATION') {
+          <app-alert-banner variant="info" icon="info">
+            El NIT de esta tienda lo lleva la organización. La nómina electrónica
+            se activa desde el panel de la organización, en Facturación, DIAN.
+          </app-alert-banner>
+        } @else {
+          <app-dian-payroll-enablement
+            [offersInheritance]="offersInheritance()"
+          ></app-dian-payroll-enablement>
+        }
       } @else if (loading()) {
         <div class="py-10 text-center text-sm text-[var(--color-text-secondary)]">
           Cargando la habilitación…
@@ -415,7 +431,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
               <h2 class="text-sm font-semibold text-[var(--color-text-primary)]">
                 Numeración
               </h2>
-              @if (acceptsResolutions() && configId()) {
+              @if (configId()) {
                 <app-button
                   size="sm"
                   variant="outline"
@@ -428,14 +444,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
               }
             </div>
 
-            @if (!acceptsResolutions()) {
-              <!-- El formulario compartido detecta el caso y explica por qué la
-                   nómina no lleva resolución. Se monta él y no un texto local
-                   para que la explicación tenga UN solo dueño. -->
-              <app-dian-resolution-form
-                [configurationType]="'payroll'"
-              ></app-dian-resolution-form>
-            } @else if (!resolutions().length) {
+            @if (!resolutions().length) {
               <p class="text-xs text-[var(--color-text-secondary)]">
                 Esta habilitación todavía no tiene ningún rango registrado. Sin
                 rango no se puede numerar ni enviar el set de pruebas.
@@ -591,7 +600,7 @@ export class DianAxisDetailComponent {
   readonly loadError = signal<string | null>(null);
   readonly axis = signal<FiscalReadinessAxis | null>(null);
   readonly config = signal<DianConfig | null>(null);
-  private readonly fiscalScope = signal<string | null>(null);
+  readonly fiscalScope = signal<string | null>(null);
   readonly lastTestResult = signal<DianTechnicalResponseData | null>(null);
   readonly promoting = signal(false);
   readonly promoteConfirmVisible = signal(false);
@@ -617,6 +626,8 @@ export class DianAxisDetailComponent {
     () =>
       INHERITANCE_CONFIGURATION_TYPES.includes(this.configurationType() ?? 'invoicing') &&
       this.fiscalScope() !== 'ORGANIZATION' &&
+      // La guía de nómina se ve antes de saber de quién es la habilitación.
+      (this.configurationType() !== 'payroll' || this.fiscalScope() !== null) &&
       this.auth.hasPermission('invoicing:write'),
   );
 
@@ -636,16 +647,6 @@ export class DianAxisDetailComponent {
   readonly resolutions = computed<FiscalReadinessResolution[]>(
     () => this.axis()?.resolutions ?? [],
   );
-
-  /**
-   * ¿Este eje registra resoluciones? La nómina electrónica no: su consecutivo
-   * `NumNE` lo lleva el propio DSPNE.
-   */
-  readonly acceptsResolutions = computed(() => {
-    const type = this.configurationType();
-    if (!type) return false;
-    return resolutionDocumentTypesFor(type).length > 0;
-  });
 
   readonly statusLabel = computed(() => dianAxisStatusLabel(this.axis()));
 
@@ -715,6 +716,22 @@ export class DianAxisDetailComponent {
     this.readinessSubscription?.unsubscribe();
     if (!type) {
       this.loading.set(false);
+      return;
+    }
+    // La nómina se carga sola en su guía; aquí solo falta saber de quién es la
+    // habilitación. Si no se puede leer, no se ofrece heredar.
+    if (type === 'payroll') {
+      this.loading.set(false);
+      this.readinessSubscription = this.api
+        .getFiscalReadiness()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (response: any) =>
+            this.fiscalScope.set(
+              (response?.data ?? response)?.fiscal_scope ?? null,
+            ),
+          error: () => this.fiscalScope.set(null),
+        });
       return;
     }
 

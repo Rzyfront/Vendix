@@ -68,6 +68,7 @@ import {
   buildReceiptSerialsBody,
   missingSerialsMessage,
   ReceiptSerialsMap,
+  serialUnits,
 } from './utils/receipt-serials.util';
 import { PopPricingOverridesMap } from './components/pop-checkout-shell/steps/pop-receive-step.component';
 import {
@@ -4038,7 +4039,7 @@ export class PopComponent implements OnInit, OnDestroy {
         .filter((item: any) => item.products?.requires_serial_numbers)
         .map((item: any) => ({
           name: item.products.name,
-          needed: Number(item.quantity_ordered) || 0,
+          needed: serialUnits(item.quantity_ordered, item.purchase_factor),
           captured: serials.get(item.id)?.length ?? 0,
         })),
     );
@@ -4062,7 +4063,7 @@ export class PopComponent implements OnInit, OnDestroy {
             this.dispatchNotesService
               .confirm(
                 dn.id,
-                buildReceiptSerialsBody(dn.dispatch_note_items, serials),
+                buildReceiptSerialsBody(dn.dispatch_note_items, serials, orderItems),
               )
               .pipe(map(() => dn)),
           ),
