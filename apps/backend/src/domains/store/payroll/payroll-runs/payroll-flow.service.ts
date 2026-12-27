@@ -85,6 +85,7 @@ const PAYROLL_WITHHOLDINGS_CUTOFF_KEY = 'payroll_withholdings_tracking_from';
  * QUI-1125: advisory-lock key (with the run id) serializing every booking of a
  * run's labor withholding: «Regularizar retención» and the booking on DIAN
  * acceptance / approval / payment (`persistAcceptedRunWithholdings`).
+ * «Revertir aprobación» takes it too, so it removes every row booked so far.
  */
 const PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY = 471209;
 
@@ -123,6 +124,13 @@ const hasLiveDianDocument = (run: { payroll_items?: any[] }): boolean =>
 
 /** Statuses from which a run can still be marked as paid. */
 const PAYROLL_PAYABLE_STATUSES: PayrollStatus[] = ['approved', 'sent', 'accepted'];
+
+/** Statuses that owe no withholding: the approval is missing or was undone. */
+const PAYROLL_UNAPPROVED_STATUSES: PayrollStatus[] = [
+  'draft',
+  'calculated',
+  'cancelled',
+];
 
 /**
  * QUI-1125 · DT-88: statuses whose missing withholding can be regularized.
@@ -194,15 +202,19 @@ const laborConceptInactiveEs = (name: string) =>
 const LABOR_WITHHOLDING_UNEXPECTED_ES =
   'Ocurrió un error al guardarla; si se repite, contacta a soporte.';
 
+/** The declaration takes these rows by the day they are recorded. */
+const WITHHOLDINGS_RETRY_ES =
+  'Se vuelve a intentar al marcar la nómina como pagada y quedará en la declaración del mes en que se registre.';
+
 /**
  * FQ3 r1 · P2-1: shown when the labor withholding could not be recorded for
  * the withholding declaration. It is retried when the run is marked as paid.
  */
 const withholdingsPendingWarning = (problem: string) =>
-  `La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} Se vuelve a intentar al marcar la nómina como pagada.`;
+  `La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} ${WITHHOLDINGS_RETRY_ES}`;
 /** QUI-1417: same, when it was the DIAN acceptance that should record it. */
 const withholdingsPendingOnDianWarning = (problem: string) =>
-  `La DIAN aceptó la nómina, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} Se vuelve a intentar al marcar la nómina como pagada.`;
+  `La DIAN aceptó la nómina, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} ${WITHHOLDINGS_RETRY_ES}`;
 /**
  * QUI-1417: accepted by DIAN before the tracking cutoff (or the cutoff cannot
  * be read): it may be recorded without the marker, so it is not repeated.
@@ -1026,8 +1038,15 @@ export class PayrollFlowService {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY}::integer, ${run.id}::integer)`;
         const current = await tx.payroll_runs.findFirst({
           where: { id: run.id },
-          select: { applied_rules: true },
+          select: { applied_rules: true, status: true },
         });
+        // Its approval was reverted meanwhile: approving again books it.
+        if (
+          current &&
+          PAYROLL_UNAPPROVED_STATUSES.includes(current.status as PayrollStatus)
+        ) {
+          return;
+        }
         const current_rules =
           (current?.applied_rules as Record<string, unknown>) ??
           (run.applied_rules as Record<string, unknown>) ??
@@ -1795,30 +1814,13 @@ export class PayrollFlowService {
       );
     }
 
-    const applied_rules = (run.applied_rules as Record<string, any>) ?? {};
-    const withholding_ids: number[] = Array.isArray(
-      applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY],
-    )
-      ? applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY]
-      : [];
-    if (applied_rules[WITHHOLDINGS_BOOKED_KEY] && withholding_ids.length === 0) {
-      const has_retention = (run.payroll_items ?? []).some(
-        (item: any) => Number(item?.deductions?.retention || 0) > 0,
-      );
-      if (has_retention) {
-        // Booked before this release: the rows cannot be told apart from
-        // other runs' rows, so they are not deleted blindly.
-        throw new VendixHttpException(
-          ErrorCodes.PAYROLL_REVERT_001,
-          'Las retenciones de esta nómina se registraron antes de que existiera la reversa y no se pueden identificar una por una. Pide a tu contador que la anule con un ajuste contable.',
-        );
-      }
-    }
-
     const result = await this.prisma.$transaction(async (tx: any) => {
       // Same lock the accrual takes per run: an accrual being booked right
       // now finishes before the revert reads it (or sees the run reverted).
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${run.id}::integer)`;
+      // Same for the withholding: a payment booking it right now finishes
+      // first, and the marker is read below, never from the earlier read.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY}::integer, ${run.id}::integer)`;
 
       const current = await tx.payroll_runs.findFirst({
         where: { id: run.id },
@@ -1827,12 +1829,35 @@ export class PayrollFlowService {
           accounting_entry_id: true,
           cune: true,
           payment_date: true,
+          applied_rules: true,
         },
       });
       if (!current || current.status !== 'approved' || current.cune) {
         throw new VendixHttpException(
           ErrorCodes.PAYROLL_REVERT_001,
           'La nómina cambió de estado mientras la revertías (se pagó o se transmitió). Recarga la página.',
+        );
+      }
+
+      const applied_rules =
+        (current.applied_rules as Record<string, any>) ?? {};
+      const withholding_ids: number[] = Array.isArray(
+        applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY],
+      )
+        ? applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY]
+        : [];
+      if (
+        applied_rules[WITHHOLDINGS_BOOKED_KEY] &&
+        withholding_ids.length === 0 &&
+        (run.payroll_items ?? []).some(
+          (item: any) => Number(item?.deductions?.retention || 0) > 0,
+        )
+      ) {
+        // Booked before the ids were kept: the rows cannot be told apart from
+        // other runs' rows, so they are not deleted blindly.
+        throw new VendixHttpException(
+          ErrorCodes.PAYROLL_REVERT_001,
+          'Las retenciones de esta nómina se registraron antes de que existiera la reversa y no se pueden identificar una por una. Pide a tu contador que la anule con un ajuste contable.',
         );
       }
 
@@ -1887,6 +1912,7 @@ export class PayrollFlowService {
         reverted,
         entry_id: entry?.id ?? null,
         reversal,
+        withholding_ids,
         withholdings_deleted: deleted.count,
       };
     });
@@ -1905,7 +1931,7 @@ export class PayrollFlowService {
         voided_entry_id: result.entry_id,
         reversal_entry_id: result.reversal?.id ?? null,
         reversal_entry_number: result.reversal?.entry_number ?? null,
-        withholding_calculation_ids: withholding_ids,
+        withholding_calculation_ids: result.withholding_ids,
         withholdings_deleted: result.withholdings_deleted,
       },
       run.id,

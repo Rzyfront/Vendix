@@ -349,7 +349,7 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
     }
 
     for (const [status, says, omits] of [
-      ['approved', 'Se vuelve a intentar al marcarla como pagada', 'tu contador'],
+      ['approved', 'Se vuelve a intentar al marcarla como pagada y quedará en la declaración del mes en que se registre', 'tu contador'],
       ['paid', 'tu contador debe sumarla', 'Se vuelve a intentar al marcarla'],
     ] as const) {
       it(`retención pendiente en «${status}»: el detalle lo dice y se quita al registrarse`, async () => {
@@ -399,7 +399,9 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
         if (asks) {
           confirm.and.resolveTo(false);
           await fixture.componentInstance[step]();
-          expect(confirm.calls.mostRecent().args[0].message).toContain('por última vez');
+          expect(confirm.calls.mostRecent().args[0].message).toContain(
+            'por última vez y quedará en la declaración de este mes',
+          );
           expect(paid()).toBe(0);
           expect(fixture.componentInstance.loading()).toBeFalse();
           confirm.and.resolveTo(true);

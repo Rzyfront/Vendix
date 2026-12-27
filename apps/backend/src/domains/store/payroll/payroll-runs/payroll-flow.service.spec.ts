@@ -71,6 +71,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         .fn()
         .mockResolvedValue({ value: { sealed_at: '2026-01-01T00:00:00.000Z' } }),
     };
+    let savedStatus = run?.status;
     const prisma: any = {
       withoutScope: () => ({
         dian_configurations: dianConfigurations,
@@ -91,13 +92,12 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       payroll_runs: {
-        findFirst: jest.fn().mockResolvedValue(run),
-        update: jest.fn().mockImplementation(({ data }) =>
-          Promise.resolve({
-            ...run,
-            ...data,
-          }),
-        ),
+        // Reads give the run with the status last written, like the database.
+        findFirst: jest.fn(async () => run && { ...run, status: savedStatus }),
+        update: jest.fn(async ({ data }) => {
+          savedStatus = data.status ?? savedStatus;
+          return { ...run, ...data };
+        }),
         // The run is free to be sent (`withSendClaim`).
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -1532,9 +1532,10 @@ describe('PayrollFlowService fiscal accounting gate', () => {
 
       await RequestContextService.run(ctx, () => service.revertApproval(run.id));
       const reverted = prisma.payroll_runs.update.mock.calls.at(-1)[0].data;
-      prisma.payroll_runs.findFirst.mockResolvedValue({ ...run, ...reverted });
-      prisma.payroll_runs.update.mockImplementation(({ data }: any) =>
-        Promise.resolve({ ...run, ...reverted, ...data }),
+      let row = { ...run, ...reverted };
+      prisma.payroll_runs.findFirst.mockImplementation(async () => row);
+      prisma.payroll_runs.update.mockImplementation(
+        async ({ data }: any) => (row = { ...row, ...data }),
       );
 
       await RequestContextService.run(ctx, () => service.approve(run.id));
@@ -1594,7 +1595,49 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       await expect(
         RequestContextService.run(ctx, () => service.revertApproval(run.id)),
       ).rejects.toMatchObject({ errorCode: 'PAYROLL_REVERT_001' });
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.accounting_entries.update).not.toHaveBeenCalled();
+      expect(prisma.withholding_calculations.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1417: a payment that booked the withholding while reverting leaves no row behind', async () => {
+      const booked = bookedRun();
+      const read = { ...booked, applied_rules: { smmlv: 1423500 } };
+      const { service, prisma } = createService(read, null, undefined, null);
+      prisma.payroll_runs.findFirst
+        .mockResolvedValueOnce(read)
+        .mockResolvedValueOnce(booked);
+
+      await RequestContextService.run(ctx, () => service.revertApproval(50));
+
+      // Waits for the lock of the booking before reading the marker again.
+      const lock = prisma.$executeRaw.mock.calls.findIndex(
+        ([, key, id]: any[]) => key === 471209 && id === 50,
+      );
+      expect(lock).toBeGreaterThanOrEqual(0);
+      expect(prisma.$executeRaw.mock.invocationCallOrder[lock]).toBeLessThan(
+        prisma.payroll_runs.findFirst.mock.invocationCallOrder[1],
+      );
+      expect(
+        prisma.withholding_calculations.deleteMany.mock.calls[0][0].where.id,
+      ).toEqual({ in: [900, 901] });
+      expect(
+        prisma.payroll_runs.update.mock.calls.at(-1)[0].data.applied_rules,
+      ).toEqual({ smmlv: 1423500 });
+    });
+
+    it('QUI-1417: a payment that arrives after the revert books nothing', async () => {
+      const run = bookedRun({ applied_rules: {} });
+      const { service, prisma } = createService(run, null, undefined, null);
+      prisma.payroll_runs.findFirst.mockResolvedValue({ ...run, status: 'calculated' });
+
+      const problem = await RequestContextService.run(ctx, () =>
+        (service as any).persistAcceptedRunWithholdings(run, null),
+      );
+
+      expect(problem).toBeNull();
+      expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
     });
 
     it('if the run was paid while reverting, the transaction aborts without voiding anything', async () => {

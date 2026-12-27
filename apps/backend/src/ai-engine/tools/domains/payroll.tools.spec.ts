@@ -1001,7 +1001,7 @@ describe('payroll.tools · contrato canónico T4', () => {
       });
       const pending = await preview(tools, 'pay_payroll', { payroll_run_id: 12 });
       expect(pending.status).toBe('warning');
-      expect(pending.message).toContain('por última vez');
+      expect(pending.message).toContain('por última vez, en la declaración de este mes');
 
       deps.payrollFlowService.withTransmission.mockRejectedValueOnce(new Error('db'));
       const unknown = await preview(tools, 'pay_payroll', { payroll_run_id: 12 });

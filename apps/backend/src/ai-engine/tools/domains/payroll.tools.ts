@@ -490,7 +490,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
     try {
       const detail = await payrollFlowService.withTransmission(run);
       return detail.withholdings_pending === true
-        ? 'La retención de esta nómina no está en la declaración y al pagar se intenta registrar por última vez. Si aún no corriges el concepto «Salarios y pagos laborales», hazlo antes en Contabilidad → Retenciones y declaraciones → Tipos de retención; después tendría que sumarla tu contador.'
+        ? 'La retención de esta nómina no está en la declaración y al pagar se intenta registrar por última vez, en la declaración de este mes. Si aún no corriges el concepto «Salarios y pagos laborales», hazlo antes en Contabilidad → Retenciones y declaraciones → Tipos de retención; después tendría que sumarla tu contador.'
         : null;
     } catch {
       return 'No pude comprobar si la retención de esta nómina ya está registrada: míralo en el detalle de la nómina antes de pagar.';

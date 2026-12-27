@@ -488,7 +488,7 @@ export const PAYROLL_PLAN_NOTICE =
                   Antes de marcarla como pagada, revisa que haya un solo concepto activo «Salarios y pagos laborales»,
                   tipo «Retefuente» y aplica a «Otros», en Contabilidad → Retenciones y declaraciones → Tipos de retención.
                   El código es libre y la tasa no cambia lo ya retenido.
-                  Se vuelve a intentar al marcarla como pagada.
+                  Se vuelve a intentar al marcarla como pagada y quedará en la declaración del mes en que se registre.
                 }
               </p>
             </div>
@@ -1096,7 +1096,7 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return this.dialogService.confirm({
       title: 'La retención sigue pendiente',
       message:
-        'Al marcarla como pagada se intenta registrar la retención por última vez. Si ya corregiste el concepto «Salarios y pagos laborales», continúa. Si no, vuelve y corrígelo primero: después tendría que sumarla tu contador a la declaración.',
+        'Al marcarla como pagada se intenta registrar la retención por última vez y quedará en la declaración de este mes. Si ya corregiste el concepto «Salarios y pagos laborales», continúa. Si no, vuelve y corrígelo primero: después tendría que sumarla tu contador a la declaración.',
       confirmText: 'Marcar pagada',
       cancelText: 'Volver',
     });
