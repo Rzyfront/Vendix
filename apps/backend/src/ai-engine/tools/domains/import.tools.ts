@@ -36,7 +36,6 @@ import type { ImportRunLifecycleService } from '../../../domains/store/imports/s
 import type { ImportRunViewService, StagingTableView } from '../../../domains/store/imports/staging/import-run-view.service';
 import type { ImportStagingService } from '../../../domains/store/imports/staging/import-staging.service';
 import type { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
-import type { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RegisteredTool, type ToolExecutionContext, type ToolPreview } from '../interfaces/tool.interface';
 import { cleanString, describeError } from './tool-write-helpers';
 
@@ -57,7 +56,7 @@ export interface ImportToolDeps {
   access: Pick<ImportRunAccessService, 'visible' | 'authored' | 'context'>;
   plan: Pick<ImportPlanCapabilitiesService, 'forStore'>;
   attachments: Pick<VexiAttachmentsService, 'findAttachmentForAgent'>;
-  prisma: Pick<StorePrismaService, 'store_settings'>;
+  prisma: Parameters<typeof resolveStoreTimezoneOrDefault>[0];
 }
 
 type RunView = Awaited<ReturnType<ImportRunViewService['view']>>;

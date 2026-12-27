@@ -180,7 +180,8 @@ function world(opts: { cap?: number } = {}) {
       return insertRun({ store_id, organization_id, user_id, origin: input.origin, context: input.context ?? null }) as any;
     }),
     cancel: jest.fn(async (publicId: string) => {
-      await prisma.import_runs.updateMany({ where: { public_id: publicId }, data: { status: 'cancelled' } });
+      const { import_runs } = prisma;
+      await import_runs.updateMany({ where: { public_id: publicId }, data: { status: 'cancelled' } });
       return {} as any;
     }),
   };

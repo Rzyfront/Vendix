@@ -8,7 +8,7 @@ import { RequestContextService, type RequestContext } from '@common/context/requ
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { withJobOrigin, type JobOriginSource } from '@common/queue/job-origin';
 import { buildReportFilename } from '@common/reports/report-response.util';
-import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
+import { localDateString, resolveStoreTimezoneOrDefault, zonedWallClockToUtc } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { formatMoney } from '../../accounting/journal-entries/journal-entry-flow.service';
 import { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
@@ -2084,8 +2084,11 @@ const UNDO_EXPIRING_BATCH = 100;
 /** 9 a. m. and every hour until 9 p. m. */
 const UNDO_EXPIRING_CRON = '0 9-21 * * *';
 const UNDO_EXPIRING_ZONE = 'America/Bogota';
-/** The 9 a. m. pass of the day of `now` in Bogotá (UTC−5 all year). */
-const undoExpiringPassOf = (now: Date): Date => new Date(`${localDateString(now, UNDO_EXPIRING_ZONE)}T09:00:00-05:00`);
+/** The 9 a. m. pass of the day of `now` in Bogotá. */
+const undoExpiringPassOf = (now: Date): Date => {
+  const [year, month, day] = localDateString(now, UNDO_EXPIRING_ZONE).split('-').map(Number);
+  return zonedWallClockToUtc(year, month, day, 9, 0, 0, 0, UNDO_EXPIRING_ZONE);
+};
 /** Attempts of one notice in the same pass, with the backoff of `IMPORT_LIMITS`. */
 const UNDO_EXPIRING_ATTEMPTS = 3;
 
