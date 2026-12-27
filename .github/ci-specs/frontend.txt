@@ -215,6 +215,7 @@
 **/fiscal-operations/components/fiscal-calendar-change-dialog.component.spec.ts
 **/fiscal-operations/components/fiscal-dashboard.component.spec.ts
 **/fiscal-operations/components/fiscal-identity-panel.component.spec.ts
+**/fiscal-operations/components/store-rnt-card.component.spec.ts
 **/fiscal-operations/fiscal-core-shell.component.spec.ts
 **/fiscal-operations/fiscal-operations-org-amounts.component.spec.ts
 **/fiscal-operations/fiscal-operations.component.spec.ts
@@ -630,6 +631,7 @@
 **/settings/general/components/notice-recipients/notice-recipients.component.spec.ts
 **/settings/general/components/pos-settings-form/pos-settings-form.component.spec.ts
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
+**/settings/general/pages/hospitality-settings.page.spec.ts
 **/settings/imports/**/*.spec.ts
 **/settings/payments/payments-settings.component.spec.ts
 **/settings/print-formats/components/print-sections-editor/print-sections-editor.component.spec.ts

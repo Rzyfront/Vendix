@@ -415,6 +415,7 @@ src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
 src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
+src/domains/store/print-formats/services/__tests__/print-rnt.spec.ts
 src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
 src/domains/store/print-formats/services/print-gateway.early-data.spec.ts
 src/domains/store/product-options/option-pricing.service.spec.ts
@@ -455,6 +456,7 @@ src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts
 src/domains/store/service-stations/booking-offer/booking-offer.spec.ts
 src/domains/store/settings/rut-scanner.service.spec.ts
+src/domains/store/settings/settings.service.rnt.spec.ts
 src/domains/store/stores/stores.dashboard-stats.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/dto/update-table-positions.dto.spec.ts

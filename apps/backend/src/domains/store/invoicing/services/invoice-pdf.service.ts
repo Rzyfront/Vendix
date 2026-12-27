@@ -24,7 +24,7 @@ import {
   formatStoreDate,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
-import { notesWithRnt, RntSettings, storeRnt } from '../../hospitality/compliance/rnt';
+import { rntFromSettings } from '../../print-formats/lib/print-rnt';
 import {
   PdfPrintDesign,
   PdfPrintDesignResolver,
@@ -279,6 +279,7 @@ export class InvoicePdfService {
       // Emisor
       company_name: issuer.legal_name,
       company_nit: issuer.nit,
+      company_rnt: rntFromSettings(store?.store_settings?.settings) ?? undefined,
       company_address: issuer.address_line,
       company_phone: issuer.phone,
       company_email: issuer.email,
@@ -327,8 +328,7 @@ export class InvoicePdfService {
         ? this.formatDate(invoice.payment_date, tz)
         : undefined,
       currency: invoice.currency || 'COP',
-      // H4.3 — a hotel prints its RNT at the foot, next to the notes.
-      notes: notesWithRnt(invoice.notes, storeRnt(this.hospitalitySettings(store))),
+      notes: invoice.notes?.trim() || undefined,
 
       // Pago
       //
@@ -491,6 +491,7 @@ export class InvoicePdfService {
     return InvoicePdfBuilder.generate({
       company_name: issuer.legal_name,
       company_nit: issuer.nit,
+      company_rnt: rntFromSettings(store?.store_settings?.settings) ?? undefined,
       company_address: issuer.address_line,
       company_phone: issuer.phone,
       company_email: issuer.email,
@@ -762,11 +763,6 @@ export class InvoicePdfService {
       ),
       tax_responsibilities: identity.tax_responsibilities,
     };
-  }
-
-  /** Hotel settings of the store (RNT for the invoice footer, H4.3). */
-  private hospitalitySettings(store: any): RntSettings | undefined {
-    return (store?.store_settings?.settings as { hospitality?: RntSettings } | null)?.hospitality;
   }
 
   /**

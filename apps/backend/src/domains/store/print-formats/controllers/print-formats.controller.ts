@@ -98,7 +98,8 @@ export class PrintFormatsController {
     }
 
     const detail = await this.printFormatsService.getStoreFormatDetail(storeId, formatType);
-    return this.responseService.success(detail);
+    const printed_rnt = await this.gatewayService.resolvePrintedRnt(storeId, formatType, detail.definition);
+    return this.responseService.success({ ...detail, printed_rnt });
   }
 
   @Put(':formatType')
