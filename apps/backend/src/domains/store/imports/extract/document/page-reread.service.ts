@@ -92,6 +92,12 @@ const WORD_NOT_SHOWN_MESSAGE =
   'Un archivo de Word no se puede ver aquí por páginas. Para revisar lo que dice, ábrelo en tu computador y compáralo con las filas leídas.';
 const PAGE_NOT_SHOWN_MESSAGE = 'No pudimos mostrar esta página. Para revisar lo que dice, abre tu archivo y compáralo con las filas leídas.';
 
+/**
+ * How long the note of a page that could not be drawn holds. The PDF reader
+ * answers the same for a broken page and for a server without memory, so the
+ * note is not forever: later on, one visit tries again.
+ */
+export const IMPORT_PAGE_NOT_DRAWN_MS = 60 * 60 * 1000;
 /** Pages drawn at once by one process: each one holds a whole file in memory. */
 export const IMPORT_PAGE_DRAW_CONCURRENCY = 2;
 /** Bytes that surely hold the text shown: 3 per UTF-16 unit at most, the BOM and one letter more. */
@@ -567,7 +573,7 @@ export class PageRereadService {
     if (going) return going;
     const drawing = (async () => {
       const key = importPageS3Key(run.organization_id, run.store_id, run.public_id, source.id, n, 'jpg');
-      if ((await this.s3.headObjectMeta(this.notDrawnKey(run, source.id, n))) !== null) return false;
+      if (await this.notedAsNotDrawn(this.notDrawnKey(run, source.id, n))) return false;
       if (this.drawingNow >= IMPORT_PAGE_DRAW_CONCURRENCY) await new Promise<void>((resolve) => this.waitingToDraw.push(resolve));
       else this.drawingNow += 1;
       try {
@@ -585,7 +591,13 @@ export class PageRereadService {
     return drawing;
   }
 
-  /** The note of a page that cannot be drawn; it goes with the pages of the import. */
+  private async notedAsNotDrawn(key: string): Promise<boolean> {
+    if ((await this.s3.headObjectMeta(key)) === null) return false;
+    const at = Number((await this.objectOrNull(key))?.toString('utf8'));
+    return Date.now() - at < IMPORT_PAGE_NOT_DRAWN_MS;
+  }
+
+  /** The note of a page that cannot be drawn, with when; it goes with the pages of the import. */
   private notDrawnKey(run: StagingRunRecord, sourceId: number, n: number): string {
     return `${importPagesS3Prefix(run.organization_id, run.store_id, run.public_id)}${sourceId}-${n}.not-drawn`;
   }
@@ -640,7 +652,7 @@ export class PageRereadService {
     }
     if (!drawn && !transient) {
       await store
-        .putObjectEncrypted(this.notDrawnKey(run, source.id, n), Buffer.from('1'), 'text/plain')
+        .putObjectEncrypted(this.notDrawnKey(run, source.id, n), Buffer.from(String(Date.now())), 'text/plain')
         .catch(() => this.logger.warn(`[PageReread] run=${run.public_id} source=${source.id} page=${n} not noted`));
     }
     if (written.length && !(await this.storedSource(run, source.id))) {

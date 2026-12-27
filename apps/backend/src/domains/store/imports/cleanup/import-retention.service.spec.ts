@@ -659,13 +659,20 @@ describeTwoStores('Retención del staging y del rastro · Postgres (u2-11)', () 
       expect((await runRow(h, stuck.id)).status).toBe('partial');
       expect(await stagingOf(h, stuck)).toBe(4);
       const after = await h.tx.import_runs.findFirstOrThrow({ where: { id: stuck.id, store_id: h.a.store_id } });
-      expect(after.context).toEqual({ module: 'suppliers', auto_close_failures: 5 });
+      expect(after.context).toEqual({ module: 'suppliers', auto_close_failures: { job: before.apply_job_id, count: 5 } });
       expect(after.updated_at).toEqual(before.updated_at);
+
+      // «Continuar» loaded again and it is `partial` once more: what fails now is another problem.
+      await h.tx.import_runs.updateMany({ where: { id: stuck.id, store_id: h.a.store_id }, data: { apply_job_id: 'import-apply-otra-carga' } });
+      for (let i = 0; i < 2; i += 1) await retention.sweep(NOW);
+      expect(alerts.capture).toHaveBeenCalledTimes(1);
+      await retention.sweep(NOW);
+      expect(alerts.capture).toHaveBeenCalledTimes(2);
 
       down.mockRestore();
       expect(await retention.sweep(NOW)).toMatchObject({ runs_closed: 1, errors: [] });
       expect(await runRow(h, stuck.id)).toMatchObject({ status: 'completed', close_reason: 'auto_closed' });
-      expect(alerts.capture).toHaveBeenCalledTimes(1);
+      expect(alerts.capture).toHaveBeenCalledTimes(2);
     });
   });
 

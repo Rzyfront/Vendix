@@ -61,8 +61,9 @@ function recognizedBy(card: ImportArchiveTargetCard): unknown[] {
  * are still in the file, so its cards and its headers count too.
  *
  * `is_payroll` (hidden sheets, u6-21a) does not say which of the two it was:
- * it asks for both, unless the purge that set it wrote down which one. So does `unread`: an import kept the file without reading
- * any table of it, so nobody knows what it holds.
+ * it asks for both, unless the purge that set it wrote down which one. So does
+ * `unread`: an import kept the file without reading any table of it, so nobody
+ * knows what it holds.
  */
 export function importArchivePayrollPermissions(
   tables: readonly ImportArchiveTable[],

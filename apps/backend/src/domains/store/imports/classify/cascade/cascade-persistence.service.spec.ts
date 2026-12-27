@@ -190,7 +190,7 @@ describe('ImportCascadePersistenceService', () => {
     expect(kept[0]).toMatchObject({ status: 'resolved', chosen: { value: 'ignore' }, chosen_by: 'user' });
   });
 
-  it('un XML ya registrado en Documentos recibidos sigue registrado al volver a analizar; el archivo que lo corrige es otro (u6-23)', async () => {
+  it('un XML ya registrado en Documentos recibidos sigue registrado al volver a analizar; el archivo que lo corrige nace sin registrar (u6-23)', async () => {
     const prisma = memoryPrisma();
     const service = new ImportCascadePersistenceService(prisma);
     const xml = () => tableResult({ table_key: 'ubl1', target: { key: 'received_documents_xml', decided_by: 'rule', confidence: 1 }, decisions: [] });
@@ -199,6 +199,11 @@ describe('ImportCascadePersistenceService', () => {
     prisma.tables[0].decided_by = { ...prisma.tables[0].decided_by, received_document };
     await service.persist(RUN, run([xml()]));
     expect(prisma.tables[0].decided_by).toMatchObject({ target: { key: 'received_documents_xml' }, received_document });
+
+    const [table] = new TableNormalizer().normalize({ table_key: 'ubl2', locator: 'Factura', rows: [['Raro', 'Cantidad'], ['x', '1'], ['z', '2']] });
+    await service.inheritCorrected(RUN, [{ table_id: 'n', source_id: 2, table_key: 'ubl2', locator: 'Factura', format: 'xml', table, corrects: prisma.tables[0].id }]);
+    expect(prisma.tables[1].decided_by).toMatchObject({ target: { key: 'received_documents_xml' } });
+    expect(prisma.tables[1].decided_by).not.toHaveProperty('received_document');
   });
 
   it('reanalizar conserva la relación que la persona puso en una columna', async () => {

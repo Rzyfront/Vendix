@@ -738,6 +738,16 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(without.tables[0].received_document).toEqual({ status: 'pending', action: null });
     const other = await asUser(COLLEAGUE, async () => w.view.view(await w.access.visible(run.public_id)));
     expect(other.tables[0].received_document).toEqual({ status: 'pending', action: null });
+    // Products and the XML in one import: the products load, without the permission of the XML.
+    const tenant = { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id };
+    const xml = w.db.insert('import_tables', { ...tenant, source_id: w.db.rows('import_tables', { id: tableId })[0].source_id, table_key: 'ubl1', target_key: 'received_documents_xml', movement: 'create', status: 'ready', row_count: 1 });
+    w.db.insert('import_staging_rows', { ...tenant, table_id: xml.id, row_number: 1, row_ref: 'ubl1:1', action: 'skip' });
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'create' });
+    rowsOf(w, tableId).forEach((row) => (row.action = 'create'));
+    const mixed = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(mixed).toMatchObject({ confirm_mode: 'load', can_confirm: true, missing_permissions: [] });
+    await asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: fresh(w, run).revision }));
+    expect(fresh(w, run).status).toBe('queued');
     Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'upsert' });
     const products = await asUser(author, async () => w.view.view(await w.access.reload(run)));
     expect(products.tables[0].received_document).toBeUndefined();
@@ -1480,6 +1490,17 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(s.ai_batches).toEqual([expect.objectContaining({ status: 'excluded', split: true })]);
     },
   );
+
+  it('u6-23: en un reintento que solo trae la segunda tabla a mano, una nueva no escribe sobre ella', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const brought = w.db.insert('import_tables', { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, source_id: source.id, table_key: 'm2', is_manual: true });
+    const { table_id } = await asUser(AUTHOR, () =>
+      w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id }),
+    );
+    expect(BigInt(table_id)).not.toBe(brought.id);
+    expect(w.db.rows('import_tables', { id: BigInt(table_id) })[0].table_key).toBe('m3');
+  });
 
   it('u6-23: escribir a mano una página que la IA sí terminó de leer no toca sus filas', async () => {
     const w = build();

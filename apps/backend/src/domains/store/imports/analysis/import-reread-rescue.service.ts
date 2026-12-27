@@ -300,9 +300,10 @@ export class ImportRereadRescueService {
    * change (new, or without the rows of a page already replaced) are validated
    * first, and with a page of their file already replaced all of them are: the
    * review of the document they share may have been left half way, and their
-   * number of rows does not say it. One that cannot be is asked about, so it never loads unchecked. One
-   * that can be neither would stay out of what can be loaded without a word:
-   * it throws once the others are back, and the next sweep tries again.
+   * number of rows does not say it. One that cannot be is asked about, so it
+   * never loads unchecked. One that can be neither would stay out of what can
+   * be loaded without a word: it throws once the others are back, and the next
+   * sweep tries again.
    */
   private async restoreTables(run: StagingRunRecord, before: Record<string, string>, changed: ReadonlySet<number>): Promise<void> {
     const tables = (await this.prisma.import_tables.findMany({

@@ -1918,14 +1918,35 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect([waiting.status, plain.status]).toEqual(['pending_ai', 'pending']);
     });
 
+    it('un tipo sin módulo con dos tablas: antes de escribirlas quedan anotadas las dos, para que el rescate las encuentre (u6-23)', async () => {
+      const { h, read } = rereading(
+        [batch([1, 2])],
+        ok(150, () => ({
+          document_kind: 'bank_statement',
+          tables: [1, 2].map((page) => ({ page, headers: ['Fecha', 'Valor'], rows: [['01/12', '1.000']] })),
+        })),
+      );
+      const noted: string[][] = [];
+      const ensure = h.repo.ensureTable.bind(h.repo);
+      jest.spyOn(h.repo, 'ensureTable').mockImplementation((...args: Parameters<typeof ensure>) => {
+        noted.push(h.batches(11).flatMap((b) => ((b as { staged_from?: { table_key: string }[] }).staged_from ?? []).map((s) => s.table_key)));
+        return ensure(...args);
+      });
+      await read();
+      expect(noted).toEqual([['ai-p1', 'ai-p2'], ['ai-p1', 'ai-p2']]);
+      expect(h.tables().map((t) => [t.table_key, t.status])).toEqual([['ai-p1', 'deferred'], ['ai-p2', 'deferred']]);
+    });
+
     it('tabla de varias páginas: solo pierde las filas de la página releída y se valida otra vez', async () => {
       const { h, table, read } = rereading([batch([2])], ok());
-      const shared = table('p1', 1, [['Arroz', '1.000']]);
+      const shared = table('p1', 1, [['Arroz', '1.000']], { row_ledger: { received: 2, first_row: 1, last_row: 2, discarded: [] } });
       h.db.insert('import_staging_rows', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: shared.id, row_number: 2, row_ref: '11:p2:f1', raw: { cells: ['x', 'y'] } });
       await read();
 
       expect(h.db.rows('import_staging_rows', { table_id: shared.id }).map((r) => r.row_ref)).toEqual(['11:p1:f1']);
       expect(shared.status).toBe('pending');
+      // The row that left is counted in the new table, only there.
+      expect(shared.row_ledger).toEqual({ received: 1, first_row: 1, last_row: 2, discarded: [], other_part: [{ from: 2, to: 2 }] });
       expect(h.revalidateTable.mock.calls.map((c: unknown[]) => String(c[1]))).toEqual(
         expect.arrayContaining([String(shared.id), String(h.tables().find((t) => t.table_key === 'ai-p2')!.id)]),
       );

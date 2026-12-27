@@ -9,6 +9,7 @@ import {
   importReadBatchKey,
   importRowsArchiveKey,
   ledgerOfRows,
+  moveReadRows,
   writeReadBatch,
   type ImportReadRow,
 } from './import-rows-archive';
@@ -267,6 +268,95 @@ describe('Quién las ve y cuándo se borran (u6-23)', () => {
   });
 });
 
+describe('Lo escrito a mano en un reintento (u6-23)', () => {
+  /** A loaded import with a copy of its rows and a retry that holds it, with one of its tables written by hand. */
+  const retry = async () => {
+    const w = world();
+    const parent = w.run();
+    const source = await w.read(parent, [{ pages: [1], rows: [row(1), row(2)] }]);
+    w.manual(parent, source, [['A-1', 'Café']]);
+    await w.confirm(parent);
+    await w.finish(parent, 'completed');
+    const kept = w.rowOf('import_sources', source.id);
+    const child = w.run({ parent_run_id: parent.id });
+    const inherited = w.source(child, FILE, {
+      s3_key: null,
+      storage_status: 'deleted',
+      ai_batches: null,
+      ...Object.fromEntries(['archive_key', 'archive_version_id', 'archived_at', 'archive_rows_key'].map((k) => [k, kept[k]])),
+    });
+    w.manual(child, inherited, [['A-1', 'Café']], { row_ledger: { received: 1, first_row: 1, last_row: 1, discarded: [], retry: true } });
+    return { w, parent, source, child, inherited, parentKey: importRowsArchiveKey(parent, source.id), ownKey: importRowsArchiveKey(child, inherited.id) };
+  };
+  const texts = (rows: ImportReadRow[]) => rows.map((r) => [r.table_key, r.cells[0]]);
+
+  it('sin tablas nuevas usa la copia de la importación de origen, sin escribir otra', async () => {
+    const { w, child, inherited, parentKey, ownKey } = await retry();
+    await w.confirm(child);
+    expect(w.rowOf('import_sources', inherited.id).archive_rows_key).toBe(parentKey);
+    expect(w.bucket.versionsOf(ownKey)).toEqual([]);
+  });
+
+  it('con una tabla nueva guarda la suya con las de origen, también al repetir tras un fallo; eliminar el original se lleva las dos', async () => {
+    const { w, parent, source, child, inherited, parentKey, ownKey } = await retry();
+    w.manual(child, inherited, [['B-1', 'Té']], { table_key: 'm2' });
+    w.hooks.before = (name, input) => {
+      if (name === 'PutObjectCommand' && input.Key === ownKey) throw new Error('S3 unavailable');
+    };
+    await refused(w.confirm(child), 503);
+    w.hooks.before = undefined;
+    await w.confirm(child);
+    expect(texts(await w.rowsOf(child, inherited))).toEqual([['ai-p1', 'Línea 1'], ['ai-p1', 'Línea 2'], ['m1', 'A-1'], ['m2', 'B-1']]);
+    expect(texts(await w.rowsOf(parent, source))).toEqual([['ai-p1', 'Línea 1'], ['ai-p1', 'Línea 2'], ['m1', 'A-1']]);
+    expect(w.bucket.versionsOf(parentKey)).toHaveLength(1);
+
+    await w.finish(child, 'completed');
+    await w.as(['store:imports:read'], () => w.archive.remove(parent.public_id, String(source.id), 'ELIMINAR'));
+    expect(w.archiveKeys()).toEqual([]);
+  });
+
+  it('cancelado con S3 caído: el barrido borra las suyas y deja las de origen', async () => {
+    const { w, child, inherited, parentKey, ownKey } = await retry();
+    w.manual(child, inherited, [['B-1', 'Té']], { table_key: 'm2' });
+    await w.confirm(child);
+    w.hooks.before = (_name, input) => {
+      if (String(input.Key ?? input.Prefix).includes('.rows.')) throw new Error('S3 unavailable');
+    };
+    await w.finish(child, 'cancelled');
+    w.hooks.before = undefined;
+    expect(w.bucket.versionsOf(ownKey)).toHaveLength(1);
+    await w.release.sweep(new Date(Date.now() + 6 * 3_600_000));
+    expect(w.bucket.versionsOf(ownKey)).toEqual([]);
+    expect(w.bucket.versionsOf(parentKey)).toHaveLength(1);
+  });
+});
+
+it('una tabla de un PDF leído sin IA cuyas filas nadie guardó no se carga (u6-23)', async () => {
+  const w = world();
+  const run = w.run();
+  const source = await w.read(run, [{ pages: [1], rows: [row(1)] }]);
+  w.mem.insert('import_tables', { id: BigInt(9999), run_id: run.id, store_id: run.store_id, source_id: source.id, table_key: 'p2', target_key: 'products', is_manual: false, column_map: [] });
+  await refused(w.confirm(run), 503, 'IMPORT_INFRA_UNAVAILABLE');
+  expect(w.launcher.launch).not.toHaveBeenCalled();
+  const dedup_id = importAiBatchDedupId(run.public_id, source.id, 2, 1);
+  await writeReadBatch(w.s3, run, dedup_id, [row(1, 2, 'Texto', 'p2')]);
+  w.rowOf('import_sources', source.id).ai_batches.push({ pages: [2], status: 'saved', mode: 'text', dedup_id, calls: 0 });
+  await w.confirm(run);
+  expect((await w.rowsOf(run, source)).map((r) => r.table_key)).toEqual(['ai-p1', 'p2']);
+});
+
+it('eliminar el original mientras se guardan sus filas no deja ninguna copia (u6-23)', async () => {
+  const w = world();
+  const run = w.run();
+  const source = await w.read(run, [{ pages: [1], rows: [row(1)] }]);
+  const key = importRowsArchiveKey(run, source.id);
+  w.hooks.before = (name, input) => {
+    if (name === 'PutObjectCommand' && input.Key === key) w.rowOf('import_sources', source.id).archive_deleted_at = new Date();
+  };
+  await refused(w.confirm(run), 409);
+  expect(w.bucket.versionsOf(key)).toEqual([]);
+});
+
 describe('Recuento de lo leído (§18.1)', () => {
   it('suma cada lote y no cuenta las filas que la persona agregó entre dos', () => {
     const first = appendReadRows(null, 1, 3);
@@ -282,6 +372,15 @@ describe('Recuento de lo leído (§18.1)', () => {
     expect(dropReadRows(appendReadRows(first, 5, 2), 4)).toEqual(first);
     expect(dropReadRows(first, 0)).toMatchObject({ received: 0, first_row: null, last_row: null });
     expect(dropReadRows(null, 0)).toBeNull();
+  });
+
+  it('las filas que pasan a otra tabla se cuentan allá, una sola vez', () => {
+    const ledger = appendReadRows(null, 1, 6);
+    const moved = moveReadRows(ledger, [5, 2, 3])!;
+    expect(moved).toEqual({ received: 3, first_row: 1, last_row: 6, discarded: [], other_part: [{ from: 2, to: 3 }, { from: 5, to: 5 }] });
+    expect(moveReadRows(moved, [3, 4, 9])).toMatchObject({ received: 2, other_part: [{ from: 2, to: 5 }] });
+    expect(moveReadRows(ledger, [])).toBe(ledger);
+    expect(moveReadRows(null, [1])).toBeNull();
   });
 
   it('las filas escritas a mano llevan sus propios números', () => {

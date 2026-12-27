@@ -41,6 +41,8 @@ interface SourceRow extends FastLaneSourceRow {
   sha256: string;
   storage_status: string;
   archive_key: string | null;
+  /** The rows as read (u6-23): each file has its own, also in a part of «Dividir». */
+  archive_rows_key: string | null;
 }
 
 const SOURCE_SELECT = {
@@ -57,6 +59,7 @@ const SOURCE_SELECT = {
   pages_pending: true,
   storage_status: true,
   archive_key: true,
+  archive_rows_key: true,
 } as const;
 
 interface TableRow {
@@ -124,9 +127,10 @@ function admitsRemoval(run: Pick<StagingRunRecord, 'status' | 'needs_input_reaso
  *   (`ImportSourceDisposalService`). Only the versions there were before go:
  *   the same content uploaded again meanwhile lands on the same key.
  * - The original that a confirmation that did not go through had kept in
- *   `imports-archive/` goes too, if this run made it and no other file holds
- *   it; never the one a retry holds from its parent. No row names it any
- *   more, so a failure alerts the platform with its key.
+ *   `imports-archive/`, and the rows read from it (u6-23), go too, if this
+ *   run made them and no other file holds them; never the ones a retry holds
+ *   from its parent. No row names them any more, so a failure alerts the
+ *   platform with their key.
  */
 @Injectable()
 export class ImportSourceRemoveService {
@@ -173,7 +177,9 @@ export class ImportSourceRemoveService {
       },
       TX_OPTIONS,
     );
-    await this.deleteKeptCopy(loaded, done.source);
+    for (const key of [done.source.archive_rows_key, done.source.archive_key]) {
+      if (key) await this.deleteKeptCopy(loaded, done.source, key);
+    }
     await this.deleteWorkingCopy(loaded, done.source, versions);
     return { revision: done.revision };
   }
@@ -406,13 +412,14 @@ export class ImportSourceRemoveService {
     }
   }
 
-  /** The original a confirmation that did not go through had kept: maybe personal data nobody could find again. */
-  private async deleteKeptCopy(run: StagingRunRecord, source: SourceRow): Promise<void> {
-    const key = source.archive_key;
-    if (!key || !ownsImportArchiveKey(run, key)) return;
+  /** The original (or its rows) a confirmation that did not go through had kept: maybe personal data nobody could find again. */
+  private async deleteKeptCopy(run: StagingRunRecord, source: SourceRow, key: string): Promise<void> {
+    if (!ownsImportArchiveKey(run, key)) return;
     try {
-      // The parts of «Dividir» share one copy.
-      const shared = await this.prisma.import_sources.count({ where: { store_id: run.store_id, archive_key: key } });
+      // The parts of «Dividir» share one original.
+      const shared = await this.prisma.import_sources.count({
+        where: { store_id: run.store_id, OR: [{ archive_key: key }, { archive_rows_key: key }] },
+      });
       if (shared > 0) return;
       const { complete } = await purgeImportArchiveKey(this.s3, run, key);
       if (!complete) throw new Error('versions left');

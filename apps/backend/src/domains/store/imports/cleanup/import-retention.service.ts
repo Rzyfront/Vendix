@@ -354,7 +354,9 @@ export class ImportRetentionService {
 
   /**
    * Failures in a row, in the import itself (`context.auto_close_failures`):
-   * the count outlives a deploy, and the close that works is the last one.
+   * the count outlives a deploy, and the close that works is the last one. It
+   * belongs to the load that left it `partial`: «Continuar» is another job, so
+   * what fails after it is counted from the start.
    * Raw: `updated_at` stays, this is not a change of the import.
    */
   private async countCloseFailure(run: RunRef): Promise<number> {
@@ -362,9 +364,11 @@ export class ImportRetentionService {
       this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
       importScopedSql`UPDATE "import_runs" SET "context" =
           CASE WHEN jsonb_typeof("context") = 'object' THEN "context" ELSE '{}'::jsonb END
-          || jsonb_build_object('auto_close_failures', COALESCE(("context" ->> 'auto_close_failures')::int, 0) + 1)
+          || jsonb_build_object('auto_close_failures', jsonb_build_object('job', "apply_job_id", 'count', 1 + CASE
+            WHEN ("context" -> 'auto_close_failures' ->> 'job') IS NOT DISTINCT FROM "apply_job_id"
+            THEN COALESCE(("context" -> 'auto_close_failures' ->> 'count')::int, 0) ELSE 0 END))
         WHERE "id" = ${run.id} AND "status" = 'partial' AND ${tenantSql({ store_id: run.store_id })}
-        RETURNING ("context" ->> 'auto_close_failures')::int AS "failures"`,
+        RETURNING ("context" -> 'auto_close_failures' ->> 'count')::int AS "failures"`,
     );
     return counted?.failures ?? 0;
   }

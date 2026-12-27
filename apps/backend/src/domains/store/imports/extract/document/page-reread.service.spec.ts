@@ -31,7 +31,7 @@ import {
 } from '../../staging/testing/staging-memory.double';
 import { manualPageLocator } from './document-check.types';
 import { rawColumnHeaders } from './pdf-text-table.extractor';
-import { IMPORT_PAGE_DRAW_CONCURRENCY, IMPORT_PAGE_TEXT_MAX_CHARS, PageRereadService } from './page-reread.service';
+import { IMPORT_PAGE_NOT_DRAWN_MS, IMPORT_PAGE_DRAW_CONCURRENCY, IMPORT_PAGE_TEXT_MAX_CHARS, PageRereadService } from './page-reread.service';
 
 const ORG = 10;
 const USE = 'store:imports:use';
@@ -766,6 +766,20 @@ describe('PageRereadService (u4-06, §7.6)', () => {
         w.documents.renderPdfPages.mockRejectedValue(new Error('bad xref'));
         for (let i = 0; i < 3; i++) expect((await see()).message).toMatch(/No pudimos mostrar esta página/);
         expect(w.documents.renderPdfPages).toHaveBeenCalledTimes(1);
+      });
+
+      it('el dibujo falló por el servidor, no por la página: más tarde una visita lo vuelve a intentar', async () => {
+        const { w, see } = world();
+        w.documents.renderPdfPages.mockRejectedValueOnce(new Error('Array buffer allocation failed'));
+        expect(await see()).not.toHaveProperty('image_url');
+        expect(await see()).not.toHaveProperty('image_url');
+        const later = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + IMPORT_PAGE_NOT_DRAWN_MS);
+        try {
+          expect((await see()).image_url).toBeDefined();
+        } finally {
+          later.mockRestore();
+        }
+        expect(w.documents.renderPdfPages).toHaveBeenCalledTimes(2);
       });
 
       it.each(['downloadFile', 'putObjectEncrypted'] as const)('S3 falla un momento (%s): no queda anotada y la visita siguiente la dibuja', async (broken) => {

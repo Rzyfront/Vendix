@@ -111,8 +111,17 @@ export class ImportSourceArchiveReleaseService {
         run: NO_ARCHIVE_RUN_FILTER,
         AND: [
           { OR: [{ archive_key: { not: null } }, { archive_rows_key: { not: null } }] },
-          // What a retry child inherited (never a file of its own) stays put.
-          { OR: [{ run: { parent_run_id: null } }, { s3_key: { not: null } }, { delete_reason: { not: null } }] },
+          // What a retry child inherited (never a file of its own) stays put. It
+          // may have rows of its own (a table written by hand in it), and only
+          // `releaseRows` can tell them from the ones of its parent.
+          {
+            OR: [
+              { run: { parent_run_id: null } },
+              { s3_key: { not: null } },
+              { delete_reason: { not: null } },
+              { archive_rows_key: { not: null } },
+            ],
+          },
         ],
       },
       select: { id: true, run_id: true, store_id: true },

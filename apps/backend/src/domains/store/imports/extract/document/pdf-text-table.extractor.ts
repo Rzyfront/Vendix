@@ -1281,7 +1281,9 @@ export class PdfTextTableExtractor implements Extractor {
  * yet. This is the E2 side of the run-status rule, as a pure contract; the
  * unit that connects `PdfTextTableExtractor` to the analysis lane (persisting
  * `import_tables.layout` / `document_header` from `onTable` / `onDocument`)
- * must call it or fold it into u4-04's estimate, never keep a second rule.
+ * must call it or fold it into u4-04's estimate, never keep a second rule. It
+ * also leaves the rows of each page with `writeReadBatch` and a `saved` batch
+ * (§18.2, u6-23): without them confirming refuses (`assertReadKept`).
  */
 export function pdfTextLaneOutcome(
   extraction: Pick<PdfTextExtraction, 'ai_pages'>,

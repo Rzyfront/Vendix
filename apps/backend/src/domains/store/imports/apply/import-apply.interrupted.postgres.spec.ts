@@ -1134,7 +1134,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     const oneFailure = (before: string): string => {
       const [run, ...rest] = JSON.parse(before);
       expect(run.context).toBeNull();
-      return JSON.stringify([{ ...run, context: { auto_close_failures: 1 } }, ...rest]);
+      return JSON.stringify([{ ...run, context: { auto_close_failures: { job: run.apply_job_id, count: 1 } } }, ...rest]);
     };
     const CLOSED = { status: 'completed', close_reason: 'auto_closed' };
 

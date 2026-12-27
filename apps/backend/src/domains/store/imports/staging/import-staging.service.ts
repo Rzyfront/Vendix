@@ -821,13 +821,17 @@ export class ImportStagingService {
     }));
     return this.access.edit(run, body.revision, async (bumped) => {
       const tables = await this.view.tables(run.id);
-      const manualCount = tables.filter((t) => t.is_manual && t.source_id === source.id).length;
+      // After the last one, not how many there are: a retry brings only some of its parent's.
+      const lastManual = Math.max(
+        0,
+        ...tables.filter((t) => t.is_manual && t.source_id === source.id).map((t) => Number(/^m(\d+)$/.exec(t.table_key)?.[1] ?? 0)),
+      );
       const id = await this.repo.ensureTable(
         this.access.tenantOf(run),
         run.id,
         {
           source_id: source.id,
-          table_key: `m${manualCount + 1}`,
+          table_key: `m${lastManual + 1}`,
           locator: body.page !== undefined ? manualPageLocator(body.page) : 'a mano',
           layout: 'grid',
           is_manual: true,

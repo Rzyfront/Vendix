@@ -640,6 +640,27 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
     });
   });
 
+  it('u6-23 · reintentar después de la purga: el archivo sigue pidiendo solo el permiso que pedía', async () => {
+    await withTwoStores(async (h) => {
+      const { env, w, run, child, source } = await parentWithErrors(h);
+      await h.tx.import_runs.updateMany({ where: { id: child.id, store_id: h.a.store_id }, data: { status: 'cancelled' } });
+      // As the purge leaves a sheet that only asked for the one of employees.
+      await h.tx.import_tables.updateMany({
+        where: { run_id: run.id, store_id: h.a.store_id },
+        data: { is_payroll: true, column_map: [], decided_by: { archive_permissions: ['store:payroll:employees:read'], notices: [] } },
+      });
+      const again = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      const row = await h.tx.import_runs.findFirstOrThrow({ where: { public_id: again.public_id, store_id: h.a.store_id } });
+      const table = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: row.id, store_id: h.a.store_id } });
+      expect(table.decided_by).toEqual({ archive_permissions: ['store:payroll:employees:read'] });
+      const [inherited] = await w.sourcesOf(row.id);
+      for (const [publicId, id] of [[again.public_id, inherited.id], [run.public_id, source]] as const) {
+        const error = await asAuthor(h.a, () => w.archive.download(publicId, String(id))).then(() => null, (e) => e);
+        expect(error.getResponse().details.missing_permissions).toEqual([{ permission: 'store:payroll:employees:read' }]);
+      }
+    });
+  });
+
   it('u6-23 · reintento de una tabla escrita a mano: el original se descarga sin permiso de nómina si el padre leyó el archivo y no la tiene', async () => {
     await withTwoStores(async (h) => {
       const { w, run, source, child } = await parentWithErrors(h);

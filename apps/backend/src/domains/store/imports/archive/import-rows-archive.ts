@@ -48,6 +48,7 @@ export interface ImportRowsRun extends Owner {
   id: number;
   public_id: string;
   split_group_id: string | null;
+  parent_run_id?: number | null;
 }
 
 /** What the copy needs of a file of that run. */
@@ -55,7 +56,15 @@ export interface ImportRowsSource {
   id: number;
   sha256: string;
   ai_batches: unknown;
+  archive_key: string | null;
   archive_rows_key: string | null;
+}
+
+/** What the person wrote by hand for a file. */
+export interface HandWrittenRows {
+  rows: ImportReadRow[];
+  /** Without the tables a retry brought from its parent, whose copy already has them. */
+  added: ImportReadRow[];
 }
 
 /** A batch was read and its rows are not in S3 any more: only a new upload helps. */
@@ -163,6 +172,28 @@ export function dropReadRows(ledger: ImportRowLedger | null, after: number): Imp
   };
 }
 
+/**
+ * The ledger of a table that loses some of its rows to another one (a page
+ * read again): they are counted there, not here.
+ */
+export function moveReadRows(ledger: ImportRowLedger | null, numbers: readonly number[]): ImportRowLedger | null {
+  if (!ledger || ledger.first_row === null || ledger.last_row === null) return ledger;
+  const { first_row, last_row } = ledger;
+  const apart = [...(ledger.other_part ?? []), ...ledger.discarded];
+  const moved = [...new Set(numbers)].filter(
+    (n) => n >= first_row && n <= last_row && !apart.some((r) => n >= r.from && n <= r.to),
+  );
+  if (!moved.length) return ledger;
+  const other_part: { from: number; to: number }[] = [];
+  const all = [...(ledger.other_part ?? []), ...moved.map((n) => ({ from: n, to: n }))].sort((a, b) => a.from - b.from);
+  for (const { from, to } of all) {
+    const last = other_part[other_part.length - 1];
+    if (last && from === last.to + 1) last.to = to;
+    else other_part.push({ from, to });
+  }
+  return { ...ledger, received: ledger.received - moved.length, other_part };
+}
+
 // ─── Copy ───────────────────────────────────────────────────────────────────
 
 const batchesOf = (value: unknown): ImportAiBatch[] =>
@@ -188,7 +219,7 @@ export class ImportRowsArchive {
    * person confirms: nobody read them before. It also leaves their count
    * (`row_ledger`), so each one has its result like any other row.
    */
-  async handWritten(run: ImportRowsRun): Promise<Map<number, ImportReadRow[]>> {
+  async handWritten(run: ImportRowsRun): Promise<Map<number, HandWrittenRows>> {
     const where = { run_id: run.id, store_id: run.store_id };
     const tables = (await this.prisma.import_tables.findMany({
       where: { ...where, is_manual: true },
@@ -203,7 +234,7 @@ export class ImportRowsArchive {
       decided_by: unknown;
       row_ledger: (ImportRowLedger & { retry?: boolean }) | null;
     }[];
-    const bySource = new Map<number, ImportReadRow[]>();
+    const bySource = new Map<number, HandWrittenRows>();
     for (const table of tables) {
       if (isStagingTableReplaced(table)) continue;
       const columns = readColumnMap(table.column_map).filter(
@@ -228,9 +259,12 @@ export class ImportRowsArchive {
         after = staged[staged.length - 1].id;
       }
       rows.sort((a, b) => a.row_number - b.row_number);
-      bySource.set(table.source_id, [...(bySource.get(table.source_id) ?? []), ...rows]);
+      const written = bySource.get(table.source_id) ?? { rows: [], added: [] };
+      bySource.set(table.source_id, written);
+      written.rows.push(...rows);
       // The rows of a retry already have the count of the ones it retries.
       if (table.row_ledger?.retry) continue;
+      written.added.push(...rows);
       await this.prisma.import_tables.updateMany({
         where: { ...where, id: table.id },
         data: { row_ledger: ledgerOfRows(rows.map((r) => r.row_number)) as unknown as Prisma.InputJsonValue },
@@ -242,19 +276,49 @@ export class ImportRowsArchive {
   /**
    * Joins what was read of a file into its kept copy and reads it back (size,
    * sha256, AES256). Always the same key for a file, so confirming twice finds
-   * the first one. `inherited` = the parent's copy, which only has to be there.
+   * the first one.
    */
   async secure(run: ImportRowsRun, source: ImportRowsSource, handWritten: readonly ImportReadRow[]): Promise<void> {
     const rows = [...(await this.readRows(run, source)), ...handWritten];
-    const mine = { id: source.id, run_id: run.id, store_id: run.store_id };
-    if (!rows.length) {
-      if (!source.archive_rows_key) return;
+    if (rows.length) await this.keep(run, source, rows);
+    // An earlier attempt kept a table that was emptied since then.
+    else if (source.archive_rows_key) await this.dropOwn(run, source, source.archive_rows_key, null);
+  }
+
+  /**
+   * A retry holds the copy of its parent (`parentKey`) and copies nothing,
+   * unless the person wrote another table by hand in it: nobody else has those
+   * rows, so it keeps a copy of its own with the ones of the parent and them.
+   */
+  async secureRetry(
+    run: ImportRowsRun,
+    source: ImportRowsSource,
+    parentKey: string,
+    added: readonly ImportReadRow[],
+  ): Promise<void> {
+    if (added.length) {
+      // A key the parent also used for another table: here it is the one of this import.
+      const own = new Set(added.map((row) => row.table_key));
+      const parents = (await this.read(parentKey)).filter((row) => !own.has(row.table_key));
+      await this.keep(run, source, [...parents, ...added]);
+    } else if (source.archive_rows_key && source.archive_rows_key !== parentKey) {
       // An earlier attempt kept a table that was emptied since then.
-      const { complete } = await purgeImportArchiveKey(this.s3, run, source.archive_rows_key);
-      if (!complete) throw new Error(`versions of ${source.archive_rows_key} left`);
-      await updateImportSourcesKeepingClock(this.prisma, mine, { archive_rows_key: null });
-      return;
+      await this.dropOwn(run, source, source.archive_rows_key, parentKey);
     }
+  }
+
+  private async dropOwn(run: ImportRowsRun, source: ImportRowsSource, key: string, next: string | null): Promise<void> {
+    const { complete } = await purgeImportArchiveKey(this.s3, run, key);
+    if (!complete) throw new Error(`versions of ${key} left`);
+    await updateImportSourcesKeepingClock(
+      this.prisma,
+      { id: source.id, run_id: run.id, store_id: run.store_id },
+      { archive_rows_key: next },
+    );
+  }
+
+  private async keep(run: ImportRowsRun, source: ImportRowsSource, rows: readonly ImportReadRow[]): Promise<void> {
+    const mine = { id: source.id, run_id: run.id, store_id: run.store_id };
     const key = importRowsArchiveKey(run, source.id);
     // The intention first, like the original: no object without a row that names it.
     const claimed = await updateImportSourcesKeepingClock(
@@ -270,17 +334,56 @@ export class ImportRowsArchive {
         throw new Error(`rows ${key} of source ${source.id} do not match what was read (size, sha256 or AES256)`);
       }
     }
-    const kept = await updateImportSourcesKeepingClock(this.prisma, { ...mine, archive_rows_key: key }, { archive_rows_key: key });
+    const kept = await updateImportSourcesKeepingClock(
+      this.prisma,
+      { ...mine, archive_rows_key: key, archive_deleted_at: null },
+      { archive_rows_key: key },
+    );
     if (kept === 0) {
-      // Discarded meanwhile: its release already went by.
+      // Discarded, removed or its original deleted meanwhile: whoever did it already went by.
       await purgeImportArchiveKey(this.s3, run, key);
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
   }
 
-  /** The rows a retry holds from its parent: never copied again. */
-  inherits(run: ImportRowsRun, source: Pick<ImportRowsSource, 'archive_rows_key'>): boolean {
-    return !!source.archive_rows_key && !ownsImportArchiveKey(run, source.archive_rows_key);
+  /**
+   * The rows a retry holds from its parent, never copied again; also when an
+   * earlier attempt already left it with a copy of its own.
+   */
+  async inheritedKey(run: ImportRowsRun, source: ImportRowsSource): Promise<string | null> {
+    if (source.archive_rows_key && !ownsImportArchiveKey(run, source.archive_rows_key)) return source.archive_rows_key;
+    if (!source.archive_rows_key || run.parent_run_id == null) return null;
+    const parent = await this.prisma.import_sources.findFirst({
+      where: {
+        store_id: run.store_id,
+        run_id: run.parent_run_id,
+        archive_key: source.archive_key,
+        archive_deleted_at: null,
+        archive_rows_key: { not: null },
+      },
+      select: { archive_rows_key: true },
+    });
+    return parent?.archive_rows_key ?? null;
+  }
+
+  /**
+   * A table read from a document without the AI (`p3`, never `ai-p3`) leaves
+   * its rows with {@link writeReadBatch} like any other. No lane reads them
+   * yet: the one that connects `PdfTextTableExtractor` finds out here, before
+   * an import loads without a copy of what it read.
+   */
+  async assertReadKept(run: ImportRowsRun, sources: readonly Pick<ImportRowsSource, 'id' | 'ai_batches'>[]): Promise<void> {
+    const tables = await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, store_id: run.store_id, is_manual: false, table_key: { startsWith: 'p' } },
+      select: { source_id: true, table_key: true },
+    });
+    for (const { source_id, table_key } of tables) {
+      const page = documentTablePage({ table_key, is_manual: false, locator: null });
+      if (page === null) continue;
+      const batches = batchesOf(sources.find((s) => s.id === source_id)?.ai_batches);
+      if (batches.some((b) => b.status === 'saved' && b.pages.includes(page))) continue;
+      throw new Error(`the rows read in table ${table_key} of source ${source_id} were not kept`);
+    }
   }
 
   async isThere(key: string): Promise<boolean> {

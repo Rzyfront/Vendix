@@ -49,7 +49,7 @@ import {
   type ImportAiLaneReadResult,
 } from '../../analysis/import-ai-lane-reader';
 import type { ImportAiWork } from '../../analysis/ai-estimate.port';
-import { appendReadRows, writeReadBatch, type ImportReadRow } from '../../archive/import-rows-archive';
+import { appendReadRows, moveReadRows, writeReadBatch, type ImportReadRow } from '../../archive/import-rows-archive';
 import type { ImportRowLedger } from '../../normalize/row-ledger';
 import {
   recordedCalls,
@@ -1852,8 +1852,8 @@ class ReadJob {
     return writeReadBatch(this.d.s3, this.tenant, entry.dedup_id, rows);
   }
 
-  private async ledgerOf(tableId: bigint): Promise<ImportRowLedger | null> {
-    const table = (await this.d.prisma.import_tables.findFirst({
+  protected async ledgerOf(tableId: bigint, db: ImportDb = this.d.prisma): Promise<ImportRowLedger | null> {
+    const table = (await db.import_tables.findFirst({
       where: { id: tableId, run_id: this.runRow.id },
       select: { row_ledger: true },
     })) as { row_ledger: unknown } | null;
@@ -2105,6 +2105,21 @@ class ReadJob {
     if ((updated?.count ?? 0) === 0) throw new StopReading({ outcome: 'read' });
   }
 
+  /** The tables a type cut leaves: the ones that were answered, or an empty one. */
+  protected cutTables(
+    item: WorkItem,
+    data: GenericExtractResult,
+  ): { table: GenericExtractTable | null; page: number; index: number; table_key: string }[] {
+    const answered = (data.tables ?? []).filter((t) => (t.headers ?? []).length || (t.rows ?? []).length);
+    const perPage = new Map<number, number>();
+    return (answered.length ? answered : [null]).map((table) => {
+      const page = table ? this.pageOf(item, table) : item.pages[0];
+      const index = perPage.get(page) ?? 0;
+      perPage.set(page, index + 1);
+      return { table, page, index, table_key: this.tableKeyOf(page, index) };
+    });
+  }
+
   /** Type cut (1): the table is deferred / unsupported, the rest excluded. */
   protected async saveCut(
     item: WorkItem,
@@ -2117,20 +2132,11 @@ class ReadJob {
     const staging = this.runRow as unknown as StagingRunRecord;
     // The rows that came in the only answer are kept and counted (u6-23): they
     // never reach the preview nor load.
-    const answered = (data.tables ?? []).filter((t) => (t.headers ?? []).length || (t.rows ?? []).length);
-    const perPage = new Map<number, number>();
-    const read = (answered.length ? answered : [null]).map((table) => {
-      const page = table ? this.pageOf(item, table) : item.pages[0];
-      const index = perPage.get(page) ?? 0;
-      perPage.set(page, index + 1);
-      return {
-        page,
-        index,
-        table_key: this.tableKeyOf(page, index),
-        headers: (table?.headers ?? []).map((h) => this.restoreText(h, masker).value),
-        rows: table ? this.rowsOf(table, masker, false, null) : [],
-      };
-    });
+    const read = this.cutTables(item, data).map(({ table, ...at }) => ({
+      ...at,
+      headers: (table?.headers ?? []).map((h) => this.restoreText(h, masker).value),
+      rows: table ? this.rowsOf(table, masker, false, null) : [],
+    }));
     await this.keepRead(entry, read.flatMap((t) => this.asRead(t.table_key, t.page, t.headers, 0, t.rows)));
     for (const { page, index, table_key, headers, rows } of read) {
       const tableId = await this.d.staging.ensureTable(staging, {
@@ -3339,11 +3345,15 @@ class RereadJob extends ReadJob {
     swap.kept = [];
     for (const [j, { table, rows, others }] of old.entries()) {
       if (others > 0) {
-        // A table of several pages keeps the rows of the others.
-        await tx.import_staging_rows.deleteMany({
-          where: { ...mine, table_id: table.id, id: { in: rows.map((r) => r.id) } },
-        });
+        // A table of several pages keeps the rows of the others, and only counts those.
+        const leaving = { ...mine, table_id: table.id, id: { in: rows.map((r) => r.id) } };
+        const numbers = (await tx.import_staging_rows.findMany({ where: leaving, select: { row_number: true } })) as { row_number: number }[];
+        await tx.import_staging_rows.deleteMany({ where: leaving });
         if ((await tx.import_staging_rows.count({ where: { ...mine, table_id: table.id } })) > 0) {
+          const ledger = await this.ledgerOf(table.id, tx);
+          if (ledger) {
+            await this.saveTable(table.id, { row_ledger: json(moveReadRows(ledger, numbers.map((r) => r.row_number))) }, tx);
+          }
           swap.kept.push(table.id);
           continue;
         }
@@ -3546,8 +3556,7 @@ class RereadJob extends ReadJob {
     cut: { status: 'deferred' | 'unsupported'; kind: string },
   ): Promise<void> {
     const item = { ...first.item, pages: [...entry.pages] };
-    const table = (first.data.tables ?? [])[0];
-    entry.staged_from = [{ table_key: this.tableKeyOf(table ? this.pageOf(item, table) : item.pages[0], 0), after: 0 }];
+    entry.staged_from = this.cutTables(item, first.data).map(({ table_key }) => ({ table_key, after: 0 }));
     await this.persist(source);
     const rest = source.batches.filter((b) => b !== entry && this.isMine(b) && b.status === 'in_flight');
     for (const b of rest) {
