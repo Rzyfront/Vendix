@@ -1029,7 +1029,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     await trabajo().finally(() => (sigue = false));
     await Promise.all(abiertas);
     ms.sort((a, b) => a - b);
-    return { caso, asientos_a_la_vez: { cajas, n: ms.length, p50_ms: ms[ms.length >> 1], max_ms: ms.at(-1), max_rechazado_ms: rechazados_ms.length ? Math.max(...rechazados_ms) : undefined, limite_ms: 2_000, errores: errores.slice(0, 5), n_errores: errores.length }, ...parar() };
+    return { mientras: caso, asientos_a_la_vez: { cajas, n: ms.length, p50_ms: ms[ms.length >> 1], max_ms: ms.at(-1), max_rechazado_ms: rechazados_ms.length ? Math.max(...rechazados_ms) : undefined, limite_ms: 2_000, errores: errores.slice(0, 5), n_errores: errores.length }, ...parar() };
   }
 
   // Varias tiendas con los mismos libros (contabilidad por organización) cargan a la vez: el candado de la
