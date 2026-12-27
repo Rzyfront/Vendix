@@ -148,15 +148,22 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       await settle();
       expect(calculated()).toBe(1);
     });
-  }
 
-  it('QUI-1416: si la consulta del aviso falla, calcula como antes', async () => {
-    await setup('draft', false);
-    getLegalValuesNotice.and.returnValue(throwError(() => new Error('red')));
-    void fixture.componentInstance.onNextStep();
-    await settle();
-    expect(calculated()).toBe(1);
-  });
+    it(`QUI-1416 ${step}: si la consulta del aviso falla, lo dice y pregunta`, async () => {
+      await setup('draft', false);
+      getLegalValuesNotice.and.returnValue(throwError(() => new Error('red')));
+      confirm.and.resolveTo(false);
+      await fixture.componentInstance[step]();
+      expect(confirm.calls.mostRecent().args[0].title).toContain('No pudimos comprobar');
+      expect(calculated()).toBe(0);
+      expect(fixture.componentInstance.loading()).toBeFalse();
+
+      confirm.and.resolveTo(true);
+      void fixture.componentInstance[step]();
+      await settle();
+      expect(calculated()).toBe(1);
+    });
+  }
 
   it('exports the literal R10 line', () => {
     expect(PAYROLL_PLAN_NOTICE).toBe(LITERAL);

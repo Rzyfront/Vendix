@@ -955,16 +955,21 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
   }
 
   /**
-   * Before calculating: when the year of the period has no legal figures (or
-   * they are below the decree), the person decides. A failed check does not
-   * stop the calculation, which answers with its own error.
+   * Before calculating: when the year of the period has no legal figures, or
+   * they could not be checked, the person decides.
    */
   private async confirmLegalValues(id: number): Promise<boolean> {
     let notice: string | null;
     try {
       notice = await firstValueFrom(this.payrollService.getLegalValuesNotice(id));
     } catch {
-      return true;
+      return this.dialogService.confirm({
+        title: 'No pudimos comprobar los valores del año',
+        message:
+          'No se pudo revisar si el salario mínimo y el auxilio de transporte del año están cargados. Puedes volver e intentarlo de nuevo.',
+        confirmText: 'Calcular así',
+        cancelText: 'Volver',
+      });
     }
     if (!notice) return true;
     return this.dialogService.confirm({
