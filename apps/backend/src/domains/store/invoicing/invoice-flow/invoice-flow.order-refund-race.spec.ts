@@ -194,6 +194,7 @@ describe('InvoiceFlowService.validate — borrador contra la orden vigente (QUI-
       ];
       Object.assign(ctx.db, {
         payments: { findMany: async () => [{ id: 3 }] },
+        lodging_folios: { findFirst: async () => null },
         accounting_entries: {
           findFirst: async () => collected_in && { accounting_entity_id: collected_in },
         },

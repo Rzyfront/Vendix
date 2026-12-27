@@ -270,6 +270,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'dispatch_route.settlement': doc('Liquidación de ruta', null),
   'customer_advance.carried_out': doc('Anticipo trasladado entre libros', null),
   'customer_advance.carried_in': doc('Anticipo trasladado entre libros', null),
+  'credit_surplus.carried_out': doc('Anticipo trasladado entre libros', null),
+  'credit_surplus.carried_in': doc('Anticipo trasladado entre libros', null),
   'wallet.carried_out': doc('Anticipo trasladado entre libros', null),
   'wallet.carried_in': doc('Anticipo trasladado entre libros', null),
   'lodging.carried_out': doc('Anticipo trasladado entre libros', 'order'),

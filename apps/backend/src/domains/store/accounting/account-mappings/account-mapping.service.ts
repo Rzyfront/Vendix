@@ -702,14 +702,15 @@ export class AccountMappingService {
   }
 
   /**
-   * QUI-1451 — engine entry point for the book a store kept from before moving
-   * to the organization's mode: the account THAT STORE had chosen (or the system
-   * default), never the organization's, so the balance is settled where it sits.
+   * QUI-1451 — engine entry point for a book that is no longer the current one
+   * (a store's, or the organization's when `store_id` is null): the account
+   * chosen FOR THAT BOOK, or the system default, never the current book's, so
+   * the balance is settled where it sits.
    */
-  async resolveForStoreBook(
+  async resolveForPreviousBook(
     org_id: number,
     mapping_key: string,
-    store_id: number,
+    store_id: number | null,
   ): Promise<ConfiguredMapping | null> {
     return this.readMappingRow(org_id, canonicalMappingKey(mapping_key), store_id);
   }

@@ -31,6 +31,8 @@ import {
   type FiscalScopeTransferPlan,
   type FiscalScopeTransferSummary,
   lockFiscalScopeTransfer,
+  lockSupplierReception,
+  moveSupplierReception,
   planFiscalScopeTransfer,
 } from './fiscal-scope-transfer';
 
@@ -201,6 +203,7 @@ export class FiscalScopeMigrationService {
           `SET LOCAL lock_timeout = '${FISCAL_SCOPE_TX_LIMITS.lockTimeout}ms'`,
         );
       }
+      await lockSupplierReception(tx, organization_id);
       // `NO KEY UPDATE` al subir: excluye a otro cambio de modo, pero deja que un
       // documento que se está numerando termine (su reserva apunta a esta fila) en
       // vez de esperarse mutuamente.
@@ -547,6 +550,7 @@ export class FiscalScopeMigrationService {
   ) {
     const month_start = startOfCurrentMonthBogota(new Date());
 
+    const going_up = preview.direction === 'UP';
     const documentsThisMonth = await client.invoices.count({
       where: {
         organization_id,
@@ -562,24 +566,33 @@ export class FiscalScopeMigrationService {
     if (documentsThisMonth > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.NOT_PERIOD_START,
-        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. Vuelve a hacerlo el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.`,
+        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. ${going_up ? 'Déjalo programado para el primer día del próximo mes, o vuelve a hacerlo ese día antes de emitir.' : 'Vuelve a hacerlo el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.'}`,
         details: { count: documentsThisMonth, action: 'schedule' },
       });
     }
 
+    const previous_open_where = {
+      organization_id,
+      status: { in: ['open', 'closing'] },
+      end_date: { lt: month_start },
+      // Un cobro viejo puede abrir un mes en el libro que hoy no es el vigente.
+      // Ese mes se ve y se cierra después del cambio, no antes. Los periodos sin
+      // libro propio cuentan siempre.
+      NOT: { accounting_entity: { store_id: going_up ? null : { not: null } } },
+    };
     const previousOpen = await client.fiscal_periods.count({
-      where: {
-        organization_id,
-        status: { in: ['open', 'closing'] },
-        end_date: { lt: month_start },
-      },
+      where: previous_open_where,
     });
     if (previousOpen > 0) {
+      const store_names = going_up
+        ? await this.storesWithOpenPeriods(previous_open_where, client)
+        : [];
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PREVIOUS_PERIODS_OPEN,
-        message: `Hay ${previousOpen} ${previousOpen === 1 ? 'mes anterior' : 'meses anteriores'} sin cerrar en contabilidad. ${previousOpen === 1 ? 'Ciérralo' : 'Ciérralos'} antes de cambiar de modo.`,
+        message: `Hay ${previousOpen} ${previousOpen === 1 ? 'mes anterior' : 'meses anteriores'} sin cerrar en la contabilidad${store_names.length > 0 ? ` de ${store_names.map((name) => `«${name}»`).join(', ')}` : ''}. ${previousOpen === 1 ? 'Ciérralo' : 'Ciérralos'} antes de cambiar de modo.`,
         details: {
           count: previousOpen,
+          store_names,
           remediation_link: '/admin/accounting/fiscal-periods',
         },
       });
@@ -603,6 +616,22 @@ export class FiscalScopeMigrationService {
         },
       });
     }
+  }
+
+  /** Tiendas con meses anteriores abiertos, para no buscarlas una por una. */
+  private async storesWithOpenPeriods(
+    where: object,
+    client: any,
+  ): Promise<string[]> {
+    const rows: Array<{
+      accounting_entity: { store: { name: string } | null } | null;
+    }> = await client.fiscal_periods.findMany({
+      where,
+      distinct: ['accounting_entity_id'],
+      select: { accounting_entity: { select: { store: { select: { name: true } } } } },
+      orderBy: { accounting_entity_id: 'asc' },
+    });
+    return rows.flatMap((row) => row.accounting_entity?.store?.name ?? []);
   }
 
   /** Para nombrar las tiendas: la persona sabe a cuál entrar. */
@@ -850,6 +879,21 @@ export class FiscalScopeMigrationService {
         })),
         skipDuplicates: true,
       });
+    }
+
+    // Los buzones de facturas de proveedores vuelven con su tienda.
+    const entities = await tx.accounting_entities.findMany({
+      where: {
+        organization_id,
+        scope: 'STORE',
+        fiscal_scope: 'STORE',
+        store_id: { in: storeIds },
+        is_active: true,
+      },
+      select: { id: true, store_id: true },
+    });
+    for (const entity of entities) {
+      await moveSupplierReception(tx, organization_id, entity.id, entity.store_id);
     }
   }
 

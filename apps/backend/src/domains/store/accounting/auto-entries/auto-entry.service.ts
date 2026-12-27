@@ -5,8 +5,8 @@ import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
 import {
-  carriedWalletAmount,
   financialAccountEntityId,
+  hasPreviousBooks,
   layawayEntityId,
   lodgingReservationEntityId,
   orderCollectionEntityId,
@@ -15,6 +15,7 @@ import {
   postedOriginEntityId,
   purchaseOrderPayableEntityId,
   serviceDepositEntityId,
+  walletSpendByBook,
 } from './origin-entity.util';
 import { vatSharesOfStoreBooks } from './vat-settlement-books.util';
 import { Prisma, invoice_type_enum } from '@prisma/client';
@@ -4580,16 +4581,16 @@ export class AutoEntryService {
     transaction?: Prisma.TransactionClient,
     financialPrepared = false,
   ): Promise<Awaited<ReturnType<AutoEntryService['postInBook']>>> {
-    const previous_book = await this.previousStoreBook(event_data);
+    const previous_book = await this.previousBook(event_data);
     if (!previous_book) {
       return this.postInBook(event_data, transaction, financialPrepared);
     }
     const { entity_id, store_id } = previous_book;
-    // Las cuentas que esa tienda tenía elegidas: son las que hay que saldar.
+    // Las cuentas elegidas para ese libro: son las que hay que saldar.
     const lines = await Promise.all(
       event_data.lines.map(async (line) => {
         if (!line?.mapping) return line;
-        const own = await this.account_mapping_service.resolveForStoreBook(
+        const own = await this.account_mapping_service.resolveForPreviousBook(
           event_data.organization_id,
           line.mapping.key,
           store_id,
@@ -4606,32 +4607,40 @@ export class AutoEntryService {
     const post = () =>
       this.postInBook({ ...event_data, lines }, transaction, financialPrepared);
     // El cliente con scope solo ve el libro vigente: sin esto no encontraría ni
-    // el plan de cuentas ni los periodos de la tienda.
+    // el plan de cuentas ni los periodos del anterior.
     const context = RequestContextService.getContext();
     return context
       ? RequestContextService.runIsolated(
-          { ...context, store_id, previous_book_entity_id: entity_id },
+          {
+            ...context,
+            store_id: store_id ?? context.store_id,
+            previous_book_entity_id: entity_id,
+          },
           post,
         )
       : post();
   }
 
   /**
-   * QUI-1451 — el libro de una tienda que ya pasó al modo de la organización, si
-   * es a donde va este asiento. `null`: el libro vigente, como siempre.
+   * QUI-1451 — el libro que dejó de ser el vigente al cambiar de modo fiscal, si es
+   * a donde va este asiento: el de la tienda tras pasar a la organización, o el de
+   * la organización (`store_id: null`) tras volver a «cada tienda con su NIT».
+   * `null`: el libro vigente, como siempre.
    */
-  private async previousStoreBook(
+  private async previousBook(
     event_data: AutoEntryEventData,
-  ): Promise<{ entity_id: number; store_id: number } | null> {
+  ): Promise<{ entity_id: number; store_id: number | null } | null> {
     const { accounting_entity_id, organization_id } = event_data;
     if (!accounting_entity_id) return null;
     const entity = await this.prisma.withoutScope().accounting_entities.findFirst({
       where: { id: accounting_entity_id, organization_id },
       select: { id: true, scope: true, store_id: true },
     });
-    if (entity?.scope !== 'STORE' || !entity.store_id) return null;
+    const of_store = entity?.scope === 'STORE' && entity.store_id != null;
+    const of_organization = entity?.scope === 'ORGANIZATION' && entity.store_id == null;
+    if (!entity || (!of_store && !of_organization)) return null;
     const scope = await this.fiscal_scope_service.getFiscalScope(organization_id);
-    return scope === 'ORGANIZATION'
+    return scope === (of_store ? 'ORGANIZATION' : 'STORE')
       ? { entity_id: entity.id, store_id: entity.store_id }
       : null;
   }
@@ -5081,6 +5090,8 @@ export class AutoEntryService {
       // QUI-1451 — anticipo del cliente que pasa del libro de la tienda al vigente.
       'customer_advance.carried_out': 'adjustment',
       'customer_advance.carried_in': 'adjustment',
+      'credit_surplus.carried_out': 'adjustment',
+      'credit_surplus.carried_in': 'adjustment',
       'wallet.carried_out': 'adjustment',
       'wallet.carried_in': 'adjustment',
       'lodging.carried_out': 'adjustment',
@@ -7951,10 +7962,11 @@ export class AutoEntryService {
   // ===== ANTICIPOS DE CLIENTES ENTRE LIBROS (QUI-1451) =====
 
   /**
-   * El cliente paga una venta nueva con dinero que dejó antes del cambio de modo:
-   * la venta queda en el libro vigente y el anticipo está en el de su tienda. Se
-   * traslada esa parte, así ambos quedan sin saldo por ese anticipo. Nunca lanza:
-   * el cobro ya quedó registrado.
+   * El cliente paga con dinero que está en otro libro: una venta nueva con lo que
+   * quedó en el de antes, o una venta a crédito de antes con lo que recargó
+   * después. Vale en los dos sentidos del cambio de modo. Se traslada esa parte,
+   * así ambos quedan sin saldo por ese anticipo. Nunca lanza: el cobro ya quedó
+   * registrado.
    */
   private async carryPaidAdvance(
     data: {
@@ -7985,10 +7997,8 @@ export class AutoEntryService {
       user_id: data.user_id,
     };
     try {
-      if ((await this.fiscal_scope_service.getFiscalScope(organization_id)) !== 'ORGANIZATION') {
-        return;
-      }
       const db = this.prisma.withoutScope();
+      if (!(await hasPreviousBooks(db, organization_id))) return;
       // El anticipo de una reserva o sesión sabe en qué libro entró.
       const deposit = await db.service_deposits.findFirst({
         where: { payment_id, store_id },
@@ -8011,20 +8021,23 @@ export class AutoEntryService {
         });
         return;
       }
-      const carried = await carriedWalletAmount(db, {
+      const spend = await walletSpendByBook(db, {
         organization_id,
         store_id,
         usage: { payment_id },
       });
-      if (!carried) return;
-      await this.carryAdvance({
-        ...common,
-        from_entity_id: carried.entity_id,
-        amount: carried.amount,
-        source: 'wallet',
-        source_id: carried.wallet_transaction_id,
-        reference: `pago #${payment_id}`,
-      });
+      // La parte que ya está en el libro del cobro no se traslada. Con una venta a
+      // crédito de antes, la que se traslada es la del libro vigente.
+      for (const part of spend?.parts ?? []) {
+        await this.carryAdvance({
+          ...common,
+          from_entity_id: part.entity_id,
+          amount: part.amount,
+          source: 'wallet',
+          source_id: spend!.wallet_transaction_id,
+          reference: `pago #${payment_id}`,
+        });
+      }
     } catch (error) {
       this.logger.error(
         `Could not carry the customer advance of payment #${payment_id} between books: ${(error as Error).message}`,
@@ -8043,7 +8056,7 @@ export class AutoEntryService {
     from_entity_id: number;
     to_entity_id: number;
     amount: number;
-    source: 'customer_advance' | 'wallet' | 'lodging';
+    source: 'customer_advance' | 'credit_surplus' | 'wallet' | 'lodging';
     source_id: number;
     reference: string;
     customer?: AutoEntryThirdParty;
@@ -8064,19 +8077,19 @@ export class AutoEntryService {
         ...base,
         source_type: `${data.source}.carried_out`,
         accounting_entity_id: data.from_entity_id,
-        description: `Anticipo del cliente trasladado a la organización - ${data.reference}`,
+        description: `Anticipo del cliente trasladado a otro libro de la empresa - ${data.reference}`,
         lines: await Promise.all([
           line('wallet.debit.customer_advance', `Anticipo trasladado - ${data.reference}`, amount, 0, data.customer),
-          line('intercompany_transfer.received.payable', `Por pagar a la organización - ${data.reference}`, 0, amount),
+          line('intercompany_transfer.received.payable', `Por pagar entre libros de la empresa - ${data.reference}`, 0, amount),
         ]),
       },
       {
         ...base,
         source_type: `${data.source}.carried_in`,
         accounting_entity_id: data.to_entity_id,
-        description: `Anticipo del cliente recibido de la tienda - ${data.reference}`,
+        description: `Anticipo del cliente recibido de otro libro de la empresa - ${data.reference}`,
         lines: await Promise.all([
-          line('intercompany_transfer.shipped.receivable', `Por cobrar a la tienda - ${data.reference}`, amount, 0),
+          line('intercompany_transfer.shipped.receivable', `Por cobrar entre libros de la empresa - ${data.reference}`, amount, 0),
           line('wallet.debit.customer_advance', `Anticipo recibido - ${data.reference}`, 0, amount, data.customer),
         ]),
       },
@@ -13573,7 +13586,8 @@ export class AutoEntryService {
         from_entity_id: surplus_entity_id,
         to_entity_id: accounting_entity_id,
         amount: data.amount,
-        source: 'customer_advance',
+        // Tipo propio: este número es de un abono a cartera, no de un pago.
+        source: 'credit_surplus',
         // Un mismo sobrante puede abonar varias ventas.
         source_id: data.applied_to.ar_payment_id,
         reference: origin,
@@ -16510,7 +16524,7 @@ export class AutoEntryService {
     return entry;
   }
 
-  /** QUI-1451 — el saldo de antes del cambio de modo sale del libro de la tienda. */
+  /** QUI-1451 — el saldo que quedó en el libro de antes sale de ese libro. */
   private async carryDebitedWallet(
     data: {
       wallet_id: number;
@@ -16526,28 +16540,27 @@ export class AutoEntryService {
   ): Promise<void> {
     if (!entry?.accounting_entity_id || !entry.created_at) return;
     const { organization_id, store_id, wallet_id, amount } = data;
-    if ((await this.fiscal_scope_service.getFiscalScope(organization_id)) !== 'ORGANIZATION') {
-      return;
-    }
-    const carried = await carriedWalletAmount(this.prisma.withoutScope(), {
+    const spend = await walletSpendByBook(this.prisma.withoutScope(), {
       organization_id,
       store_id,
       usage: { wallet_id, amount },
     });
     // El asiento de un ajuste lleva el id de la billetera: si es el de un ajuste
     // anterior, este no se registró y no hay nada que trasladar.
-    if (!carried || entry.created_at < carried.spent_at) return;
-    await this.carryAdvance({
-      organization_id,
-      store_id,
-      from_entity_id: carried.entity_id,
-      to_entity_id: entry.accounting_entity_id,
-      amount: carried.amount,
-      source: 'wallet',
-      source_id: carried.wallet_transaction_id,
-      reference: `billetera #${wallet_id}`,
-      user_id: data.user_id,
-    });
+    if (!spend || entry.created_at < spend.spent_at) return;
+    for (const part of spend.parts) {
+      await this.carryAdvance({
+        organization_id,
+        store_id,
+        from_entity_id: part.entity_id,
+        to_entity_id: entry.accounting_entity_id,
+        amount: part.amount,
+        source: 'wallet',
+        source_id: spend.wallet_transaction_id,
+        reference: `billetera #${wallet_id}`,
+        user_id: data.user_id,
+      });
+    }
   }
 
   // ===== STOCK TRANSFERS =====

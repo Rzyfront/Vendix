@@ -351,39 +351,116 @@ export async function lodgingReservationEntityId(
   ]);
 }
 
-/**
- * Parte de un uso de la billetera que sale del saldo que el cliente ya tenía al
- * cambiar de modo (sigue en el libro de su tienda). Primero se gasta lo más
- * antiguo. `null`: nada que cruzar entre libros.
- */
-export async function carriedWalletAmount(
-  db: Pick<
+type WalletReader = EntriesReader &
+  Pick<
     Prisma.TransactionClient,
-    'accounting_entities' | 'fiscal_scope_audit_log' | 'wallet_transactions'
-  >,
+    | 'accounting_entities'
+    | 'fiscal_scope_audit_log'
+    | 'invoices'
+    | 'layaway_payments'
+    | 'lodging_deposits'
+    | 'lodging_reservation_payments'
+    | 'payments'
+    | 'refunds'
+    | 'service_deposits'
+    | 'wallet_transactions'
+  >;
+
+/**
+ * Libro de un movimiento de la billetera que deshace o aplica algo ya
+ * registrado: el de ese documento, aunque sea posterior al cambio de modo.
+ * `null`: recargas, ajustes y pagos, que van al libro vigente.
+ */
+async function walletMovementEntityId(
+  db: WalletReader,
+  organization_id: number,
+  movement: { id: number; reference_type: string | null; reference_id: number | null },
+): Promise<number | null> {
+  const { id, reference_type, reference_id } = movement;
+  if (reference_type === 'layaway_cancel_refund' && reference_id != null) {
+    return (await layawayEntityId(db, { organization_id, plan_id: reference_id })) ?? null;
+  }
+  if (reference_type === 'refund' && reference_id != null) {
+    const posted = await postedOriginEntityId(db, organization_id, [
+      { source_type: ['refund.completed', 'refund.reclassification'], ids: [reference_id] },
+    ]);
+    if (posted != null) return posted;
+    const refund = await db.refunds.findUnique({
+      where: { id: reference_id },
+      select: { order_id: true },
+    });
+    return refund
+      ? ((await orderSaleEntityId(db, { organization_id, order_id: refund.order_id })) ?? null)
+      : null;
+  }
+  if (reference_type === 'service_deposit') {
+    const deposit = await db.service_deposits.findUnique({
+      where: { wallet_transaction_id: id },
+      select: { store_id: true, booking_id: true, session_id: true },
+    });
+    return deposit
+      ? ((await serviceDepositEntityId(db, { organization_id, ...deposit })) ?? null)
+      : null;
+  }
+  if (reference_type === 'lodging_deposit' && reference_id != null) {
+    return (
+      (await lodgingReservationEntityId(db, {
+        organization_id,
+        reservation_id: reference_id,
+      })) ?? null
+    );
+  }
+  return null;
+}
+
+/**
+ * ¿La organización cambió alguna vez de modo fiscal? Si no, todo está en un solo
+ * libro y no hay nada que cruzar.
+ */
+export async function hasPreviousBooks(
+  db: Pick<Prisma.TransactionClient, 'fiscal_scope_audit_log'>,
+  organization_id: number,
+): Promise<boolean> {
+  const change = await db.fiscal_scope_audit_log.findFirst({
+    where: { organization_id },
+    select: { id: true },
+  });
+  return change != null;
+}
+
+/**
+ * De qué libro sale cada parte de un uso de la billetera cuando la organización
+ * ya cambió de modo, en cualquiera de los dos sentidos. Sigue cada movimiento:
+ * lo que había antes del primer cambio está en el libro de entonces; lo que entra
+ * después, en el vigente de ese día, salvo que devuelva algo registrado en otro
+ * (un separé, una venta). Primero se gasta lo que quedó en el libro que ya no es
+ * el vigente. `null`: nada que cruzar entre libros.
+ */
+export async function walletSpendByBook(
+  db: WalletReader,
   params: {
     organization_id: number;
     store_id: number;
     usage: { payment_id: number } | { wallet_id: number; amount: number };
   },
 ): Promise<{
-  entity_id: number;
-  amount: number;
   wallet_transaction_id: number;
   spent_at: Date;
+  parts: Array<{ entity_id: number; amount: number }>;
 } | null> {
   const { organization_id, store_id, usage } = params;
-  const change = await db.fiscal_scope_audit_log.findFirst({
+  const changes = await db.fiscal_scope_audit_log.findMany({
     where: { organization_id },
-    orderBy: { id: 'desc' },
-    select: { new_value: true, changed_at: true },
+    orderBy: { id: 'asc' },
+    select: { previous_value: true, new_value: true, changed_at: true },
   });
-  if (change?.new_value !== 'ORGANIZATION') return null;
+  if (changes.length === 0) return null;
+  const [first] = changes;
   const spent = await db.wallet_transactions.findFirst({
     where: {
       type: 'debit',
       state: 'completed',
-      created_at: { gte: change.changed_at },
+      created_at: { gte: first.changed_at },
       wallet: { store_id, organization_id },
       ...('payment_id' in usage
         ? { reference_type: 'payment', reference_id: usage.payment_id }
@@ -393,41 +470,95 @@ export async function carriedWalletAmount(
     select: { id: true, wallet_id: true, amount: true, created_at: true },
   });
   if (!spent) return null;
-  const [last_before, spent_before, entity] = await Promise.all([
+  const [last_before, movements, entities] = await Promise.all([
     db.wallet_transactions.findFirst({
       where: {
         wallet_id: spent.wallet_id,
         state: 'completed',
-        created_at: { lt: change.changed_at },
+        created_at: { lt: first.changed_at },
       },
       orderBy: { id: 'desc' },
       select: { balance_after: true },
     }),
-    db.wallet_transactions.aggregate({
+    db.wallet_transactions.findMany({
       where: {
         wallet_id: spent.wallet_id,
-        type: 'debit',
+        type: { in: ['credit', 'debit'] },
         state: 'completed',
-        created_at: { gte: change.changed_at },
+        created_at: { gte: first.changed_at },
         id: { lt: spent.id },
       },
-      _sum: { amount: true },
+      orderBy: { id: 'asc' },
+      select: {
+        id: true,
+        type: true,
+        amount: true,
+        reference_type: true,
+        reference_id: true,
+        created_at: true,
+      },
     }),
-    db.accounting_entities.findFirst({
-      where: { organization_id, store_id, fiscal_scope: 'STORE', is_active: true },
-      select: { id: true },
+    db.accounting_entities.findMany({
+      where: {
+        organization_id,
+        is_active: true,
+        OR: [
+          { store_id, fiscal_scope: 'STORE' },
+          { store_id: null, fiscal_scope: 'ORGANIZATION' },
+        ],
+      },
+      select: { id: true, store_id: true },
     }),
   ]);
-  if (!entity) return null;
+  const store_book = entities.find((entity) => entity.store_id != null)?.id;
+  const organization_book = entities.find((entity) => entity.store_id == null)?.id;
+  if (store_book == null || organization_book == null) return null;
+
   const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
-  const left = cents(last_before?.balance_after) - cents(spent_before._sum.amount);
-  const amount = Math.min(left, cents(spent.amount)) / 100;
-  return amount > 0
-    ? {
-        entity_id: entity.id,
-        amount,
-        wallet_transaction_id: spent.id,
-        spent_at: spent.created_at,
-      }
-    : null;
+  const bookOf = (scope: string) =>
+    scope === 'ORGANIZATION' ? organization_book : store_book;
+  const otherThan = (book: number) =>
+    book === store_book ? organization_book : store_book;
+  /** Libro vigente en ese momento. */
+  const currentAt = (at: Date) =>
+    bookOf(
+      changes.filter((change) => change.changed_at <= at).pop()?.new_value ??
+        first.previous_value,
+    );
+  const left = new Map<number, number>([
+    [store_book, 0],
+    [organization_book, 0],
+  ]);
+  const add = (book: number, amount: number) =>
+    left.set(book, Math.max(0, left.get(book)! + amount));
+  /** Gasta `amount`: primero lo del libro que ya no es el vigente. */
+  const spend = (amount: number, at: Date) => {
+    const current = currentAt(at);
+    const previous = otherThan(current);
+    const from_previous = Math.min(left.get(previous)!, amount);
+    add(previous, -from_previous);
+    add(current, from_previous - amount);
+    return [
+      { entity_id: previous, amount: from_previous / 100 },
+      { entity_id: current, amount: (amount - from_previous) / 100 },
+    ];
+  };
+
+  add(bookOf(first.previous_value), cents(last_before?.balance_after));
+  for (const movement of movements) {
+    const amount = cents(movement.amount);
+    const own_book = await walletMovementEntityId(db, organization_id, movement);
+    if (own_book != null && left.has(own_book)) {
+      add(own_book, movement.type === 'credit' ? amount : -amount);
+    } else if (movement.type === 'credit') {
+      add(currentAt(movement.created_at), amount);
+    } else {
+      spend(amount, movement.created_at);
+    }
+  }
+  return {
+    wallet_transaction_id: spent.id,
+    spent_at: spent.created_at,
+    parts: spend(cents(spent.amount), spent.created_at),
+  };
 }

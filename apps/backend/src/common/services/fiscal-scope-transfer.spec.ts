@@ -68,6 +68,12 @@ function plan(
     /** Facturas sin aceptar, por entidad. */
     unsent?: Record<number, number>;
     banks?: string[];
+    /** Recibe facturas de proveedores por correo. */
+    inbox?: boolean;
+    /** Ya activó los eventos de compra ante la DIAN. */
+    buyer_events?: boolean;
+    /** Las tiendas ya tienen contabilidad registrada. */
+    books?: boolean;
   },
   options = {},
 ) {
@@ -120,6 +126,16 @@ function plan(
     },
     bank_accounts: {
       findMany: jest.fn(async () => (input.banks ?? []).map((name) => ({ name }))),
+    },
+    accounting_entries: {
+      findFirst: jest.fn(async () => (input.books ? { id: 1 } : null)),
+    },
+    document_reception_email_inboxes: {
+      findFirst: jest.fn(async () => (input.inbox ? { id: 1 } : null)),
+    },
+    document_reception_connections: { findFirst: jest.fn(async () => null) },
+    received_buyer_event_enablements: {
+      findFirst: jest.fn(async () => (input.buyer_events ? { id: 1 } : null)),
     },
     chart_of_accounts: {
       findFirst: jest.fn(async ({ where }: any) => {
@@ -311,7 +327,7 @@ describe('planFiscalScopeTransfer (QUI-1451)', () => {
         resolution(7, 1, 'NOR'),
       ],
     });
-    expect(codes(result)).toEqual(['NUMBERING_COLLISION']);
+    expect(codes(result)).toEqual(['FISCAL_SCOPE_NUMBERING_COLLISION']);
     expect(result.blockers[0].message).toContain('aunque esté archivada');
     expect(result.blockers[0].message).toContain('otro prefijo para «Norte»');
   });
@@ -341,6 +357,37 @@ describe('planFiscalScopeTransfer (QUI-1451)', () => {
     expect(result.warnings).toContainEqual(expect.stringContaining('«Sur» factura hoy con otro software'));
     // La promesa de antes no era cierta con el mes cerrado.
     expect(result.summary.conserved.join(' ')).toContain('primero hay que reabrir ese mes');
+  });
+
+  it('facturas de proveedores: el correo se conserva y los eventos de compra hay que activarlos de nuevo', async () => {
+    const result = await plan({
+      stores: [store(1, 'Norte', NIT)],
+      configs: [config(5, 1, NIT)],
+      resolutions: [resolution(7, 1, 'NOR')],
+      inbox: true,
+      buyer_events: true,
+    });
+    expect(result.blockers).toEqual([]);
+    expect(result.summary.conserved).toContainEqual(
+      expect.stringContaining('La recepción de facturas de proveedores'),
+    );
+    expect(result.summary.missing).toEqual([
+      { message: expect.stringContaining('eventos de compra ante la DIAN'), link: null },
+    ]);
+  });
+
+  it('si las tiendas ya llevan contabilidad, avisa de los saldos iniciales y de la renta del año', async () => {
+    const result = await plan({
+      stores: [store(1, 'Norte', NIT)],
+      configs: [config(5, 1, NIT)],
+      resolutions: [resolution(7, 1, 'NOR')],
+      books: true,
+    });
+    expect(result.blockers).toEqual([]);
+    expect(result.summary.missing).toEqual([
+      { message: expect.stringContaining('saldos iniciales de inventario'), link: null },
+      { message: expect.stringContaining('Para la renta del año del cambio'), link: null },
+    ]);
   });
 
   it('dos series de notas con el mismo prefijo no bloquean: la segunda tienda abre una propia', async () => {

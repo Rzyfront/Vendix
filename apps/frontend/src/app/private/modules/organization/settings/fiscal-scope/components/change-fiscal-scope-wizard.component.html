@@ -302,7 +302,7 @@
       </label>
 
       <app-textarea
-        label="Motivo (obligatorio, mínimo 10 letras)"
+        label="Motivo (obligatorio, mínimo 10 caracteres)"
         placeholder="Ej: cierre revisado con el contador."
         [rows]="3"
         [required]="true"
@@ -311,7 +311,7 @@
 
       @if (forceReasonRemaining() > 0) {
         <p class="text-xs text-text-secondary">
-          Faltan {{ forceReasonRemaining() }} letras.
+          Faltan {{ forceReasonRemaining() }} caracteres.
         </p>
       }
     </div>

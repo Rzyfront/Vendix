@@ -133,8 +133,8 @@ describe('AutoEntryService · anticipos de antes del cambio de modo (QUI-1451)',
       customer,
     });
     expect(books()).toEqual([
-      ['customer_advance.carried_out', STORE_BOOK],
-      ['customer_advance.carried_in', ORGANIZATION_BOOK],
+      ['credit_surplus.carried_out', STORE_BOOK],
+      ['credit_surplus.carried_in', ORGANIZATION_BOOK],
       [expect.any(String), ORGANIZATION_BOOK],
     ]);
     const amounts = create.mock.calls.slice(0, 2).map(([event]) =>

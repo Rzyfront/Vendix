@@ -714,6 +714,30 @@ export async function planFiscalScopeTransfer(
     );
   }
 
+  // ── Facturas de proveedores ────────────────────────────────────────────────
+  const reception = { where: { organization_id, enabled: true }, select: { id: true } };
+  const [email_inbox, connection, buyer_events] = await Promise.all([
+    client.document_reception_email_inboxes.findFirst(reception),
+    client.document_reception_connections.findFirst(reception),
+    // Se verifican por empresa y con su propia evidencia: no se pueden copiar.
+    client.received_buyer_event_enablements.findFirst({
+      where: {
+        organization_id,
+        status: 'verified',
+        accounting_entity: { store_id: { not: null } },
+      },
+      select: { id: true },
+    }),
+  ]);
+  if (buyer_events) {
+    missing.push({
+      message:
+        'Pedir de nuevo, en Documentos recibidos de una tienda, la activación de los eventos de compra ante la DIAN (acuse, recibo y aceptación): la de antes no pasa a la organización. Mientras tanto no se pueden enviar desde Vendix.',
+      // Se activa dentro de una tienda: no hay una pantalla de la organización.
+      link: null,
+    });
+  }
+
   // El plan de cuentas es por empresa. Sin él se vende y se factura igual, pero
   // los asientos quedan pendientes: si la organización no tiene, se copia el de
   // la tienda principal (o el de otra del mismo NIT).
@@ -748,6 +772,32 @@ export async function planFiscalScopeTransfer(
         'Cargar el plan de cuentas de la organización justo después del cambio. Mientras tanto se vende y se factura igual, pero los asientos nuevos quedan pendientes.',
       link: LINKS.organization_chart,
     });
+  }
+
+  // ── Contabilidad que se queda en cada tienda ───────────────────────────────
+  const has_books =
+    sources.length > 0 &&
+    (await client.accounting_entries.findFirst({
+      where: {
+        organization_id,
+        status: 'posted',
+        accounting_entity_id: { in: sources.map((i) => i.entity_id) },
+      },
+      select: { id: true },
+    })) != null;
+  if (has_books) {
+    missing.push(
+      {
+        message:
+          'Registrar con tu contador los saldos iniciales de inventario, caja, bancos y activos en la contabilidad de la organización. Los de antes se quedan en la de cada tienda; sin ellos, el inventario contable de la organización empieza en cero y queda negativo al vender.',
+        link: null,
+      },
+      {
+        message:
+          'Para la renta del año del cambio, sumar los meses que quedaron en la contabilidad de cada tienda: el cálculo de la organización solo incluye lo registrado desde el cambio. Si el cambio entra en enero, no hace falta.',
+        link: null,
+      },
+    );
   }
 
   const moved_usable = resolutions_to_move.filter((m) => isUsable(m.row, now));
@@ -788,6 +838,11 @@ export async function planFiscalScopeTransfer(
         : []),
       ...(moved_usable.length > 0
         ? ['La numeración de cada tienda, que sigue en el mismo número y es solo suya.']
+        : []),
+      ...(email_inbox || connection
+        ? [
+            'La recepción de facturas de proveedores: cada tienda las sigue recibiendo por el mismo medio y en la misma dirección.',
+          ]
         : []),
       ...(chart_source
         ? [
@@ -921,6 +976,54 @@ export async function lockFiscalScopeTransfer(
   for (const id of ids.sort((a, b) => a - b)) await lockResolutionRow(tx, id);
 }
 
+/**
+ * Candado de los buzones de facturas de proveedores, el mismo que toma cada
+ * correo al registrarse. Va antes que la fila de la organización, en el orden de
+ * ese registro: así ningún correo entra con el dueño anterior ni se bloquean.
+ */
+export async function lockSupplierReception(
+  tx: any,
+  organization_id: number,
+): Promise<void> {
+  await tx.$executeRawUnsafe(
+    `SELECT pg_advisory_xact_lock(hashtext('email-inbox:' || s.organization_id || ':' || s.id))
+       FROM (SELECT id, organization_id FROM stores WHERE organization_id = $1 ORDER BY id) s`,
+    organization_id,
+  );
+}
+
+/**
+ * La recepción de facturas de proveedores (buzón, su historial y conexiones) pasa
+ * a la entidad vigente. Hay un solo buzón por tienda: si se queda en la anterior,
+ * rechaza cada correo y no se puede volver a activar. La dirección no cambia; los
+ * documentos ya recibidos se quedan donde están.
+ */
+export async function moveSupplierReception(
+  tx: any,
+  organization_id: number,
+  accounting_entity_id: number,
+  store_id?: number,
+): Promise<void> {
+  const where = {
+    organization_id,
+    accounting_entity_id: { not: accounting_entity_id },
+    ...(store_id != null && { store_id }),
+  };
+  await tx.document_reception_email_inboxes.updateMany({
+    where,
+    data: { accounting_entity_id, version: { increment: 1 } },
+  });
+  await tx.document_reception_email_messages.updateMany({
+    where,
+    data: { accounting_entity_id },
+  });
+  // Sin subir la versión: una lectura pendiente sigue siendo válida.
+  await tx.document_reception_connections.updateMany({
+    where,
+    data: { accounting_entity_id },
+  });
+}
+
 /** Escribe el traslado. Repetirlo no duplica nada. */
 export async function applyFiscalScopeTransfer(
   tx: any,
@@ -938,6 +1041,8 @@ export async function applyFiscalScopeTransfer(
       now,
     });
   }
+
+  await moveSupplierReception(tx, organization_id, organization_entity_id);
 
   if (plan.chart_source) {
     await copyChartOfAccounts(tx, plan.chart_source, {

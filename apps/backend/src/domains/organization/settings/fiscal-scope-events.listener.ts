@@ -26,6 +26,13 @@ function humanDate(date: string): string {
   return `${day} de ${MONTHS[month - 1]} de ${year}`;
 }
 
+/** Instante en hora de Colombia: «1 de febrero de 2027, 00:15 (hora de Colombia)». */
+function humanInstant(value: string | Date | undefined): string {
+  const instant = value ? new Date(value) : new Date();
+  const local = new Date(instant.getTime() - 5 * 60 * 60 * 1000).toISOString();
+  return `${humanDate(local.slice(0, 10))}, ${local.slice(11, 16)} (hora de Colombia)`;
+}
+
 /** « Después del cambio te falta: …», o nada. */
 const todoText = (items: string[] | undefined): string =>
   items?.length ? ` Después del cambio te falta: ${items.join(' ')}` : '';
@@ -216,7 +223,7 @@ export class FiscalScopeEventsListener {
               recipientName: recipient.first_name || recipient.username,
               previousScope: event.previous_fiscal_scope,
               newScope: event.new_fiscal_scope,
-              appliedAt,
+              appliedAt: humanInstant(event.applied_at),
               changedBy: changedBy
                 ? `${changedBy.first_name} ${changedBy.last_name}`.trim() ||
                   changedBy.email
@@ -228,7 +235,7 @@ export class FiscalScopeEventsListener {
               organizationName: orgName,
               previousScope: event.previous_fiscal_scope,
               newScope: event.new_fiscal_scope,
-              appliedAt,
+              appliedAt: humanInstant(event.applied_at),
               changedBy: changedBy
                 ? `${changedBy.first_name} ${changedBy.last_name}`.trim() ||
                   changedBy.email

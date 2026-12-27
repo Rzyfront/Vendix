@@ -12,6 +12,10 @@ describe('FiscalScopeMigrationService', () => {
     invoice_resolutions: { findMany: jest.fn().mockResolvedValue([]) },
     dian_configurations: { findMany: jest.fn().mockResolvedValue([]) },
     chart_of_accounts: { findFirst: jest.fn().mockResolvedValue(null) },
+    accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+    document_reception_email_inboxes: { findFirst: jest.fn().mockResolvedValue(null) },
+    document_reception_connections: { findFirst: jest.fn().mockResolvedValue(null) },
+    received_buyer_event_enablements: { findFirst: jest.fn().mockResolvedValue(null) },
   });
 
   const createService = (client: any) =>
@@ -150,7 +154,12 @@ describe('FiscalScopeMigrationService', () => {
     it('con documentos emitidos este mes, meses anteriores abiertos y asientos pendientes, bloquea con cada motivo', async () => {
       const client = upClient({
         invoices: { count: jest.fn().mockResolvedValue(3) },
-        fiscal_periods: { count: jest.fn().mockResolvedValue(2) },
+        fiscal_periods: {
+          count: jest.fn().mockResolvedValue(2),
+          findMany: jest.fn().mockResolvedValue([
+            { accounting_entity: { store: { name: 'Sur' } } },
+          ]),
+        },
         accounting_entry_failures: {
           count: jest.fn().mockResolvedValue(4),
           findMany: jest.fn().mockResolvedValue([{ store_id: 10 }]),
@@ -172,18 +181,25 @@ describe('FiscalScopeMigrationService', () => {
       expect(preview.blockers[0].message).toContain(
         'solo se cambia al inicio de un periodo',
       );
+      expect(preview.blockers[0].message).toContain('Déjalo programado');
+      expect(preview.blockers[1].message).toContain('contabilidad de «Sur»');
       expect(preview.blockers[2].message).toContain('en «Norte»');
       expect(client.fiscal_periods.count.mock.calls[0][0].where).toEqual({
         organization_id: 1,
         status: { in: ['open', 'closing'] },
         end_date: { lt: startOfCurrentMonthBogota(new Date()) },
+        // El libro de la organización todavía no es el vigente: no frena.
+        NOT: { accounting_entity: { store_id: null } },
       });
     });
 
     it('si solo lo impide la fecha, ofrece dejarlo listo para el primer día del mes siguiente', async () => {
       const client = upClient({
         invoices: { count: jest.fn().mockResolvedValue(3) },
-        fiscal_periods: { count: jest.fn().mockResolvedValue(1) },
+        fiscal_periods: {
+          count: jest.fn().mockResolvedValue(1),
+          findMany: jest.fn().mockResolvedValue([]),
+        },
       });
       const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
       expect(preview.can_apply).toBe(false);
@@ -256,6 +272,15 @@ describe('FiscalScopeMigrationService', () => {
 
       expect(preview.blockers).toEqual([]);
       expect(preview.can_apply).toBe(true);
+      // Un mes abierto en el libro de una tienda se cierra después: aquí no se ve.
+      expect(
+        client.fiscal_periods.count.mock.calls.map(
+          ([{ where }]: any) => where.NOT ?? where.accounting_entity,
+        ),
+      ).toEqual([
+        { store_id: null },
+        { accounting_entity: { store_id: { not: null } } },
+      ]);
     });
 
     // QUI-1400 · Como dueño de varias tiendas, quiero volver a la contabilidad
@@ -293,6 +318,7 @@ describe('FiscalScopeMigrationService', () => {
         const tx: any = {
           ...downClient(opts.resolutions ?? []),
           invoices: { count: invoicesCount },
+          $executeRawUnsafe: jest.fn(),
           $queryRawUnsafe: jest.fn(async (sql: string) =>
             sql.includes('FOR UPDATE')
               ? [

@@ -9,6 +9,7 @@ import {
 import { FiscalProductionReadinessService } from '../../domains/store/invoicing/providers/fiscal-production-readiness.service';
 import { TaxDeclarationDraftService } from '../../domains/fiscal-operations/services/tax-declaration-draft.service';
 import { resolvePaymentInvoiceBranch } from '../../domains/store/accounting/auto-entries/payment-invoice-branch.util';
+import { DocumentEmailInboxService } from '../../domains/received-documents/services/document-email-inbox.service';
 import { AutoEntryService } from '../../domains/store/accounting/auto-entries/auto-entry.service';
 import { InvoiceFlowService } from '../../domains/store/invoicing/invoice-flow/invoice-flow.service';
 import { InvoiceNumberGenerator } from '../../domains/store/invoicing/utils/invoice-number-generator';
@@ -869,6 +870,86 @@ describeDestructiveE2E(
           .sort(),
       );
       expect(await scopeOf(org.id)).toBe('ORGANIZATION');
+    });
+
+    it('el buzón de facturas de proveedores sigue recibiendo: pasa a la organización y vuelve con su tienda', async () => {
+      const { org, user, north, south } = await createOrganization();
+      await db.organizations.update({ where: { id: org.id }, data: { state: 'active' } });
+      const local_part = `facturas-${String(org.id).padStart(32, '0')}`;
+      const address = { domain: 'correo.example.com', environment: 'test' };
+      const owner = {
+        organization_id: org.id,
+        store_id: north.store.id,
+        accounting_entity_id: north.entity.id,
+      };
+      const inbox = await db.document_reception_email_inboxes.create({
+        data: {
+          ...owner,
+          ...address,
+          local_part,
+          enabled: true,
+          created_by: user.id,
+          updated_by: user.id,
+          policy_version: 'v1',
+          policy_accepted_at: new Date(),
+        },
+      });
+      await db.document_reception_email_messages.create({
+        data: {
+          ...owner,
+          ...address,
+          inbox_id: inbox.id,
+          local_part,
+          recipient_alias: `${local_part}@${address.domain}`,
+          ses_message_id: `ses-${org.id}`,
+          raw_bucket: 'b',
+          raw_key: 'k',
+          received_at: new Date(),
+        },
+      });
+      await db.document_reception_connections.create({
+        data: { ...owner, name: 'Proveedor', connection_type: 'webhook', enabled: true },
+      });
+      await applyUnified(org.id, user.id, south.store.id);
+      const entity = await db.accounting_entities.findFirstOrThrow({
+        where: { organization_id: org.id, store_id: null },
+      });
+      const owners = async () => {
+        const query = {
+          where: { organization_id: org.id },
+          select: { store_id: true, accounting_entity_id: true },
+        };
+        return [
+          ...(await db.document_reception_email_inboxes.findMany(query)),
+          ...(await db.document_reception_email_messages.findMany(query)),
+          ...(await db.document_reception_connections.findMany(query)),
+        ];
+      };
+      const moved = { store_id: north.store.id, accounting_entity_id: entity.id };
+      expect(await owners()).toEqual([moved, moved, moved]);
+
+      // El servicio que atiende cada correo lo acepta con el NIT de la empresa.
+      const inboxes = new DocumentEmailInboxService(
+        prisma,
+        {} as any,
+        fiscalScope,
+        { canUseModule: async () => ({ allowed: true, has_record: true }) } as any,
+      );
+      jest.spyOn(inboxes as any, 'deliveryConfiguration').mockReturnValue(address);
+      jest.spyOn(inboxes, 'isPilotAvailable').mockReturnValue(true);
+      expect(await inboxes.resolveByAlias(`${local_part}@${address.domain}`)).toMatchObject({
+        accounting_entity_id: entity.id,
+        fiscal_scope: 'ORGANIZATION',
+        fiscal_identity: { nit: NIT },
+      });
+
+      await db.invoice_resolutions.updateMany({
+        where: { organization_id: org.id },
+        data: { archived_at: new Date() },
+      });
+      await migration.applyChange(org.id, 'STORE', user.id, 'Volver a un NIT por tienda');
+      const back = { store_id: north.store.id, accounting_entity_id: north.entity.id };
+      expect(await owners()).toEqual([back, back, back]);
     });
 
     it('dos tiendas con el mismo prefijo activo: se avisa y no se mezcla', async () => {

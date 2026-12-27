@@ -137,6 +137,61 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
     return entity.id;
   }
 
+  /** La empresa vuelve a «cada tienda con su NIT»: rige otra vez el libro de la tienda. */
+  async function separate({ organization_id, user_id }: Company): Promise<void> {
+    await db.organizations.update({
+      where: { id: organization_id },
+      data: { fiscal_scope: 'STORE' },
+    });
+    await db.fiscal_scope_audit_log.create({
+      data: {
+        organization_id,
+        previous_value: 'ORGANIZATION',
+        new_value: 'STORE',
+        changed_by_user_id: user_id,
+      },
+    });
+    scope.invalidateFiscalScopeCache(organization_id);
+  }
+
+  /** Factura a crédito ya contabilizada en un libro. */
+  async function creditInvoice(shop: Company, book: number, amount: number) {
+    const order = await createOrder(shop.store_id);
+    const invoice = await db.invoices.create({
+      data: {
+        organization_id: shop.organization_id,
+        store_id: shop.store_id,
+        accounting_entity_id: book,
+        order_id: order.id,
+        invoice_type: 'sales_invoice',
+        fiscal_document_type: 'sales_invoice',
+        invoice_number: `PB${++sequence}`,
+        status: 'accepted',
+        issue_date: new Date(),
+        subtotal_amount: amount,
+        total_amount: amount,
+      },
+    });
+    await as(
+      shop,
+      () =>
+        service.createAutoEntry({
+          source_type: 'invoice.validated',
+          source_id: invoice.id,
+          organization_id: shop.organization_id,
+          store_id: shop.store_id,
+          accounting_entity_id: book,
+          description: 'Factura',
+          lines: [
+            { account_code: '130505', description: 'Cartera', debit_amount: amount, credit_amount: 0 },
+            { account_code: '413505', description: 'Venta', debit_amount: 0, credit_amount: amount },
+          ],
+        }),
+      shop.store_id,
+    );
+    return order;
+  }
+
   /** Saldo (débito − crédito) de una cuenta en un libro. */
   async function balance(accounting_entity_id: number, code: string): Promise<number> {
     const { _sum } = await db.accounting_entry_lines.aggregate({
@@ -191,6 +246,79 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
     return { plan, pay };
   }
 
+  /** Billetera de un cliente: su libro de movimientos y los asientos que genera. */
+  async function walletOf(shop: Company) {
+    const wallet = await db.wallets.create({
+      data: {
+        store_id: shop.store_id,
+        organization_id: shop.organization_id,
+        customer_id: shop.user_id,
+      },
+    });
+    let left = 0;
+    const move = async (
+      type: 'credit' | 'debit',
+      amount: number,
+      reference_type?: string,
+      reference_id?: number,
+    ) => {
+      const before = left;
+      left += type === 'credit' ? amount : -amount;
+      await db.wallet_transactions.create({
+        data: {
+          wallet_id: wallet.id,
+          type,
+          state: 'completed',
+          amount,
+          balance_before: before,
+          balance_after: left,
+          reference_type,
+          reference_id,
+        },
+      });
+    };
+    const topUp = async (amount: number) => {
+      await move('credit', amount, 'topup');
+      await as(
+        shop,
+        () =>
+          service.onWalletCredited({
+            wallet_id: wallet.id,
+            organization_id: shop.organization_id,
+            store_id: shop.store_id,
+            amount,
+            reference_type: 'topup',
+          }),
+        shop.store_id,
+      );
+    };
+    const collect = async (order_id: number, amount: number, payment_method: string) => {
+      const payment = await db.payments.create({
+        data: { order_id, amount, state: 'succeeded' },
+      });
+      if (payment_method === 'wallet') await move('debit', amount, 'payment', payment.id);
+      await as(
+        shop,
+        () =>
+          service.onPaymentReceived({
+            payment_id: payment.id,
+            order_id,
+            organization_id: shop.organization_id,
+            store_id: shop.store_id,
+            payment_method,
+            amount,
+            subtotal_amount: amount,
+            tax_amount: 0,
+          }),
+        shop.store_id,
+      );
+      return payment;
+    };
+    const spend = async (amount: number) =>
+      collect((await createOrder(shop.store_id)).id, amount, 'wallet');
+    return { move, topUp, collect, spend };
+  }
+
   beforeAll(async () => {
     assertDisposableDatabase();
     // Vive solo en una migración: impide dos asientos del mismo documento.
@@ -212,7 +340,8 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
     const own = await db.chart_of_accounts.create({
       data: { ...copy, code: '280599', name: 'Anticipos de clientes tienda' },
     });
-    const keys = ['layaway.payment.customer_advance', 'wallet.debit.customer_advance'];
+    // Los abonos y la entrega del separé leen la cuenta de su clave principal.
+    const keys = ['layaway.completed.customer_advance', 'wallet.debit.customer_advance'];
     await db.accounting_account_mappings.createMany({
       data: keys.map((mapping_key) => ({
         organization_id: shop.organization_id,
@@ -256,78 +385,10 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
 
   it('el saldo a favor de antes, usado después, sale del libro de la tienda y no descuadra el de la organización', async () => {
     const shop = await company();
-    const wallet = await db.wallets.create({
-      data: {
-        store_id: shop.store_id,
-        organization_id: shop.organization_id,
-        customer_id: shop.user_id,
-      },
-    });
-    let left = 0;
-    const move = async (type: 'credit' | 'debit', amount: number, payment_id?: number) => {
-      const before = left;
-      left += type === 'credit' ? amount : -amount;
-      await db.wallet_transactions.create({
-        data: {
-          wallet_id: wallet.id,
-          type,
-          state: 'completed',
-          amount,
-          balance_before: before,
-          balance_after: left,
-          ...(payment_id && { reference_type: 'payment', reference_id: payment_id }),
-        },
-      });
-    };
-    await move('credit', 100_000);
-    await as(
-      shop,
-      () =>
-        service.onWalletCredited({
-          wallet_id: wallet.id,
-          organization_id: shop.organization_id,
-          store_id: shop.store_id,
-          amount: 100_000,
-          reference_type: 'topup',
-        }),
-      shop.store_id,
-    );
+    const { topUp, spend } = await walletOf(shop);
+    await topUp(100_000);
     const organization_book = await unify(shop);
-    await move('credit', 60_000);
-    await as(
-      shop,
-      () =>
-        service.onWalletCredited({
-          wallet_id: wallet.id,
-          organization_id: shop.organization_id,
-          store_id: shop.store_id,
-          amount: 60_000,
-          reference_type: 'topup',
-        }),
-      shop.store_id,
-    );
-    const spend = async (amount: number) => {
-      const order = await createOrder(shop.store_id);
-      const payment = await db.payments.create({
-        data: { order_id: order.id, amount, state: 'succeeded' },
-      });
-      await move('debit', amount, payment.id);
-      await as(
-        shop,
-        () =>
-          service.onPaymentReceived({
-            payment_id: payment.id,
-            order_id: order.id,
-            organization_id: shop.organization_id,
-            store_id: shop.store_id,
-            payment_method: 'wallet',
-            amount,
-            subtotal_amount: amount,
-            tax_amount: 0,
-          }),
-        shop.store_id,
-      );
-    };
+    await topUp(60_000);
     // Primero se gasta lo de antes: 70.000 de la tienda; luego 30.000 y 30.000.
     await spend(70_000);
     expect(await balance(shop.store_book, ADVANCE)).toBe(-30_000);
@@ -342,6 +403,176 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
     expect(await balance(shop.store_book, PAYABLE)).toBe(-100_000);
     expect(await balance(organization_book, RECEIVABLE)).toBe(100_000);
     expect(await pending(shop)).toEqual([]);
+  });
+
+  it('un separé de antes, cancelado a saldo a favor y gastado después, no deja nada vivo en ningún libro', async () => {
+    const shop = await company();
+    const { plan, pay } = await layaway(shop);
+    await pay(150_000);
+    const organization_book = await unify(shop);
+    const { move, topUp, spend } = await walletOf(shop);
+    // Lo recargado y gastado antes de la devolución no cuenta como de la tienda.
+    await topUp(80_000);
+    await spend(80_000);
+
+    await move('credit', 150_000, 'layaway_cancel_refund', plan.id);
+    await as(
+      shop,
+      () =>
+        service.onLayawayCancelled({
+          plan_id: plan.id,
+          plan_number: plan.plan_number,
+          organization_id: shop.organization_id,
+          store_id: shop.store_id,
+          total_paid: 150_000,
+          refund_amount: 150_000,
+          cancellation_fee: 0,
+          refund_method: 'wallet',
+        }),
+      shop.store_id,
+    );
+    expect(await balance(shop.store_book, ADVANCE)).toBe(-150_000);
+
+    await spend(150_000);
+    expect(await balance(shop.store_book, ADVANCE)).toBe(0);
+    expect(await balance(organization_book, ADVANCE)).toBe(0);
+    expect(await balance(shop.store_book, PAYABLE)).toBe(-150_000);
+    expect(await balance(organization_book, RECEIVABLE)).toBe(150_000);
+    expect(await pending(shop)).toEqual([]);
+  });
+
+  it('una venta de antes devuelta a saldo a favor se gasta desde su tienda; la de después, no se traslada', async () => {
+    const shop = await company();
+    const { move, collect, spend } = await walletOf(shop);
+    const refund = async (order_id: number, amount: number) => {
+      const row = await db.refunds.create({
+        data: { order_id, amount, subtotal_refund: amount, state: 'completed' },
+      });
+      await move('credit', amount, 'refund', row.id);
+      await as(
+        shop,
+        () =>
+          service.onRefundCompleted({
+            refund_id: row.id,
+            order_id,
+            organization_id: shop.organization_id,
+            store_id: shop.store_id,
+            amount,
+            subtotal: amount,
+            tax_amount: 0,
+            effective_channel: 'store_credit',
+          }),
+        shop.store_id,
+      );
+    };
+    const old_order = await createOrder(shop.store_id);
+    await collect(old_order.id, 90_000, 'cash');
+    const organization_book = await unify(shop);
+    const new_order = await createOrder(shop.store_id);
+    await collect(new_order.id, 40_000, 'cash');
+
+    await refund(old_order.id, 90_000);
+    await refund(new_order.id, 40_000);
+    expect(await balance(shop.store_book, ADVANCE)).toBe(-90_000);
+    expect(await balance(organization_book, ADVANCE)).toBe(-40_000);
+
+    await spend(130_000);
+    expect(await balance(shop.store_book, ADVANCE)).toBe(0);
+    expect(await balance(organization_book, ADVANCE)).toBe(0);
+    expect(await balance(organization_book, RECEIVABLE)).toBe(90_000);
+    expect(await pending(shop)).toEqual([]);
+  });
+
+  it('una factura de antes pagada con saldo recargado después también cierra en los dos libros', async () => {
+    const shop = await company();
+    const { topUp, collect } = await walletOf(shop);
+    const order = await creditInvoice(shop, shop.store_book, 70_000);
+    const organization_book = await unify(shop);
+    await topUp(70_000);
+    await collect(order.id, 70_000, 'wallet');
+
+    expect(await balance(shop.store_book, ADVANCE)).toBe(0);
+    expect(await balance(organization_book, ADVANCE)).toBe(0);
+    expect(await balance(shop.store_book, '130505')).toBe(0);
+    expect(await balance(organization_book, PAYABLE)).toBe(-70_000);
+    expect(await balance(shop.store_book, RECEIVABLE)).toBe(70_000);
+    expect(await pending(shop)).toEqual([]);
+  });
+
+  describe('ida y vuelta: la empresa vuelve a «cada tienda con su NIT»', () => {
+    it('una factura de la organización, cobrada después, se salda en su libro y con sus cuentas', async () => {
+      const shop = await company();
+      const organization_book = await unify(shop);
+      // La organización eligió su propia cuenta de caja.
+      const cash = await db.chart_of_accounts.findFirstOrThrow({
+        where: { accounting_entity_id: organization_book, code: '110505' },
+      });
+      const { id: _id, created_at: _c, updated_at: _u, ...copy } = cash;
+      const own = await db.chart_of_accounts.create({
+        data: { ...copy, code: '110599', name: 'Caja general de la empresa' },
+      });
+      await db.accounting_account_mappings.create({
+        data: {
+          organization_id: shop.organization_id,
+          store_id: null,
+          mapping_key: 'payment.received.cash',
+          account_id: own.id,
+        },
+      });
+      const paid = await creditInvoice(shop, organization_book, 70_000);
+      const in_parts = await creditInvoice(shop, organization_book, 50_000);
+      await separate(shop);
+
+      const { collect } = await walletOf(shop);
+      await collect(paid.id, 70_000, 'cash');
+      const payment = await db.payments.create({
+        data: { order_id: in_parts.id, amount: 50_000, state: 'succeeded' },
+      });
+      await as(
+        shop,
+        () =>
+          service.onInstallmentPaymentReceived({
+            payment_id: payment.id,
+            amount: 50_000,
+            store_id: shop.store_id,
+            organization_id: shop.organization_id,
+            credit_number: 'CR-1',
+            installment_number: 1,
+            customer_id: shop.user_id,
+            order_id: in_parts.id,
+          } as Parameters<AutoEntryService['onInstallmentPaymentReceived']>[0]),
+        shop.store_id,
+      );
+
+      expect(await balance(organization_book, '130505')).toBe(0);
+      expect(await balance(organization_book, '110599')).toBe(120_000);
+      expect(await balance(shop.store_book, '130505')).toBe(0);
+      expect(await pending(shop)).toEqual([]);
+
+      // Una venta nueva sigue yendo al libro de la tienda.
+      await collect((await createOrder(shop.store_id)).id, 10_000, 'cash');
+      expect(await balance(organization_book, '110599')).toBe(120_000);
+      expect(await balance(shop.store_book, '110505')).toBe(10_000);
+    });
+
+    it('el saldo a favor recargado en la organización se gasta desde su libro, y ninguno queda negativo', async () => {
+      const shop = await company();
+      const { topUp, spend } = await walletOf(shop);
+      const organization_book = await unify(shop);
+      await topUp(100_000);
+      await separate(shop);
+      await topUp(60_000);
+
+      await spend(70_000);
+      expect(await balance(organization_book, ADVANCE)).toBe(-30_000);
+      expect(await balance(shop.store_book, ADVANCE)).toBe(-60_000);
+      await spend(90_000);
+      expect(await balance(organization_book, ADVANCE)).toBe(0);
+      expect(await balance(shop.store_book, ADVANCE)).toBe(0);
+      expect(await balance(organization_book, PAYABLE)).toBe(-100_000);
+      expect(await balance(shop.store_book, RECEIVABLE)).toBe(100_000);
+      expect(await pending(shop)).toEqual([]);
+    });
   });
 
   describe('IVA de un bimestre partido por el cambio', () => {

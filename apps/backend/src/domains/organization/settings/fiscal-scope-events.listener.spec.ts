@@ -96,10 +96,17 @@ describe('FiscalScopeEventsListener — correo según el flujo de las tiendas', 
   it('al aplicarse, la campana y el correo dicen lo que falta', async () => {
     const { listener, notifications, email } = setup([{ id: 10, email_enabled: true }]);
     const pending = ['Asignar una numeración a «Sur».'];
-    await listener.handleFiscalScopeChanged({ ...EVENT, pending });
+    await listener.handleFiscalScopeChanged({
+      ...EVENT,
+      pending,
+      applied_at: '2027-02-01T05:15:00.000Z',
+    });
     expect(notifications.createAndBroadcast.mock.calls[0][3]).toContain(pending[0]);
     expect(email.sendEmail.mock.calls[0][2]).toContain(pending[0]);
     expect(email.sendEmail.mock.calls[0][3]).toContain(pending[0]);
+    for (const text of email.sendEmail.mock.calls[0].slice(2, 4)) {
+      expect(text).toContain('1 de febrero de 2027, 00:15 (hora de Colombia)');
+    }
   });
 
   // QUI-1451 — el cambio programado se avisa un día antes y si algo lo impide.
