@@ -21,6 +21,7 @@ import { sha256Hex } from '../bulk-uploads/bulk-file-fingerprint.util';
 import { CustomersBulkJobHandler } from './customers-bulk-job.handler';
 import { BulkCustomersJobDto } from './dto/bulk-customers-job.dto';
 import { AuthenticatedRequest } from '@common/interfaces/authenticated-request.interface';
+import { AgentImportGuard } from '../imports/vex/agent-import.guard';
 
 @Controller('store/customers/bulk')
 @UseGuards(PermissionsGuard)
@@ -71,6 +72,7 @@ export class CustomersBulkController {
    * masiva los pinte por fila.
    */
   @Post('upload')
+  @AgentImportGuard('file', { context: 'customers' })
   @Permissions('store:customers:create')
   async uploadCustomers(@Body() bulkUploadDto: BulkCustomerUploadDto) {
     try {
@@ -102,6 +104,7 @@ export class CustomersBulkController {
    * (202). Si encolar falla, el archivo temporal se descarta.
    */
   @Post('jobs')
+  @AgentImportGuard('file', { context: 'customers' })
   @HttpCode(202)
   @Permissions('store:customers:create')
   async enqueueUploadJob(

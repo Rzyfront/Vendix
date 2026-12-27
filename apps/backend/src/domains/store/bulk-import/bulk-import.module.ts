@@ -20,6 +20,7 @@ import { AccountingModule } from '../accounting/accounting.module';
 import { BulkImportController } from './bulk-import.controller';
 import { BulkImportService } from './services/bulk-import.service';
 import { BulkImportSessionService } from './services/bulk-import-session.service';
+import { BulkImportRowsSource } from './services/bulk-import-rows.source';
 import { BulkColumnMapperService } from './services/bulk-column-mapper.service';
 import { ProductsBulkImportHandler } from './handlers/products-bulk-import.handler';
 import { CustomersBulkImportHandler } from './handlers/customers-bulk-import.handler';
@@ -32,6 +33,7 @@ import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import
 import { JournalEntriesBulkImportHandler } from './handlers/journal-entries-bulk-import.handler';
 import { JournalEntriesService } from '../accounting/journal-entries/journal-entries.service';
 import { ImportsModule } from '../imports/imports.module';
+import { AgentImportRowsSource } from '../imports/vex/agent-import-rows.interceptor';
 import { ProductsImportTargetsRegistrar } from '../imports/adapters/products-import-targets.registrar';
 import { PartyImportTargetsRegistrar } from '../imports/adapters/party/party-import-targets.registrar';
 
@@ -69,6 +71,8 @@ import { PartyImportTargetsRegistrar } from '../imports/adapters/party/party-imp
     BulkColumnMapperService,
     BulkImportSessionService,
     BulkImportService,
+    // Rows of a page, for the cap of the assistants (importer u5-12b).
+    { provide: AgentImportRowsSource, useClass: BulkImportRowsSource },
     ProductsBulkImportHandler,
     CustomersBulkImportHandler,
     SuppliersBulkImportHandler,

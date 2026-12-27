@@ -19,6 +19,7 @@ import { BankTransactionsService } from './bank-transactions.service';
 import { BulkUploadLogsService } from '../../bulk-uploads/bulk-upload-logs.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { QueryBankTransactionDto } from './dto/query-bank-transaction.dto';
+import { AgentImportGuard } from '../../imports/vex/agent-import.guard';
 
 /** Los campos del formulario llegan como texto (QUI-1330). */
 function readStatementOptions(
@@ -75,6 +76,7 @@ export class BankTransactionsController {
   }
 
   @Post('import')
+  @AgentImportGuard('accounting', { context: 'bank_statement' })
   @Permissions('store:accounting:bank_reconciliation:create')
   @UseInterceptors(FileInterceptor('file'))
   @HttpCode(HttpStatus.CREATED)
@@ -126,6 +128,7 @@ export class BankTransactionsController {
   }
 
   @Post('import/preview')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:accounting:bank_reconciliation:read')
   @UseInterceptors(FileInterceptor('file'))
   async previewImport(
