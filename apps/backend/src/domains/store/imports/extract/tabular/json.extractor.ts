@@ -3,8 +3,8 @@ import type {
   ExtractorInput,
   ImportSourceMeta,
 } from '../../contracts/import-target-handler.types';
-import type { RawTableChunk } from '../../contracts/imports-contract';
 import { decodeTextStream, openByteSource, throwIfAborted } from './byte-source';
+import { isBlankRow } from './csv-stream.extractor';
 import {
   IMPORT_EXTRACT_CHUNK_ROWS,
   ImportExtractError,
@@ -12,6 +12,7 @@ import {
   formatImportCount,
 } from './tabular-limits';
 import type {
+  TabularChunk,
   TabularExtractor,
   TabularExtractorContext,
   TabularExtractorDeps,
@@ -285,7 +286,7 @@ export class JsonExtractor implements TabularExtractor {
   async *extract(
     input: ExtractorInput,
     ctx: TabularExtractorContext,
-  ): AsyncGenerator<RawTableChunk> {
+  ): AsyncGenerator<TabularChunk> {
     yield* jsonTable(
       jsonRecords(decodeTextStream(openByteSource(input, this.deps, ctx.signal)), ctx.signal),
       input.file_name || 'JSON',
@@ -298,7 +299,7 @@ export async function* jsonTable(
   records: AsyncIterable<unknown>,
   locator: string,
   ctx: TabularExtractorContext,
-): AsyncGenerator<RawTableChunk> {
+): AsyncGenerator<TabularChunk> {
   const maxRows = ctx.maxRows ?? IMPORT_MAX_ROWS;
   const maxColumns = IMPORT_LIMITS.maxColumnsPerTable;
   const headers: string[] = [];
@@ -306,6 +307,7 @@ export async function* jsonTable(
   let rows: unknown[][] = [];
   let firstRow = 1;
   let total = 0;
+  let withValue = 0;
   let warned = false;
   /** `[["sku", "precio"], ["A", 1]]`: the first array names the columns. */
   let arrayHeaders: string[] | null = null;
@@ -346,6 +348,7 @@ export async function* jsonTable(
       while (row.length < at) row.push('');
       row[at] = value ?? '';
     }
+    if (!isBlankRow(row)) withValue++;
     rows.push(row);
     if (rows.length === IMPORT_EXTRACT_CHUNK_ROWS) {
       yield { table_key: 'j1', locator, headers: [...headers], rows, first_row_number: firstRow, done: false };
@@ -354,7 +357,7 @@ export async function* jsonTable(
     }
   }
   if (total > maxRows) throw new ImportRowLimitError(total, maxRows);
-  yield { table_key: 'j1', locator, headers: [...headers], rows, first_row_number: firstRow, done: true };
+  yield { table_key: 'j1', locator, headers: [...headers], rows, first_row_number: firstRow, done: true, value_rows: withValue };
 }
 
 /** Cheap count of a JSON source: records, nothing kept. */

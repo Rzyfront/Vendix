@@ -51,13 +51,14 @@ export interface PreCuentaDoc {
  * sin cambios pendientes imprimen el tiquete de la orden
  * (`PosTicketService.printOrderTicket`).
  */
+/* Tabla de ancho automático: la columna del monto crece hasta que quepa entero y cede el nombre. */
 const PRE_CUENTA_PRINT_STYLES = `
   .precuenta { font-family: monospace; width: 100%; margin: 0; padding: 0; box-sizing: border-box; overflow-wrap: anywhere; background: #fff; color: #000; font-size: 12px; line-height: 1.45; }
   .precuenta h1 { font-size: 16px; text-align: center; margin: 0 0 2px; letter-spacing: 1px; }
   .precuenta .store { text-align: center; font-weight: bold; font-size: 13px; }
   .precuenta .meta { text-align: center; font-size: 11px; margin: 2px 0 6px; }
   .precuenta .legend { text-align: center; font-weight: bold; border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 4px 0; margin: 6px 0; font-size: 12px; }
-  .precuenta table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+  .precuenta table { width: 100%; table-layout: auto; border-collapse: collapse; }
   .precuenta td { vertical-align: top; padding: 1px 0; overflow-wrap: anywhere; }
   .precuenta .qty { width: 14%; white-space: nowrap; padding-right: 6px; }
   .precuenta .amount { width: 36%; text-align: right; white-space: nowrap; }

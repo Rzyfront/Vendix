@@ -227,6 +227,140 @@ export const IMPORT_SPLIT_MAX_PARTS = 2;
 /** Rows of a file that can still be split: `IMPORT_SPLIT_MAX_PARTS × IMPORT_MAX_ROWS`. */
 export const IMPORT_SPLIT_MAX_ROWS = IMPORT_SPLIT_MAX_PARTS * IMPORT_MAX_ROWS;
 
+// ─── D21 · What each delivery switches on (§16.1, §18.4) ────────────────────
+
+/** Delivery phases of the importer (§16.1). */
+export type ImportScopePhase = 'B1' | 'O2' | 'O3' | 'O4' | 'O5' | 'O6';
+
+/**
+ * What a person may do with a row that already exists in the store (§18.4.1,
+ * §18.4.3). B1 only leaves it as it is.
+ */
+export const IMPORT_EXISTING_CHOICES = [
+  'keep',
+  'update',
+  'replace',
+  'create_separate',
+] as const;
+
+export type ImportExistingChoice = (typeof IMPORT_EXISTING_CHOICES)[number];
+
+export interface ImportEnabledScope {
+  /** File extensions read today. Pasted text is a `.txt`. */
+  formats: readonly string[];
+  /**
+   * Rows to LOAD per run: counted after classifying and only over the tables
+   * that load. The reading cap is another one (`IMPORT_MAX_ROWS`).
+   */
+  max_rows: number;
+  /** Targets whose module shows the «Importar» button. */
+  launch_targets: readonly string[];
+  existing_choices: readonly ImportExistingChoice[];
+  /** K · the external classifier. */
+  classifier: boolean;
+  /** Text without columns, read by L. */
+  free_text: boolean;
+  undo: boolean;
+}
+
+/**
+ * The ONE gate of the importer. The server applies it on every entry and the
+ * screen only reads it. The other half is `IMPORT_DEFERRED_KINDS`
+ * (imports-contract.ts): a target is on when it is not in that list. Each
+ * phase changes it with one line (table of §16.1); there are no flags per
+ * store. Values of B1.
+ */
+export const IMPORT_ENABLED_SCOPE: ImportEnabledScope = {
+  formats: ['xlsx', 'xls', 'csv', 'tsv', 'txt'],
+  max_rows: 10_000,
+  launch_targets: ['products', 'customers'],
+  existing_choices: ['keep'],
+  classifier: false,
+  free_text: false,
+  undo: false,
+};
+
+/**
+ * Movements that change a record the store already has. They need a choice
+ * other than `keep` in `existing_choices`; the rest only create.
+ */
+export const IMPORT_EXISTING_MOVEMENTS: readonly string[] = [
+  'update',
+  'upsert',
+  'price_update',
+  'stock_count',
+  'stock_adjustment',
+];
+
+/** `true` when the scope lets a table load with this movement. */
+export function importMovementEnabled(
+  movement: string,
+  scope: Pick<ImportEnabledScope, 'existing_choices'> = IMPORT_ENABLED_SCOPE,
+): boolean {
+  return (
+    !IMPORT_EXISTING_MOVEMENTS.includes(movement) ||
+    scope.existing_choices.some((choice) => choice !== 'keep')
+  );
+}
+
+/** Lower-case extension of a file name, without the dot; `''` without one. */
+export function importFileExtension(name: string): string {
+  const at = name.lastIndexOf('.');
+  return at < 0 ? '' : name.slice(at + 1).trim().toLowerCase();
+}
+
+/** `true` when the scope reads files with this extension. */
+export function importFormatEnabled(
+  extension: string,
+  scope: Pick<ImportEnabledScope, 'formats'> = IMPORT_ENABLED_SCOPE,
+): boolean {
+  return scope.formats.includes(extension.toLowerCase());
+}
+
+const FORMAT_NAMES: Readonly<Record<string, string>> = {
+  xlsx: 'archivos de Excel',
+  xls: 'archivos de Excel',
+  csv: 'archivos CSV',
+  tsv: 'archivos TSV',
+  txt: 'archivos de texto',
+  ods: 'hojas de OpenDocument',
+  docx: 'documentos de Word',
+  json: 'archivos JSON',
+  xml: 'archivos XML',
+  ofx: 'extractos bancarios',
+  qfx: 'extractos bancarios',
+  mt940: 'extractos bancarios',
+  pdf: 'PDF',
+  png: 'fotos',
+  jpg: 'fotos',
+  jpeg: 'fotos',
+  webp: 'fotos',
+  heic: 'fotos',
+  zip: 'archivos ZIP',
+};
+
+/** «Todavía no leemos PDF. Expórtalo a Excel o CSV y súbelo» (§14.9). */
+export function importFormatOffMessage(extension: string): string {
+  const name = FORMAT_NAMES[extension.toLowerCase()] ?? 'este tipo de archivo';
+  return `Todavía no leemos ${name}. Expórtalo a Excel o CSV y súbelo`;
+}
+
+/** Text without columns while `free_text` is off (§14.9). */
+export const IMPORT_TEXT_WITHOUT_COLUMNS_MESSAGE =
+  'Pega una tabla con columnas, por ejemplo copiada de Excel. La lectura de texto libre llega en una próxima versión';
+
+/** Why an entry refused something outside the scope (`details.reason`). */
+export const IMPORT_SCOPE_REJECTIONS = [
+  'format_off',
+  'text_without_columns',
+  'target_off',
+  'movement_off',
+  'ai_off',
+  'undo_off',
+] as const;
+
+export type ImportScopeRejection = (typeof IMPORT_SCOPE_REJECTIONS)[number];
+
 // ─── D7 · Vex confirms in the chat up to 500 rows without high impact ───────
 
 /**

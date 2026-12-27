@@ -27,8 +27,11 @@ import {
   ToastService,
   SpinnerComponent,
 } from '../../../../../../../shared/components/index';
+import { injectImportEntry } from '../../../../../../../shared/services/import-entry';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { ImportButtonComponent } from '../../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { UnitFormModalComponent } from '../../components/unit-form-modal/unit-form-modal.component';
 import { UnitTypeFormModalComponent } from '../../components/unit-type-form-modal/unit-type-form-modal.component';
 import { UnitType } from '../../interfaces/unit-type.interface';
@@ -146,6 +149,8 @@ function matchesActive(filter: FilterValues[string], isActive: boolean): boolean
     ResponsiveDataViewComponent,
     UnitTypeFormModalComponent,
     UnitFormModalComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   template: `
     <div class="w-full md:space-y-4">
@@ -215,6 +220,9 @@ function matchesActive(filter: FilterValues[string], isActive: boolean): boolean
           (filterChange)="filterValues.set($event)"
           (clearAllFilters)="filterValues.set({})"
         >
+          @if (importEntry.visible()) {
+            <app-import-button (launch)="importEntry.open()" />
+          }
           <!-- R-CTA-01..03/06: the create button follows the active tab. -->
           @if (canWrite()) {
             <app-button
@@ -233,6 +241,12 @@ function matchesActive(filter: FilterValues[string], isActive: boolean): boolean
             </app-button>
           }
         </app-list-search-bar>
+
+        <app-import-module-notice
+          target="rooms"
+          [canImport]="importEntry.visible()"
+          (launch)="importEntry.open()"
+        />
 
         <div class="px-2 pb-2 pt-3 md:p-4">
           @if (activeTab() === 'types') {
@@ -329,6 +343,8 @@ export class HospitalityRoomsPageComponent implements OnInit {
   private readonly dialogService = inject(DialogService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly authFacade = inject(AuthFacade);
+  /** «Importar» (importador), antes de la acción de crear de cada pestaña. */
+  protected readonly importEntry = injectImportEntry('rooms');
 
   /** Housekeeping and front desk only read rooms: no create or edit actions. */
   readonly canWrite = computed(() =>

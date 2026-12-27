@@ -11,6 +11,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
 
 import {
+  AlertBannerComponent,
   ModalComponent,
   ButtonComponent,
   IconComponent,
@@ -75,6 +76,7 @@ import {
   selector: 'app-dispatch-note-wizard',
   standalone: true,
   imports: [
+    AlertBannerComponent,
     ModalComponent,
     ButtonComponent,
     IconComponent,
@@ -111,6 +113,10 @@ import {
 
       <!-- Step Content -->
       <div class="p-4 max-h-[55vh] overflow-y-auto">
+        <!-- u5-20 — importación sin tomar: fijo hasta que sus líneas entren -->
+        @if (visibleImportHint(); as hint) {
+          <app-alert-banner class="mb-4" variant="info" tone="token" icon="info">{{ hint }}</app-alert-banner>
+        }
         @switch (wizardService.currentStep()) {
           @case (0) {
             <app-dispatch-wizard-type-step />
@@ -220,6 +226,8 @@ export class DispatchNoteWizardComponent {
 
   // Inputs
   readonly isOpen = input<boolean>(false);
+  /** u5-20 — dónde se cargan las líneas de una importación pendiente. */
+  readonly importHint = input<string | null>(null);
 
   // Outputs
   readonly isOpenChange = output<boolean>();
@@ -229,6 +237,19 @@ export class DispatchNoteWizardComponent {
   readonly isSubmitting = signal(false);
   readonly isCreated = signal(false);
   readonly createdNote = signal<DispatchNote | null>(null);
+
+  /**
+   * u5-20 — el aviso acompaña a la persona mientras las líneas no estén en
+   * los ítems, salvo en el paso que las está cargando. «Entrega a cliente» no
+   * tiene ese paso: ahí se queda hasta el final.
+   */
+  readonly visibleImportHint = computed<string | null>(() => {
+    if (this.isCreated() || this.wizardService.placedImport() !== null) return null;
+    const isLoadingStep =
+      this.wizardService.currentStep() === 2 &&
+      this.wizardService.subtype() !== 'customer_delivery';
+    return isLoadingStep ? null : this.importHint();
+  });
 
   /**
    * Acción "completada" DERIVADA (no lee `terminalAction`). Sólo alimenta el

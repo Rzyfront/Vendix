@@ -12,7 +12,7 @@ import { AssistantGmailCode } from '../../interfaces/payment-assistant.interface
 
 export type AssistantGuideTab = 'bancolombia' | 'gmail' | 'outlook';
 
-/** Sender domain of Bancolombia alerts (same as `SUPPORTED_BANKS` in the backend). */
+/** Sender domain of Bancolombia alerts (the main one in `SUPPORTED_BANKS`, backend). */
 export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
 
 /**

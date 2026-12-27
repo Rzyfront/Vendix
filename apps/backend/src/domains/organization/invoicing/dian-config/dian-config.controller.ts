@@ -23,6 +23,10 @@ import { DianConfigService } from '../../../store/invoicing/dian-config/dian-con
 import { DianNumberingRangeService } from '../../../store/invoicing/dian-config/dian-numbering-range.service';
 import { ApplyNumberingRangesDto } from '../../../store/invoicing/dian-config/dto/apply-numbering-range.dto';
 import { QueryNumberingRangeDto } from '../../../store/invoicing/dian-config/dto/query-numbering-range.dto';
+import {
+  CreateSupportTestNumberingDto,
+  RunSupportTestSetDto,
+} from '../../../store/invoicing/dian-config/dto/support-test-set.dto';
 import { DianTestService } from '../../../store/invoicing/dian-config/dian-test.service';
 import {
   DianHabilitationScannerService,
@@ -276,6 +280,46 @@ export class OrgDianConfigController {
     await this.dian_config_service.assertOrgOwnedConfig(id);
     const result = await this.dian_test_service.getTestSetJobStatus(job_id, id);
     return this.response_service.success(result);
+  }
+
+  /** Envía el set de documento soporte con las cantidades del portal de la DIAN. */
+  @Post(':id/support-test-set')
+  @Permissions('organization:invoicing:dian:write')
+  @HttpCode(HttpStatus.ACCEPTED)
+  async runSupportTestSet(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: RunSupportTestSetDto,
+  ) {
+    await this.dian_config_service.assertOrgOwnedConfig(id);
+    const { resolution_id, ...support_composition } = dto;
+    const result = await this.dian_test_service.enqueueTestSet(
+      id,
+      resolution_id,
+      { support_composition },
+    );
+    return this.response_service.success(result);
+  }
+
+  /** Registra la numeración de pruebas del set, sin salir de la pantalla. */
+  @Post(':id/support-test-set/numbering')
+  @Permissions('organization:invoicing:dian:write')
+  async createSupportTestNumbering(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: CreateSupportTestNumberingDto,
+  ) {
+    await this.dian_config_service.assertOrgOwnedConfig(id);
+    const result = await this.dian_test_service.createTestNumbering(id, dto);
+    return this.response_service.success(result);
+  }
+
+  /** Envía las notas del set que esperaban a que la DIAN registrara su documento. */
+  @Post(':id/transmit-deferred-notes')
+  @Permissions('organization:invoicing:dian:write')
+  @HttpCode(HttpStatus.OK)
+  async transmitDeferredNotes(@Param('id', ParseIntPipe) id: number) {
+    await this.dian_config_service.assertOrgOwnedConfig(id);
+    const result = await this.dian_test_service.transmitDeferredNotes(id);
+    return this.response_service.success(result, result.message);
   }
 
   @Get(':id/test-results')

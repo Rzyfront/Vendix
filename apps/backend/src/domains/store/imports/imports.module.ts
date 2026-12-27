@@ -2,26 +2,152 @@ import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { ResponseModule } from '@common/responses/response.module';
 import { NotificationsModule } from '../notifications/notifications.module';
-import { IMPORT_ANALYZE_QUEUE } from './contracts/imports-contract';
+import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
+import {
+  IMPORT_ANALYZE_AI_QUEUE,
+  IMPORT_ANALYZE_QUEUE,
+  IMPORT_APPLY_QUEUE,
+} from './contracts/imports-contract';
+import { ImportSourceArchiveController } from './archive/import-source-archive.controller';
+import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
 import { ImportRunsService } from './runs/import-runs.service';
 import { ImportRunLimitsService } from './runs/import-run-limits.service';
 import { ImportAnalyzeProcessor } from './analysis/import-analyze.processor';
+import { ImportAnalyzeAiProcessor } from './analysis/import-analyze-ai.processor';
+import { ImportAnalysisPipeline } from './analysis/import-analysis-pipeline';
+import { ImportFastLanePipeline } from './analysis/import-fast-lane.pipeline';
+import { ImportTableAnalysisService } from './analysis/import-table-analysis.service';
 import {
-  ImportAnalysisPipeline,
-  ImportAnalysisStubPipeline,
-} from './analysis/import-analysis-pipeline';
+  ImportAnalysisAlertPort,
+  ImportCascadePort,
+  ImportDecisionCardsPort,
+  ImportStagingWriterPort,
+  ImportStoredSourcePort,
+} from './analysis/import-analysis.ports';
+import { ImportCascadeService } from './classify/cascade/import-cascade.service';
+import { IMPORT_CASCADE_PROVIDERS } from './classify/cascade/import-cascade.providers';
+import { IMPORT_SOURCE_PROFILE_PROVIDERS } from './classify/catalog/source-profile-catalog';
+import { ImportStagingDecisionsService } from './staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from './staging/import-staging-writer.service';
+import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
+import { ImportRereadRescueService } from './analysis/import-reread-rescue.service';
+import { AiEstimatePort } from './analysis/ai-estimate.port';
+import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
+import { AiConsentService } from './ai/ai-consent.service';
+import { PageRereadService } from './extract/document/page-reread.service';
+import { ImportAiController } from './ai/import-ai.controller';
+import { ImportAiCostEstimator } from './ai/import-ai-cost-estimator';
+import {
+  GenericDocumentExtractor,
+  ImportAiReadPause,
+} from './extract/document/generic-document.extractor';
+import { AiPauseService } from './analysis/ai-pause.service';
+import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
+import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
+import { InventoryAdjustmentsModule } from '../inventory/adjustments/inventory-adjustments.module';
+import { InventoryAdjustmentsImportTargetsRegistrar } from './adapters/inventory-adjustments-import-targets.registrar';
+import { ImportCleanupModule } from './cleanup/import-cleanup.module';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
+import { ImportSplitController } from './split/import-split.controller';
+import { ImportSplitStage } from './split/import-split.rules';
+import { ImportSplitService } from './split/import-split.service';
+import { ImportIngestModule } from './ingest/import-ingest.module';
+import { ImportDuplicateFileCheck } from './ingest/duplicate-file.check';
+import { ImportIngestService } from './ingest/import-ingest.service';
+import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
+import { ImportApplyLauncher } from './staging/import-apply-launcher';
+import { ImportApplyLockService } from './apply/import-apply-lock.service';
+import { ImportApplyRepository } from './apply/import-apply.repository';
+import { ImportApplyRunner } from './apply/import-apply.runner';
+import { ImportApplyProcessor } from './apply/import-apply.processor';
+import { ImportApplyQueueLauncher } from './apply/import-apply.launcher';
+import { IMPORT_APPLY_PORT_PROVIDERS } from './apply/import-apply.providers';
+import {
+  BullImportApplyJobProbe,
+  ImportApplyJobProbe,
+  ImportApplyReconciler,
+} from './apply/import-apply.reconciler';
+import { ImportRunTransitionHooks } from './runs/import-run-hooks';
+import { ImportRunOutcomesService } from './runs/import-run-outcomes.service';
+import { ImportRunControlService } from './runs/import-run-control.service';
+import { ImportRowOutcomesController } from './outcomes/import-row-outcomes.controller';
+import { ImportRowOutcomesService } from './outcomes/import-row-outcomes.service';
+import { ImportHistoryController } from './history/import-history.controller';
+import { ImportHistoryService } from './history/import-history.service';
+import { ImportReportsController } from './reports/import-reports.controller';
+import { ImportReportsService } from './reports/import-reports.service';
+import { ImportRevertsController } from './revert/import-reverts.controller';
+import {
+  IMPORT_REVERT_PROVIDERS,
+  ImportRevertEngine,
+  ImportRevertService,
+} from './revert/import-revert.service';
+import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert.runner';
+import { AccountingModule } from '../accounting/accounting.module';
+import { OpeningBalancesImportTargetsRegistrar } from './adapters/accounting/opening-balances.import-target';
+import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
+import { ImportToolsRegistrar } from './vex/import-tools.registrar';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
  *
  * - `ImportTargetRegistry`: target adapters (products, customers, …) register
  *   themselves on it in `onModuleInit`.
- * - F0 · T0.5: runs, base endpoints and the isolated `import-analyze` queue.
- *   The analysis pipeline is a stub until f1-07 binds the real one to
- *   `ImportAnalysisPipeline`.
+ * - Two analysis lanes (u2-03, §3.2), both restoring the tenant with
+ *   `runIsolated`: `import-analyze` (fast: E0–E2 and stages 4–7, never AI)
+ *   and `import-analyze-ai` (AI reading, enqueued only by
+ *   `ImportAiLaneDispatcher` once `ai_consent` exists). `AiEstimatePort`
+ *   is `ImportAiCostEstimator` (u4-04); `ImportAiLaneReader` is the
+ *   generic document reader of u4-02 (`extract/document/`), and
+ *   `ImportAiReadPause` is `AiPauseService` (u4-05: pause, `ai-resume`, the
+ *   resume barrier of the deferred jobs and the actions of the pauses).
+ * - u6-24: stages 3–7 of the fast lane (`ImportTableAnalysisService`): the
+ *   cascade (`IMPORT_CASCADE_PROVIDERS`, on the same registry the adapters
+ *   fill) with the source-system profiles (`IMPORT_SOURCE_PROFILE_PROVIDERS`)
+ *   and the staging, through the ports of `analysis/import-analysis.ports.ts`.
+ *   With the cascade mounted, the load also remembers the confirmed mapping.
+ * - u4-06: `POST …/pages/reread` and the page viewer (`PageRereadService`).
+ * - u4-04: `POST …/ai-read` (`ImportAiController`, `AiConsentService`) and
+ *   the live `ai_consent` of the run view.
+ * - u2-04: staging, decisions and the editable preview API
+ *   (`staging/`, `IMPORT_STAGING_PROVIDERS`); sources come through
+ *   `ImportIngestModule` (u1-03) and `ai_plan_enabled` from `ImportAiModule`.
+ * - u2-05: the load (`apply/`): queue `import-apply`, its runner and the
+ *   cross locks with the legacy jobs (`ImportApplyLockService`, exported for
+ *   the reconciler of u2-07). `ImportApplyQueueLauncher` replaces the
+ *   placeholder launcher of u2-04 (declared after the staging providers, so
+ *   it wins the token).
+ * - u2-07: state machine services. `ImportRunOutcomesService` is bound to
+ *   the post-move seam `ImportRunTransitionHooks` (bell to the author and
+ *   `import.run.finished`); `ImportRunControlService` cancels in every
+ *   status, closes a `partial` and creates the «Reintentar filas con error»
+ *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
+ *   loads, approvals past their life and expired drafts.
+ * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u3-13: the undo engine (`revert/`): preview, start, status and approval
+ *   request (`ImportRevertsController`), its job inside `import-apply`
+ *   (routed by name in `ImportApplyProcessor`, same locks), the recovery of
+ *   dead undos and the D-1 notice `import_undo_expiring` (worker crons).
+ * - u6-21: the result of every row and the count of a run (`outcomes/`),
+ *   written by the load and never purged with the staging.
+ * - u6-22: the initial stock of what the run creates and its entries
+ *   (`ImportStockEntryCheck`, `stock_entry` of the run view).
+ * - u6-01: the kept original (`archive/`): copied before «Importar», then
+ *   downloaded or deleted by `ImportSourceArchiveController`.
+ * - u5-05: the one history of the store (`history/`): imports plus the
+ *   legacy loads, read-only.
+ * - u5-10: the repeated file (`ImportDuplicateFileCheck`): `duplicate_of` of
+ *   the run view and the 409 of a file another open import already has.
+ * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
+ *   loads the «Cantidad» of a Products table. Products, customers, suppliers
+ *   and members register from `BulkImportModule`, which owns their writers.
+ * - u3-10: the opening balances target registers here; it stays deferred
+ *   (`IMPORT_DEFERRED_KINDS`) until O5.
+ * - u5-11: the Vex tools (`vex/`). The playbook `importar-datos.md` names them,
+ *   so the backend does not boot without this provider; they stay hidden until O5.
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -33,17 +159,96 @@ import { ImportTargetRegistry } from './registry/import-target-registry';
   imports: [
     ResponseModule,
     NotificationsModule,
-    BullModule.registerQueue({ name: IMPORT_ANALYZE_QUEUE }),
+    AiIngestModule,
+    ImportIngestModule,
+    ImportAiModule,
+    // Release of the kept originals (`ImportSourceArchiveService`, u6-01).
+    ImportCleanupModule,
+    // Writer of the stock target (`InventoryAdjustmentsService`).
+    InventoryAdjustmentsModule,
+    // Accounts of the initial stock (`AccountMappingService`, u6-22) and the
+    // journal writer, periods and mappings of the opening balances (u3-10).
+    AccountingModule,
+    BullModule.registerQueue(
+      { name: IMPORT_ANALYZE_QUEUE },
+      { name: IMPORT_ANALYZE_AI_QUEUE },
+      { name: IMPORT_APPLY_QUEUE },
+    ),
   ],
-  controllers: [ImportsController],
+  // `ImportHistoryController` goes first: `GET store/imports/history` must win
+  // over `GET store/imports/:public_id` (Express resolves in order).
+  controllers: [
+    ImportHistoryController,
+    ImportsController,
+    ImportReportsController,
+    ImportAiController,
+    ImportSplitController,
+    ImportSourceArchiveController,
+    ImportRowOutcomesController,
+    ImportRevertsController,
+  ],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,
     ImportRunLimitsService,
     ImportAnalyzeProcessor,
+    ImportAnalyzeAiProcessor,
     ImportProgressPublisher,
-    { provide: ImportAnalysisPipeline, useClass: ImportAnalysisStubPipeline },
+    ImportAnalysisRunWriter,
+    ImportRereadRescueService,
+    ImportAiLaneSlotsService,
+    ImportAiLaneDispatcher,
+    { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
+    ...IMPORT_CASCADE_PROVIDERS,
+    ...IMPORT_SOURCE_PROFILE_PROVIDERS,
+    ImportTableAnalysisService,
+    { provide: ImportCascadePort, useExisting: ImportCascadeService },
+    { provide: ImportStagingWriterPort, useExisting: ImportStagingWriterService },
+    { provide: ImportDecisionCardsPort, useExisting: ImportStagingDecisionsService },
+    { provide: ImportStoredSourcePort, useExisting: ImportIngestService },
+    { provide: ImportAnalysisAlertPort, useExisting: PlatformAlertService },
+    { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
+    AiConsentService,
+    PageRereadService,
+    { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
+    AiPauseService,
+    { provide: ImportAiReadPause, useExisting: AiPauseService },
+    ...IMPORT_STAGING_PROVIDERS,
+    ImportApplyRepository,
+    ImportApplyLockService,
+    ImportApplyRunner,
+    ImportApplyProcessor,
+    ...IMPORT_APPLY_PORT_PROVIDERS,
+    { provide: ImportApplyLauncher, useClass: ImportApplyQueueLauncher },
+    ImportRunOutcomesService,
+    { provide: ImportRunTransitionHooks, useExisting: ImportRunOutcomesService },
+    ImportRunControlService,
+    { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
+    ImportApplyReconciler,
+    ImportReportsService,
+    ...IMPORT_REVERT_PROVIDERS,
+    ImportRevertEngine,
+    ImportRevertService,
+    ImportRevertRunner,
+    ImportRevertRecovery,
+    ImportRowOutcomesService,
+    ImportStockEntryCheck,
+    ImportHistoryService,
+    ImportDuplicateFileCheck,
+    InventoryAdjustmentsImportTargetsRegistrar,
+    OpeningBalancesImportTargetsRegistrar,
+    ImportToolsRegistrar,
+    ImportSplitService,
+    { provide: ImportSplitStage, useExisting: ImportSplitService },
   ],
-  exports: [ImportTargetRegistry, ImportRunsService, ImportProgressPublisher],
+  exports: [
+    ImportTargetRegistry,
+    ImportRunsService,
+    ImportProgressPublisher,
+    ImportAiLaneDispatcher,
+    ...IMPORT_STAGING_EXPORTS,
+    ImportApplyLockService,
+    ImportRunControlService,
+  ],
 })
 export class ImportsModule {}
