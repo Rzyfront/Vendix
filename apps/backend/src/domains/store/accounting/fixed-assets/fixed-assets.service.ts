@@ -593,8 +593,8 @@ export class FixedAssetsService {
    * QUI-1401: a close that lands right after the depreciation is saved rejects
    * its journal entry, and nothing retries it. Running the month again, now
    * open, sends that entry back to the queue; the queue never duplicates it.
-   * A retired or disposed asset is left out: its disposal entry already
-   * settled the whole accumulated value.
+   * A disposed asset is left out: its disposal entry already settled the whole
+   * accumulated value. A retired one has no such entry, so it still counts.
    */
   private async retryRejectedEntries(
     organization_id: number | undefined,
@@ -608,7 +608,7 @@ export class FixedAssetsService {
           period_date,
           fixed_asset: {
             organization_id,
-            status: { in: ['active', 'fully_depreciated'] },
+            status: { not: 'disposed' },
             ...(store_id != null && { store_id }),
           },
         },

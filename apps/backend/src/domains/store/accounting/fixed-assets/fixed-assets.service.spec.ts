@@ -654,10 +654,10 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     expect(failures.retryFailedSources).toHaveBeenLastCalledWith(
       1, 'depreciation.period', [100], 'http:contabilidad/depreciar',
     );
-    // Only this store, and never a retired or disposed asset.
+    // Only this store, and never a disposed asset.
     expect(saved.mock.calls[1][0].where).toMatchObject({
       period_date: new Date(2027, 0, 1),
-      fixed_asset: { organization_id: 1, store_id: 2, status: { in: ['active', 'fully_depreciated'] } },
+      fixed_asset: { organization_id: 1, store_id: 2, status: { not: 'disposed' } },
     });
     expect(rows).toHaveLength(1);
     expect(events.emit).toHaveBeenCalledTimes(1);
