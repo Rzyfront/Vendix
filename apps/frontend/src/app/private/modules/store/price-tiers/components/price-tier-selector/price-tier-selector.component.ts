@@ -161,7 +161,7 @@ import { describePriceTierRule } from '../../utils/price-tier-rule.util';
       .tier-chip__pkg {
         font-size: 9px;
         color: color-mix(in srgb, var(--color-primary) 80%, var(--color-text-primary));
-        background: rgba(255, 255, 255, 0.4);
+        background: var(--dark-paper-soft, rgba(255, 255, 255, 0.4));
         padding: 0 4px;
         border-radius: 4px;
       }

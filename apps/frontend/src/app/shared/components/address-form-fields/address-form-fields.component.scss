@@ -76,7 +76,7 @@
   border-radius: 0.625rem;
   background: rgba(234, 179, 8, 0.12);
   border: 1px solid rgba(234, 179, 8, 0.35);
-  color: #92400e;
+  color: var(--dark-ink-warning, #92400e);
   font-size: 0.85rem;
   line-height: 1.25rem;
 }
@@ -180,7 +180,7 @@
 }
 
 .precision-badge--warning {
-  color: #92400e;
+  color: var(--dark-ink-warning, #92400e);
 }
 
 .precision-badge app-icon {

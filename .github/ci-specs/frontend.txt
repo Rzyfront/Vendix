@@ -54,6 +54,7 @@
 **/core/services/route-manager.service.title.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
+**/core/services/theme.service.dark-fields.spec.ts
 **/core/services/theme.service.readable-tones.spec.ts
 **/core/services/ui-scale.mobile.spec.ts
 **/core/services/ui-scale.service.spec.ts
@@ -351,6 +352,8 @@
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
 **/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts
+**/payment-center/interfaces/bank-guide.interface.spec.ts
+**/payment-center/pages/bank-guide-page/bank-guide-page.component.spec.ts
 **/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
@@ -458,9 +461,11 @@
 **/private/layouts/store-admin/store-admin-tools-menu.spec.ts
 **/private/modules/organization/dashboard/dashboard.component.spec.ts
 **/production-day-list/production-day-list.component.spec.ts
+**/products/bulk-edit/bulk-catalog-options.spec.ts
 **/products/bulk-edit/bulk-editable-fields.constant.spec.ts
 **/products/bulk-edit/bulk-selection-panel.categories.spec.ts
 **/products/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
+**/products/components/product-assignment-modal/product-assignment-modal.component.spec.ts
 **/products/components/product-list/product-list.component.spec.ts
 **/products/components/product-reservations/product-reservations.component.spec.ts
 **/products/components/sale-unit-section/*.spec.ts
@@ -661,6 +666,7 @@
 **/shared/components/module-card/module-card.component.spec.ts
 **/shared/components/multi-selector/multi-selector.search.spec.ts
 **/shared/components/my-profile/*.spec.ts
+**/shared/components/notifications-dropdown/notifications-dropdown.component.spec.ts
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts

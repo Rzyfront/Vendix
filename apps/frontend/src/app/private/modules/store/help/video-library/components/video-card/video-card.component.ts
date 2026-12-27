@@ -47,10 +47,10 @@ import { Video } from '../../models/video.model';
               <app-icon name="share-2" [size]="13"></app-icon>
             </button>
           </div>
-          <span class="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
+          <span class="text-[11px] text-neutral-500 dark:text-neutral-300 mt-0.5 truncate">
             {{ video().category.name }}
           </span>
-          <div class="flex items-center gap-1.5 text-[11px] text-neutral-400 dark:text-neutral-500 mt-0.5">
+          <div class="flex items-center gap-1.5 text-[11px] text-neutral-400 mt-0.5">
             <span>{{ formattedViews() }}</span>
             <span>•</span>
             <span>{{ relativeDate() }}</span>
@@ -120,7 +120,7 @@ import { Video } from '../../models/video.model';
             </div>
 
             <!-- Category & Module -->
-            <div class="flex items-center gap-1.5 mt-1 text-xs text-neutral-500 dark:text-neutral-400 truncate">
+            <div class="flex items-center gap-1.5 mt-1 text-xs text-neutral-500 dark:text-neutral-300 truncate">
               <span class="font-medium truncate">{{ video().category.name }}</span>
               @if (video().module) {
                 <span>•</span>
@@ -131,7 +131,7 @@ import { Video } from '../../models/video.model';
             </div>
 
             <!-- Views and Date -->
-            <div class="flex items-center gap-1.5 text-xs text-neutral-400 dark:text-neutral-500 mt-1">
+            <div class="flex items-center gap-1.5 text-xs text-neutral-400 mt-1">
               <span>{{ formattedViews() }}</span>
               <span>•</span>
               <span>{{ relativeDate() }}</span>

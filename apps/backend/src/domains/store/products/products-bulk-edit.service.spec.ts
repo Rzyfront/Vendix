@@ -51,6 +51,7 @@ const MOCKED_MODELS = [
   // (estos últimos vigilados: los umbrales de reposición NO los escriben).
   'kds',
   'units_of_measure',
+  'product_sale_uoms',
   'inventory_movements',
 ] as const;
 
@@ -175,6 +176,7 @@ describe('ProductsBulkEditService', () => {
   let eventEmitter: { emit: jest.Mock };
   let autoEntryService: { validateProductAccountCodes: jest.Mock };
   let productsService: {
+    rehearseConfigUpdate: jest.Mock;
     update: jest.Mock;
     remove: jest.Mock;
     getArchiveWriteOffPlansByIds: jest.Mock;
@@ -187,6 +189,10 @@ describe('ProductsBulkEditService', () => {
       validateProductAccountCodes: jest.fn().mockResolvedValue(undefined),
     };
     productsService = {
+      rehearseConfigUpdate: jest.fn(async (_product, payload) => ({
+        payload,
+        converts_stock: false,
+      })),
       update: jest.fn(),
       remove: jest.fn(),
       // D.6 — el preview y el archivado masivo consultan a `ProductsService`
@@ -494,7 +500,7 @@ describe('ProductsBulkEditService', () => {
       );
 
       expect(result.items[0].status).toBe('warning');
-      expect(result.items[0].message).toContain('Insumo puro');
+      expect(result.items[0].message).toContain('Insumo que no se vende');
       // Las neutralizaciones del sanitizer son cambios reales: deben verse.
       const diffByField = new Map(
         result.items[0].changes.map((change) => [change.field, change]),
@@ -1882,6 +1888,51 @@ describe('ProductsBulkEditService', () => {
       });
       const props = (await validate(bad)).map((e) => e.property);
       expect(props).toEqual(expect.arrayContaining(['service_duration_minutes', 'service_duration_unit']));
+    });
+
+    // QUI-1410 — la vista previa ensaya la fila con las reglas de `update()`.
+    it('anuncia lo que `update()` guardaría y el motivo exacto si lo rechazaría', async () => {
+      prisma.products.findMany.mockResolvedValue([
+        makeProduct({ id: 1, product_type: ProductType.SERVICE }),
+        makeProduct({ id: 2 }),
+      ]);
+      productsService.rehearseConfigUpdate.mockImplementation(
+        async (product, payload) => {
+          if (product.id === 2) {
+            throw new VendixHttpException(
+              ErrorCodes.PROD_VALIDATE_001,
+              'Solo los productos de tipo servicio pueden requerir una estación',
+            );
+          }
+          return {
+            payload: { ...payload, booking_mode: 'free_booking' },
+            converts_stock: false,
+          };
+        },
+      );
+      const result = await service.preview(
+        makeDto([1, 2], { requires_station: true }),
+      );
+      expect(result.items[0].status).toBe('ok');
+      expect(result.items[0].changes.map((c) => c.field)).toEqual([
+        'booking_mode',
+        'requires_station',
+      ]);
+      expect(result.items[1]).toMatchObject({
+        status: 'error',
+        message:
+          'Solo los productos de tipo servicio pueden requerir una estación',
+      });
+    });
+
+    it('avisa que un producto que pasa a Insumo deja de venderse', async () => {
+      prisma.products.findMany.mockResolvedValue([makeProduct()]);
+      const result = await service.preview(
+        makeDto([1], { usage_nature: 'supply' }),
+      );
+      expect(result.items[0].status).toBe('warning');
+      expect(result.items[0].message).toContain('deja de venderse');
+      expect(productsService.rehearseConfigUpdate).toHaveBeenCalledTimes(1);
     });
 
     it('rechaza purchase_to_stock_factor 0', async () => {

@@ -287,13 +287,13 @@ export class PosFiscalStatusComponent {
   readonly containerClass = computed(() => {
     switch (this.state()) {
       case 'issued':
-        return 'bg-green-50 border-green-200 dark:bg-green-500/10 dark:border-green-500/30';
+        return 'bg-green-50 border-green-200';
       case 'pending':
-        return 'bg-amber-50 border-amber-200 dark:bg-amber-500/10 dark:border-amber-500/30';
+        return 'bg-amber-50 border-amber-200';
       case 'contingency':
-        return 'bg-blue-50 border-blue-200 dark:bg-blue-500/10 dark:border-blue-500/30';
+        return 'bg-blue-50 border-blue-200';
       case 'failed':
-        return 'bg-red-50 border-red-200 dark:bg-red-500/10 dark:border-red-500/30';
+        return 'bg-red-50 border-red-200';
       default:
         return 'bg-gray-50 border-gray-200';
     }
@@ -302,13 +302,13 @@ export class PosFiscalStatusComponent {
   readonly iconClass = computed(() => {
     switch (this.state()) {
       case 'issued':
-        return 'text-green-600 dark:text-green-400';
+        return 'text-green-600';
       case 'pending':
-        return 'text-amber-600 dark:text-amber-400';
+        return 'text-amber-600';
       case 'contingency':
-        return 'text-blue-600 dark:text-blue-400';
+        return 'text-blue-600';
       case 'failed':
-        return 'text-red-600 dark:text-red-400';
+        return 'text-red-600';
       default:
         return 'text-gray-500';
     }
@@ -319,13 +319,13 @@ export class PosFiscalStatusComponent {
   readonly messageClass = computed(() => {
     switch (this.state()) {
       case 'issued':
-        return 'text-green-700/90 dark:text-green-300/90';
+        return 'text-green-700/90';
       case 'pending':
-        return 'text-amber-700/90 dark:text-amber-300/90';
+        return 'text-amber-700/90';
       case 'contingency':
-        return 'text-blue-700/90 dark:text-blue-300/90';
+        return 'text-blue-700/90';
       case 'failed':
-        return 'text-red-700/90 dark:text-red-300/90';
+        return 'text-red-700/90';
       default:
         return 'text-gray-600';
     }
@@ -334,9 +334,9 @@ export class PosFiscalStatusComponent {
   readonly actionClass = computed(() => {
     switch (this.state()) {
       case 'failed':
-        return 'bg-red-100 text-red-700 hover:bg-red-200 dark:bg-red-500/20 dark:text-red-300';
+        return 'bg-red-100 text-red-700 hover:bg-red-200';
       default:
-        return 'bg-amber-100 text-amber-700 hover:bg-amber-200 dark:bg-amber-500/20 dark:text-amber-300';
+        return 'bg-amber-100 text-amber-700 hover:bg-amber-200';
     }
   });
 

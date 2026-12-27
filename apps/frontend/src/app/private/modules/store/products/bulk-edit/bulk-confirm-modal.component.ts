@@ -69,6 +69,7 @@ import {
   findBulkEditableField,
 } from './bulk-editable-fields.constant';
 import type {
+  BulkEditFieldDiff,
   BulkEditItemStatus,
   BulkEditPreviewItem,
   BulkEditPreviewResult,
@@ -88,6 +89,11 @@ export type BulkConfirmStage =
   | 'preview-failed'
   | 'applying'
   | 'done';
+
+/** Fila aplicable sin diferencias ni avisos. */
+function isUnchanged(item: BulkEditPreviewItem): boolean {
+  return item.status === 'ok' && item.changes.length === 0;
+}
 
 @Component({
   selector: 'app-bulk-confirm-modal',
@@ -111,6 +117,11 @@ export class BulkConfirmModalComponent {
   readonly resolveName = input<ProductNameResolver | undefined>(undefined);
   /** Estaciones KDS (value = id) para mostrar el nombre en vez del id. */
   readonly kdsOptions = input<readonly SelectorOption[]>([]);
+
+  /** Nombres de los valores que el diff trae como id o código, por campo. */
+  readonly valueLabels = input<
+    Readonly<Record<string, readonly SelectorOption[]>>
+  >({});
 
   /** La edición terminó (con o sin fallos). La página recarga el listado. */
   readonly applied = output<BulkEditResult>();
@@ -140,6 +151,11 @@ export class BulkConfirmModalComponent {
     }
     return preview.ok + preview.warnings;
   });
+
+  /** Ya tenían el valor pedido: se envían, pero nada cambia en ellos. */
+  readonly unchangedCount = computed<number>(
+    () => (this.previewResult()?.items ?? []).filter(isUnchanged).length,
+  );
 
   readonly canConfirm = computed<boolean>(
     () => this.stage() === 'ready' && this.applicableCount() > 0,
@@ -193,6 +209,22 @@ export class BulkConfirmModalComponent {
         this.describeValue(field, value);
     },
   );
+
+  /** Un lado del diff. Costo y precio se leen por la unidad en que se vende. */
+  readonly formatDiff = computed<
+    (diff: BulkEditFieldDiff, side: 'current' | 'next') => string
+  >(() => {
+    const formatValue = this.formatValue();
+    return (diff, side) => {
+      const money = diff.per_unit?.[side];
+      if (!money || money.amount === null) {
+        return formatValue(diff.field, diff[side]);
+      }
+      // El costo de un gramo suele tener centavos: no se redondean.
+      const decimals = Number.isInteger(money.amount) ? undefined : 2;
+      return `${this.currencyFormat.format(money.amount, decimals)} por ${money.unit}`;
+    };
+  });
 
   constructor() {
     // Al abrirse, dispara el dry-run. Al cerrarse, borra TODO: `app-modal`
@@ -271,6 +303,12 @@ export class BulkConfirmModalComponent {
     if (key === 'service_duration_unit') {
       return 'Unidad de la duración';
     }
+    if (key === 'sale_uoms') {
+      return 'Se vende por';
+    }
+    if (key === 'price_unit_quantity') {
+      return 'Unidades de inventario que cubre el precio';
+    }
     return (
       findBulkEditableField(key as BulkEditableFieldKey)?.label ?? key
     );
@@ -286,10 +324,10 @@ export class BulkConfirmModalComponent {
     return describeBulkFailure(code, message);
   }
 
-  statusLabel(status: BulkEditItemStatus): string {
-    switch (status) {
+  statusLabel(item: BulkEditPreviewItem): string {
+    switch (item.status) {
       case 'ok':
-        return 'Se aplicará';
+        return isUnchanged(item) ? 'Ya estaba así' : 'Se aplicará';
       case 'warning':
         return 'Se aplicará con ajustes';
       default:
@@ -376,9 +414,25 @@ export class BulkConfirmModalComponent {
       return 'Sin marca';
     }
 
-    if (value === null || value === undefined || value === '') {
-      return '—';
+    // QUI-1410 — unidades de venta: la principal va primero.
+    if (field === 'sale_uoms' && Array.isArray(value)) {
+      return value.length
+        ? (value as { name: string; is_principal?: boolean }[])
+            .map((uom) =>
+              uom.is_principal && value.length > 1
+                ? `${uom.name} (principal)`
+                : uom.name,
+            )
+            .join(', ')
+        : 'Pieza / unidad';
     }
+    if (value === null || value === undefined || value === '') {
+      return NULL_VALUE_LABELS[field] ?? '—';
+    }
+    const named = this.valueLabels()[field]?.find(
+      (option) => String(option.value) === String(value),
+    );
+    if (named) return named.label;
     if (typeof value === 'boolean') {
       return value ? 'Sí' : 'No';
     }
@@ -437,6 +491,21 @@ export class BulkConfirmModalComponent {
     return `${String(value)}${suffix}`;
   }
 }
+
+/** Qué significa «vacío» en cada campo de QUI-1410. */
+const NULL_VALUE_LABELS: Readonly<Record<string, string>> = {
+  sale_uoms: 'No se vende',
+  fiscal_category_code: 'Sin categoría fiscal',
+  production_site: 'Sin definir',
+  production_plant_id: 'Planta principal',
+  rental_pricing_mode: 'No es un alquiler',
+  booking_slot_capacity: 'Sin límite',
+  plan_min_pax: 'Sin mínimo',
+  plan_max_pax: 'Sin máximo',
+  purchase_to_stock_factor: 'Sin conversión',
+  stock_uom_id: 'Por pieza',
+  purchase_uom_id: 'Sin unidad de compra',
+};
 
 /**
  * Códigos que el backend reutiliza para reglas distintas: el texto curado de

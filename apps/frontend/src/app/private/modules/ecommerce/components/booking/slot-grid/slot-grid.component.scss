@@ -117,10 +117,10 @@
   &:hover {
     transform: scale(1.03);
     background: var(--color-success, #10b981);
-    color: white;
+    color: var(--dark-on-fill, white);
 
     .slot__cupo {
-      color: white;
+      color: var(--dark-on-fill, white);
     }
   }
 }
@@ -140,12 +140,12 @@
 
 .slot--selected {
   background: var(--color-success, #10b981);
-  color: white;
+  color: var(--dark-on-fill, white);
   border-color: var(--color-success, #10b981);
   box-shadow: 0 0 0 3px var(--color-success-alpha, rgba(16, 185, 129, 0.25));
 
   .slot__cupo {
-    color: white;
+    color: var(--dark-on-fill, white);
   }
 
   &:hover {

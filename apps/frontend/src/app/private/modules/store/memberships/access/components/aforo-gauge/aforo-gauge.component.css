@@ -51,7 +51,7 @@
   flex: 0 0 auto;
   padding: 0.25rem 0.5625rem;
   border-radius: 999px;
-  color: #16a34a;
+  color: var(--dark-ink-success, #16a34a);
   background: rgba(22, 163, 74, 0.12);
   border: 1px solid rgba(22, 163, 74, 0.28);
   font-size: 0.625rem;
@@ -217,7 +217,7 @@
 }
 
 .ag-status-title--full {
-  color: #dc2626;
+  color: var(--dark-ink-error, #dc2626);
 }
 
 .ag-status-title--muted {

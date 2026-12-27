@@ -29,11 +29,11 @@ h1 {
   font-size: 1.75rem;
   font-weight: 700;
   margin: 0 0 0.5rem;
-  color: #0f172a;
+  color: var(--dark-ink, #0f172a);
 }
 
 .lead {
-  color: #475569;
+  color: var(--dark-ink-soft, #475569);
   font-size: 1rem;
   margin: 0 0 1.5rem;
   line-height: 1.5;
@@ -50,7 +50,7 @@ h1 {
 .ticket-label {
   display: block;
   font-size: 0.85rem;
-  color: #64748b;
+  color: var(--dark-ink-soft, #64748b);
   margin-bottom: 0.5rem;
 }
 
@@ -65,7 +65,7 @@ h1 {
   font-family: 'SF Mono', Menlo, Consolas, monospace;
   font-size: 1.25rem;
   font-weight: 700;
-  color: #4f46e5;
+  color: var(--dark-ink-tint, #4f46e5);
   background: var(--color-indigo-50, #eef2ff);
   padding: 0.5rem 1rem;
   border-radius: 8px;
@@ -78,7 +78,7 @@ h1 {
   border-radius: 8px;
   padding: 0.5rem;
   cursor: pointer;
-  color: #475569;
+  color: var(--dark-ink-soft, #475569);
   display: inline-flex;
   align-items: center;
 
@@ -91,7 +91,7 @@ h1 {
 .ticket-hint {
   margin: 0.75rem 0 0;
   font-size: 0.85rem;
-  color: #64748b;
+  color: var(--dark-ink-soft, #64748b);
 }
 
 .actions {
@@ -106,7 +106,7 @@ h1 {
   // Matches the store-admin PQR modal CTA + the public submit
   // button: same green-600 (#16a34a) so the three CTAs read as
   // one brand action.
-  background: #16a34a;
+  background: var(--dark-fill-success, #16a34a);
   color: #ffffff;
   padding: 0.75rem 1.5rem;
   border-radius: 8px;
@@ -127,7 +127,7 @@ h1 {
 
 .ghost-btn {
   background: transparent;
-  color: #475569;
+  color: var(--dark-ink-soft, #475569);
   padding: 0.75rem 1.5rem;
   border-radius: 8px;
   font-weight: 500;
@@ -147,7 +147,7 @@ h1 {
 
 .legal-note {
   margin: 0;
-  color: #94a3b8;
+  color: var(--dark-ink-soft, #94a3b8);
   font-size: 0.75rem;
   line-height: 1.4;
 }

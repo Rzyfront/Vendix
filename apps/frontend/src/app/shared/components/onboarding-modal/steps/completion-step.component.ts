@@ -312,7 +312,7 @@ import { IconComponent } from '../../icon/icon.component';
       }
 
       .next-step-card.purple .next-step-icon app-icon {
-        color: #8b5cf6;
+        color: color-mix(in srgb, #8b5cf6 var(--dark-ink-share, 100%), var(--color-text-primary));
       }
 
       .next-step-icon {

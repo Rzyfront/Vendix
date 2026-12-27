@@ -75,6 +75,16 @@ const EMPTY_SUMMARY: ProductionDaySummaryCounts = { waiting: 0, in_progress: 0, 
           font-weight: 700;
           margin-bottom: 0.75rem;
         }
+        /* Con el tema oscuro el papel sigue blanco y la letra, negra. */
+        html[data-theme='dark']:has(body.${PRINT_BODY_CLASS}),
+        html[data-theme='dark'] body.${PRINT_BODY_CLASS} {
+          background: #fff !important;
+        }
+        html[data-theme='dark'] body.${PRINT_BODY_CLASS} .ps-print-area,
+        html[data-theme='dark'] body.${PRINT_BODY_CLASS} .ps-print-area * {
+          color: #000 !important;
+          border-color: #999 !important;
+        }
       }
     `,
   ],

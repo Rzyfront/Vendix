@@ -550,6 +550,7 @@ import {
       .ai-compare__tag--right {
         right: 0.75rem;
         background: color-mix(in oklab, var(--color-primary) 85%, black);
+        color: var(--dark-on-primary, white);
       }
 
       .ai-compare__range {

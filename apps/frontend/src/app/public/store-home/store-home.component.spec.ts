@@ -4,6 +4,7 @@ import { By } from '@angular/platform-browser';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { TenantFacade } from '../../core/store';
+import { ColorUtils } from '../../core/utils/color.utils';
 import type { DomainConfig } from '../../core/models/domain-config.interface';
 import { StoreHomeComponent } from './store-home.component';
 import { StoreHomeViewComponent } from './store-home-view.component';
@@ -21,6 +22,15 @@ const home = (over: Partial<StoreHomePublic> = {}): StoreHomePublic => ({
   footer: { text: 'Hecho con Vendix', site_url: 'https://vendix.online' },
   ...over,
 });
+
+/** Color ya resuelto: el lienzo convierte `color-mix()`, que el estilo computado deja como `color(srgb …)`. */
+const hexOf = (color: string): string => {
+  const canvas = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+  canvas.fillStyle = color;
+  canvas.fillRect(0, 0, 1, 1);
+  const [r, g, b] = Array.from(canvas.getImageData(0, 0, 1, 1).data);
+  return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+};
 
 describe('StoreHomeComponent (apps-module Fase 5)', () => {
   let fixture: ComponentFixture<StoreHomeComponent>;
@@ -83,7 +93,9 @@ describe('StoreHomeComponent (apps-module Fase 5)', () => {
     expect(el.querySelector<HTMLImageElement>('[data-testid="store-home-logo"]')?.getAttribute('src')).toBe(
       'vlogomono.png',
     );
-    expect((fixture.debugElement.query(By.directive(StoreHomeViewComponent)).componentInstance as StoreHomeViewComponent).heroBackground()).toBe('var(--color-primary)');
+    expect((fixture.debugElement.query(By.directive(StoreHomeViewComponent)).componentInstance as StoreHomeViewComponent).heroBackground()).toBe(
+      'color-mix(in srgb, var(--color-primary) var(--dark-fill-share, 100%), #0f172a)',
+    );
   });
 
   it('si la portada no se puede leer usa la marca que trae el dominio', async () => {
@@ -106,7 +118,38 @@ describe('StoreHomeComponent (apps-module Fase 5)', () => {
       }),
     );
 
-    expect((fixture.debugElement.query(By.directive(StoreHomeViewComponent)).componentInstance as StoreHomeViewComponent).heroBackground()).toBe('linear-gradient(135deg, #112233, #445566)');
+    expect((fixture.debugElement.query(By.directive(StoreHomeViewComponent)).componentInstance as StoreHomeViewComponent).heroBackground()).toBe(
+      'linear-gradient(135deg, color-mix(in srgb, #112233 var(--dark-fill-share, 100%), #0f172a), color-mix(in srgb, #445566 var(--dark-fill-share, 100%), #0f172a))',
+    );
+  });
+
+  describe('letra de «Ingresar a la plataforma» sobre la marca guardada (QUI-1414)', () => {
+    const root = document.documentElement;
+    let mode: string | null;
+    beforeEach(() => (mode = root.getAttribute('data-theme')));
+    afterEach(() => (mode === null ? root.removeAttribute('data-theme') : root.setAttribute('data-theme', mode)));
+
+    for (const brand of ['#1E3A8A', '#7F1D1D', '#111827', '#7C3AED', '#2563EB', '#DC2626', '#2ECC71']) {
+      it(`se lee en oscuro y sigue blanca en claro: ${brand}`, async () => {
+        const el = await render(
+          home({
+            branding: { name: 'Roku', logo_url: null, primary_color: brand, secondary_color: null, accent_color: null },
+            page: { schema_version: 1, hero: { title: 'Bienvenido' }, blocks: [] },
+          }),
+        );
+        const button = el.querySelector('[data-testid="store-home-login"]') as HTMLElement;
+        // El estilo se lee en el mismo turno en que cambia el tema.
+        button.style.transition = 'none';
+
+        root.setAttribute('data-theme', 'dark');
+        const style = getComputedStyle(button);
+        expect(hexOf(style.backgroundColor)).toBe(brand.toLowerCase());
+        expect(ColorUtils.contrastRatio(hexOf(style.color), brand)).toBeGreaterThanOrEqual(4.5);
+
+        root.setAttribute('data-theme', 'light');
+        expect(hexOf(getComputedStyle(button).color)).toBe('#ffffff');
+      });
+    }
   });
 
   it('sin página propia no hay portada propia ni tarjetas de apps (DOM de siempre)', async () => {
