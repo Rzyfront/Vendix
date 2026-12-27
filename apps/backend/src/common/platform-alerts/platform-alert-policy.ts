@@ -48,6 +48,23 @@ export const CRITICAL_ROUTE_AREAS: ReadonlyArray<{
   },
 ];
 
+/**
+ * QUI-1439 — acciones con la persona (y su cliente) esperando: vender, cobrar,
+ * cancelar, cocina, mesas y caja. Ninguna debe pasar de 3 s. Quedan fuera los
+ * trabajos largos que cuelgan de las mismas rutas (compras, masivos, IA, voz,
+ * archivos y pasarelas externas), que siguen con el umbral general. La compra en
+ * línea también: puede esperar al servicio de mapas para cobrar el envío.
+ */
+const OPERATION_ROUTE =
+  /^\/store\/(orders|scheduled-orders|payments|payment-center|cash-registers|table-sessions|tables|kitchen-fire|kds|kds-sessions)(\/|$)/;
+const LONG_JOB_SEGMENT =
+  /\/(purchase-orders|bulk[\w-]*|voice|ai[\w-]*|import[\w-]*|export[\w-]*|stream|wompi|receipt|scan[\w-]*)(\/|$)/;
+
+export function isOperationRoute(route: string): boolean {
+  const path = stripApiPrefix(route);
+  return OPERATION_ROUTE.test(path) && !LONG_JOB_SEGMENT.test(path);
+}
+
 /** Colas cuyo job fallido o colgado es grave (por nombre de cola). */
 export const CRITICAL_QUEUE_PATTERN =
   /payment|billing|subscription|dian|invoice|document-reception|accounting|commission|bulk/i;
@@ -170,6 +187,8 @@ export interface MonitorConfig {
   enabled: boolean;
   envLabel: string;
   slowRequestMs: number;
+  /** Umbral de las acciones de {@link isOperationRoute}. */
+  slowOperationMs: number;
   slowRequestIgnore: string[];
   resolveAfterMinutes: number;
   escalateAfter: number;
@@ -201,6 +220,7 @@ export function readMonitorConfig(config: ConfigReader): MonitorConfig {
       String(config.get('NODE_ENV') ?? '').trim() ||
       'sin entorno',
     slowRequestMs: positiveInt(config.get('MONITOR_SLOW_REQUEST_MS'), 10_000),
+    slowOperationMs: positiveInt(config.get('MONITOR_SLOW_OPERATION_MS'), 3_000),
     slowRequestIgnore: String(config.get('MONITOR_SLOW_REQUEST_IGNORE') ?? '')
       .split(',')
       .map((p) => p.trim())

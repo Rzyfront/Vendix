@@ -133,7 +133,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
         height: 18px;
         padding: 0 4px;
         background: var(--color-destructive, #ef4444);
-        color: white;
+        color: var(--dark-on-fill, white);
         font-size: 10px;
         font-weight: 700;
         border-radius: 9px;
@@ -260,7 +260,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/c
 
       .receive-btn {
         background: var(--color-success, #22c55e);
-        color: white;
+        color: var(--dark-on-fill, white);
       }
 
       .receive-btn:hover:not(:disabled) {

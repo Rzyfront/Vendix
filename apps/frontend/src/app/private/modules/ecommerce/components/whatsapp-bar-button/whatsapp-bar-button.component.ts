@@ -49,7 +49,7 @@ import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component'
         --wa-green: #25d366;
         --wa-green-hover: #1da851;
         --wa-green-shadow: rgba(37, 211, 102, 0.25);
-        --wa-on-green: #fff;
+        --wa-on-green: var(--dark-on-fill, #fff);
       }
 
       .wa-bar-button {

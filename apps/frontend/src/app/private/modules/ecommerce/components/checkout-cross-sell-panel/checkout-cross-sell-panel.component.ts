@@ -193,7 +193,7 @@ import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
     `
       :host {
         /* Todo sale de la paleta de la tienda (primario, secundario y acento). */
-        --cs-on-primary: var(--color-text-on-primary, #fff);
+        --cs-on-primary: var(--dark-on-primary, var(--color-text-on-primary, #fff));
         --cs-on-secondary: var(--color-text-on-secondary, #fff);
         --cs-heart: color-mix(in srgb, var(--color-primary) 80%, var(--color-text-primary));
         --cs-ink: var(--color-text-primary);
@@ -257,7 +257,7 @@ import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
       /* Letra clara u oscura según la luminosidad del color de la tienda: por encima de 0.66 el blanco baja de 3.5:1. */
       @supports (color: oklch(from red clamp(0.2, (0.66 - l) * 1000, 1) 0 0)) {
         :host {
-          --cs-on-primary: oklch(from var(--color-primary) clamp(0.2, (0.66 - l) * 1000, 1) 0 0);
+          --cs-on-primary: var(--dark-on-primary, oklch(from var(--color-primary) clamp(0.2, (0.66 - l) * 1000, 1) 0 0));
           --cs-on-secondary: oklch(from var(--color-secondary) clamp(0.2, (0.66 - l) * 1000, 1) 0 0);
         }
       }

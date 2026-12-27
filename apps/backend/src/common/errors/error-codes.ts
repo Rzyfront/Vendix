@@ -778,6 +778,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esa impresión ya cambió de estado. Actualiza y vuelve a intentar.',
   },
+  VENDIX_PRINT_SHEET_INVALID_001: {
+    code: 'VENDIX_PRINT_SHEET_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',

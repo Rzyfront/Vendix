@@ -285,7 +285,7 @@ import { HelpArticle } from '../../../private/modules/store/help/models/help-art
       padding: 2px 8px;
       border-radius: 12px;
       background: rgba(59, 130, 246, 0.1);
-      color: #3b82f6;
+      color: var(--dark-ink-info, #3b82f6);
       white-space: nowrap;
     }
 

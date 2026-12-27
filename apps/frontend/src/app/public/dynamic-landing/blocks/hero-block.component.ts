@@ -76,7 +76,7 @@ const MAX_HERO_IMAGES = 6;
             class="hero-btn-secondary inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-full bg-white/90 text-slate-700 font-semibold border border-slate-200/90 shadow-xs hover:bg-slate-50 hover:border-slate-300 transition-all duration-200 cursor-pointer"
             (click)="secondaryCtaClick.emit()"
           >
-            <app-icon name="headphones" [size]="17" [color]="'var(--crm-primary, #2563eb)'" />
+            <app-icon name="headphones" [size]="17" [color]="'color-mix(in srgb, var(--crm-primary, #2563eb) var(--dark-ink-share, 100%), var(--color-text-primary))'" />
             <span>{{ secondaryCtaLabel() }}</span>
           </button>
         </div>
@@ -108,21 +108,21 @@ const MAX_HERO_IMAGES = 6;
         <div class="hero-trust-bar grid grid-cols-1 sm:grid-cols-3 gap-4 pt-6 border-t border-slate-200/60 max-w-3xl mx-auto">
           <div class="trust-item flex items-center justify-center gap-2.5 text-xs sm:text-sm font-medium text-slate-600">
             <div class="trust-icon-box p-1.5 rounded-lg bg-emerald-50 text-emerald-600">
-              <app-icon name="shield-check" [size]="16" color="#059669" />
+              <app-icon name="shield-check" [size]="16" color="color-mix(in srgb, #059669 var(--dark-ink-share, 100%), var(--color-text-primary))" />
             </div>
             <span>Garantía & Confianza</span>
           </div>
 
           <div class="trust-item flex items-center justify-center gap-2.5 text-xs sm:text-sm font-medium text-slate-600">
             <div class="trust-icon-box p-1.5 rounded-lg bg-blue-50 text-blue-600">
-              <app-icon name="truck" [size]="16" color="#2563eb" />
+              <app-icon name="truck" [size]="16" color="color-mix(in srgb, #2563eb var(--dark-ink-share, 100%), var(--color-text-primary))" />
             </div>
             <span>Envíos y Retiro Local</span>
           </div>
 
           <div class="trust-item flex items-center justify-center gap-2.5 text-xs sm:text-sm font-medium text-slate-600">
             <div class="trust-icon-box p-1.5 rounded-lg bg-amber-50 text-amber-600">
-              <app-icon name="star" [size]="16" color="#d97706" />
+              <app-icon name="star" [size]="16" color="color-mix(in srgb, #d97706 var(--dark-ink-share, 100%), var(--color-text-primary))" />
             </div>
             <span>Atención Especializada</span>
           </div>
@@ -157,7 +157,7 @@ const MAX_HERO_IMAGES = 6;
         pointer-events: none;
       }
       .hero-badge-wrapper {
-        background: rgba(255, 255, 255, 0.9);
+        background: var(--dark-on-strong, rgba(255, 255, 255, 0.9));
         backdrop-filter: blur(8px);
         border: 1px solid rgba(37, 99, 235, 0.2);
         color: var(--crm-primary, #2563eb);

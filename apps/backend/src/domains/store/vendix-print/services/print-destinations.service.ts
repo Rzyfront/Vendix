@@ -10,7 +10,7 @@ import {
   parseKitchenStationDocumentId,
 } from '../../kitchen-fire/kitchen-station-document.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
-import { DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
+import { DirectPrintFormat, KITCHEN_FORMAT, LOCAL_DOCUMENT_FORMAT, POS_FORMATS } from '../vendix-print.constants';
 import { pickPrintRoute } from '../utils/print-routing.util';
 import { ActivePrintRoute, PrintRoutesService, USABLE_PRINTER } from './print-routes.service';
 
@@ -37,6 +37,13 @@ export interface PrintRequest {
   document_id: string;
   trigger: 'auto' | 'manual';
   cash_register_id?: number;
+}
+
+interface PrintStation {
+  id: number;
+  name: string;
+  is_active: boolean;
+  is_default: boolean;
 }
 
 const targetOf = (route: ActivePrintRoute | null): PrintTarget | null =>
@@ -73,7 +80,20 @@ export class PrintDestinationsService {
     if (routes.length === 0) return [];
     return request.format_type === KITCHEN_FORMAT
       ? this.kitchen(request, routes)
-      : [await this.pos(request, routes)];
+      : [await this.document(request, routes)];
+  }
+
+  /**
+   * Impresora de una hoja que arma la pantalla: la de tickets de la caja que cobró
+   * esa orden o, si no hay, de la que tiene abierta quien imprime.
+   */
+  async resolveLocal(
+    orderId: number | null,
+  ): Promise<{ cash_register_id: number | null; target: PrintTarget | null }> {
+    const routes = await this.routes.activeRoutes(LOCAL_DOCUMENT_FORMAT);
+    if (routes.length === 0) return { cash_register_id: null, target: null };
+    const cash_register_id = await this.cashRegisterOf(undefined, orderId);
+    return { cash_register_id, target: targetOf(pickPrintRoute(routes, { cash_register_id })) };
   }
 
   // ------------------------------------------------------------------ comandas
@@ -119,10 +139,10 @@ export class PrintDestinationsService {
                 select: { items: ITEMS },
               })
             ).flatMap((t) => t.items);
-      const stations = new Set<number>(
+      const pending = new Set<number>(
         items.filter(isLive).map((i) => kitchenItemStationId(i, ticket.kds_id)),
       );
-      sheets = [...stations]
+      sheets = [...pending]
         .sort((a, b) => a - b)
         .map((kdsId) => ({
           document_id: kitchenStationDocumentId(ticket.id, kdsId),
@@ -131,14 +151,22 @@ export class PrintDestinationsService {
       if (sheets.length === 0) sheets = [{ document_id, kds_id: ticket.kds_id }];
     }
 
-    const names = new Map(
-      (
-        await this.prisma.kds.findMany({
-          where: { id: { in: sheets.map((s) => s.kds_id) } },
-          select: { id: true, name: true },
-        })
-      ).map((k) => [k.id, k.name]),
-    );
+    const known: PrintStation[] = await this.prisma.kds.findMany({
+      where: { OR: [{ id: { in: sheets.map((s) => s.kds_id) } }, { is_default: true }] },
+      select: { id: true, name: true, is_active: true, is_default: true },
+    });
+    const stations = new Map(known.map((k): [number, PrintStation] => [k.id, k]));
+    const defaultStation = known.find((k) => k.is_default);
+    // La de su área o la general; sin ninguna, el navegador. Un área apagada que
+    // sigue recibiendo platos usa la del área principal, salvo que ya tuviera la
+    // suya: si esa se apagó o se desvinculó, sus comandas no pasan a otra.
+    const routeOf = async (kdsId: number) => {
+      const route = pickPrintRoute(routes, { kds_id: kdsId });
+      if (route || !defaultStation || stations.get(kdsId)?.is_active !== false) return route;
+      return (await this.routes.hasOwnKitchenRoute(kdsId))
+        ? null
+        : pickPrintRoute(routes, { kds_id: defaultStation.id });
+    };
     const number = `#${ticket.daily_number ?? ticket.id}`;
 
     return Promise.all(
@@ -148,13 +176,13 @@ export class PrintDestinationsService {
         cash_register_id: null,
         title: [
           `${correction ? 'Corrección de comanda' : 'Comanda'} ${number}`,
-          names.get(sheet.kds_id),
+          stations.get(sheet.kds_id)?.name,
         ]
           .filter(Boolean)
           .join(' · '),
         target:
           (correction && (await this.originalTarget(ticket.id, sheet.kds_id))) ||
-          targetOf(pickPrintRoute(routes, { kds_id: sheet.kds_id })),
+          targetOf(await routeOf(sheet.kds_id)),
       })),
     );
   }
@@ -188,18 +216,34 @@ export class PrintDestinationsService {
     return { ...target, paper_width_mm: printer.paper_width_mm };
   }
 
-  // ------------------------------------------------------ ticket y factura POS
+  // ---------------------------------------- tickets, facturas, despacho y caja
 
-  private async pos(
+  private async document(
     request: PrintRequest,
     routes: ActivePrintRoute[],
   ): Promise<PrintDestination> {
     const id = Number(request.document_id);
     if (!isDbId(id)) throw notFound();
 
-    let orderId: number | null = id;
+    let orderId: number | null = null;
+    let registerId: number | null = null;
     let title: string;
-    if (request.format_type === 'pos_electronic_invoice') {
+    if (request.format_type === 'cash_session_close') {
+      const session = await this.prisma.cash_register_sessions.findFirst({
+        where: { id },
+        select: { cash_register_id: true },
+      });
+      if (!session) throw notFound();
+      registerId = session.cash_register_id;
+      title = `Cierre de caja #${id}`;
+    } else if (request.format_type === 'dispatch_note') {
+      const note = await this.prisma.dispatch_notes.findFirst({
+        where: { id },
+        select: { dispatch_number: true },
+      });
+      if (!note) throw notFound();
+      title = `Remisión ${note.dispatch_number}`;
+    } else if (request.format_type === 'pos_electronic_invoice') {
       const invoice = await this.prisma.invoices.findFirst({
         where: { id },
         select: { order_id: true, invoice_number: true },
@@ -213,10 +257,17 @@ export class PrintDestinationsService {
         select: { order_number: true },
       });
       if (!order) throw notFound();
-      title = `Ticket ${order.order_number}`;
+      orderId = id;
+      title =
+        request.format_type === 'dispatch_ticket'
+          ? `Despacho ${order.order_number}`
+          : `Ticket ${order.order_number}`;
     }
 
-    const registerId = await this.cashRegisterOf(request.cash_register_id, orderId);
+    // Las reglas de despacho son una sola para la tienda: no dependen de la caja.
+    if ((POS_FORMATS as readonly string[]).includes(request.format_type)) {
+      registerId = await this.cashRegisterOf(request.cash_register_id, orderId);
+    }
     return {
       document_id: request.document_id,
       source_id: id,

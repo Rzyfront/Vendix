@@ -85,14 +85,14 @@ import { ensureLandingFonts, landingStyleVars, sectionAppearance, visibleBlocks,
             <a [href]="waUrl" target="_blank" rel="noopener noreferrer"
                class="crm-floating-whatsapp z-50 inline-flex items-center gap-2.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold px-4 py-3 rounded-full shadow-2xl transition-all duration-300 hover:scale-105 cursor-pointer"
                [class.fixed]="!preview()" [class.bottom-6]="!preview()" [class.right-6]="!preview()">
-              <app-icon name="headphones" [size]="18" color="white" />
+              <app-icon name="headphones" [size]="18" color="var(--dark-on-fill, white)" />
               <span class="text-xs sm:text-sm font-bold">¿Dudas? Chatea en vivo</span>
             </a>
           } @else {
             <a (click)="scrollToForm()"
                class="crm-floating-whatsapp z-50 inline-flex items-center gap-2.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold px-4 py-3 rounded-full shadow-2xl transition-all duration-300 hover:scale-105 cursor-pointer"
                [class.fixed]="!preview()" [class.bottom-6]="!preview()" [class.right-6]="!preview()">
-              <app-icon name="headphones" [size]="18" color="white" />
+              <app-icon name="headphones" [size]="18" color="var(--dark-on-fill, white)" />
               <span class="text-xs sm:text-sm font-bold">¿Dudas? Chatea en vivo</span>
             </a>
           }

@@ -252,7 +252,7 @@ import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
         height: 48px;
         border-radius: 14px;
         background: var(--color-success-100, #dcfce7);
-        color: #15803d;
+        color: var(--dark-ink-success, #15803d);
         display: flex;
         align-items: center;
         justify-content: center;
@@ -269,12 +269,12 @@ import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
           margin: 0 0 0.25rem;
           font-size: 1.0625rem;
           font-weight: 700;
-          color: #0f172a;
+          color: var(--dark-ink, #0f172a);
           line-height: 1.3;
         }
         p {
           margin: 0;
-          color: #475569;
+          color: var(--dark-ink-soft, #475569);
           font-size: 0.875rem;
           line-height: 1.45;
         }
@@ -286,10 +286,10 @@ import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
         background: linear-gradient(135deg, var(--color-error-50), var(--color-surface));
         .cta-card__icon {
           background: var(--color-error-100);
-          color: #b91c1c;
+          color: var(--dark-ink-error, #b91c1c);
         }
         h2 {
-          color: #991b1b;
+          color: var(--dark-ink-error, #991b1b);
         }
       }
     `,

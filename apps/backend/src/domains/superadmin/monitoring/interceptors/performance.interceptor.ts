@@ -52,6 +52,23 @@ export class PerformanceInterceptor implements NestInterceptor {
     const isSse = Reflect.getMetadata(SSE_METADATA, context.getHandler()) === true;
     if (isSse) return this.measureLive(context, next, { method, path, start });
 
+    const reportSlow = (statusCode: number, duration: number) => {
+      // Identidad explícita: esto corre fuera del AsyncLocalStorage del
+      // request, así que la alerta salía como «Plataforma (sin tienda)».
+      const who = alertIdentityFromRequest(req);
+      this.alerts?.captureSlowRequest({
+        method,
+        route: path,
+        durationMs: duration,
+        statusCode,
+        organizationId: who.organizationId,
+        storeId: who.storeId,
+        userId: who.userId,
+        requestId: getRequestIdFromRequest(req) ?? null,
+        params: safeRouteParams(req.params),
+      });
+    };
+
     this.collector.trackActiveRequest(1);
     return next.handle().pipe(
       tap(() => {
@@ -59,26 +76,15 @@ export class PerformanceInterceptor implements NestInterceptor {
         const statusCode = context.switchToHttp().getResponse().statusCode;
         this.collector.record({ method, path, statusCode, duration });
         this.collector.trackActiveRequest(-1);
-        // Identidad explícita: este `tap` corre fuera del AsyncLocalStorage del
-        // request, así que la alerta salía como «Plataforma (sin tienda)».
-        const who = alertIdentityFromRequest(req);
-        this.alerts?.captureSlowRequest({
-          method,
-          route: path,
-          durationMs: duration,
-          statusCode,
-          organizationId: who.organizationId,
-          storeId: who.storeId,
-          userId: who.userId,
-          requestId: getRequestIdFromRequest(req) ?? null,
-          params: safeRouteParams(req.params),
-        });
+        reportSlow(statusCode, duration);
       }),
       catchError((err) => {
         const duration = Number(process.hrtime.bigint() - start) / 1_000_000;
         const statusCode = err instanceof HttpException ? err.getStatus() : 500;
         this.collector.record({ method, path, statusCode, duration });
         this.collector.trackActiveRequest(-1);
+        // Un 5xx ya tiene su propio aviso, con la misma causa (QUI-1439).
+        if (statusCode < 500) reportSlow(statusCode, duration);
         throw err;
       }),
     );

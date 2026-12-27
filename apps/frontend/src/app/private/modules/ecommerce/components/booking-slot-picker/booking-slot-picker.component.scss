@@ -144,6 +144,10 @@
         background: var(--color-primary);
         border-color: var(--color-primary);
         color: var(--color-text-on-primary);
+
+        &:hover:not(.disabled) {
+            color: var(--dark-on-primary, var(--vx-primary-text, var(--color-primary)));
+        }
     }
 
     &.disabled {

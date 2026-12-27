@@ -82,11 +82,11 @@ import {
               >
                 <div class="min-w-0 flex items-center gap-2">
                   <span
-                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full
+                    class="vx-ink inline-flex items-center gap-1 px-2 py-0.5 rounded-full
                            text-[11px] font-medium border shrink-0"
                     [style.background-color]="scopeBg(assignment.role?.scope)"
                     [style.border-color]="scopeBorder(assignment.role?.scope)"
-                    [style.color]="scopeColor(assignment.role?.scope)"
+                    [style.--vx-ink]="scopeColor(assignment.role?.scope)"
                   >
                     <app-icon
                       [name]="scopeIcon(assignment.role?.scope)"

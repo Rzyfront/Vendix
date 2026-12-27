@@ -453,7 +453,7 @@ import { AppConfig } from '../../../../core/services/app-config.service';
                 <app-icon
                   name="building"
                   size="24"
-                  color="#3B82F6"
+                  color="color-mix(in srgb, #3B82F6 var(--dark-ink-share, 100%), var(--color-text-primary))"
                 ></app-icon>
               </div>
               <div class="option-text">

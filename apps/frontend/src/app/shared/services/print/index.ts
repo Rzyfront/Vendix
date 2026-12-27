@@ -7,3 +7,4 @@ export {
   type PrintTrigger,
   type ResolvedPrintConfig,
 } from './document-print.service';
+export { ROLL_SHEET_STYLES } from './roll-sheet-styles';

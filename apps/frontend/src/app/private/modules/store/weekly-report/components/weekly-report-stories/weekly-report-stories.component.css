@@ -412,7 +412,7 @@
   transition: background 0.2s ease;
 }
 .tips__cta:hover {
-  background: rgba(255, 255, 255, 0.32);
+  background: var(--dark-veil, rgba(255, 255, 255, 0.32));
 }
 .tips__empty {
   text-align: center;

@@ -1,6 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { provideRouter } from '@angular/router';
+import { ColorUtils } from '../../core/utils/color.utils';
 import { CurrencyFormatService } from '../../shared/pipes/currency';
 import type { AppPageDocument, PageAppKind } from '../../private/modules/store/apps/templates/app-page.types';
 import { APP_PAGE_VARIANTS } from '../../private/modules/store/apps/templates';
@@ -25,6 +26,15 @@ const page = (over: Partial<AppPageDocument> = {}): AppPageDocument => ({
   ],
   ...over,
 });
+
+/** Color ya resuelto: el lienzo convierte `color-mix()`, que el estilo computado deja como `color(srgb …)`. */
+const hexOf = (color: string): string => {
+  const canvas = document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D;
+  canvas.fillStyle = color;
+  canvas.fillRect(0, 0, 1, 1);
+  const [r, g, b] = Array.from(canvas.getImageData(0, 0, 1, 1).data);
+  return '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+};
 
 describe('AppPageViewComponent (apps-f2 T3)', () => {
   let fixture: ComponentFixture<AppPageViewComponent>;
@@ -147,6 +157,54 @@ describe('AppPageViewComponent (apps-f2 T3)', () => {
     expect(host.style.fontFamily).toContain('Georgia');
   });
 
+  describe('en oscuro la letra se lee sobre los colores guardados (QUI-1414)', () => {
+    const root = document.documentElement;
+    let mode: string | null;
+    beforeEach(() => (mode = root.getAttribute('data-theme')));
+    afterEach(() => (mode === null ? root.removeAttribute('data-theme') : root.setAttribute('data-theme', mode)));
+    const ink = (el: Element) => hexOf(getComputedStyle(el).color);
+    const fill = (el: Element) => hexOf(getComputedStyle(el).backgroundColor);
+    /** Sin transición: el estilo se lee en el mismo turno en que cambia el tema. */
+    const still = (el: HTMLElement) => el.querySelectorAll<HTMLElement>('*').forEach((n) => (n.style.transition = 'none'));
+
+    for (const brand of ['#1E3A8A', '#7F1D1D', '#111827', '#7C3AED', '#2563EB', '#DC2626', '#2ECC71']) {
+      it(`rellenos y etiquetas con la marca ${brand}`, () => {
+        const el = render(page({ brand: { primary_color: brand } }));
+        still(el);
+        const box = el.querySelector('.ap-cta-box') as HTMLElement;
+        const rating = el.querySelector('[data-testid="rating-summary"]') as HTMLElement;
+
+        root.setAttribute('data-theme', 'dark');
+        expect(fill(box)).toBe(brand.toLowerCase());
+        expect(ColorUtils.contrastRatio(ink(box), brand)).toBeGreaterThanOrEqual(4.5);
+        const surface = getComputedStyle(root).getPropertyValue('--color-surface').trim();
+        const tint = ColorUtils.mixColors(surface, brand, 0.1);
+        expect(ColorUtils.contrastRatio(ink(rating), tint)).toBeGreaterThanOrEqual(4.5);
+
+        root.setAttribute('data-theme', 'light');
+        expect(ink(box)).toBe('#ffffff');
+        expect(ink(rating)).toBe(brand.toLowerCase());
+      });
+    }
+
+    it('con un estilo de color claro, la portada apagada lleva letra blanca y el acento se lee en su fondo', () => {
+      const el = render(
+        page({ theme: { primary_color: '#FACC15', accent_color: '#1E3A8A', surface_color: '#FFFFFF', text_color: '#111827' } }),
+      );
+      still(el);
+      const title = el.querySelector('[data-testid="hero-title"]') as HTMLElement;
+      const stars = el.querySelector('[data-testid="stars"]') as HTMLElement;
+
+      root.setAttribute('data-theme', 'light');
+      expect(ink(title)).toBe('#111827');
+      expect(ink(stars)).toBe('#1e3a8a');
+
+      root.setAttribute('data-theme', 'dark');
+      expect(ink(title)).toBe('#ffffff');
+      expect(ColorUtils.contrastRatio(ink(stars), '#FFFFFF')).toBeGreaterThanOrEqual(4.5);
+    });
+  });
+
   it('ignores invalid colors and non-http urls', () => {
     const el = render(page({ brand: { primary_color: 'red' }, hero: { title: 'T', image_url: 'javascript:alert(1)' } }));
     expect((el as HTMLElement).style.getPropertyValue('--ap-primary')).toBe('');
@@ -240,7 +298,7 @@ describe('AppPageViewComponent (apps-f2 T3)', () => {
       expect(host.style.getPropertyValue('--ap-primary')).toBe('#112233');
       expect(host.style.fontFamily).toContain('Lora');
       const cta = el.querySelector<HTMLElement>('[data-testid="cta"]')!;
-      expect(getComputedStyle(cta).color).toBe('rgb(255, 255, 255)');
+      expect(hexOf(getComputedStyle(cta).color)).toBe('#ffffff');
       expect(getComputedStyle(el.querySelector('section[data-block]')!).paddingTop).toBe('32px');
     });
 
