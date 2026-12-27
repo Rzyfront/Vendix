@@ -88,6 +88,7 @@ import {
   PROBE_VARIANT_ENTITY,
   PosteriorProbeShared,
   revertBlockRule,
+  type RevertRuleItem,
   type PosteriorProbeCtx,
   type RevertBlockRule,
   type RevertItemReference,
@@ -3469,7 +3470,7 @@ function toRevert(row: Record<string, unknown>): ImportRevertRow {
   };
 }
 
-function toItem(row: Record<string, unknown>): ImportRunItem {
+function toItem(row: Record<string, unknown>): RevertRuleItem {
   const ref = asRecord(row.revert_ref);
   return {
     id: Number(row.id),
@@ -3498,8 +3499,17 @@ function toItem(row: Record<string, unknown>): ImportRunItem {
         : null,
     revert_id: row.revert_id === null || row.revert_id === undefined ? null : Number(row.revert_id),
     reverted_at: row.reverted_at ? (toDate(row.reverted_at) as Date).toISOString() : null,
+    state_kept: row.state_kept === true,
   };
 }
+
+/**
+ * `state_kept` of the group rule, also when `before`/`after` are left out: a
+ * size added to a product of the store does not hold it (§9.3).
+ */
+const STATE_KEPT = Prisma.sql`CASE WHEN i."entity" = 'products' AND i."action" = 'updated'
+  AND jsonb_typeof(i."before") = 'object' AND jsonb_typeof(i."after") = 'object'
+  THEN (i."before" -> 'state') IS NOT DISTINCT FROM (i."after" -> 'state') ELSE false END AS "state_kept"`;
 
 const optionalNumber = (value: unknown): number | null =>
   value === null || value === undefined ? null : Number(value);
@@ -3632,7 +3642,7 @@ export class PrismaImportRevertStore extends ImportRevertStore {
       db,
       importScopedSql`
         SELECT i."id", i."run_id", i."store_id", i."table_id"::text AS table_id, i."row_ref", i."entity",
-          i."entity_id", i."action", i."movement", i."group_key", i."undo_mode", ${heavy},
+          i."entity_id", i."action", i."movement", i."group_key", i."undo_mode", ${heavy}, ${STATE_KEPT},
           i."applied_at", i."revert_status", i."revert_reason", i."revert_message", i."revert_ref",
           i."revert_id", i."reverted_at"
         FROM "import_run_items" i

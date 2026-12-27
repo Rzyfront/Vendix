@@ -9,6 +9,7 @@ import { ChartOfAccountsComponent } from './chart-of-accounts.component';
 import { ChartAccount } from '../../interfaces/accounting.interface';
 import { selectAccounts, selectAccountsLoading } from '../../state/selectors/accounting.selectors';
 import { deleteAccount } from '../../state/actions/accounting.actions';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 /**
  * Tienda › Contabilidad › Plan de cuentas: el PUC plano se muestra como árbol
@@ -46,6 +47,7 @@ describe('ChartOfAccountsComponent (tienda) — plan de cuentas con buscador', (
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
+        { provide: AuthFacade, useValue: { userPermissions: () => [] } },
         {
           provide: Store,
           useValue: {

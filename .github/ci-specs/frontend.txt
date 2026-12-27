@@ -756,6 +756,7 @@
 **/store/dispatch-notes/dispatch-notes.component.spec.ts
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
+**/store/import-lists.spec.ts
 **/store/integrations/connectors/*.spec.ts
 **/store/integrations/mcp-changes/*.spec.ts
 **/store/inventory/movements/**/*.spec.ts

@@ -36,6 +36,8 @@ import { RecipesService, RecipeMutationError } from '../../services';
 import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
 import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/restaurant-ops/recipes',
@@ -54,6 +56,7 @@ const LIST_URL: ListUrlConfig = {
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportModuleNoticeComponent,
     IconComponent,
   ],
   templateUrl: './recipes-list-page.component.html',
@@ -131,6 +134,9 @@ export class RecipesListPageComponent implements OnInit {
     },
   ];
 
+  /** «Importar» (importador), al final del menú. */
+  protected readonly importEntry = injectImportEntry('recipes');
+
   readonly dropdownActions = computed<DropdownAction[]>(() => [
     { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
     {
@@ -139,6 +145,7 @@ export class RecipesListPageComponent implements OnInit {
       action: 'create',
       variant: 'primary',
     },
+    ...(this.importEntry.visible() ? [IMPORT_MENU_ACTION] : []),
   ]);
 
   /**
@@ -449,6 +456,9 @@ export class RecipesListPageComponent implements OnInit {
     switch (action) {
       case 'create':
         this.createRecipe();
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
       case 'refresh':
         this.reloadAll();
