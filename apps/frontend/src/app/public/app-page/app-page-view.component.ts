@@ -1092,7 +1092,7 @@ export class AppPageViewComponent {
   /** Letra que se lee sobre `primary()`; solo se usa en oscuro (`--dark-label-share`). */
   readonly onBrand = computed(() => {
     const primary = this.primary();
-    return primary ? ColorUtils.labelOn(primary, '#FFFFFF') : null;
+    return primary ? ColorUtils.labelOn(primary) : null;
   });
   readonly secondary = computed(
     () => safeColor(this.page()?.theme?.secondary_color) ?? safeColor(this.page()?.brand?.secondary_color),
