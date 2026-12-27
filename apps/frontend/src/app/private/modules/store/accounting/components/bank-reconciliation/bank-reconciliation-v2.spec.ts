@@ -1,6 +1,6 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
+import { ActivatedRoute, convertToParamMap, provideRouter, Router, UrlTree } from '@angular/router';
 import { By } from '@angular/platform-browser';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
@@ -196,15 +196,50 @@ describe('Conciliación bancaria nueva (QUI-1330)', () => {
       firstValueFrom(
         TestBed.runInInjectionContext(
           () =>
-            newBankReconciliationMatch({} as never, []) as Observable<boolean>,
+            newBankReconciliationMatch({} as never, []) as Observable<boolean | UrlTree>,
         ),
       );
 
-    it('apagado o con error usa la pantalla de siempre', async () => {
+    const unreadable = () =>
+      throwError(() => ({
+        error: { error_code: 'BANK_RECONCILIATION_SETTINGS_UNREADABLE' },
+      }));
+    const notice =
+      'No pudimos leer la configuración de la conciliación bancaria. Intenta de nuevo en un momento.';
+
+    it('apagado usa la pantalla de siempre', async () => {
       setup(false);
       expect(await matches()).toBeFalse();
-      service.getCapabilities.and.returnValue(throwError(() => new Error('x')));
-      expect(await matches()).toBeFalse();
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('si no se puede leer avisa y vuelve a la lista (QUI-1438)', async () => {
+      setup();
+      service.getCapabilities.and.returnValue(unreadable());
+      expect(String(await matches())).toBe(
+        '/admin/accounting/bank-reconciliation/reconciliations',
+      );
+      expect(toast.error).toHaveBeenCalledOnceWith(notice);
+    });
+
+    it('la lista avisa y no deja crear hasta poder leerlo', () => {
+      setup();
+      service.getBankAccountScopeContext.and.returnValue(
+        ok({ can_manage_accounts: true }),
+      );
+      service.getCapabilities.and.returnValue(unreadable());
+      const list = TestBed.createComponent(
+        ReconciliationListComponent,
+      ).componentInstance;
+      expect(toast.error).toHaveBeenCalledOnceWith(notice);
+      service.getCapabilities.and.returnValue(
+        ok({ enabled: true, basis: 'ledger' }),
+      );
+      list.openCreateModal();
+      expect(list.isCreateModalOpen()).toBeFalse();
+      expect(list.newFlow()).toBeTrue();
+      list.openCreateModal();
+      expect(list.isCreateModalOpen()).toBeTrue();
     });
 
     it('encendido usa la nueva', async () => {

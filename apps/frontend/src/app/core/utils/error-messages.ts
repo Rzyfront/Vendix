@@ -2076,6 +2076,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
   BANK_RECONCILIATION_PERIOD_CLOSED:
     'Esas fechas ya están conciliadas en esta cuenta. Elige otras.',
+  BANK_RECONCILIATION_SETTINGS_UNREADABLE:
+    'No pudimos leer la configuración de la conciliación bancaria. Intenta de nuevo en un momento.',
   BANK_STATEMENT_PASSWORD_REQUIRED:
     'El PDF tiene clave. Escríbela para leerlo; no la guardamos.',
   BANK_STATEMENT_PASSWORD_INCORRECT:
