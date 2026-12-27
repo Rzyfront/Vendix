@@ -201,6 +201,37 @@ describe('posterior-activity probe · pure rules', () => {
       expect(backward).toEqual(forward);
     });
 
+    it('a variant added to a product that was already there does not hold it: its data goes back, by group or by reference, in both orders', () => {
+      const state = (before: string | null, after: string | null) => ({
+        ...product,
+        action: 'updated' as const,
+        before: before === null ? null : { state: before, base_price: '30000' },
+        after: after === null ? null : { state: after, base_price: '33000' },
+      });
+      const link = [{ item_id: 2, entity: 'products', entity_id: 100 }] as never;
+      const held = (parent: ImportRunItem, size: ImportRunItem = sizeS) => {
+        const forward = propagateRevertBlocks([parent, size, sizeM], [blockS], [], link);
+        expect(propagateRevertBlocks([sizeM, size, parent], [blockS], [], link)).toEqual(forward);
+        return forward.map((f) => f.item_id);
+      };
+      expect(held(state('active', 'active'))).toEqual([2]);
+      expect(held(state('active', 'active'), { ...sizeS, group_key: 'other-sheet' })).toEqual([2]);
+      // The file did not touch its state: the item only keeps the columns it wrote.
+      const untouched = { ...product, action: 'updated' as const, before: { base_price: '30000' }, after: { base_price: '33000' } };
+      expect(held(untouched)).toEqual([2]);
+      // Only one side says it: not known to stay.
+      expect(held({ ...untouched, after: { state: 'active', base_price: '33000' } })).toEqual([1, 2]);
+      // The plan reads it without its data: what the store says is what counts.
+      const light = { ...product, action: 'updated' as const, before: null, after: null };
+      expect(held({ ...light, state_kept: true } as ImportRunItem)).toEqual([2]);
+      expect(held({ ...light, state_kept: false } as ImportRunItem)).toEqual([1, 2]);
+      // Its undo archives the product again, or nothing says it will not.
+      expect(held(state('archived', 'active'))).toEqual([1, 2]);
+      expect(held(state(null, null))).toEqual([1, 2]);
+      // One that was already there and changed later keeps the rule of the group.
+      expect(held(state('active', 'active'), { ...sizeS, action: 'updated' })).toEqual([1, 2]);
+    });
+
     it('a product created by the run falls with its whole tree: S blocked → product, S and M blocked, in both orders', () => {
       const forward = propagateRevertBlocks([product, sizeS, sizeM], [blockS]);
       const backward = propagateRevertBlocks([sizeM, sizeS, product], [blockS]);

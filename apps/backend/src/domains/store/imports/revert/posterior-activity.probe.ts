@@ -505,7 +505,9 @@ export interface RevertItemReference {
  * no state (H22), so when it is blocked every variant item of its group, or
  * linked to it from another sheet, is blocked too. Variants added to a
  * foreign product stay independent: the product → variant edge only links by
- * `group_key`, effects or references.
+ * `group_key`, effects or references. One that stays does not hold the
+ * product either: its undo only gives back the data it had (§9.3, `updated`),
+ * the product stays in the store and so does the variant.
  * `already_reverted` and `not_found` are kept as direct signals but never
  * propagate (nothing alive uses the parents).
  *
@@ -521,6 +523,38 @@ export function propagateRevertBlocks(
   const rule = revertBlockRule(items, effects, references);
   rule.add(found);
   return [...rule.held.values()].sort((a, b) => a.item_id - b.item_id);
+}
+
+/**
+ * An item as the group rule reads it. The plan of an undo loads the items
+ * without `before`/`after`, so the store says apart whether the run left the
+ * `state` of the record as it was.
+ */
+export type RevertRuleItem = ImportRunItem & { state_kept?: boolean };
+
+/**
+ * The run left the `state` of the record as it was. An `updated` item only
+ * keeps the columns the file wrote, so no `state` on either side means it was
+ * not touched; a reactivated product always keeps both. Without its data it is
+ * not known. Same rule as `state_kept` of the store.
+ */
+function keptItsState(item: RevertRuleItem): boolean {
+  return item.state_kept ?? (!!item.before && !!item.after && item.before.state === item.after.state);
+}
+
+/**
+ * A variant the run added to a product that was already there. If the undo
+ * archives the product again (its `state` changed), or it is not known, the
+ * variant keeps holding it.
+ */
+function addedToStayingProduct(variant: ImportRunItem, product: RevertRuleItem): boolean {
+  return (
+    variant.entity === PROBE_VARIANT_ENTITY &&
+    variant.action === 'created' &&
+    product.entity === 'products' &&
+    product.action === 'updated' &&
+    keptItsState(product)
+  );
 }
 
 /** The group rule over fixed items: each `add` only walks what it newly blocks. */
@@ -587,7 +621,7 @@ export function revertBlockRule(
     if (item.group_key) {
       for (const other of byGroup.get(item.group_key) ?? []) {
         if (other.id !== item.id && ancestors.has(other.entity)) {
-          parents.add(other.id);
+          if (!addedToStayingProduct(item, other)) parents.add(other.id);
           linked.add(other.entity);
         }
       }
@@ -599,7 +633,7 @@ export function revertBlockRule(
       if (!ancestors.has(entity) && entity !== PROBE_VARIANT_ENTITY) continue;
       linked.add(entity);
       for (const parent of byEntity.get(`${entity}:${id}`) ?? []) {
-        if (parent.id !== item.id) parents.add(parent.id);
+        if (parent.id !== item.id && !addedToStayingProduct(item, parent)) parents.add(parent.id);
       }
     }
     for (const entity of contractParentEntities(item.entity)) {
