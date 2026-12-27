@@ -305,7 +305,7 @@ describe('TransferFlowPanelComponent', () => {
     expect(q(el, 'flow-receipt-note')?.textContent).toContain('REM261119-0001');
   });
 
-  it('QUI-1452: si la pérdida la asume una bodega central, avisa que no es gasto de una tienda', () => {
+  it('QUI-1452: si la pérdida la asume una bodega central, avisa que no es gasto de una tienda; si la asume la que recibe, que puede no registrarse', () => {
     const el = render(
       transfer({
         from_location: { name: 'Bodega central', store_id: null },
@@ -325,8 +325,30 @@ describe('TransferFlowPanelComponent', () => {
     expect(q(el, 'shortage-central-11')?.textContent).toContain(
       'no es de ninguna tienda',
     );
+    // La asume la tienda, pero esa mercancía no estaba en sus libros.
     click('shortage-bearer-11-receiver');
-    expect(q(el, 'shortage-central-11')).toBeNull();
+    expect(q(el, 'shortage-central-11')?.textContent).toContain(
+      'queda sin registrar',
+    );
+  });
+
+  it('QUI-1452: al señalar seriales advierte que la lista puede traer otros', () => {
+    const view = transfer({
+      from_location: { name: 'Bodega Norte', store_id: 3 },
+      to_location: { name: 'Bodega Sur', store_id: 4 },
+    });
+    view.stock_transfer_items[0].serial_options = ['S1', 'S2', 'S3', 'S4'];
+    const el = render(view, { surface: 'store', currentStoreId: 4 });
+    const click = (id: string) => {
+      const node = q(el, id) as HTMLElement;
+      (node.querySelector('button') ?? node).click();
+      fixture.detectChanges();
+    };
+    click('shortage-open');
+    click('shortage-11-lost');
+    expect(q(el, 'shortage-serial-note-11')?.textContent).toContain(
+      'siguen en la bodega de origen',
+    );
   });
 
   it('QUI-1452: «Llegó después» solo ofrece los seriales que siguen perdidos', () => {

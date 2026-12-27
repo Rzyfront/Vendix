@@ -3,7 +3,9 @@ import { Component, computed, input, output, signal } from '@angular/core';
 import { ButtonComponent } from '../../../../../../shared/components/index';
 import {
   CENTRAL_LOSS_NOTE,
+  FROM_CENTRAL_LOSS_NOTE,
   LossBearer,
+  SERIAL_OPTIONS_NOTE,
   ShortageAction,
   ShortageChoice,
   ShortageDecision,
@@ -184,12 +186,12 @@ const OPTIONS: Array<{ value: ShortageAction; label: string; hint: string }> = [
                   }
                 </div>
               }
-              @if (assumedByCentral(row)) {
+              @if (centralNote(row); as note) {
                 <p
                   class="mt-2 text-xs text-text-secondary"
                   [attr.data-testid]="'shortage-central-' + row.id"
                 >
-                  {{ centralNote }}
+                  {{ note }}
                 </p>
               }
             }
@@ -198,6 +200,12 @@ const OPTIONS: Array<{ value: ShortageAction; label: string; hint: string }> = [
               <p class="mt-3 mb-1 text-sm text-text-secondary">
                 ¿Cuáles faltan? ({{ choice.serial_numbers.length }} de
                 {{ choice.quantity }})
+              </p>
+              <p
+                class="mb-1 text-xs text-text-secondary"
+                [attr.data-testid]="'shortage-serial-note-' + row.id"
+              >
+                {{ serialNote }}
               </p>
               <div class="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1">
                 @for (serial of row.serial_options; track serial) {
@@ -265,7 +273,7 @@ export class TransferShortageFormComponent {
 
   private readonly choices = signal<Record<number, ShortageChoice>>({});
   readonly error = signal<string | null>(null);
-  readonly centralNote = CENTRAL_LOSS_NOTE;
+  readonly serialNote = SERIAL_OPTIONS_NOTE;
 
   readonly options = computed(() =>
     this.senderOnly()
@@ -293,15 +301,21 @@ export class TransferShortageFormComponent {
     return asksSerials(row, this.choiceOf(row));
   }
 
-  assumedByCentral(row: ShortageRow): boolean {
+  /** Aviso cuando hay una bodega central: ese gasto puede no quedar en una tienda. */
+  centralNote(row: ShortageRow): string | null {
     const bearer =
       this.sameStore() || this.senderOnly()
         ? 'sender'
         : this.choiceOf(row).loss_bearer;
-    return (
+    if (
       (bearer === 'sender' && this.senderCentral()) ||
       (bearer === 'receiver' && this.receiverCentral())
-    );
+    ) {
+      return CENTRAL_LOSS_NOTE;
+    }
+    return bearer === 'receiver' && this.senderCentral()
+      ? FROM_CENTRAL_LOSS_NOTE
+      : null;
   }
 
   toggle(row: ShortageRow, action: ShortageAction): void {

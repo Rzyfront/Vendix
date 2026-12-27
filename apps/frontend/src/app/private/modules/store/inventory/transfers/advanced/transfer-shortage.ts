@@ -214,6 +214,14 @@ export function rowsMissing(
 export const CENTRAL_LOSS_NOTE =
   'Una bodega central no es de ninguna tienda: el gasto queda a nombre de la empresa, o sin registrar si cada tienda lleva su propia contabilidad.';
 
+/** La asume la tienda, pero la mercancía salió de una bodega central. */
+export const FROM_CENTRAL_LOSS_NOTE =
+  'Sale de una bodega central: si cada tienda lleva su propia contabilidad, este gasto queda sin registrar, porque esa mercancía no entró a los libros de la tienda.';
+
+/** Un traslado no guarda qué seriales viajaron. */
+export const SERIAL_OPTIONS_NOTE =
+  'Pueden aparecer también los que siguen en la bodega de origen o ya llegaron. Compara el número antes de marcarlo.';
+
 export interface TransferSides {
   /** Bodegas de la misma tienda: no hay a quién más cobrarle la pérdida. */
   sameStore: boolean;
@@ -395,7 +403,6 @@ export const personName = (
 ): string =>
   person ? `${person.first_name} ${person.last_name}`.trim() : '';
 
-/** De esa pérdida, lo que todavía podría llegar. */
 /** Seriales de una pérdida que todavía no han llegado. */
 export const recoverableSerials = (
   event: TransferEvent,
@@ -407,6 +414,7 @@ export const recoverableSerials = (
   return (event.serial_numbers ?? []).filter((serial) => !back.includes(serial));
 };
 
+/** De esa pérdida, lo que todavía podría llegar. */
 export const recoverable = (event: TransferEvent): number =>
   event.event_type === 'lost' && event.stock_transfer_item_id != null
     ? event.quantity - num(event.quantity_recovered)

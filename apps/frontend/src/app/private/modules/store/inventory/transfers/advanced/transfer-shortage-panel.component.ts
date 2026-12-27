@@ -9,6 +9,7 @@ import { TransferShortageFormComponent } from './transfer-shortage-form.componen
 import {
   CENTRAL_LOSS_NOTE,
   EVENT_LABELS,
+  SERIAL_OPTIONS_NOTE,
   ShortageDecision,
   ShortageRow,
   TransferEvent,
@@ -123,6 +124,9 @@ type MissingWere = 'at_origin' | 'lost';
                       <p class="mt-3 mb-1 text-sm text-text-secondary">
                         ¿Cuáles se perdieron? ({{ chosenSerials(row).length }} de
                         {{ resendQuantity(row) }})
+                      </p>
+                      <p class="mb-1 text-xs text-text-secondary">
+                        {{ serialNote }}
                       </p>
                       <div
                         class="max-h-48 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1"
@@ -365,6 +369,7 @@ export class TransferShortagePanelComponent {
   readonly request = output<TransferShortageRequest>();
 
   readonly labels = EVENT_LABELS;
+  readonly serialNote = SERIAL_OPTIONS_NOTE;
   readonly origins = computed<
     Array<{ value: MissingWere; label: string; hint: string }>
   >(() => [
