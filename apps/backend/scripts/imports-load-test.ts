@@ -91,6 +91,8 @@ const PRECARGA = `
 const path = require('node:path');
 const Module = require('node:module');
 const { isMainThread } = require('node:worker_threads');
+// Al medir un código anterior (U515_SRC) puede faltar el destino de compras: esa versión se mide sin él.
+const siExiste = (cargar, p) => { try { return cargar(p); } catch (e) { if (process.env.U515_SRC && e.code === 'MODULE_NOT_FOUND') return null; throw e; } };
 module.exports = function abrir(cargar, medir) {
   const I = 'src/domains/store/imports/';
   const { IMPORT_ENABLED_SCOPE } = cargar(I + 'contracts/import-decisions');
@@ -105,7 +107,7 @@ module.exports = function abrir(cargar, medir) {
     const { ImportsModule } = cargar(I + 'imports.module');
     const sumar = (clave, ...valores) => Reflect.defineMetadata(clave, [...Reflect.getMetadata(clave, ImportsModule), ...valores], ImportsModule);
     sumar('imports', cargar('src/domains/store/customers/crm/customer-crm.module').CustomerCrmModule, cargar('src/domains/store/orders/purchase-orders/purchase-orders.module').PurchaseOrdersModule);
-    sumar('providers', cargar(I + 'adapters/crm-segments/crm-segments-import-targets.registrar').CrmSegmentsImportTargetsRegistrar, cargar(I + 'adapters/purchases/purchases-import-targets.registrar').PurchasesImportTargetsRegistrar);
+    sumar('providers', cargar(I + 'adapters/crm-segments/crm-segments-import-targets.registrar').CrmSegmentsImportTargetsRegistrar, ...Object.values(siExiste(cargar, I + 'adapters/purchases/purchases-import-targets.registrar') ?? {}).filter((x) => x.name === 'PurchasesImportTargetsRegistrar'));
   };
   for (const metodo of ['create', 'createApplicationContext']) {
     const original = NestFactory[metodo].bind(NestFactory);
@@ -152,12 +154,14 @@ if (process.env.U515_CONTENEDOR) {
       };
       const cronometrar = (clase, metodo, paso) => {
         const original = clase.prototype[metodo];
+        if (!original && process.env.U515_SRC) return;
         clase.prototype[metodo] = async function (...args) {
           const inicio = performance.now();
           try { return await original.apply(this, args); } finally { linea({ t: 'paso', paso, ms: Math.round((performance.now() - inicio) * 10) / 10 }); }
         };
       };
-      cronometrar(cargar(I + 'adapters/purchases/purchase-orders.import-target').PurchaseOrdersImportTarget, 'validateRows', 'revalidar_factura');
+      const compras = siExiste(cargar, I + 'adapters/purchases/purchase-orders.import-target');
+      if (compras) cronometrar(compras.PurchaseOrdersImportTarget, 'validateRows', 'revalidar_factura');
       cronometrar(cargar('src/domains/store/orders/purchase-orders/purchase-orders.service').PurchaseOrdersService, 'callerTxFiscalContext', 'segunda_conexion');
       const { XlsxWorkerExtractor } = cargar(I + 'extract/tabular/xlsx.extractor');
       const extraer = XlsxWorkerExtractor.prototype.extract;
@@ -252,7 +256,7 @@ class WorkerMedido {
     const afuera = (url: string): string => url.replace('127.0.0.1', ip);
     const variables: Record<string, string> = {
       VENDIX_PROCESS_ROLE: 'worker', PORT: '3000', DATABASE_URL: `postgresql://vendix:vendix@${PG}:5432/vendix_e2e`,
-      REDIS_HOST: REDIS, REDIS_PORT: '6379', AWS_ENDPOINT_URL: afuera(process.env.AWS_ENDPOINT_URL!), U515_MODELO: afuera(modelo),
+      REDIS_HOST: REDIS, REDIS_PORT: '6379', AWS_ENDPOINT_URL: afuera(process.env.AWS_ENDPOINT_URL!), U515_MODELO: afuera(modelo), U515_SRC: process.env.U515_SRC ?? '',
     };
     for (const k of ['NODE_ENV', 'REDIS_PASSWORD', 'REDIS_DB', 'JWT_SECRET', 'JWT_REFRESH_SECRET', 'JWT_EXPIRES_IN', 'JWT_REFRESH_EXPIRES_IN', 'PAYMENT_ENCRYPTION_KEY', 'BASE_DOMAIN', 'FRONTEND_URL', 'STORE_GATE_ENFORCE', 'AWS_REGION', 'AWS_S3_BUCKET', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'EMAIL_PROVIDER', 'MESSAGING_DRY_RUN', 'MONITOR_ENABLED']) variables[k] = process.env[k] ?? '';
     docker('run', '-d', '--name', WORKER, '--stop-timeout', '60', ...MONTAJES(dist), ...Object.entries(variables).flatMap(([k, v]) => ['-e', `${k}=${v}`]), 'node:20-alpine', 'node', '-r', `/u515/${precarga}`, 'dist/src/main.js');
