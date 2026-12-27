@@ -525,7 +525,7 @@ export class RentalPrepayService {
     const methodType = method?.system_payment_method?.type ?? null;
     const processingMode = method?.system_payment_method?.processing_mode ?? null;
     // A gateway, wallet or on-delivery method is not money received at the desk.
-    if (!method || !methodType || ['wompi', 'wallet', 'cash_on_delivery'].includes(methodType) || processingMode === 'ON_DELIVERY') {
+    if (!method || !methodType || ['wompi', 'wallet', 'cash_on_delivery', 'addi'].includes(methodType) || processingMode === 'ON_DELIVERY') {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_016);
     }
     let bankAccountId: number | null = null;
@@ -843,11 +843,11 @@ export class RentalPrepayService {
       );
       return;
     }
-    const method = event.method === 'wompi' ? 'wompi' : event.method === 'transfer' ? 'bank_transfer' : 'cash';
+    const method = event.method === 'wompi' || event.method === 'addi' ? event.method : event.method === 'transfer' ? 'bank_transfer' : 'cash';
     const tag = await this.resolveRequestPaymentTag(storeId, event.payment_request_id, method);
     // S14: a transfer an administrator confirmed is cash flow of that user (the gate ran in `confirm`).
-    // Wompi and customer pages carry no staff user: no movement.
-    const confirmer = method !== 'wompi' ? (event.confirmed_by_user_id ?? null) : null;
+    // Wompi, Addi and customer pages carry no staff user: no movement.
+    const confirmer = method !== 'wompi' && method !== 'addi' ? (event.confirmed_by_user_id ?? null) : null;
     const confirmerSession = confirmer ? await this.openCashSessionFor(storeId, confirmer, method) : null;
     const movements = confirmerSession != null ? this.moduleRef?.get(MovementsService, { strict: false }) : null;
     await this.registerPrepayPayment({
@@ -909,13 +909,13 @@ export class RentalPrepayService {
     reference: string | null;
   }> {
     const empty = { storePaymentMethodId: null, bankAccountId: null, receiptS3Key: null, receiptUploadedAt: null, reference: null };
-    if (method === 'wompi') {
-      const wompi = await this.prisma.store_payment_methods.findFirst({
-        where: { store_id: storeId, state: 'enabled', system_payment_method: { type: 'wompi' } },
+    if (method === 'wompi' || method === 'addi') {
+      const gateway = await this.prisma.store_payment_methods.findFirst({
+        where: { store_id: storeId, state: 'enabled', system_payment_method: { type: method } },
         select: { id: true },
         orderBy: { id: 'asc' },
       });
-      return { ...empty, storePaymentMethodId: wompi?.id ?? null };
+      return { ...empty, storePaymentMethodId: gateway?.id ?? null };
     }
     if (method !== 'bank_transfer') return empty;
     const request = await this.prisma.payment_requests.findFirst({

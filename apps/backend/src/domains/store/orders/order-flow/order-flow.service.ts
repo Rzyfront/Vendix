@@ -628,7 +628,7 @@ export function isManualConfirmationPending(
   if (!payment || payment.state !== 'pending') return false;
   const system = payment.store_payment_method?.system_payment_method;
   if (!system || system.processing_mode === 'ON_DELIVERY') return false;
-  return !['wallet', 'wompi'].includes(system.type ?? '');
+  return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
 }
 
 /** QUI-1351 — pago manual pendiente que pidió el comensal desde su mesa. */
@@ -2960,7 +2960,7 @@ export class OrderFlowService {
     const activeDigitalReservation = preClaimState === 'pending_payment'
       ? (order.payments ?? []).find((payment) =>
           payment.state === 'pending' &&
-          ['wallet', 'wompi'].includes(
+          ['wallet', 'wompi', 'addi'].includes(
             payment.store_payment_method?.system_payment_method?.type ?? '',
           ),
         )
@@ -3151,6 +3151,11 @@ export class OrderFlowService {
       throw this.wrapPaymentFailure('payment_method_not_found', {
         store_payment_method_id: dto.store_payment_method_id,
       });
+    }
+
+    // QUI-1406: only Addi's notice says that a payment with Addi was made.
+    if (paymentMethod.system_payment_method?.type === 'addi') {
+      throw new VendixHttpException(ErrorCodes.PAY_ADDI_ONLINE_ONLY_001);
     }
 
     const isCodSettlement = (order.payments ?? []).some((payment) =>
@@ -4835,6 +4840,12 @@ export class OrderFlowService {
         throw new BadRequestException(
           'Este cobro digital está pendiente de confirmación del monedero o la pasarela.',
         );
+      }
+      // QUI-1406: same for Addi, which leaves no `payment_type`.
+      if (opts?.source !== 'webhook' && order.payments.some((payment) =>
+        payment.state === 'pending' &&
+        payment.store_payment_method?.system_payment_method?.type === 'addi')) {
+        throw new BadRequestException('Este pago está esperando la respuesta de Addi.');
       }
       // Fase 2 paso 6 — un pago `pending` de confirmación manual no se
       // confirma con un clic: el personal lo REGISTRA por `flow/pay` (monto +

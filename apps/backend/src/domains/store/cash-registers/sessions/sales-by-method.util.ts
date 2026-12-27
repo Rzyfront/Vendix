@@ -30,6 +30,7 @@ export const CASH_METHOD_LABELS: Readonly<Record<string, string>> = {
   check: 'Cheque',
   voucher: 'Datáfono',
   wompi: 'Wompi',
+  addi: 'Addi',
   wallet: 'Wallet',
   paypal: 'PayPal',
   original_payment: 'Medio de pago original',

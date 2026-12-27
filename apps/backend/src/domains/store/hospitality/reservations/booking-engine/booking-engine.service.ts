@@ -13,6 +13,7 @@ import {
   PaymentRequestPaidEvent,
   PaymentRequestPayMethod,
   PaymentRequestsService,
+  gatewayOfLink,
 } from '../../../payment-requests/payment-requests.service';
 import type {
   PaymentRequestCancelledEvent,
@@ -74,6 +75,7 @@ export const PAYMENT_PAGE_METHOD = 'payment_request';
 /** Reservation payment `method` of each way the payment page settles. */
 const PAID_METHOD: Record<PaymentRequestPayMethod, string> = {
   wompi: 'wompi_link',
+  addi: 'addi',
   transfer: 'bank_transfer',
   manual: 'manual',
 };
@@ -847,7 +849,7 @@ export class LodgingBookingEngineService {
       confirmReason: (paid) =>
         method === PAID_METHOD.transfer
           ? `Transferencia confirmada ${paid}`
-          : `Pago en línea recibido ${paid}${method === PAID_METHOD.wompi ? ' (Wompi)' : ''}`,
+          : `Pago en línea recibido ${paid}${method === PAID_METHOD.wompi ? ' (Wompi)' : method === PAID_METHOD.addi ? ' (Addi)' : ''}`,
     });
     return true;
   }
@@ -978,14 +980,14 @@ export class LodgingBookingEngineService {
         payment_link_id: true,
         transfer_submitted_at: true,
         confirmed_by_user_id: true,
-        payment_link: { select: { status: true, transaction_id: true } },
+        payment_link: { select: { status: true, transaction_id: true, wompi_link_id: true } },
       },
       orderBy: { id: 'desc' },
     });
     if (!request) return false;
-    const wompi = request.payment_link?.status === 'paid';
-    const method: PaymentRequestPayMethod = wompi
-      ? 'wompi'
+    const online = request.payment_link?.status === 'paid';
+    const method: PaymentRequestPayMethod = online
+      ? gatewayOfLink(request.payment_link)
       : request.transfer_submitted_at
         ? 'transfer'
         : 'manual';
@@ -998,7 +1000,7 @@ export class LodgingBookingEngineService {
         method,
         paid_at: request.paid_at ?? new Date(),
         confirmed_by_user_id: request.confirmed_by_user_id,
-        ...(wompi
+        ...(online
           ? { payment_link_id: request.payment_link_id, transaction_id: request.payment_link?.transaction_id ?? null }
           : {}),
       });

@@ -295,7 +295,7 @@ type DeclaredGrossTaxInfo = CalculatedTaxInfo & {
  * Métodos cuyo reembolso viaja por el proveedor y no por la caja. La billetera no
  * tiene proveedor: su devolución es desde la orden, que acredita el saldo (QUI-1397).
  */
-const GATEWAY_REFUND_METHOD_TYPES = ['wompi', 'stripe', 'paypal'];
+const GATEWAY_REFUND_METHOD_TYPES = ['wompi', 'stripe', 'paypal', 'addi'];
 
 /** QUI-1159 — medio de pago del abono inicial, resuelto en la tienda. */
 type CreditInitialPaymentMethod = Prisma.store_payment_methodsGetPayload<{
@@ -6619,6 +6619,8 @@ export class PaymentsService {
       );
     }
     const type = method?.system_payment_method?.type || '';
+    // QUI-1406: nobody at the counter can confirm an Addi payment.
+    if (type === 'addi') throw new VendixHttpException(ErrorCodes.PAY_ADDI_ONLINE_ONLY_001);
     const isOnDelivery = this.isOnDeliveryMethod(
       dto.store_payment_method_id,
       method,
@@ -9665,6 +9667,7 @@ export class PaymentsService {
     // Check if method requires gateway processing (digital/async methods)
     const methodType = paymentMethod.system_payment_method.type;
     const digitalMethods = ['wompi', 'wallet'];
+    if (methodType === 'addi') throw new VendixHttpException(ErrorCodes.PAY_ADDI_ONLINE_ONLY_001);
 
     if (!isOnDelivery && digitalMethods.includes(methodType)) {
       // Decrypt credentials before passing to gateway processor
@@ -10259,6 +10262,8 @@ export class PaymentsService {
       where: {
         store_id: storeId,
         state: 'enabled',
+        // QUI-1406: Addi only charges in its own page, never at the counter.
+        system_payment_method: { type: { not: 'addi' } },
       },
       include: {
         system_payment_method: true,

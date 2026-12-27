@@ -32,6 +32,7 @@ export const API_REVERSIBLE_REFUND_PROCESSORS = [
   'wompi',
   'paypal',
   'stripe',
+  'addi',
 ] as const;
 
 export type ApiReversibleRefundProcessor =

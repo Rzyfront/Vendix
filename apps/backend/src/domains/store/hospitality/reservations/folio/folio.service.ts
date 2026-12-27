@@ -1255,7 +1255,7 @@ export class LodgingFolioService {
           .at(-1);
         const collectedOnline =
           received != null &&
-          (received.payment_link_id != null || received.method === 'wompi_link');
+          (received.payment_link_id != null || received.method === 'wompi_link' || received.method === 'addi');
         const payment = await tx.payments.create({
           data: {
             order_id: order.id,

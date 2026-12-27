@@ -1339,6 +1339,18 @@ export class PaymentGatewayService {
         select: { id: true, state: true, amount: true, withheld_amount: true, gateway_response: true },
       });
       const fresh = payments.find((row) => row.id === payment.id);
+      const methodType = payment.store_payment_method?.system_payment_method?.type;
+      if (methodType === 'addi' && fresh) {
+        // Addi takes one refund per purchase: the next one is handled with it.
+        const earlier = await tx.refunds.count({
+          where: {
+            payment_id: payment.id,
+            refund_method: 'original_payment',
+            state: refunds_state_enum.completed,
+          },
+        });
+        if (earlier > 0) throw new VendixHttpException(ErrorCodes.REFUND_ADDI_ONCE_001);
+      }
       if (!fresh || (fresh.state !== 'succeeded' && fresh.state !== 'captured')) {
         throw new PaymentError(PaymentErrorCodes.VALIDATION_FAILED, 'Payment cannot be refunded');
       }
@@ -1367,7 +1379,7 @@ export class PaymentGatewayService {
       const paid_cents = toCents(fresh.amount);
       const cash_cents = amount == null ? paid_cents : toCents(amount);
       const whole = cash_cents === paid_cents;
-      if (payment.store_payment_method?.system_payment_method?.type === 'wompi' && !whole) {
+      if (methodType === 'wompi' && !whole) {
         throw new VendixHttpException(ErrorCodes.REFUND_GATEWAY_FULL_ONLY_001);
       }
       const withheld_cents = whole ? toCents(fresh.withheld_amount) : 0;

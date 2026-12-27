@@ -1,0 +1,55 @@
+/** Addi drops a request nobody finished after two hours. */
+export const ADDI_REQUEST_LIFE_MS = 2 * 60 * 60_000;
+
+/** `payment_links.wompi_link_id` of the Addi attempts of a payment page. */
+export const ADDI_LINK_PREFIX = 'addi_';
+
+/** QUI-1406 · What is kept of a request to Addi, under the key `addi`. */
+export interface AddiAttempt {
+  /** `orderId` in Addi: ties the notice and the refund to this payment. */
+  reference: string;
+  /** Account it was asked to (`AddiAccount.id`). */
+  account: string;
+  /** Last call to open it; while it is recent and there is no page, it is in progress. */
+  starting_at: string;
+  requested_at: string;
+  expires_at: string;
+  checkout_url?: string;
+  closed_as?: string;
+  message?: string | null;
+  /** Addi approved something else than what was asked. */
+  review?: boolean;
+  notice?: {
+    application_id: string | null;
+    status: string;
+    approved_amount: string | null;
+    received_at: string;
+  };
+}
+
+const record = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+/** Reads it from `gateway_response`; a late approval is kept inside `gateway_event`. */
+export function readAddiAttempt(response: unknown): AddiAttempt | null {
+  const saved = record(response);
+  const attempt = record(record(saved?.gateway_event)?.addi) ?? record(saved?.addi);
+  return typeof attempt?.reference === 'string' ? (attempt as unknown as AddiAttempt) : null;
+}
+
+/** Why the attempt closed, in words for the customer; also of one that never reached Addi. */
+export function readAddiMessage(response: unknown): string | null {
+  const message = record(record(response)?.addi)?.message;
+  return typeof message === 'string' && message ? message : null;
+}
+
+export function isAddiAttemptAlive(attempt: AddiAttempt, now = Date.now()): boolean {
+  return !attempt.closed_as && !attempt.review && Date.parse(attempt.expires_at) > now;
+}
+
+/** Whether a payment link belongs to Addi; the rest are of Wompi. */
+export function isAddiLink(link: { wompi_link_id?: string | null } | null | undefined): boolean {
+  return link?.wompi_link_id?.startsWith(ADDI_LINK_PREFIX) === true;
+}

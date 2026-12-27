@@ -1775,6 +1775,27 @@ export class WebhookHandlerService {
   }
 
   /**
+   * QUI-1406: what Addi decided about a payment (`AddiPaymentsService` already
+   * checked who says it and how much). Same atomic path as the other gateways: a
+   * repeated notice changes nothing.
+   */
+  async applyAddiPayment(
+    paymentId: number,
+    status: 'succeeded' | 'failed' | 'cancelled',
+    gatewayResponse: Record<string, unknown>,
+    transactionId?: string,
+  ): Promise<void> {
+    const payment = await this.prisma
+      .withoutScope()
+      .payments.findUnique({ where: { id: paymentId } });
+    if (!payment) return;
+    await this.updatePaymentStatus(`addi-${paymentId}`, status, gatewayResponse, {
+      matchedPayment: payment,
+      ...(transactionId ? { extraUpdate: { transaction_id: transactionId } } : {}),
+    });
+  }
+
+  /**
    * QUI-1287: cierra como fallido el tramo en línea de un abono que nunca se
    * pagó, para devolver su cupo al saldo. Si Wompi lo aprueba después, el aviso
    * igual se aplica.

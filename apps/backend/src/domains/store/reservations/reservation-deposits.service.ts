@@ -9,7 +9,7 @@ import { ServiceDepositsService } from '../service-deposits/service-deposits.ser
 import type { ServiceDepositPaymentReceived } from '../service-deposits/service-deposits.service';
 import { toCents } from '../service-deposits/utils/service-deposit-math';
 import { publicPaymentUrl, resolveStorePublicOrigin } from '../../../common/utils/store-public-origin.util';
-import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
+import { PaymentRequestsService, gatewayOfLink } from '../payment-requests/payment-requests.service';
 import type { PaymentRequestPaidEvent } from '../payment-requests/payment-requests.service';
 import { PaymentLinksService } from '../payment-links/payment-links.service';
 import { ShippingTaxService } from '../shipping/services/shipping-tax.service';
@@ -604,7 +604,7 @@ export class ReservationDepositsService {
     });
     if (!row?.booking_id) return; // another consumer's request
     const bookingId = row.booking_id;
-    const method = event.method === 'wompi' ? 'wompi' : event.method === 'transfer' ? 'bank_transfer' : 'cash';
+    const method = event.method === 'wompi' || event.method === 'addi' ? event.method : event.method === 'transfer' ? 'bank_transfer' : 'cash';
 
     const outcome = await this.prisma.$transaction(async (tx) => {
       const booking = await tx.bookings.findFirst({
@@ -745,6 +745,7 @@ export class ReservationDepositsService {
           id: true,
           status: true,
           payment_link_id: true,
+          payment_link: { select: { wompi_link_id: true } },
           purpose: true,
           amount: true,
           paid_at: true,
@@ -817,6 +818,7 @@ export class ReservationDepositsService {
       amount: Prisma.Decimal | number;
       paid_at: Date | null;
       payment_link_id: number | null;
+      payment_link?: { wompi_link_id: string } | null;
       transfer_submitted_at: Date | null;
       confirmed_by_user_id?: number | null;
     },
@@ -827,7 +829,7 @@ export class ReservationDepositsService {
         payment_request_id: request.id,
         purpose: request.purpose,
         amount: Number(request.amount),
-        method: request.transfer_submitted_at ? 'transfer' : request.payment_link_id ? 'wompi' : 'manual',
+        method: request.transfer_submitted_at ? 'transfer' : request.payment_link_id ? gatewayOfLink(request.payment_link) : 'manual',
         paid_at: request.paid_at ?? new Date(),
         // The drawer of whoever confirmed the transfer, as the first settlement would have used (S14). A
         // closed drawer would fail this retry on every tick: then it settles without a cash movement.

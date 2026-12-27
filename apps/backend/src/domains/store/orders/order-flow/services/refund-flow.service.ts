@@ -368,7 +368,8 @@ export function selectRefundableLegs<T extends RefundLeg>(
 ): T[] {
   const received = (payments ?? []).some((p) => CHANNEL_PAYMENT_STATES.includes(p.state));
   const isOpenOnlineCharge = (p: T) =>
-    p.state === 'pending' && p.store_payment_method?.system_payment_method?.type === 'wompi';
+    p.state === 'pending' &&
+    ['wompi', 'addi'].includes(p.store_payment_method?.system_payment_method?.type ?? '');
   return (payments ?? [])
     .filter(
       (p) =>
@@ -448,7 +449,7 @@ export async function onlinePaymentBlocksOriginalRefund(
     .map(
       (p) =>
         !isDepositAdvancePayment(p.transaction_id) &&
-        p.store_payment_method?.system_payment_method?.type === 'wompi',
+        ['wompi', 'addi'].includes(p.store_payment_method?.system_payment_method?.type ?? ''),
     );
   if (!isOnline.includes(true)) return false;
   if (isOnline.includes(false)) return true;
@@ -1161,7 +1162,8 @@ export class RefundFlowService {
   ): Promise<GatewayReversalOutcome> {
     // Wompi solo sabe anular el cobro completo: si se devuelve una parte, también
     // saldría el resto (p. ej. un sobrante que ya es saldo a favor del cliente).
-    if (toCents(amount) + 1 < toCents(payment.amount)) {
+    // Addi sí devuelve una parte.
+    if (methodType !== 'addi' && toCents(amount) + 1 < toCents(payment.amount)) {
       return {
         status: 'failed', message: 'La pasarela solo devuelve el pago completo.', cannotReturn: true,
       };
@@ -1778,7 +1780,7 @@ export class RefundFlowService {
         message: ErrorCodes.REFUND_PAYMENT_VOIDED_001.devMessage,
       },
     };
-    if (paymentType !== 'wompi') return calculation;
+    if (paymentType !== 'wompi' && paymentType !== 'addi') return calculation;
     // QUI-1359 — se avisa en el resumen, no después de enviar.
     const returned = new Set(dto.items.map((item) => item.order_item_id));
     const undelivered =
@@ -3494,7 +3496,11 @@ export class RefundFlowService {
       }
     }
     // `reversePaymentWithProcessor` only takes a payment that is still whole.
-    if (payments[0].state !== 'succeeded') return ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    if (payments[0].state !== 'succeeded') {
+      return paymentType === 'addi' && payments[0].state === 'partially_refunded'
+        ? ErrorCodes.REFUND_ADDI_ONCE_001
+        : ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    }
     return null;
   }
 

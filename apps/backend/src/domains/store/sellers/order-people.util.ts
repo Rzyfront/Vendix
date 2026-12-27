@@ -169,11 +169,11 @@ function isOnlinePayment(
   channel: string | null | undefined,
 ): boolean {
   const type = payment.store_payment_method?.system_payment_method?.type ?? null;
-  if (type === 'wompi' || type === 'paypal') return true;
+  if (type === 'wompi' || type === 'paypal' || type === 'addi') return true;
   if (type === 'wallet' && channel != null && channel !== 'pos') return true;
   const response = asRecord(payment.gateway_response);
   return (
-    asRecord(response?.service_rental)?.method === 'wompi' ||
+    ['wompi', 'addi'].includes(String(asRecord(response?.service_rental)?.method)) ||
     asRecord(response?.service_deposit)?.collected_online === true ||
     asRecord(response?.lodging_folio)?.source === 'online_reservation_payment' ||
     asRecord(response?.lodging_folio)?.collected_online === true
@@ -247,9 +247,9 @@ export function orderPeopleJoins(storeId: number): Prisma.Sql {
 }
 
 const onlinePaymentSql = Prisma.sql`(
-  COALESCE(sys.type::text IN ('wompi', 'paypal'), FALSE)
+  COALESCE(sys.type::text IN ('wompi', 'paypal', 'addi'), FALSE)
   OR COALESCE(sys.type::text = 'wallet' AND o.channel::text <> 'pos', FALSE)
-  OR COALESCE(p.gateway_response #>> '{service_rental,method}' = 'wompi', FALSE)
+  OR COALESCE(p.gateway_response #>> '{service_rental,method}' IN ('wompi', 'addi'), FALSE)
   OR COALESCE(p.gateway_response #>> '{service_deposit,collected_online}' = 'true', FALSE)
   OR COALESCE(p.gateway_response #>> '{lodging_folio,source}' = 'online_reservation_payment', FALSE)
   OR COALESCE(p.gateway_response #>> '{lodging_folio,collected_online}' = 'true', FALSE)

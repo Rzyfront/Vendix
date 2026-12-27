@@ -1,0 +1,397 @@
+import { PaymentEncryptionService } from './payment-encryption.service';
+import { AddiPaymentsService } from './addi-payments.service';
+import { AddiProcessor } from '../processors/addi/addi.processor';
+import { ADDI_REQUEST_LIFE_MS } from '../utils/addi-attempt.util';
+import { paymentFullyReturned } from '../utils/gateway-refund-claim.util';
+
+const STORE = 3;
+const KEYS = {
+  client_id: 'client-a',
+  client_secret: 'secret-a',
+  ally_slug: 'tienda-a',
+  callback_user: 'vendix',
+  callback_password: 'clave-a',
+  environment: 'SANDBOX',
+};
+const CUSTOMER = {
+  document_number: '1010101010',
+  first_name: 'Ana',
+  last_name: 'Ruiz',
+  email: 'ana@example.com',
+  phone: '3001112233',
+  address: 'Calle 1 # 2-3',
+  city: 'Bogotá',
+};
+const basic = (user: string, password: string) =>
+  `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
+const OURS = basic('vendix', 'clave-a');
+
+/** Our own Addi, as its public guide describes it (there are no test keys). */
+class AddiSimulator {
+  min = 50_000;
+  max = 2_000_000;
+  applications: Array<Record<string, any>> = [];
+  cancellations: Array<{ orderId: string; amount: string }> = [];
+  /** Next answer of `online-applications`: a status, or no answer at all. */
+  next: number | 'down' | null = null;
+  nextCancellation: number | 'down' | null = null;
+
+  fetch = async (url: string, init: { body?: string }): Promise<Response> => {
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (url.endsWith('/oauth/token')) return this.json(200, { access_token: 'token' });
+    if (url.includes('/config?')) {
+      return this.json(200, { minAmount: this.min, maxAmount: this.max, isActiveAlly: true });
+    }
+    if (url.endsWith('/cancellations')) {
+      if (this.nextCancellation === 'down') throw new Error('timeout');
+      if (this.nextCancellation) return this.json(this.nextCancellation, { code: 'x' });
+      this.cancellations.push(body);
+      return this.json(200, {});
+    }
+    if (this.next === 'down') {
+      // Received, but the answer was lost.
+      this.applications.push(body);
+      this.next = null;
+      throw new Error('timeout');
+    }
+    if (this.next) return this.json(this.next, { code: 'x' });
+    this.applications.push(body);
+    return new Response(null, {
+      status: 301,
+      headers: { location: `https://addi.test/${body.orderId}` },
+    });
+  };
+
+  private json(status: number, body: unknown): Response {
+    return new Response(JSON.stringify(body), { status });
+  }
+}
+
+describe('AddiPaymentsService (QUI-1406)', () => {
+  const encryption = new PaymentEncryptionService({ get: () => 'a-test-key' } as any);
+  let addi: AddiSimulator;
+  let payment: any;
+  let order: any;
+  let links: any[];
+  let request: any;
+  let cart: any;
+  let method: any;
+  let prisma: any;
+  let handler: { applyAddiPayment: jest.Mock };
+  let events: { emit: jest.Mock };
+  let service: AddiPaymentsService;
+
+  beforeEach(() => {
+    addi = new AddiSimulator();
+    jest.spyOn(global, 'fetch').mockImplementation(addi.fetch as any);
+    method = { custom_config: encryption.encryptConfig(KEYS, 'addi') };
+    order = {
+      id: 40,
+      store_id: STORE,
+      customer_id: 9,
+      state: 'pending_payment',
+      currency: 'COP',
+      shipping_cost: 10_000,
+      tax_amount: 0,
+      created_at: new Date(),
+      order_items: [
+        { id: 1, product_name: 'Silla', variant_sku: null, quantity: 1, unit_price: 190_000, tax_amount_item: 0 },
+      ],
+    };
+    payment = {
+      id: 70,
+      order_id: 40,
+      state: 'pending',
+      amount: 200_000,
+      transaction_id: null,
+      gateway_reference: null,
+      gateway_response: null,
+      created_at: new Date(),
+      store_payment_method: method,
+    };
+    links = [];
+    request = { id: 5, status: 'pending', payment_link_id: null };
+    cart = { id: 8, items: 1 };
+
+    const pendingOnly = ({ where, data }: any) => {
+      if (where.state && payment.state !== where.state) return { count: 0 };
+      if (where.gateway_reference && payment.gateway_reference !== where.gateway_reference) return { count: 0 };
+      Object.assign(payment, data);
+      return { count: 1 };
+    };
+    const linkMatches = (link: any, where: any) =>
+      (where.id === undefined || link.id === where.id) &&
+      (typeof where.wompi_link_id !== 'string' || link.wompi_link_id === where.wompi_link_id) &&
+      (typeof where.status !== 'string' || link.status === where.status) &&
+      (!where.status?.not || link.status !== where.status.not) &&
+      (!where.expires_at || link.expires_at < where.expires_at.lt);
+    // One at a time, as the row lock leaves them.
+    let turn: Promise<unknown> = Promise.resolve();
+    prisma = {
+      withoutScope: () => prisma,
+      $transaction: jest.fn((work: any) => {
+        const done = turn.then(() => (typeof work === 'function' ? work(prisma) : Promise.all(work)));
+        turn = done.catch(() => undefined);
+        return done;
+      }),
+      $queryRaw: jest.fn(async () => []),
+      store_payment_methods: { findFirst: jest.fn(async () => method) },
+      orders: { findFirst: jest.fn(async () => order), findUnique: jest.fn(async () => order) },
+      payments: {
+        findFirst: jest.fn(async ({ where }: any) => {
+          if (where.gateway_reference) {
+            const mine = payment.gateway_reference === where.gateway_reference && where.orders.store_id === STORE;
+            return mine ? payment : null;
+          }
+          if (where.transaction_id) return payment.transaction_id === where.transaction_id ? payment : null;
+          return payment;
+        }),
+        findUnique: jest.fn(async () => payment),
+        findMany: jest.fn(async ({ where }: any) =>
+          payment.state === 'pending' && payment.created_at < where.created_at.lt ? [payment] : [],
+        ),
+        update: jest.fn(async ({ data }: any) => Object.assign(payment, data)),
+        updateMany: jest.fn(async (args: any) => pendingOnly(args)),
+      },
+      payment_links: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          [...links].reverse().find((link) => link.store_id === where.store_id && linkMatches(link, where)) ?? null,
+        ),
+        create: jest.fn(async ({ data }: any) => {
+          links.push({ id: links.length + 1, ...data });
+          return links[links.length - 1];
+        }),
+        update: jest.fn(async ({ where, data }: any) => Object.assign(links.find((l) => l.id === where.id), data)),
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const found = links.filter((link) => linkMatches(link, where));
+          found.forEach((link) => Object.assign(link, data));
+          return { count: found.length };
+        }),
+      },
+      payment_requests: {
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          const open = where.OR[0].status.in.includes(request.status);
+          if (!open && request.payment_link_id !== where.OR[1].payment_link_id) return { count: 0 };
+          Object.assign(request, data);
+          return { count: 1 };
+        }),
+      },
+      carts: {
+        findFirst: jest.fn(async () => cart),
+        update: jest.fn(async () => (cart.items = 0)),
+      },
+      cart_items: { deleteMany: jest.fn(async () => ({ count: 1 })) },
+    };
+    // As `WebhookHandlerService`: a payment that already ended does not change again.
+    handler = {
+      applyAddiPayment: jest.fn(async (_id: number, state: string, gateway_response: unknown, transaction_id?: string) => {
+        if (payment.state !== 'pending') return;
+        Object.assign(payment, { state, gateway_response, ...(transaction_id ? { transaction_id } : {}) });
+      }),
+    };
+    events = { emit: jest.fn() };
+    service = new AddiPaymentsService(
+      prisma, encryption, handler as any, { get: () => 'https://api.vendix.test' } as any, events as any,
+    );
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  const start = () =>
+    service.startOrder({ storeId: STORE, orderId: 40, customer: CUSTOMER, redirectUrl: 'https://tienda.test/pedido/x' });
+  const notice = (status: string, extra: object = {}, authorization: string | undefined = OURS) =>
+    service.applyNotice(
+      {
+        orderId: payment.gateway_reference,
+        applicationId: 'app-1',
+        status,
+        approvedAmount: '200000.0',
+        currency: 'COP',
+        ...extra,
+      },
+      authorization,
+    );
+
+  it('dice el mínimo y el máximo de Addi en vez de esconderlo', async () => {
+    await expect(service.availability(STORE, 200_000)).resolves.toMatchObject({ available: true, message: null });
+    await expect(service.availability(STORE, 10_000)).resolves.toMatchObject({
+      available: false, message: expect.stringContaining('desde $50.000'),
+    });
+    await expect(service.availability(STORE, 3_000_000)).resolves.toMatchObject({
+      available: false, message: expect.stringContaining('hasta $2.000.000'),
+    });
+    method = null;
+    await expect(service.availability(STORE, 200_000)).resolves.toMatchObject({ available: false });
+  });
+
+  it('un doble clic vuelve a la misma página: una sola solicitud', async () => {
+    const first = await start();
+    await expect(start()).resolves.toEqual(first);
+    expect(addi.applications).toHaveLength(1);
+    expect(addi.applications[0]).toMatchObject({ totalAmount: '200000.0', currency: 'COP' });
+    expect(payment.state).toBe('pending');
+  });
+
+  it('dos clics a la vez: el segundo espera', async () => {
+    const results = await Promise.allSettled([start(), start()]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(addi.applications).toHaveLength(1);
+  });
+
+  it('si la respuesta se pierde, el reintento va con la misma referencia', async () => {
+    addi.next = 'down';
+    await expect(start()).rejects.toMatchObject({ errorCode: 'PAY_ADDI_UNREACHABLE_001' });
+    expect(payment.state).toBe('pending');
+    await start();
+    expect(new Set(addi.applications.map((a) => a.orderId)).size).toBe(1);
+  });
+
+  it('si Addi no la recibe, el pedido se cierra y dice por qué', async () => {
+    addi.next = 409;
+    await expect(start()).rejects.toMatchObject({ errorCode: 'PAY_ADDI_REFUSED_001' });
+    expect(payment.state).toBe('failed');
+    await expect(service.orderStatus(40)).resolves.toMatchObject({
+      status: 'closed', message: expect.stringContaining('crédito activo'),
+    });
+  });
+
+  it('aprobada: queda pagada y se vacía el carrito; el aviso repetido no cambia nada', async () => {
+    await start();
+    await expect(notice('APPROVED')).resolves.toBe('applied');
+    expect(payment).toMatchObject({ state: 'succeeded', transaction_id: 'app-1' });
+    expect(cart.items).toBe(0);
+    const saved = JSON.stringify(payment);
+    await notice('APPROVED');
+    await notice('REJECTED');
+    expect(JSON.stringify(payment)).toBe(saved);
+  });
+
+  it.each([
+    ['REJECTED', 'failed'],
+    ['DECLINED', 'failed'],
+    ['ABANDONED', 'cancelled'],
+  ])('%s: el pedido se cierra y el carrito se conserva', async (status, state) => {
+    await start();
+    await notice(status);
+    expect(payment.state).toBe(state);
+    expect(cart.items).toBe(1);
+    await expect(service.orderStatus(40)).resolves.toMatchObject({ status: 'closed' });
+  });
+
+  it('un estado que no es final no cambia nada', async () => {
+    await start();
+    await expect(notice('PENDING')).resolves.toBe('ignored');
+    expect(payment.state).toBe('pending');
+  });
+
+  it('un aviso falso o de otra tienda no cambia nada', async () => {
+    await start();
+    const before = JSON.stringify(payment);
+    await expect(notice('APPROVED', {}, '')).resolves.toBe('unauthorized');
+    await expect(notice('APPROVED', {}, basic('vendix', 'otra'))).resolves.toBe('unauthorized');
+    const otherStore = payment.gateway_reference.replace(`addi_${STORE}_`, 'addi_4_');
+    await expect(notice('APPROVED', { orderId: otherStore })).resolves.toBe('unauthorized');
+    await expect(notice('APPROVED', { orderId: 'vendix_3_40_1' })).resolves.toBe('unauthorized');
+    expect(JSON.stringify(payment)).toBe(before);
+  });
+
+  it('un valor distinto al del pedido no se da por pagado ni vence solo', async () => {
+    await start();
+    await notice('APPROVED', { approvedAmount: '1000.0' });
+    expect(payment.state).toBe('pending');
+    payment.created_at = new Date(0);
+    await expect(service.expireUnfinished(Date.now() + 10 * ADDI_REQUEST_LIFE_MS)).resolves.toBe(0);
+    await expect(service.abandonOrder(40)).rejects.toMatchObject({ errorCode: 'PAY_ADDI_CLOSED_001' });
+  });
+
+  it('vence a las dos horas y media largas, no antes', async () => {
+    await start();
+    await expect(service.expireUnfinished(Date.now() + ADDI_REQUEST_LIFE_MS)).resolves.toBe(0);
+    await expect(service.expireUnfinished(Date.now() + ADDI_REQUEST_LIFE_MS + 40 * 60_000)).resolves.toBe(1);
+    expect(payment.state).toBe('cancelled');
+  });
+
+  it('«Pagar de otra forma» cierra el pedido', async () => {
+    await start();
+    await service.abandonOrder(40);
+    expect(payment.state).toBe('cancelled');
+    await expect(start()).rejects.toMatchObject({ errorCode: 'PAY_ADDI_CLOSED_001' });
+  });
+
+  describe('en la página de pago', () => {
+    const open = () =>
+      service.startPaymentRequest({
+        storeId: STORE,
+        request: { id: 5, amount: 200_000, currency: 'COP', description: 'Anticipo' },
+        customer: CUSTOMER,
+        redirectUrl: 'https://tienda.test/pagar/x',
+      });
+    const approve = () => notice('APPROVED', { orderId: addi.applications[0].orderId });
+
+    it('un doble clic deja una sola solicitud y, aprobada, paga el enlace una vez', async () => {
+      const first = await open();
+      await expect(open()).resolves.toEqual(first);
+      expect(links).toHaveLength(1);
+      expect(links[0].wompi_link_id.length).toBeLessThanOrEqual(20);
+      await expect(service.paymentRequestAttempt(STORE, 5)).resolves.toMatchObject({ waiting: true });
+      await approve();
+      expect(links[0].status).toBe('paid');
+      expect(request.payment_link_id).toBe(links[0].id);
+      expect(events.emit).toHaveBeenCalledWith('payment_link.paid', { payment_link_id: links[0].id, store_id: STORE });
+    });
+
+    it('si ya se pagó de otra forma, la aprobación tardía no lo paga otra vez', async () => {
+      await open();
+      await service.abandonPaymentRequest(STORE, 5);
+      request.status = 'paid';
+      await approve();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('rechazada: deja de esperar y permite otra solicitud', async () => {
+      await open();
+      await notice('REJECTED', { orderId: addi.applications[0].orderId });
+      await expect(service.paymentRequestAttempt(STORE, 5)).resolves.toMatchObject({
+        waiting: false, message: 'Addi no aprobó la compra.',
+      });
+      await open();
+      expect(addi.applications).toHaveLength(2);
+    });
+  });
+
+  describe('devoluciones', () => {
+    let processor: AddiProcessor;
+    beforeEach(async () => {
+      processor = new AddiProcessor(prisma, encryption);
+      await start();
+      await notice('APPROVED');
+    });
+
+    it.each([200_000, 50_000])('devuelve %d', async (amount) => {
+      await expect(processor.refundPayment('app-1', amount)).resolves.toMatchObject({ success: true, amount });
+      expect(addi.cancellations).toEqual([
+        { orderId: payment.gateway_reference, amount: `${amount}.0` },
+      ]);
+    });
+
+    it('si Addi no contesta queda pendiente, nunca se da por devuelto', async () => {
+      addi.nextCancellation = 'down';
+      await expect(processor.refundPayment('app-1', 200_000)).resolves.toMatchObject({ success: false, status: 'pending' });
+      addi.nextCancellation = 409;
+      await expect(processor.refundPayment('app-1', 200_000)).resolves.toMatchObject({ status: 'pending' });
+      addi.nextCancellation = 400;
+      await expect(processor.refundPayment('app-1', 200_000)).resolves.toMatchObject({ status: 'failed' });
+    });
+
+    it('una devolución parcial no cuenta como el pago entero', () => {
+      const refund = (amount: number) =>
+        [{ payment_id: 70, amount, state: 'completed', refund_method: 'original_payment', refund_items: [] }] as any;
+      expect(paymentFullyReturned(payment, refund(50_000))).toBe(false);
+      expect(paymentFullyReturned(payment, refund(200_000))).toBe(true);
+    });
+
+    it('en el mostrador no se puede cobrar', async () => {
+      await expect(processor.processPayment({} as any)).rejects.toMatchObject({ errorCode: 'PAY_ADDI_ONLINE_ONLY_001' });
+    });
+  });
+});

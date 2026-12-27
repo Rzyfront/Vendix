@@ -8,9 +8,10 @@ import { S3Service } from '@common/services/s3.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { PaymentLinksService } from '../../store/payment-links/payment-links.service';
+import { AddiPaymentsService } from '../../store/payments/services/addi-payments.service';
 import { hashPaymentRequestToken } from '../../store/payment-requests/payment-requests.service';
 import { listOnlinePageMethods } from '../checkout/utils/online-payment-methods.util';
-import { StartWompiDto, SubmitTransferDto } from './dto/payment-requests-public.dto';
+import { StartAddiDto, StartWompiDto, SubmitTransferDto } from './dto/payment-requests-public.dto';
 import { SniffedBinaryMime, sniffBinaryMime } from '@common/utils/file-signature.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from '../../store/reservations/booking-order-paid.util';
@@ -46,12 +47,16 @@ export class PaymentRequestsPublicService {
     private readonly s3: S3Service,
     private readonly s3PathHelper: S3PathHelper,
     private readonly events: EventEmitter2,
+    private readonly addi: AddiPaymentsService,
   ) {}
 
   async get(token: string) {
     const row = await this.load(token);
     const status = this.effectiveStatus(row);
-    const methods = status === 'pending' ? await this.listMethods(Number(row.amount)) : [];
+    const addi =
+      status === 'pending' ? await this.addi.paymentRequestAttempt(row.store_id, row.id) : null;
+    // The page asks often while it waits for Addi: its limits do not matter then.
+    const methods = status === 'pending' ? await this.listMethods(row, !addi?.waiting) : [];
     // The page prints the hold expiry and the payment date in the store's clock, not the visitor's.
     const timezone = await resolveStoreTimezone(this.prisma, row.store_id);
     return {
@@ -65,6 +70,7 @@ export class PaymentRequestsPublicService {
       rejection_reason: status === 'pending' ? row.rejection_reason : null,
       has_receipt: !!row.transfer_receipt_s3_key,
       methods,
+      addi,
       station_deposit: await this.stationDeposit(row, status),
     };
   }
@@ -72,6 +78,7 @@ export class PaymentRequestsPublicService {
   async startWompi(token: string, dto: StartWompiDto) {
     const row = await this.load(token);
     this.assertPayable(row);
+    await this.assertNotWaitingAddi(row);
 
     if (row.payment_link_id) {
       const existing = await this.prisma.payment_links.findFirst({
@@ -127,6 +134,28 @@ export class PaymentRequestsPublicService {
     return { checkout_url: winner.checkout_url };
   }
 
+  /** QUI-1406: opens (or returns) the Addi page of this payment. */
+  async startAddi(token: string, dto: StartAddiDto) {
+    const row = await this.load(token);
+    this.assertPayable(row);
+    const redirectUrl = await this.storeReturnUrl(dto.return_url);
+    if (!redirectUrl) throw new VendixHttpException(ErrorCodes.PAY_ADDI_UNAVAILABLE_001);
+    return this.addi.startPaymentRequest({
+      storeId: row.store_id,
+      request: row,
+      customer: { ...dto.customer },
+      redirectUrl,
+    });
+  }
+
+  /** «Pagar de otra forma»: the Addi request stops blocking the other methods. */
+  async abandonAddi(token: string) {
+    const row = await this.load(token);
+    this.assertPayable(row);
+    await this.addi.abandonPaymentRequest(row.store_id, row.id);
+    return this.get(token);
+  }
+
   async submitTransfer(
     token: string,
     file: Express.Multer.File | undefined,
@@ -134,6 +163,7 @@ export class PaymentRequestsPublicService {
   ) {
     const row = await this.load(token);
     this.assertPayable(row);
+    await this.assertNotWaitingAddi(row);
 
     if (!file) throw new VendixHttpException(ErrorCodes.PAYMENT_REQUEST_RECEIPT_REQUIRED);
     if (!file.mimetype || !RECEIPT_MIME_TYPES.includes(file.mimetype)) {
@@ -311,9 +341,31 @@ export class PaymentRequestsPublicService {
     throw new VendixHttpException(code ?? ErrorCodes.PAYMENT_REQUEST_INVALID_STATE);
   }
 
-  /** Online methods of the store (no cash, wallet or cash-on-delivery), as the page renders them. */
-  private async listMethods(amount: number) {
-    return listOnlinePageMethods(this.prisma, amount);
+  /**
+   * Online methods of the store (no cash, wallet or cash-on-delivery), as the page
+   * renders them. Addi out of its limits is shown with the reason, not hidden.
+   */
+  private async listMethods(
+    row: { store_id: number; amount: unknown; currency: string },
+    askAddi: boolean,
+  ) {
+    const amount = Number(row.amount);
+    const methods = await listOnlinePageMethods(this.prisma, amount);
+    return Promise.all(
+      methods.map(async (method) => {
+        if (method.kind !== 'addi' || !askAddi) return method;
+        const { available, message } = await this.addi.availability(
+          row.store_id, amount, row.currency,
+        );
+        return { ...method, unavailable_reason: available ? null : message };
+      }),
+    );
+  }
+
+  /** Two gateways never charge the same payment: first the one that is open. */
+  private async assertNotWaitingAddi(row: { id: number; store_id: number }): Promise<void> {
+    const attempt = await this.addi.paymentRequestAttempt(row.store_id, row.id);
+    if (attempt?.waiting) throw new VendixHttpException(ErrorCodes.PAY_ADDI_WAITING_001);
   }
 
   /** Same key convention as checkout receipts, under `/payment-requests`. The key is stored, never a URL. */

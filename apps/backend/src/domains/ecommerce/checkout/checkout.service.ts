@@ -1743,7 +1743,8 @@ export class CheckoutService {
     };
   }
 
-  private async assertOrderAccess(
+  /** Only its buyer, or a guest with the order's public token. */
+  async assertOrderAccess(
     orderId: number,
     customerId: number | null,
     publicOrderToken?: string,
@@ -2552,6 +2553,14 @@ export class CheckoutService {
       });
 
       if (!payment_method) {
+        throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_002);
+      }
+
+      // QUI-1406: a WhatsApp order is settled in the chat; Addi charges in its own page.
+      if (
+        payment_method.system_payment_method.type === 'addi' &&
+        dto.channel === 'whatsapp'
+      ) {
         throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_002);
       }
 
@@ -3743,7 +3752,9 @@ export class CheckoutService {
       ? await this.createGuestOrderArtifacts(order.id, guest_customer)
       : null;
 
-    if (!is_guest) {
+    // QUI-1406: with Addi the cart waits for the approval, so a customer who is not
+    // approved can pay another way (`AddiPaymentsService` empties it).
+    if (!is_guest && payment_method?.system_payment_method?.type !== 'addi') {
       // QUI-628: stamp the cart as converted BEFORE clearCart so the cart row
       // preserves the conversion link. clearCart wipes the items + subtotal
       // but leaves the cart row, so converted_order_id survives.
@@ -5051,7 +5062,7 @@ export class CheckoutService {
    * Throws BadRequestException (Spanish message — user-visible via the
    * widget callback chain) on any violation.
    */
-  private async validateRedirectUrl(
+  async validateRedirectUrl(
     rawUrl: string | undefined,
     storeId: number | null,
   ): Promise<string> {

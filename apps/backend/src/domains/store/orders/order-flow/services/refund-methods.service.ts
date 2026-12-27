@@ -130,11 +130,12 @@ export class RefundMethodsService {
       paidWithoutCardOnWompi,
     );
     // Y no devuelve lo que aún no se entrega (`REFUND_PRE_DELIVERY_GATEWAY_001`).
-    const paidByWompi =
-      selectRefundChannelPayments(order.payments)[0]?.store_payment_method
-        ?.system_payment_method?.type === 'wompi';
+    const paidByGateway = ['wompi', 'addi'].includes(
+      selectRefundChannelPayments(order.payments)[0]?.store_payment_method?.system_payment_method
+        ?.type ?? '',
+    );
     const undelivered =
-      paidByWompi &&
+      paidByGateway &&
       isPreDeliveryRefundState(order.state) &&
       order.order_items.length > 0 &&
       order.order_items.every((line) => line.delivered_at == null);

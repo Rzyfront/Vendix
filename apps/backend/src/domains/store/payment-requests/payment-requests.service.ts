@@ -10,6 +10,7 @@ import { S3Service } from '@common/services/s3.service';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { PaymentLinksService } from '../payment-links/payment-links.service';
+import { isAddiLink } from '../payments/utils/addi-attempt.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { PaymentRequestQueryDto } from './dto/payment-request.dto';
 import {
@@ -24,7 +25,12 @@ import {
 type Tx = Prisma.TransactionClient;
 
 /** How the money arrived. */
-export type PaymentRequestPayMethod = 'wompi' | 'transfer' | 'manual';
+export type PaymentRequestPayMethod = 'wompi' | 'addi' | 'transfer' | 'manual';
+
+/** Gateway of the link a request was paid with (QUI-1406: Addi has its own). */
+export function gatewayOfLink(link: { wompi_link_id?: string | null } | null | undefined): 'wompi' | 'addi' {
+  return isAddiLink(link) ? 'addi' : 'wompi';
+}
 
 /** Payload of the `payment_request.paid` event (emitted once, after commit). */
 export interface PaymentRequestPaidEvent {
@@ -36,7 +42,7 @@ export interface PaymentRequestPaidEvent {
   paid_at: Date;
   /** Staff user who confirmed it (admin transfer confirmation); absent for Wompi and customer pages. */
   confirmed_by_user_id?: number | null;
-  /** Wompi only: the page's payment link and Wompi's transaction id (reconciliation, refunds). */
+  /** Wompi and Addi: the page's payment link and the gateway's transaction id (reconciliation, refunds). */
   payment_link_id?: number | null;
   transaction_id?: string | null;
 }
@@ -176,7 +182,8 @@ export class PaymentRequestsService {
       },
     });
     if (!row) return null;
-    const wompi = options.method === 'wompi' && row.payment_link_id != null;
+    const online =
+      (options.method === 'wompi' || options.method === 'addi') && row.payment_link_id != null;
     return {
       store_id: row.store_id,
       payment_request_id: row.id,
@@ -185,7 +192,7 @@ export class PaymentRequestsService {
       method: options.method,
       paid_at: row.paid_at ?? paid_at,
       ...(options.confirmed_by_user_id ? { confirmed_by_user_id: options.confirmed_by_user_id } : {}),
-      ...(wompi
+      ...(online
         ? { payment_link_id: row.payment_link_id, transaction_id: row.payment_link?.transaction_id ?? null }
         : {}),
     };
@@ -208,21 +215,24 @@ export class PaymentRequestsService {
     return event;
   }
 
-  /** Wompi confirmed a payment link: settle the request it belongs to. */
+  /** Wompi or Addi confirmed a payment link: settle the request it belongs to. */
   @OnEvent('payment_link.paid')
   async onPaymentLinkPaid(event: { payment_link_id: number; store_id: number }) {
     try {
       const own = await (this.prisma.withoutScope() as any).payment_requests.findFirst({
         where: { payment_link_id: event.payment_link_id },
-        select: { id: true, store_id: true },
+        select: { id: true, store_id: true, payment_link: { select: { wompi_link_id: true } } },
       });
       // Links of other consumers (hotel deposits, bookings...) are not ours.
       if (!own || own.store_id !== event.store_id) return;
       await this.storeContextRunner.runInStoreContext(own.store_id, async () => {
-        const paid = await this.markPaid(own.id, { method: 'wompi', allow_late: true });
+        const paid = await this.markPaid(own.id, {
+          method: gatewayOfLink(own.payment_link),
+          allow_late: true,
+        });
         if (!paid) {
           this.logger.warn(
-            `Payment request ${own.id} was not open when Wompi link ${event.payment_link_id} was paid (repeated event or cancelled): nothing settled`,
+            `Payment request ${own.id} was not open when link ${event.payment_link_id} was paid (repeated event or cancelled): nothing settled`,
           );
         }
       });

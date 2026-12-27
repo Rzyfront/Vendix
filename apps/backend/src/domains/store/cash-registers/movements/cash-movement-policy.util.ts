@@ -34,7 +34,7 @@ export function shouldRecordCashMovement(
   }
   if (processingMode === 'ON_DELIVERY') return false;
   if (methodType !== 'cash' && !trackNonCash) return false;
-  return !['cash_on_delivery', 'wompi', 'wallet'].includes(methodType);
+  return !['cash_on_delivery', 'wompi', 'wallet', 'addi'].includes(methodType);
 }
 
 /**

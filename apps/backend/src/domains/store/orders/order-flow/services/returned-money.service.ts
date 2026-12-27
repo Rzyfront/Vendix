@@ -406,6 +406,8 @@ export class ReturnedMoneyService {
     if (type === null) reason = 'Este anticipo no tiene un medio de pago para devolverlo.';
     else if (viaGateway && paidWithoutCardOnWompi(payment)) {
       reason = 'Wompi solo devuelve pagos hechos con tarjeta. Elige efectivo, transferencia o billetera.';
+    } else if (type === 'addi' && (touched || payment.state === 'partially_refunded')) {
+      reason = ErrorCodes.REFUND_ADDI_ONCE_001.devMessage;
     } else if (
       viaGateway &&
       ((type === 'wompi' && touched) ||

@@ -54,6 +54,8 @@ import { PaypalProcessor } from './processors/paypal/paypal.processor';
 import { BankTransferProcessor } from './processors/bank-transfer/bank-transfer.processor';
 import { WompiProcessor } from './processors/wompi/wompi.processor';
 import { VoucherPaymentProcessor } from './processors/voucher/voucher.processor';
+import { AddiProcessor } from './processors/addi/addi.processor';
+import { AddiPaymentsService } from './services/addi-payments.service';
 import { WalletModule } from '../wallet/wallet.module';
 import { WalletPaymentProcessor } from '../wallet/services/wallet-payment.processor';
 import { PaymentLinksModule } from '../payment-links/payment-links.module';
@@ -157,6 +159,8 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     PaymentEncryptionService,
     WompiWebhookValidatorService,
     WompiReconciliationService,
+    AddiProcessor,
+    AddiPaymentsService,
     PriceResolverService,
   ],
   exports: [
@@ -171,6 +175,7 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     BankAccountsService,
     PaymentEncryptionService,
     WompiReconciliationService,
+    AddiPaymentsService,
   ],
 })
 export class PaymentsModule implements OnModuleInit {
@@ -188,6 +193,7 @@ export class PaymentsModule implements OnModuleInit {
     private walletProcessor: WalletPaymentProcessor,
     private voucherProcessor: VoucherPaymentProcessor,
     private sessionsService: SessionsService,
+    private addiProcessor: AddiProcessor,
   ) {}
 
   onModuleInit() {
@@ -205,6 +211,7 @@ export class PaymentsModule implements OnModuleInit {
     this.paymentGateway.registerProcessor('wompi', this.wompiProcessor);
     this.paymentGateway.registerProcessor('wallet', this.walletProcessor);
     this.paymentGateway.registerProcessor('voucher', this.voucherProcessor);
+    this.paymentGateway.registerProcessor('addi', this.addiProcessor);
 
     // O-30..O-32: cobro POS y reembolsos vía `PaymentsService`. Registro
     // descentralizado: vive aquí (módulo dueño) y no en `AIEngineModule`

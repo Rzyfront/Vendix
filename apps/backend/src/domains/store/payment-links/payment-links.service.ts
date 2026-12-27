@@ -6,8 +6,12 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { WompiClientFactory } from '../payments/processors/wompi/wompi.factory';
 import { WompiEnvironment } from '../payments/processors/wompi/wompi.types';
 import { PaymentEncryptionService } from '../payments/services/payment-encryption.service';
+import { ADDI_LINK_PREFIX } from '../payments/utils/addi-attempt.util';
 import { CreatePaymentLinkDto } from './dto/create-payment-link.dto';
 import { PaymentLinkQueryDto } from './dto/payment-link-query.dto';
+
+/** QUI-1406: the Addi requests of the payment pages are kept here too, but are not links of the store. */
+const WITHOUT_ADDI = { NOT: { wompi_link_id: { startsWith: ADDI_LINK_PREFIX } } };
 
 @Injectable()
 export class PaymentLinksService {
@@ -156,7 +160,7 @@ export class PaymentLinksService {
     // Update expired links first
     await this.checkExpiredLinks();
 
-    const where: any = {};
+    const where: any = { ...WITHOUT_ADDI };
     if (query.status) where.status = query.status;
     if (query.search) {
       where.OR = [
@@ -304,10 +308,10 @@ export class PaymentLinksService {
 
   async getStats() {
     const [total, active, paid, expired] = await Promise.all([
-      this.prisma.payment_links.count(),
-      this.prisma.payment_links.count({ where: { status: 'active' } }),
-      this.prisma.payment_links.count({ where: { status: 'paid' } }),
-      this.prisma.payment_links.count({ where: { status: 'expired' } }),
+      this.prisma.payment_links.count({ where: WITHOUT_ADDI }),
+      this.prisma.payment_links.count({ where: { ...WITHOUT_ADDI, status: 'active' } }),
+      this.prisma.payment_links.count({ where: { ...WITHOUT_ADDI, status: 'paid' } }),
+      this.prisma.payment_links.count({ where: { ...WITHOUT_ADDI, status: 'expired' } }),
     ]);
 
     return this.response.success({ total, active, paid, expired });

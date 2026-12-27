@@ -965,7 +965,7 @@ export function requiresPaymentRegistration(order: ManualRegistrationSnapshot): 
     if (!payment || payment.state !== 'pending') return false;
     const system = payment.store_payment_method?.system_payment_method;
     if (!system || system.processing_mode === 'ON_DELIVERY') return false;
-    return !['wallet', 'wompi'].includes(system.type ?? '');
+    return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
   });
 }
 

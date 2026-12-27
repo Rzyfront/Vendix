@@ -1,4 +1,5 @@
 import { Prisma, refunds_state_enum } from '@prisma/client';
+import { readAddiAttempt } from './addi-attempt.util';
 
 /**
  * QUI-1359 — reserva de una devolución por pasarela.
@@ -73,7 +74,8 @@ const throughGateway = (refund: { refund_method?: string | null }): boolean =>
 /**
  * QUI-1360 — ¿el cliente ya recibió este pago COMPLETO, con lo que pagó de más? El
  * pago puede seguir `succeeded`: la venta ya no debía nada y nadie lo movió.
- *   · Por la pasarela: Wompi solo anula el cobro entero.
+ *   · Por la pasarela: Wompi solo anula el cobro entero. Addi (QUI-1406) también
+ *     devuelve una parte: cuenta si cubre todo el pago.
  *   · A mano, al cerrar por otro medio una devolución pedida a la pasarela: no trae
  *     productos y cubre todo el pago. La de una venta cancelada devuelve solo lo
  *     que se le aplicó, y su sobrante sigue siendo del cliente.
@@ -90,14 +92,15 @@ export function paymentFullyReturned(
   }>,
 ): boolean {
   const cents = (value: unknown) => Math.round(Number(value || 0) * 100);
+  const returnsParts = readAddiAttempt(payment.gateway_response) !== null;
   return (
     readVoidNoticedAt(payment.gateway_response) !== null ||
     refunds.some(
       (refund) =>
         refund.payment_id === payment.id &&
         refund.state === refunds_state_enum.completed &&
-        (throughGateway(refund) ||
-          (!refund.refund_items?.length &&
+        ((throughGateway(refund) && !returnsParts) ||
+          ((throughGateway(refund) || !refund.refund_items?.length) &&
             cents(refund.amount) - cents(refund.withholding_reversed) >= cents(payment.amount))),
     )
   );
