@@ -236,6 +236,7 @@ export const MAPPING_EVENT_LABELS: Record<string, string> = {
   'service_deposit.received': 'Anticipo de estación recibido',
   'service_deposit.refunded': 'Anticipo de estación devuelto',
   'lodging.reservation_payment_retained': 'Penalidad retenida del pago en línea',
+  opening_balance: 'Saldos y cartera de apertura',
   'order.completed': 'Orden completada',
   'order_item.prepared_waste': 'Merma de plato preparado',
   'order_item.prepared_reuse': 'Reuso de insumos de plato preparado',

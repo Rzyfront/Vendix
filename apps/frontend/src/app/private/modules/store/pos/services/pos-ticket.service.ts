@@ -146,6 +146,52 @@ export class TicketBatchPrintCancelledError extends Error {
   }
 }
 
+/** Letra de las tablas de líneas del tiquete y la menor a la que baja (6 pt). */
+const LINE_TABLE_FONT_PX = 11;
+const MIN_LINE_TABLE_FONT_PX = 8;
+/** Parte del ancho que se guarda para el nombre mientras la letra pueda bajar. */
+const MIN_LINE_NAME_SHARE = 0.3;
+/** Avance de una letra monoespaciada, en em, con holgura (Courier y Menlo: 0,60). */
+const MONOSPACE_EM = 0.61;
+/** `padding: 2px` por lado. */
+const LINE_CELL_PADDING_PX = 4;
+
+/**
+ * T150 — tabla de líneas en rollo: ningún número se parte ni se sale del ancho
+ * imprimible. `namePercent` es el ancho de siempre del nombre y `numberColumns`,
+ * los textos de cada columna de números. Si al nombre no le queda lo mínimo,
+ * baja la letra; si ni con la menor caben los números, vuelve la tabla fija,
+ * que los parte pero no los pierde.
+ */
+function rollLineTable(
+  contentWidthMm: number,
+  namePercent: number,
+  numberColumns: string[][],
+): { layout: string; wrap: string; fontPx: number; namePercent: number } {
+  const available = (contentWidthMm * 96) / 25.4;
+  const widestWords = numberColumns.map((texts) =>
+    Math.max(0, ...texts.flatMap((text) => text.split(/[ \t\n]+/)).map((word) => word.length)),
+  );
+  const nameWidth = (fontPx: number): number =>
+    widestWords.reduce(
+      (left, chars) => left - chars * MONOSPACE_EM * fontPx - LINE_CELL_PADDING_PX,
+      available,
+    );
+  let fontPx = LINE_TABLE_FONT_PX;
+  while (fontPx > MIN_LINE_TABLE_FONT_PX && nameWidth(fontPx) < available * MIN_LINE_NAME_SHARE) {
+    fontPx -= 0.5;
+  }
+  const left = nameWidth(fontPx);
+  // Al nombre le tiene que caber al menos una letra.
+  if (left < fontPx + LINE_CELL_PADDING_PX) {
+    return { layout: 'fixed', wrap: 'anywhere', fontPx, namePercent };
+  }
+  // Con el papel justo, el nombre pide todo: los números quedan en su ancho
+  // mínimo y ninguna otra columna guarda espacio de sobra.
+  const tight = left < (available * namePercent) / 100;
+  return { layout: 'auto', wrap: 'normal', fontPx, namePercent: tight ? 100 : namePercent };
+}
+
 /** Bounded wait for a currency load already in flight (see `ensureCurrencyLoaded`). */
 const CURRENCY_WAIT_TIMEOUT_MS = 1_000;
 const CURRENCY_WAIT_STEP_MS = 50;
@@ -720,6 +766,12 @@ export class PosTicketService {
     /** Negro pleno en rollo; el color original en hoja. */
     const ink = (sheetColor: string): string =>
       isRollTicket ? '#000' : sheetColor;
+    // T150 — en rollo la columna del número se ensancha hasta que quepa entero
+    // y cede la descripción; si todo cabe, los anchos son los de siempre.
+    const lineTable = (namePercent: number, numberColumns: string[][]) =>
+      isRollTicket
+        ? rollLineTable(printer.paperWidth, namePercent, numberColumns)
+        : { layout: 'fixed', wrap: 'anywhere', fontPx: LINE_TABLE_FONT_PX, namePercent };
 
     // El marco gris (borde, esquinas redondeadas, sombra) vive SOLO en la
     // clase `.ticket` de TICKET_PRINT_STYLES, que `@media print` resetea a
@@ -834,13 +886,8 @@ export class PosTicketService {
       `;
     }
 
-    html += `
-      <div style="margin-bottom: 15px;">
-        <table style="width: 100%; table-layout: fixed; font-size: 11px; border-collapse: collapse;">
-          <tbody>
-    `;
-
-    ticketData.items.forEach((item: any) => {
+    // Textos sin escapar: se miden antes de armar la tabla y se escapan al pintar.
+    const itemNumbers = ticketData.items.map((item: any) => {
       const isWeightItem = item.weight && item.weight > 0;
       // QUI-648: la línea medida se imprime en su unidad de venta.
       const saleUnitCode = item.saleUnitCode || null;
@@ -848,31 +895,53 @@ export class PosTicketService {
         item.saleQuantity != null ? Number(item.saleQuantity) : null;
       const isSaleUnitItem = !isWeightItem && !!saleUnitCode && saleQuantity != null;
       const unitSuffix = isWeightItem
-        ? '/' + escapeTicketText(item.weight_unit || 'kg')
+        ? '/' + (item.weight_unit || 'kg')
         : isSaleUnitItem && item.priceUnitCode
           ? // QUI-1080 — la unidad del PRECIO ($25.000/kg), no la pesada (g).
             // Sin `priceUnitCode` explícito no hay sufijo: caer a la unidad
             // de venta diría "$25.000/g", que es falso. Misma regla que la
             // confirmación (`derivedOrderItems`).
-            '/' + escapeTicketText(item.priceUnitCode)
+            '/' + item.priceUnitCode
           : '';
       const qtyDisplay = isWeightItem
-        ? `${item.weight} ${escapeTicketText(item.weight_unit || 'kg')}`
+        ? `${item.weight} ${item.weight_unit || 'kg'}`
         : isSaleUnitItem
-          ? `${saleQuantity!.toLocaleString('es-CO', { maximumFractionDigits: 3 })} ${escapeTicketText(saleUnitCode)}`
+          ? `${saleQuantity!.toLocaleString('es-CO', { maximumFractionDigits: 3 })} ${saleUnitCode}`
           : `${item.quantity}`;
+      return {
+        qty: qtyDisplay,
+        unitPrice: `${this.currencyService.format(item.unitPrice)}${unitSuffix}`,
+        total: this.currencyService.format(item.totalPrice),
+      };
+    });
+    const itemTable = lineTable(38, [
+      itemNumbers.map((n) => n.qty),
+      itemNumbers.map((n) => n.unitPrice),
+      itemNumbers.map((n) => n.total),
+    ]);
+    /** Las sublíneas nunca quedan más grandes que el nombre. */
+    const sublinePx = Math.min(10, itemTable.fontPx);
+
+    html += `
+      <div style="margin-bottom: 15px;">
+        <table style="width: 100%; table-layout: ${itemTable.layout}; font-size: ${itemTable.fontPx}px; border-collapse: collapse;">
+          <tbody>
+    `;
+
+    ticketData.items.forEach((item: any, index: number) => {
+      const numbers = itemNumbers[index];
       // Térmica de 80mm: la jerarquía de estas sublíneas ya no la sostiene el
       // color (se imprime como trama gris sucia), la sostiene el peso.
       const tierLine = item.appliedPriceTierName
-        ? `<br><span style="font-size: 10px; font-weight: 600; color: ${ink('#92400e')};">Tarifa: ${escapeTicketText(item.appliedPriceTierName)}</span>`
+        ? `<br><span style="font-size: ${sublinePx}px; font-weight: 600; color: ${ink('#92400e')};">Tarifa: ${escapeTicketText(item.appliedPriceTierName)}</span>`
         : '';
       const packageLine =
         item.isPackageUnit && item.unitsPerPackage
-          ? `<br><span style="font-size: 10px; font-weight: 600; color: ${ink('#1d4ed8')};">x ${item.unitsPerPackage} unid c/u</span>`
+          ? `<br><span style="font-size: ${sublinePx}px; font-weight: 600; color: ${ink('#1d4ed8')};">x ${item.unitsPerPackage} unid c/u</span>`
           : '';
       const serialLine =
         Array.isArray(item.serials) && item.serials.length
-          ? `<br><span style="font-size: 10px; font-weight: 600; color: ${ink('#6b7280')};">Serial: ${escapeTicketText(item.serials.join(', '))}</span>`
+          ? `<br><span style="font-size: ${sublinePx}px; font-weight: 600; color: ${ink('#6b7280')};">Serial: ${escapeTicketText(item.serials.join(', '))}</span>`
           : '';
       // QUI-653 — un pedido de mesa puede ser MIXTO: parte se consume ahí y
       // parte se empaca. El tiquete tiene que distinguir las dos partes, porque
@@ -881,21 +950,21 @@ export class PosTicketService {
       // bloques para no reordenar el tiquete respecto a lo que el cliente vio
       // en la cuenta.
       const takeawayLine = item.isTakeaway
-        ? `<br><span style="font-size: 10px; color: ${ink('#b45309')}; font-weight: 600;">** PARA LLEVAR **</span>`
+        ? `<br><span style="font-size: ${sublinePx}px; color: ${ink('#b45309')}; font-weight: 600;">** PARA LLEVAR **</span>`
         : '';
       // QUI-1324 — adiciones debajo de su producto, como en la pre-cuenta.
       const addonLines = (Array.isArray(item.addons) ? (item.addons as string[]) : [])
         .map(
           (addon) =>
-            `<br><span style="font-size: 10px; color: ${ink('#6b7280')};">+ ${escapeTicketText(addon)}</span>`,
+            `<br><span style="font-size: ${sublinePx}px; color: ${ink('#6b7280')};">+ ${escapeTicketText(addon)}</span>`,
         )
         .join('');
       html += `
         <tr>
-          <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(item.name)}${addonLines}${tierLine}${packageLine}${serialLine}${takeawayLine}</td>
-          <td style="width: 14%; text-align: center; padding: 2px; overflow-wrap: anywhere;">${qtyDisplay}</td>
-          <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(item.unitPrice)}${unitSuffix}</td>
-          <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(item.totalPrice)}</td>
+          <td style="width: ${itemTable.namePercent}%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(item.name)}${addonLines}${tierLine}${packageLine}${serialLine}${takeawayLine}</td>
+          <td style="width: 14%; text-align: center; padding: 2px; overflow-wrap: ${itemTable.wrap};">${escapeTicketText(numbers.qty)}</td>
+          <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: ${itemTable.wrap};">${escapeTicketText(numbers.unitPrice)}</td>
+          <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: ${itemTable.wrap};">${escapeTicketText(numbers.total)}</td>
         </tr>
       `;
     });
@@ -1030,13 +1099,17 @@ export class PosTicketService {
     // devuelve `undefined` y el render sale idéntico al de antes.
     const refundsSection = this.readRefundsSection(ticketData);
     if (refundsSection) {
+      const refundTable = lineTable(44, [
+        refundsSection.lines.map((line) => `Devueltos: ${line.refunded_qty}`),
+        refundsSection.lines.map((line) => `-${this.currencyService.format(line.refunded_amount)}`),
+      ]);
       const refundLineRows = refundsSection.lines
         .map(
           (line) => `
           <tr>
-            <td style="width: 44%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(line.product_name)}</td>
-            <td style="width: 28%; text-align: center; padding: 2px; overflow-wrap: anywhere;">Devueltos: ${line.refunded_qty}</td>
-            <td style="width: 28%; text-align: right; padding: 2px; overflow-wrap: anywhere;">-${this.currencyService.format(line.refunded_amount)}</td>
+            <td style="width: ${refundTable.namePercent}%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(line.product_name)}</td>
+            <td style="width: 28%; text-align: center; padding: 2px; overflow-wrap: ${refundTable.wrap};">Devueltos: ${line.refunded_qty}</td>
+            <td style="width: 28%; text-align: right; padding: 2px; overflow-wrap: ${refundTable.wrap};">-${this.currencyService.format(line.refunded_amount)}</td>
           </tr>
         `,
         )
@@ -1045,7 +1118,7 @@ export class PosTicketService {
       <hr style="border: 1px dashed #000; margin: 10px 0;">
       <div style="margin-bottom: 15px;">
         <p style="margin: 2px 0; font-size: 12px; font-weight: bold;">REEMBOLSOS</p>
-        <table style="width: 100%; table-layout: fixed; font-size: 11px; border-collapse: collapse;">
+        <table style="width: 100%; table-layout: ${refundTable.layout}; font-size: ${refundTable.fontPx}px; border-collapse: collapse;">
           <tbody>
             ${refundLineRows}
           </tbody>
@@ -1075,26 +1148,34 @@ export class PosTicketService {
         creditSection.installments_total > 0
           ? ` (Cuotas ${creditSection.installments_paid} de ${creditSection.installments_total})`
           : '';
+      const historyTable = lineTable(38, [
+        creditSection.payments.map((p) => p.date_formatted),
+        creditSection.payments.map((p) => this.currencyService.format(p.amount)),
+      ]);
       const historyRows = creditSection.payments
         .map(
           (p) => `
           <tr>
-            <td style="width: 30%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(p.date_formatted)}</td>
-            <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(p.method)}${p.is_initial ? ' (inicial)' : ''}</td>
-            <td style="width: 32%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(p.amount)}</td>
+            <td style="width: 30%; padding: 2px; vertical-align: top; overflow-wrap: ${historyTable.wrap};">${escapeTicketText(p.date_formatted)}</td>
+            <td style="width: ${historyTable.namePercent}%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(p.method)}${p.is_initial ? ' (inicial)' : ''}</td>
+            <td style="width: 32%; text-align: right; padding: 2px; overflow-wrap: ${historyTable.wrap};">${this.currencyService.format(p.amount)}</td>
           </tr>
         `,
         )
         .join('');
       const stateLabel = (state: string): string =>
         state === 'partial' ? ' (parcial)' : state === 'overdue' ? ' (vencida)' : '';
+      const pendingTable = lineTable(34, [
+        creditSection.pending_installments.map((p) => p.due_date_formatted),
+        creditSection.pending_installments.map((p) => this.currencyService.format(p.balance)),
+      ]);
       const pendingRows = creditSection.pending_installments
         .map(
           (p) => `
           <tr>
-            <td style="width: 34%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">Cuota ${p.number}${stateLabel(p.state)}</td>
-            <td style="width: 33%; text-align: center; padding: 2px; overflow-wrap: anywhere;">${escapeTicketText(p.due_date_formatted)}</td>
-            <td style="width: 33%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(p.balance)}</td>
+            <td style="width: ${pendingTable.namePercent}%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">Cuota ${p.number}${stateLabel(p.state)}</td>
+            <td style="width: 33%; text-align: center; padding: 2px; overflow-wrap: ${pendingTable.wrap};">${escapeTicketText(p.due_date_formatted)}</td>
+            <td style="width: 33%; text-align: right; padding: 2px; overflow-wrap: ${pendingTable.wrap};">${this.currencyService.format(p.balance)}</td>
           </tr>
         `,
         )
@@ -1130,7 +1211,7 @@ export class PosTicketService {
         ${
           historyRows
             ? `
-        <table style="width: 100%; table-layout: fixed; font-size: 11px; border-collapse: collapse; margin-top: 4px;">
+        <table style="width: 100%; table-layout: ${historyTable.layout}; font-size: ${historyTable.fontPx}px; border-collapse: collapse; margin-top: 4px;">
           <tbody>
             ${historyRows}
           </tbody>
@@ -1141,7 +1222,7 @@ export class PosTicketService {
         ${
           pendingRows
             ? `
-        <table style="width: 100%; table-layout: fixed; font-size: 11px; border-collapse: collapse; margin-top: 4px;">
+        <table style="width: 100%; table-layout: ${pendingTable.layout}; font-size: ${pendingTable.fontPx}px; border-collapse: collapse; margin-top: 4px;">
           <tbody>
             ${pendingRows}
           </tbody>

@@ -256,6 +256,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   cash_register_closed: doc('Cierre de caja', null),
   cash_register_movement: doc('Movimiento de caja', null),
   ar_write_off: doc('Castigo de cartera', null),
+  // u3-21 (Q23 = B): abono registrado en Cartera; `source_id` = ar_payments.id.
+  ar_payment: doc('Pago de cartera (CxC)', null),
   ap_payment: doc('Pago a proveedor', null),
   ap_write_off: doc('Castigo de cuenta por pagar', null),
   stock_transfer: doc('Traslado de inventario', null),
@@ -285,6 +287,11 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   vat_declaration_correction: doc('Corrección de IVA', null),
   vat_declaration_reversal: doc('Reversión de IVA', null),
   manual_journal_entry: doc('Manual', null),
+  // Importador universal (§6.1). `import_opening` es solo el balance.
+  import_opening: doc('Saldos iniciales (importación)', null),
+  import_opening_receivable: doc('Cartera de apertura', null),
+  import_opening_payable: doc('Cartera de apertura', null),
+  import_journal: doc('Asiento importado', null),
   // Conciliación bancaria (QUI-1330)
   bank_reconciliation: doc('Ajuste de conciliación bancaria', null),
   'bank_reconciliation.rounding': doc('Redondeo de conciliación bancaria', null),

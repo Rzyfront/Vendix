@@ -1499,13 +1499,29 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
     icon: 'database',
     groups: [
       {
+        // Importación inteligente (u5-05): the sidebar entry now opens its single
+        // history, which this tab hosts; the old address still comes here.
         id: 'cargas',
         label: 'Historial de cargas',
         hosted: true,
-        menu: '/admin/settings/bulk-uploads',
+        menu: '/admin/settings/imports/history',
         route: '/admin/settings/bulk-uploads',
         settings: [
           { id: 'historial-cargas', name: 'Historial de cargas', hint: 'Archivos que has subido', keywords: 'importaciones excel masivas' },
+        ],
+      },
+      {
+        id: 'importacion',
+        label: 'Importación inteligente',
+        menu: '/admin/settings/imports/new',
+        route: '/admin/settings/imports/new',
+        settings: [
+          {
+            id: 'importacion-inteligente',
+            name: 'Importación inteligente',
+            hint: 'Trae tus datos de un archivo',
+            keywords: 'importar excel csv productos clientes proveedores existencias',
+          },
         ],
       },
     ],

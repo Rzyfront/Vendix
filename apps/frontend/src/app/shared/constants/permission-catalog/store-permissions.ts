@@ -909,6 +909,9 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
       view('store:imports:read', 'Ver importaciones', 'historial archivos migrar'),
       act('store:imports:use', 'Importar archivos', 'subir excel migrar cargar'),
       actSensitive('store:imports:revert', 'Deshacer una importación', 'revertir borrar cargar'),
+      // Trae el archivo completo del sistema anterior, con datos personales: «Solo ver» no lo enciende.
+      actSensitive('store:imports:archive:read', 'Descargar el archivo original', 'bajar copia excel sistema anterior'),
+      actSensitive('store:imports:archive:delete', 'Eliminar el archivo original', 'borrar copia excel sistema anterior'),
     ],
   },
 ];

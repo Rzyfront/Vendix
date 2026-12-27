@@ -51,6 +51,8 @@ import {
   showsFreeServiceLabel,
 } from '../../../../../../shared/utils/free-service.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 // QUI-729 — el filtro tri-estado vive ahora en `app-options-dropdown` como
 // una entrada más de `filterConfigs` (label "Productos e insumos"). El
@@ -88,12 +90,15 @@ import { initialPageSize } from '../../../../../../shared/utils/panel-reading.ut
     ButtonComponent, // FIX QUI-503
     IconComponent,   // FIX QUI-503
     ScrollableTabsComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './product-list.component.html',
 })
 export class ProductListComponent {
   private currencyService = inject(CurrencyFormatService);
   private readonly authFacade = inject(AuthFacade);
+  /** «Importar» (importador); la carga de siempre sigue como «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('products');
 
   readonly products = input<Product[]>([]);
   readonly isLoading = input(false);
@@ -331,17 +336,19 @@ export class ProductListComponent {
         action: 'create',
         variant: 'primary',
       },
-      { label: 'Carga Masiva', icon: 'upload-cloud', action: 'bulk-upload' },
+      IMPORT_MENU_ACTION,
+      { label: 'Carga con plantilla', icon: 'file-spreadsheet', action: 'bulk-upload' },
       { label: 'Carga de Imágenes', icon: 'image', action: 'bulk-image-upload' },
       { label: 'Edición masiva', icon: 'list-checks', action: 'bulk-edit' },
       { label: 'Impuestos por Excel', icon: 'percent', action: 'tax-excel' },
       {
         label: 'Descargar Plantilla con Productos Actuales',
-        icon: 'file-spreadsheet',
+        icon: 'download',
         action: 'download-current-products',
       },
     ];
     return all.filter((a) => {
+      if (a.action === IMPORT_MENU_ACTION.action) return this.importEntry.visible();
       if (a.action === 'bulk-edit' || a.action === 'tax-excel') {
         return canBulkEdit;
       }
@@ -749,6 +756,9 @@ export class ProductListComponent {
     switch (action) {
       case 'create':
         this.create.emit();
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
       case 'bulk-upload':
         this.bulkUpload.emit();

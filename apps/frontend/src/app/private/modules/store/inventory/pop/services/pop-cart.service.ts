@@ -23,6 +23,7 @@ import {
   PopCartState,
   PopLineTax,
   PopScanAttachment,
+  PopImportHandoff,
   PopTaxGroup,
   AddToPopCartRequest,
   UpdatePopCartItemRequest,
@@ -157,7 +158,7 @@ export class PopCartService {
         this.lastHydratedStoreId = storeId;
         if (this._cartState().items.length > 0) return;
         const saved = this.loadFromStorage();
-        if (saved && saved.items && saved.items.length > 0) {
+        if (saved && ((saved.items?.length ?? 0) > 0 || this.unmatchedOnly(saved))) {
           this._cartState.set(saved);
         }
       }
@@ -186,7 +187,7 @@ export class PopCartService {
       const key = this.getStorageKey();
       if (!key) return;
 
-      if (!state.items || state.items.length === 0) {
+      if (!(state.items?.length > 0) && !this.unmatchedOnly(state)) {
         localStorage.removeItem(key);
         return;
       }
@@ -200,6 +201,18 @@ export class PopCartService {
     } catch {
       // Persistencia best-effort: acceso, cuota y borrado pueden fallar.
     }
+  }
+
+  /**
+   * u5-28 — lo que falta agregar a mano de una importación, sin ninguna línea
+   * en el carrito: la lista se conserva aunque la orden esté vacía. `undefined`
+   * si no hay nada pendiente.
+   */
+  private unmatchedOnly(state: PopCartState): PopImportHandoff | undefined {
+    const taken = (state.import_handoff?.taken ?? [])
+      .filter((entry) => entry.unmatched.length > 0)
+      .map((entry) => ({ ...entry, item_ids: [] }));
+    return taken.length > 0 ? { taken, mixed: {}, dismissed: [] } : undefined;
   }
 
   private loadFromStorage(): PopCartState | null {
@@ -678,6 +691,11 @@ export class PopCartService {
     this.updateState({ scan_attachment: attachment ?? undefined });
   }
 
+  /** u5-20 — anota qué trajo el Importador a este borrador (se guarda con él). */
+  setImportHandoff(handoff: PopImportHandoff): void {
+    this.updateState({ import_handoff: handoff });
+  }
+
   /**
    * Update internal notes
    */
@@ -1111,10 +1129,15 @@ export class PopCartService {
       items: updatedItems,
       summary: this.calculateSummary(updatedItems),
       // La factura escaneada pertenece a las líneas que trajo: sin líneas no
-      // hay orden a la que adjuntarla (igual que `clearCart`).
+      // hay orden a la que adjuntarla (igual que `clearCart`). De una
+      // importación queda solo lo que falta agregar a mano.
       // Igual el «no lleva IVA»: era de esas líneas, no de la compra siguiente.
       ...(updatedItems.length === 0
-        ? { scan_attachment: undefined, vat_declared: false }
+        ? {
+            scan_attachment: undefined,
+            import_handoff: this.unmatchedOnly(currentState),
+            vat_declared: false,
+          }
         : {}),
       updatedAt: new Date(),
     };
@@ -1586,6 +1609,8 @@ export class PopCartService {
 
     const newState: PopCartState = {
       ...INITIAL_STATE,
+      // u5-20 — una orden guardada no hereda los avisos del borrador anterior.
+      import_handoff: undefined,
       orderId: order.id,
       prices_include_tax: headerInclude,
       has_vat: hasVat,
