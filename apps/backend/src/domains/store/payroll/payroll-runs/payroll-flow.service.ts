@@ -104,8 +104,7 @@ const dianStatusOf = (result: PayrollItemResult): PayrollDianStatus =>
   result.dian_status ?? (result.success ? 'accepted' : 'rejected');
 
 /** Verdict of a whole run: what may still be in force weighs the most. */
-const runDianStatus = (results: PayrollItemResult[]): PayrollDianStatus => {
-  const statuses = results.map(dianStatusOf);
+const runDianStatus = (statuses: PayrollDianStatus[]): PayrollDianStatus => {
   if (statuses.every((status) => status === 'accepted')) return 'accepted';
   if (statuses.includes('pending')) return 'pending';
   return statuses.includes('rejected') ? 'rejected' : 'error';
@@ -505,6 +504,11 @@ export class PayrollFlowService {
     const all_items: any[] = run.payroll_items || [];
     const accepted = all_items.filter((i) => i.dian_status === 'accepted');
     const pending = all_items.filter((i) => i.dian_status !== 'accepted');
+    const unconfirmed = new Set<string>(
+      pending
+        .filter((i) => i.dian_status === 'pending')
+        .map((i) => i.employee.document_number),
+    );
     const items = pending.map(toProviderItem);
 
     const saved = new Set<string>();
@@ -571,7 +575,16 @@ export class PayrollFlowService {
     return {
       run,
       success: response.success,
-      dian_status: runDianStatus(results),
+      dian_status: runDianStatus(
+        results.map((result) => {
+          const status = dianStatusOf(result);
+          // It did not go out now, but its earlier send is still unconfirmed.
+          return status === 'error' &&
+            unconfirmed.has(result.employee_document)
+            ? 'pending'
+            : status;
+        }),
+      ),
       results,
       sent,
       failed: results.length - sent,

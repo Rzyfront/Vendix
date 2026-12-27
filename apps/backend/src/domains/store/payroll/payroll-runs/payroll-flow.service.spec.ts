@@ -280,7 +280,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         },
       });
       const again = await inStore(() => service.sendToDian(run.id));
-      expect(again.payroll_run.cune).toBe('cune-lost');
+      expect(again.payroll_run).toMatchObject({ dian_status: 'pending', cune: 'cune-lost' });
       expect(prisma.payroll_items.update.mock.calls[0][0].data).toEqual({
         provider_response: { ...lost, message: 'sin certificado' },
       });
