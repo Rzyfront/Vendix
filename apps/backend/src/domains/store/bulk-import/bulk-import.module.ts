@@ -32,6 +32,7 @@ import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import
 import { JournalEntriesBulkImportHandler } from './handlers/journal-entries-bulk-import.handler';
 import { JournalEntriesService } from '../accounting/journal-entries/journal-entries.service';
 import { ImportsModule } from '../imports/imports.module';
+import { ProductsImportTargetsRegistrar } from '../imports/adapters/products-import-targets.registrar';
 import { PartyImportTargetsRegistrar } from '../imports/adapters/party/party-import-targets.registrar';
 
 /**
@@ -78,6 +79,7 @@ import { PartyImportTargetsRegistrar } from '../imports/adapters/party/party-imp
     MembershipsBulkImportHandler,
     JournalEntriesBulkImportHandler,
     PartyImportTargetsRegistrar,
+    ProductsImportTargetsRegistrar,
   ],
   exports: [BulkImportService, BulkColumnMapperService],
 })

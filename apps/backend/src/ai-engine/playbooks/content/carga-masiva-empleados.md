@@ -1,7 +1,7 @@
 ---
 {
   "name": "carga-masiva-empleados",
-  "description": "Mapear, validar y cargar masivamente hasta 500 empleados de nómina desde Excel o CSV con contratos, salarios y aprobación humana.",
+  "description": "Respaldo de importar-datos: mapear, validar y cargar masivamente hasta 500 empleados de nómina desde Excel o CSV con contratos, salarios y aprobación humana.",
   "metadata": {
     "version": "1.0.0",
     "owner": "vendix-domain-maintainers",
@@ -207,6 +207,7 @@
 # carga-masiva-empleados
 
 ## activation
+Si tienes `import_start`, no sigas aquí: carga el proceso `importar-datos`. Este es el respaldo para cuando no está o para terminar una carga ya empezada.
 Usar cuando la persona quiera subir o actualizar empleados de nómina desde Excel o CSV (hasta 500 por operación).
 
 ## inputs
@@ -224,6 +225,7 @@ Ejemplo de fila:
 Requiere permiso `store:payroll:employees:bulk:upload`.
 
 ## steps
+Si tienes `import_start`, usa `importar-datos`, no estos pasos.
 - `map` (inicio) → `bulk_map_columns` v1: Mapea encabezados de nómina.
 - `validate` (map) → `bulk_employees` v1: Valida salarios, documentos duplicados y correos si se solicita acceso al sistema.
 - `apply` (validate) → `write_endpoint` v1: Aplica en `store/bulk-import/employees/apply` tras aprobación humana.

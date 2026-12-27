@@ -233,10 +233,9 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
   }),
   page({
     path: 'cargas',
+    // The single history of the importer and the template loads (u5-05, K16).
     loadComponent: () =>
-      import('../../bulk-uploads/pages/bulk-upload-history-page.component').then(
-        (c) => c.BulkUploadHistoryPageComponent,
-      ),
+      import('../imports/pages/history/history-page.component').then((c) => c.ImportHistoryPageComponent),
   }),
   page({
     path: 'documentos-legales',

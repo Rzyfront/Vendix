@@ -267,6 +267,9 @@ export class ApiCatalogService implements OnApplicationBootstrap {
         // Lo que propuso una IA lo aprueba la persona, nunca otra IA (QUI-1385).
         if (NOT_FOR_AGENTS.test(fullPath)) continue;
 
+        // Importador universal: oculto para Vex/Vexi hasta la entrega B1 (D21).
+        if (/^store\/imports(\/|$)/.test(fullPath)) continue;
+
         // Permissions can sit on the handler or on the controller; the guard
         // reads both, so the catalog has to as well or it would advertise
         // endpoints as open that are not.

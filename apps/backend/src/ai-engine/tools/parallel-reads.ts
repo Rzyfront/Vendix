@@ -230,6 +230,8 @@ export const SERIAL_READS: ReadonlyArray<{
       'list_fiscal_obligations',
       'list_invoices',
       'simulate_year_end_close',
+      // Its view previews the stock entries (`ImportStockEntryCheck.accounts`).
+      'import_status',
     ],
   },
   {
