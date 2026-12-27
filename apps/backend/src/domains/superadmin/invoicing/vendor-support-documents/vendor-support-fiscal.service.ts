@@ -225,7 +225,7 @@ export class VendorSupportFiscalService {
 
     // Keep environment + enablement status in sync with the toggle.
     if (configId) {
-      const passed_test_set = await this.hasPassedTestSet(configId);
+      const test_set = await this.readTestSetState(configId);
       await this.prisma.withoutScope().dian_configurations.update({
         where: { id: configId },
         data: {
@@ -233,9 +233,10 @@ export class VendorSupportFiscalService {
           enablement_status:
             dto.is_enabled && dto.environment === 'production'
               ? 'enabled'
-              : passed_test_set
+              : test_set.passed
                 ? 'test_set_passed'
-                : dto.is_enabled
+                : dto.is_enabled ||
+                    (dto.environment === 'test' && test_set.awaiting)
                   ? 'testing'
                   : 'not_started',
           updated_at: new Date(),
@@ -705,21 +706,36 @@ export class VendorSupportFiscalService {
     return { id };
   }
 
-  /** La aprobación de la DIAN no se pierde al apagar o cambiar de ambiente. */
-  private async hasPassedTestSet(id: number): Promise<boolean> {
+  /**
+   * La aprobación de la DIAN no se pierde al apagar o cambiar de ambiente. Y con
+   * un envío en validación sigue «en pruebas»: solo así se consulta solo.
+   */
+  private async readTestSetState(
+    id: number,
+  ): Promise<{ passed: boolean; awaiting: boolean }> {
     const config = await this.prisma
       .withoutScope()
       .dian_configurations.findUnique({
         where: { id },
-        select: { enablement_status: true, enablement_evidence: true },
+        select: {
+          enablement_status: true,
+          enablement_evidence: true,
+          last_test_result: true,
+        },
       });
     const evidence = config?.enablement_evidence as {
       dian_response?: { success?: boolean };
     } | null;
-    return (
-      config?.enablement_status === 'test_set_passed' ||
-      evidence?.dian_response?.success === true
-    );
+    const last = config?.last_test_result as {
+      pending?: boolean;
+      abandoned?: boolean;
+    } | null;
+    return {
+      passed:
+        config?.enablement_status === 'test_set_passed' ||
+        evidence?.dian_response?.success === true,
+      awaiting: last?.pending === true && last.abandoned !== true,
+    };
   }
 
   async getActiveConfig(settings: VendorSupportFiscalSettings) {

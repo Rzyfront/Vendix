@@ -132,6 +132,8 @@ export interface DianTestSetExecutor {
   ): TestSetZipAggregate;
   /** Corta el envío de notas retenidas que la DIAN rechazaría. */
   assertHeldNotesReady?(config: dian_configurations): void;
+  /** Corta el descarte de un set que ya no se puede repetir. */
+  assertCanDiscard?(config: dian_configurations): void;
   /** Si el proceso muere con envíos guardados, se siguen consultando. */
   readonly keepsBatchOnFailure?: boolean;
   /** De las notas retenidas, las que todavía sirven. Sin él, todas. */

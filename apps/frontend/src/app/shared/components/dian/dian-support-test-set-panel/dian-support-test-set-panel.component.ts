@@ -178,9 +178,13 @@ export class DianSupportTestSetPanelComponent {
     const last = this.data()?.last_result;
     return !!last && last.abandoned !== true && this.rows().length > 0;
   });
+  /** La DIAN recibió algo de este envío: hay qué consultar. */
+  readonly canCheck = computed(
+    () => this.hasBatch() && !!this.data()?.last_result?.zip_key,
+  );
   /** Hay un envío sin veredicto: no se manda otro encima. */
   readonly waiting = computed(
-    () => this.hasBatch() && this.data()?.last_result?.pending === true,
+    () => this.canCheck() && this.data()?.last_result?.pending === true,
   );
   readonly busy = computed(
     () =>
@@ -293,6 +297,20 @@ export class DianSupportTestSetPanelComponent {
   /** Aprobado solo por el mínimo escrito: no se afirma que lo dijo la DIAN. */
   readonly approvedByMinimum = computed(
     () => this.set()?.approval === 'minimum',
+  );
+  /** El portal puede pedir más que el mínimo escrito: se corrige y se reenvía. */
+  readonly canReopen = computed(
+    () => this.approvedByMinimum() && !this.inProduction() && this.canRun(),
+  );
+  readonly discardTitle = computed(() =>
+    this.canReopen() ? 'Volver a pruebas' : 'Descartar envío',
+  );
+  readonly discardMessage = computed(
+    () =>
+      (this.canReopen()
+        ? 'Podrás corregir las cantidades y enviar otro set. '
+        : 'Podrás enviar otro set. ') +
+      'Los números de prueba que ya se usaron no se recuperan.',
   );
   /** Un envío anterior ya había aprobado el set: sus rechazos no son problemas. */
   readonly resultVisible = computed(

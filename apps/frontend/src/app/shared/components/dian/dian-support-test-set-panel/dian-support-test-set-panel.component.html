@@ -28,6 +28,13 @@
             <p class="text-xs text-[var(--color-text-secondary)]">
               Antes de seguir, confirma en el portal de la DIAN que el set aparezca como «Aceptado».
             </p>
+            @if (canReopen()) {
+              <div>
+                <app-button size="sm" variant="outline" [disabled]="busy()" [loading]="discarding()" (clicked)="discardConfirmVisible.set(true)">
+                  El portal todavía no lo muestra aceptado
+                </app-button>
+              </div>
+            }
           }
           @if (!inProduction()) {
             <ol class="list-decimal pl-5 text-xs text-[var(--color-text-secondary)] flex flex-col gap-1">
@@ -157,7 +164,7 @@
         </div>
       }
 
-      @if (hasBatch() && !approved()) {
+      @if (canCheck() && !approved()) {
         <div class="flex flex-wrap items-center gap-2">
           <app-button size="sm" variant="outline" [disabled]="busy()" [loading]="checking()" (clicked)="check()">
             <app-icon slot="icon" name="refresh-cw" [size]="14"></app-icon>
@@ -205,9 +212,9 @@
 }
 @if (discardConfirmVisible()) {
   <app-confirmation-modal
-    title="Descartar envío"
-    message="Podrás enviar otro set. Los números de prueba que ya se usaron no se recuperan."
-    confirmText="Descartar"
+    [title]="discardTitle()"
+    [message]="discardMessage()"
+    [confirmText]="canReopen() ? 'Volver a pruebas' : 'Descartar'"
     cancelText="Cancelar"
     confirmVariant="danger"
     size="md"

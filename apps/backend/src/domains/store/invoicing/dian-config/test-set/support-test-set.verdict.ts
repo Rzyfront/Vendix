@@ -53,6 +53,19 @@ export interface SupportTestSetView {
 
 type StoredResult = Record<string, any>;
 
+/** Números que un envío tomó de una numeración de pruebas. */
+export interface UsedTestNumbers {
+  resolution_id: number;
+  from: number;
+  to: number;
+}
+
+/** Todos los bloques tomados, no solo el del último envío. */
+export function readUsedNumbers(last_test_result: unknown): UsedTestNumbers[] {
+  const blocks = (last_test_result as StoredResult | null)?.used_numbers;
+  return Array.isArray(blocks) ? blocks : [];
+}
+
 const NOTE = 'support_adjustment_note' as const;
 
 /** «Set de prueba con identificador … se encuentra Aceptado.» */
@@ -110,6 +123,8 @@ export function mayHaveReachedTestSet(
   if (!test_set_id || result?.test_set_id !== test_set_id) return false;
   if (result.reached_before === true || hasAcceptedDocument(result)) return true;
   if (findTestSetClosure(result)) return false;
+  // El proceso murió a mitad del envío: el último documento pudo llegar.
+  if (result.sending === true) return true;
   const submissions: any[] = Array.isArray(result.submissions)
     ? result.submissions
     : [];
@@ -244,7 +259,7 @@ export function buildSupportTestSetView(
   };
 }
 
-function readApproval(result: StoredResult): SupportTestSetView['approval'] {
+export function readApproval(result: StoredResult): SupportTestSetView['approval'] {
   if (result.abandoned === true || result.dian_response?.success !== true) {
     return null;
   }
@@ -350,7 +365,9 @@ function readRows(
     return {
       ...row,
       status: 'not_received' as const,
-      messages: submissionErrors(submission),
+      messages: submission
+        ? submissionErrors(submission)
+        : ['Este documento no se envió.'],
     };
   });
 }

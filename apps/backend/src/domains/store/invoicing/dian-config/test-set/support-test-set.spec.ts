@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '../../../../../common/context/request-context.service';
 import { DianTestService } from '../dian-test.service';
 import { DianTestSetProcessor } from '../dian-test-set.processor';
@@ -422,6 +423,96 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
     });
   });
 
+  describe('aprobado solo por el mínimo escrito', () => {
+    const approved = async (closure = false) => {
+      const { saved } = await run((keys) => ({
+        ready: true,
+        verdicts: Object.fromEntries(keys.map((k) => [k, ACCEPTED])),
+      }));
+      const result = saved.last_test_result;
+      return {
+        enablement_status: 'test_set_passed',
+        enablement_evidence: { dian_response: { success: true } },
+        last_test_result: {
+          ...result,
+          pending: false,
+          dian_response: { success: true },
+          ...(closure
+            ? { zip_verdicts: { ...result.zip_verdicts, 'zip-3': CLOSED } }
+            : {}),
+        },
+      };
+    };
+    const discard = async (overrides: Record<string, unknown>) => {
+      const ctx = build(TEST_NUMBERING, overrides);
+      ctx.prisma.dian_audit_logs = { create: jest.fn() };
+      await ctx.service.abandonTestSet(27);
+      return ctx.prisma.dian_configurations.update.mock.calls[0][0].data;
+    };
+
+    it('si el portal pide más, vuelve a pruebas y deja enviar otra vez', async () => {
+      const data = await discard(await approved());
+      expect(data).toMatchObject({
+        enablement_status: 'testing',
+        enablement_evidence: Prisma.DbNull,
+      });
+      expect(buildSupportTestSetView(data.last_test_result)).toMatchObject({
+        approval: null,
+        rows: [],
+        composition: COMPOSITION,
+      });
+      const again = build(TEST_NUMBERING, data);
+      await expect(
+        again.service.enqueueTestSet(27, 9, { support_composition: COMPOSITION }),
+      ).resolves.toEqual({ job_id: 'job-1' });
+    });
+
+    it('no reabre lo que confirmó la DIAN, lo heredado ni lo que está en producción', async () => {
+      const minimum = await approved();
+      for (const closed of [
+        await approved(true),
+        { ...minimum, environment: 'production' },
+        { ...minimum, enablement_status: 'enabled' },
+        { ...minimum, enablement_inherited_from_id: 3 },
+      ]) {
+        await expect(discard(closed)).rejects.toMatchObject({
+          errorCode: 'DIAN_TEST_SET_006',
+        });
+      }
+    });
+  });
+
+  it('guarda el lote antes de enviar y tras cada documento: una caída no pierde los acuses', async () => {
+    const { prisma, saved } = await run(() => ({ ready: false, verdicts: {} }));
+    const progress = prisma.dian_configurations.update.mock.calls
+      .map(([{ data }]: any) => data.last_test_result)
+      .filter((result: any) => result?.sending);
+    expect(progress.map((r: any) => r.zip_keys)).toEqual([
+      [],
+      ['zip-1'],
+      ['zip-1', 'zip-2'],
+    ]);
+    expect(saved.last_test_result).not.toHaveProperty('sending');
+
+    // Cayó antes del primer acuse y la DIAN ya cerró el set: se reconoce.
+    const retry = await run(
+      () => ({ ready: false, verdicts: {} }),
+      { last_test_result: { ...progress[0], pending: false, abandoned: true } },
+      () => ({ ...CLOSED }),
+    );
+    expect(retry.result).toMatchObject({ success: true });
+  });
+
+  it('no juzga el set mientras todavía se está enviando', async () => {
+    const ctx = build(TEST_NUMBERING, {
+      last_test_result: { sending: true, pending: true, zip_key: 'zip-1' },
+    });
+    ctx.queue.getJobs.mockResolvedValue([{ data: { config_id: 27 } }]);
+    await expect(ctx.service.checkTestSetStatus(27)).rejects.toMatchObject({
+      errorCode: 'DIAN_TEST_SET_002',
+    });
+  });
+
   it('si el servidor se reinicia durante la espera, el envío sigue consultable', async () => {
     const fail = async (configuration_type: string) => {
       const service: any = {
@@ -625,7 +716,12 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
     const save = (
       existing: unknown,
       configuration_type = 'support_document',
-      opts: { locked?: unknown; taken?: boolean; dto?: Partial<typeof dto> } = {},
+      opts: {
+        locked?: unknown;
+        taken?: boolean;
+        dto?: Partial<typeof dto>;
+        last_test_result?: unknown;
+      } = {},
     ) => {
       const updateMany = jest.fn().mockResolvedValue({ count: opts.taken ? 0 : 1 });
       const create = jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data }));
@@ -653,7 +749,10 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       const prisma: any = {
         withoutScope: () => ({ $transaction: (fn: any) => fn(tx) }),
       };
-      const config = build(undefined, { configuration_type }).config;
+      const config = build(undefined, {
+        configuration_type,
+        last_test_result: opts.last_test_result ?? null,
+      }).config;
       return {
         create,
         updateMany,
@@ -694,6 +793,42 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       await expect(
         save(TEST_NUMBERING, undefined, { taken: true }).saving,
       ).rejects.toMatchObject({ errorCode: 'DIAN_TEST_SET_002' });
+    });
+
+    it.each([
+      ['984000000–984500000', 984000000, 984500000],
+      ['984000000–985000000', 984000000, 985000000],
+      ['986000000–987000000', 986000000, 987000000],
+    ])('sin usar, corregir el rango a %s deja todos los números libres', async (_name, range_from, range_to) => {
+      const wrong = {
+        ...TEST_NUMBERING,
+        range_from: 985000000,
+        range_to: 986000000,
+        current_number: 984999999,
+      };
+      const { saving } = save(wrong, undefined, { dto: { range_from, range_to } });
+      await expect(saving).resolves.toMatchObject({
+        available: range_to - range_from + 1,
+      });
+    });
+
+    it('un número enviado no vuelve a ofrecerse aunque el rango cambie y regrese', async () => {
+      const last_test_result = {
+        used_numbers: [{ resolution_id: 9, from: 984000000, to: 984000002 }],
+      };
+      const used = { ...TEST_NUMBERING, current_number: 984000002 };
+      const moved = save(used, undefined, {
+        last_test_result,
+        dto: { range_from: 990000000, range_to: 990000100 },
+      });
+      await expect(moved.saving).resolves.toMatchObject({ available: 101 });
+      const back = save(
+        { ...used, ...moved.updateMany.mock.calls[0][0].data },
+        undefined,
+        { last_test_result },
+      );
+      await back.saving;
+      expect(back.updateMany.mock.calls[0][0].data.current_number).toBe(984000002);
     });
 
     it('convierte la registrada como normal solo si está desactivada y sin usar', async () => {

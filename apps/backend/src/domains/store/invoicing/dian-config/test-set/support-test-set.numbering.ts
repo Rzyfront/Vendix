@@ -12,6 +12,7 @@ import type { CreateSupportTestNumberingDto } from '../dto/support-test-set.dto'
 import { supportTestSetExecutor } from './support-test-set.executor';
 import {
   buildSupportTestSetView,
+  readUsedNumbers,
   type SupportTestSetView,
 } from './support-test-set.verdict';
 
@@ -140,11 +141,7 @@ export async function saveSupportTestNumbering(
         is_test_numbering: true,
         archived_at: null,
         archived_by_user_id: null,
-        // Corregir el rango no puede volver a ofrecer números ya enviados.
-        current_number:
-          existing && existing.current_number >= dto.range_from
-            ? existing.current_number
-            : dto.range_from - 1,
+        current_number: counterFor(existing, dto, config.last_test_result),
       };
       if (existing) {
         // El envío reserva sin este candado: si tomó números después de leer la
@@ -178,6 +175,43 @@ export async function saveSupportTestNumbering(
       });
     });
   return toView(row);
+}
+
+/**
+ * Contador para el rango corregido: no vuelve a ofrecer números enviados y no
+ * descuenta los que nunca se usaron. Sin usar, `current_number` es el inicio
+ * menos uno: no prueba que algo se haya enviado.
+ */
+function counterFor(
+  existing: invoice_resolutions | null,
+  dto: Pick<CreateSupportTestNumberingDto, 'range_from' | 'range_to'>,
+  last_test_result: unknown,
+): number {
+  const unused = dto.range_from - 1;
+  if (!existing) return unused;
+  const used = readUsedNumbers(last_test_result).filter(
+    (block) => block.resolution_id === existing.id,
+  );
+  const { current_number, range_from } = existing;
+  // Una reserva que el resultado todavía no registra también cuenta.
+  if (
+    current_number >= range_from &&
+    !used.some((block) => block.to >= current_number)
+  ) {
+    used.push({
+      resolution_id: existing.id,
+      from: range_from,
+      to: current_number,
+    });
+  }
+  return Math.max(
+    unused,
+    ...used
+      .filter(
+        (block) => block.from <= dto.range_to && block.to >= dto.range_from,
+      )
+      .map((block) => block.to),
+  );
 }
 
 /**

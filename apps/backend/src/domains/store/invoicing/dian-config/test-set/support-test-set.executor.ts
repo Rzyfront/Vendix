@@ -12,7 +12,11 @@ import {
   softwareCodeForOperationMode,
 } from '../../utils/dian-file-naming.util';
 import type { TestSetPollAttempt } from '../dian-test.service';
-import { buildNotePhaseView, canWriteEnablementStatus } from '../note-phase-gate.util';
+import {
+  buildNotePhaseView,
+  canWriteEnablementStatus,
+  isTestSetClosedByDian,
+} from '../note-phase-gate.util';
 import { analyzeTestSetWait } from '../test-set-wait.util';
 import {
   indexDocumentsByZipKey,
@@ -39,6 +43,8 @@ import {
   findTestSetClosure,
   isSendingHeldNotes,
   mayHaveReachedTestSet,
+  readApproval,
+  readUsedNumbers,
   sendableHeldNotes,
 } from './support-test-set.verdict';
 import { assertOwnTestSetId } from './test-set-id.guard';
@@ -103,6 +109,26 @@ export const supportTestSetExecutor: DianTestSetExecutor = {
     throw new VendixHttpException(
       ErrorCodes.DIAN_SUPPORT_SET_003,
       'Las notas de ajuste guardadas esperan a que la DIAN acepte sus documentos soporte. Consulta el resultado y vuelve a intentarlo.',
+      { dian_configuration_id: config.id },
+    );
+  },
+  // Aprobado solo por el mínimo escrito, el portal puede pedir más: se reabre.
+  // Lo que confirmó la DIAN, lo heredado y producción quedan cerrados.
+  assertCanDiscard(config) {
+    if (!isTestSetClosedByDian(config.enablement_status)) return;
+    if (
+      config.enablement_status === 'test_set_passed' &&
+      config.environment === 'test' &&
+      !config.enablement_inherited_from_id &&
+      readApproval(
+        (config.last_test_result ?? {}) as Record<string, any>,
+      ) === 'minimum'
+    ) {
+      return;
+    }
+    throw new VendixHttpException(
+      ErrorCodes.DIAN_TEST_SET_006,
+      'El set de pruebas de documento soporte ya está aprobado y no se puede volver a abrir.',
       { dian_configuration_id: config.id },
     );
   },
@@ -211,6 +237,7 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
   const send = async (
     batch: SignedFile[],
     phase: 1 | 2,
+    onSent: (sent: Submission[]) => Promise<void>,
   ): Promise<Submission[]> => {
     const sent: Submission[] = [];
     for (const file of batch) {
@@ -224,6 +251,11 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
             year: issue_date,
           }),
         }),
+      );
+      // Sin este guardado solo se pierde el avance: los números ya están tomados
+      // y el resultado completo se guarda al final.
+      await onSent(sent).catch((error) =>
+        logger.warn(`No se guardó el avance del set: ${error?.message}`),
       );
       // La DIAN ya cerró el set: lo que falta recibiría la misma respuesta.
       if (
@@ -250,6 +282,10 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     test_set_id: config.test_set_id,
     // Sin esto no se cree que el set «ya está aceptado».
     reached_before: mayHaveReachedTestSet(previous, config.test_set_id),
+    used_numbers: [
+      ...readUsedNumbers(previous),
+      { resolution_id: resolution.id, from: first_number, to: last_number },
+    ],
     composition,
     timezone,
     issue_date,
@@ -272,9 +308,34 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
   };
 
   const notes = files.filter((f) => f.kind === 'support_adjustment_note');
+  const held = {
+    sent: false,
+    reason: 'Las notas de ajuste esperan a que la DIAN acepte los documentos soporte.',
+    polls: 0,
+    deferred: notes.map(({ name, consecutive, content }) => ({
+      name,
+      consecutive,
+      content,
+    })),
+  };
+  // El worker no reintenta: si muere, lo enviado y las notas ya firmadas quedan
+  // guardados y consultables. Se guarda antes del primer envío y tras cada uno.
+  const saveProgress = (sent: Submission[], extra: Record<string, unknown>) =>
+    saveResult(run, tools, {
+      result: {
+        ...record,
+        ...batchFields(sent),
+        ...(notes.length ? { note_phase: held } : {}),
+        pending: true,
+        rejected: false,
+        ...extra,
+      },
+    });
+  await saveProgress([], { sending: true });
   const submissions = await send(
     files.filter((f) => f.kind === 'support_document'),
     1,
+    (sent) => saveProgress(sent, { sending: true }),
   );
   const poll_history: TestSetPollAttempt[] = [];
   let verdicts: Record<string, TestSetZipVerdict> = {};
@@ -282,21 +343,7 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
 
   if (notes.length) {
     const document_keys = zipKeysOf(submissions);
-    const held = {
-      sent: false,
-      reason: 'Las notas de ajuste esperan a que la DIAN acepte los documentos soporte.',
-      polls: 0,
-      deferred: notes.map(({ name, consecutive, content }) => ({
-        name,
-        consecutive,
-        content,
-      })),
-    };
-    // El worker no reintenta: si muere esperando, los envíos y las notas ya
-    // firmadas quedan guardados y consultables.
-    await saveResult(run, tools, {
-      result: { ...record, ...batchFields(submissions), note_phase: held, pending: true, rejected: false },
-    });
+    await saveProgress(submissions, {});
     const wait = await tools.waitForRegistered(
       document_keys,
       ws_credentials,
@@ -319,16 +366,25 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
           note_phase: held,
         }).map((note) => note.name),
       );
+      // Una nota sin acuse, o sin documento aceptado, conserva su XML firmado.
+      const stillHeld = (sent: Submission[]) => {
+        const received = new Set(
+          sent.filter((s) => s.zip_key).map((s) => s.file_name),
+        );
+        return held.deferred.filter((note) => !received.has(note.name));
+      };
       const sent_notes = await send(
         notes.filter((note) => sendable.has(note.name)),
         2,
+        (sent) =>
+          saveProgress([...submissions, ...sent], {
+            sending: true,
+            zip_verdicts: verdicts,
+            note_phase: { ...held, deferred: stillHeld(sent) },
+          }),
       );
       submissions.push(...sent_notes);
-      // Una nota sin acuse, o sin documento aceptado, conserva su XML firmado.
-      const received = new Set(
-        sent_notes.filter((s) => s.zip_key).map((s) => s.file_name),
-      );
-      const deferred = held.deferred.filter((note) => !received.has(note.name));
+      const deferred = stillHeld(sent_notes);
       note_phase = {
         sent: deferred.length === 0,
         reason: wait.reason,

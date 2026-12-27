@@ -57,6 +57,7 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
       'runSupportTestSet',
       'getDianTestSetJob',
       'createSupportTestNumbering',
+      'abandonDianTestSet',
     ]);
     api.getFiscalReadiness.and.returnValue(of(READINESS) as any);
     api.getDianConfigById.and.returnValue(of({ data: { id: 27 } }) as any);
@@ -188,6 +189,54 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
     expect(show('dian')).toContain('La DIAN aprobó el set');
     // Los rechazos por «ya aceptado» no se muestran como problemas.
     expect(text()).not.toContain('SEDS1');
+  });
+
+  it('aprobado por el mínimo escrito: si el portal no lo muestra aceptado, vuelve a pruebas', () => {
+    const data = panel().data()!;
+    const show = (
+      approval: 'dian' | 'minimum',
+      environment: 'test' | 'production',
+    ) => {
+      panel().data.set({
+        ...data,
+        environment,
+        enablement_status: 'test_set_passed',
+        support_set: { ...data.support_set!, approval },
+      });
+      fixture.detectChanges();
+      return text();
+    };
+    const option = 'El portal todavía no lo muestra aceptado';
+    expect(show('dian', 'test')).not.toContain(option);
+    expect(show('minimum', 'production')).not.toContain(option);
+    expect(show('minimum', 'test')).toContain(option);
+
+    api.abandonDianTestSet.and.returnValue(of({ data: {} }) as any);
+    panel().discard();
+    fixture.detectChanges();
+    expect(api.abandonDianTestSet).toHaveBeenCalledOnceWith(27);
+    expect(text()).toContain('Copia las cantidades del portal');
+  });
+
+  it('sin acuse de la DIAN no ofrece consultar y deja enviar de nuevo', () => {
+    const data = panel().data()!;
+    const show = (zip_key: string | null) => {
+      panel().data.set({
+        ...data,
+        last_result: { pending: true, zip_key },
+        support_set: {
+          ...data.support_set!,
+          rows: [
+            { number: 'SEDS1', kind: 'support_document', status: 'not_received', messages: [] },
+          ],
+        },
+      });
+      fixture.detectChanges();
+      return text();
+    };
+    expect(show('zip-1')).toContain('Consultar resultado');
+    expect(show(null)).not.toContain('Consultar resultado');
+    expect(text()).toContain('Enviar set de pruebas');
   });
 
   it('registrar la numeración no borra las cantidades escritas', () => {

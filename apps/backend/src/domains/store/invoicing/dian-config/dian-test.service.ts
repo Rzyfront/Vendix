@@ -1,4 +1,4 @@
-import type { dian_configurations } from '@prisma/client';
+import { Prisma, type dian_configurations } from '@prisma/client';
 import { withJobOrigin } from '../../../../common/queue/job-origin';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -2620,6 +2620,9 @@ export class DianTestService {
       );
     }
 
+    // A mitad del envío faltan documentos: juzgarlo ahora daría un resultado falso.
+    if (previous.sending === true) await this.assertNoLiveTestSetJob(config_id);
+
     const zip_key: string | null = previous.zip_key ?? null;
 
     if (!zip_key) {
@@ -2989,6 +2992,12 @@ export class DianTestService {
    */
   async abandonTestSet(config_id: number) {
     const config = await this.getConfigById(config_id);
+    const executor = DIAN_TEST_SET_EXECUTORS[config.configuration_type];
+    executor?.assertCanDiscard?.(config);
+    // Reabrir un set dado por aprobado: esa evidencia deja de probar algo.
+    const reopened =
+      !!executor?.assertCanDiscard &&
+      config.enablement_status === 'test_set_passed';
     const previous = (config.last_test_result ?? {}) as Record<string, any>;
     const zip_key: string | null = previous.zip_key ?? null;
 
@@ -3046,13 +3055,16 @@ export class DianTestService {
         ...(canWriteEnablementStatus(config.enablement_status)
           ? { enablement_status: 'testing' as const }
           : {}),
+        ...(reopened ? { enablement_evidence: Prisma.DbNull } : {}),
       },
     });
 
     await this.createAuditLog(config.id, {
       action: 'abandon_test_set',
       status: 'success',
-      error_message: `Lote ${zip_key} descartado sin veredicto de la DIAN; la configuración queda libre para reenviar.`,
+      error_message: reopened
+        ? `Lote ${zip_key} reabierto: alcanzó el mínimo escrito, pero el portal de la DIAN no muestra el set aceptado.`
+        : `Lote ${zip_key} descartado sin veredicto de la DIAN; la configuración queda libre para reenviar.`,
     });
 
     return {
