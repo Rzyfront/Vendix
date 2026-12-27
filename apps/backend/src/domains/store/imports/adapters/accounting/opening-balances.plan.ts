@@ -638,6 +638,12 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
   }
   if (live.length > 0 && brought.length === 0) table_errors.push('Tu balance no trae ningún saldo para cargar');
   if (!counted.waiting) plug(lines, input, counted.absent, add, table_errors);
+  // With nothing to load, the load never gets to undo the opening it replaces: it is said, not left as if it had.
+  const answer = decisions.opening_exists;
+  if (!counted.waiting && brought.length > 0 && lines.length === 0 && existing && chosenIn(existing, answer) && answer?.startsWith('replace:')) {
+    const own = input.openings.find((o) => o.kind === 'import');
+    table_errors.push(`Todo lo que trae este balance ya está registrado: no hay nada que cargar y los saldos de la importación #${own?.run_number ?? ''} seguirían vigentes. Para quitarlos, deshaz esa importación`);
+  }
   // Also with a balance that squares: the portfolio and the next opening post against it.
   if (!input.equity.account && !input.not_ready.some((m) => m.code === 'CHART_OF_ACCOUNTS')) table_errors.push(mappingError('Apertura: patrimonio', input.equity.configured_code));
   const { debits, credits } = totals(lines);
