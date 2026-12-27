@@ -215,6 +215,24 @@ describe('FiscalScopeMigrationService', () => {
       expect(preview.can_apply).toBe(true);
     });
 
+    // QUI-1400 · Como dueño de varias tiendas, quiero volver a la contabilidad
+    // por tienda aunque haya traslados entre ellas: su saldo no se cierra en
+    // Consolidación. Los de una consolidación sí siguen bloqueando.
+    it.each([
+      ['stock_transfer', true],
+      ['consolidation', false],
+    ])('un saldo abierto de origen %s: ¿deja volver a tienda? %s', async (origin, can_apply) => {
+      const client = downClient([]);
+      client.intercompany_transactions.count.mockImplementation(async ({ where }: any) =>
+        where.origin?.not === origin ? 0 : 1,
+      );
+      const preview = await createService(client).proposeChange(1, 'STORE', 10);
+      expect(preview.can_apply).toBe(can_apply);
+      expect(preview.blockers.map((b) => b.code)).toEqual(
+        can_apply ? [] : ['FISCAL_SCOPE_OPEN_INTERCOMPANY'],
+      );
+    });
+
     describe('applyChange con force=true (P1-1)', () => {
       const applyTx = (opts: {
         resolutions?: any[];
