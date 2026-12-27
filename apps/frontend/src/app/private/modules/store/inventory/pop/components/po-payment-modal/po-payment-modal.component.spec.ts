@@ -112,6 +112,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
       paid_amount: 100,
       written_off_amount: 500,
     });
+    fixture.componentRef.setInput('view', 'pay');
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
 
