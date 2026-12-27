@@ -644,6 +644,23 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(result.payments).toEqual(jasmine.any(Array));
   });
 
+  it('QUI-1436: el cobro de una orden guardada devuelve sus montos con propina y envío', async () => {
+    const saved = { grand_total: '1300', tax_amount: '0', discount_amount: '0', shipping_cost: '200', tip_amount: '100' };
+    flowPayOrder.and.returnValue(of({
+      order: { state: 'finished', subtotal_amount: '1000', ...saved }, payment: { id: 900, change: 0 },
+    }));
+    for (const request of [
+      { paymentMethod: { id: '1', type: 'cash' }, tip_amount: 100 },
+      { paymentMethod: { id: '4', type: 'wallet' }, metadata: { walletId: 88 }, tip_amount: 100 },
+      { paymentMethod: { id: '1', type: 'cash' }, tip_amount: 100, payments: [
+        { store_payment_method_id: 1, amount: 1000 }, { store_payment_method_id: 2, amount: 300 },
+      ] },
+    ]) {
+      const result = await firstValueFrom(service.processSaleWithPayment(cart, request as any, 'current_user'));
+      expect(result.order).toEqual(jasmine.objectContaining({ id: 41, subtotal: '1000', ...saved }));
+    }
+  });
+
   it('QUI-1284: todos los cobros de una orden guardada llevan el código de vendedor; sin código no viaja la llave', async () => {
     const charge = async (payload: object) => {
       const withCode = new PosPaymentService(
