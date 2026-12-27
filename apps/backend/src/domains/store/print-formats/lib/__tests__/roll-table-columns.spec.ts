@@ -74,7 +74,7 @@ const widestMm = (text: string, pt: number) =>
 
 interface Cell { text: string; style: string }
 function tableAfter(html: string, marker: string): { heads: Cell[]; rows: Cell[][] } {
-  const table = html.slice(html.indexOf(marker)).match(/<table class="print-table">([\s\S]*?)<\/table>/)![1];
+  const table = html.slice(html.indexOf(marker)).match(/<table class="(?:print|tax-breakdown)-table">([\s\S]*?)<\/table>/)![1];
   const cells = (row: string, tag: string): Cell[] =>
     [...row.matchAll(new RegExp(`<${tag}(?=[ >])([^>]*)>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => ({ style: m[1], text: m[2] }));
   const [head, body] = table.split('</thead>');
@@ -195,6 +195,48 @@ describe('columnas del tiquete en rollo (T150)', () => {
     for (const marker of ['section-refunds" data', 'section-credit" data']) {
       expectNothingSplit(tableAfter(html, marker), 'thermal_58');
     }
+  });
+
+  const TAXES = [
+    { name: 'IVA', rate: 19, base_amount: 840336.13, base_formatted: '$840.336,13', tax_amount: 159663.87, tax_formatted: '$159.663,87' },
+    { name: 'IVA', rate: 5, base_amount: 9999999, base_formatted: '$9.999.999,00', tax_amount: 499999.95, tax_formatted: '$499.999,95' },
+  ];
+  const taxesOf = (paper: object, taxes: object[], style?: object) => {
+    const template = SYSTEM_PRINT_TEMPLATES.find((t) => String(t.format_type) === 'pos_electronic_invoice')!;
+    const def = structuredClone(template.definition) as any;
+    def.paper = paper;
+    if (style) def.sections.find((s: any) => s.type === 'fiscal_tax_breakdown').style = style;
+    const data = { store: { name: 'Tienda' }, document: { id: 1, number: 'T-1' }, items: [line(26000)], taxes, totals: {} } as any;
+    return tableAfter(composer.compose(def, data), 'data-section-id="sec_taxes"');
+  };
+
+  it.each([
+    ['80 mm', ROLL_80, TAXES],
+    ['58 mm', ROLL_58, TAXES],
+    ['58 mm, una venta de $26.000', ROLL_58, [{ name: 'IVA', rate: 19, base_formatted: '$21.848,74', tax_formatted: '$4.151,26' }]],
+  ])('factura POS, discriminación de impuestos en %s: ningún monto se parte', (_name, paper, taxes) => {
+    expectNothingSplit(taxesOf(paper, taxes), paper.format);
+  });
+
+  it('discriminación de impuestos en 58 mm con la letra propia de la sección', () => {
+    expectNothingSplit(taxesOf(ROLL_58, TAXES, { font_size_pt: 10 }), 'thermal_58', 10);
+  });
+
+  it('discriminación de impuestos: en carta la tabla no cambia', () => {
+    const paper = { format: 'letter', width_mm: 215.9, height_mm: 279.4, is_roll: false, margin_mm: 10, copies: 1 };
+    const { heads, rows } = taxesOf(paper, TAXES);
+    expect([...heads, ...rows.flat()].some((c) => /width|font-size/.test(c.style))).toBe(false);
+  });
+
+  it.each([ROLL_80, ROLL_58])('$format sin la columna de descripción: cede la que tenga espacio de sobra', (paper) => {
+    const columns = [
+      column('q', 'quantity', 'Cant.', 60),
+      column('p', 'unit_price', 'Precio', 15),
+      column('t', 'total_price', 'Total', 25),
+    ];
+    const table = itemsOf(render({ paper, columns, items: [line(9999999)] }));
+    expectNothingSplit(table, paper.format, 8.5, []);
+    expect(widthOf(table.heads[0])).toBeLessThan(60);
   });
 
   it.each([

@@ -63,7 +63,11 @@ const wordEm = (word: string): number =>
 const widestEm = (texts: string[]): number =>
   Math.max(0, ...texts.flatMap((text) => text.split(/[ \t\n]+/)).map(wordEm));
 
-/** `null` = todo cabe con los anchos y la letra configurados. */
+/**
+ * `null` = todo cabe con los anchos y la letra configurados. Con
+ * `descriptionIndex` -1 (la tienda apagó la descripción) cede la columna a la
+ * que le sobre ancho.
+ */
 export function fitRollTableColumns(
   columns: RollTableColumn[],
   descriptionIndex: number,
@@ -71,7 +75,8 @@ export function fitRollTableColumns(
 ): RollTableFit | null {
   const widths = columns.map((c) => Number(c.width_percent) || 0);
   const total = widths.reduce((sum, w) => sum + w, 0);
-  if (!columns[descriptionIndex] || total <= 0) return null;
+  if (total <= 0) return null;
+  const hasDescription = !!columns[descriptionIndex];
 
   const ems = columns.map((c) => ({
     title: widestEm([c.title]),
@@ -94,10 +99,12 @@ export function fitRollTableColumns(
   const sumOthers = (list: number[]) =>
     list.reduce((sum, n, i) => (isDescription(n, i) ? sum : sum + n), 0);
   const descriptionFloor = () =>
-    Math.max(
-      needs[descriptionIndex],
-      Math.min(widths[descriptionIndex], total * MIN_DESCRIPTION_SHARE),
-    );
+    hasDescription
+      ? Math.max(
+          needs[descriptionIndex],
+          Math.min(widths[descriptionIndex], total * MIN_DESCRIPTION_SHARE),
+        )
+      : 0;
   while (sumOthers(needs) + descriptionFloor() > total && (title_pt > MIN_PT || body_pt > MIN_PT)) {
     if (title_pt > MIN_PT) title_pt = Math.max(MIN_PT, title_pt - STEP_PT);
     else body_pt = Math.max(MIN_PT, body_pt - STEP_PT);
@@ -118,6 +125,6 @@ export function fitRollTableColumns(
   const fitted = wanted.map((w, i) => (w - (w - needs[i]) * fromSlack) * shrink);
   const round = (n: number) => Math.round(n * 100) / 100;
   const result = fitted.map(round);
-  result[descriptionIndex] = round(total - sumOthers(result));
+  if (hasDescription) result[descriptionIndex] = round(total - sumOthers(result));
   return { widths: result, title_pt, body_pt };
 }

@@ -457,7 +457,7 @@ export class PrintLayoutComposerService {
       case 'fiscal_cufe_box':
         return this.renderCufeBoxSection(data, mode);
       case 'fiscal_tax_breakdown':
-        return this.renderTaxBreakdownSection(data, mode);
+        return this.renderTaxBreakdownSection(section, definition, data, mode);
       case 'fiscal_qr_section':
         return this.renderQrSection(data, mode);
       case 'signatures_box':
@@ -1381,11 +1381,12 @@ export class PrintLayoutComposerService {
     }));
   }
 
-  /** Estilos de una tabla de tres columnas iguales (reembolsos, cuotas) en rollo. */
+  /** Estilos de una tabla de tres columnas iguales (reembolsos, cuotas, impuestos) en rollo. */
   private rollThirdsStyles(
     titles: string[],
     rows: string[][],
     definition?: PrintFormatDefinition,
+    sectionPt?: number,
   ): Array<{ th: string; td: string }> {
     if (!definition) return titles.map(() => ({ th: '', td: '' }));
     const base = definition.styles?.font_size_base_pt || 9;
@@ -1397,7 +1398,7 @@ export class PrintLayoutComposerService {
       })),
       0,
       definition,
-      { title_pt: base - 1, body_pt: base },
+      { title_pt: sectionPt ?? base - 1, body_pt: sectionPt ?? base },
     );
     return titles.map((_, i) =>
       styles
@@ -2233,9 +2234,26 @@ export class PrintLayoutComposerService {
    * documento que estructuralmente no los declara. Lo que cambia es que el
    * editor deja de afirmar una tarifa y un importe que nadie calculó.
    */
-  private renderTaxBreakdownSection(data: StandardPrintDataModel, mode: 'dummy' | 'tokenized' = 'dummy'): string {
+  private renderTaxBreakdownSection(
+    section: PrintSectionDefinition,
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    mode: 'dummy' | 'tokenized' = 'dummy',
+  ): string {
     const taxes = data.taxes || [];
     if (mode !== 'tokenized' && taxes.length === 0) return '';
+
+    const amounts = taxes.map((t) => [
+      '',
+      t.base_formatted || `$${Number(t.base_amount).toLocaleString('es-CO')}`,
+      t.tax_formatted || `$${Number(t.tax_amount).toLocaleString('es-CO')}`,
+    ]);
+    const cells = this.rollThirdsStyles(
+      ['Tarifa', 'Base', 'Impuesto'],
+      amounts,
+      definition,
+      this.resolveSectionStyle(section)?.fontSize,
+    );
 
     const rows = mode === 'tokenized'
       ? `<tr>
@@ -2245,11 +2263,11 @@ export class PrintLayoutComposerService {
       </tr>`
       : taxes
           .map(
-            (t) => `
+            (t, i) => `
       <tr>
         <td>${this.compiler.escapeHtml(t.name)} (${t.rate}%)</td>
-        <td style="text-align: right;">${this.compiler.escapeHtml(t.base_formatted || `$${Number(t.base_amount).toLocaleString('es-CO')}`)}</td>
-        <td style="text-align: right;">${this.compiler.escapeHtml(t.tax_formatted || `$${Number(t.tax_amount).toLocaleString('es-CO')}`)}</td>
+        <td style="text-align: right;${cells[1].td}">${this.compiler.escapeHtml(amounts[i][1])}</td>
+        <td style="text-align: right;${cells[2].td}">${this.compiler.escapeHtml(amounts[i][2])}</td>
       </tr>`,
           )
           .join('');
@@ -2259,7 +2277,7 @@ export class PrintLayoutComposerService {
         <div class="section-label">DISCRIMINACIÓN DE IMPUESTOS</div>
         <table class="tax-breakdown-table">
           <thead>
-            <tr><th>Tarifa</th><th style="text-align: right;">Base</th><th style="text-align: right;">Impuesto</th></tr>
+            <tr><th${cells[0].th ? ` style="${cells[0].th.trim()}"` : ''}>Tarifa</th><th style="text-align: right;${cells[1].th}">Base</th><th style="text-align: right;${cells[2].th}">Impuesto</th></tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>
