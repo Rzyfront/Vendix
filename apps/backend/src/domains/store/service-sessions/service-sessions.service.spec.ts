@@ -3212,7 +3212,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       });
 
       describe('QUI-1413: la reserva se atiende como se hizo aunque la estación cambie su cobro', () => {
-        const openWithTerms = async (station: any, product: any, booking: any, terms: any) => {
+        const openWithTerms = async (station: any, product: any, booking: any, terms: any, arrange?: () => void) => {
           stub(station, product);
           prisma.bookings.findFirst.mockResolvedValue(bookingRow(booking));
           prisma.service_allocations.findFirst.mockResolvedValue({
@@ -3220,6 +3220,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
             station_terms: { product_id: 10, duration_minutes: 60, rate_windows: [], ...terms },
           });
           prisma.service_sessions.findFirst.mockResolvedValue(null);
+          arrange?.();
           return service.open({ booking_id: 7 } as any);
         };
         const free = { rental_pricing_mode: 'fixed_price', rules: { deposit_policy: 'none', rental_block_minutes: null, rental_block_price: null, rental_tax_category_id: null } };
@@ -3241,6 +3242,36 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
           });
           expect(Number(itemsFor(200)[0].final_unit_price)).toBe(0);
           expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ deposit_policy: 'required', leftover_policy: 'minimum_spend' });
+        });
+
+        describe('reserva de un servicio manual hecha antes de que la estación ofreciera el suyo', () => {
+          // It accepted 50 %; the station asks for the full payment since it was activated.
+          const halfPaid = (paid: number) => {
+            const payments = [{ amount: paid, withheld_amount: 0, state: 'succeeded' }];
+            return openWithTerms(
+              { ...STATION, booking_prepay_mode: 'full', booking_prepay_percent: null, booking_prepay_amount: null, deposit_policy: 'none' },
+              stationRateProduct,
+              { quoted_amount: '80000.00', order_id: 55 },
+              { manual_service: true, rental_pricing_mode: 'station_rate', rules: { booking_prepay_mode: 'partial', booking_prepay_percent: '50', booking_prepay_amount: null, rental_block_minutes: 30, rental_block_price: '20000' } },
+              () => {
+                prisma.orders.findFirst.mockResolvedValue({ state: 'created', payments });
+                tx.orders.findFirst.mockResolvedValueOnce(bookingOrder({ payments, grand_total: 80000 }));
+                orderLines([{ id: 1, order_id: 55, product_id: 10, service_line_kind: null, cancelled_at: null }]);
+              },
+            );
+          };
+
+          it('abono 50 % → pago completo: abre con los $40.000 que pagó; con menos no', async () => {
+            await expect(halfPaid(40000)).resolves.toMatchObject({ id: 30 });
+            await expect(halfPaid(30000)).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_021' });
+          });
+
+          it('un servicio de precio fijo sigue cobrando su precio y su impuesto del catálogo', async () => {
+            await openWithTerms(STATION, { ...RENTAL_PRODUCT, base_price: 50000 }, { quoted_amount: null }, { ...free, manual_service: true }, stationTax19Exclusive);
+            const [line] = itemsFor(200);
+            expect(Number(line.final_unit_price)).toBe(50000);
+            expect(line.order_item_taxes.create).toEqual([expect.objectContaining({ tax_rate_id: 5, is_inclusive: true })]);
+          });
         });
 
         it('cobra → gratis: cobra la cotización guardada con el impuesto con que se cotizó', async () => {

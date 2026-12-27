@@ -377,6 +377,7 @@ src/domains/store/reservations/order-line-bookings.service.spec.ts
 src/domains/store/reservations/rental-prepay/rental-prepay.service.spec.ts
 src/domains/store/reservations/reservation-deposits.service.spec.ts
 src/domains/store/reservations/reservations.service.spec.ts
+src/domains/store/reservations/reservations.station-length.spec.ts
 src/domains/store/service-deposits/service-deposits.service.spec.ts
 src/domains/store/service-sessions/service-sessions.service.spec.ts
 src/domains/store/service-sessions/utils/session-order-lines.util.spec.ts

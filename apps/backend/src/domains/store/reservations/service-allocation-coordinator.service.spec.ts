@@ -213,6 +213,14 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       await expect(coordinator.allocateBooking(tx, moved)).resolves.toMatchObject({ id: 900 });
     });
 
+    it('la reserva de un servicio manual hecha antes de activar la estación conserva sus condiciones al moverse', async () => {
+      const { coordinator, tx } = build({ station: { booking_duration_mode: 'free', rental_block_minutes: 45, booking_product_id: 99 } });
+      const manual = { ...terms, manual_service: true };
+      tx.service_allocations.findFirst.mockResolvedValue({ station_id: STATION_ID, station_terms: manual });
+      await expect(coordinator.allocateBooking(tx, moved)).resolves.toMatchObject({ id: 900 });
+      expect(tx.service_allocations.create.mock.calls[0][0].data.station_terms).toEqual(manual);
+    });
+
     it('una reserva nueva o de otra estación sigue exigiendo el vínculo (STATION_001)', async () => {
       const { coordinator, tx } = build();
       tx.service_station_services.findFirst.mockResolvedValue(null);

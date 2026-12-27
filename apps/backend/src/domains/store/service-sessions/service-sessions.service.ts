@@ -47,7 +47,7 @@ import { getSettledOrderAmount } from '../payments/services/payment-validator.se
 import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid, paymentsKept } from '../reservations/booking-order-paid.util';
 import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
 import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
-import { termsBelongTo, termsPricingMode, termsRateWindows, withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
+import { termsBelongTo, termsOfManualService, termsPricingMode, termsRateWindows, withStationTerms } from '../service-stations/booking-offer/booking-offer.util';
 import { STATION_CHARGE_SELECT, depositCoveredValueCents, stationBookingCharge, stationDepositMinimumCents, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
 import { isPresentialPosSale } from '../invoicing/pos/presential-pos-sale';
 import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay.service';
@@ -357,6 +357,8 @@ export class ServiceSessionsService {
     // QUI-1413: a booking of the station's own service is attended with the conditions it was made with,
     // even if the station stopped taking bookings since then.
     const bookingTerms = termsBelongTo(bookingAllocation?.station_terms, booking?.product_id) ? bookingAllocation!.station_terms : null;
+    // A service linked by hand keeps its catalog price and tax: only the station rules were frozen for it.
+    const ownServiceTerms = termsOfManualService(bookingTerms) ? null : bookingTerms;
     const liveStation = await this.prisma.service_stations.findFirst({
       where: { id: stationId, store_id: storeId, ...(bookingTerms ? {} : { status: 'active' as const }), capacity: 1 },
       select: {
@@ -547,7 +549,7 @@ export class ServiceSessionsService {
     const isRentalProduct = !!rentalPricingMode;
     // Product line price: the variant/catalog price, or for `station_rate` the window-aware quote (qty 1).
     // A booking with frozen terms never reads the published price: it is the one of today.
-    let productUnitPrice = bookingTerms ? centsToAmount(toCents(booking!.quoted_amount)) : product ? catalogUnitPrice(product, variant) : 0;
+    let productUnitPrice = ownServiceTerms ? centsToAmount(toCents(booking!.quoted_amount)) : product ? catalogUnitPrice(product, variant) : 0;
     const isStationRate = rentalPricingMode === 'station_rate';
     // A frozen booking quote is a gross (station tax already inside), not a published price.
     let productPriceIsGross = false;
@@ -587,7 +589,7 @@ export class ServiceSessionsService {
         return productPriceIsGross ? buildSessionGrossTaxedLine(productUnitPrice, 1, rows) : buildSessionTaxedLine(productUnitPrice, 1, rows);
       }
       // It was free when it was booked: the tax its service has today does not reach it.
-      if (bookingTerms) return buildSessionTaxedLine(productUnitPrice, 1, []);
+      if (ownServiceTerms) return buildSessionTaxedLine(productUnitPrice, 1, []);
       const taxRows = await resolveFullTaxRowsByProductId(tx, [product!.id]);
       return buildSessionTaxedLine(productUnitPrice, 1, taxRows.get(product!.id) ?? []);
     };

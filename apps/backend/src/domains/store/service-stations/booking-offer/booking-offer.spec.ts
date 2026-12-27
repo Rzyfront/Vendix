@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StationBookingOfferService } from './booking-offer.service';
 import {
@@ -6,6 +7,7 @@ import {
   offerPrice,
   termsBelongTo,
   termsDurationMinutes,
+  termsOfManualService,
   termsPricingMode,
   termsRateWindows,
   withStationTerms,
@@ -25,6 +27,9 @@ function matches(row: Row, where: Row = {}): boolean {
     if (key === 'OR') return (expected as Row[]).some((item) => matches(row, item));
     if (key === 'service_stations_booking_product_fkey') return true;
     if (expected === null || typeof expected !== 'object') return row[key] === expected;
+    if ('equals' in expected) return row[key] == null;
+    if ('is' in expected) return matches(row[key], expected.is);
+    if ('notIn' in expected) return !expected.notIn.includes(row[key]);
     if ('in' in expected) return expected.in.includes(row[key]);
     if ('not' in expected) return row[key] !== expected.not;
     if ('endsWith' in expected) return String(row[key]).endsWith(expected.endsWith);
@@ -81,6 +86,7 @@ function setup(stations: Row[]) {
     provider_services: table([]),
     service_station_schedules: table([]),
     service_station_rate_windows: table([]),
+    service_allocations: table([]),
   };
   prisma.$transaction = (run: (tx: Row) => unknown) => run(prisma);
   prisma.$queryRaw = jest.fn(async () => [{ locked: true }]);
@@ -128,6 +134,83 @@ describe('StationBookingOfferService (QUI-1413)', () => {
     expect(prisma.service_station_schedules.rows).toEqual([
       expect.objectContaining({ weekday: 1, block_order: 0, start_time: '10:00', end_time: '22:00' }),
     ]);
+  });
+
+  it('later saves respect the staff and the empty schedule the store left', async () => {
+    const row = station(1);
+    const { prisma, service } = setup([row]);
+    prisma.service_station_providers.rows.push({ store_id: STORE, station_id: 1, provider_id: 8 });
+    await service.apply(1, { enabled: true });
+    expect(prisma.provider_services.rows).toEqual([{ provider_id: 8, product_id: row.booking_product_id }]);
+
+    prisma.provider_services.rows.length = 0;
+    prisma.service_station_schedules.rows.length = 0;
+    row.rental_block_price = '25000';
+    await service.apply(1, { enabled: true });
+    expect(prisma.provider_services.rows).toEqual([]);
+    expect(prisma.service_station_schedules.rows).toEqual([]);
+
+    // Only the person just added gets the service.
+    prisma.service_station_providers.rows.push({ store_id: STORE, station_id: 1, provider_id: 9 });
+    await service.linkStaff(1, row.booking_product_id, [9]);
+    expect(prisma.provider_services.rows).toEqual([{ provider_id: 9, product_id: row.booking_product_id }]);
+  });
+
+  describe('starting to offer a station that already has bookings', () => {
+    const half = { deposit_policy: 'none', booking_prepay_mode: 'partial', booking_prepay_percent: '50', cancel_refund_hours: 24, cancel_retention_mode: 'percent', cancel_retention_value: '20' };
+    const full = { booking_prepay_mode: 'full', booking_prepay_percent: null, cancel_refund_hours: null, cancel_retention_mode: 'all', cancel_retention_value: null };
+    const allocation = (id: number, over: Row = {}, booking: Row = {}) => ({
+      id, store_id: STORE, station_id: 1, station_terms: null,
+      booking: {
+        status: 'confirmed', product_id: 50, date: new Date('2030-01-10'), end_date: null, start_time: '10:00', end_time: '12:00', is_open_ended: false,
+        product: { rental_pricing_mode: 'station_rate', service_duration_minutes: 60 }, product_variants: null, ...booking,
+      },
+      ...over,
+    });
+    function arrange(update?: () => void) {
+      const row = station(1, half);
+      const built = setup([row]);
+      const rows = [allocation(1), allocation(2, {}, { status: 'cancelled' }), allocation(3, {}, { product_id: null, product: null }), allocation(4, { station_id: 2 })] as Row[];
+      built.prisma.service_allocations.rows.push(...rows);
+      const write = built.prisma.service_stations.updateMany.getMockImplementation();
+      built.prisma.service_stations.updateMany.mockImplementation(async (args: Row) => { update?.(); return write(args); });
+      const stations = new ServiceStationsService(built.prisma as any, { assertCategoryAssignable: jest.fn() } as any, built.service);
+      jest.spyOn(stations, 'findOne').mockImplementation(async () => ({ ...row, providers: [], services: [] }) as any);
+      return { ...built, row, rows, stations };
+    }
+
+    it('50 % deposit → full payment: live bookings keep the 50 %, the refund window and the retention', async () => {
+      const { stations, rows, row } = arrange();
+      await stations.update(1, { ...full, booking_offer: { enabled: true } } as any);
+      expect(row).toMatchObject({ booking_prepay_mode: 'full', cancel_refund_hours: null });
+      expect(termsBelongTo(rows[0].station_terms, 50)).toBe(true);
+      expect(termsOfManualService(rows[0].station_terms)).toBe(true);
+      expect(termsDurationMinutes(rows[0].station_terms)).toBe(120);
+      expect(withStationTerms({ ...row }, rows[0].station_terms)).toMatchObject({
+        booking_prepay_mode: 'partial', cancel_refund_hours: 24, cancel_retention_mode: 'percent',
+      });
+      // A booking of the station alone too; a cancelled one and another station's are not touched.
+      expect(termsBelongTo(rows[2].station_terms, null)).toBe(true);
+      expect([rows[1].station_terms, rows[3].station_terms]).toEqual([null, null]);
+    });
+
+    it('a save that fails leaves the bookings following their station, as they were', async () => {
+      const { stations, rows, products } = arrange();
+      products.create.mockRejectedValue(new Error('no service'));
+      await expect(stations.update(1, { ...full, booking_offer: { enabled: true } } as any)).rejects.toThrow('no service');
+      expect(rows[0].station_terms).toBe(Prisma.DbNull);
+
+      const early = arrange(() => { throw Object.assign(new Error('dup'), { code: 'P2002' }); });
+      await expect(early.stations.update(1, { name: 'Otra', booking_offer: { enabled: true } } as any)).rejects.toThrow('Ya existe');
+      expect(early.rows[0].station_terms).toBe(Prisma.DbNull);
+    });
+
+    it('an ordinary save of a bookable station freezes nothing', async () => {
+      const { stations, rows, row } = arrange();
+      Object.assign(row, { is_bookable: true });
+      await stations.update(1, { ...full, booking_offer: { enabled: true } } as any);
+      expect(rows[0].station_terms).toBeNull();
+    });
   });
 
   it('never duplicates it: a repeated save whose link was lost takes the same service', async () => {

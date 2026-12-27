@@ -112,7 +112,10 @@ export interface StationTermsWindow {
 
 /** What the station's service was when it was booked: how it charged and how long it lasted. */
 export interface StationTermsProduct {
-  id: number;
+  /** Null for a booking of the station alone. */
+  id: number | null;
+  /** Not the station's own service: its price and tax stay in the catalog, only the station rules are frozen. */
+  manual?: boolean;
   rental_pricing_mode?: string | null;
   service_duration_minutes?: number | null;
 }
@@ -130,6 +133,7 @@ export function buildStationTerms(
   }
   return {
     product_id: product.id,
+    ...(product.manual ? { manual_service: true } : {}),
     rental_pricing_mode: product.rental_pricing_mode ?? null,
     duration_minutes: product.service_duration_minutes ?? null,
     rules,
@@ -143,7 +147,8 @@ export function buildStationTerms(
 }
 
 interface StationTerms {
-  product_id?: number;
+  product_id?: number | null;
+  manual_service?: boolean;
   rental_pricing_mode?: string | null;
   duration_minutes?: number | null;
   rules?: Record<string, unknown>;
@@ -154,13 +159,19 @@ function termsObject(terms: unknown): StationTerms | null {
   return terms && typeof terms === 'object' && !Array.isArray(terms) ? (terms as StationTerms) : null;
 }
 
+/** Null product = a booking of the station alone, whose terms were frozen without a service. */
 export function termsBelongTo(terms: unknown, productId: number | null | undefined): boolean {
-  return productId != null && termsObject(terms)?.product_id === productId;
+  return termsObject(terms)?.product_id === (productId ?? null);
+}
+
+/** Terms of a booking of a service linked by hand: it is still charged and taxed by the catalog. */
+export function termsOfManualService(terms: unknown): boolean {
+  return termsObject(terms)?.manual_service === true;
 }
 
 /**
  * The station as the booking accepted it: the frozen rules win over the live ones, only for the columns the
- * caller selected. Without terms (every booking of a station that keeps its manual services) it is unchanged.
+ * caller selected. Without terms (a station that never offered its own service) it is unchanged.
  */
 export function withStationTerms<T extends object>(station: T, terms: unknown): T {
   const rules = termsObject(terms)?.rules;

@@ -144,11 +144,9 @@ export class ServiceAllocationCoordinator {
       select: { id: true },
     });
     if (!liveStation) throw new VendixHttpException(ErrorCodes.STATION_004);
-    // QUI-1413: a booking of the station's own service that is being moved keeps the conditions it was made with.
-    // Any other service (linked by hand) has none, so it costs no query.
-    const accepted = !stationOnly && (!stationService || liveStation.booking_product_id === input.productId)
-      ? await this.acceptedTerms(tx, input)
-      : null;
+    // QUI-1413: a booking that is being moved keeps the conditions it was made with, when it has them frozen: the
+    // ones of the station's own service, and the ones made before the station offered it.
+    const accepted = await this.acceptedTerms(tx, input);
     const station = withStationTerms(liveStation, accepted?.terms);
     // The station may have stopped selling its service: the booking it already has can still be moved in it.
     const offersService = Boolean(stationService) || accepted?.stationId === stationId;
@@ -395,7 +393,7 @@ export class ServiceAllocationCoordinator {
     tx: Prisma.TransactionClient,
     input: BookingAllocationInput,
   ): Promise<{ stationId: number; terms: Prisma.InputJsonObject } | null> {
-    if (!input.productId || !input.bookingId) return null;
+    if (!input.bookingId) return null;
     const previous = await tx.service_allocations.findFirst({
       where: { store_id: input.storeId, booking_id: input.bookingId },
       orderBy: { id: 'desc' },

@@ -7183,7 +7183,7 @@ export class OrdersService {
                 order_id: orderId,
                 store_id: storeId,
               },
-              select: { id: true, product_id: true, product_variant_id: true, provider_id: true, date: true, start_time: true, end_time: true },
+              select: { id: true, product_id: true, product_variant_id: true, provider_id: true, date: true, end_date: true, start_time: true, end_time: true },
             });
             if (!existing) {
               throw new VendixHttpException(
@@ -7254,7 +7254,12 @@ export class OrdersService {
                 date: b.date ?? existing.date.toISOString().split('T')[0],
                 startTime: b.start_time ?? existing.start_time,
                 endTime: editorSlot ? slot.end_time : (b.end_time ?? existing.end_time),
-                ...(editorSlot ? { endDate: editorSlot.endDate } : {}),
+                // QUI-1413: a booking that is not moved keeps its stored end day (2 days are not taken as 1).
+                ...(editorSlot
+                  ? { endDate: editorSlot.endDate }
+                  : !slotChanged && existing.end_date && slot.end_time === existing.end_time
+                    ? { endDate: existing.end_date.toISOString().split('T')[0] }
+                    : {}),
                 excludeBookingId: existing.id,
               });
             }

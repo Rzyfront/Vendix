@@ -41,7 +41,7 @@ import {
 import { daysBetweenDateStrings } from '@common/utils/store-timezone.util';
 import { peakOverlap } from './service-slot-capacity.util';
 import { providersAtServingStationWhere } from './station-coverage.util';
-import { termsBelongTo, termsDurationMinutes } from '../service-stations/booking-offer/booking-offer.util';
+import { acceptedStationBooking } from '../service-stations/booking-offer/accepted-booking.util';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -185,7 +185,7 @@ export class AvailabilityService {
 
     if (product.requires_station) {
       const accepted = exclude_booking_id
-        ? await this.acceptedStationBooking(queryPrisma, product, exclude_booking_id)
+        ? await acceptedStationBooking(queryPrisma, { storeId: product.store_id, productId: product.id, bookingId: exclude_booking_id })
         : null;
       return this.getStationAvailableSlots(product, date_from, date_to, accepted?.minutes ?? duration, buffer, {
         accepted_station_id: accepted?.stationId,
@@ -729,33 +729,6 @@ export class AvailabilityService {
       select: { date: true, end_date: true, start_time: true, end_time: true },
     });
     return peakOverlap(bookings.map((b) => bookingMinuteSpan(b, dateStr)), slot) < capacity;
-  }
-
-  /**
-   * QUI-1413 — booking of a station's own service that is being moved: it keeps its station, even when the
-   * station stopped selling that service, and its own length. Null for any other booking.
-   */
-  private async acceptedStationBooking(
-    prisma: StorePrismaService,
-    product: { id: number; store_id: number },
-    bookingId: number,
-  ): Promise<{ stationId: number; minutes: number | null } | null> {
-    const allocation = await prisma.service_allocations.findFirst({
-      where: { store_id: product.store_id, booking_id: bookingId },
-      orderBy: { id: 'desc' },
-      select: {
-        station_id: true,
-        station_terms: true,
-        booking: { select: { date: true, end_date: true, start_time: true, end_time: true, is_open_ended: true } },
-      },
-    });
-    if (!allocation || !termsBelongTo(allocation.station_terms, product.id)) return null;
-    const { booking } = allocation;
-    const span = booking && !booking.is_open_ended ? bookingMinuteSpan(booking, this.formatDate(booking.date)) : null;
-    return {
-      stationId: allocation.station_id,
-      minutes: span ? span.endMin - span.startMin : termsDurationMinutes(allocation.station_terms),
-    };
   }
 
   /**

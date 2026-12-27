@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { Prisma, service_stations } from '@prisma/client';
+import { booking_status_enum, Prisma, type service_stations } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
 import { generateSlug } from '@common/utils/slug.util';
@@ -8,8 +8,10 @@ import { ProductsService } from '../../products/products.service';
 import { BookingMode, CreateProductDto, ProductState, ProductType, UpdateProductDto } from '../../products/dto';
 import { BusinessHoursService } from '../../reservations/business-hours/business-hours.service';
 import { assertStationFitsLinkedServices } from '../station-duration-block.util';
+import { bookedMinutes } from './accepted-booking.util';
 import { StationBookingOfferDto } from './booking-offer.dto';
 import {
+  buildStationTerms,
   GROUP_SHARED_FIELDS,
   offerDurationMinutes,
   offerPrice,
@@ -28,6 +30,8 @@ export interface OfferSnapshot {
   station_id: number;
   windows: RateWindowRow[];
   had_schedule: boolean;
+  /** Allocations whose conditions this save froze (`freezeLiveBookings`). */
+  frozen: number[];
 }
 
 const RATE_WINDOW_SELECT = {
@@ -132,7 +136,86 @@ export class StationBookingOfferService {
       }),
       this.prisma.service_station_schedules.count({ where: { store_id: this.storeId, station_id: stationId } }),
     ]);
-    return { stations, links, station_id: stationId, windows, had_schedule: schedules > 0 };
+    return { stations, links, station_id: stationId, windows, had_schedule: schedules > 0, frozen: [] };
+  }
+
+  /**
+   * The bookings a station already has keep the conditions of today when it starts offering its own service: the
+   * same save may bring other rules. Call it before writing them. Returns the allocations it froze.
+   */
+  async freezeLiveBookings(stationId: number): Promise<number[]> {
+    const store_id = this.storeId;
+    const [station, windows, rows] = await Promise.all([
+      this.load(stationId),
+      this.prisma.service_station_rate_windows.findMany({
+        where: { store_id, station_id: stationId, is_active: true },
+        orderBy: [{ weekday: 'asc' }, { block_order: 'asc' }],
+        select: RATE_WINDOW_SELECT,
+      }),
+      this.prisma.service_allocations.findMany({
+        where: {
+          store_id,
+          station_id: stationId,
+          station_terms: { equals: Prisma.DbNull },
+          booking: {
+            is: {
+              status: { notIn: [booking_status_enum.cancelled, booking_status_enum.completed, booking_status_enum.no_show] },
+            },
+          },
+        },
+        select: {
+          id: true,
+          booking: {
+            select: {
+              product_id: true,
+              date: true,
+              end_date: true,
+              start_time: true,
+              end_time: true,
+              is_open_ended: true,
+              product: { select: { rental_pricing_mode: true, service_duration_minutes: true } },
+              product_variants: { select: { service_duration_minutes: true } },
+            },
+          },
+        },
+      }),
+    ]);
+    // Bookings of the same service and length share their terms: one write for all of them.
+    const groups = new Map<string, { terms: Prisma.InputJsonObject; ids: number[] }>();
+    for (const { id, booking } of rows) {
+      if (!booking) continue;
+      const terms = buildStationTerms(
+        station,
+        {
+          id: booking.product_id,
+          manual: true,
+          rental_pricing_mode: booking.product?.rental_pricing_mode,
+          service_duration_minutes:
+            bookedMinutes(booking) ?? booking.product_variants?.service_duration_minutes ?? booking.product?.service_duration_minutes,
+        },
+        windows,
+      );
+      const key = `${booking.product_id}:${terms.rental_pricing_mode}:${terms.duration_minutes}`;
+      const group: { terms: Prisma.InputJsonObject; ids: number[] } = groups.get(key) ?? { terms, ids: [] };
+      group.ids.push(id);
+      groups.set(key, group);
+    }
+    if (!groups.size) return [];
+    await this.prisma.$transaction(async (tx) => {
+      for (const { terms, ids } of groups.values()) {
+        await tx.service_allocations.updateMany({ where: { store_id, id: { in: ids } }, data: { station_terms: terms } });
+      }
+    });
+    return [...groups.values()].flatMap((group) => group.ids);
+  }
+
+  /** The save that froze them failed: they follow their station again. */
+  async unfreeze(allocationIds: number[]): Promise<void> {
+    if (!allocationIds.length) return;
+    await this.prisma.service_allocations.updateMany({
+      where: { store_id: this.storeId, id: { in: allocationIds } },
+      data: { station_terms: Prisma.DbNull },
+    });
   }
 
   /**
@@ -175,6 +258,7 @@ export class StationBookingOfferService {
       }
       if (!snapshot.had_schedule) await tx.service_station_schedules.deleteMany({ where: own });
     });
+    await this.unfreeze(snapshot.frozen);
     // The failed save may have hidden the service it was leaving: its visibility follows the restored stations.
     for (const productId of new Set(snapshot.stations.map((row) => row.booking_product_id))) {
       await this.refreshState(productId).catch((error: unknown) =>
@@ -429,10 +513,14 @@ export class StationBookingOfferService {
     });
   }
 
-  /** Links the station to its service and makes sure it has hours: without them nobody could book it. */
+  /**
+   * Links the station to its service. When it starts being booked it also gets hours (without them nobody could book
+   * it), and when the service is new for it, its staff. Later saves respect the hours and the staff the store left.
+   */
   private async publish(station: service_stations, productId: number, windowsFrom: number | null): Promise<void> {
     const store_id = this.storeId;
-    const week = await this.defaultWeek(station.id);
+    const isNewService = !station.is_bookable || windowsFrom !== null || station.booking_product_id !== productId;
+    const week = station.is_bookable ? [] : await this.defaultWeek(station.id);
     await this.prisma.$transaction(async (tx) => {
       await tx.service_stations.updateMany({
         where: { id: station.id, store_id },
@@ -450,16 +538,16 @@ export class StationBookingOfferService {
       }
       if (windowsFrom) await this.copyRateWindows(tx, windowsFrom, station.id);
     });
-    await this.linkStaff(station.id, productId);
+    if (isNewService) await this.linkStaff(station.id, productId);
   }
 
   /**
    * The staff of the station can attend its service, so a booking that names a responsible person is accepted.
-   * Only adds: who attends each service is still managed in the staff screen.
+   * Only adds: who attends each service is still managed in the staff screen. `onlyIds` = the people just added.
    */
-  async linkStaff(stationId: number, productId: number): Promise<void> {
+  async linkStaff(stationId: number, productId: number, onlyIds?: number[]): Promise<void> {
     const staff = await this.prisma.service_station_providers.findMany({
-      where: { store_id: this.storeId, station_id: stationId },
+      where: { store_id: this.storeId, station_id: stationId, ...(onlyIds ? { provider_id: { in: onlyIds } } : {}) },
       select: { provider_id: true },
     });
     if (!staff.length) return;
