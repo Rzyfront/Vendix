@@ -277,6 +277,13 @@ export class ImportRunLifecycleService {
     return { status: 'queued' };
   }
 
+  /** Going on with a load that waits asks for what launching it asked: the rows still to be written. */
+  async assertCanResume(publicId: string): Promise<void> {
+    const run = await this.access.authored(publicId);
+    assertImportTablesInScope(await this.view.scopedTablesOf(run));
+    this.assertCanLoad(await this.view.missingPermissionsOnContinue(run));
+  }
+
   private assertCanLoad(missing_permissions: StagingMissingPermission[]): void {
     if (missing_permissions.length === 0) return;
     throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, missing_permissions[0].message, { missing_permissions });

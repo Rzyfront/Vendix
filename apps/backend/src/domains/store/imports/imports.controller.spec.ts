@@ -27,6 +27,8 @@ describe('ImportsController', () => {
 
   const READS: (keyof ImportsController)[] = ['get', 'decisions', 'rows', 'columns'];
   const MUTATIONS: (keyof ImportsController)[] = [
+    'checkApprovals',
+    'excludeAdjustments',
     'create',
     'cancel',
     'confirm',
@@ -198,6 +200,22 @@ describe('ImportsController', () => {
     const controller = new ImportsController({} as any, response as any, {} as any, {} as any, staging as any, lifecycle as any, control as any, {} as any);
     await expect(controller.retryErrors('p')).resolves.toEqual({ public_id: 'hijo', number: 2 });
     expect(staging.reviewRetried).toHaveBeenCalledWith('hijo');
+  });
+
+  it('excluir ajustes y revisar aprobaciones piden primero el permiso de lanzar la carga (u5-36)', async () => {
+    const control = { excludeAdjustments: jest.fn(async () => ({ excluded: 3 })), checkApprovals: jest.fn(async () => 'waiting') };
+    const lifecycle = { assertCanResume: jest.fn(async () => Promise.reject(new Error('403'))) };
+    const response = { success: (data: unknown, message: string) => ({ data, message }) };
+    const controller = new ImportsController({} as any, response as any, {} as any, {} as any, {} as any, lifecycle as any, control as any, {} as any);
+    await expect(controller.excludeAdjustments('p', { revision: 4 })).rejects.toThrow('403');
+    await expect(controller.checkApprovals('p')).rejects.toThrow('403');
+    expect(control.excludeAdjustments).not.toHaveBeenCalled();
+    expect(control.checkApprovals).not.toHaveBeenCalled();
+
+    lifecycle.assertCanResume.mockResolvedValue(undefined as never);
+    await expect(controller.excludeAdjustments('p', { revision: 4 })).resolves.toMatchObject({ data: { excluded: 3 } });
+    expect(control.excludeAdjustments).toHaveBeenCalledWith('p', 4);
+    await expect(controller.checkApprovals('p')).resolves.toEqual({ data: { outcome: 'waiting' }, message: 'Todavía faltan aprobaciones' });
   });
 
   it('un adjunto del chat de Vex se rechaza sin copiarlo hasta O5; con el alcance completo entra', async () => {

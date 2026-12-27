@@ -1887,6 +1887,10 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       const approval = { table_id: '1', required: 412, approved: 3, pending: 409, row_ids: ['1'] };
       Object.assign(row, { status: 'needs_input', needs_input_reason: 'approval', error_detail: { approval } });
       expect((await viewOf(w, run)).approval).toEqual({ required: 412, approved: 3 });
+      // u5-36: what «Excluir ajustes y seguir» would leave out, also the ones already approved.
+      w.repo.adjustments = 415;
+      expect((await viewOf(w, run)).approval).toEqual({ required: 412, approved: 3, adjustments: 415 });
+      w.repo.adjustments = 0;
       // Applied is what the reconciler counts: a page whose rows only had errors, or a category.
       const table = w.db.rows('import_tables', { run_id: run.id })[0];
       table.apply_cursor = { last_row_id: '1', pages_done: 1 };

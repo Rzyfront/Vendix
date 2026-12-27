@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { importPendingAdjustments } from '../apply/import-apply-approvals';
 import {
   IMPORT_RUN_LIVE_STAGING_STATUSES,
   type ImportRunStatus,
@@ -196,6 +197,12 @@ export class ImportStagingRepository {
       $queryRaw<T>(q: Prisma.Sql): Promise<T>;
       $executeRaw(q: Prisma.Sql): Promise<number>;
     };
+  }
+
+  /** Adjustments «Excluir ajustes y seguir» would leave out of a load that waits for approvals at `waiting`. */
+  async pendingAdjustments(run: { id: number; store_id: number }, waiting: string): Promise<number> {
+    const tables = await importPendingAdjustments(this.client, run, waiting);
+    return tables.reduce((sum, t) => sum + t.rows, 0);
   }
 
   /**

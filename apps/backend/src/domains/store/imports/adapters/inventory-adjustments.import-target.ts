@@ -17,6 +17,8 @@ import {
   type GateDecision,
   type GateRow,
 } from '../../workflows/gates/approval-gate';
+import { withdrawGate, type GateRequestCanceller } from '../../workflows/gates/gate-resolution';
+import { IMPORT_WITHDRAW_BATCH, importRequestsToWithdraw, markImportRequests } from './import-approval-marks';
 import {
   ImportEntryReversalAdapter,
   withEntryReversalRetry,
@@ -29,7 +31,7 @@ import {
   type ImportScopedSql,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
-import { IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
+import { IMPORT_COUNT_EXCLUDED, IMPORT_STOCK_NOT_LOADED } from '../apply/import-apply.types';
 import { importSplitOtherParts } from '../common/import-split-runs';
 import {
   type ImportDecisionOption,
@@ -388,7 +390,10 @@ const CHOSEN_COUNT = Prisma.sql`(r."excluded" = false AND r."action" = 'update' 
   AND r."existing_choice" IN ('update', 'replace') AND r."status" IN ('valid', 'warning')
   AND r."raw" #> '{shown,count}' IS NOT NULL)`;
 
-const COUNT_EXCLUDED = 'count_excluded';
+const COUNT_EXCLUDED = IMPORT_COUNT_EXCLUDED.reason;
+
+/** Reason left on the requests of the rows the person decided not to load. */
+const REQUEST_WITHDRAWN = 'La persona que importaba siguió sin estos ajustes: ya no se van a cargar.';
 
 /** What the run says of a stock row besides the row itself. */
 interface RunStockFacts {
@@ -512,6 +517,11 @@ const positionKey = (at: { product_id: number | null; variant_id: number | null;
 
 const revertDescription = (runNumber: number): string => `Reversión de importación #${runNumber}`;
 
+/** Closing a started request without the approvals module is a failure, never a silent success. */
+const NO_REQUESTS: GateRequestCanceller = {
+  cancel: () => Promise.reject(new Error('The approvals service is not available')),
+};
+
 /** How a request is for an adjustment that moves `amount`: an approved one is used once and up to its amount. */
 function gateStateOf(
   gate: { status: string; amount: unknown; consumed_at: Date | null },
@@ -634,6 +644,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     private readonly created?: Pick<ImportRunStockPreview, 'read'>,
     /** The opening balances, once registered: whether D17 has to be asked. */
     private readonly opening: () => AsksSubledgers | null = () => null,
+    /** Who cancels a started approval request; without it only the ones not started can be closed. */
+    private readonly requests: () => GateRequestCanceller | null = () => null,
   ) {}
 
   /** D13: stock is always high impact. */
@@ -1404,7 +1416,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const found: { row_id: number; quantity: number; sku: string; product: ProductRef }[] = [];
     for (const { row_id, sku, quantity } of counts) {
       const product = catalog.products.get(sku);
-      if (excluded) out.set(row_id, { issue: issue('stock_quantity', COUNT_EXCLUDED, 'Elegiste no cargar los conteos: su inventario no cambia.', 'warning') });
+      if (excluded) out.set(row_id, { issue: issue('stock_quantity', COUNT_EXCLUDED, IMPORT_COUNT_EXCLUDED.message, 'warning') });
       else if (!Number.isInteger(quantity) || quantity < 0) {
         out.set(row_id, { issue: issue('stock_quantity', 'invalid', 'La cantidad contada debe ser un número entero mayor o igual a 0') });
       } else if (!product || 'error' in product) {
@@ -1650,7 +1662,39 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   ): Promise<InventoryApprovalCounts> {
     const db = this.prisma.withoutScope() as unknown as Db;
     const storeId = Number(RequestContextService.getStoreId());
-    return this.requestGate(await this.plannedDtos(stagingRows, scope, db), db, storeId);
+    const tables = [...new Set(stagingRows.map((row) => String(row.table_id)))];
+    return this.requestGate(await this.plannedDtos(stagingRows, scope, db), db, storeId, tables);
+  }
+
+  /**
+   * «Excluir ajustes y seguir»: closes the requests nobody answered that the
+   * table `tableId` opened, as «Cancelar solicitud» does, so their history
+   * stays. Also the ones a change of stock left behind while it waited. One
+   * that another import still waits for is not touched, and an approved one is
+   * left as it is: only this person repeating the same adjustment could use it.
+   *
+   * Idempotent, by stretches: `next` goes in the next call, `null` = the end.
+   */
+  async withdrawApprovals(tableId: string, after = 0): Promise<{ closed: number; failed: number; next: number | null }> {
+    const db = this.prisma.withoutScope() as unknown as Parameters<typeof withdrawGate>[0];
+    const user_id = RequestContextService.getUserId();
+    const organization_id = Number(RequestContextService.getOrganizationId());
+    const out = { closed: 0, failed: 0, next: null as number | null };
+    if (!user_id) return out;
+    const found = await importRequestsToWithdraw(db, { organization_id }, { user_id, table_id: tableId, after });
+    const engine = this.requests() ?? NO_REQUESTS;
+    for (const gate of found) {
+      if (gate.needed) continue;
+      try {
+        // Each request lives in the store of its location.
+        if (await this.inStoreTenant(gate.store_id, () => withdrawGate(db, engine, gate, REQUEST_WITHDRAWN))) out.closed += 1;
+      } catch (error) {
+        out.failed += 1;
+        this.logger.warn(`Approval request ${gate.id} not closed: ${(error as Error)?.message ?? error}`);
+      }
+    }
+    if (found.length === IMPORT_WITHDRAW_BATCH) out.next = found[found.length - 1].id;
+    return out;
   }
 
   /** «Solicitar aprobación de la reversión» for items left `approval_required`. */
@@ -1925,6 +1969,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     dtos: CreateAdjustmentDto[],
     db: Db,
     storeId: number,
+    /** Import tables the rows are of: each open request keeps who needs it. */
+    tables: readonly string[] = [],
   ): Promise<InventoryApprovalCounts> {
     const empty = { required: 0, approved: 0, rejected: 0, pending: 0 };
     if (dtos.length === 0 || !(await this.storeIsGoverned())) return empty;
@@ -1956,6 +2002,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     }
     const counts = { ...empty, required: governed.length };
     let gateId: number | null = null;
+    const open: GateRow[] = [];
     for (const dto of governed) {
       const state = await this.approvalOf(dto, db, storeId);
       if (state.state === 'approved') counts.approved += 1;
@@ -1964,9 +2011,14 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         // `missing` right after asking = a request the gate did not open
         // (stock moved under it): it waits like a pending one.
         counts.pending += 1;
-        if ('gate' in state && gateId === null) gateId = state.gate.id;
+        if ('gate' in state) {
+          gateId ??= state.gate.id;
+          open.push(state.gate);
+        }
       }
     }
+    const organization_id = Number(RequestContextService.getOrganizationId());
+    for (const table of tables) await markImportRequests(db, { organization_id }, open, table);
     if (counts.pending > 0) {
       throw new ImportApprovalRequiredError('pending', counts.required, counts.approved, gateId);
     }
@@ -2005,6 +2057,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     // Fail closed: a missing or foreign movement never becomes a count (that
     // REPLACES the stock) nor an adjustment (that ADDS to it).
     const tableMovement = new Map<string, MovementKind | null>();
+    /** Tables of another target whose column brings the stock. */
+    const derivedTables = new Set<string>();
     for (const tableId of tableIds) {
       const found = await rows<{ movement: string | null; target_key: string | null }>(
         tx,
@@ -2014,6 +2068,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       // Rows a table of another target derived (its «Cantidad», `stockRows`):
       // the movement is the one of that column, handed over by the runner.
       const target = found[0]?.target_key ?? this.key;
+      if (target !== this.key) derivedTables.add(tableId);
       tableMovement.set(
         tableId,
         stockMovement(target === this.key ? found[0]?.movement : ctx.options?.movement),
@@ -2049,9 +2104,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       const rowId = BigInt(row.id);
       const tableId = String(row.table_id);
       const movement = tableMovement.get(tableId) ?? null;
-      // «Excluir conteos y ajustes» (card `approval`) → 0 adjustments.
+      // «Excluir conteos y ajustes» (card `approval`) → 0 adjustments. The
+      // initial stock of the products the same table creates is not one: it
+      // needs no approval, and the preview counts it.
       const excludedByApproval =
-        decided(INVENTORY_APPROVAL_DECISION.kind, tableId) === INVENTORY_APPROVAL_DECISION.exclude;
+        decided(INVENTORY_APPROVAL_DECISION.kind, tableId) === INVENTORY_APPROVAL_DECISION.exclude &&
+        !(movement === 'initial_stock' && derivedTables.has(tableId));
       if (row.status === 'excluded' || this.leftOut(row, movement) || excludedByApproval) {
         results.push({ row_id: rowId, status: 'skipped' });
         continue;

@@ -27,10 +27,10 @@ import {
 import { storeAllowsFlows } from '../engine/workflow-industry';
 import {
   GATE_RETRY_BY_REQUESTER,
-  GATE_RESOLVED_OUTBOX_KIND,
   GateDeferredRequest,
   GateRow,
 } from './approval-gate';
+import { cancelUnstartedGate, isWithdrawnGate } from './gate-resolution';
 
 export interface GateOutboxRow {
   id: number;
@@ -168,7 +168,7 @@ export class ApprovalGateProcessor {
       await save();
     }
     if (progress.notified !== true) {
-      await this.notifyRequester(gate, progress.effect as GateEffect | undefined);
+      if (!isWithdrawnGate(gate)) await this.notifyRequester(gate, progress.effect as GateEffect | undefined);
       progress.notified = true;
       await save();
     }
@@ -264,22 +264,7 @@ export class ApprovalGateProcessor {
   // ---- helpers -------------------------------------------------------------
 
   private async cancelUnstarted(gate: GateRow, reason: string): Promise<void> {
-    const db = this.prisma.withoutScope();
-    const done = await db.workflow_approval_gates.updateMany({
-      where: { id: gate.id, status: 'pending', instance_id: null },
-      data: { status: 'cancelled', reason, resolved_at: new Date() },
-    });
-    if (done.count === 0) return;
-    await db.workflow_outbox.create({
-      data: {
-        store_id: gate.store_id,
-        instance_id: null,
-        kind: GATE_RESOLVED_OUTBOX_KIND,
-        payload: { gate_id: gate.id, outcome: 'cancelled' },
-        status: 'pending',
-        available_at: new Date(),
-      },
-    });
+    await cancelUnstartedGate(this.prisma.withoutScope(), gate, reason);
   }
 
   private async gate(storeId: number, gateId: number): Promise<GateRow | null> {

@@ -205,6 +205,12 @@ export interface ImportApplyHandlerHooks {
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
   ): Promise<unknown>;
   /**
+   * Closes what {@link requestApprovals} asked for a table that will not load
+   * it and nobody answered (idempotent), from the request after `after`;
+   * `next` continues, `null` = the end.
+   */
+  withdrawApprovals?(tableId: string, after: number): Promise<{ closed: number; failed: number; next: number | null }>;
+  /**
    * The records `rows` change, as they are before the writer runs, by entity
    * and id. Only for a writer that commits on its own; by default,
    * `snapshotBefore` of the target.
@@ -418,6 +424,12 @@ export function stockColumnMovement(columnMap: unknown): MovementKind | null {
 
 /** Code of the notice of a row whose record was saved without its stock (§18.1). */
 export const IMPORT_STOCK_NOT_LOADED = 'stock_not_loaded';
+
+/** The count of a product the store already had, left out by the person: `reason` of its notice. */
+export const IMPORT_COUNT_EXCLUDED = {
+  reason: 'count_excluded',
+  message: 'Elegiste no cargar los conteos: su inventario no cambia.',
+} as const;
 
 /** Why the stock of a saved row was not loaded. */
 export interface ImportStockNotLoaded {

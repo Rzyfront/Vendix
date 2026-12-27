@@ -2172,6 +2172,8 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
     approved: number;
     /** Some page was already applied (the server's own rule): from then on it is stopped, never discarded. */
     applied?: true;
+    /** Adjustments still to load, approved or not: what «Excluir ajustes y seguir» leaves out. Absent when there are none. */
+    adjustments?: number;
   };
   /** Modules it loads, in load order, until the load ends; while loading, how far each one is. */
   load_modules?: ImportLoadModule[];

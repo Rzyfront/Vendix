@@ -57,6 +57,7 @@ import { ImportStagingRepository } from '../../staging/import-staging.repository
 import { ImportStagingValidationService } from '../../staging/import-staging-validation.service';
 import { matchKeyOf } from '../../staging/staging-layout';
 import { ImportApprovalRequiredError } from '../inventory-adjustments.import-target';
+import { importPendingAdjustments, importWaitingTable } from '../../apply/import-apply-approvals';
 import { OrgAdjustmentsImportTargetsRegistrar } from './org-adjustments-import-targets.registrar';
 import {
   ORG_SCOPE_REQUIRED_MESSAGE,
@@ -88,7 +89,7 @@ import {
 
 describe('OrgInventoryAdjustmentsImportTarget · contrato', () => {
   const registry = new ImportTargetRegistry();
-  new OrgAdjustmentsImportTargetsRegistrar(registry, {} as never, {} as never, {} as never, {} as never).onModuleInit();
+  new OrgAdjustmentsImportTargetsRegistrar(registry, {} as never, {} as never, {} as never, {} as never, {} as never).onModuleInit();
   const target = registry.get('org_inventory_adjustments') as unknown as OrgInventoryAdjustmentsImportTarget;
 
   it('el registrar lo registra con los permisos de organización (§5.5)', () => {
@@ -679,6 +680,40 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         const last = await w.undo(second.run, [items[1]]);
         expect(last.outcomes[0].status).toBe('reverted');
         expect(await p.stock()).toEqual([10, 10, 10]);
+      });
+    });
+
+    it('«Excluir ajustes y seguir»: ninguna bodega cambia, las filas quedan excluidas y la solicitud de C se cierra en C (u5-36)', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const p = await threePlaces(w);
+        await govern(w, h.c);
+        const load = await w.open('stock_count', p.rows);
+        const { id } = load.run;
+        // The analysis counts the rows of the file: without it the load keeps no result by row.
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE import_tables SET row_ledger = '{"first_row":2,"last_row":4,"discarded":[]}'::jsonb WHERE run_id = ${id}`,
+        );
+        expect(await load.execute()).toBe('needs_input');
+        const [{ detail }] = await w.q<{ detail: unknown }>(Prisma.sql`SELECT error_detail AS detail FROM import_runs WHERE id = ${id}`);
+        const left = await importPendingAdjustments(h.tx, { id, store_id: h.a.store_id }, importWaitingTable(detail)!);
+        expect(left).toEqual([{ table_id: BigInt(load.run.table_id), rows: 3 }]);
+        await h.insert('import_decisions', {
+          run_id: id, store_id: h.a.store_id, organization_id: h.a.organization_id, table_id: load.run.table_id,
+          kind: 'approval', impact: 'high', status: 'resolved', chosen: { value: 'exclude' },
+        });
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE import_runs SET status = 'queued', needs_input_reason = NULL, apply_job_id = ${JOB} WHERE id = ${id}`,
+        );
+        expect(await load.execute()).toBe('completed');
+        expect(await p.stock()).toEqual([10, 10, 10]);
+        expect(w.writes).toEqual([]);
+        const gates = await w.q(
+          Prisma.sql`SELECT store_id, status::text AS status FROM workflow_approval_gates WHERE organization_id = ${h.a.organization_id}`,
+        );
+        expect(gates).toEqual([{ store_id: h.c.store_id, status: 'cancelled' }]);
+        const outcomes = await w.q(Prisma.sql`SELECT outcome, failure_code FROM import_row_outcomes WHERE run_id = ${id}`);
+        expect(outcomes).toEqual(Array(3).fill({ outcome: 'excluded', failure_code: 'excluded_by_decision' }));
       });
     });
   });

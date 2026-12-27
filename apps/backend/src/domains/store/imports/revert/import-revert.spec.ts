@@ -1073,6 +1073,30 @@ describe('what stays, and who said no (u5-22)', () => {
     expect(await sheetOf(await h.admin(() => h.service.latestBlockedFile(RUN_UUID)))).toEqual(rows);
   });
 
+  /** Como dueño que deshace, quiero ver qué cliente quedó bloqueado por su nombre, no por su documento. */
+  it('un cliente persona y uno empresa se nombran por su nombre, en la vista previa y en la descarga; sin permiso de clientes, no (u5-36)', async () => {
+    const h = loaded(1, 0);
+    const customers = h.table('customers');
+    const data = [
+      { document_type: 'CC', document_number: '1020304050', first_name: 'Ana', last_name: 'Pérez', legal_name: null, email: 'ana@tienda.co' },
+      { document_type: 'NIT', document_number: '900123456', first_name: null, last_name: null, legal_name: 'Ferretería El Tornillo SAS' },
+      { document_type: 'CC', document_number: '77', first_name: ' Luz ', last_name: null },
+      { document_type: 'CC', document_number: '88' },
+    ];
+    for (const [i, after] of data.entries()) {
+      h.addItem(customers, 50 + i, 'customers', i + 1, { after });
+      h.handler('customers').blocked.set(50 + i, { reason: 'changed_after_import' });
+    }
+    const request = { scope: 'modules', modules: ['customers'] } as const;
+    const names = ['Ana Pérez', 'Ferretería El Tornillo SAS', 'Luz', '88'];
+    expect((await see(h, request as any)).blocked_records?.map((r) => r.label)).toEqual(names);
+    const file = async (fn: () => Promise<any>) => (await sheetOf(await fn())).slice(1).map((r) => r[4]);
+    expect(await file(() => h.admin(() => h.service.blockedFile(RUN_UUID, request as any)))).toEqual(names);
+
+    const blind = await h.as({ permissions: [IMPORT_PERMISSIONS.revert] }, () => h.service.preview(RUN_UUID, request as any));
+    expect(blind.preview.blocked.map((b) => b.label)).toEqual([1, 2, 3, 4].map((id) => `Clientes #${id}`));
+  });
+
   it('only the blocked of the chosen modules', async () => {
     const h = loaded(3, 1);
     h.addItem(h.table('customers'), 50, 'customers', 1, { after: { name: 'Ana' } });

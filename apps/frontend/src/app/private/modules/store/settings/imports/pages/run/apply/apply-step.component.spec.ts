@@ -1,6 +1,7 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
 import { Router, provideRouter } from '@angular/router';
 import { Subject } from 'rxjs';
 
@@ -31,6 +32,7 @@ import { importRunViewFixture, importSourceFixture } from '../../../state/import
 import { importReviewProviders, importTableFixture } from '../review/review.testing';
 import { nextApplyProgress, recallApplyProgress, rememberApplyProgress } from './apply-progress';
 import { IMPORT_ENTRIES_RECHECK_MS } from './apply-result.component';
+import { ApplyLoadingComponent } from './apply-loading.component';
 import { ApplyStepComponent } from './apply-step.component';
 
 const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
@@ -800,28 +802,38 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await open(waiting(3));
       expect(part('approval')).toBe('Esta tienda exige aprobar los ajustes de inventario: 412 filas esperan aprobación');
       expect(part('approved')).toBe('Aprobadas 3 de 412');
-      // The server looks at them every few minutes: the button alone may change nothing yet.
       expect(text()).toContain('puede tardar unos minutos en verse aquí');
       expect(el().querySelector('[role="progressbar"]')).toBeNull();
       expect(solids()).toEqual(['Revisar aprobaciones']);
       // Nothing written yet: it is discarded (the shell offers it), not stopped.
       expect(part('stop')).toBe('');
-      button('Revisar aprobaciones')!.click();
-      http.expectOne(RUN).flush(ok(waiting(10)));
-      await settle(2);
-      fixture.detectChanges();
+      const check = async (outcome: 'resumed' | 'waiting' | 'checking', after: ImportRunView): Promise<void> => {
+        button('Revisar aprobaciones')!.click();
+        // Asked first, read after: the screen says what the server just found.
+        http.expectNone(RUN);
+        http.expectOne((req) => req.url === `${RUN}/check-approvals` && req.method === 'POST').flush(ok({ outcome }));
+        await settle(2);
+        http.expectOne(RUN).flush(ok(after));
+        await settle(2);
+        fixture.detectChanges();
+      };
+      await check('waiting', waiting(10));
       expect(part('approved')).toBe('Aprobadas 10 de 412');
       expect(toast.info).not.toHaveBeenCalled();
       // The same answer: it says so, the button never seems dead.
+      await check('waiting', waiting(10));
+      expect(toast.info).toHaveBeenCalledOnceWith('Todavía faltan aprobaciones');
+      await check('checking', waiting(10));
+      expect(toast.info).toHaveBeenCalledWith('Estamos revisando las aprobaciones; puede tardar unos minutos');
+      // It could not ask: it says so and still reads how the import is.
       button('Revisar aprobaciones')!.click();
+      http.expectOne(`${RUN}/check-approvals`).flush(null, { status: 500, statusText: 'x' });
+      await settle(2);
       http.expectOne(RUN).flush(ok(waiting(10)));
       await settle(2);
       fixture.detectChanges();
-      expect(toast.info).toHaveBeenCalledOnceWith('Aún no vemos cambios en las aprobaciones; pueden tardar unos minutos en verse aquí');
-      button('Revisar aprobaciones')!.click();
-      http.expectOne(RUN).flush(ok(loading()));
-      await settle(2);
-      fixture.detectChanges();
+      expect(toast.error).toHaveBeenCalledOnceWith('No pudimos revisar las aprobaciones; intenta de nuevo');
+      await check('resumed', loading());
       expect(h1()).toBe('Cargando tus datos');
       fixture.destroy();
       // With pages already written it can only be stopped.
@@ -836,6 +848,113 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       fixture.destroy();
       await open(applied);
       expect(part('stop')).toBe('Detener');
+    });
+
+    /**
+     * Como dueño de una tienda que exige aprobar los ajustes, quiero seguir la
+     * carga sin ellos cuando el jefe no está, sabiendo cuántos quedan por fuera.
+     */
+    describe('«Excluir ajustes y seguir» (u5-36, §14.4)', () => {
+      const waiting = (approval: Partial<NonNullable<ImportRunView['approval']>> = {}, patch: Partial<ImportRunView> = {}) =>
+        loading({
+          status: 'needs_input',
+          needs_input_reason: 'approval',
+          approval: { required: 1200, approved: 0, adjustments: 1200, ...approval },
+          ...patch,
+        });
+      const ask = (): Element => {
+        button('Excluir ajustes y seguir')!.click();
+        fixture.detectChanges();
+        return el().querySelector('app-confirmation-modal')!;
+      };
+
+      it('solo sale esperando aprobación, a quien la carga y si queda algo por excluir', async () => {
+        for (const view of [
+          loading(),
+          loading({ status: 'queued', approval: { required: 3, approved: 0, adjustments: 3 } }),
+          waiting({ adjustments: undefined }),
+          waiting({}, { actor: { name: 'Ana', is_me: false } }),
+        ]) {
+          await open(view);
+          expect(part('exclude')).withContext(view.status).toBe('');
+          fixture.destroy();
+        }
+        await open(waiting());
+        const node = el().querySelector('[data-testid="exclude"]')!;
+        expect(clean(node)).toBe('Excluir ajustes y seguir');
+        expect([node.getAttribute('variant'), node.getAttribute('size')]).toEqual(['outline', 'sm']);
+        expect(solids()).toEqual(['Revisar aprobaciones']);
+      });
+
+      it('pide confirmar con el número; «Volver» no envía nada y confirmar la envía una vez', async () => {
+        await open(waiting());
+        const modal = ask();
+        expect(clean(modal)).toContain('No se cargarán 1.200 ajustes; lo demás sigue');
+        expect(clean(modal)).not.toContain('aprobado');
+        button('Volver', modal)!.click();
+        fixture.detectChanges();
+        expect(el().querySelector('app-confirmation-modal')).toBeNull();
+        http.expectNone(`${RUN}/exclude-adjustments`);
+
+        button('Excluir ajustes y seguir', ask())!.click();
+        const sent = http.expectOne(`${RUN}/exclude-adjustments`);
+        expect(sent.request.body).toEqual({ revision: waiting().revision });
+        void fixture.debugElement.query(By.directive(ApplyLoadingComponent)).componentInstance.exclude();
+        http.expectNone(`${RUN}/exclude-adjustments`);
+        sent.flush(ok({ excluded: 1200 }));
+        await settle(2);
+        http.expectOne(RUN).flush(ok(loading()));
+        await settle(2);
+        fixture.detectChanges();
+        expect(h1()).toBe('Cargando tus datos');
+        expect(toast.error).not.toHaveBeenCalled();
+      });
+
+      it('dice cuántos ya estaban aprobados', async () => {
+        await open(waiting({ approved: 40 }));
+        expect(clean(ask())).toContain('No se cargarán 1.200 ajustes; lo demás sigue. Incluye 40 que ya están aprobados');
+        fixture.destroy();
+        await open(waiting({ required: 1, adjustments: 1 }));
+        expect(clean(ask())).toContain('No se cargará 1 ajuste; lo demás sigue');
+      });
+
+      it('si la carga ya seguía, lo dice y relee; si falla, se puede intentar otra vez', async () => {
+        await open(waiting());
+        for (const [status, error_code] of [
+          [409, 'IMPORT_RUN_STATE_CONFLICT'],
+          [409, 'IMPORT_RUN_REVISION_CONFLICT'],
+          [503, 'IMPORT_RUN_ENQUEUE_FAILED'],
+          [500, 'X'],
+        ] as const) {
+          button('Excluir ajustes y seguir', ask())!.click();
+          http.expectOne(`${RUN}/exclude-adjustments`).flush({ error_code, message: 'x' }, { status, statusText: 'x' });
+          await settle(2);
+          http.expectOne(RUN).flush(ok(waiting()));
+          await settle(2);
+          fixture.detectChanges();
+        }
+        expect(toast.info.calls.allArgs()).toEqual([
+          ['La carga ya no esperaba aprobaciones: no se excluyó nada'],
+          ['La importación cambió mientras la veías; revisa el número e intenta de nuevo'],
+        ]);
+        expect(toast.error.calls.allArgs()).toEqual([
+          ['Los ajustes ya quedaron excluidos, pero la carga no pudo seguir. Vuelve a iniciarla en unos minutos'],
+          ['No pudimos excluir los ajustes; intenta de nuevo'],
+        ]);
+        expect(part('exclude')).toBe('Excluir ajustes y seguir');
+      });
+
+      it('la pregunta abierta se cierra si la carga sigue, y no reaparece en otra espera', async () => {
+        await open(waiting());
+        ask();
+        for (const view of [loading(), waiting()]) {
+          void store.refresh();
+          http.expectOne(RUN).flush(ok(view));
+          await settle(2);
+          fixture.detectChanges();
+          expect(el().querySelector('app-confirmation-modal')).withContext(view.status).toBeNull();
+        }
+      });
     });
 
     it('deshaciendo: sin primaria (u5-04)', async () => {

@@ -205,8 +205,9 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     private readonly stockEntry: Pick<ImportStockEntryCheck, 'accountsBlock' | 'posts'>,
     reversal?: ImportEntryReversalAdapter,
     opening?: ConstructorParameters<typeof InventoryAdjustmentsImportTarget>[4],
+    requests?: ConstructorParameters<typeof InventoryAdjustmentsImportTarget>[5],
   ) {
-    super(prisma, adjustments, reversal, undefined, opening);
+    super(prisma, adjustments, reversal, undefined, opening, requests);
   }
 
   // ── Tenant of a row ────────────────────────────────────────────────────────

@@ -4,6 +4,7 @@ import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseBooleanCell } from '../../products/services/product-type-cell.util';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
+import { importWaitingTable } from '../apply/import-apply-approvals';
 import { importLoadModules, importPagesDone, readApplyCursor, type ImportPagesDb } from '../apply/import-apply-pages';
 import { stockColumnMovement, type ImportApplyHandlerHooks } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
@@ -626,7 +627,11 @@ export class ImportRunViewService {
       const { required, approved } = record(detail.approval);
       if (typeof required !== 'number' || typeof approved !== 'number') return {};
       const applied = run.completed_at !== null || (await importPagesDone(this.prisma as unknown as ImportPagesDb, run.store_id, run.id)) > 0;
-      return { approval: { required, approved, ...(applied ? { applied: true as const } : {}) } };
+      const waiting = importWaitingTable(detail);
+      const adjustments = waiting ? await this.repo.pendingAdjustments(run, waiting) : 0;
+      return {
+        approval: { required, approved, ...(applied ? { applied: true as const } : {}), ...(adjustments > 0 ? { adjustments } : {}) },
+      };
     }
     // Only a load leaves a `code` here: an analysis writes `sources` and `row_limit`.
     // An edit moves the revision: from then on it is another load the one to come.

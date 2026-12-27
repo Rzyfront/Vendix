@@ -278,7 +278,14 @@ export class MemoryStagingRepository {
   /** Rows after which `insertChunk` throws once (a worker killed mid-analysis). */
   failAfterRows: number | null = null;
 
+  /** What `pendingAdjustments` answers: its SQL is tested against Postgres. */
+  adjustments = 0;
+
   constructor(private readonly db: MemoryDb) {}
+
+  async pendingAdjustments(): Promise<number> {
+    return this.adjustments;
+  }
 
   private runOk(tenant: StagingTenant, runId: number, statuses: readonly string[]): boolean {
     return this.db.rows('import_runs', { id: runId, store_id: tenant.store_id }).some((r) => statuses.includes(r.status));

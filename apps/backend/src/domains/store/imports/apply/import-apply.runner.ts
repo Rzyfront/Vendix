@@ -66,8 +66,11 @@ import {
   STOCK_MOVEMENTS,
   STOCK_TARGET,
   askImportApprovals,
+  importAdjustmentsExcluded,
   importApprovalRequest,
+  importApprovalWithdrawal,
   importStockHandler,
+  importWaitingTable,
   writesColumnStock,
 } from './import-apply-approvals';
 import {
@@ -92,6 +95,7 @@ import {
   importApplyJobExpired,
   importItemActionOf,
   isApplyCapableHandler,
+  IMPORT_COUNT_EXCLUDED,
   isImportApprovalRequiredError,
   rowsWithoutStockOwner,
   type ImportDerivedRow,
@@ -205,14 +209,14 @@ class ImportApplyOwnershipLostError extends Error {
 
 const approvalStop = (
   table_id: bigint,
-  error: { required: number; approved: number },
+  error: { required: number; approved: number; pending?: number },
   rows: readonly ImportStagingRow[],
 ): ApprovalStop => ({
   kind: 'approval',
   table_id,
   required: error.required,
   approved: error.approved,
-  pending: Math.max(0, error.required - error.approved),
+  pending: error.pending ?? Math.max(0, error.required - error.approved),
   row_ids: rows.slice(0, APPROVAL_ROW_IDS_CAP).map((r) => String(r.id)),
 });
 
@@ -346,13 +350,8 @@ const addDelta = (a: ImportApplyCountersDelta, b: ImportApplyCountersDelta): Imp
 const lateRowsOf = (notices: readonly ImportStockNotLoaded[]): Set<number> =>
   new Set(notices.filter((notice) => LATE_STOCK_REASONS.has(notice.reason)).map((notice) => notice.row_id));
 
-/** `error_detail.approval.table_id` of a run that waited for approval. */
-const approvalTableOf = (detail: Record<string, unknown> | null | undefined): string | null => {
-  const approval = detail?.approval;
-  if (!approval || typeof approval !== 'object') return null;
-  const tableId = (approval as { table_id?: unknown }).table_id;
-  return typeof tableId === 'string' || typeof tableId === 'number' ? String(tableId) : null;
-};
+/** Result of an adjustment the person left out (card `approval`): neither loaded nor an error. */
+const leftOut = (row_id: number): ImportLoadedRow => ({ row_id, outcome: 'excluded', failure_code: 'excluded_by_decision' });
 
 /** Some of `rows` was marked by an interrupted attempt. */
 const isMarkedAny = (mark: ImportPageMark | null, rows: readonly ImportMatchRow[]): boolean => rows.some((row) => isMarked(mark, row.id));
@@ -622,7 +621,7 @@ export class ImportApplyRunner {
         jobId,
         keys,
         started,
-        approvalTableId: approvalTableOf(current.error_detail),
+        approvalTableId: importWaitingTable(current.error_detail),
         stage: current.stage_progress,
         cadence: new ImportProgressCadence(() => this.clock.now()),
         stageDirty: false,
@@ -1023,6 +1022,8 @@ export class ImportApplyRunner {
       if (unprepared) return unprepared;
       const ungrouped = await this.fixGroups(plan, state);
       if (ungrouped) return ungrouped;
+      const withdrawn = await this.withdrawApprovals(plan, decisions, state);
+      if (withdrawn) return withdrawn;
       const approval = await this.requestApprovals(plan, decisions, state);
       if (approval) return approval;
       if (plan.table.status !== 'applying') {
@@ -1089,6 +1090,40 @@ export class ImportApplyRunner {
     if (!request) return null;
     const asked = await askImportApprovals(this.repo, this.tx.base(), state.run, plan.table, request, APPROVAL_ROW_IDS_CAP);
     return asked.waiting ? approvalStop(plan.table.id, asked, asked.held) : null;
+  }
+
+  /**
+   * «Excluir ajustes y seguir»: the table is not going to load its
+   * adjustments, so the requests it opened and nobody answered are closed.
+   * Idempotent: a load cut here does it again. One that could not be closed
+   * never stops the load: with the adjustments left out, approving it writes
+   * nothing.
+   */
+  private async withdrawApprovals(
+    plan: ImportApplyTablePlan,
+    decisions: Partial<Record<string, string>>,
+    state: LoadState,
+  ): Promise<LoopStop | null> {
+    const withdraw = importApprovalWithdrawal(this.registry, plan.handler, plan.table, decisions);
+    if (!withdraw) return null;
+    const { run } = state;
+    let left = 0;
+    for (let after: number | null = 0; after !== null; ) {
+      const from: number = after;
+      try {
+        let part = await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => withdraw(from));
+        if (part.failed > 0) part = await withdraw(from);
+        left += part.failed;
+        after = part.next;
+      } catch (error) {
+        this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} approval requests: ${(error as Error)?.message}`, (error as Error)?.stack);
+        return null;
+      }
+      const stop = (await this.renewAfterCommit(state)) ?? (await this.yieldPoint(state));
+      if (stop) return stop;
+    }
+    if (left > 0) this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id}: ${left} approval request(s) stay open`);
+    return null;
   }
 
   /**
@@ -1758,10 +1793,9 @@ export class ImportApplyRunner {
         // A row the preview or `openPage` left as repeated says so in the
         // staging; one that already wrote something keeps that result.
         if (row.action !== 'skip' && !outcomes.has(row.id)) {
-          outcomes.set(row.id, {
-            row_id: row.id,
-            outcome: isChosen(row) ? 'unchanged' : decisions.approval === 'exclude' ? 'excluded' : keeps ? 'existing' : 'unchanged',
-          });
+          // The rows of a stock table are the adjustments themselves; in Productos they are the product.
+          const left_out = !!handler.requestApprovals && importAdjustmentsExcluded(decisions);
+          outcomes.set(row.id, left_out ? leftOut(row.id) : { row_id: row.id, outcome: !isChosen(row) && keeps ? 'existing' : 'unchanged' });
         }
         continue;
       }
@@ -1835,14 +1869,14 @@ export class ImportApplyRunner {
     });
     for (const id of countOnly) {
       if (stock.rows.has(id) || !outcomes.has(id)) continue;
-      outcomes.set(id, { row_id: id, outcome: 'unchanged' });
+      outcomes.set(id, stock.left_out.has(id) ? leftOut(id) : { row_id: id, outcome: 'unchanged' });
       delta.updated -= 1;
       delta.skipped += 1;
       written -= 1;
     }
     for (const id of stock.not_loaded) {
       const outcome = outcomes.get(id);
-      if (outcome) outcome.failure_code = IMPORT_STOCK_NOT_LOADED;
+      if (outcome && outcome.outcome !== 'excluded') outcome.failure_code = IMPORT_STOCK_NOT_LOADED;
     }
     if (persist && errors.length > 0) await this.repo.markRowErrors(tx, run.store_id, run.id, errors);
     await this.repo.markExistingRows(tx, run.store_id, run.id, kept);
@@ -1898,9 +1932,9 @@ export class ImportApplyRunner {
     deadline: number,
     /** Rows that bring nothing else: without their stock, nothing was saved. */
     countOnly: ReadonlySet<number>,
-  ): Promise<{ rows: Set<number>; not_loaded: number[]; late: ImportDerivedRow[] }> {
+  ): Promise<{ rows: Set<number>; not_loaded: number[]; left_out: Set<number>; late: ImportDerivedRow[] }> {
     const source = plan.handler as ImportApplyHandler;
-    if (!source.stockRows) return { rows: new Set(), not_loaded: [], late: [] };
+    if (!source.stockRows) return { rows: new Set(), not_loaded: [], left_out: new Set(), late: [] };
     const { run } = state;
     const derived: ImportDerivedRow[] = source.stockRows(rows, results);
     const stock = await this.writeDerivedStock(tx, plan, rows, derived, pageCtx, state, deadline);
@@ -1913,6 +1947,7 @@ export class ImportApplyRunner {
     return {
       rows: stock.written,
       not_loaded: notices.map((notice) => Number(notice.row_id)),
+      left_out: new Set(notices.filter((notice) => notice.reason === IMPORT_COUNT_EXCLUDED.reason).map((notice) => Number(notice.row_id))),
       late: derived.filter((row) => waiting.has(row.row_id)),
     };
   }
@@ -1955,6 +1990,9 @@ export class ImportApplyRunner {
           if (result.existing) {
             const { code, message } = result.existing.issue;
             notices.push({ row_id: row.row_id, reason: code, message });
+          } else if (importAdjustmentsExcluded(pageCtx.options.decisions ?? {})) {
+            // A count with nothing to change is skipped too, but the person left this table's counts out.
+            notices.push({ row_id: row.row_id, ...IMPORT_COUNT_EXCLUDED });
           }
           continue;
         }
