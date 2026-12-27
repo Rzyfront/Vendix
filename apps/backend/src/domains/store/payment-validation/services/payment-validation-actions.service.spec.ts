@@ -129,6 +129,7 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
     loadMatchablePayment: jest.fn().mockResolvedValue(opts.payment ?? loaded()),
     noticeFitsPayment: jest.fn().mockResolvedValue(true),
     manualLinkWarnings: jest.fn().mockResolvedValue([]),
+    declaredAccount: jest.fn().mockResolvedValue(null),
     candidatesForPayment: jest.fn().mockResolvedValue({
       assistant_enabled: true,
       candidates: [

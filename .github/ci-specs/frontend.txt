@@ -75,6 +75,7 @@
 **/core/utils/layout-mode.util.spec.ts
 **/core/utils/marketing-surface.util.spec.ts
 **/core/utils/panel-order.util.spec.ts
+**/core/utils/parse-api-error.spec.ts
 **/core/utils/signup-attribution.spec.ts
 **/core/utils/start-menu.util.spec.ts
 **/core/utils/store-scoped-cache.spec.ts
@@ -151,6 +152,7 @@
 **/dispatch-notes/utils/receipt-in-progress.util.spec.ts
 **/dispatch-ticket/services/dispatch-ticket-print.service.spec.ts
 **/documents/pages/templates-editor/templates-editor-page.component.spec.ts
+**/dynamic-hero-carousel/dynamic-hero-carousel.component.spec.ts
 **/ecommerce/components/cart-bar/cart-bar.component.spec.ts
 **/ecommerce/components/checkout-cross-sell-panel/checkout-cross-sell-panel.component.spec.ts
 **/ecommerce/components/guest-checkout-data-modal/guest-checkout-data-modal.component.spec.ts
@@ -330,6 +332,7 @@
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
 **/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
+**/organization/settings/fiscal-scope/components/same-nit-guide.component.spec.ts
 **/organization/shared/components/org-fiscal-scope-selector.component.spec.ts
 **/organization/stores/stores.component.spec.ts
 **/organization/stores/utils/collect-all-pages.util.spec.ts
@@ -337,8 +340,10 @@
 **/pages/categories-page/components/category-form-modal.component.spec.ts
 **/payment-center/components/assistant-guide/assistant-guide.component.spec.ts
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
+**/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
 **/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts
 **/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts
+**/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
 **/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
@@ -594,10 +599,12 @@
 **/settings/general/components/restaurant-settings-form/restaurant-settings-form.component.spec.ts
 **/settings/imports/**/*.spec.ts
 **/settings/payments/payments-settings.component.spec.ts
+**/settings/print-formats/components/print-sections-editor/print-sections-editor.component.spec.ts
 **/settings/shipping/components/add-rate-wizard-modal/add-rate-wizard-modal.component.spec.ts
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
 **/settings/templates/email/email-template-draft.spec.ts
 **/settings/templates/email/email-template-editor.page.spec.ts
+**/settings/templates/print/print-template-editor.page.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
@@ -647,6 +654,7 @@
 **/shared/components/reason-chips/reason-chips.component.spec.ts
 **/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts
 **/shared/components/role-permissions/*.spec.ts
+**/shared/components/same-nit-notice/same-nit-notice.component.spec.ts
 **/shared/components/scrollable-tabs/scrollable-tabs.component.spec.ts
 **/shared/components/selector/selector.escape.spec.ts
 **/shared/components/selector/selector.remote-search.spec.ts
