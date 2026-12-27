@@ -1777,6 +1777,8 @@ describe('OrdersService', () => {
         code: true,
         type: true,
         scope: true,
+        // El POS distingue con esto la promoción puesta con un código (QUI-1435).
+        is_auto_apply: true,
       });
 
       expect(args.include.coupon_uses).toBeDefined();

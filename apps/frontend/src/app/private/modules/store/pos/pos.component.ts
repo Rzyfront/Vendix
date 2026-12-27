@@ -94,6 +94,7 @@ import {
   isPresentationLine,
   resolveSaleQuantity,
   scannedBarcodeOf,
+  weightPayload,
 } from './utils/line-units.util';
 import {
   PosCustomerService,
@@ -5525,6 +5526,7 @@ export class PosComponent {
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
         ...scannedBarcodeOf(item ?? {}),
+        ...weightPayload(item),
         // QUI-1357 — motivo del cambio de precio (solo auditoría: el servidor
         // calcula la línea igual que sin él).
         ...(item?.isPriceOverridden === true && item?.priceOverrideReason

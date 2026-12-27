@@ -193,6 +193,16 @@ export function isLegacyWeightLine(item: LineUnitsInput): boolean {
   return !!item.is_weight_product && (Number(item.weight ?? 0) || 0) > 0;
 }
 
+/** Peso de la línea para guardarla en una orden; `{}` si no es de balanza. */
+export function weightPayload(item: LineUnitsInput): { weight?: number; weight_unit?: string } {
+  if (!isLegacyWeightLine(item)) return {};
+  // El servidor admite 3 decimales.
+  return {
+    weight: Number(Number(item.weight).toFixed(3)),
+    weight_unit: item.weight_unit?.trim() || 'kg',
+  };
+}
+
 /** Dimensiones de unidad que se MIDEN (peso, longitud, volumen); `count` no. */
 const MEASURABLE_DIMENSIONS: ReadonlySet<string> = new Set([
   'mass',

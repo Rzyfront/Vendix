@@ -4334,6 +4334,11 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     };
     const offline = messageFor(throwError(() => new HttpErrorResponse({ status: 0 })));
     expect(offline).toContain('Revisa tu conexión');
+    for (const status of [400, 500]) {
+      const failure = messageFor(rejection('SYS_VALIDATION_001', status));
+      expect(failure).toContain('El sistema no pudo calcular');
+      expect(failure).not.toContain('conexión');
+    }
     for (const code of ['CPN_EXPIRED_001', 'CPN_FIND_001', 'CPN_LIMIT_001']) {
       const message = messageFor(rejection(code));
       expect(message).toBeTruthy();
@@ -4525,6 +4530,139 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
         expect(validateCoupon).not.toHaveBeenCalled();
       });
     });
+
+    describe('con código de promoción', () => {
+      // Jabón de $11.900 con IVA, 10 % con MARTES10: guardado en $10.710.
+      const soap = (id: number, quantity: number): any => ({
+        id, product_id: id, product_name: `P${id}`, quantity, unit_price: 10000, final_unit_price: 11900,
+        total_price: 10000 * quantity, tax_amount_item: 1710, discount_amount: 1000,
+        products: {
+          id: String(id), name: `P${id}`, sku: `S${id}`, price: 10000, final_price: 11900, stock: 50,
+          track_inventory: false, isActive: true, has_variants: false, product_variants: [],
+          product_type: 'physical',
+          tax_assignments: [{ tax_categories: { tax_rates: [{ rate: 0.19 }] } }],
+        },
+      });
+      const promotions = {
+        id: 7, name: 'Martes', code: 'MARTES10', type: 'percentage', scope: 'order', value: '10', is_auto_apply: false,
+      };
+      const withCode = {
+        ...order, coupon_uses: [], coupon_id: null, coupon_code: 'MARTES10',
+        subtotal_amount: 10000, discount_amount: 1000, tax_amount: 1710,
+        order_promotions: [{ id: 1, promotion_id: 7, discount_amount: '1190', promotions }],
+        order_items: [soap(1, 1)],
+      };
+      const open = (saved: any) => {
+        service.loadFromOrder(saved).subscribe();
+        TestBed.tick();
+        settle();
+      };
+      const setQuantity = (quantity: number) => {
+        const [item] = service.getCurrentState().items;
+        setItems([{ ...item, quantity, totalPrice: 11900 * quantity, taxAmount: 1900 * quantity }], { hasUnsavedChanges: true });
+        settle();
+      };
+
+      beforeEach(() => {
+        validateCoupon.and.callFake((request: any) => of({ data: {
+          valid: true, kind: 'promotion', promotion_id: 7, name: 'Martes', code: request.code,
+          discount_type: 'PERCENTAGE', discount_value: 10,
+          discount_amount: request.items.reduce((sum: number, i: any) => sum + i.line_total, 0) / 10,
+        } }));
+        open(withCode);
+      });
+
+      it('abre en $10.710 con el código puesto, una sola vez', () => {
+        expect(summary().total).toBe(10710);
+        expect(service.getCurrentState().appliedDiscounts.length).toBe(1);
+        expect(service.getAppliedCoupon()?.coupon_code).toBe('MARTES10');
+        expect(service.getAppliedPromotionIds()).toEqual([]);
+        expect(validateCoupon).not.toHaveBeenCalled();
+      });
+
+      it('subir la cantidad a 2 muestra $21.420, lo que registra el servidor', () => {
+        setQuantity(2);
+        expect(lastRequest()).toEqual(jasmine.objectContaining({ code: 'MARTES10', order_id: 500 }));
+        expect(summary().total).toBe(21420);
+        expect(service.getCurrentState().appliedDiscounts.length).toBe(1);
+      });
+
+      it('agregar un producto muestra $21.420', () => {
+        posApi.updateOrderItems.and.returnValue(of({ id: 500 }));
+        posApi.getOrderById.and.returnValue(of({ data: {
+          ...withCode, subtotal_amount: 20000, discount_amount: 0, tax_amount: 3800,
+          order_items: [soap(1, 1), soap(2, 1)],
+        } }));
+        service.addToCart({ product: soap(2, 1).products, quantity: 1 } as any).subscribe();
+        TestBed.tick();
+        settle();
+        expect(posApi.updateOrderItems).toHaveBeenCalledTimes(1);
+        expect(summary().total).toBe(21420);
+        expect(service.getCurrentState().appliedDiscounts.length).toBe(1);
+      });
+
+      it('editada antes (la orden ya no trae el código) también se recalcula', () => {
+        open({ ...withCode, coupon_code: null });
+        expect(service.getAppliedCoupon()?.coupon_code).toBe('MARTES10');
+        setQuantity(2);
+        expect(summary().total).toBe(21420);
+      });
+
+      it('una promoción automática con código sigue siendo automática', () => {
+        open({
+          ...withCode, coupon_code: null,
+          order_promotions: [{ ...withCode.order_promotions[0], promotions: { ...promotions, is_auto_apply: true } }],
+        });
+        expect(service.getAppliedCoupon()).toBeNull();
+        expect(service.getAppliedPromotionIds()).toEqual([7]);
+        expect(summary().total).toBe(10710);
+      });
+
+      it('escribir el código de una promoción ya guardada no la descuenta dos veces', () => {
+        open({
+          ...withCode, coupon_code: null,
+          order_promotions: [{ ...withCode.order_promotions[0], promotions: { ...promotions, is_auto_apply: undefined } }],
+        });
+        expect(service.getAppliedCoupon()).toBeNull();
+        service.applyCode('martes10').subscribe();
+        expect(summary().total).toBe(10710);
+      });
+
+      it('quitar el código quita su descuento', () => {
+        service.removeCoupon().subscribe();
+        expect(summary().total).toBe(11900);
+      });
+
+      it('sin cambios, una automática vigente no se suma al abrirla', () => {
+        service.applyPromotions([{
+          id: 5, name: 'Otra', priority: 0, is_auto_apply: true, state: 'active', rule_type: 'flat',
+          type: 'percentage', value: 5, scope: 'order',
+        }]).subscribe();
+        expect(summary().total).toBe(10710);
+      });
+    });
+
+    for (const [weight, total] of [[0.5, 9000], [2, 36000]]) {
+      it(`con ${weight} kg a $20.000/kg abre en lo guardado y conserva el peso al agregar`, () => {
+        const gross = 20000 * weight;
+        service.loadFromOrder({
+          ...order, subtotal_amount: gross, discount_amount: gross / 10,
+          order_items: [{
+            ...order.order_items[0], unit_price: 20000, final_unit_price: 20000, total_price: gross,
+            weight: String(weight), weight_unit: 'kg',
+          }],
+        }).subscribe();
+        TestBed.tick();
+        const { items, appliedDiscounts } = service.getCurrentState();
+        expect(items[0]).toEqual(jasmine.objectContaining({
+          is_weight_product: true, weight, weight_unit: 'kg', quantity: 1, totalPrice: gross,
+        }));
+        expect(appliedDiscounts[0].amount).toBe(gross / 10);
+        expect(summary().total).toBe(total);
+        const [sent] = (service as any).serializeItemsForAdoptedOrder(items);
+        expect(sent).toEqual(jasmine.objectContaining({ quantity: 1, weight, weight_unit: 'kg', total_price: gross }));
+      });
+    }
 
     it('al guardar agrega el descuento del cupón si la pantalla no lo tenía', () => {
       service.loadFromOrder({ ...order, discount_amount: 0 }).subscribe();

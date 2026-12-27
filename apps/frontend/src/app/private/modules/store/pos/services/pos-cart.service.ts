@@ -85,6 +85,7 @@ import {
   resolvePromotionTierQuantity,
   resolveStockUnitsConsumed,
   WeighedAs,
+  weightPayload,
 } from '../utils/line-units.util';
 import {
   cartGrossTotal,
@@ -172,11 +173,17 @@ const PRESENTATION_FORBIDDEN_MESSAGE =
   'No tienes permiso para ver los precios de las presentaciones. Pídele a un administrador que lo habilite en tu rol.';
 const COUPON_UNREACHABLE_MESSAGE =
   'No pudimos calcular el descuento del código. Revisa tu conexión e inténtalo de nuevo.';
+const COUPON_SERVER_MESSAGE =
+  'El sistema no pudo calcular el descuento del código. Inténtalo de nuevo en un momento.';
 const COUPON_FORBIDDEN_MESSAGE =
   'Tu rol no tiene permiso para calcular cupones. Pídele a un administrador que lo habilite, o quita el cupón para seguir.';
 /** Rechazos del código en sí: un error de red, de sesión o de permiso no lo es. */
 const isCodeRejection = (error: unknown): boolean =>
   /^(CPN|PROMOTION)_/.test(String(parseApiError(error).errorCode ?? ''));
+/** Con respuesta del servidor la conexión sirve: el problema es otro. */
+const couponFailureMessage = (error: unknown): string =>
+  Number(readApiErrorStatus(error)) > 0 ? COUPON_SERVER_MESSAGE : COUPON_UNREACHABLE_MESSAGE;
+const normalizedCode = (code: unknown): string => String(code ?? '').trim().toUpperCase();
 const CATALOG_PRICE_UNREADABLE_MESSAGE =
   'No se pudo leer el precio de catálogo. La orden sigue igual. Inténtalo de nuevo.';
 
@@ -602,7 +609,7 @@ export class PosCartService {
           this.toast.error(
             readApiErrorStatus(error) === 403
               ? COUPON_FORBIDDEN_MESSAGE
-              : COUPON_UNREACHABLE_MESSAGE,
+              : couponFailureMessage(error),
           );
           return;
         }
@@ -1776,7 +1783,11 @@ export class PosCartService {
     });
     this.markSavedCategoryPromotion(order, cartItems, discounts);
     const appliedCoupon = this.mapOrderCouponsToAppliedCoupon(order);
-    const couponAmount = appliedCoupon ? savedCouponAmount(order, cartItems, discounts) : 0;
+    // Un código de promoción ya viene entre las promociones de la orden.
+    const couponAmount =
+      appliedCoupon && appliedCoupon.kind !== 'promotion'
+        ? savedCouponAmount(order, cartItems, discounts)
+        : 0;
     if (appliedCoupon && couponAmount) {
       discounts.push(this.savedCouponDiscount(appliedCoupon, couponAmount));
     }
@@ -1876,9 +1887,10 @@ export class PosCartService {
    */
   private mapOrderPromotionsToDiscounts(order: any): CartDiscount[] {
     const rows = Array.isArray(order?.order_promotions) ? order.order_promotions : [];
+    const codeRow = this.savedCodePromotion(order);
     return rows
       .filter((row: any) => row && (row.promotion_id || row.id))
-      .map((row: any) => ({
+      .map((row: any) => (row === codeRow ? this.savedCodeDiscount(order, row) : {
         id: 'ORDER_PROMO_' + (row.promotion_id ?? row.id),
         type:
           row.discount_type === 'percentage' || row.type === 'percentage'
@@ -1898,13 +1910,44 @@ export class PosCartService {
   }
 
   /**
+   * Promoción de la orden que se puso con un código. Al editarla, el servidor
+   * no conserva `coupon_code`: ahí la delata tener código y no ser automática.
+   */
+  private savedCodePromotion(order: any): any | undefined {
+    if (order?.coupon_id != null || (order?.coupon_uses?.length ?? 0) > 0) return undefined;
+    const rows = Array.isArray(order?.order_promotions) ? order.order_promotions : [];
+    const typed = normalizedCode(order?.coupon_code);
+    return rows.find((row: any) => {
+      const code = normalizedCode(row?.promotions?.code);
+      if (!code || !row.promotion_id || row.promotions.is_auto_apply === true) return false;
+      return typed ? code === typed : row.promotions.is_auto_apply === false;
+    });
+  }
+
+  /** La promoción por código guardada, igual que recién escrita en la casilla. */
+  private savedCodeDiscount(order: any, row: any): CartDiscount {
+    const promo = row.promotions;
+    return {
+      id: 'PROMO_CODE_' + row.promotion_id,
+      type: promo.type === 'percentage' ? 'percentage' : 'fixed',
+      value: Number(promo.value ?? 0),
+      description: `Promoción ${promo.name ?? promo.code}`,
+      amount: Number(row.discount_amount ?? 0),
+      code_promotion_id: Number(row.promotion_id),
+      coupon_code: promo.code,
+      line_scope: this.savedPromotionScope(order, row),
+    };
+  }
+
+  /**
    * Orden guardada: los productos que quedaron con descuento son los de la
    * promoción. Con cupón todas las líneas lo tienen y no se pueden distinguir.
    */
   private savedPromotionScope(order: any, row: any): PromotionLineScope | undefined {
     const scope = row.promotions?.scope;
     const hasCoupon =
-      order?.coupon_id != null || !!order?.coupon_code || (order?.coupon_uses?.length ?? 0) > 0;
+      !this.savedCodePromotion(order) &&
+      (order?.coupon_id != null || !!order?.coupon_code || (order?.coupon_uses?.length ?? 0) > 0);
     if ((scope !== 'product' && scope !== 'category') || hasCoupon) return undefined;
     // Con varias promociones, la vigente dice cuáles de esos son los suyos. Los
     // productos de la orden no traen categorías: a la de categoría le quedan los
@@ -1950,14 +1993,17 @@ export class PosCartService {
    * either the new `order.coupons[]` join (preferred) or the legacy
    * `order.coupon_code` flat field as fallback.
    */
-  private mapOrderCouponsToAppliedCoupon(order: any):
-    | {
-        id: number;
-        code: string;
-        discount_type: string;
-        discount_value: number;
-      }
-    | undefined {
+  private mapOrderCouponsToAppliedCoupon(order: any): CartState['appliedCoupon'] {
+    const codePromotion = this.savedCodePromotion(order)?.promotions;
+    if (codePromotion) {
+      return {
+        id: 0,
+        code: codePromotion.code,
+        discount_type: codePromotion.type === 'percentage' ? 'PERCENTAGE' : 'FIXED_AMOUNT',
+        discount_value: Number(codePromotion.value ?? 0),
+        kind: 'promotion',
+      };
+    }
     const fromJoin = Array.isArray(order?.coupon_uses)
       ? order.coupon_uses[0]
       : null;
@@ -2039,7 +2085,17 @@ export class PosCartService {
     const totalPrice = Number(item.total_price ?? unitPrice * quantity);
     // Vendida por peso o medida: el precio guardado es por kilo o por metro.
     const priceUnitQuantity = resolvePriceUnitQuantity(item.price_unit_quantity);
-    const lineUnits = resolveLineUnits({ quantity, price_unit_quantity: priceUnitQuantity });
+    // De balanza: `quantity` es 1 y lo que cobra es el peso guardado.
+    const weight = Number(item.weight ?? 0) || 0;
+    const weightLine =
+      weight > 0
+        ? { is_weight_product: true, weight, weight_unit: item.weight_unit || 'kg' }
+        : {};
+    const lineUnits = resolveLineUnits({
+      quantity,
+      price_unit_quantity: priceUnitQuantity,
+      ...weightLine,
+    });
     const taxAmount = Number(item.tax_amount_item ?? 0) * lineUnits;
 
     const cartProduct: Product =
@@ -2076,6 +2132,7 @@ export class PosCartService {
       totalPrice: finalUnitPrice * lineUnits,
       taxAmount,
       ...(priceUnitQuantity > 1 ? { price_unit_quantity: priceUnitQuantity } : {}),
+      ...weightLine,
       addedAt: new Date(),
       itemType:
         item.item_type === 'custom' || !item.product_id ? 'custom' : 'product',
@@ -2903,6 +2960,7 @@ export class PosCartService {
           ).toFixed(2),
         ),
         product_variant_id: it.variant_id ?? null,
+        ...weightPayload(it),
         // QUI-1224 — sin esto el servidor guarda la caja como una unidad suelta
         // y la línea con lista de precios del cliente olvida su lista.
         ...(it.applied_price_tier_id != null
@@ -3220,9 +3278,11 @@ export class PosCartService {
         if (
           currentState.linkedOrderId != null &&
           !currentState.hasUnsavedChanges &&
-          saved.length > 0 &&
           manualDiscounts.length === currentState.appliedDiscounts.length &&
-          (winnerId === null || saved.some((d) => Number(d.promotion_id) === Number(winnerId)))
+          (manualDiscounts.some((d) => d.code_promotion_id != null) ||
+            (saved.length > 0 &&
+              (winnerId === null ||
+                saved.some((d) => Number(d.promotion_id) === Number(winnerId)))))
         ) {
           return currentState;
         }
@@ -3636,7 +3696,7 @@ export class PosCartService {
             new Error(
               isCodeRejection(error) || readApiErrorStatus(error) === 403
                 ? parseApiError(error).userMessage
-                : COUPON_UNREACHABLE_MESSAGE,
+                : couponFailureMessage(error),
             ),
         ),
       ),
@@ -3655,13 +3715,22 @@ export class PosCartService {
   applyCouponDiscount(couponValidation: any): Observable<CartState> {
     const currentState = this.cartState();
 
-    // Remove any previously applied coupon / promotion code
-    const withoutCoupon = currentState.appliedDiscounts.filter(d => !this.isCodeDiscount(d));
-
     // La casilla de código acepta cupones y códigos de promoción (cupón
     // primero, lo decide el backend). Una promoción por código ocupa el lugar
     // del cupón y viaja al cobro como `coupon_code`.
     const isPromotionCode = couponValidation.kind === 'promotion';
+    // Remove any previously applied coupon / promotion code. La misma promoción
+    // guardada en la orden también sale: si no, se descuenta dos veces.
+    const withoutCoupon = currentState.appliedDiscounts.filter(
+      (d) =>
+        !this.isCodeDiscount(d) &&
+        !(
+          isPromotionCode &&
+          this.isSavedPromotion(d) &&
+          Number(d.promotion_id) === Number(couponValidation.promotion_id)
+        ),
+    );
+
     const code = couponValidation.coupon_code ?? couponValidation.code;
     const newDiscount: CartDiscount = {
       id: isPromotionCode

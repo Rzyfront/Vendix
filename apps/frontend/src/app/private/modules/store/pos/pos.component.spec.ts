@@ -339,6 +339,20 @@ describe('POS Guardar al modificar un borrador', () => {
     expect(payload.customer_alias).toBe('Casa azul');
     expect(payload.shipping_cost).toBeUndefined();
     expect(payload.delivery_type).toBeUndefined();
+    expect('weight' in payload.items[0]).toBeFalse();
+  });
+
+  it('guarda el peso de un producto de balanza (QUI-1435)', () => {
+    const component = editor();
+    Object.assign(component, { editingOrder: signal({ customer_id: 1 }), cartBookingsFromChild: null });
+    const payload = (component as any).buildEditorRequest({
+      items: [{ product: { id: '1', name: 'Queso' }, quantity: 1, unitPrice: 20000, finalPrice: 20000,
+        taxAmount: 0, is_weight_product: true, weight: 0.5, weight_unit: 'kg' }],
+      customer: null, appliedDiscounts: [],
+    });
+    expect(payload.items[0]).toEqual(jasmine.objectContaining({
+      quantity: 1, weight: 0.5, weight_unit: 'kg', total_price: 10000,
+    }));
   });
 });
 

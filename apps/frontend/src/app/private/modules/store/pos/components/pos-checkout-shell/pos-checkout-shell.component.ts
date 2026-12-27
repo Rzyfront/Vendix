@@ -84,6 +84,7 @@ import {
   isPresentationLine,
   resolveLineUnits,
   scannedBarcodeOf,
+  weightPayload,
 } from '../../utils/line-units.util';
 import {
   applyPosWithholding,
@@ -3094,6 +3095,7 @@ export class PosCheckoutShellComponent {
         tax_category_id: it.taxCategoryId ?? undefined,
         applied_price_tier_id: it.applied_price_tier_id ?? undefined,
         ...scannedBarcodeOf(it),
+        ...weightPayload(it),
         // QUI-1357 — motivo del cambio de precio, igual que `pos.component.ts`.
         ...(it.isPriceOverridden === true && it.priceOverrideReason
           ? { price_override_reason: it.priceOverrideReason }
