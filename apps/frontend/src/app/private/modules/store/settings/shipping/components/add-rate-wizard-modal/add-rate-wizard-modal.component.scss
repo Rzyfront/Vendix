@@ -30,7 +30,7 @@
   transition: all 0.2s ease;
 
   &:hover {
-    background: var(--color-bg-hover, #f9fafb);
+    background: var(--dark-paper-soft, var(--color-bg-hover, #f9fafb));
   }
 
   &--selected {
@@ -148,7 +148,7 @@
   transition: all 0.2s ease;
 
   &:hover {
-    background: var(--color-bg-hover, #f9fafb);
+    background: var(--dark-paper-soft, var(--color-bg-hover, #f9fafb));
   }
 
   &--selected {
@@ -242,7 +242,7 @@
 
   &--warning {
     background: rgba(245, 158, 11, 0.1);
-    color: #92400e;
+    color: var(--dark-ink-warning, #92400e);
   }
 }
 

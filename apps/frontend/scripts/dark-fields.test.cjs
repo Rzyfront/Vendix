@@ -22,19 +22,58 @@ const NOT_TYPED = new Set([
   'checkbox', 'radio', 'range', 'file', 'color', 'hidden', 'button', 'submit', 'reset', 'image',
 ]);
 const LITERAL = /#[0-9a-f]{3,8}\b|\b(white|black)\b|\b(rgb|hsl)a?\(\s*[\d.]/i;
+const FAINT = /^\s*rgba\([^()]*,\s*0?\.[01]\d*\)\s*$/;
 /** `bg-white` exacto sí se admite: ui-volume.scss lo convierte en oscuro. */
-const LITERAL_CLASS = /^(?:[\w-]+:)*(?:(?:bg|text)-\[(?:#|rgb|hsl|white|black)|(?:bg|text)-black|bg-white\/|(?:bg|text)-(?:neutral|zinc|stone)-)/;
+const LITERAL_CLASS = /^(?:[\w-]+:)*(?:(?:bg|text)-\[(?:#|rgb|hsl|white|black)|(?:bg|text)-black|bg-white\/|bg-input$|(?:bg|text)-(?:neutral|zinc|stone)-)/;
 /** Sugerencias en gris: styles.scss las aclara en oscuro (ver la prueba de abajo). */
 const COVERED_PLACEHOLDER = /^placeholder:text-(?:neutral|zinc|stone)-\d+$/;
 
-const withoutVars = (value) => {
+/**
+ * Variables que en oscuro ya no valen lo mismo que en claro: las del bloque oscuro,
+ * las que escribe ThemeService y las que solo apuntan a una de ellas.
+ */
+const darkVars = (() => {
+  const css = ['styles.scss', 'styles/ui-volume.scss'].map((file) =>
+    fs.readFileSync(path.join(SRC, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, ''),
+  ).join('\n');
+  const names = new Set();
+  // Bloque `[data-theme="dark"] { … }` de styles.scss: solo declara variables, sin anidar.
+  for (const [, body] of css.matchAll(/^\[data-theme="dark"\]\s*\{([^{}]*)\}/gm)) {
+    for (const [, name] of body.matchAll(/(--[\w-]+)\s*:/g)) names.add(name);
+  }
+  const service = fs.readFileSync(path.join(APP, 'core/services/theme.service.ts'), 'utf8');
+  for (const [, name] of service.matchAll(/'(--(?:vx|readable)-[\w-]+)'\s*:/g)) names.add(name);
+  const aliases = [...css.matchAll(/(--[\w-]+)\s*:\s*var\((--[\w-]+)\)\s*;/g)];
+  for (let size = -1; size !== names.size; ) {
+    size = names.size;
+    for (const [, name, target] of aliases) if (names.has(target)) names.add(name);
+  }
+  return names;
+})();
+
+/**
+ * Quita cada `var(…)`, de adentro hacia afuera. Si la variable no sigue el tema
+ * deja su respaldo, que es lo que se termina pintando.
+ */
+const withoutVars = (value, light) => {
   let before;
   do {
     before = value;
-    value = value.replace(/var\((?:[^()]|\([^()]*\))*\)/g, 'token');
+    value = value.replace(
+      /var\(\s*(--[\w-]+)\s*(?:,((?:(?!var\()[^()]|\([^()]*\))*))?\)/g,
+      (_, name, fallback = '') => {
+        if (name === light) return ' white ';
+        // Un velo casi transparente deja ver la superficie del tema.
+        return darkVars.has(name) || FAINT.test(fallback) ? 'token' : ` ${fallback} `;
+      },
+    );
   } while (value !== before);
   return value;
 };
+
+/** `--color-input` es un tono de borde: como fondo queda casi blanco en oscuro. */
+const fixesColor = (prop, value) =>
+  LITERAL.test(withoutVars(value, prop === 'color' ? undefined : '--color-input'));
 
 /** Textos fijos dentro de un enlace de Angular: `[class]="on ? 'a' : 'b'"`. */
 const stringsIn = (expression) =>
@@ -78,7 +117,7 @@ function problemsInTemplate(template) {
     ...style
       .split(';')
       .filter((rule) => /^\s*(background|background-color|color)\s*:/.test(rule))
-      .filter((rule) => LITERAL.test(withoutVars(rule)))
+      .filter((rule) => fixesColor(...rule.split(/:(.*)/s).map((part) => part.trim())))
       .map((rule) => `<${tag}> style ${rule.trim()}`),
   ]);
 }
@@ -117,7 +156,7 @@ function problemsInStyles(css, fields) {
       if (
         node.type === 'decl' &&
         /^(background|background-color|color)$/.test(node.prop) &&
-        LITERAL.test(withoutVars(node.value))
+        fixesColor(node.prop, node.value)
       ) {
         problems.push(`${selector} { ${node.prop}: ${node.value} }`);
       }
@@ -192,8 +231,13 @@ test('el guardián reconoce un campo con colores fijos', () => {
     `<input [style.background]="'#fff'">`,
     '<input class="placeholder:text-[#333]">',
     '<input class="placeholder:text-black">',
+    '<input class="bg-input">',
   ]) {
     assert.equal(problemsInTemplate(field).length, 1, field);
+  }
+  for (const fill of ['var(--no-existe, #fff)', 'var(--color-input, #fff)', 'var(--color-input)', 'var(--no-existe, var(--tampoco, #fff))']) {
+    assert.equal(problemsInTemplate(`<input style="background: ${fill}">`).length, 1, fill);
+    assert.equal(problemsInStyles(`.note { background: ${fill}; }`, fieldsOf('<input class="note">')).length, 1, fill);
   }
   const hint = '.note { &::placeholder { color: #333; } }';
   assert.equal(problemsInStyles(hint, fieldsOf('<input class="note">')).length, 1);
@@ -201,6 +245,9 @@ test('el guardián reconoce un campo con colores fijos', () => {
 
 test('el guardián deja pasar los tokens y lo que no es un campo de texto', () => {
   assert.deepEqual(problemsInTemplate('<input class="bg-surface text-text-primary"><input type="color" class="bg-[#fff]">'), []);
+  for (const fill of ['var(--color-surface, #fff)', 'var(--dark-paper, #fff)', 'var(--no-existe, var(--color-surface, #fff))', 'var(--dark-paper, var(--color-input, #fff))', 'var(--no-existe, rgba(245, 158, 11, 0.04))']) {
+    assert.deepEqual(problemsInTemplate(`<input style="background: ${fill}">`), [], fill);
+  }
   assert.deepEqual(problemsInStyles('.title { color: #111; }', fieldsOf('<input class="note">')), []);
 });
 

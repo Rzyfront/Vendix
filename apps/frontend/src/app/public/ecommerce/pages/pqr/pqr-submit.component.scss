@@ -228,7 +228,7 @@
     height: 22px;
     border-radius: 50%;
     background: var(--color-surface);
-    color: #2f6f4e;
+    color: var(--dark-ink-success, #2f6f4e);
     display: flex;
     align-items: center;
     justify-content: center;

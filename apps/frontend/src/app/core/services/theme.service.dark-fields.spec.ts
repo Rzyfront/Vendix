@@ -208,6 +208,20 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     ['var(--color-indigo-50, #eef2ff)', 'var(--dark-ink-tint, #4338ca)'],
     ['var(--dark-tint-error, #fff6f5)', 'var(--color-text-primary)'],
     ['var(--dark-tint-success, #f0faf3)', 'var(--dark-ink-success, #14532d)'],
+    // Respuesta de la tienda a una PQR, Vexi y tarifas de envío.
+    ['var(--dark-paper-soft, var(--color-sky-50, #f0f9ff))', 'var(--dark-ink, #334155)'],
+    ['var(--dark-paper-soft, var(--color-surface-2, #f1f3f5))', 'var(--dark-ink-soft, #475569)'],
+    ['var(--dark-paper-soft, var(--color-bg-hover, #f9fafb))', 'var(--color-text-primary)'],
+    // Mis reservas y planillas de ruta.
+    ['var(--color-success-100, #dcfce7)', 'var(--dark-ink-success, #166534)'],
+    ['var(--color-info-100, #dbeafe)', 'var(--dark-ink-info, #1d4ed8)'],
+    ['var(--color-error-100, #fee2e2)', 'var(--dark-ink-error, #b91c1c)'],
+    ['var(--color-purple-100, #f3e8ff)', 'var(--dark-ink-tint, #7e22ce)'],
+    // Velos sobre la superficie: avisos de dirección y envío, y horarios de la agenda.
+    ['rgba(245, 158, 11, 0.1)', 'var(--dark-ink-warning, #92400e)'],
+    ['rgba(234, 179, 8, 0.12)', 'var(--dark-ink-warning, #92400e)'],
+    ['rgba(34, 197, 94, 0.32)', 'var(--dark-ink-success, #166534)'],
+    ['rgba(59, 130, 246, 0.12)', 'var(--dark-ink-info, #1d4ed8)'],
   ];
   for (const mode of ['dark', 'light'] as const) {
     for (const [preset, brand] of PRESETS.flatMap((p) => BRANDS.map((b) => [p, b] as const))) {

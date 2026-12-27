@@ -176,17 +176,17 @@
 
   &.trend-up {
     background-color: rgba(16, 185, 129, 0.12);
-    color: #16a34a;
+    color: var(--dark-ink-success, #16a34a);
   }
 
   &.trend-down {
     background-color: rgba(239, 68, 68, 0.12);
-    color: #dc2626;
+    color: var(--dark-ink-error, #dc2626);
   }
 
   &.trend-flat {
     background-color: rgba(107, 114, 128, 0.1);
-    color: #4b5563;
+    color: var(--dark-ink-soft, #4b5563);
   }
 }
 

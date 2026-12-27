@@ -87,12 +87,12 @@
 
 .costing-badge--cpp {
   background: rgba(59, 130, 246, 0.12);
-  color: #1d4ed8;
+  color: var(--dark-ink-info, #1d4ed8);
 }
 
 .costing-badge--fifo {
   background: rgba(147, 51, 234, 0.12);
-  color: #7c3aed;
+  color: var(--dark-ink, #7c3aed);
 }
 
 .settings-link {
