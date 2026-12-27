@@ -950,7 +950,7 @@ function auditTemplate(component, html, theme, compiler, report) {
 const PRESETS = ['default', 'aura', 'monocromo', 'glass'];
 
 /** Ejecuta el ThemeService real sobre un `<html>` simulado y devuelve lo que escribe en línea. */
-function themeVariables({ mode, preset, primary }, computed) {
+function themeVariables({ mode, preset, primary, marketing }, computed) {
   const inline = new Map();
   const cache = new Map();
   const run = (file) => {
@@ -980,7 +980,7 @@ function themeVariables({ mode, preset, primary }, computed) {
   const style = {
     setProperty: (k, v) => inline.set(k, v), removeProperty: (k) => inline.delete(k), getPropertyValue: (k) => inline.get(k) ?? '',
   };
-  const documentElement = { style, setAttribute() {}, removeAttribute() {}, getAttribute: () => null };
+  const documentElement = { style, setAttribute() {}, removeAttribute() {}, getAttribute: () => null, hasAttribute: (name) => marketing && name === 'data-ui-marketing' };
   const document = { documentElement, body: { style: { setProperty() {}, removeProperty() {} } }, head: { appendChild() {} } };
   const { ThemeService } = run(path.join(APP, 'core/services/theme.service.ts'));
   const service = Object.create(ThemeService.prototype);
@@ -994,12 +994,15 @@ function themeVariables({ mode, preset, primary }, computed) {
   return inline;
 }
 
+/** Las muestras de la prueba usan clases que la app ya no tiene; Tailwind solo genera las que encuentra. */
+const SAMPLES = path.join(__dirname, 'dark-fields.test.cjs');
+
 async function compileGlobal() {
   const { css } = sass.compile(path.join(SRC, 'styles.scss'), {
     loadPaths: [SRC, ...module_paths()], silenceDeprecations: ['import'], logger: sass.Logger.silent,
   });
   const config = load('./tailwind.config.js');
-  const result = await postcss([tailwind({ ...config, content: [path.join(APP, '**/!(*.spec).{ts,html}'), path.join(SRC, 'index.html')] })]).process(css, { from: undefined });
+  const result = await postcss([tailwind({ ...config, content: [path.join(APP, '**/!(*.spec).{ts,html}'), path.join(SRC, 'index.html'), SAMPLES] })]).process(css, { from: undefined });
   return result.css;
 }
 const module_paths = () => [path.join(ROOT, 'node_modules'), path.join(ROOT, '../../node_modules')];
@@ -1084,7 +1087,7 @@ async function audit({ mode = 'dark', preset = 'default', primary = '#2ECC71', h
     const attrs = new Map([['data-theme', mode], ['data-theme-preset', preset], ...(marketing ? [['data-ui-marketing', '']] : [])]);
     const el = { tag: 'html', classes: new Set(), attrs, before: [], index: 0, last: true };
     const root = (inline) => new Styled(el, null, global.match(el, state), [...inline].map(([prop, value]) => ({ prop, value })));
-    const html = root(themeVariables({ mode, preset, primary }, root));
+    const html = root(themeVariables({ mode, preset, primary, marketing }, root));
     return { html, backdrop: new Styled(el, html, [], [{ prop: 'background-color', value: 'var(--color-surface)' }, { prop: 'color', value: 'var(--color-text-primary)' }]) };
   };
   const stages = { app: stage(false), marketing: stage(true) };

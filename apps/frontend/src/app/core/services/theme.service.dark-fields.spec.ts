@@ -160,6 +160,24 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     expect(style.backgroundColor).toBe('rgb(255, 255, 255)');
   });
 
+  for (const preset of PRESETS) {
+    it(`${preset}: una página comercial recibe los mismos colores en línea en claro y en oscuro`, async () => {
+      const inline = () => root.style.cssText.split(';').map((rule) => rule.trim()).sort();
+      await service.applyBranding(branding('#2ECC71'));
+      root.setAttribute('data-ui-marketing', '');
+      await service.applyThemePreferences('light', preset);
+      const light = inline();
+
+      // Entra desde el panel en oscuro.
+      root.removeAttribute('data-ui-marketing');
+      await service.applyThemePreferences('dark', preset);
+      expect(inline()).not.toEqual(light);
+      root.setAttribute('data-ui-marketing', '');
+      service.repaintSurface();
+      expect(inline()).toEqual(light);
+    });
+  }
+
   it('oscuro: los marcos de documentos, la firma y el QR siguen en claro', () => {
     service.applyMode('dark', false);
     host.innerHTML =

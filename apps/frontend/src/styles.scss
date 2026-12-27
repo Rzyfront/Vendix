@@ -1493,7 +1493,7 @@ input[type='range'].roi-range::-moz-range-thumb {
   --aura-a3: 0.18; /* primario, base (la "lengua" de la flama) */
 }
 
-html[data-theme="dark"][data-theme-preset="aura"] {
+html[data-theme="dark"][data-theme-preset="aura"]:where(:not([data-ui-marketing])) {
   /* Con 0.28 y 0.23 el pico de la flama aclaraba la tarjeta hasta dejar la letra de apoyo
      y la de la marca por debajo de 4,5 a 1 (QUI-1414). */
   --aura-a1: 0.19;
@@ -1569,7 +1569,7 @@ $aura-surfaces: 'app-card > div, .card, .bg-surface, [class*="bg-[var(--color-su
    (`:nth-child(2n) > superficie`) lee ese índice desde el wrapper. */
 /* Una superficie dentro de otra no siempre trae fondo propio: en oscuro las dos flamas se
    sumaban y aclaraban el fondo hasta borrar la letra de apoyo (QUI-1414). */
-html[data-theme="dark"][data-theme-preset="aura"] :is(#{$aura-surfaces}) :is(#{$aura-surfaces}) {
+html[data-theme="dark"][data-theme-preset="aura"]:where(:not([data-ui-marketing])) :is(#{$aura-surfaces}) :is(#{$aura-surfaces}) {
   --aura-a1: 0.08;
   --aura-a2: 0.03;
   --aura-a3: 0.07;
@@ -1756,7 +1756,7 @@ html[data-theme-preset="glass"] {
      El ajuste de contraste de glass vive en theme.service.ts, `case 'glass'`. */
 }
 
-html[data-theme="dark"][data-theme-preset="glass"] {
+html[data-theme="dark"][data-theme-preset="glass"]:where(:not([data-ui-marketing])) {
   --glass-fill: 0.34;
   --glass-fill-chip: 0.5;
   /* En oscuro hace falta algo MÁS de relleno: el texto claro sobre vidrio oscuro
@@ -2343,7 +2343,8 @@ html[data-theme="light"][data-theme-preset="monocromo"] :is(app-header, app-side
   background-color: var(--color-surface);
 }
 
-html[data-theme="light"][data-theme-preset="monocromo"] {
+/* También en las páginas comerciales, que se quedan claras con el tema oscuro (QUI-1414). */
+html:is([data-theme="light"], [data-ui-marketing])[data-theme-preset="monocromo"] {
   --color-warning: color-mix(in srgb, #fb923c 55%, #000);
   --color-error: color-mix(in srgb, #ef4444 60%, #000);
   --color-success: color-mix(in srgb, #22c55e 58%, #000);

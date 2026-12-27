@@ -192,6 +192,19 @@ export class ThemeService {
     return this.activeMode === 'dark';
   }
 
+  /**
+   * Las páginas comerciales de Vendix se quedan claras aunque el tema sea oscuro: lo que
+   * se escribe en línea en <html> le gana a la hoja, así que ahí va lo de claro (QUI-1414).
+   */
+  private paintsDark(): boolean {
+    return this.isDarkMode() && !this.document.documentElement.hasAttribute('data-ui-marketing');
+  }
+
+  /** Al entrar o salir de una página comercial, recalcula los colores en línea. */
+  repaintSurface(): void {
+    if (this.isBrowser && this.isDarkMode()) void this.applyStylePreset(this.activePreset);
+  }
+
   private detachSystemListener(): void {
     if (this.mediaQueryList && this.mediaListener) {
       this.mediaQueryList.removeEventListener('change', this.mediaListener);
@@ -226,7 +239,7 @@ export class ThemeService {
     body.style.removeProperty('background-color');
     this.resetThemeOverrides();
 
-    const isDark = this.isDarkMode();
+    const isDark = this.paintsDark();
 
     // 2) Branding del comercio. Los colores de MARCA (primary/secondary/accent)
     //    se pinean inline en ambos modos: el primario siempre sigue al comercio.
@@ -524,7 +537,7 @@ export class ThemeService {
   private applyMonocromoScale(): void {
     if (!this.isBrowser) return;
     const root = this.document.documentElement;
-    const isDark = this.isDarkMode();
+    const isDark = this.paintsDark();
     const brand =
       this.currentBranding?.colors?.primary ||
       getComputedStyle(root).getPropertyValue('--color-primary').trim() ||
@@ -656,7 +669,7 @@ export class ThemeService {
     // Relación de luminancia tinte↔superficie en el tema base (superficie blanca):
     // #eff6ff→1.04, #dbeafe→1.14, #bfdbfe→1.35.
     const targetRatios: { [shade: string]: number } = { '50': 1.04, '100': 1.14, '200': 1.35 };
-    const isDark = this.isDarkMode();
+    const isDark = this.paintsDark();
     const surfaceL = ColorUtils.relativeLuminance(surface);
     const computed = getComputedStyle(root);
     const out: { [key: string]: string } = {};
