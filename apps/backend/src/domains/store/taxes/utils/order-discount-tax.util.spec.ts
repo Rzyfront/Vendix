@@ -3,6 +3,7 @@ import {
   projectOrderLineDiscountsChain,
   applyGrossDiscountRetax,
   distributeAmount,
+  preDiscountTaxAmounts,
   resolveGrossDiscountByLine,
   DiscountableLine,
   GrossDiscountableLine,
@@ -275,6 +276,51 @@ describe('applyGrossDiscountRetax — cierre a centavo contra el bruto del clien
       }
     }
     expect(failures).toEqual([]);
+  });
+});
+
+describe('QUI-1404: con un producto gratis, el centavo lo absorbe otra línea', () => {
+  it('2 × $41.400 gratis, 4 × $3.500 y 5 × $2.700 con cupón del 10 %: $24.750', () => {
+    const lines: GrossDiscountableLine[] = [[41400, 2], [3500, 4], [2700, 5]].map(([price, units]) => {
+      const unit = resolveLineTotals(price, [{ rate: 0.19, is_inclusive: true }]);
+      return {
+        base: Math.round(unit.base * units * 100) / 100,
+        grossOriginal: price * units,
+        taxRows: [{ rate: 0.19 }],
+      };
+    });
+    const result = applyGrossDiscountRetax(lines, [82800, 1400, 1350]);
+    expect(Math.round((result.totalBase + result.totalTax) * 100)).toBe(2475000);
+    expect(result.lines[0]).toMatchObject({ base: 0, taxTotal: 0 });
+    result.lines.forEach((line) =>
+      expect(line.taxTotal).toBe(Math.round(line.base * 0.19 * 100) / 100),
+    );
+  });
+});
+
+describe('preDiscountTaxAmounts (QUI-1404)', () => {
+  const iva = { tax_rate: '0.19', tax_amount: '1' };
+
+  it('usa el impuesto de una unidad por las unidades, por escala o por peso', () => {
+    const price = { unit_price: '840.34', final_unit_price: '1000' };
+    expect(preDiscountTaxAmounts({ ...price, total_price: '2521.02' }, [iva])).toEqual([478.98]);
+    // 0,333 kg: base 279,83 e impuesto 53,17.
+    expect(preDiscountTaxAmounts({ ...price, total_price: '279.83' }, [iva])).toEqual([53.17]);
+  });
+
+  it('sin precio final, o si no corresponde a la tarifa, queda tarifa × base', () => {
+    const base = { unit_price: 840.34, total_price: 2521.02 };
+    expect(preDiscountTaxAmounts(base, [iva])).toEqual([478.99]);
+    expect(preDiscountTaxAmounts({ ...base, final_unit_price: 5000 }, [iva])).toEqual([478.99]);
+  });
+
+  it('una fila guardada sin tarifa conserva su monto', () => {
+    expect(
+      preDiscountTaxAmounts(
+        { unit_price: 1000, final_unit_price: 1190, total_price: 3000 },
+        [{ tax_rate: 0, tax_amount: 570 }],
+      ),
+    ).toEqual([570]);
   });
 });
 

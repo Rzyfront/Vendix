@@ -4650,6 +4650,28 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
       expect(service.couponBlocksCharge()).toBeFalse();
     });
 
+    it('promoción de categoría, terminada o sin cargar aún: el IVA sigue siendo el guardado', () => {
+      const reopen = (scope: string, live: any[]) => {
+        service.setActivePromotions(live);
+        service.loadFromOrder({
+          ...saved,
+          order_promotions: [{ promotion_id: 4, discount_amount: 3570, promotions: { ...soapPromo, scope } }],
+          order_items: [
+            { ...row(1, 3, 1539), discount_amount: 5700 },
+            { ...row(2, 1, 0), discount_amount: 500 },
+          ],
+        }).subscribe();
+        return summary();
+      };
+      const category = {
+        ...soapPromo, scope: 'category', promotion_products: [], promotion_categories: [{ category_id: 1 }],
+      };
+      const expected = jasmine.objectContaining({ discountAmount: 6200, taxAmount: 4617, total: 33417 });
+      expect(reopen('category', [category])).withContext('de categoría').toEqual(expected);
+      expect(reopen('category', [])).withContext('de categoría, sin lista').toEqual(expected);
+      expect(reopen('product', [])).withContext('de producto, sin lista').toEqual(expected);
+    });
+
     it('agregar otra galleta: espera el recálculo y queda en $37.917', () => {
       addCookie();
       expect(service.couponBlocksCharge()).toBeTrue();

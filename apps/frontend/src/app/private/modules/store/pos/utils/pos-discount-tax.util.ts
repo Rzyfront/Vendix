@@ -328,26 +328,31 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
   const target = Math.round((sum(lines.map((l) => l.gross)) - discountTotal) * 100);
   const actual = Math.round(sum(lines.map((l, i) => bases[i] + taxOf(l, bases[i]))) * 100);
   const residual = target - actual;
-  // El centavo suelto lo absorbe la base de la línea mayor.
-  const largest = lines.reduce((best, l, i) => (l.base > (lines[best]?.base ?? 0) ? i : best), -1);
-  if (residual !== 0 && largest >= 0) {
-    const line = lines[largest];
-    const current = bases[largest];
+  // El centavo suelto lo absorbe la base de la línea mayor; si esa no cierra
+  // (p. ej. quedó gratis), la de la siguiente con descuento. Una sola línea.
+  const candidates = lines
+    .map((line, i) => ({ i, base: line.base }))
+    .filter(({ base }) => base > 0)
+    .sort((a, b) => b.base - a.base)
+    .filter(({ i }, k) => k === 0 || discounts[i] > 0);
+  let best = { i: -1, base: 0, left: Math.abs(residual) };
+  const span = Math.abs(residual) * 2 + 3;
+  for (const { i } of candidates) {
+    const line = lines[i];
+    const current = bases[i];
     const currentTax = taxOf(line, current);
-    let best = { base: current, left: Math.abs(residual) };
-    const span = Math.abs(residual) * 2 + 3;
     for (let step = 1; step <= span && best.left > 0; step++) {
       for (const cents of [step, -step]) {
         const base = round2(current + cents / 100);
         if (base < 0 || base > line.base) continue;
         const delta = Math.round((base + taxOf(line, base) - current - currentTax) * 100);
         const left = Math.abs(residual - delta);
-        if (left < best.left) best = { base, left };
+        if (left < best.left) best = { i, base, left };
         if (left === 0) break;
       }
     }
-    bases[largest] = best.base;
   }
+  if (best.i >= 0) bases[best.i] = best.base;
   const tax = round2(sum(lines.map((line, i) => taxOf(line, bases[i]))));
   // Si ninguna base lo cierra, sale del impuesto: 1 ¢ por tarifa como máximo.
   const left = target - Math.round((sum(bases) + tax) * 100);

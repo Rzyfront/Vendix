@@ -5418,9 +5418,9 @@ export class PaymentsService {
    * Impuesto PRE-descuento de una línea YA persistida. Las filas
    * `order_item_taxes.tax_amount` y `order_items.tax_amount_item` se
    * sobrescriben con el valor post-descuento en cada cierre; `total_price`
-   * (base) jamás se muta, así que `tax_rate × total_price` es la fuente
-   * estable (mismo redondeo que `buildPosOrderItem`). Sin `tax_rate` cae al
-   * comportamiento previo (valor persistido).
+   * (base) y los precios por unidad jamás se mutan: de ahí sale con el mismo
+   * redondeo que `buildPosOrderItem`. Sin `tax_rate` cae al comportamiento
+   * previo (valor persistido).
    */
   private resolvePreDiscountLineTax(item: any, rows: any[]): number {
     return resolvePreDiscountLineTax(item, rows);

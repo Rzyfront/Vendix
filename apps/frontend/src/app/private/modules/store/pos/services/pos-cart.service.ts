@@ -2179,8 +2179,9 @@ export class PosCartService {
 
   /**
    * Orden guardada: los productos que quedaron con descuento son los de la
-   * promoción. Con cupón todas las líneas lo tienen: solo la promoción vigente
-   * dice cuáles son los suyos, y sin ella no se pueden distinguir.
+   * promoción. Con cupón todas las líneas lo tienen: la promoción vigente dice
+   * cuáles son los suyos y, si no se sabe y es una sola, son los que bajaron más
+   * que el resto.
    */
   private savedPromotionScope(order: any, row: any): PromotionLineScope | undefined {
     const scope = row.promotions?.scope;
@@ -2200,7 +2201,12 @@ export class PosCartService {
       const inOrder = (order?.order_items ?? [])
         .map((item: any) => Number(item.product_id))
         .filter((id: number) => mine?.includes(id));
-      return inOrder.length > 0 ? { product_ids: inOrder } : undefined;
+      if (inOrder.length > 0) return { product_ids: inOrder };
+      // En una escala cada producto puede bajar distinto: ahí no se deduce.
+      const deducible =
+        order?.order_promotions?.length === 1 && row.promotions?.rule_type !== 'quantity_tiered';
+      const deeper = deducible ? this.deeperDiscountedProducts(order) : [];
+      return deeper.length > 0 ? { product_ids: deeper } : undefined;
     }
     const others = (order?.order_promotions ?? [])
       .filter((other: any) => Number(other.promotion_id) !== Number(row.promotion_id))
@@ -2211,6 +2217,32 @@ export class PosCartService {
     if (productIds.length === 0) return undefined;
     const own = productIds.filter((id: number) => mine?.includes(id) ?? !others.includes(id));
     return { product_ids: own.length > 0 ? own : productIds };
+  }
+
+  /**
+   * Productos que bajaron más que los demás. El cupón se reparte parejo entre
+   * todas las líneas; lo que pase de esa parte es de la promoción. Vacío si todas
+   * bajaron igual.
+   */
+  private deeperDiscountedProducts(order: any): number[] {
+    const lines = (order?.order_items ?? [])
+      .map((item: any) => ({
+        id: item.product_id == null ? null : Number(item.product_id),
+        base: Number(item.total_price ?? 0),
+        discount: Number(item.discount_amount ?? 0),
+      }))
+      .filter((line: { base: number }) => line.base > 0);
+    if (lines.length === 0) return [];
+    const flattest = lines.reduce((min: any, line: any) =>
+      line.discount / line.base < min.discount / min.base ? line : min,
+    );
+    return lines
+      .filter((line: any) => {
+        const ratio = line.base / flattest.base;
+        // 2 ¢ de redondeo en cada una, llevados al tamaño de esta línea.
+        return line.id != null && line.discount - flattest.discount * ratio > 0.02 * (1 + ratio);
+      })
+      .map((line: any) => line.id);
   }
 
   /**

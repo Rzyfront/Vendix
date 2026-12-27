@@ -112,6 +112,14 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
 });
 
 describe('contra las funciones del servidor', () => {
+  it('QUI-1404: con el producto mayor gratis y cupón, cierra igual que el servidor', () => {
+    const items = [[41400, 2], [3500, 4], [2700, 5]].map(([price, units], i) =>
+      line(i + 1, price, resolveLineTotals(price, [{ rate: 0.19, is_inclusive: true }]).base, [0.19], units),
+    );
+    const totals = discountedCartTotals(items, [promo(82800, { product_ids: [1] }), coupon(2750)]);
+    expect(Math.round((totals.subtotal - totals.discountAmount + totals.taxAmount) * 100)).toBe(2475000);
+  });
+
   it('reparte y recalcula igual en 400 carritos variados', () => {
     let seed = 2211;
     const next = (max: number) => {
