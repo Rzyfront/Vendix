@@ -57,6 +57,14 @@
 
   <div class="p-2 md:p-4">
     <app-card [responsive]="true" [padding]="false" overflow="visible">
+      @if (importEntry.visible()) {
+        <app-import-module-notice
+          target="service_stations"
+          [canImport]="true"
+          (launch)="importEntry.open()"
+        />
+      }
+
       <!-- Card header: sector tabs and status filter -->
       <div class="px-3 py-2.5 md:px-6 md:py-4 border-b border-border">
         <div class="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">

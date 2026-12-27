@@ -39,6 +39,9 @@ import type {
   DropdownAction} from '../../../../../../shared/components/index';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 import { NO_SUPPLIER_NAME } from '../../utils/cartera-response.util';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 @Component({
   selector: 'vendix-payables',
@@ -52,9 +55,14 @@ import { NO_SUPPLIER_NAME } from '../../utils/cartera-response.util';
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './payables.component.html'})
 export class PayablesComponent implements OnInit {
+  /** «Importar» (importador), a la izquierda de «Archivo bancario». */
+  protected readonly importEntry = injectImportEntry('payables_opening');
+
   private destroyRef = inject(DestroyRef);
 private carteraService = inject(CarteraService);
   private currencyService = inject(CurrencyFormatService);

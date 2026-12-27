@@ -54,7 +54,19 @@
     [isLoading]="is_loading()"
     (filterChange)="onFilterChange($event)"
     (clearAllFilters)="onClearFilters()"
-  />
+  >
+    @if (importEntry.visible()) {
+      <app-import-button (launch)="importEntry.open()" />
+    }
+  </app-list-search-bar>
+
+  @if (importEntry.visible()) {
+    <app-import-module-notice
+      target="receivables_opening"
+      [canImport]="true"
+      (launch)="importEntry.open()"
+    />
+  }
 
   <!-- Loading State -->
   @if (is_loading()) {

@@ -16,6 +16,9 @@ import {
   IconComponent,
   StatsComponent,
 } from '../../../../../../shared/components/index';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 interface AccountStats {
   total: number;
@@ -34,6 +37,8 @@ interface AccountStats {
     CardComponent,
     IconComponent,
     StatsComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
   ],
   template: `
     <div class="w-full">
@@ -95,6 +100,14 @@ interface AccountStats {
           </h2>
         </div>
 
+        @if (importEntry.visible()) {
+          <app-import-module-notice
+            target="chart_of_accounts"
+            [canImport]="true"
+            (launch)="importEntry.open()"
+          />
+        }
+
         <vendix-puc-tree
           memoryKey="puc:store"
           [accounts]="accounts()"
@@ -103,6 +116,9 @@ interface AccountStats {
           (edit)="editAccount($event)"
           (remove)="onDeleteAccount($event)"
         >
+          @if (importEntry.visible()) {
+            <app-import-button pucTreeActions (launch)="importEntry.open()" />
+          }
           <app-button
             pucTreeActions
             variant="primary"
@@ -126,6 +142,9 @@ interface AccountStats {
   `,
 })
 export class ChartOfAccountsComponent {
+  /** «Importar» (importador), a la izquierda de «Nueva Cuenta». */
+  protected readonly importEntry = injectImportEntry('chart_of_accounts');
+
   private store = inject(Store);
 
   // State via toSignal
