@@ -12,7 +12,7 @@ import {
 } from '@angular/core';
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { startWith } from 'rxjs';
+import { Subscription, catchError, map, of, startWith } from 'rxjs';
 
 import {
   ModalComponent,
@@ -37,6 +37,7 @@ import {
   CreateDispatchFromOrderItemDto,
   CreateDispatchFromOrderNewRouteDto,
   CreateDispatchFromOrderRouteAssignmentDto,
+  DispatchNote,
 } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import { PlanillasRutasService } from '../../../planillas-rutas/services/planillas-rutas.service';
 import { FleetService } from '../../../fleet/services/fleet.service';
@@ -49,7 +50,7 @@ import { extractApiError } from '../../../../../../shared/utils/http-error.util'
 interface DispatchItemRow {
   order_item_id: number;
   product_name: string;
-  /** Pending quantity available to dispatch (currently the full ordered qty). */
+  /** Lo pedido menos lo que ya salió en otras remisiones. */
   pending_quantity: number;
   unit_price: number;
   /** Unidades de precio por unidad despachada (`dispatchPriceRatio`). */
@@ -210,6 +211,8 @@ export class GenerateDispatchWizardComponent {
 
   // ── Step 1: item rows ─────────────────────────────────────────────────
   readonly itemRows = signal<DispatchItemRow[]>([]);
+  /** Leyendo lo ya remitido: todavía no se sabe qué queda pendiente. */
+  readonly loadingItems = signal<boolean>(false);
   /** Editable dispatched quantity per order_item_id. */
   readonly quantities = signal<Record<number, number>>({});
 
@@ -314,29 +317,69 @@ export class GenerateDispatchWizardComponent {
   /** Orden ya cargada en el asistente; `undefined` con la ventana cerrada. */
   private loadedOrderId: number | null | undefined;
 
+  /** Unidades ya remitidas por línea; `null` hasta la primera lectura. */
+  private sentUnits: Map<number, number> | null = null;
+  private pendingRead?: Subscription;
+
   constructor() {
     // Reset + hydrate when the wizard opens or the order changes. A live re-read
     // of the same order keeps the step and form, but its lines and quantities
     // follow the order so nothing extra is dispatched (QUI-1368).
     effect(() => {
+      // Cambia también cuando cambian las líneas de la orden.
       const orderId = this.order()?.id ?? null;
-      if (!this.isOpen()) {
-        this.loadedOrderId = undefined;
-        return;
-      }
-      // Lee la orden completa: también cambia cuando cambian sus líneas.
-      const rows = this.buildItemRows();
+      const open = this.isOpen();
       untracked(() => {
-        if (this.loadedOrderId === orderId) {
-          this.syncItems(rows);
+        if (!open) {
+          this.loadedOrderId = undefined;
+          this.pendingRead?.unsubscribe();
           return;
         }
-        this.loadedOrderId = orderId;
-        this.resetWizard();
-        this.hydrateItems(rows);
-        this.loadLocations();
+        if (this.loadedOrderId !== orderId) {
+          this.loadedOrderId = orderId;
+          this.sentUnits = null;
+          this.resetWizard();
+          this.hydrateItems([]);
+          this.loadLocations();
+        }
+        this.readPendingItems(orderId);
       });
     });
+  }
+
+  /**
+   * QUI-1460 — propone lo que falta por remitir, no el total de la orden. Si no
+   * se pudo leer, usa lo último que supo: el servidor rechaza lo que sobre.
+   */
+  private readPendingItems(orderId: number | null): void {
+    this.pendingRead?.unsubscribe();
+    this.loadingItems.set(orderId !== null && this.sentUnits === null);
+    if (orderId === null) return;
+    this.pendingRead = this.dispatchNotesService
+      .getByOrder(orderId)
+      .pipe(
+        map((notes) => this.sumSentUnits(notes)),
+        catchError(() => of(this.sentUnits ?? new Map<number, number>())),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((sent) => {
+        const first = this.sentUnits === null;
+        this.sentUnits = sent;
+        const rows = this.buildItemRows(sent);
+        if (first) this.hydrateItems(rows);
+        else this.syncItems(rows);
+        this.loadingItems.set(false);
+      });
+  }
+
+  private sumSentUnits(notes: DispatchNote[]): Map<number, number> {
+    const sent = new Map<number, number>();
+    for (const line of notes.flatMap((note) => note.dispatch_note_items ?? [])) {
+      const id = line.sales_order_item_id;
+      if (id == null) continue;
+      sent.set(id, (sent.get(id) ?? 0) + Number(line.dispatched_quantity));
+    }
+    return sent;
   }
 
   // ── Lifecycle helpers ─────────────────────────────────────────────────
@@ -364,7 +407,7 @@ export class GenerateDispatchWizardComponent {
     });
   }
 
-  private buildItemRows(): DispatchItemRow[] {
+  private buildItemRows(sent: ReadonlyMap<number, number>): DispatchItemRow[] {
     return (this.order()?.order_items ?? [])
       // Una línea cancelada conserva su cantidad: se excluye por `cancelled_at`.
       .filter((it: OrderItem) => !it.cancelled_at && Number(it.quantity) > 0)
@@ -373,14 +416,15 @@ export class GenerateDispatchWizardComponent {
         return {
           order_item_id: it.id,
           product_name: it.product_name,
-          pending_quantity: Number(it.quantity),
+          pending_quantity: Number(it.quantity) - (sent.get(it.id) ?? 0),
           // Contexto de venta: el wizard muestra el valor de la mercancía al
           // precio del cliente (display-only; el DTO solo envía ids+cantidades).
           unit_price: Number(it.final_unit_price ?? it.unit_price) || 0,
           price_ratio: ratio,
           price_unit: ratio === 1 ? null : it.price_unit_code_snapshot || null,
         };
-      });
+      })
+      .filter((row) => row.pending_quantity > 0);
   }
 
   private hydrateItems(rows: DispatchItemRow[]): void {
@@ -632,6 +676,11 @@ export class GenerateDispatchWizardComponent {
           this.submitting.set(false);
           // Modal stays open with the user's data; show a mapped message.
           this.toast.error(this.mapError(err));
+          // Otra persona despachó con esta ventana abierta: muestra lo que queda.
+          const code = extractApiError(err).code;
+          if (code === 'DSP_VALIDATE_005' || code === 'DSP_ORDER_CONCURRENT_001') {
+            this.readPendingItems(order.id);
+          }
         },
       });
   }
