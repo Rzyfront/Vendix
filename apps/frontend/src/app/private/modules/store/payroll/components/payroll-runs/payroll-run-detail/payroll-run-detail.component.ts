@@ -1247,7 +1247,11 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     this.store.dispatch(sendToDian({ runId }));
 
     const action: any = await actionPromise;
-    if (action.type === sendToDianSuccess.type) {
+    // With everything rejected no document is in force: nothing to ask about.
+    if (
+      action.type === sendToDianSuccess.type &&
+      action.result.payroll_run.cune
+    ) {
       // Kick off the polling loop to reflect acceptance/rejection.
       this.store.dispatch(loadDianStatus({ runId }));
     }

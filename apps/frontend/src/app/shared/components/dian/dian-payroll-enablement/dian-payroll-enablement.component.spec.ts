@@ -36,7 +36,7 @@ function view(over: Partial<PayrollTestSetView> = {}): PayrollTestSetView {
     },
     running: false,
     run: null,
-    activation: { passed: false, enabled: false, missing: [], confirmed_by_person: false },
+    activation: { passed: false, enabled: false, missing: [], confirmed_by_person: false, inherited_by_others: false },
     ...over,
   };
 }
@@ -178,7 +178,7 @@ describe('DianPayrollEnablementComponent', () => {
   it('once approved it offers activation and no more tests', async () => {
     await mount(
       [CONFIG],
-      view({ run: RUN, activation: { passed: true, enabled: false, missing: [], confirmed_by_person: false } }),
+      view({ run: RUN, activation: { passed: true, enabled: false, missing: [], confirmed_by_person: false, inherited_by_others: false } }),
     );
     expect(text()).toContain('Activar nómina electrónica');
     expect(el().querySelector('[data-testid="payroll-test-set"] form')).toBeNull();
@@ -194,6 +194,21 @@ describe('DianPayrollEnablementComponent', () => {
     (fixture.componentInstance as unknown as { runConfirmed: (a: string) => void })
       .runConfirmed('portal');
     expect(api.confirmPayrollTestSet).toHaveBeenCalledOnceWith(9);
+  });
+
+  it('warns before reopening when another configuration inherited the enablement', async () => {
+    const activation = { passed: true, enabled: true, missing: [], confirmed_by_person: true };
+    const open = async (inherited_by_others: boolean) => {
+      await mount([CONFIG], view({ run: RUN, activation: { ...activation, inherited_by_others } }));
+      el().querySelector<HTMLElement>('[data-testid="payroll-reopen"] button')!.click();
+      await settle();
+    };
+    await open(true);
+    expect(text()).toContain('heredó esta habilitación y seguirá activa');
+    TestBed.resetTestingModule();
+    await open(false);
+    expect(text()).toContain('La nómina electrónica se desactiva');
+    expect(text()).not.toContain('heredó esta habilitación');
   });
 
   it('offers inheriting the enablement only when its host allows it', async () => {

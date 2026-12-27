@@ -72,12 +72,21 @@ function setup() {
     },
     store: null,
   };
+  /** Other configurations: the heir of this one, or one with its TestSetId. */
+  const related: Record<'heir' | 'same_test_set', { id: number } | null> = {
+    heir: null,
+    same_test_set: null,
+  };
   // Only these tables exist: reading a payroll run, an employee, a resolution
   // or an accounting table would fail the test.
   const unscoped = {
     accounting_entities: { findFirst: jest.fn(async () => entity) },
     dian_configurations: {
-      findFirst: jest.fn(async () => structuredClone(row)),
+      findFirst: jest.fn(async ({ where }: any): Promise<any> => {
+        if (where.enablement_inherited_from_id) return related.heir;
+        if (where.test_set_id) return related.same_test_set;
+        return structuredClone(row);
+      }),
       update: jest.fn(async ({ data }: any) =>
         Object.assign(row, data, { enablement_evidence: null }),
       ),
@@ -183,7 +192,7 @@ function setup() {
   const send = (settings = SETTINGS) =>
     service.advance({ config_id: 7, settings });
   const numbers = () => row.last_test_result.documents.map((d: any) => d.number);
-  return { row, unscoped, soap, sent, verdicts, service, dian_config, queue, events, sign, send, numbers };
+  return { row, related, unscoped, soap, sent, verdicts, service, dian_config, queue, events, sign, send, numbers };
 }
 
 describe('PayrollTestSetService', () => {
@@ -278,11 +287,10 @@ describe('PayrollTestSetService', () => {
     expect(t.numbers()).toHaveLength(8);
   });
 
-  it('the set already accepted by the DIAN counts as approved', async () => {
+  it('the set the DIAN gives as accepted activates once it took a payroll of ours', async () => {
     const t = setup();
-    t.verdicts.push('set_accepted');
+    t.verdicts.push('accept', 'set_accepted');
     await t.send();
-    expect(t.numbers()).toEqual(['NEP1']);
     expect(t.dian_config.promoteToProduction).toHaveBeenCalled();
     expect(t.row.enablement_status).toBe('enabled');
     expect(t.row.enablement_evidence).toMatchObject({ success: true });
@@ -291,6 +299,75 @@ describe('PayrollTestSetService', () => {
     await expect(t.service.reopen(7)).rejects.toMatchObject({
       errorCode: 'DIAN_TEST_SET_006',
     });
+  });
+
+  it.each(['answer', 'send'])(
+    'r4 M1: «set accepted» on the %s without any payroll accepted activates nothing',
+    async (where) => {
+      const t = setup();
+      t.verdicts.push('set_accepted');
+      if (where === 'send') {
+        t.soap.sendTestSetAsync.mockResolvedValueOnce({
+          success: false,
+          status_message: `Set de prueba con identificador ${UUID} se encuentra Aceptado.`,
+        } as any);
+      }
+      await t.send();
+      expect(t.numbers()).toEqual(['NEP1']);
+      expect(t.dian_config.promoteToProduction).not.toHaveBeenCalled();
+      expect(t.row.enablement_status).toBe('testing');
+      expect((await t.service.getView(7)).run).toMatchObject({
+        accepted_payrolls: 0,
+        awaiting_portal: true,
+        stop_reason: expect.stringContaining('Compara el TestSetId'),
+      });
+
+      // The portal does show it: a person confirms, and that can be undone.
+      expect((await t.service.confirmPortalApproval(7)).activation).toMatchObject({
+        enabled: true,
+        confirmed_by_person: true,
+      });
+      expect((await t.service.reopen(7)).run).toMatchObject({
+        awaiting_portal: true,
+        stop_reason: expect.stringContaining('Compara el TestSetId'),
+      });
+    },
+  );
+
+  it('r4 M1: a verdict that names another set says nothing about this one', async () => {
+    const t = setup();
+    t.row.test_set_id = OTHER_UUID;
+    t.verdicts.push('accept', 'set_accepted');
+    await t.send();
+    expect(t.row.last_test_result.set_verdict).toBeNull();
+    expect(t.dian_config.promoteToProduction).not.toHaveBeenCalled();
+  });
+
+  it('r4 M1: the TestSetId of another document is neither queued nor sent', async () => {
+    const t = setup();
+    t.related.same_test_set = { id: 3 };
+    await expect(t.service.requestSend(7, SETTINGS)).rejects.toMatchObject({
+      errorCode: 'DIAN_SUPPORT_SET_005',
+    });
+    expect(t.queue.add).not.toHaveBeenCalled();
+
+    // Repeated after queueing: the worker stops too, and says why.
+    await expect(t.send()).rejects.toMatchObject({ errorCode: 'DIAN_SUPPORT_SET_005' });
+    expect(t.soap.sendTestSetAsync).not.toHaveBeenCalled();
+    expect(t.row.last_test_result).toMatchObject({
+      documents: [],
+      stop_reason: expect.stringContaining('otro documento electrónico'),
+    });
+  });
+
+  it('r4 m2: tells when another configuration inherited what a person confirmed', async () => {
+    const t = setup();
+    await t.send();
+    t.related.heir = { id: 12 };
+    expect((await t.service.getView(7)).activation.inherited_by_others).toBe(false);
+    expect((await t.service.confirmPortalApproval(7)).activation.inherited_by_others).toBe(true);
+    t.related.heir = null;
+    expect((await t.service.getView(7)).activation.inherited_by_others).toBe(false);
   });
 
   it('M1: lowering the quantities approves nothing without the DIAN or the portal', async () => {
@@ -431,6 +508,7 @@ describe('PayrollTestSetService', () => {
       passed: true,
       enabled: false,
       confirmed_by_person: true,
+      inherited_by_others: false,
       missing: [{ key: 'certificate_expiry', label: 'Certificado vigente' }],
     });
   });

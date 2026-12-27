@@ -81,6 +81,9 @@ const CONFIRM_TEXTS = {
   },
 } as const;
 
+const HEIRS_WARNING =
+  ' Atención: otra configuración con este mismo NIT heredó esta habilitación y seguirá activa. Escribe a soporte para desactivarla también.';
+
 /** Prefijos de la nómina real (`NE` es el usual de otros programas). */
 const REAL_PREFIXES = ['NEVS', 'NA', 'NEA', 'NE'];
 
@@ -529,7 +532,7 @@ function quantity(min: number, max: number) {
       <app-confirmation-modal
         [isOpen]="true"
         [title]="confirmTexts[action].title"
-        [message]="confirmTexts[action].message"
+        [message]="confirmMessage(action)"
         [confirmText]="confirmTexts[action].button"
         cancelText="Cancelar"
         (confirm)="runConfirmed(action)"
@@ -773,6 +776,13 @@ export class DianPayrollEnablementComponent implements OnInit {
       this.api.checkPayrollTestSet(config.id),
       'No se pudo consultar a la DIAN.',
     );
+  }
+
+  protected confirmMessage(action: 'portal' | 'reopen'): string {
+    const { message } = CONFIRM_TEXTS[action];
+    return action === 'reopen' && this.view()?.activation.inherited_by_others
+      ? message + HEIRS_WARNING
+      : message;
   }
 
   protected runConfirmed(action: 'portal' | 'reopen'): void {

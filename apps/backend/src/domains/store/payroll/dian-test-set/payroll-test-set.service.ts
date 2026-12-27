@@ -17,6 +17,7 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { DianConfigService } from '../../invoicing/dian-config/dian-config.service';
 import { testSetPending } from '../../invoicing/dian-config/dian-test.service';
+import { assertOwnTestSetId } from '../../invoicing/dian-config/test-set/test-set-id.guard';
 import {
   DianPayrollProvider,
   PayrollTestSession,
@@ -24,6 +25,7 @@ import {
 import { buildFictionalPayroll } from './payroll-test-set-documents';
 import {
   countPayrollTestSet,
+  isPayrollSetApproved,
   isPayrollTestSetComplete,
   isStalled,
   planPayrollTestDocuments,
@@ -51,6 +53,8 @@ const SET_REJECTED =
   'La DIAN cerró este set de pruebas como rechazado. En el portal de la DIAN reinicia el set, copia el nuevo TestSetId en los datos y vuelve a enviar.';
 const AWAITING_PORTAL =
   'La DIAN aceptó todos los documentos que pediste. Entra al portal de la DIAN: si la nómina electrónica ya aparece «Habilitado», confírmalo aquí. Si el portal pide más documentos, cambia las cantidades y envía lo que falta.';
+const SET_ACCEPTED_WITHOUT_PAYROLLS =
+  'La DIAN responde que este set ya está aceptado, pero no ha aceptado ninguna nómina enviada desde aquí. Compara el TestSetId con el de nómina en el portal de la DIAN: puede ser el de otro documento. Si el portal ya muestra la nómina electrónica como «Habilitado», confírmalo aquí.';
 const STALLED =
   'La DIAN lleva más de seis horas sin responder por algunos documentos. Puedes volver a enviar: saldrán otros con números nuevos.';
 
@@ -93,6 +97,7 @@ export class PayrollTestSetService {
     const enabled =
       config.environment === 'production' &&
       config.enablement_status === 'enabled';
+    const confirmed_by_person = passed && Boolean(state?.portal_confirmation);
 
     return {
       dian_configuration_id: config.id,
@@ -133,7 +138,9 @@ export class PayrollTestSetService {
         enabled,
         missing: passed && !enabled ? await this.missingToActivate(config_id) : [],
         // Approved on the word of a person: it can be undone.
-        confirmed_by_person: passed && Boolean(state?.portal_confirmation),
+        confirmed_by_person,
+        // Undoing it does not reach whoever inherited it.
+        inherited_by_others: confirmed_by_person && (await this.hasHeirs(config_id)),
       },
     };
   }
@@ -164,6 +171,7 @@ export class PayrollTestSetService {
         { pending },
       );
     }
+    await assertOwnTestSetId(this.prisma, config);
     await this.assertNotRunning(config_id);
     await this.enqueue(config_id, settings);
     return this.getView(config_id);
@@ -242,7 +250,7 @@ export class PayrollTestSetService {
       dian_response: _response,
       ...open
     } = state;
-    this.stop(open, AWAITING_PORTAL);
+    this.stop(open, this.portalReason(open));
     await this.prisma.withoutScope().dian_configurations.update({
       where: { id: config.id },
       data: {
@@ -254,6 +262,18 @@ export class PayrollTestSetService {
       },
     });
     return this.getView(config_id);
+  }
+
+  /** Another configuration, maybe of another account, runs on this enablement. */
+  private async hasHeirs(config_id: number): Promise<boolean> {
+    const heir = await this.prisma.withoutScope().dian_configurations.findFirst({
+      where: {
+        enablement_inherited_from_id: config_id,
+        enablement_status: { in: ['test_set_passed', 'enabled'] },
+      },
+      select: { id: true },
+    });
+    return heir !== null;
   }
 
   /**
@@ -395,6 +415,8 @@ export class PayrollTestSetService {
     }
     await this.save(config.id, state);
 
+    // Again here: the TestSetId may have been repeated after queueing.
+    await assertOwnTestSetId(this.prisma, config);
     const session = await this.provider.openTestSession(config);
     let polls = person_sent ? POLLS_AFTER_SENDING : POLLS_WHEN_CHECKING;
 
@@ -404,7 +426,7 @@ export class PayrollTestSetService {
       await this.poll(config.id, session, state, polls);
       polls = POLLS_AFTER_SENDING;
 
-      if (state.set_verdict === 'accepted') {
+      if (isPayrollSetApproved(state)) {
         await this.approve(config, state);
         return;
       }
@@ -412,6 +434,8 @@ export class PayrollTestSetService {
       const current = state.documents.filter((d) => d.run === state.run);
       if (state.set_verdict === 'rejected') {
         this.stop(state, SET_REJECTED);
+      } else if (state.set_verdict === 'accepted') {
+        this.stop(state, SET_ACCEPTED_WITHOUT_PAYROLLS);
       } else if (current.some((d) => d.status === 'rejected')) {
         this.stop(
           state,
@@ -451,7 +475,7 @@ export class PayrollTestSetService {
       for (const document of pending) {
         const response = await session.getStatus(document.zip_key!);
         const verdict = readDocumentVerdict(response);
-        const set_verdict = readSetVerdict(response);
+        const set_verdict = readSetVerdict(response, state.test_set_id);
         if (set_verdict) state.set_verdict = set_verdict;
         if (verdict) Object.assign(document, verdict);
       }
@@ -527,8 +551,9 @@ export class PayrollTestSetService {
     document.messages = response.error_messages?.length
       ? response.error_messages.slice(0, 10)
       : [response.status_message || 'La DIAN no recibió el documento.'];
-    state.set_verdict = readSetVerdict(response) ?? state.set_verdict;
-    if (state.set_verdict === 'accepted') {
+    state.set_verdict =
+      readSetVerdict(response, state.test_set_id) ?? state.set_verdict;
+    if (isPayrollSetApproved(state)) {
       await this.approve(config, state);
       return false;
     }
@@ -536,7 +561,9 @@ export class PayrollTestSetService {
       state,
       state.set_verdict === 'rejected'
         ? SET_REJECTED
-        : 'La DIAN no recibió un documento. Revisa el motivo y vuelve a enviar.',
+        : state.set_verdict === 'accepted'
+          ? SET_ACCEPTED_WITHOUT_PAYROLLS
+          : 'La DIAN no recibió un documento. Revisa el motivo y vuelve a enviar.',
     );
     await this.save(config.id, state);
     return false;
@@ -613,15 +640,24 @@ export class PayrollTestSetService {
     if (!count) throw new SetNoLongerOpenError(id);
   }
 
-  /** Everything asked was accepted and the DIAN said nothing about the set. */
+  private portalReason(state: PayrollTestSetState): string {
+    return state.set_verdict === 'accepted'
+      ? SET_ACCEPTED_WITHOUT_PAYROLLS
+      : AWAITING_PORTAL;
+  }
+
+  /**
+   * Only the portal can tell: everything asked was accepted and the DIAN said
+   * nothing about the set, or it gave the set as accepted without our payrolls.
+   */
   private awaitsPortal(
     config: { test_set_id: string | null },
     state: PayrollTestSetState,
   ): boolean {
     return (
       state.test_set_id === config.test_set_id &&
-      state.set_verdict === null &&
-      isPayrollTestSetComplete(state)
+      (state.set_verdict === 'accepted' ||
+        (state.set_verdict === null && isPayrollTestSetComplete(state)))
     );
   }
 

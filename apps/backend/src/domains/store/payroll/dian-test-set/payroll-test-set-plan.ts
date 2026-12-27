@@ -159,14 +159,34 @@ export function planPayrollTestDocuments(
 const text = (response: DianSendBillResponse) =>
   [response.status_message, ...(response.error_messages ?? [])].filter(Boolean);
 
-/** «Set de prueba con identificador … se encuentra Aceptado|Rechazado». */
+/**
+ * The DIAN closed the set as approved AND took some payroll of ours. Its word on
+ * the set alone is not enough: the TestSetId of the invoices, pasted here by
+ * mistake, also answers «Aceptado».
+ */
+export function isPayrollSetApproved(state: PayrollTestSetState): boolean {
+  return (
+    state.set_verdict === 'accepted' &&
+    countPayrollTestSet(state).accepted_payrolls > 0
+  );
+}
+
+/**
+ * «Set de prueba con identificador … se encuentra Aceptado|Rechazado». A verdict
+ * that names another set says nothing about this one.
+ */
 export function readSetVerdict(
   response: DianSendBillResponse,
+  test_set_id: string,
 ): PayrollTestSetState['set_verdict'] {
   const match = text(response)
     .join(' ')
     .match(/set de prueba[^.]*?(\bno )?se encuentra (aceptado|rechazado)/i);
   if (!match || match[1]) return null;
+  const [named] = match[0].match(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/i) ?? [];
+  if (named && named.toLowerCase() !== test_set_id.trim().toLowerCase()) {
+    return null;
+  }
   return match[2].toLowerCase() === 'aceptado' ? 'accepted' : 'rejected';
 }
 

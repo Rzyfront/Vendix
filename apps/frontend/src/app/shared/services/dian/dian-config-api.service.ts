@@ -54,7 +54,7 @@ export interface PayrollTestSetView {
         pending: number;
         waiting: boolean;
         set_verdict: 'accepted' | 'rejected' | null;
-        /** Todo aceptado: falta confirmar que el portal muestra «Habilitado». */
+        /** Solo falta confirmar que el portal muestra «Habilitado». */
         awaiting_portal: boolean;
         stop_reason: string | null;
         executed_at: string | null;
@@ -68,6 +68,8 @@ export interface PayrollTestSetView {
     missing: Array<{ key: string; label: string }>;
     /** Aprobada por confirmación de una persona: se puede reabrir. */
     confirmed_by_person: boolean;
+    /** Otra configuración la heredó: reabrir no la desactiva allí. */
+    inherited_by_others: boolean;
   };
 }
 

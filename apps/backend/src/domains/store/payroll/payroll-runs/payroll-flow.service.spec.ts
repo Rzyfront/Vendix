@@ -238,6 +238,37 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       expect(payroll_run).toMatchObject({ status: 'approved', send_status: 'sent_error' });
     });
 
+    it.each([undefined, 'pending'])(
+      'r4 m1: a rejected document (before: %s) leaves no CUNE on the run, so it can be reverted',
+      async (dian_status) => {
+        const run = runFixture({
+          cune: dian_status && 'cune-lost',
+          payroll_items: [employee(1, '123', { dian_status, cune: dian_status && 'cune-lost' })],
+        });
+        const { service, dianProvider, prisma } = createService(run);
+        const rejected = { employee_document: '123', success: false, dian_status: 'rejected', cune: 'cune-bad' };
+        dianProvider.sendPayroll.mockResolvedValue({
+          success: false,
+          tracking_id: 'cune-bad',
+          cune: 'cune-bad',
+          raw_response: { results: [rejected] },
+        });
+        const { payroll_run } = await inStore(() => service.sendToDian(run.id));
+        expect(payroll_run).toMatchObject({ status: 'approved', dian_status: 'rejected', cune: null });
+        // The payment keeps the CUNE of what was rejected.
+        const { data } = prisma.payroll_items.update.mock.calls[0][0];
+        expect(data).toMatchObject({ dian_status: 'rejected', cune: 'cune-bad' });
+
+        prisma.payroll_runs.findFirst.mockResolvedValue({
+          ...payroll_run,
+          payroll_items: [{ ...run.payroll_items[0], ...data }],
+        });
+        await expect(inStore(() => service.revertApproval(run.id))).resolves.toMatchObject({
+          status: 'calculated',
+        });
+      },
+    );
+
     it('M1: an unconfirmed document keeps its CUNE and is not a rejection', async () => {
       const run = runFixture();
       const { service, dianProvider, prisma } = createService(run);

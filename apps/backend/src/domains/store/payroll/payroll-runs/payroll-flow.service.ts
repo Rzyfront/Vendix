@@ -571,6 +571,17 @@ export class PayrollFlowService {
     // The run shows one document: an accepted one does not lose its place.
     const keeps_document =
       run.cune != null && accepted.some((item) => item.cune === run.cune);
+    // A rejected document is not in force: its CUNE stays on the payment only,
+    // or the run could be neither reverted nor corrected with a note.
+    const live_cune = new_results.find(
+      (result) =>
+        result.cune && ['accepted', 'pending'].includes(dianStatusOf(result)),
+    )?.cune;
+    const answered = new Set(
+      new_results
+        .filter((result) => dianStatusOf(result) !== 'error')
+        .map((result) => result.employee_document),
+    );
 
     return {
       run,
@@ -595,9 +606,13 @@ export class PayrollFlowService {
         provider_response: { ...response.raw_response, results } as any,
         cune: keeps_document
           ? run.cune
-          : response.cune ||
+          : live_cune ||
             accepted[0]?.cune ||
-            pending.find((item) => item.dian_status === 'pending')?.cune ||
+            pending.find(
+              (item) =>
+                item.dian_status === 'pending' &&
+                !answered.has(item.employee.document_number),
+            )?.cune ||
             null,
         xml_document: keeps_document
           ? run.xml_document
@@ -2022,7 +2037,9 @@ export class PayrollFlowService {
     if (!run.cune) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_STATUS_001,
-        'Esta nómina todavía no se ha enviado a la DIAN, por eso no hay estado que consultar.',
+        run.dian_status === 'rejected'
+          ? 'La DIAN rechazó esta nómina y no hay ningún documento por consultar. Corrige lo que indica el rechazo y vuelve a enviarla.'
+          : 'Esta nómina todavía no se ha enviado a la DIAN, por eso no hay estado que consultar.',
       );
     }
 
