@@ -754,6 +754,8 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    payment_source?: string | null;
+    bank_account_id?: number | null;
     expense_kind?: ExpenseEventKind;
   }) {
     try {
@@ -771,6 +773,8 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        payment_source: event.payment_source,
+        bank_account_id: event.bank_account_id,
         expense_kind: event.expense_kind,
       });
       this.logger.log(
@@ -3178,6 +3182,8 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    payment_source?: string | null;
+    bank_account_id?: number | null;
   }) {
     try {
       if (
@@ -3194,6 +3200,8 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        payment_source: event.payment_source,
+        bank_account_id: event.bank_account_id,
       });
       this.logger.log(
         `Auto-entry created for expense.refunded #${event.expense_id}`,

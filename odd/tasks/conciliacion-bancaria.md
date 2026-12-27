@@ -4,7 +4,7 @@
 
 Como administrador de una tienda, quiero conciliar el extracto del banco contra mis libros (o contra mis ventas y gastos si no llevo contabilidad) para saber qué falta por explicar.
 
-- Interruptor por tienda `store_settings.settings.bank_reconciliation.enabled`, apagado sin clave. Apagado: todo igual que antes, también sus defectos.
+- Interruptor por tienda `store_settings.settings.bank_reconciliation.enabled`, encendido sin clave desde QUI-1438 (solo lo apaga un `false` guardado; si no se puede leer, avisa). Apagado: todo igual que antes, también sus defectos.
 - Con contabilidad activa la diferencia es banco − saldo de la cuenta contable del banco. Sin ella se cruza con ventas y gastos y la pantalla no menciona libros.
 - Completar sin nota exige todo cruzado y diferencia cero; con pendientes se cierra con una nota general. Cruzar y completar nunca crean asientos: solo aprobar un ajuste.
 - Lo completado antes se marca «Método anterior» (`closing_basis` nulo) y no se reabre; lo cerrado con el método nuevo sí.

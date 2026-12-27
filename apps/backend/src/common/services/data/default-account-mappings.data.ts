@@ -81,6 +81,12 @@ export const DEFAULT_ACCOUNT_MAPPINGS: Record<
   },
   'expense.paid.accounts_payable': { code: '220505', description: 'Proveedores' },
   'expense.paid.cash': { code: '110505', description: 'Caja/Banco' },
+  // QUI-1423: paid with something that is neither the drawer nor a bank account
+  // (own money, credit card…): the clearing account to be legalised.
+  'expense.paid.other': {
+    code: '138095',
+    description: 'Otros Deudores Varios, cuenta puente (gasto pagado por otro medio)',
+  },
   'expense.refunded.accounts_payable': {
     code: '220505',
     description: 'Proveedores (Reversión)',
