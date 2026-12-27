@@ -4,21 +4,22 @@
 
 **Resultado: `no_cabe`.** Con los límites de producción, el peor escenario mata el worker por memoria. En el código integrado hoy, «Reemplazar» 50.000 saldos lo mata sin otra carga corriendo: una corrida con los límites de producción y dos con el heap bajado a 1.536 MB, las tres con el worker muerto.
 
-Siete límites no se cumplen y uno no se midió:
+Ocho límites no se cumplen y uno no se midió:
 
 | Objetivo | Medido |
 |---|---|
 | Memoria < 2.253 MiB en el peor escenario | Worker muerto con 4 y con 2 cargas a la vez, y otra vez ② con 4 |
-| Cargar 50.000 en 30 min | 38,4 min |
-| Deshacer 50.000 en 30 min | 35,8 min |
+| Cargar 50.000 en 30 min | Productos, 38,4 min. **Clientes, 161 min: calculado** desde 3.000, no medido |
+| Deshacer 50.000 en 30 min | Productos, 35,8 min |
+| Que deshacer 50.000 saldos termine | **Falló en una de dos corridas:** a los 18,3 s quedó `failed` y los saldos siguieron ahí. En la otra terminó en 12 s. ② No medido: el worker murió antes |
 | Ver qué se va a deshacer antes de que el proxy corte (60 s) | **79,4 s** con 50.000 productos: la persona no podría empezar el deshacer |
 | Analizar 50.000 en 3 min | Productos y saldos sí; clientes, 308 s en una corrida y vencido a los 600 s en otra |
 | Otra carga contable espera 5 s o menos por la numeración | 15,4 s |
 | Un asiento manual durante una carga contable espera 2 s o menos y no choca de número | Falló tras 16,4, 21,4 y 24,3 s en las tres corridas en que el worker murió; en la primera ronda, un choque por corrida |
 | **Leer con IA un PDF escaneado de 50 páginas** | **No medido.** Ver abajo |
 
-- Cómo repetirlo: [`README.md`](README.md), «Medición de carga». Evidencia, una línea por medición, con el código, el heap del worker y las cargas a la vez: [`EVIDENCIA-CARGA.jsonl`](EVIDENCIA-CARGA.jsonl).
-- **Código medido.** Primera ronda: `7d1d8e44b9` más `0fa95be7bb` (abrir los .xlsx con la imagen). Segunda ronda, marcada con ②: la integración `fdfb335f43`, ya unida en esta rama.
+- Cómo repetirlo: [`README.md`](README.md), «Medición de carga». Evidencia, una línea por medición, con el código, el heap del worker y las cargas a la vez: [`EVIDENCIA-CARGA.jsonl`](EVIDENCIA-CARGA.jsonl). Es un resumen de la salida del script: por ejemplo, `atascados` pasa de lista a número y las lecturas del hilo quedan en `mayor_mensaje_filas`.
+- **Código medido.** Primera ronda: `7d1d8e44b9` más `0fa95be7bb` (abrir los .xlsx con la imagen); en `EVIDENCIA.jsonl` ese mismo código aparece como `633a529cfe`. Segunda ronda, marcada con ②: la integración `fdfb335f43`, ya unida en esta rama.
 - **Condiciones.** Salvo donde se dice otra cosa: worker en `node:20-alpine`, compilado con swc, con 2.560 MiB y heap de 2.048. No es la imagen misma. La API corre aparte y Postgres, Redis, S3 y el modelo de IA son desechables. La máquina es compartida: la misma carga varía de 11,1 a 16,3 s.
 - **«Sin swap» no se pudo comprobar:** la máquina virtual de Docker no tiene swap, así que un 0 no demuestra nada.
 
@@ -42,8 +43,10 @@ El modelo de las pruebas es simulado. Los 309,8 s de la primera ronda son 25 lot
 | Peor escenario, 4 cargas, heap bajado a 1.536 | 2.508 | Terminó en 535,8 s, pasado del tope: 747 de 12.000 productos sin inventario y cuatro transacciones vencidas (`P2028`) |
 | ② Peor escenario, 4 cargas | 2.555 antes de morir | **Worker muerto por memoria** |
 | «Reemplazar» 50.000 saldos, tres corridas | 2.526, 2.536 y 2.536 | Terminó, pasado del tope |
-| ② «Reemplazar» 50.000 saldos, solo | 2.552 antes de morir | **Worker muerto por memoria.** Antes terminaba |
+| ② «Reemplazar» 50.000 saldos, sin otra carga a la vez | 2.552 antes de morir | **Worker muerto por memoria.** Antes terminaba |
 | ② El mismo, con el heap bajado a 1.536, dos corridas | 2.265 y 2.316 antes de morir | **Worker muerto las dos veces:** `JavaScript heap out of memory` (el mensaje se guardó en la segunda) |
+
+**«Reemplazar» no parte de un worker recién encendido.** En las seis corridas, el mismo proceso acababa de analizar y cargar otros 50.000 saldos. En cinco, además, alguien registraba asientos manuales, uno tras otro; en la sexta trabajaban otras dos tiendas. En la segunda ronda esa primera carga terminó con 1.725 MiB (1.530 y 1.533 con heap de 1.536), contra 1.083 en reposo. Es lo que vive un worker de producción, que no se reinicia entre cargas, pero no se midió cuánto necesita «Reemplazar» en uno recién encendido.
 
 La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000 se rechazó y no llegó a leerse.
 
@@ -52,8 +55,11 @@ La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000
 | Qué | Medido | Objetivo |
 |---|---|---|
 | Analizar 50.000 productos | 25,9 s | 3 min: cumple |
-| Analizar 50.000 clientes | 307,6 s; vencido a los 600 s; 19,7 s con estadísticas al día | 3 min: **no cumple** |
-| Analizar 50.000 saldos | 84,8 y 51,2 s; ② 17,7 y 20 s | 3 min: cumple |
+| Analizar 50.000 clientes | 307,6 s; vencido a los 600 s; 19,7 s con estadísticas al día | 3 min: **no cumple**. Causa y propuesta, abajo |
+| Analizar 50.000 saldos | 84,8 y 51,2 s; ② 17,7, 20 y 21 s | 3 min: cumple |
+| Cargar 50.000 saldos | 19 y 25,3 s; ② 17,5, 20 y 20,7 s | 30 min: cumple |
+| «Reemplazar» 50.000 saldos | 38,5 y 45,9 s; 42,8 s con otras dos tiendas trabajando a la vez. ② Ninguna de las tres terminó: el worker murió | 30 min: en ② **no cumple** |
+| Deshacer 50.000 saldos (un solo asiento) | 12 s; en otra corrida, **18,3 s y `failed`: 0 de 1 revertido**. ② No medido: el worker murió antes en las tres | 30 min: **no cumple**, porque puede no deshacer nada. Coincide con el plazo de 15 s de `tx.revertItem` (deducido: la evidencia no guardó el motivo) |
 | Dividir 100.000 filas | 91,1 s con 6 columnas; 117 s con 40 | 3 min: cumple |
 | Cargar 50.000 productos con existencias y asientos | 1.022,7 + 1.083,5 + 199,6 s | 30 min: **no cumple** |
 | Vista previa de deshacerlos, dentro de la petición | **79,4 s**; con 10.000 productos, 13,7 s | 60 s del proxy: **no cumple** con 50.000 |
@@ -78,11 +84,13 @@ La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000
 
 **Productos: qué frena la carga.** No es Postgres. Con 400 productos con existencias (43 ms por fila; los 50.000 dieron 46), cada producto hace **138 consultas** y todas juntas suman 1,5 s dentro de la base, de 17,3 s de carga: el 9 %. El resto se va en el worker y en ir y volver a la base; no se separó cuánto es de cada uno. De esas 138, unas 38 por producto leen datos que no cambian dentro de una página: tienda (8), bodegas (8), entidad contable (7), ajustes (6), organización (5) y usuario (4). Propuesta: leerlos una vez por página, y después agrupar las 12 lecturas de `products` y las escrituras de existencias. Límite de este dato: son 400 filas con el registro de consultas encendido, que también cuesta tiempo.
 
-**Clientes.** Cifrar la clave de cada cliente nuevo ocupó 545 de los 578 s: el 94 % (② medido con un cronómetro sobre `bcrypt.hash`, de costo 12). El ritmo casi no cambia entre 1.000 y 3.000 filas, por eso el cálculo es razonable. Bajar el costo no es gratis: esa clave protege una cuenta. Lo que conviene revisar es si un cliente importado, que no tiene clave propia, necesita una cifrada en ese momento.
+**Analizar clientes: qué lo frena.** No es la cantidad de filas del archivo, sino lo que ya hay en `import_staging_rows`. Cuando esa tabla es grande, Postgres calcula mal cuántas filas tiene una importación recién subida y, para guardar cada página de 500, compara la página con todas las de la importación. Con `ANALYZE` cada 3 s durante el análisis, un archivo igual pasó de vencer a los 600 s a terminar en 19,7 s. Puede pasar en producción cuando la tabla crezca, y con cualquier módulo. Propuesta: que el `UPDATE` de `updateRows` (`import-staging.repository.ts`) busque solo los ids de la página; en una prueba aparte, que no está en la evidencia, una página bajó de 1.152 a 67 ms. No necesita migración. Dueña: u2-14.
+
+**Clientes: cargar.** Cifrar la clave de cada cliente nuevo ocupó 545 de los 578 s: el 94 % (② medido con un cronómetro sobre `bcrypt.hash`, de costo 12). El ritmo casi no cambia entre 1.000 y 3.000 filas, por eso el cálculo es razonable. Bajar el costo no es gratis: esa clave protege una cuenta. Lo que conviene revisar es si un cliente importado, que no tiene clave propia, necesita una cifrada en ese momento.
 
 **Deshacer segmentos.** Leído en el código, no cronometrado por paso: el deshacer va de a un ítem y cada uno vuelve a contar los miembros del segmento entero (`removeMany` llama a `refreshCount`). Propuesta: quitar los miembros por página y contar una vez al final de cada una.
 
-**Trabajos y mensajes (§12.2).** Ningún trabajo quedó atascado (`stalled`) en las 24 cargas que terminaron y lo registraron, y ningún mensaje del hilo lector pasó de 1.000 filas. En las corridas en que el worker murió esto no se puede afirmar.
+**Trabajos y mensajes (§12.2).** Ningún trabajo quedó atascado (`stalled`) en las 24 mediciones de carga que lo registraron: 16 cortas de 400 productos, 10.000 productos, 10.000 filas con variantes, cuatro tramos de la parte 1 de 50.000 (uno de 1,3 s que no creó nada) y dos corridas del peor escenario, con cuatro cargas cada una. Ningún mensaje del hilo lector pasó de 1.000 filas. En las corridas en que el worker murió esto no se puede afirmar.
 
 **Choque de números en asientos manuales.** Con una caja y sin carga hubo 0 rechazos; con dos cajas y sin carga, entre 34 y 41. El choque ya existía: el asiento manual no toma el candado de numeración. §12.2 pide que no ocurra, así que **no cumple** y necesita dueña.
 
@@ -92,11 +100,13 @@ La primera corrida del peor escenario (2.155 MiB) no cuenta: el libro de 100.000
 
 | Valor | Hoy | Propuesta |
 |---|---|---|
-| Cargas a la vez | 4 | 2 hasta volver a medir con u5-18. Bajar el número **no basta**: con 2 también murió, y «Reemplazar» saldos muere solo. El lector por partes de u5-18 no toca ese caso |
+| Cargas a la vez | 4 | 2 hasta volver a medir con u5-18. Bajar el número **no basta**: con 2 también murió, y «Reemplazar» saldos muere sin otra carga a la vez. El lector por partes de u5-18 no toca ese caso |
 | Análisis a la vez / IA a la vez | 3 / 3 | Sin cambio |
 | Tope descomprimido / heap del hilo | 128 MB / 512 MB | Sin cambio: 120 MB usan 451 |
+| Tiempo máximo de lectura (`xlsxParseTimeoutMs`) | 120 s | Sin cambio. Leer 100.000 × 40 tarda de 5 a 7 s a solas y hasta 31,3 s en el peor escenario: queda casi cuatro veces de margen |
+| Espera de un asiento a la vez (`accountingConcurrentWaitMs`) | 2 s | Sin cambio. Es un objetivo: ningún código lo hace cumplir. En la primera ronda el más lento tardó 458 ms, así que 2 s es alcanzable; en ② no se cumplió porque el worker murió. Subirlo escondería el defecto: se corrige en u5-37 y se vuelve a medir |
 | `tx.applyPage` | 15 s | Se deja en 15 s, **pero con 4 cargas a la vez no alcanza**. Ver abajo |
-| `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda de 12 a 18 s |
+| `tx.revertItem` | 15 s | Para saldos, el plazo de `accountingTable`: un ítem es el asiento de 50.000 líneas y tarda unos 12 s cuando termina. A los 18,3 s, la otra corrida ya había fallado sin deshacer nada. Dueña: u5-37 |
 | `tx.accountingTable` | 10 min | Sin cambio por ahora. La mayor duró 42 s, pero en la primera ronda; en el código integrado ningún «Reemplazar» terminó. Se decide cuando u5-37 lo arregle y se vuelva a medir |
 
 **`tx.applyPage`, la transacción más larga de cada escenario:**
