@@ -167,7 +167,9 @@ type LoadedEntry = Omit<VoidableEntry, 'accounting_entity_id'> & {
 
 /** True for the errors after which the caller retries its transaction. */
 export function isEntryReversalRetryable(error: unknown): boolean {
-  const code = (error as { code?: unknown } | null)?.code;
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  // A raw query (the row locks) reports the same conflict as `P2010` with the text of Postgres.
+  if (code === 'P2010') return /could not serialize|deadlock detected/i.test(String(message ?? ''));
   return typeof code === 'string' && RETRYABLE_CODES.has(code);
 }
 

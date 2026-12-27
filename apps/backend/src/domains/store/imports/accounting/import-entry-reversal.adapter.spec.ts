@@ -1149,6 +1149,15 @@ describe('ImportEntryReversalAdapter · numbering under concurrency (Serializabl
 });
 
 describe('withEntryReversalRetry', () => {
+  it('a row lock that loses to another writer (raw query: P2010 with 40001) runs again too; any other raw error does not', async () => {
+    const raw = (message: string) => Object.assign(new Error(`Raw query failed. ${message}`), { code: 'P2010' });
+    const lost = jest.fn().mockRejectedValueOnce(raw('Code: `40001`. Message: `could not serialize access due to concurrent update`')).mockResolvedValue('ok');
+    await expect(withEntryReversalRetry(lost)).resolves.toBe('ok');
+    const broken = jest.fn().mockRejectedValue(raw('Code: `42703`. Message: `column does not exist`'));
+    await expect(withEntryReversalRetry(broken)).rejects.toThrow('42703');
+    expect([lost.mock.calls.length, broken.mock.calls.length]).toEqual([2, 1]);
+  });
+
   it('retries once by default on P2002 or P2034 and propagates a second failure or any other error', async () => {
     const p2034 = Object.assign(new Error('serialization'), { code: P2034 });
     const once = jest.fn().mockRejectedValueOnce(p2034).mockResolvedValueOnce('ok');
