@@ -13,7 +13,7 @@ import { TimeRange } from '../../interfaces';
           (click)="select(option.value)"
           class="px-3 py-1.5 text-xs font-medium transition-colors duration-150"
           [style.background]="selected() === option.value ? 'var(--color-primary)' : 'var(--color-surface)'"
-          [style.color]="selected() === option.value ? 'white' : 'var(--color-text-secondary)'"
+          [style.color]="selected() === option.value ? 'var(--dark-on-primary, white)' : 'var(--color-text-secondary)'"
           [style.border-right]="option.value !== '7d' ? '1px solid var(--color-border)' : 'none'"
           >
           {{ option.label }}

@@ -225,9 +225,9 @@
   // for the logic.
   &.status-pending.expired-pending,
   &.status-confirmed.expired-pending {
-    background: #fee2e2;
+    background: var(--dark-tint-error, #fee2e2);
     border-left-color: #ef4444;
-    color: #991b1b;
+    color: var(--dark-ink-error, #991b1b);
     // No opacity — we want this to feel urgent, not faded.
   }
 
@@ -239,9 +239,9 @@
   // now" vs "this already resolved itself".
   &.status-cancelled,
   &.status-no_show {
-    background: #fee2e2;
+    background: var(--dark-tint-error, #fee2e2);
     border-left: 4px solid #ef4444;
-    color: #991b1b;
+    color: var(--dark-ink-error, #991b1b);
     opacity: 0.55;
   }
 
@@ -250,9 +250,9 @@
   // struck through, with the «Orden cancelada» label.
   &.order-cancelled,
   &.order-cancelled.expired-pending {
-    background: #fee2e2;
+    background: var(--dark-tint-error, #fee2e2);
     border-left: 4px solid #ef4444;
-    color: #991b1b;
+    color: var(--dark-ink-error, #991b1b);
     opacity: 0.55;
 
     .booking-time,
@@ -340,9 +340,9 @@
     &.status-cancelled,
     &.status-no_show,
     &.expired-pending {
-      background: #fee2e2;
+      background: var(--dark-tint-error, #fee2e2);
       border-left-color: #ef4444;
-      color: #991b1b;
+      color: var(--dark-ink-error, #991b1b);
     }
 
     &.status-cancelled,
@@ -353,9 +353,9 @@
     // QUI-1151: booking of a cancelled order (see `.booking-block`).
     &.order-cancelled,
     &.order-cancelled.expired-pending {
-      background: #fee2e2;
+      background: var(--dark-tint-error, #fee2e2);
       border-left-color: #ef4444;
-      color: #991b1b;
+      color: var(--dark-ink-error, #991b1b);
       opacity: 0.55;
 
       .stack-time,
@@ -475,7 +475,7 @@
   .free-slot-status {
     font-size: 10px;
     font-weight: 700;
-    color: #166534;
+    color: var(--dark-ink-success, #166534);
     text-transform: uppercase;
     letter-spacing: 0.4px;
     line-height: 1;
@@ -489,7 +489,7 @@
   .free-slot-time {
     font-size: 9px;
     font-weight: 600;
-    color: #166534;
+    color: var(--dark-ink-success, #166534);
     opacity: 0.75;
     line-height: 1;
     text-align: center;
@@ -535,7 +535,7 @@
   .unavailable-slot-label {
     font-size: 9px;
     font-weight: 700;
-    color: #991b1b;
+    color: var(--dark-ink-error, #991b1b);
     text-transform: uppercase;
     letter-spacing: 0.4px;
     line-height: 1;
@@ -544,7 +544,7 @@
     text-overflow: ellipsis;
     text-align: center;
     // Slightly translucent so the stripes still read through
-    background: rgba(254, 226, 226, 0.85);
+    background: var(--dark-tint-error, rgba(254, 226, 226, 0.85));
     padding: 2px 6px;
     border-radius: 4px;
   }
@@ -583,7 +583,7 @@
   .past-slot-label {
     font-size: 9px;
     font-weight: 700;
-    color: #475569;
+    color: var(--dark-ink-soft, #475569);
     text-transform: uppercase;
     letter-spacing: 0.4px;
     line-height: 1;
@@ -591,7 +591,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     text-align: center;
-    background: rgba(241, 245, 249, 0.85);
+    background: var(--dark-paper-soft, rgba(241, 245, 249, 0.85));
     padding: 2px 6px;
     border-radius: 4px;
   }

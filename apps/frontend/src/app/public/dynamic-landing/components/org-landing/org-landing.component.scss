@@ -56,7 +56,7 @@
     }
 
     &.primary {
-      background: rgba(255, 255, 255, 0.9);
+      background: var(--dark-paper, rgba(255, 255, 255, 0.9));
       color: var(--color-text-primary);
       border-color: transparent;
 

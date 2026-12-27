@@ -52,7 +52,7 @@
 }
 
 .slug-label {
-  color: #92400e;
+  color: var(--dark-ink-warning, #92400e);
   font-size: 0.875rem;
   font-weight: 500;
   margin: 0 0 0.5rem 0;
@@ -60,7 +60,7 @@
 
 .slug-display {
   background-color: var(--color-warning-100, #fef3c7);
-  color: #92400e;
+  color: var(--dark-ink-warning, #92400e);
   padding: 0.5rem 0.75rem;
   border-radius: 6px;
   font-family: 'Courier New', monospace;
@@ -131,13 +131,13 @@
 }
 
 .warning-icon {
-  color: #dc2626;
+  color: var(--dark-ink-error, #dc2626);
   flex-shrink: 0;
   margin-top: 0.125rem;
 }
 
 .warning-text {
-  color: #991b1b;
+  color: var(--dark-ink-error, #991b1b);
   font-size: 0.8125rem;
   margin: 0;
   line-height: 1.5;

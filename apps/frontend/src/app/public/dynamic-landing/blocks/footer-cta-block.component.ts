@@ -17,7 +17,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [CommonModule, IconComponent],
   template: `
-    <section class="footer-cta-container relative overflow-hidden bg-slate-900 text-white py-16 sm:py-20 px-4 sm:px-6 lg:px-8">
+    <section class="footer-cta-container relative overflow-hidden text-white py-16 sm:py-20 px-4 sm:px-6 lg:px-8">
       <!-- Glow background decoration -->
       <div class="footer-cta-glow" aria-hidden="true"></div>
 

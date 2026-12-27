@@ -30,7 +30,8 @@ import type { IconName } from '../icon/icons.registry';
                 <app-icon
                   [name]="iconName(t.variant)"
                   [size]="20"
-                  [color]="iconColor(t.variant)"
+                  [style.--vx-ink]="iconColor(t.variant)"
+                  class="vx-ink"
                 ></app-icon>
               </div>
               <div class="flex-1 min-w-0">

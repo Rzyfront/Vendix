@@ -133,7 +133,7 @@ import { dataUrlToFile } from '../../../../../../shared/utils/data-url.util';
               ></app-input>
             </div>
 
-            <div class="p-3 bg-neutral-50 dark:bg-neutral-900/40 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 dark:text-neutral-400 flex items-start gap-2">
+            <div class="p-3 bg-neutral-50 dark:bg-neutral-900/40 rounded-xl border border-neutral-200 dark:border-neutral-800 text-xs text-neutral-500 dark:text-neutral-300 flex items-start gap-2">
               <app-icon name="info" [size]="16" class="text-primary mt-0.5 shrink-0"></app-icon>
               <span>
                 Recomendamos alojar los videos en YouTube (en modo <em>Oculto / Unlisted</em> o Público). Al pegar un enlace de YouTube, se autocompletará automáticamente la plataforma, el ID del video y la portada en alta resolución.
@@ -227,7 +227,7 @@ import { dataUrlToFile } from '../../../../../../shared/utils/data-url.util';
                 placeholder="ej: cambiar cliente orden, crear producto, guardar pedido, borrar producto"
                 [formControl]="$any(form.get('keywords_str'))"
               ></app-input>
-              <span class="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 block">
+              <span class="text-[11px] text-neutral-500 dark:text-neutral-300 mt-1 block">
                 💡 <strong>Keywords de búsqueda:</strong> Agrega palabras o frases sobre lo que enseñas en este video. Permite que búsquedas en lenguaje natural (ej: <em>cómo cambiarle el cliente a una orden</em>) encuentren este video con máxima relevancia.
               </span>
             </div>

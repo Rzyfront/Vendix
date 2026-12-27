@@ -15,7 +15,7 @@
   border-radius: 14px;
   border: 1px solid #f59e0b;
   background: rgba(245, 158, 11, 0.08);
-  color: #b45309;
+  color: var(--dark-ink-warning, #b45309);
 }
 
 .retry-body {
@@ -204,7 +204,7 @@
 }
 
 .cnf-total-value--discount {
-  color: #059669;
+  color: var(--dark-ink-success, #059669);
 }
 
 .cnf-total-row--grand {
@@ -243,7 +243,7 @@
   padding: 2px 10px;
   border-radius: 999px;
   background: rgba(59, 130, 246, 0.12);
-  color: #1d4ed8;
+  color: var(--dark-ink-info, #1d4ed8);
 }
 
 .payment-rows {

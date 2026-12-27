@@ -42,7 +42,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
           <button
             (click)="showCreateModal.set(true)"
             class="px-4 py-2 rounded-lg text-sm font-medium text-white flex items-center gap-2 transition-opacity hover:opacity-90"
-            style="background: linear-gradient(135deg, #06b6d4, #14b8a6);"
+            style="background: linear-gradient(135deg, color-mix(in srgb, #06b6d4 var(--dark-fill-share, 100%), #0f172a), color-mix(in srgb, #14b8a6 var(--dark-fill-share, 100%), #0f172a));"
             [disabled]="creating()"
             >
             <app-icon name="plus" [size]="16" class="text-white"></app-icon>
@@ -110,7 +110,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
           <span
             class="text-xs font-medium px-2 py-0.5 rounded-full ml-auto"
             [style.background]="instance.status === 'available' ? 'rgba(34,197,94,0.1)' : 'rgba(234,179,8,0.1)'"
-            [style.color]="instance.status === 'available' ? '#22c55e' : '#eab308'"
+            [style.color]="instance.status === 'available' ? 'var(--dark-ink-success, #22c55e)' : 'var(--dark-ink-warning, #eab308)'"
             >
             {{ instance.status }}
           </span>
@@ -185,9 +185,9 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
                       </td>
                       <td class="py-3 px-3">
                         <span
-                          class="text-xs font-medium px-2 py-1 rounded-full"
+                          class="vx-ink text-xs font-medium px-2 py-1 rounded-full"
                           [style.background]="snapshot.type === 'automated' ? 'rgba(59,130,246,0.1)' : 'rgba(139,92,246,0.1)'"
-                          [style.color]="snapshot.type === 'automated' ? '#3b82f6' : '#8b5cf6'"
+                          [style.--vx-ink]="snapshot.type === 'automated' ? '#3b82f6' : '#8b5cf6'"
                           >
                           {{ snapshot.type === 'automated' ? 'Automatico' : 'Manual' }}
                         </span>
@@ -260,7 +260,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
                 [style.border-color]="snapshotNameError() ? '#ef4444' : 'var(--color-border)'"
                 />
               @if (snapshotNameError()) {
-                <p class="text-xs mt-1" style="color: #ef4444;">
+                <p class="text-xs mt-1" style="color: var(--dark-ink-error, #ef4444);">
                   {{ snapshotNameError() }}
                 </p>
               }
@@ -280,7 +280,7 @@ import { PanelDatePipe } from '../../../../shared/pipes/panel-date.pipe';
                 (click)="confirmCreateSnapshot()"
                 [disabled]="creating() || !newSnapshotName().trim()"
                 class="px-4 py-2 rounded-lg text-sm font-medium text-white transition-opacity hover:opacity-90 flex items-center gap-2 disabled:opacity-50"
-                style="background: linear-gradient(135deg, #06b6d4, #14b8a6);"
+                style="background: linear-gradient(135deg, color-mix(in srgb, #06b6d4 var(--dark-fill-share, 100%), #0f172a), color-mix(in srgb, #14b8a6 var(--dark-fill-share, 100%), #0f172a));"
                 >
                 @if (creating()) {
                   <app-icon name="loader-2" [size]="14" class="animate-spin text-white"></app-icon>
@@ -462,11 +462,11 @@ export class BackupsComponent {
   getStatusColor(status: string): string {
     switch (status) {
       case 'available':
-        return '#22c55e';
+        return 'var(--dark-ink-success, #22c55e)';
       case 'creating':
-        return '#eab308';
+        return 'var(--dark-ink-warning, #eab308)';
       default:
-        return '#9ca3af';
+        return 'var(--dark-ink-soft, #9ca3af)';
     }
   }
 

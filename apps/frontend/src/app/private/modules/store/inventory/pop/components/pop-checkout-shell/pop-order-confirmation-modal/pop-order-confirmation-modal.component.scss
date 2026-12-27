@@ -65,26 +65,26 @@
     font-weight: 600;
     line-height: 1.2;
     background-color: rgba(59, 130, 246, 0.12);
-    color: #2563eb;
+    color: var(--dark-ink-info, #2563eb);
 
     &[data-variant='success'] {
       background-color: rgba(16, 185, 129, 0.12);
-      color: #059669;
+      color: var(--dark-ink-success, #059669);
     }
 
     &[data-variant='primary'] {
       background-color: rgba(59, 130, 246, 0.12);
-      color: #2563eb;
+      color: var(--dark-ink-info, #2563eb);
     }
 
     &[data-variant='warning'] {
       background-color: rgba(251, 146, 60, 0.12);
-      color: #ea580c;
+      color: var(--dark-ink-warning, #ea580c);
     }
 
     &[data-variant='neutral'] {
       background-color: rgba(107, 114, 128, 0.12);
-      color: #4b5563;
+      color: var(--dark-ink-soft, #4b5563);
     }
   }
 

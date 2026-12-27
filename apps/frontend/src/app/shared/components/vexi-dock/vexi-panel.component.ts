@@ -1229,7 +1229,7 @@ const SUGGESTIONS: readonly string[] = [
         flex-shrink: 0;
         border: 0;
         border-radius: 10px;
-        background: var(--color-surface-2, #f1f3f5);
+        background: var(--dark-paper-soft, var(--color-surface-2, #f1f3f5));
         color: var(--color-text-secondary, #6b7280);
         cursor: pointer;
       }
@@ -1248,7 +1248,7 @@ const SUGGESTIONS: readonly string[] = [
         margin: 8px 12px 0;
         padding: 6px 6px 6px 10px;
         border-radius: 10px;
-        background: var(--color-surface-2, #f1f3f5);
+        background: var(--dark-paper-soft, var(--color-surface-2, #f1f3f5));
         color: var(--color-text-secondary, #6b7280);
         font-size: 0.74rem;
       }
@@ -1289,7 +1289,7 @@ const SUGGESTIONS: readonly string[] = [
         max-width: 100%;
         padding: 3px 6px 3px 8px;
         border-radius: 999px;
-        background: var(--color-surface-2, #f1f3f5);
+        background: var(--dark-paper-soft, var(--color-surface-2, #f1f3f5));
         color: var(--color-text-secondary, #6b7280);
         font-size: 0.72rem;
       }

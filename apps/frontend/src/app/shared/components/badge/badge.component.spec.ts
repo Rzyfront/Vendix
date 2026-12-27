@@ -13,11 +13,12 @@ describe('BadgeComponent (QUI-1014)', () => {
     TestBed.configureTestingModule({ imports: [BadgeComponent] });
   });
 
-  it('neutral: en oscuro sube a gray-300 para no fundirse con la superficie de la tarjeta', () => {
+  // El contraste contra la tarjeta, en los cuatro estilos, lo mide `scripts/dark-fields.test.cjs`.
+  it('neutral: lleva la clase que en oscuro la separa de la superficie de la tarjeta', () => {
     const span = render('neutral');
     expect(span.classList).toContain('bg-gray-100');
     expect(span.classList).toContain('text-gray-800');
-    expect(span.classList).toContain('dark:bg-gray-300');
+    expect(span.classList).toContain('vx-neutral-chip');
   });
 
   it('warning: sigue en la paleta amber del tema (no yellow, sin token oscuro)', () => {

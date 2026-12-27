@@ -332,7 +332,7 @@ import { getItemWidth, getItemWidthClass, DEFAULT_TEMPLATE_ICON, DEFAULT_SECTION
           }
           @if (currentStep() < totalSteps() - 1) {
             <button
-              class="flex-1 px-4 py-2.5 rounded-lg text-sm font-medium text-white transition-colors"
+              class="flex-1 px-4 py-2.5 rounded-lg text-sm font-medium text-white vx-on-primary transition-colors"
               style="background: var(--color-primary)"
               [disabled]="saving()"
               (click)="nextStep()"
@@ -341,7 +341,7 @@ import { getItemWidth, getItemWidthClass, DEFAULT_TEMPLATE_ICON, DEFAULT_SECTION
             </button>
           } @else {
             <button
-              class="flex-1 px-4 py-2.5 rounded-lg text-sm font-medium text-white transition-colors"
+              class="flex-1 px-4 py-2.5 rounded-lg text-sm font-medium text-white vx-on-primary transition-colors"
               style="background: var(--color-primary)"
               [disabled]="submitting()"
               (click)="submit()"

@@ -262,7 +262,7 @@ interface ContractEconomicLineDisplay {
             @if (quotation()!.converted_order) {
               <app-card shadow="sm" [responsivePadding]="true">
                 <div class="rounded-xl p-3 sm:p-4" style="background: var(--color-accent-light); border: 1px solid rgba(var(--color-primary-rgb), 0.2);">
-                  <h3 class="text-xs font-bold uppercase tracking-wider mb-3 flex items-center gap-2" style="color: var(--color-secondary);">
+                  <h3 class="text-xs font-bold uppercase tracking-wider mb-3 flex items-center gap-2" style="color: var(--dark-ink-success, var(--color-secondary));">
                     <app-icon name="check-circle" size="14" style="color: var(--vx-primary-text, var(--color-primary));"></app-icon>
                     Orden Generada
                   </h3>

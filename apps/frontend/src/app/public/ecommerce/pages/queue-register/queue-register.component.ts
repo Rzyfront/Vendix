@@ -119,7 +119,7 @@ import { RouterLink } from '@angular/router';
         @if (registered()) {
           <div class="bg-[var(--color-surface)] rounded-2xl shadow-lg p-6 text-center space-y-4">
             <div class="w-20 h-20 rounded-full bg-green-100 flex items-center justify-center mx-auto">
-              <app-icon name="check" [size]="40" color="#16a34a"></app-icon>
+              <app-icon name="check" [size]="40" color="color-mix(in srgb, #16a34a var(--dark-ink-share, 100%), var(--color-text-primary))"></app-icon>
             </div>
             <h2 class="text-xl font-bold text-[var(--color-text-primary)]">¡Registrado!</h2>
             <div class="bg-[var(--color-primary-light)] rounded-xl p-4">
