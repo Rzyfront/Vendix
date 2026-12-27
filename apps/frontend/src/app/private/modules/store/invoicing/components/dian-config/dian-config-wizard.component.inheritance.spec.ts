@@ -53,6 +53,9 @@ describe('DianConfigWizardComponent — heredar habilitación', () => {
           },
         }),
       ),
+      updateDianConfig: jasmine
+        .createSpy('updateDianConfig')
+        .and.returnValue(of({ data: config(configuration_type) })),
       inheritEnablement: jasmine.createSpy('inheritEnablement').and.returnValue(of({})),
       runDianTestSet: jasmine.createSpy('runDianTestSet'),
       checkDianTestSetStatus: jasmine.createSpy('checkDianTestSetStatus'),
@@ -126,6 +129,33 @@ describe('DianConfigWizardComponent — heredar habilitación', () => {
     expect(api['getEnablementInheritance']).not.toHaveBeenCalled();
   });
 
+  it('corregir solo el PIN y guardar limpia el error del recuadro', async () => {
+    const fixture = await mount('support_document');
+    api['inheritEnablement'].and.returnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({ status: 422, error: { error_code: 'DIAN_CONFIG_004' } }),
+      ),
+    );
+    const errorBanner = () =>
+      panel(fixture.nativeElement)!.querySelectorAll('app-alert-banner').length > 1;
+
+    const box = panel(fixture.nativeElement)!;
+    box.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+    await fixture.whenStable();
+    box.querySelector<HTMLButtonElement>('app-button button')!.click();
+    await fixture.whenStable();
+    expect(errorBanner()).toBeTrue();
+
+    fixture.componentInstance.credentialsForm.patchValue({ software_pin: '12345' });
+    fixture.componentInstance.saveCredentials();
+    await fixture.whenStable();
+
+    expect(api['updateDianConfig']).toHaveBeenCalledTimes(1);
+    expect(panel(fixture.nativeElement)!.textContent).toContain('Aviso legal de prueba');
+    expect(errorBanner()).toBeFalse();
+  });
+
   it('si el set ya está aprobado, avisa y no le pregunta nada a la DIAN', async () => {
     const fixture = await mount('support_document');
     api['runDianTestSet'].and.returnValue(
@@ -137,6 +167,8 @@ describe('DianConfigWizardComponent — heredar habilitación', () => {
           }),
       ),
     );
+    // La pantalla bloquea los tipos sin set propio; aquí se mira la respuesta del servidor.
+    Object.defineProperty(fixture.componentInstance, 'testSetBlocked', { value: () => null });
     fixture.componentInstance.selectedResolutionId.set(9);
     fixture.componentInstance.runTestSet();
 

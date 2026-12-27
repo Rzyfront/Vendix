@@ -1696,12 +1696,15 @@ export class DianConfigWizardComponent {
       'invoicing',
   );
 
+  /** Guardar solo el PIN no cambia NIT ni software: sin esto su error seguiría a la vista. */
+  private readonly credentialsSaves = signal(0);
+
   /** Configuración guardada de documento soporte o nómina que aún puede heredar. */
   readonly inheritanceTarget = computed(() => {
     const cfg = this.selectedConfig();
     if (!cfg || this.testSetPassed()) return null;
     if (!INHERITANCE_CONFIGURATION_TYPES.includes(this.effectiveConfigurationType())) return null;
-    return { id: cfg.id, key: `${cfg.nit}|${cfg.software_id}` };
+    return { id: cfg.id, key: `${cfg.nit}|${cfg.software_id}|${this.credentialsSaves()}` };
   });
 
   readonly configurationTypeLabel = computed(
@@ -2199,6 +2202,7 @@ export class DianConfigWizardComponent {
         next: (response: any) => {
           const persisted: DianConfig = response?.data || response;
           this.selectedConfig.set(persisted);
+          this.credentialsSaves.update((n) => n + 1);
           this.savingCredentials.set(false);
           this.toast.success(cfg ? 'Credenciales actualizadas' : 'Credenciales guardadas');
           this.saved.emit(persisted);
