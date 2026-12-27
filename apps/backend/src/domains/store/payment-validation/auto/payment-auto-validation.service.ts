@@ -4,7 +4,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { VendixHttpException } from '../../../../common/errors/vendix-http.exception';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { NoticeCandidate, ResolvedAssistantSettings } from '../payment-validation.types';
-import { isPendingByRecord, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
+import { isPendingByRecord, lastDigits, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
 import { amountRangeForNotice } from '../services/payment-scoring';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation, rowsOfReceipt } from './payment-auto-rules';
@@ -42,6 +42,23 @@ function surelyNotTransfer(gatewayResponse: unknown): boolean {
     payment_method?: string;
   } | null;
   return !!data?.service_deposit?.source || !!data?.lodging_folio?.source || data?.payment_method === 'cash';
+}
+
+/**
+ * El medio de un abono de Cartera es texto libre: además de la pantalla lo
+ * escriben Vex y los flujos («transferencia», «Nequi»). Solo se descarta el que
+ * con seguridad no es una transferencia; vacío o desconocido cuenta.
+ */
+const NOT_TRANSFER_METHOD =
+  /^(en |con )?(cash|efectivo|check|cheque|((credit|debit) )?card|tarjeta( (de )?(credito|debito))?|datafono|wompi)$/;
+function maybeTransfer(method: string | null): boolean {
+  const text = (method ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[\s_-]+/g, ' ')
+    .trim();
+  return !NOT_TRANSFER_METHOD.test(text);
 }
 
 /**
@@ -264,7 +281,9 @@ export class PaymentAutoValidationService {
    * aviso, o si el dinero llega cuando ese pago sigue en espera, fue rechazado o
    * se canceló: el aviso no puede validar un segundo pago. Cuenta aunque después
    * se devuelva, y aunque se registre mucho después del aviso: la persona suele
-   * anotar el cobro cuando ya vio llegar el dinero.
+   * anotar el cobro cuando ya vio llegar el dinero. Tampoco importa cuánto antes
+   * se pidió: cuenta si se cobró o canceló cerca del aviso o después, o si sigue
+   * sin confirmar.
    */
   private async hasTwinWithoutNotice(
     db: StorePrismaService,
@@ -276,19 +295,31 @@ export class PaymentAutoValidationService {
   ): Promise<boolean> {
     const at = occurredAt.getTime();
     const from = new Date(at - Math.max(settings.window_after_minutes, settings.pos_window_minutes) * 60_000);
-    if (await this.hasTransferOutsideOrders(db, storeId, payment, amount, from)) return true;
+    const accountIds = await this.sameAccountIds(db, payment.bank_account_id);
+    if (await this.hasTransferOutsideOrders(db, storeId, accountIds, amount, from)) return true;
     const others = await db.payments.findMany({
       where: {
         id: { not: payment.source_id },
         amount,
         state: { in: [...PAID_STATES, ...UNPAID_STATES] as any },
-        created_at: { gte: from },
         orders: { store_id: storeId },
         // Cancelado en esta misma orden: es el mismo cobro, hecho de nuevo.
         NOT: { state: 'cancelled', order_id: payment.order_id as number },
-        OR: [
-          { store_payment_method_id: null },
-          { store_payment_method: { system_payment_method: { type: 'bank_transfer' } } },
+        AND: [
+          {
+            OR: [
+              { created_at: { gte: from } },
+              { paid_at: { gte: from } },
+              { state: 'pending' },
+              { state: 'cancelled', updated_at: { gte: from } },
+            ],
+          },
+          {
+            OR: [
+              { store_payment_method_id: null },
+              { store_payment_method: { system_payment_method: { type: 'bank_transfer' } } },
+            ],
+          },
         ],
       },
       select: {
@@ -298,25 +329,30 @@ export class PaymentAutoValidationService {
     });
     const twins = others.filter((other) => {
       if (other.store_payment_method_id == null && surelyNotTransfer(other.gateway_response)) return false;
-      if (other.bank_account_id != null && other.bank_account_id !== payment.bank_account_id) return false;
+      if (other.bank_account_id != null && !accountIds.includes(other.bank_account_id)) return false;
       // En caja el cobro y el aviso son casi simultáneos: uno COBRADO mucho antes es
       // de otro dinero. Si se pidió antes (una mesa) y se confirmó cerca del aviso o
       // después, o aún no se confirma, el dinero pudo tardar lo mismo que en línea.
       // La venta directa del POS no guarda `paid_at`: se cobró al crearse.
       const minutesBefore = (date: Date) => (at - date.getTime()) / 60_000;
-      const createdAt = other.created_at ?? occurredAt;
       const settledEarlier =
         other.orders?.channel === 'pos' &&
         PAID_STATES.includes(other.state) &&
-        minutesBefore(other.paid_at ?? createdAt) > settings.pos_window_minutes;
-      return !settledEarlier && minutesBefore(createdAt) <= settings.window_after_minutes;
+        minutesBefore(other.paid_at ?? other.created_at ?? occurredAt) > settings.pos_window_minutes;
+      return !settledEarlier;
     });
     const requests = await db.payment_requests.findMany({
       where: {
         store_id: storeId,
         amount,
         // Cualquier estado: rechazado vuelve a `pending`, y también vence o se cancela.
-        transfer_submitted_at: { gte: from },
+        // `updated_at` es cuando se confirmó, venció o se canceló.
+        transfer_submitted_at: { not: null },
+        OR: [
+          { transfer_submitted_at: { gte: from } },
+          { updated_at: { gte: from } },
+          { status: { in: ['pending', 'awaiting_confirmation'] } },
+        ],
       },
       select: { id: true },
     });
@@ -335,6 +371,27 @@ export class PaymentAutoValidationService {
   }
 
   /**
+   * Cuentas de la organización que para el aviso son la misma: terminan en los
+   * mismos 4 dígitos, lo único que trae el banco. Una cuenta puede estar
+   * registrada dos veces, y se escribe con o sin guiones. Las inactivas también
+   * cuentan: el cobro pudo hacerse antes.
+   */
+  private async sameAccountIds(db: StorePrismaService, accountId: number | null): Promise<number[]> {
+    if (accountId == null) return [];
+    const accounts = await db.bank_accounts.findMany({
+      where: { organization_id: RequestContextService.getOrganizationId() },
+      select: { id: true, account_number: true },
+    });
+    const last4 = lastDigits(accounts.find((account) => account.id === accountId)?.account_number);
+    return [
+      accountId,
+      ...accounts
+        .filter((account) => account.id !== accountId && !!last4 && lastDigits(account.account_number) === last4)
+        .map((account) => account.id),
+    ];
+  }
+
+  /**
    * Transferencias que se cobran fuera de una orden: abonos de separados y de
    * Cuentas por cobrar, remisiones sin orden cobradas en ruta, hospedaje,
    * anticipos de servicios y recargas de billetera. Ninguna puede enlazar su aviso, así que una sola basta para dudar.
@@ -343,13 +400,13 @@ export class PaymentAutoValidationService {
   private async hasTransferOutsideOrders(
     db: StorePrismaService,
     storeId: number,
-    payment: LoadedPayment,
+    accountIds: number[],
     amount: AmountRange,
     from: Date,
   ): Promise<boolean> {
     const base = { amount, created_at: { gte: from } };
     const select = { id: true };
-    const sameAccount = { OR: [{ bank_account_id: null }, { bank_account_id: payment.bank_account_id }] };
+    const sameAccount = { OR: [{ bank_account_id: null }, { bank_account_id: { in: accountIds } }] };
 
     const layaway = await db.layaway_payments.findFirst({
       where: {
@@ -366,16 +423,15 @@ export class PaymentAutoValidationService {
     if (layaway) return true;
 
     // Con `payment_id` el dinero ya está en `payments`.
-    const receivable = await db.ar_payments.findFirst({
+    const receivables = await db.ar_payments.findMany({
       where: {
         ...base,
         payment_id: null,
         accounts_receivable: { store_id: storeId },
-        OR: [{ payment_method: null }, { payment_method: 'bank_transfer' }],
       },
-      select,
+      select: { payment_method: true },
     });
-    if (receivable) return true;
+    if (receivables.some((row) => maybeTransfer(row.payment_method))) return true;
 
     // Con orden, el recaudo de la ruta ya está en `payments`.
     const routeStop = await db.dispatch_route_stops.findFirst({

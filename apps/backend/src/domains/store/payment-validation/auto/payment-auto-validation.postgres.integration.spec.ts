@@ -300,6 +300,36 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
       });
       return db.orders.update({ where: { id: other.orderId }, data: { state: 'cancelled' } });
     }],
+    ...([
+      ['confirmado después del aviso', 'succeeded'],
+      ['todavía por validar', 'pending'],
+      ['cancelado después del aviso', 'cancelled'],
+    ] as const).map(([how, state]): [string, (amount: number) => Promise<unknown>] => [
+      `pedido de hace 96 horas ${how}`,
+      async (amount) => {
+        const other = await pendingTransfer(amount);
+        const now = new Date();
+        return db.payments.update({
+          where: { id: other.paymentId },
+          data: { state, created_at: new Date(Date.now() - 96 * 3600_000), updated_at: now, paid_at: state === 'succeeded' ? now : null },
+        });
+      },
+    ]),
+    ['abono de Cuentas por cobrar escrito por Vex como «transferencia»', async (amount) =>
+      db.accounts_receivable.create({
+        data: {
+          store_id: storeId, organization_id: organizationId, customer_id: userId, source_type: 'manual',
+          original_amount: amount, balance: 0, issue_date: new Date(), due_date: new Date(),
+          ar_payments: { create: [{ amount, payment_date: new Date(), payment_method: 'transferencia' }] },
+        },
+      })],
+    ['anticipo enviado hace 96 horas y confirmado después del aviso', async (amount, tag) =>
+      db.payment_requests.create({
+        data: {
+          store_id: storeId, public_token_hash: `${run}-${tag}`, purpose: 'booking', amount, description: 'Anticipo',
+          status: 'paid', transfer_submitted_at: new Date(Date.now() - 96 * 3600_000), paid_at: new Date(), confirmed_at: new Date(),
+        },
+      })],
     ['anticipo con el comprobante rechazado', async (amount, tag) =>
       db.payment_requests.create({
         data: {
@@ -375,6 +405,26 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
 
     // Solo de esta tienda otra vez: se valida.
     await db.bank_accounts.update({ where: { id: copy.id }, data: { status: 'inactive' } });
+    expect(await asOwner(() => server().validateOne(ref))).toBe(true);
+  });
+
+  it('la misma cuenta registrada dos veces en la tienda es una sola cuenta', async () => {
+    const amount = nextAmount();
+    await bankNotice(amount);
+    const copy = await db.bank_accounts.create({
+      data: { organization_id: organizationId, store_id: storeId, name: 'Copia', account_number: `000-00${LAST4}`, bank_name: 'Bancolombia' },
+    });
+    const other = await pendingTransfer(amount);
+    await db.payments.update({
+      where: { id: other.paymentId },
+      data: { state: 'succeeded', paid_at: new Date(), bank_account_id: copy.id },
+    });
+    const { ref } = await pendingTransfer(amount);
+    const decision = await asOwner(() => server().explain(ref));
+    expect(decision?.reasons.map((reason) => reason.code)).toEqual(['other_payment_same_amount']);
+
+    // Con otro número es otra cuenta: ese cobro no frena.
+    await db.bank_accounts.update({ where: { id: copy.id }, data: { account_number: '00009999' } });
     expect(await asOwner(() => server().validateOne(ref))).toBe(true);
   });
 

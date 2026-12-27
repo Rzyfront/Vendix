@@ -31,6 +31,13 @@ const OUTSIDE_ORDERS = [...Object.keys(OWNED_TABLES), 'service_deposits', 'lodgi
 
 /** Aplica el filtro de valor de la consulta, como lo haría la base. */
 const fits = (filter: any, amount = 150_000) => amount >= filter.gte && amount <= filter.lte;
+/** ¿La fila cumple alguna de las opciones de alcance (fechas y estados) de la consulta? */
+const reaches = (options: any[], row: any) =>
+  options.some((option) =>
+    Object.entries<any>(option).every(([field, rule]) =>
+      typeof rule === 'string' ? row[field] === rule
+        : rule.in ? rule.in.includes(row[field])
+          : !!row[field] && row[field] >= rule.gte));
 /** El filtro propio de la consulta: `storeScopedTx` lo envuelve en `AND` con la tienda. */
 const ownFilter = (where: any) => (where.AND?.[1]?.store_id === STORE ? where.AND[0] : where);
 
@@ -63,6 +70,8 @@ function build() {
     /** Tabla con una transferencia igual cobrada fuera de una orden. */
     outside: null as string | null,
     outsideAmount: 150_000,
+    /** Medio escrito en el abono de Cartera. */
+    receivableMethod: 'bank_transfer' as string | null,
     order: { active_financial_split_id: null } as any,
     otherPayments: [] as any[],
     uses: [] as any[],
@@ -82,12 +91,15 @@ function build() {
       findFirst: async () => state.payment,
       findMany: async ({ where }: any) =>
         where.state === 'pending' ? (state.payment.state === 'pending' ? [state.payment] : [])
-          : state.twins.filter((row) => fits(where.amount, row.amount) && where.state.in.includes(row.state) && !(row.state === where.NOT.state && row.order_id === where.NOT.order_id)),
+          : state.twins.filter((row) => fits(where.amount, row.amount) && reaches(where.AND[0].OR, row) && where.state.in.includes(row.state) && !(row.state === where.NOT.state && row.order_id === where.NOT.order_id)),
     },
     payment_requests: {
       findMany: async (args: any) => {
         const where = ownFilter(args.where);
-        return state.requests.filter((row) => (!where.transfer_submitted_at || fits(where.amount, row.amount)) && (JSON.stringify(where).includes('awaiting_confirmation') ? row.status === 'awaiting_confirmation' : !where.status || row.status === where.status));
+        if (where.transfer_submitted_at) {
+          return state.requests.filter((row) => fits(where.amount, row.amount) && reaches(where.OR, { transfer_submitted_at: NOTICE_AT, ...row }));
+        }
+        return state.requests.filter((row) => (JSON.stringify(where).includes('awaiting_confirmation') ? row.status === 'awaiting_confirmation' : !where.status || row.status === where.status));
       },
     },
     coupons: { findFirst: async () => state.coupon },
@@ -134,6 +146,8 @@ function build() {
     payment_ai_analyses: { findMany: async () => state.analyses },
     ...Object.fromEntries(
       OUTSIDE_ORDERS.map((name) => [name, {
+        findMany: async ({ where }: any) =>
+          state.outside === name && fits(where.amount, state.outsideAmount) ? [{ payment_method: state.receivableMethod }] : [],
         findFirst: async (args: any) => {
           const where = ownFilter(args.where);
           const filter = name === 'dispatch_route_stops' ? where.OR[0].collected_amount : where.amount;
@@ -363,6 +377,57 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     expect(await t.run(() => t.service.explain(REF))).toMatchObject({ reasons: [{ code: 'other_payment_same_amount' }] });
     expectUntouched(t);
   });
+
+  const DAYS_AGO = new Date(NOTICE_AT.getTime() - 96 * 3600_000);
+  const AFTER = new Date(NOTICE_AT.getTime() + 2 * 60_000);
+  const old = { id: 11, order_id: 911, bank_account_id: 3, created_at: DAYS_AGO, updated_at: DAYS_AGO, paid_at: null, orders: { channel: 'ecommerce' } };
+  it.each<[string, (s: ReturnType<typeof build>['state']) => void]>([
+    ['confirmado 2 minutos después del aviso', (s) => { s.twins = [{ ...old, state: 'succeeded', paid_at: AFTER }]; }],
+    ['todavía por validar', (s) => { s.twins = [{ ...old, state: 'pending' }]; }],
+    ['cancelado después del aviso', (s) => { s.twins = [{ ...old, state: 'cancelled', updated_at: AFTER }]; }],
+    ['de hace una hora, con la ventana de la tienda en 0', (s) => {
+      Object.assign(s.settings, { window_after_minutes: 0 });
+      s.notices[0].occurred_at = REGISTERED;
+      s.twins = [{ ...old, created_at: new Date(REGISTERED.getTime() - 3600_000), state: 'succeeded', paid_at: AFTER }];
+    }],
+    ['anticipo confirmado después del aviso', (s) => { s.requests = [{ id: 21, status: 'paid', transfer_submitted_at: DAYS_AGO, updated_at: AFTER }]; }],
+    ['anticipo con el comprobante rechazado', (s) => { s.requests = [{ id: 21, status: 'pending', transfer_submitted_at: DAYS_AGO, updated_at: DAYS_AGO }]; }],
+  ])('un cobro igual pedido antes de la ventana también frena: %s', async (_name, change) => {
+    const t = build();
+    change(t.state);
+    expect(await t.sweep()).toBe(0);
+    expect(await t.run(() => t.service.explain(REF))).toMatchObject({ reasons: [{ code: 'other_payment_same_amount' }] });
+    expectUntouched(t);
+  });
+
+  it('un cobro igual pedido, cobrado o cancelado hace 96 horas no frena', async () => {
+    const t = build();
+    t.state.twins = [
+      { ...old, state: 'succeeded', paid_at: DAYS_AGO },
+      { ...old, id: 12, state: 'cancelled' },
+    ];
+    t.state.requests = [{ id: 21, status: 'paid', transfer_submitted_at: DAYS_AGO, updated_at: DAYS_AGO }];
+    expect(await t.sweep()).toBe(1);
+  });
+
+  it.each<[string | null, number]>([
+    ['transferencia', 0], ['Transferencia Bancaria', 0], ['Nequi', 0], ['efectivo y transferencia', 0], ['', 0], [null, 0],
+    ['cash', 1], [' Efectivo ', 1], ['en efectivo', 1], ['card', 1], ['Tarjeta débito', 1], ['credit_card', 1], ['datáfono', 1], ['check', 1],
+  ])('abono de Cartera con el medio «%s»: valida %i', async (method, validated) => {
+    const t = build();
+    Object.assign(t.state, { outside: 'ar_payments', receivableMethod: method });
+    expect(await t.sweep()).toBe(validated);
+  });
+
+  it.each([['con guiones', '000-001234', 0], ['sin ceros', '1234', 0], ['otro número', '000009999', 1]])(
+    'cobro igual contra otra cuenta registrada en la tienda, %s (%s): valida %i',
+    async (_name, account_number, validated) => {
+      const t = build();
+      t.state.accounts.push({ ...t.state.accounts[0], id: 8, account_number: account_number as string });
+      t.state.twins = [{ id: 12, order_id: 912, state: 'succeeded', created_at: REGISTERED, bank_account_id: 8, orders: { channel: 'ecommerce' } }];
+      expect(await t.sweep()).toBe(validated);
+    },
+  );
 
   it('un cobro igual en caja muy anterior al aviso, o a otra cuenta, no lo frena', async () => {
     const t = build();
