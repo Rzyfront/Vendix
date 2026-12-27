@@ -462,6 +462,19 @@ describe('/api/v1/payroll-documents (nómina electrónica ya liquidada)', () => 
         expect(kit.db.payroll[0].dian_message).toBe('segunda falla');
       });
 
+      it('sin veredicto de la DIAN no hay rechazo: queda en error y la misma llave lo termina', async () => {
+        kit.payrollProvider.sendLiquidatedDocument.mockResolvedValueOnce({
+          success: false,
+          dian_status: 'pending',
+          tracking_id: 'CUNE-X',
+          cune: 'CUNE-X',
+          message: 'La DIAN no confirmó si recibió el documento.',
+        });
+        const first = await create(body());
+        expect(first).toMatchObject({ status: 'error', dian_status: null, cune: 'CUNE-X' });
+        expect(await create(body())).toMatchObject({ id: first.id, status: 'accepted' });
+      });
+
       it('datos inválidos (rechazo de la DIAN): la misma llave devuelve el mismo rechazo sin reenviar', async () => {
         kit.payrollProvider.sendLiquidatedDocument.mockResolvedValueOnce({
           success: false,

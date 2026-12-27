@@ -4,7 +4,7 @@ import { channelAlertMessage, needsRegistrationNotice } from '../channels/channe
 import { MCP_CONNECT_PERMISSION } from '../mcp/mcp.service';
 import type { ChannelState } from '../channels/messaging-channels/messaging-channels.utils';
 
-export type ConnectorId = 'whatsapp' | 'mensajes' | 'correo' | 'ia';
+export type ConnectorId = 'whatsapp' | 'mensajes' | 'correo' | 'pagos' | 'ia';
 
 export interface ConnectorDef {
   readonly id: ConnectorId;
@@ -19,6 +19,9 @@ export interface ConnectorDef {
 /** Query param with the open connection type: `/admin/integrations/connectors?tipo=correo`. */
 export const CONNECTOR_QUERY_PARAM = 'tipo';
 
+/** The same of Métodos de pago: whoever cannot configure payments never sees the keys. */
+export const PAYMENTS_PERMISSION = 'store:payment_methods:manage';
+
 /** What the endpoints of WhatsApp, SMS and email ask for. */
 const CHANNELS_PERMISSION = 'store:social_sales:read';
 
@@ -30,6 +33,7 @@ export const CONNECTORS: readonly ConnectorDef[] = [
   { id: 'whatsapp', label: 'WhatsApp', icon: 'message-circle', settingId: 'canales', permission: CHANNELS_PERMISSION },
   { id: 'mensajes', label: 'Mensajes (SMS)', icon: 'smartphone', settingId: 'conector-mensajes', permission: CHANNELS_PERMISSION },
   { id: 'correo', label: 'Correo', icon: 'mail', settingId: 'conector-correo', permission: CHANNELS_PERMISSION },
+  { id: 'pagos', label: 'Pagos', icon: 'credit-card', settingId: 'conector-pagos', permission: PAYMENTS_PERMISSION },
   {
     id: 'ia',
     label: 'Inteligencia artificial (MCP)',

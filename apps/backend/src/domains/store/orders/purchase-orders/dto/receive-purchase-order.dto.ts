@@ -87,6 +87,14 @@ export class ReceiveItemDto {
   new_profit_margin?: number;
 }
 
+/**
+ * QUI-1424 — línea que recibe una remisión de compra: trae los seriales que ya se
+ * registraron al confirmarla. Es interno; la API pública no lo acepta.
+ */
+export interface ReceiptNoteItem extends ReceiveItemDto {
+  receipt_serial_ids?: number[];
+}
+
 export class ReceivePurchaseOrderDto {
   // `items: []` pasaba la validación y llegaba al servicio como una recepción
   // que no recibe nada: abría la transacción, no movía stock y devolvía 200.

@@ -526,6 +526,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         order_items: { findMany: jest.fn().mockResolvedValue([]) },
         service_budgets: { findFirst: jest.fn().mockResolvedValue(budget), create: jest.fn() },
         service_stations: { findFirst: jest.fn().mockResolvedValue(null) },
+        service_allocations: { findFirst: jest.fn().mockResolvedValue(null) },
       };
       prisma.$transaction.mockImplementation((fn: any) => fn({ $queryRaw: jest.fn().mockResolvedValue([{ id: 88, state: 'draft' }]), service_sessions: prisma.service_sessions, ...tx }));
       return tx;
@@ -1051,7 +1052,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         $queryRaw: jest.fn().mockResolvedValue([{ id: 149, state: 'draft' }]),
         orders: { findFirst: jest.fn() },
         service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-        service_allocations: { updateMany: jest.fn() },
+        service_allocations: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
         service_session_tokens: { updateMany: jest.fn() },
         service_budgets: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn() },
         service_progress_events: { create: jest.fn() },
@@ -1236,6 +1237,17 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         // La línea se carga en una transacción propia: el 409 del cierre no la revierte.
         expect(prisma.$transaction).toHaveBeenCalledTimes(2);
         await expect(prisma.$transaction.mock.results[0].value).resolves.toBeUndefined();
+      });
+
+      it('QUI-1413: al cerrar, el alquiler de una reserva lleva el impuesto con que se reservó', async () => {
+        withTariff();
+        tx.service_stations.findFirst.mockResolvedValue({
+          name: 'Sala 1', rental_block_minutes: 30, rental_block_price: 20000, rental_tax_category_id: 3, rental_tax_is_inclusive: false,
+        });
+        tx.service_allocations.findFirst.mockResolvedValue({ station_terms: { product_id: 5, manual_service: true, rules: { rental_tax_category_id: null, rental_tax_is_inclusive: true } } });
+        await service.transition(21, { action: 'close' } as any).catch(() => undefined);
+        expect(tx.service_allocations.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: 1, session_id: 21 } }));
+        expect(shippingTax.taxRowsForCategory).toHaveBeenCalledWith(tx, { tax_category_id: null, tax_is_inclusive: true, store_id: 1 });
       });
 
       it('la línea de alquiler toma el impuesto configurado en la estación', async () => {
@@ -1838,6 +1850,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         create: jest.fn(({ data }: any) => { budgets.push(data); return Promise.resolve(data); }),
       },
       service_progress_events: { create: jest.fn() },
+      service_allocations: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     prisma.$transaction.mockImplementation((fn: any) => fn(tx));
     return { tx, items, order, budgets };
@@ -2641,6 +2654,15 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(shippingTax.taxRowsForCategory).toHaveBeenCalledWith(tx, { tax_category_id: 15, tax_is_inclusive: true, store_id: 1 });
     });
 
+    it('QUI-1413: la línea de reserva lleva el impuesto con que se hizo la reserva aunque la estación lo cambie', async () => {
+      const { tx, order } = buildOrderTx([{ name: 'Cerveza', gross: 250000 }]);
+      tx.service_stations.findFirst.mockResolvedValue({ name: 'Cava', rental_block_minutes: null, rental_block_price: null, reservation_fee_tax_category_id: 15 });
+      tx.service_allocations.findFirst.mockResolvedValue({ station_terms: { product_id: 10, rules: { reservation_fee_tax_category_id: 22 } } });
+      wireLedger(order, 400000);
+      await service.settle(30, dto);
+      expect(shippingTax.taxRowsForCategory).toHaveBeenCalledWith(tx, { tax_category_id: 22, tax_is_inclusive: true, store_id: 1 });
+    });
+
     describe('S14 — devolución del sobrante entra a la caja', () => {
       const refundDto = { ...dto, leftover_action: 'refund', refund_method: 'cash' } as any;
       beforeEach(() => prisma.service_sessions.findFirst.mockResolvedValue(sessionRow({ leftover_policy: 'refund_or_credit' })));
@@ -3199,6 +3221,84 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         // The stored row keeps the station's real flag (added on top), not the inclusive one used to split the gross.
         expect(line.order_item_taxes.create).toEqual([expect.objectContaining({ tax_rate_id: 31, tax_amount: 19000, is_inclusive: false })]);
         expect(shippingTax.taxRowsForCategory).toHaveBeenCalledWith(tx, { tax_category_id: 8, tax_is_inclusive: false, store_id: 1 });
+      });
+
+      describe('QUI-1413: la reserva se atiende como se hizo aunque la estación cambie su cobro', () => {
+        const openWithTerms = async (station: any, product: any, booking: any, terms: any, arrange?: () => void) => {
+          stub(station, product);
+          prisma.bookings.findFirst.mockResolvedValue(bookingRow(booking));
+          prisma.service_allocations.findFirst.mockResolvedValue({
+            ...allocationRow(115),
+            station_terms: { product_id: 10, duration_minutes: 60, rate_windows: [], ...terms },
+          });
+          prisma.service_sessions.findFirst.mockResolvedValue(null);
+          arrange?.();
+          return service.open({ booking_id: 7 } as any);
+        };
+        const free = { rental_pricing_mode: 'fixed_price', rules: { deposit_policy: 'none', rental_block_minutes: null, rental_block_price: null, rental_tax_category_id: null } };
+        const chargedProduct = { ...stationRateProduct, base_price: 50000 };
+
+        it('gratis → cobra: abre y no cobra el precio nuevo ni su impuesto', async () => {
+          await openWithTerms(STATION, chargedProduct, { quoted_amount: '0.00' }, free);
+          const [line] = itemsFor(200);
+          expect(Number(line.final_unit_price)).toBe(0);
+          expect(line.order_item_taxes).toBeUndefined();
+          expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ rental_block_minutes: null, rental_block_price: null });
+        });
+
+        it('anticipo consumible → cobra: abre con el anticipo recibido y sus reglas', async () => {
+          deposits.balanceOf.mockResolvedValue(balance(200000));
+          await openWithTerms(STATION, chargedProduct, { quoted_amount: '0.00' }, {
+            ...free,
+            rules: { ...free.rules, deposit_policy: 'required', deposit_amount: '200000', leftover_policy: 'minimum_spend' },
+          });
+          expect(Number(itemsFor(200)[0].final_unit_price)).toBe(0);
+          expect(sessionCreate.mock.calls[0][0].data).toMatchObject({ deposit_policy: 'required', leftover_policy: 'minimum_spend' });
+        });
+
+        describe('reserva de un servicio manual hecha antes de que la estación ofreciera el suyo', () => {
+          // It accepted 50 %; the station asks for the full payment since it was activated.
+          const halfPaid = (paid: number) => {
+            const payments = [{ amount: paid, withheld_amount: 0, state: 'succeeded' }];
+            return openWithTerms(
+              { ...STATION, booking_prepay_mode: 'full', booking_prepay_percent: null, booking_prepay_amount: null, deposit_policy: 'none' },
+              stationRateProduct,
+              { quoted_amount: '80000.00', order_id: 55 },
+              { manual_service: true, rental_pricing_mode: 'station_rate', rules: { booking_prepay_mode: 'partial', booking_prepay_percent: '50', booking_prepay_amount: null, rental_block_minutes: 30, rental_block_price: '20000' } },
+              () => {
+                prisma.orders.findFirst.mockResolvedValue({ state: 'created', payments });
+                tx.orders.findFirst.mockResolvedValueOnce(bookingOrder({ payments, grand_total: 80000 }));
+                orderLines([{ id: 1, order_id: 55, product_id: 10, service_line_kind: null, cancelled_at: null }]);
+              },
+            );
+          };
+
+          it('abono 50 % → pago completo: abre con los $40.000 que pagó; con menos no', async () => {
+            await expect(halfPaid(40000)).resolves.toMatchObject({ id: 30 });
+            await expect(halfPaid(30000)).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_021' });
+          });
+
+          it('un servicio de precio fijo sigue cobrando su precio y su impuesto del catálogo', async () => {
+            await openWithTerms(STATION, { ...RENTAL_PRODUCT, base_price: 50000 }, { quoted_amount: null }, { ...free, manual_service: true }, stationTax19Exclusive);
+            const [line] = itemsFor(200);
+            expect(Number(line.final_unit_price)).toBe(50000);
+            expect(line.order_item_taxes.create).toEqual([expect.objectContaining({ tax_rate_id: 5, is_inclusive: true })]);
+          });
+        });
+
+        it('cobra → gratis: cobra la cotización guardada con el impuesto con que se cotizó', async () => {
+          shippingTax.taxRowsForCategory.mockResolvedValue([{ tax_rate_id: 31, name: 'IVA 19%', rate: 0.19, tax_type: 'iva', is_inclusive: false }]);
+          await openWithTerms(
+            { ...STATION, rental_block_minutes: null, rental_block_price: null, rental_tax_category_id: null },
+            { ...RENTAL_PRODUCT, base_price: 0 },
+            { quoted_amount: '119000.00' },
+            { rental_pricing_mode: 'station_rate', rules: { rental_block_minutes: 30, rental_block_price: '25000', rental_tax_category_id: 8, rental_tax_is_inclusive: false } },
+          );
+          const [line] = itemsFor(200);
+          expect(Number(line.unit_price)).toBe(100000);
+          expect(Number(line.final_unit_price)).toBe(119000);
+          expect(shippingTax.taxRowsForCategory).toHaveBeenCalledWith(tx, { tax_category_id: 8, tax_is_inclusive: false, store_id: 1 });
+        });
       });
 
       it('H-2: un walk-in station_rate at_start lleva a la cuenta de la atención el precio por bloques más el IVA sumado de la estación', async () => {
@@ -3817,7 +3917,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         },
         order_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn() },
         service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-        service_allocations: { updateMany: jest.fn() },
+        service_allocations: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
         service_session_tokens: { updateMany: jest.fn() },
         service_budgets: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn() },
         service_progress_events: { create: jest.fn() },

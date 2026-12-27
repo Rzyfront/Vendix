@@ -39,6 +39,7 @@ describe('Reserva de invitado: el cliente se crea después de validar el horario
   function build(slotAvailable: boolean) {
     const prisma: any = {
       products: { findFirst: jest.fn().mockResolvedValue(product) },
+      service_stations: { findFirst: jest.fn().mockResolvedValue(null) },
       bookings: { create: jest.fn().mockResolvedValue({ id: 11 }) },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
@@ -103,6 +104,27 @@ describe('Reserva de invitado: el cliente se crea después de validar el horario
         prisma,
         expect.objectContaining({ storeId: 3, productId: 9, date: future, startTime: '10:00', endTime: '11:00' }),
       );
+      expect(createCustomer).not.toHaveBeenCalled();
+      expect(prisma.bookings.create).not.toHaveBeenCalled();
+      expect(coordinator.allocateBooking).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['la estación elegida', { station_id: 4 }, { id: 4 }],
+      ['alguna estación del servicio', {}, { service_station_services_station_fkey: { some: { product_id: 9 } } }],
+    ])('QUI-1413: si %s pide dinero para reservar, la reserva sin pago se rechaza sin escribir nada', async (_label, extra, scope) => {
+      const { service, prisma, coordinator } = buildStation();
+      prisma.service_stations.findFirst.mockResolvedValue({ id: 4 });
+      const createCustomer = jest.fn();
+
+      await expect(
+        service.create({ ...dto(), ...extra }, { storefrontDirect: true, createCustomer }),
+      ).rejects.toMatchObject({ errorCode: 'STATION_BOOKING_010' });
+
+      expect(prisma.service_stations.findFirst).toHaveBeenCalledWith({
+        where: expect.objectContaining({ store_id: 3, status: 'active', OR: expect.any(Array), ...scope }),
+        select: { id: true },
+      });
       expect(createCustomer).not.toHaveBeenCalled();
       expect(prisma.bookings.create).not.toHaveBeenCalled();
       expect(coordinator.allocateBooking).not.toHaveBeenCalled();

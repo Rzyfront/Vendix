@@ -15,6 +15,7 @@ import { FacebookSdkService } from '../channels/facebook-sdk.service';
 import type { MessagingChannels } from '../channels/messaging-channels/messaging-channels.interface';
 import { MessagingChannelsService } from '../channels/messaging-channels/messaging-channels.service';
 import { McpService } from '../mcp/mcp.service';
+import { type PaymentConnector, PaymentConnectorsService } from '../payments/payment-connectors.service';
 import { ConnectorsComponent } from './connectors.component';
 import { CONNECTORS, requestedConnector, whatsappConnectionState } from './connectors.list';
 
@@ -43,6 +44,7 @@ describe('Conectores (QUI-1384)', () => {
   let whatsappApi: jasmine.SpyObj<ChannelsService>;
   let messagingApi: jasmine.SpyObj<MessagingChannelsService>;
   let mcpApi: jasmine.SpyObj<McpService>;
+  let paymentsApi: jasmine.SpyObj<PaymentConnectorsService>;
   let allowed: string[];
   let owner: boolean;
 
@@ -65,6 +67,8 @@ describe('Conectores (QUI-1384)', () => {
       of({ platform_enabled: true, enabled: false, blocked: false, can_manage: true, changes_enabled: false, consent: { version: '1', text: '' } }),
     );
     mcpApi.connections.and.returnValue(of([]));
+    paymentsApi = jasmine.createSpyObj<PaymentConnectorsService>('PaymentConnectorsService', ['list']);
+    paymentsApi.list.and.returnValue(of([{ gateway: 'wompi', label: 'Wompi', status: 'connected' } as PaymentConnector]));
     TestBed.configureTestingModule({
       imports: [ConnectorsComponent],
       providers: [
@@ -74,6 +78,7 @@ describe('Conectores (QUI-1384)', () => {
         { provide: MessagingChannelsService, useValue: messagingApi },
         { provide: CurrencyFormatService, useValue: { currencyFormatStyle: () => 'comma_dot', currencyDecimals: () => 2 } },
         { provide: McpService, useValue: mcpApi },
+        { provide: PaymentConnectorsService, useValue: paymentsApi },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
         { provide: FacebookSdkService, useValue: {} },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']) },
@@ -159,11 +164,26 @@ describe('Conectores (QUI-1384)', () => {
     expect(messagingApi.list).not.toHaveBeenCalled();
   });
 
+  it('quien configura pagos abre las pasarelas; los demás ni las ven ni las piden (QUI-1405)', async () => {
+    const other = await mount('/?tipo=pagos');
+    expect(find(other, 'connector-pagos')).toBeNull();
+    expect(find(other, 'panel-pagos')).toBeNull();
+    expect(paymentsApi.list).not.toHaveBeenCalled();
+    TestBed.resetTestingModule();
+
+    allowed = ['store:payment_methods:manage'];
+    const f = await mount();
+    expect(find(f, 'connector-pagos').getAttribute('aria-current')).toBe('true');
+    expect(find(f, 'connector-pagos').textContent).toContain('Conectada');
+    expect(find(f, 'panel-pagos').textContent).toContain('Wompi');
+  });
+
   it('el dueño ve los canales de la tienda aunque su rol no traiga el permiso', async () => {
     allowed = [];
     owner = true;
     const f = await mount();
     expect(find(f, 'connector-whatsapp').getAttribute('aria-current')).toBe('true');
+    expect(find(f, 'connector-pagos')).not.toBeNull();
     expect(find(f, 'connector-ia')).toBeNull();
   });
 

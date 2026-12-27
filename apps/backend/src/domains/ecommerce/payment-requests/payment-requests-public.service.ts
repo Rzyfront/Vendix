@@ -14,6 +14,7 @@ import { StartWompiDto, SubmitTransferDto } from './dto/payment-requests-public.
 import { SniffedBinaryMime, sniffBinaryMime } from '@common/utils/file-signature.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from '../../store/reservations/booking-order-paid.util';
+import { withStationTerms } from '../../store/service-stations/booking-offer/booking-offer.util';
 import { bookingIdFromRentalPurpose } from '../../store/reservations/rental-prepay/rental-prepay.service';
 import {
   STATION_DEPOSIT_TERMS_SELECT,
@@ -224,13 +225,15 @@ export class PaymentRequestsPublicService {
     const allocation = await this.prisma.service_allocations.findFirst({
       where: { store_id: row.store_id, booking_id: deposit.booking_id },
       orderBy: { id: 'desc' },
-      select: { station: { select: { deposit_policy: true, ...STATION_DEPOSIT_TERMS_SELECT } } },
+      select: { station_terms: true, station: { select: { deposit_policy: true, ...STATION_DEPOSIT_TERMS_SELECT } } },
     });
     if (!allocation?.station) return null;
+    // QUI-1413: the customer reads the conditions the booking was made with, the same ones it is settled with.
+    const station = withStationTerms(allocation.station, allocation.station_terms);
     return {
       mode: 'consumable',
-      optional: allocation.station.deposit_policy !== 'required',
-      ...stationDepositTerms(allocation.station),
+      optional: station.deposit_policy !== 'required',
+      ...stationDepositTerms(station),
     };
   }
 

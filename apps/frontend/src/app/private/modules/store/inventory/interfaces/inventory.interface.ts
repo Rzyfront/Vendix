@@ -229,6 +229,8 @@ export interface PurchaseOrderItem {
    * Lo calcula el backend con la misma regla que rechaza la recepción.
    */
   receipt_uom_block?: string | null;
+  /** Unidades de existencias por cada una comprada (1 docena = 12). */
+  purchase_factor?: number;
   // Populated fields
   product?: {
     id: number;

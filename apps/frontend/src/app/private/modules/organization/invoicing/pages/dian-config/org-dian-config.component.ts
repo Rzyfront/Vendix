@@ -169,6 +169,20 @@ function nitDigits(value: unknown): string {
             <app-icon slot="icon" name="zap" [size]="16" />
             {{ activationLabel() }}
           </app-button>
+          @if (!requiresStoreSelector()) {
+            <app-button
+              size="sm"
+              variant="outline"
+              class="shrink-0"
+              [iconOnlyMobile]="true"
+              customClasses="min-h-11 !w-11 !px-0 md:!w-auto md:!px-3"
+              ariaLabel="Nómina electrónica"
+              (clicked)="goToPayrollActivation()"
+            >
+              <app-icon slot="icon" name="users" [size]="16" />
+              Nómina electrónica
+            </app-button>
+          }
           @if (!requiresStoreSelector() && !readOnly()) {
             <app-org-support-document-setup class="shrink-0" (closed)="loadData()" />
           }
@@ -319,6 +333,10 @@ export class OrgDianConfigComponent {
   readonly activationLabel = computed(() =>
     this.requiresStoreSelector() ? 'Activar en esta tienda' : 'Activar facturación electrónica',
   );
+
+  goToPayrollActivation(): void {
+    void this.router.navigate(['payroll'], { relativeTo: this.route });
+  }
 
   goToActivation(): void {
     if (!this.requiresStoreSelector()) {

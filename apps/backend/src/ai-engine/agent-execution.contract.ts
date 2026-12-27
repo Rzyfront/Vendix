@@ -8,6 +8,8 @@ import type {
   AgentExecutionSummary,
   ToolExecutionReceipt,
 } from './tools/interfaces/tool.interface';
+import { givenArg } from './tools/tool-args.validator';
+import { stableJson } from './tools/tool-catalog';
 import {
   normalizeToolResult,
   toolReceipt,
@@ -312,6 +314,64 @@ function terminalNextAction(
     : 'Puedo continuar con el siguiente paso o verificar el estado actual del registro.';
 }
 
+/** What was asked to a tool, to tell a retry from another question. */
+interface AskedCall {
+  name: string;
+  arguments?: Record<string, any>;
+  /** Fields the schema rejected before running. */
+  rejected_fields?: string[];
+  receipt: ToolExecutionReceipt;
+}
+
+const FAILED_CALL = ['recoverable_error', 'blocked', 'unknown_effect'];
+/** A script is known by its purpose: fixing its source is still a retry. */
+const SCRIPT_FIELDS = ['source_hash', 'tools', 'title'];
+
+/**
+ * True when `later` is `failed` tried again: the same question, or the same one
+ * with only the rejected fields corrected. The sales report failing is not
+ * solved by the inventory one coming out, though both are `get_report`.
+ */
+function isRetryOf(failed: AskedCall, later: AskedCall): boolean {
+  if (failed.name !== later.name) return false;
+  // Unreadable arguments: it never ran and there is nothing to compare.
+  if (!failed.arguments) return true;
+  if (!later.arguments) return false;
+  const before = failed.arguments;
+  const after = later.arguments;
+  const corrected = [
+    ...(failed.rejected_fields ?? []),
+    ...(before.source_omitted === true ? SCRIPT_FIELDS : []),
+  ];
+  return [...new Set([...Object.keys(before), ...Object.keys(after)])].every(
+    (field) => {
+      if (corrected.includes(field)) return true;
+      if (!givenArg(before[field]))
+        return (
+          !givenArg(after[field]) ||
+          failed.receipt.error_code === 'INVALID_ARGS'
+        );
+      return stableJson(before[field]) === stableJson(after[field]);
+    },
+  );
+}
+
+/** Some call ended in error and nothing after it solved that same question. */
+function hasUnresolvedFailure(calls: AskedCall[]): boolean {
+  return calls.some(
+    (call, index) =>
+      FAILED_CALL.includes(call.receipt.status) &&
+      !notExecuted(call.receipt) &&
+      // A made-up name is corrected by the model with a real tool.
+      call.receipt.error_code !== TOOL_NOT_ALLOWED_CODE &&
+      !calls
+        .slice(index + 1)
+        .some(
+          (later) => later.receipt.status === 'ok' && isRetryOf(call, later),
+        ),
+  );
+}
+
 /** Decorates the ONE shared sync/SSE loop. No extra inference, verifier or engine. */
 export async function* withExecutionContract(
   source: AsyncGenerator<AIStreamChunk, AgentResult>,
@@ -326,6 +386,9 @@ export async function* withExecutionContract(
 ): AsyncGenerator<AIStreamChunk, AgentResult> {
   const receipts = new Map<string, ToolExecutionReceipt>();
   const all: ToolExecutionReceipt[] = [];
+  const calls: AskedCall[] = [];
+  /** Arguments of the calls still waiting for their result, by call id. */
+  const asking = new Map<string, Record<string, any> | undefined>();
   let text = '';
   let done: AIStreamChunk | undefined;
   let terminalError: AIStreamChunk | undefined;
@@ -345,7 +408,10 @@ export async function* withExecutionContract(
     let step = await source.next();
     while (!step.done) {
       const chunk = step.value;
+      if (chunk.type === 'tool_call' && chunk.tool)
+        asking.set(chunk.tool.id, chunk.tool.arguments);
       if (chunk.type === 'tool_result' && chunk.tool) {
+        const { asked, ...tool } = chunk.tool;
         const execution =
           chunk.tool.execution ??
           toolReceipt(
@@ -355,10 +421,18 @@ export async function* withExecutionContract(
           );
         receipts.set(chunk.tool.name, execution);
         all.push(execution);
+        calls.push({
+          name: tool.name,
+          arguments: asked?.arguments ?? asking.get(tool.id),
+          rejected_fields: asked?.rejected_fields,
+          receipt: execution,
+        });
+        // Some providers reuse call ids from one round to the next.
+        asking.delete(tool.id);
         step = yield* relay({
           ...chunk,
           tool: {
-            ...chunk.tool,
+            ...tool,
             summary: userToolSummary(execution, chunk.tool.summary),
             execution,
             failed:
@@ -388,6 +462,7 @@ export async function* withExecutionContract(
     const criticalName = [...receipts.entries()].find(
       ([, r]) => r === critical,
     )?.[0];
+    const toolFailed = hasUnresolvedFailure(calls);
     const card = !!(result.pending_confirmation || result.pending_plan);
     const pendingWithoutCard =
       critical?.status === 'pending_confirmation' && !card;
@@ -477,7 +552,12 @@ export async function* withExecutionContract(
       yield { ...terminalError, execution };
     if (!result.aborted && !result.degenerate)
       yield { ...(done ?? { type: 'done' as const }), execution };
-    return { ...result, content, execution };
+    return {
+      ...result,
+      content,
+      execution,
+      ...(toolFailed ? { tool_failed: true } : {}),
+    };
   } catch (error) {
     // Preserve guard/HTTP semantics. The API boundary remains responsible for
     // transport errors; no permission failure becomes a successful HTTP result.

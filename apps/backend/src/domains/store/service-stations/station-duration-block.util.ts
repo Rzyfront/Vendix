@@ -75,10 +75,17 @@ export async function assertStationFitsLinkedServices(
   prisma: LinkReader,
   storeId: number,
   station: { id: number; name: string; rental_block_minutes: number | null },
+  /** QUI-1413: the station's own service follows the block, so it never blocks the change. */
+  ownProductId?: number | null,
 ): Promise<void> {
   if (!station.rental_block_minutes) return;
   const links = await prisma.service_station_services.findMany({
-    where: { store_id: storeId, station_id: station.id, product: { rental_pricing_mode: STATION_RATE } },
+    where: {
+      store_id: storeId,
+      station_id: station.id,
+      ...(ownProductId ? { product_id: { not: ownProductId } } : {}),
+      product: { rental_pricing_mode: STATION_RATE },
+    },
     select: { product: { select: { service_duration_minutes: true, rental_pricing_mode: true } } },
   });
   for (const link of links ?? []) {

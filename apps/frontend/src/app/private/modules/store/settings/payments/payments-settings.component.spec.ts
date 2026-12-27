@@ -1,8 +1,10 @@
 import { signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 
+import { MenuFilterService } from '../../../../../core/services/menu-filter.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import {
   DialogService,
@@ -10,13 +12,15 @@ import {
   ToastService,
 } from '../../../../../shared/components/index';
 import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
+import { type PaymentConnector, PaymentConnectorsService } from '../../integrations/payments/payment-connectors.service';
 import { CombinedPaymentMethod } from './interfaces/payment-methods.interface';
 import { PaymentsSettingsComponent } from './payments-settings.component';
 import { PaymentMethodsService } from './services/payment-methods.service';
 
 const CASH = { id: 1, display_name: 'Efectivo', type: 'cash', provider: 'internal', is_active: true, requires_config: false, config_schema: null };
-const WOMPI = {
-  id: 2, display_name: 'Wompi', type: 'wompi', provider: 'wompi', is_active: true, requires_config: true,
+const WOMPI = { id: 4, display_name: 'Wompi', type: 'wompi', provider: 'wompi', is_active: true, requires_config: true, is_gateway: true, config_schema: {} };
+const STRIPE = {
+  id: 2, display_name: 'Stripe', type: 'card', provider: 'stripe', is_active: true, requires_config: true,
   config_schema: {
     required: ['public_key', 'private_key'],
     properties: { public_key: { type: 'string' }, private_key: { type: 'string' } },
@@ -31,9 +35,12 @@ describe('PaymentsSettingsComponent · activar desde la tabla', () => {
   let api: jasmine.SpyObj<PaymentMethodsService>;
   let dialog: jasmine.SpyObj<DialogService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let connectors: jasmine.SpyObj<PaymentConnectorsService>;
+  let router: jasmine.SpyObj<Router>;
+  let connectorsVisible = true;
   const allowed = signal(true);
 
-  function setup(store: unknown[] = [], available: unknown[] = [CASH, WOMPI, BANK]): void {
+  function setup(store: unknown[] = [], available: unknown[] = [CASH, STRIPE, BANK, WOMPI]): void {
     allowed.set(true);
     api = jasmine.createSpyObj<PaymentMethodsService>('PaymentMethodsService', [
       'getStorePaymentMethods', 'getAvailablePaymentMethods', 'getPaymentMethodStats',
@@ -43,6 +50,10 @@ describe('PaymentsSettingsComponent · activar desde la tabla', () => {
     api.getAvailablePaymentMethods.and.returnValue(of(available) as never);
     api.getPaymentMethodStats.and.returnValue(of({}) as never);
     api.enablePaymentMethod.and.returnValue(of({}) as never);
+    api.enableStorePaymentMethod.and.returnValue(of({}) as never);
+    connectors = jasmine.createSpyObj<PaymentConnectorsService>('PaymentConnectorsService', ['list']);
+    connectors.list.and.returnValue(of([{ gateway: 'wompi', label: 'Wompi' } as PaymentConnector]));
+    router = jasmine.createSpyObj<Router>('Router', ['navigate']);
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirmChoice']);
     dialog.confirmChoice.and.resolveTo('confirm');
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
@@ -53,6 +64,9 @@ describe('PaymentsSettingsComponent · activar desde la tabla', () => {
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: toast },
         { provide: ImageUploadService, useValue: {} },
+        { provide: PaymentConnectorsService, useValue: connectors },
+        { provide: Router, useValue: router },
+        { provide: MenuFilterService, useValue: { diagnoseModule: () => ({ visible: connectorsVisible }) } },
         { provide: HttpClient, useValue: { get: () => of({ data: [] }) } },
         { provide: AuthFacade, useValue: { isOwner: () => false, hasPermission: () => allowed() } },
       ],
@@ -131,7 +145,7 @@ describe('PaymentsSettingsComponent · activar desde la tabla', () => {
     expect(component.enabling_method_id()).toBeNull();
   });
 
-  for (const name of ['Wompi', 'Transferencia']) {
+  for (const name of ['Stripe', 'Transferencia']) {
     it(`${name} abre su formulario y no se activa hasta guardar`, () => {
       setup();
       activate(row(name));
@@ -144,11 +158,11 @@ describe('PaymentsSettingsComponent · activar desde la tabla', () => {
 
   it('«Config. Requerida» abre su formulario, sin los secretos enmascarados, y al guardar queda activo', async () => {
     setup([{
-      id: 20, display_name: 'Wompi', state: 'requires_configuration', system_payment_method_id: 2,
-      system_payment_method: WOMPI, custom_config: { public_key: 'pub_test_1', private_key: '****abcd' },
+      id: 20, display_name: 'Stripe', state: 'requires_configuration', system_payment_method_id: 2,
+      system_payment_method: STRIPE, custom_config: { public_key: 'pub_test_1', private_key: '****abcd' },
     }]);
-    expect(labels(row('Wompi'))).toEqual(['Activar', 'Editar']);
-    activate(row('Wompi'));
+    expect(labels(row('Stripe'))).toEqual(['Activar', 'Editar']);
+    activate(row('Stripe'));
     expect(component.config_form.value).toEqual({ public_key: 'pub_test_1', private_key: '' });
 
     component.config_form.patchValue({ private_key: 'prv_test_1' });
@@ -157,8 +171,74 @@ describe('PaymentsSettingsComponent · activar desde la tabla', () => {
     await fixture.whenStable();
     expect(api.enableStorePaymentMethod).not.toHaveBeenCalled();
     expect(api.enablePaymentMethod).toHaveBeenCalledOnceWith(2 as never, {
-      display_name: 'Wompi',
+      display_name: 'Stripe',
       custom_config: { public_key: 'pub_test_1', private_key: 'prv_test_1' },
+    });
+  });
+
+  // QUI-1405: Wompi se conecta en Conectores; aquí solo se activa.
+  describe('pasarelas', () => {
+    const wompiRow = (state: string, gateway_connected: boolean) => [{
+      id: 40, display_name: 'Wompi', state, system_payment_method_id: 4, system_payment_method: WOMPI, gateway_connected,
+    }];
+    const goesToConnectors = () =>
+      expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/integrations/connectors'], { queryParams: { tipo: 'pagos' } });
+
+    beforeEach(() => (connectorsVisible = true));
+
+    it('sin conectar lleva a Conectores y no pide llaves aquí', () => {
+      setup();
+      activate(row('Wompi'));
+      goesToConnectors();
+      expect(component.show_config_modal()).toBeFalse();
+      expect(api.enablePaymentMethod).not.toHaveBeenCalled();
+    });
+
+    for (const state of ['requires_configuration', 'disabled']) {
+      it(`agregada sin conexión (${state}) también lleva a Conectores`, () => {
+        setup(wompiRow(state, false));
+        activate(row('Wompi'));
+        goesToConnectors();
+        expect(api.enableStorePaymentMethod).not.toHaveBeenCalled();
+      });
+
+      it(`conectada y apagada (${state}) se activa de una vez`, () => {
+        setup(wompiRow(state, true));
+        activate(row('Wompi'));
+        expect(api.enableStorePaymentMethod).toHaveBeenCalledOnceWith(40 as never);
+        expect(router.navigate).not.toHaveBeenCalled();
+      });
+    }
+
+    it('dos toques seguidos la activan una sola vez y, si falla, se puede reintentar', () => {
+      setup(wompiRow('disabled', true));
+      const pending = new Subject<never>();
+      api.enableStorePaymentMethod.and.returnValue(pending);
+      activate(row('Wompi'));
+      activate(row('Wompi'));
+      expect(api.enableStorePaymentMethod).toHaveBeenCalledTimes(1);
+      expect(visible(row('Wompi'))[0].disabled?.(row('Wompi'))).toBeTrue();
+      pending.error(new Error('Sin conexión'));
+      expect(component.enabling_method_id()).toBeNull();
+    });
+
+    it('si la persona no puede abrir Conectores, la conecta aquí mismo', () => {
+      connectorsVisible = false;
+      setup();
+      activate(row('Wompi'));
+      expect(router.navigate).not.toHaveBeenCalled();
+      expect(component.gateway()?.gateway).toBe('wompi');
+      expect(component.show_gateway_modal()).toBeTrue();
+    });
+
+    it('«Editar» abre la misma ventana, solo para quien configura pagos', () => {
+      setup(wompiRow('enabled', true));
+      expect(labels(row('Wompi'))).toEqual(['Desactivar', 'Editar']);
+      visible(row('Wompi'))[1].action(row('Wompi'));
+      expect(component.show_gateway_modal()).toBeTrue();
+      expect(component.show_config_modal()).toBeFalse();
+      allowed.set(false);
+      expect(labels(row('Wompi'))).toEqual([]);
     });
   });
 });

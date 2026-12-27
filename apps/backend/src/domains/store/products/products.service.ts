@@ -43,6 +43,7 @@ import {
   resolveVariantEffectivePrice,
   extractTypedRates,
 } from '../taxes/utils/final-price.util';
+import { assertNotStationProduct } from '../service-stations/booking-offer/station-product-lock.util';
 import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import {
@@ -374,6 +375,8 @@ export interface RemoveProductOptions {
    * una misma confirmación.
    */
   batch_id?: string;
+  /** QUI-1413: a station undoes the service it had just created. */
+  from_station?: boolean;
 }
 
 
@@ -4429,6 +4432,16 @@ export class ProductsService {
       return this.throwProductMissing(id);
     }
 
+    // QUI-1413: el servicio de reserva de una estación se edita desde ella. Solo se
+    // consulta si el servicio usa estación: cualquier otro producto no paga la lectura.
+    const bookingStations = product.requires_station
+      ? await this.prisma.service_stations.findMany({
+          where: { booking_product_id: id },
+          select: { id: true, name: true },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+
     // Calcular stock totals dinámicamente.
     // Si el producto tiene variantes, sumar solo filas de variantes (excluir base)
     // para evitar contar stock base huérfano dos veces.
@@ -4500,6 +4513,7 @@ export class ProductsService {
       // QUI-1278 — el formulario lee «Entrega por KDS» de este mapeo.
       kds_delivery: product.kds_delivery ?? null,
       lodging_unit_type: product.lodging_unit_type ?? null,
+      booking_stations: bookingStations,
       // UoM (Modelo B): el form de edición y el panel de inventario los leen
       // de ESTE mapeo. Sin exponerlos aquí, el detalle del producto pierde la
       // capacidad por unidad y el panel muestra el total crudo en vez de
@@ -5244,6 +5258,8 @@ export class ProductsService {
       skip_embedding_event?: boolean;
       /** Hotelería edits its own "Noche – {type}" product (H0.2). */
       from_lodging?: boolean;
+      /** QUI-1413: a station keeps its own booking service up to date. */
+      from_station?: boolean;
       /**
        * Optimistic guard (bulk relative price adjustments, QUI-754): the
        * values the caller based its write on. Checked atomically inside the
@@ -5289,6 +5305,9 @@ export class ProductsService {
       if (!existingProduct) {
         // QUI-1097: un archivado (eliminado) no se edita ni se reactiva.
         return await this.throwProductMissing(id);
+      }
+      if (!options?.from_station) {
+        await assertNotStationProduct(this.prisma, existingProduct);
       }
 
       // QUI-1097: archivar solo por `remove()` (baja de inventario, reservas y
@@ -6669,6 +6688,7 @@ export class ProductsService {
       throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
     }
     await this.assertNotLodgingNightProduct(id);
+    await assertNotStationProduct(this.prisma, existingProduct);
 
     return await this.prisma.products.update({
       where: { id },
@@ -6729,6 +6749,7 @@ export class ProductsService {
         cost_price: true,
         stock_quantity: true,
         track_inventory: true,
+        requires_station: true,
       },
     });
 
@@ -7048,6 +7069,9 @@ export class ProductsService {
       const product = await this.loadProductForArchive(id);
 
       await this.assertNotLodgingNightProduct(id);
+      if (!options.from_station) {
+        await assertNotStationProduct(this.prisma, product);
+      }
       await this.assertNoActiveReservationsForArchive(id);
 
       const plan = await this.buildArchiveWriteOffPlan(product);
@@ -7365,12 +7389,13 @@ export class ProductsService {
           id: productId,
           state: ProductState.ACTIVE,
         },
-        select: { id: true },
+        select: { id: true, requires_station: true },
       });
 
       if (!product) {
         throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
       }
+      await assertNotStationProduct(tx, product);
 
       // Serializa altas concurrentes sobre el mismo producto
       await tx.$queryRaw`SELECT id FROM products WHERE id = ${productId} FOR UPDATE`;
@@ -7405,13 +7430,14 @@ export class ProductsService {
     const existingImage = await this.prisma.product_images.findFirst({
       where: { id: imageId },
       include: {
-        products: { select: { store_id: true } },
+        products: { select: { id: true, store_id: true, requires_station: true } },
       },
     });
 
     if (!existingImage) {
       throw new VendixHttpException(ErrorCodes.PROD_FIND_001);
     }
+    await assertNotStationProduct(this.prisma, existingImage.products);
 
     // Limpiar referencia en variantes que usen esta imagen
     await this.prisma.product_variants.updateMany({
@@ -7509,7 +7535,9 @@ export class ProductsService {
           where: { id: variantId, product_id: productId },
           select: {
             id: true,
-            products: { select: { state: true, store_id: true } },
+            products: {
+              select: { id: true, state: true, store_id: true, requires_station: true },
+            },
           },
         });
         if (!scoped) {
@@ -7518,6 +7546,7 @@ export class ProductsService {
             'Variante no encontrada en este producto.',
           );
         }
+        await assertNotStationProduct(tx, scoped.products);
         productStoreId = scoped.products?.store_id;
 
         if (

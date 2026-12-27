@@ -19,6 +19,7 @@ import { AgentStatusService, AgentStatusView } from './agent-status.service';
 import { AgentUsageMetersComponent } from './agent-usage-meters.component';
 import { PanelVoicePreferencesService } from '../../../../../core/services/panel-voice-preferences.service';
 import { PanelVoiceTestService } from '../../../../../core/services/panel-voice-test.service';
+import { VexAvatarPreferencesComponent } from './vex-avatar-preferences.component';
 import { VexWhatsappComponent } from './vex-whatsapp.component';
 import { VoiceModeSelectorComponent } from '../../../../../shared/components/voice-mode-selector/voice-mode-selector.component';
 
@@ -47,6 +48,7 @@ type VexSwitch = 'enabled' | 'floating_avatar';
     IconComponent,
     AgentUsageMetersComponent,
     VoiceModeSelectorComponent,
+    VexAvatarPreferencesComponent,
     VexWhatsappComponent,
   ],
   template: `
@@ -171,6 +173,10 @@ type VexSwitch = 'enabled' | 'floating_avatar';
           </div>
         </div>
       </div>
+
+      @if (enabled()) {
+        <app-vex-avatar-preferences />
+      }
 
       <app-vex-whatsapp [vexOn]="enabled()" />
 
