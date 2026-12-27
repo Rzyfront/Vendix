@@ -41,6 +41,10 @@ import {
   dianEnvironmentLabel,
   isDianEnvironment,
 } from '../dian-environment.constants';
+import {
+  isFiscalDocumentType,
+  requirementsFor,
+} from '../fiscal-document-requirements';
 import { formatDateOnlyUTC } from '../../../utils/date.util';
 import { isHabilitationNumbering } from '../../../utils/habilitation-numbering.util';
 import { panelHour } from '../../../../shared/utils/panel-reading.util';
@@ -61,6 +65,7 @@ const DIFFERENCE_LABELS: Readonly<Record<string, string>> = {
   valid_to: 'Vigencia hasta',
   resolution_date: 'Fecha de la resolución',
   technical_key: 'Clave técnica',
+  document_type: 'Tipo de documento',
 };
 
 /** Campos que se presentan como fecha y no como texto plano. */
@@ -126,13 +131,18 @@ type HeaderSelectionState = 'none' | 'some' | 'all';
  * lo que sigue igual. Lo mismo con los campos que el backend no pudo escribir:
  * una resolución que ya numeró tiene campos inmutables.
  *
- * ## Producción manda, habilitación se marca a mano
+ * ## Nada viene marcado, y cada numeración dice qué documento es
+ *
+ * La DIAN devuelve todas las numeraciones del NIT, también las de otro tipo de
+ * documento o las que ya usa otra cuenta (QUI-1429). La persona elige; las que
+ * no son de esta configuración no tienen casilla y dicen por qué.
+ *
+ * ## Habilitación se distingue
  *
  * `invoice_resolutions` NO guarda el entorno: una vez escrita, nada en la base
  * distingue una resolución de pruebas de una real, y la pantalla de crear
  * factura podría ofrecerla. El banner de entorno y el distintivo por fila son la
- * única señal que existe en toda la interfaz, y por eso una fila de habilitación
- * nunca viene preseleccionada aunque difiera.
+ * única señal que existe en toda la interfaz.
  *
  * ## Lo que la DIAN no reporta no se borra
  *
@@ -672,8 +682,8 @@ type HeaderSelectionState = 'none' | 'some' | 'all';
                       [size]="12"
                       class="shrink-0 mt-0.5"
                     ></app-icon>
-                    Vienen marcadas las de producción que difieren o no están
-                    registradas aquí. Puedes marcar y desmarcar las que quieras.
+                    Ninguna viene marcada: elige solo las que va a usar esta
+                    cuenta.
                   </span>
                 </div>
               }
@@ -725,6 +735,11 @@ type HeaderSelectionState = 'none' | 'some' | 'all';
                             Producción
                           </app-badge>
                         }
+                        @if (documentTypeLabel(range.document_type); as type) {
+                          <app-badge variant="neutral" badgeStyle="outline" size="xs">
+                            {{ type }}
+                          </app-badge>
+                        }
                         <app-badge [variant]="statusVariant(range)" size="xs">
                           {{ statusLabel(range) }}
                         </app-badge>
@@ -761,9 +776,22 @@ type HeaderSelectionState = 'none' | 'some' | 'all';
                       <span>
                         Numeración de habilitación: la DIAN la reparte igual a
                         todo contribuyente, con la misma clave técnica para todos.
-                        No sirve para facturar de verdad. No viene marcada:
-                        márcala sólo si de verdad quieres guardarla.
+                        No sirve para facturar de verdad. Márcala sólo si de
+                        verdad quieres guardarla.
                       </span>
+                    </p>
+                  }
+
+                  @if (elsewhereText(range); as message) {
+                    <p
+                      class="text-[11px] leading-relaxed text-[var(--color-warning)] flex items-start gap-1.5"
+                    >
+                      <app-icon
+                        name="alert-triangle"
+                        [size]="12"
+                        class="shrink-0 mt-0.5"
+                      ></app-icon>
+                      <span>{{ message }}</span>
                     </p>
                   }
 
@@ -829,7 +857,7 @@ type HeaderSelectionState = 'none' | 'some' | 'all';
 
                   @if (canApply() && !isSelectable(range)) {
                     <p class="text-[11px] text-[var(--color-text-secondary)]">
-                      {{ isArchived(range) ? archivedSelectionReason : blockedSelectionReason }}
+                      {{ selectionBlockedReason(range) }}
                     </p>
                   }
                 </div>
@@ -940,10 +968,6 @@ export class DianNumberingRangePanelComponent {
   /** Expuesto al template para no repetir el literal del campo opaco. */
   readonly opaqueField = OPAQUE_FIELD;
 
-  /**
-   * Única razón por la que una fila queda sin casilla teniendo permiso: sin
-   * prefijo o sin número de resolución el POST no puede apuntar a nada.
-   */
   readonly archivedSelectionReason =
     'La resolución guardada está archivada (solo lectura): no se puede sincronizar sobre ella.';
 
@@ -1142,7 +1166,7 @@ export class DianNumberingRangePanelComponent {
   readonly selectableRanges = computed<DianNumberingRange[]>(() => {
     if (!this.canApply()) return [];
     return (this.result()?.ranges ?? []).filter((range) =>
-      this.hasIdentity(range),
+      this.isSelectable(range),
     );
   });
 
@@ -1242,10 +1266,9 @@ export class DianNumberingRangePanelComponent {
             ranges,
             local_only: payload.local_only ?? [],
           });
-          // La preselección se recalcula en CADA respuesta, no sólo en la
-          // primera: tras sincronizar se vuelve a consultar, y arrastrar la
-          // selección vieja dejaría marcadas filas que ya quedaron al día.
-          this.selectedKeys.set(this.defaultSelection(ranges));
+          // Cada respuesta empieza sin nada marcado: elige la persona
+          // (QUI-1429), y lo marcado antes era sobre otra lista.
+          this.selectedKeys.set(new Set<string>());
         },
         error: (error: unknown) => {
           this.querying.set(false);
@@ -1256,28 +1279,6 @@ export class DianNumberingRangePanelComponent {
 
   // ── Selección ───────────────────────────────────────────
 
-  /**
-   * Lo que viene marcado de fábrica: producción que difiere o que no está
-   * registrada aquí. Es la acción que se quiere casi siempre.
-   *
-   * Habilitación NUNCA entra sola aunque difiera. Escribirla es guardar en
-   * `invoice_resolutions` —que no tiene columna de entorno— un rango de pruebas
-   * indistinguible de uno real, y eso tiene que ser una decisión de alguien.
-   */
-  private defaultSelection(ranges: DianNumberingRange[]): ReadonlySet<string> {
-    const keys = new Set<string>();
-    if (!this.canApply()) return keys;
-    for (const range of ranges) {
-      if (!this.hasIdentity(range)) continue;
-      if (this.isHabilitation(range)) continue;
-      if (this.isArchived(range)) continue;
-      if (range.status !== 'differs' && range.status !== 'missing_local') continue;
-      if (keys.size >= DIAN_NUMBERING_RANGE_APPLY_MAX) break;
-      keys.add(this.rowKey(range));
-    }
-    return keys;
-  }
-
   isRowSelected(range: DianNumberingRange): boolean {
     return this.selectedKeys().has(this.rowKey(range));
   }
@@ -1285,10 +1286,45 @@ export class DianNumberingRangePanelComponent {
   /**
    * Se puede marcar cualquier fila con identidad, `in_sync` incluida: reaplicar
    * una que ya coincide es inocuo y a veces es justo lo que el comerciante
-   * quiere para asegurarse. Lo que no hace es venir marcada.
+   * quiere para asegurarse. Las de otro tipo de documento no: el backend dice
+   * desde dónde se sincronizan.
    */
   isSelectable(range: DianNumberingRange): boolean {
-    return this.canApply() && this.hasIdentity(range) && !this.isArchived(range);
+    return (
+      this.canApply() &&
+      this.hasIdentity(range) &&
+      !this.isArchived(range) &&
+      !range.blocked_reason
+    );
+  }
+
+  /** Por qué una fila no tiene casilla. */
+  selectionBlockedReason(range: DianNumberingRange): string {
+    if (this.isArchived(range)) return this.archivedSelectionReason;
+    if (!this.hasIdentity(range)) return this.blockedSelectionReason;
+    return range.blocked_reason ?? '';
+  }
+
+  documentTypeLabel(type: string | null | undefined): string | null {
+    return isFiscalDocumentType(type) ? requirementsFor(type).label : null;
+  }
+
+  /** Aviso de que otra cuenta con el mismo NIT ya registró este prefijo. */
+  elsewhereText(range: DianNumberingRange): string | null {
+    const elsewhere = range.registered_elsewhere;
+    if (!elsewhere) return null;
+    const ranges = elsewhere.ranges
+      .map((row) => {
+        const type = this.documentTypeLabel(row.document_type);
+        return `${row.from}–${row.to}${type ? ` (${type})` : ''}`;
+      })
+      .join(', ');
+    return (
+      `El prefijo ${range.prefix} ya está registrado con este mismo NIT en otra cuenta de Vendix: ${ranges}. ` +
+      (elsewhere.blocks_sync
+        ? 'Como los números se cruzan, no se podrá registrar aquí: dos cuentas repetirían consecutivos ante la DIAN.'
+        : 'Confirma que esta cuenta es la que debe usarlo antes de sincronizar.')
+    );
   }
 
   /** La fila local está archivada: es solo lectura, no se aplica nada sobre ella. */
@@ -1593,6 +1629,7 @@ export class DianNumberingRangePanelComponent {
           ? `actualiza la guardada ${range.local.prefix}${range.local.range_from}–${range.local.range_to}`
           : 'se registra como resolución nueva en Vendix';
         const flag = this.isHabilitation(range) ? ' — PRUEBAS' : '';
+        const type = this.documentTypeLabel(range.document_type);
         return (
           '• <strong>' +
           this.escapeHtml(range.prefix ?? '') +
@@ -1600,6 +1637,7 @@ export class DianNumberingRangePanelComponent {
           this.escapeHtml(range.resolution_number ?? '') +
           ' → ' +
           this.escapeHtml(target) +
+          (type ? ' como <strong>' + this.escapeHtml(type) + '</strong>' : '') +
           this.escapeHtml(flag)
         );
       })
@@ -1627,11 +1665,28 @@ export class DianNumberingRangePanelComponent {
         '. No sirve para facturar de verdad, y una vez guardada nada en Vendix la distingue de una resolución real.'
       : '';
 
+    const elsewhereWarning = batch
+      .map((range) => this.elsewhereText(range))
+      .filter((message): message is string => !!message)
+      .map(
+        (message) =>
+          '<br><br><strong>ATENCIÓN:</strong> ' + this.escapeHtml(message),
+      )
+      .join('');
+
     const environmentLabel = this.environmentLabel();
     const environmentNote = environmentLabel
       ? ' Se traerá la que tiene registrada en <strong>' +
         this.escapeHtml(environmentLabel) +
         '</strong>, que es el ambiente al que se consultó.'
+      : '';
+    // Solo la factura de venta tiene clave técnica: un lote de documento soporte
+    // no sobrescribe ninguna.
+    const technicalKeyNote = batch.some(
+      (range) => range.technical_key_shape !== null,
+    )
+      ? '<br><br>En cada una se sobrescribirá la clave técnica guardada con la que la DIAN tiene ligada a esa resolución: es justo el dato con el que la DIAN recalcula el CUFE.' +
+        environmentNote
       : '';
     const configLabel = this.configEnvironmentLabel();
     const crossEnvironmentWarning = this.environmentDiffersFromConfig()
@@ -1644,10 +1699,10 @@ export class DianNumberingRangePanelComponent {
       header +
       '<br>' +
       lines +
-      '<br><br>En cada una se sobrescribirá la clave técnica guardada con la que la DIAN tiene ligada a esa resolución: es justo el dato con el que la DIAN recalcula el CUFE.' +
-      environmentNote +
+      technicalKeyNote +
       crossEnvironmentWarning +
       habilitationWarning +
+      elsewhereWarning +
       '<br><br>El backend decide qué campos son escribibles: los que la resolución ya consumió quedan como están y se te dirá cuáles fueron. Nada se emite ni se numera con esta acción.'
     );
   }
@@ -1668,6 +1723,9 @@ export class DianNumberingRangePanelComponent {
   private presentValue(field: string, raw: unknown): string {
     if (raw === null || raw === undefined || raw === '') return '—';
     if (DATE_FIELDS.includes(field)) return this.formatDate(String(raw));
+    if (field === 'document_type') {
+      return this.documentTypeLabel(String(raw)) ?? String(raw);
+    }
     return String(raw);
   }
 
