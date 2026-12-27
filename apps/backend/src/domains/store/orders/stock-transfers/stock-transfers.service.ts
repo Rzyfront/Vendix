@@ -60,7 +60,7 @@ import {
   endedPartiallyReceived,
   transferExitCosts,
   transferExitReason,
-  transferReceivedCost,
+  transferCostForAccounting,
   transferUnitCost,
 } from './transfer-cost';
 import { DispatchTransferDto } from './dto/transfer-advanced.dto';
@@ -621,7 +621,7 @@ export class StockTransfersService {
       to_store_id: result.to_location?.store_id ?? undefined,
       from_location_id: result.from_location_id,
       to_location_id: result.to_location_id,
-      total_cost: await transferReceivedCost(this.prisma, result),
+      total_cost: await transferCostForAccounting(this.prisma, result, this.logger),
       user_id: RequestContextService.getUserId(),
     });
 
@@ -1532,7 +1532,7 @@ export class StockTransfersService {
         to_store_id: outcome.transfer.to_location?.store_id ?? undefined,
         from_location_id: outcome.transfer.from_location_id,
         to_location_id: outcome.transfer.to_location_id,
-        total_cost: await transferReceivedCost(this.prisma, outcome.transfer),
+        total_cost: await transferCostForAccounting(this.prisma, outcome.transfer, this.logger),
         user_id: RequestContextService.getUserId(),
       });
     }
@@ -1810,7 +1810,7 @@ export class StockTransfersService {
       to_store_id: transfer.to_location?.store_id ?? undefined,
       from_location_id: transfer.from_location_id,
       to_location_id: transfer.to_location_id,
-      total_cost: await transferReceivedCost(this.prisma, transfer),
+      total_cost: await transferCostForAccounting(this.prisma, transfer, this.logger),
       user_id: RequestContextService.getUserId(),
     });
   }

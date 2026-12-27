@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -49,7 +50,7 @@ import {
   endedPartiallyReceived,
   transferExitCosts,
   transferExitReason,
-  transferReceivedCost,
+  transferCostForAccounting,
   transferUnitCost,
 } from '../../../store/orders/stock-transfers/transfer-cost';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
@@ -155,6 +156,8 @@ const TRANSFER_RESPONSE_INCLUDE = {
  */
 @Injectable()
 export class OrgTransfersService {
+  private readonly logger = new Logger(OrgTransfersService.name);
+
   /**
    * Logical states a transfer can be approved/dispatched/cancelled FROM.
    * Includes legacy `'draft'` for pre-M3 rows.
@@ -628,7 +631,11 @@ export class OrgTransfersService {
       });
     });
 
-    const total_cost = await transferReceivedCost(this.orgPrisma, result);
+    const total_cost = await transferCostForAccounting(
+      this.orgPrisma,
+      result,
+      this.logger,
+    );
     this.eventEmitter.emit('stock_transfer.completed', {
       transfer_id: result.id,
       transfer_number: result.transfer_number,
@@ -1447,9 +1454,10 @@ export class OrgTransfersService {
     });
 
     if (outcome.fullyReceived) {
-      const totalCost = await transferReceivedCost(
+      const totalCost = await transferCostForAccounting(
         this.orgPrisma,
         outcome.transfer,
+        this.logger,
       );
       await this.emitCompleted(outcome.transfer, totalCost, user_id);
     }
@@ -1858,7 +1866,11 @@ export class OrgTransfersService {
   /** Asiento de lo recibido cuando el traslado termina sin llegar completo. */
   private async emitEndedPartially(transfer: any, user_id: number) {
     if (!endedPartiallyReceived(transfer)) return;
-    const totalCost = await transferReceivedCost(this.orgPrisma, transfer);
+    const totalCost = await transferCostForAccounting(
+      this.orgPrisma,
+      transfer,
+      this.logger,
+    );
     await this.emitCompleted(
       transfer,
       totalCost,

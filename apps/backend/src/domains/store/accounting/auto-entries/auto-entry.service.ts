@@ -777,6 +777,8 @@ export interface AutoEntryEventData {
    */
   entry_date?: Date;
   description: string;
+  /** Number the person knows the document by; only names the pending row. */
+  document_number?: string;
   lines: (AutoEntryLine | null)[];
   user_id?: number;
   /**
@@ -16117,6 +16119,7 @@ export class AutoEntryService {
       organization_id,
       store_id,
       description: `${INTERCOMPANY_LEGS[leg.source_type].description} ${leg.transfer_number}`,
+      document_number: leg.transfer_number,
       lines: [],
       user_id: leg.user_id,
     };
@@ -16185,7 +16188,7 @@ export class AutoEntryService {
       cause: 'SKIPPED_ZERO_AMOUNT',
       detail:
         `El traslado ${transfer_number} entre tiendas no quedó en la contabilidad: ` +
-        `sus productos no tienen costo. Ponles el costo y reintenta.`,
+        `no se encontró el costo de sus productos. Revisa que lo tengan y reintenta.`,
       event_payload: event_data,
     });
   }

@@ -1513,6 +1513,13 @@ describe('StockTransfersService — P2 transporte, remisión y recepción', () =
       expect(accounting(h)).toEqual([['stock_transfer.ended_partially', 240000]]);
     });
 
+    it('si el costo no se puede leer, el traslado queda cerrado y contabilidad recibe el aviso en cero para dejar el pendiente', async () => {
+      const h = partial(3, 4);
+      h.tx.inventory_transactions.findMany.mockRejectedValue(new Error('base caída'));
+      await expect(h.service.closeWithLoss(1, 'Se perdió en ruta')).resolves.toBeDefined();
+      expect(accounting(h)).toEqual([['stock_transfer.ended_partially', 0]]);
+    });
+
     it('sin nada recibido, o en la misma tienda, no avisa', async () => {
       const nothing = partial(3, 4, 0);
       await nothing.service.closeWithLoss(1, 'Se perdió en ruta');

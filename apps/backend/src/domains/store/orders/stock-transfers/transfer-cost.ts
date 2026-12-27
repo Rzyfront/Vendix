@@ -141,6 +141,29 @@ export async function transferReceivedCost(
 }
 
 /**
+ * Valor de lo recibido para el aviso contable. El traslado ya se guardó: si el
+ * costo no se puede leer, el aviso sale en cero en vez de perderse. Entre dos
+ * tiendas con contabilidad propia eso deja el pendiente de cada una, y al
+ * reintentarlo el costo se vuelve a leer.
+ */
+export async function transferCostForAccounting(
+  client: any,
+  transfer: Parameters<typeof transferReceivedCost>[1],
+  logger: { error(message: string): void },
+): Promise<number> {
+  try {
+    return await transferReceivedCost(client, transfer);
+  } catch (error) {
+    logger.error(
+      `Could not read the cost of transfer ${transfer.transfer_number}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return 0;
+  }
+}
+
+/**
  * Traslado entre dos tiendas que termina (cierre con pérdida o cancelación)
  * después de recibir una parte: lo recibido ya cambió de tienda y le falta su
  * asiento, que hasta ahora solo salía con la recepción completa.

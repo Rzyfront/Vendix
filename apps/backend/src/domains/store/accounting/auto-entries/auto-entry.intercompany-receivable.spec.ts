@@ -164,6 +164,10 @@ describe('AutoEntryService · CxC intercompañía leída del asiento (r2 H5)', (
         [2, 'SKIPPED_ZERO_AMOUNT'],
         [4, 'SKIPPED_ZERO_AMOUNT'],
       ]);
+      // El pendiente nombra el traslado: Vexi lee este número.
+      expect(
+        failures.recordSkip.mock.calls.map(([s]: any[]) => s.event_payload.document_number),
+      ).toEqual(['TR-7', 'TR-7']);
     });
 
     it('sin costo y con una tienda apagada: también le queda su pendiente a la apagada', async () => {
