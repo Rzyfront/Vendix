@@ -1,4 +1,4 @@
-import { buildImportHandoffUrl, importHandoffFrom } from './import-handoff-url';
+import { buildImportHandoffUrl, importHandoffFrom, isImportHandoffUrl } from './import-handoff-url';
 
 /**
  * u5-12a (§10.4). Como dueño de tienda en Vex, quiero que el enlace me abra la
@@ -29,5 +29,20 @@ describe('buildImportHandoffUrl', () => {
 
   it('`from` sale del agente que invoca', () => {
     expect([importHandoffFrom('vexi'), importHandoffFrom('vex'), importHandoffFrom('agent'), importHandoffFrom(undefined)]).toEqual(['vexi', 'vex', 'vex', 'vex']);
+  });
+
+  it('reconoce lo que arma, y nada más', () => {
+    for (const input of [
+      { public_id: 'a1-b2', from: 'vexi', conversation_id: 77 }, { public_id: 'a/../b?x=1', from: 'vex' },
+      { context: 'inventory_adjustments', from: 'vex' }, { from: 'vex' },
+    ] as const) {
+      expect(isImportHandoffUrl(buildImportHandoffUrl(input))).toBe(true);
+    }
+    for (const url of [
+      'https://otro.sitio/admin/settings/imports/a?from=vex', '//otro.sitio?from=vex', '/admin/settings/imports/a/../../roles?from=vex',
+      '/admin/settings/imports/a?from=vex&next=https://x.co', 'javascript:alert(1)', '', null, undefined, 7,
+    ]) {
+      expect(isImportHandoffUrl(url)).toBe(false);
+    }
   });
 });

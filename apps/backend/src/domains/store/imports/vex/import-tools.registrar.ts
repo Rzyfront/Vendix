@@ -1,9 +1,12 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
-import { ApiCatalogService, type AgentImportCheck } from '../../../../ai-engine/tools/bridge/api-catalog.service';
-import { createImportTools, runHandoff, toImporter } from '../../../../ai-engine/tools/domains/import.tools';
+import { ApiCatalogService, type AgentImportApproval, type AgentImportCheck } from '../../../../ai-engine/tools/bridge/api-catalog.service';
+import { createImportTools, REPEATED_FILE_FIELD, runHandoff, toImporter } from '../../../../ai-engine/tools/domains/import.tools';
+import { createImportHandoffBlockTool } from '../../../../ai-engine/tools/domains/vex-blocks.tools';
 import type { RegisteredTool } from '../../../../ai-engine/tools/interfaces/tool.interface';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { VexBlockService } from '../../vex/services/vex-block.service';
 import { VexiAttachmentsService } from '../../vexi/vexi-attachments.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { ImportRunsService } from '../runs/import-runs.service';
@@ -38,6 +41,7 @@ export class ImportToolsRegistrar implements OnModuleInit {
     private readonly attachments: VexiAttachmentsService,
     private readonly prisma: StorePrismaService,
     private readonly catalog: ApiCatalogService,
+    private readonly moduleRef: ModuleRef,
   ) {}
 
   onModuleInit(): void {
@@ -52,7 +56,16 @@ export class ImportToolsRegistrar implements OnModuleInit {
       prisma: this.prisma,
     });
     this.toolRegistry.registerMany(tools);
-    this.catalog.registerAgentImportCheck('chat', importRouteCard(tools));
+    this.toolRegistry.register(
+      createImportHandoffBlockTool({
+        // `VexModule` owns the blocks and no module of the importer imports it.
+        blocks: () => this.moduleRef.get(VexBlockService, { strict: false }),
+        access: this.access,
+        eligibility: this.eligibility,
+      }),
+    );
+    const card = importRouteCard(tools);
+    this.catalog.registerAgentImportCheck('chat', card, importRouteApproval(card));
   }
 }
 
@@ -76,5 +89,29 @@ export function importRouteCard(tools: readonly RegisteredTool[]): AgentImportCh
     }
     const [, answered, decision_id] = DECISION.exec(path) ?? [];
     return answered ? previewOf('import_resolve')({ public_id: answered, decisions: [{ decision_id, value: body.value }] }, context) : null;
+  };
+}
+
+/**
+ * The approval of a confirmation given through the bridge, as `import_confirm`
+ * treats it: a file that turned out to be repeated after the card is asked
+ * about again, and what is accepted is a queued load, not a finished one.
+ */
+export function importRouteApproval(card: AgentImportCheck): AgentImportApproval {
+  return {
+    async stale(call, approvedState, context) {
+      if (!CONFIRM.test(call.path)) return null;
+      // What the run refuses by itself (revision, permission, state) is said by its own route.
+      const now = await card(call, context).catch(() => null);
+      if (!now?.approvedState || JSON.stringify(now.approvedState) === JSON.stringify(approvedState)) return null;
+      return `${now.changes.filter((c) => c.field.startsWith(REPEATED_FILE_FIELD)).map((c) => c.to).join('. ')}.`;
+    },
+    receipt: ({ path }) =>
+      CONFIRM.test(path)
+        ? {
+            summary: 'La carga quedó en cola: todavía no ha terminado.',
+            note: 'Consulta import_status hasta que termine y di cuántos registros se crearon. No digas que ya terminó.',
+          }
+        : null,
   };
 }

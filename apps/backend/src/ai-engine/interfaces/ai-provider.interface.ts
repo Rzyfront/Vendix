@@ -306,6 +306,7 @@ export interface AIStreamChunk {
       | 'timeline'
       | 'list'
       | 'write_batch'
+      | 'import_handoff'
       | 'help_article'
       | 'video'
       | 'learning_path';

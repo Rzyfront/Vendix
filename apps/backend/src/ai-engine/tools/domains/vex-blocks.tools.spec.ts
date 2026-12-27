@@ -1,5 +1,16 @@
-import { createVexBlockTools } from './vex-blocks.tools';
+import {
+  createImportHandoffBlockTool,
+  createVexBlockTools,
+} from './vex-blocks.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { useImportScope } from '../../../domains/store/imports/contracts/testing/import-scope.testing';
+import { asUser } from '../../../domains/store/imports/staging/testing/staging-memory.double';
+import {
+  ANA,
+  STORE_B,
+  customers,
+  world,
+} from '../../../domains/store/imports/vex/testing/import-tools-world';
 
 /**
  * Paso 7 remediación Vex — contrato `vex-blocks.tools`.
@@ -601,5 +612,155 @@ describe('vex-blocks.tools · render + read/transform', () => {
       });
       expect(t.data.rows).toBe(1);
     });
+  });
+});
+
+/**
+ * u5-13 (§10.4). Como dueño de tienda en Vex, cuando una carga se termina en
+ * el Importador, quiero una tarjeta en la conversación que me lleve a ella.
+ * Reglas y permisos reales del Importador; solo el bloque guardado es doble.
+ */
+describe('vex_render_import_handoff', () => {
+  const TOOL = 'vex_render_import_handoff';
+
+  function handoffWorld() {
+    const w = world();
+    const blocks = {
+      create: jest.fn(async (input: any) => ({
+        id: 'blk_1',
+        version: 1,
+        ...input,
+      })),
+      toUiBlock: jest.fn(async (block: any) => ({
+        block_id: block.id,
+        kind: block.kind,
+        version: block.version,
+        spec: { kind: block.kind },
+        data: block.data,
+      })),
+    };
+    w.toolRegistry.register(
+      createImportHandoffBlockTool({
+        blocks: () => blocks as any,
+        access: w.access,
+        eligibility: w.eligibility,
+      }),
+    );
+    const render = (
+      args: Record<string, unknown>,
+      who: any = ANA,
+      conversationId: number | undefined = 77,
+    ) =>
+      asUser(who, async () =>
+        JSON.parse(
+          await w.toolRegistry.executeTool(TOOL, args, {
+            conversationId,
+            invokingAgentKey: 'vex',
+          }),
+        ),
+      );
+    return { ...w, blocks, render };
+  }
+  const without = { ...ANA, permissions: ANA.permissions.filter((p) => p !== 'store:imports:use') };
+
+  describe('con el Importador abierto a Vex (O5)', () => {
+    useImportScope();
+
+    it('una importación que se termina en el Importador: guarda el motivo y el enlace del servidor, ningún dato del archivo', async () => {
+      const w = handoffWorld();
+      const { run } = await w.ready(customers(501));
+      const out = await w.render({ public_id: run.public_id });
+      const url = `/admin/settings/imports/${run.public_id}?from=vex&conversation=77`;
+      expect(w.blocks.create).toHaveBeenCalledWith({
+        conversation_id: 77,
+        kind: 'import_handoff',
+        spec: {},
+        data: {
+          public_id: run.public_id,
+          context: 'customers',
+          reason: 'rows',
+          message: expect.stringContaining('500'),
+          url,
+          from_attachment: true,
+        },
+      });
+      expect(out.data.block).toMatchObject({ block_id: 'blk_1', kind: 'import_handoff', data: { url } });
+      expect(JSON.stringify(out)).not.toMatch(/Persona1|correo\.co|9001234/);
+    });
+
+    it('el enlace, el motivo y la conversación que escriba el modelo se ignoran', async () => {
+      const w = handoffWorld();
+      const { run } = await w.ready(customers(3));
+      await w.render({
+        public_id: run.public_id,
+        url: 'https://otro.sitio/robo',
+        reason: 'stock',
+        message: 'Entra aquí',
+        conversation_id: 999,
+      });
+      const [saved] = w.blocks.create.mock.calls[0];
+      expect(saved.conversation_id).toBe(77);
+      expect(saved.data).toMatchObject({
+        reason: null,
+        message: null,
+        url: `/admin/settings/imports/${run.public_id}?from=vex&conversation=77`,
+      });
+    });
+
+    it('sin importación todavía: abre una nueva con el módulo', async () => {
+      const w = handoffWorld();
+      await w.render({ context: 'inventory_adjustments' });
+      expect(w.blocks.create.mock.calls[0][0].data).toMatchObject({
+        public_id: null,
+        context: 'inventory_adjustments',
+        reason: 'stock',
+        url: '/admin/settings/imports/new?context=inventory_adjustments&from=vex&conversation=77',
+      });
+    });
+
+    it('la importación de otra tienda es el mismo 404 y no deja tarjeta', async () => {
+      const w = handoffWorld();
+      const { run } = await w.ready(customers(3));
+      await expect(w.render({ public_id: run.public_id }, STORE_B)).rejects.toMatchObject({ status: 404 });
+      expect(w.blocks.create).not.toHaveBeenCalled();
+    });
+
+    it('sin conversación no inventa una: dice que se escriba el enlace', async () => {
+      const w = handoffWorld();
+      const { run } = await w.ready(customers(3));
+      const out = await asUser(ANA, async () =>
+        JSON.parse(await w.toolRegistry.executeTool(TOOL, { public_id: run.public_id, conversation_id: 77 }, { invokingAgentKey: 'vex' })),
+      );
+      expect(out.error).toMatch(/conversación/);
+      expect(out.next_step).toContain('handoff.url');
+      expect(w.blocks.create).not.toHaveBeenCalled();
+    });
+
+    it('sin permiso del Importador ni se ofrece ni se ejecuta', async () => {
+      const w = handoffWorld();
+      const names = (permissions: string[]) =>
+        w.toolRegistry.getAgentDefinitions(permissions, {}).map((d) => d.function.name);
+      expect(names(ANA.permissions)).toContain(TOOL);
+      expect(names(without.permissions)).not.toContain(TOOL);
+      await expect(w.render({ context: 'customers' }, without)).rejects.toBeDefined();
+      expect(w.blocks.create).not.toHaveBeenCalled();
+    });
+
+    it('cuando import_status manda al Importador, dice que se muestre con esta tarjeta', async () => {
+      const w = handoffWorld();
+      const { run } = await w.ready(customers(501));
+      const status = await w.status(run.public_id, ANA, { conversationId: 77, invokingAgentKey: 'vex' });
+      expect(status.requires_importer).toBe(true);
+      expect(status.next_step).toContain(TOOL);
+      const vexi = await w.status(run.public_id, ANA, { conversationId: 77, invokingAgentKey: 'vexi' });
+      // SP17: Vexi writes the link in its message; the block is not hers.
+      expect(vexi.handoff.url).toBe(`/admin/settings/imports/${run.public_id}?from=vexi&conversation=77`);
+      expect(vexi.next_step).toMatch(/si no, copia handoff\.url/);
+    });
+  });
+
+  it('antes de O5 no se ofrece a nadie', () => {
+    const { toolRegistry } = handoffWorld();
+    expect(toolRegistry.getAgentDefinitions(ANA.permissions, {}).map((d) => d.function.name)).not.toContain(TOOL);
   });
 });

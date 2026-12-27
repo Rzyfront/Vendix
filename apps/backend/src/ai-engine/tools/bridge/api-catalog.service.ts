@@ -145,16 +145,33 @@ export interface CatalogEntry {
   agentImport?: AgentImportGuardMeta;
 }
 
+export interface AgentImportCall {
+  path: string;
+  body: Record<string, unknown>;
+}
+
 /**
  * Card (or refusal) of a route whose rule needs more than its mark: the rows of
  * a session, or the import behind it. `null` = the ordinary card of the bridge.
  */
 export type AgentImportCheck = (
-  call: { path: string; body: Record<string, unknown> },
+  call: AgentImportCall,
   context: ToolExecutionContext,
 ) => Promise<ToolPreview | null>;
 
-const IMPORTER_ROUTE = /^store\/imports(\/|$)/;
+/** What the approval of such a route means once it is given. */
+export interface AgentImportApproval {
+  /** Why the approved card no longer says everything the person must see, or `null`. */
+  stale(
+    call: AgentImportCall,
+    approvedState: unknown,
+    context: ToolExecutionContext,
+  ): Promise<string | null>;
+  /** What happened, when it is not «lo creé»; `null` = the ordinary receipt. */
+  receipt(call: AgentImportCall): { summary: string; note: string } | null;
+}
+
+export const IMPORTER_ROUTE = /^store\/imports(\/|$)/;
 
 /** What the assistants write in the importer by its routes (§10.3, R-K20): the rest stays out of their map. */
 const IMPORTER_CHAT_ROUTES: readonly string[] = [
@@ -162,12 +179,23 @@ const IMPORTER_CHAT_ROUTES: readonly string[] = [
   'PATCH store/imports/:public_id/decisions/:decision_id',
 ];
 
+/**
+ * What they read by its routes: history, state and counts. The rest carries
+ * cell values (D8, D15), the run itself included: `import_status` gives its state.
+ */
+const IMPORTER_READ_ROUTES: readonly string[] = [
+  'store/imports/history',
+  'store/imports/:public_id/reverts/latest',
+  'store/imports/:public_id/reverts/:revert_public_id',
+];
+
 /** Offered to the assistants. The importer opens for them with O5. */
 const isListed = (entry: CatalogEntry): boolean =>
   !IMPORTER_ROUTE.test(entry.path) ||
   (importVexEnabled() &&
-    (entry.method === 'GET' ||
-      IMPORTER_CHAT_ROUTES.includes(`${entry.method} ${entry.path}`)));
+    (entry.method === 'GET'
+      ? IMPORTER_READ_ROUTES.includes(entry.path)
+      : IMPORTER_CHAT_ROUTES.includes(`${entry.method} ${entry.path}`)));
 
 /** Found when it is named: what is only done in the Importer answers with its link, not with «no existe». */
 const isReachable = (entry: CatalogEntry): boolean =>
@@ -295,7 +323,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
   private entries: CatalogEntry[] = [];
   private readonly agentImportChecks = new Map<
     AgentImportGuardMeta['mark'],
-    AgentImportCheck
+    { check: AgentImportCheck; approval?: AgentImportApproval }
   >();
 
   constructor(
@@ -432,14 +460,27 @@ export class ApiCatalogService implements OnApplicationBootstrap {
   registerAgentImportCheck(
     mark: AgentImportGuardMeta['mark'],
     check: AgentImportCheck,
+    approval?: AgentImportApproval,
   ): void {
-    this.agentImportChecks.set(mark, check);
+    this.agentImportChecks.set(mark, { check, approval });
   }
 
   agentImportCheck(
     entry: Pick<CatalogEntry, 'agentImport'>,
   ): AgentImportCheck | undefined {
-    return entry.agentImport && this.agentImportChecks.get(entry.agentImport.mark);
+    return (
+      entry.agentImport &&
+      this.agentImportChecks.get(entry.agentImport.mark)?.check
+    );
+  }
+
+  agentImportApproval(
+    entry: Pick<CatalogEntry, 'agentImport'>,
+  ): AgentImportApproval | undefined {
+    return (
+      entry.agentImport &&
+      this.agentImportChecks.get(entry.agentImport.mark)?.approval
+    );
   }
 
   /**

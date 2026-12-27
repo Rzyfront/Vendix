@@ -2,6 +2,10 @@ import { isImportTargetKey } from '../contracts/imports-contract';
 
 const IMPORTER_PATH = '/admin/settings/imports';
 
+/** A link of `buildImportHandoffUrl`: one import, or a new one, with who sends the person. */
+const HANDOFF_URL = /^\/admin\/settings\/imports\/[\w%.-]+\?(?:context=[a-z_]+&)?from=vexi?(?:&conversation=\d+)?$/;
+export const isImportHandoffUrl = (url: unknown): url is string => typeof url === 'string' && HANDOFF_URL.test(url);
+
 /** Assistant the person comes from; it decides the «Volver a…» of the page. */
 export type ImportHandoffFrom = 'vex' | 'vexi';
 

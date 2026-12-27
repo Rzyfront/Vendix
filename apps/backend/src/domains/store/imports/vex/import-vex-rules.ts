@@ -4,6 +4,7 @@ import {
   IMPORT_TARGET_MOVEMENTS,
   IMPORT_VEX_HANDOFF_MOVEMENTS,
   isImportMovementKind,
+  importTargetEnabled,
   isImportTargetKey,
   type ImportDecisionKind,
   type ImportDecisionView,
@@ -106,6 +107,10 @@ const targetImpact = (target: string): 'stock' | 'accounting' | null => {
   const movements = IMPORT_TARGET_MOVEMENTS[target];
   return movements.every((m) => IMPORT_VEX_HANDOFF_MOVEMENTS.includes(m)) ? highImpact(movements) : null;
 };
+
+/** Why a new import of this module starts in the Importer, before there is a file to look at. */
+export const newImportReason = (target?: ImportTargetKey): ImportVexHandoffReason =>
+  target && !importTargetEnabled(target) ? 'unsupported' : (target && targetImpact(target)) || 'file';
 
 /** Options of a card the chat may offer. */
 export function chatOptions(card: ImportDecisionView): ImportDecisionView['options'] {
