@@ -197,6 +197,7 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     lifecycleLock.mockResolvedValue({ id: 42, state: 'refunded' });
     tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
     tx.refunds.findFirst.mockResolvedValue({ id: 3 });
+    Object.assign(tx.orders, { update: jest.fn().mockResolvedValue({}) });
     await service.registerPayment(55, { amount: 40 }, 1);
     expect(tx.ar_payments.create).toHaveBeenCalledTimes(1);
   });
