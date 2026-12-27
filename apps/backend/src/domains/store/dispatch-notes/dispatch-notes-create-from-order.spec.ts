@@ -83,7 +83,12 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
     }));
     txMock = {
       $queryRaw: jest.fn().mockResolvedValue([{ state: 'processing' }]),
-      dispatch_notes: { create: txCreate, findFirst: jest.fn().mockResolvedValue(null) },
+      dispatch_notes: {
+        create: txCreate,
+        findFirst: jest.fn().mockResolvedValue(null),
+        // Dentro de la transacción se ven las mismas remisiones que afuera.
+        findMany: jest.fn((args: any) => prismaMock.dispatch_notes.findMany(args)),
+      },
     };
     prismaMock = {
       orders: { findFirst: jest.fn() },
@@ -149,6 +154,51 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
       await expect(service.createFromOrder(ORDER_ID, { items: [] } as any)).rejects.toMatchObject({
         errorCode: 'DSP_ORDER_CONCURRENT_001',
       });
+      expect(txCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1460 — la ventana quedó abierta y otra persona ya despachó', () => {
+    const sentNote = (dispatched_quantity: number) => ({
+      dispatch_note_items: [{ sales_order_item_id: ORDER_ITEM_ID, dispatched_quantity }],
+    });
+
+    it('con la orden ya remitida completa, las cantidades viejas no crean otra remisión', async () => {
+      prismaMock.dispatch_notes.findMany.mockResolvedValue([sentNote(5)]);
+
+      await expect(runCreate([orderItem({ product_name: 'Silla' })], 5)).rejects.toMatchObject({
+        errorCode: 'DSP_VALIDATE_005',
+        message: expect.stringContaining('«Silla» ya está completo en otra remisión'),
+      });
+      expect(txCreate).not.toHaveBeenCalled();
+      // Se cuenta lo remitido con la orden ya bloqueada.
+      expect(txMock.dispatch_notes.findMany.mock.invocationCallOrder[0]).toBeGreaterThan(
+        txMock.$queryRaw.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('con una remisión parcial, deja salir lo que falta y nada más', async () => {
+      prismaMock.dispatch_notes.findMany.mockResolvedValue([sentNote(3)]);
+
+      await expect(runCreate([orderItem()], 3)).rejects.toMatchObject({
+        errorCode: 'DSP_VALIDATE_005',
+      });
+      expect(txCreate).not.toHaveBeenCalled();
+
+      await runCreate([orderItem()], 2);
+      expect(txCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('suma la misma línea repartida en dos bodegas', async () => {
+      prismaMock.orders.findFirst.mockResolvedValue(orderWith([orderItem()]));
+      await expect(
+        service.createFromOrder(ORDER_ID, {
+          items: [
+            { order_item_id: ORDER_ITEM_ID, dispatched_quantity: 3, location_id: LOCATION_ID },
+            { order_item_id: ORDER_ITEM_ID, dispatched_quantity: 3, location_id: 51 },
+          ],
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'DSP_VALIDATE_005' });
       expect(txCreate).not.toHaveBeenCalled();
     });
   });

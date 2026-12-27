@@ -1497,8 +1497,9 @@ export class DispatchNotesService {
     order_id: number,
     order_item_ids: number[],
     except_note_id?: number,
+    client: Pick<Prisma.TransactionClient, 'dispatch_notes'> = this.prisma,
   ): Promise<Map<number, SentLineValue>> {
-    const notes = await this.prisma.dispatch_notes.findMany({
+    const notes = await client.dispatch_notes.findMany({
       where: {
         order_id,
         status: { not: 'voided' },
@@ -2421,6 +2422,7 @@ export class DispatchNotesService {
         store_id,
         last_note_id: last_note?.id ?? 0,
       });
+      await this.assertWithinPending(tx, order, effective_items);
       const dispatch_number =
         await this.dispatchNumberGenerator.generateNextNumber(store_id);
 
@@ -2567,6 +2569,49 @@ export class DispatchNotesService {
     });
     if (newer || (order?.state !== 'processing' && order?.state !== 'pending_payment')) {
       throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+    }
+  }
+
+  /**
+   * QUI-1460 — con la orden ya bloqueada, ninguna línea sale por más de lo que
+   * le falta: una ventana abierta antes de que otra persona despachara todavía
+   * trae las cantidades viejas y haría cobrar dos veces el mismo pedido.
+   */
+  private async assertWithinPending(
+    tx: Prisma.TransactionClient,
+    order: {
+      id: number;
+      order_items: ReadonlyArray<{ id: number; quantity: unknown; product_name: string }>;
+    },
+    items: ReadonlyArray<CreateFromOrderItemDto>,
+  ): Promise<void> {
+    // La misma línea puede venir repartida en varios lotes o bodegas.
+    const requested = new Map<number, number>();
+    for (const item of items) {
+      requested.set(
+        item.order_item_id,
+        (requested.get(item.order_item_id) ?? 0) + Number(item.dispatched_quantity),
+      );
+    }
+    const sent = await this.loadSentLineValues(
+      order.id,
+      [...requested.keys()],
+      undefined,
+      tx,
+    );
+    for (const line of order.order_items) {
+      const units = requested.get(line.id);
+      const ordered = Number(line.quantity);
+      if (units === undefined || !(ordered > 0)) continue;
+      const pending = Math.max(0, ordered - (sent.get(line.id)?.units ?? 0));
+      if (units <= pending) continue;
+      throw new VendixHttpException(
+        ErrorCodes.DSP_VALIDATE_005,
+        pending === 0
+          ? `«${line.product_name}» ya está completo en otra remisión de esta orden. Revísala antes de crear otra.`
+          : `De «${line.product_name}» solo quedan ${pending} por despachar y se pidieron ${units}. Ajusta la cantidad.`,
+        { order_item_id: line.id, pending_quantity: pending, requested_quantity: units },
+      );
     }
   }
 
