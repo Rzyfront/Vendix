@@ -422,9 +422,11 @@
 **/private/layouts/store-admin/store-admin-tools-menu.spec.ts
 **/private/modules/organization/dashboard/dashboard.component.spec.ts
 **/production-day-list/production-day-list.component.spec.ts
+**/products/bulk-edit/bulk-catalog-options.spec.ts
 **/products/bulk-edit/bulk-editable-fields.constant.spec.ts
 **/products/bulk-edit/bulk-selection-panel.categories.spec.ts
 **/products/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
+**/products/components/product-assignment-modal/product-assignment-modal.component.spec.ts
 **/products/components/product-list/product-list.component.spec.ts
 **/products/components/product-reservations/product-reservations.component.spec.ts
 **/products/components/sale-unit-section/*.spec.ts
@@ -866,5 +868,3 @@
 **/workflows/utils/workflow-errors.util.spec.ts
 **/workflows/utils/workflow-insights.util.spec.ts
 **/workflows/utils/workflow-labels.util.spec.ts
-**/products/bulk-edit/bulk-catalog-options.spec.ts
-**/products/components/product-assignment-modal/product-assignment-modal.component.spec.ts
