@@ -135,6 +135,8 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
         name: tag,
         slug: tag,
         organization_id: organizationId,
+        // Sin NIT la tienda no puede tener contabilidad propia.
+        tax_id: `${run}${sequence}`,
         store_settings: { create: { settings: settings as any } },
       },
     });
