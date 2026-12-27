@@ -827,7 +827,7 @@ describeDestructiveE2E('u6-20 · repetidos: se crea lo nuevo y lo que existe no 
     expect(result.rows[0].match).toEqual({ by: 'document', other_store: true });
     expect(result.rows[1].match).toEqual({ by: 'email', other_store: true });
     expect(result.rows[0]).not.toHaveProperty('changes');
-    expect(result.rows[0].issues[0].message).toBe('Ya existe en otra tienda de tu organización. Podrás agregarlo a esta tienda en la próxima versión.');
+    expect(result.rows[0].issues[0].message).toBe('Ya existe en otra tienda de tu organización. Elige «Actualizar» para agregarlo a esta tienda, sin cambiar sus datos.');
     const answer = JSON.stringify(result.rows.slice(0, 2));
     for (const hidden of ['Secreta', 'Reservada', '3209998877', `:${secret.id}`]) expect(answer).not.toContain(hidden);
     // The name is only compared inside the store: it would tell who is in the other one.
