@@ -83,10 +83,17 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
     {} as any,
   );
   const completed: any[] = [];
-  events.on('stock_transfer.completed', (event) => {
-    completed.push(event);
-    running.push(listener.handleStockTransferCompleted(event));
-  });
+  // Los avisos salen de los `@OnEvent` del oyente: si deja de escuchar uno, falla.
+  const listened: Array<{ event: string }> = Reflect.getMetadata(
+    'EVENT_LISTENER_METADATA',
+    listener.handleStockTransferCompleted,
+  );
+  for (const { event: name } of listened) {
+    events.on(name, (event) => {
+      completed.push(event);
+      running.push(listener.handleStockTransferCompleted(event));
+    });
+  }
   const transfers = new OrgTransfersService(
     orgPrisma,
     operatingScope,
