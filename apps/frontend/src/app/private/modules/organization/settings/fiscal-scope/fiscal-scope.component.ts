@@ -7,6 +7,7 @@ import {
 } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { ActivatedRoute } from '@angular/router';
 
 import {
   AlertBannerComponent,
@@ -22,6 +23,8 @@ import {
 } from '../../../../../shared/components';
 import { formatDateOnlyUTC } from '../../../../../shared/utils/date.util';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { SAME_NIT_GUIDE_PARAMS } from '../../../../../shared/components/same-nit-notice/same-nit.model';
+import { SameNitGuideComponent } from './components/same-nit-guide.component';
 import { ChangeFiscalScopeWizardComponent } from './components/change-fiscal-scope-wizard.component';
 import {
   FiscalScopeApplyResult,
@@ -49,6 +52,7 @@ type FiscalScopeAuditLogRow = FiscalScopeAuditLogEntry & {
     ChangeFiscalScopeWizardComponent,
     IconComponent,
     ResponsiveDataViewComponent,
+    SameNitGuideComponent,
     SpinnerComponent,
     StickyHeaderComponent,
   ],
@@ -59,6 +63,10 @@ export class FiscalScopeComponent {
   private readonly service = inject(FiscalScopeWizardService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly authFacade = inject(AuthFacade);
+
+  /** QUI-1451: solo para quien llega desde el aviso de NIT repetido. */
+  readonly showSameNitGuide =
+    inject(ActivatedRoute).snapshot.queryParamMap.get('guia') === SAME_NIT_GUIDE_PARAMS.guia;
 
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);

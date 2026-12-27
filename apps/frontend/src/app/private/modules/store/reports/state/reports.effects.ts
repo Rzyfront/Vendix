@@ -2,7 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
 import { Action, Store } from '@ngrx/store';
 import { EMPTY, Observable, of } from 'rxjs';
-import { map, mergeMap, switchMap, catchError, tap, withLatestFrom } from 'rxjs/operators';
+import { filter, map, mergeMap, switchMap, catchError, tap, withLatestFrom } from 'rxjs/operators';
 import { ReportsActions } from './reports.actions';
 import {
   selectSelectedReport,
@@ -101,6 +101,8 @@ export class ReportsEffects {
         ReportsActions.setItemsPerPage,
       ),
       withLatestFrom(this.store.select(selectSelectedReport)),
+      // Un reporte con pantalla propia pide sus datos al cambiar sus filtros.
+      filter(([, report]) => !report?.ownScreen),
       // QUI-543: a report with `cacheTtlMs` keeps its cache: paging or coming
       // back (the shell re-dispatches the range on entry) must not re-hit the
       // database. The cache key already carries range/page/limit, and
@@ -261,6 +263,13 @@ export class ReportsEffects {
     dataFilters: Record<string, string | null>,
     extension: 'xlsx' | 'pdf' = 'xlsx',
   ): Observable<Action> {
+    if (report.requiresFiscalPeriod && !fiscalPeriodId) {
+      return of(
+        ReportsActions.exportReportFailure({
+          error: 'Elige un período fiscal para descargar el reporte.',
+        }),
+      );
+    }
     const range = reportRange(report, dateRange);
     const extraParams = reportExtraParams(dataFilters);
     if (report.requiresFiscalPeriod && fiscalPeriodId) {

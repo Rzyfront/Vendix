@@ -82,7 +82,9 @@ src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.r5-s
 src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
 src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
+src/domains/store/accounting/journal-entries/journal-entries.entry-type.spec.ts
 src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
+src/domains/store/accounting/source-documents/source-document-registry.spec.ts
 src/domains/store/accounts-payable/accounts-payable.service.spec.ts
 src/domains/store/addresses/addresses.controller.dane-permissions.spec.ts
 src/domains/store/addresses/addresses.store-permissions.spec.ts
