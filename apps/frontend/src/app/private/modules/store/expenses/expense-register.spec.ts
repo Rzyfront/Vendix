@@ -141,6 +141,7 @@ describe('Registrar un gasto (QUI-1270)', () => {
     it('si falla aprobar, no dice que todo salió bien', () => {
       scan();
       service.approveExpense.and.returnValue(throwError(() => forbidden));
+      modal.paymentSource.set({ payment_source: 'other' });
       modal.onSubmit('paid');
       expect(toast.success).not.toHaveBeenCalled();
       expect(service.payExpense).not.toHaveBeenCalled();
@@ -152,6 +153,7 @@ describe('Registrar un gasto (QUI-1270)', () => {
     it('si falla pagar, dice que quedó aprobado sin pagar', () => {
       scan();
       service.payExpense.and.returnValue(throwError(() => forbidden));
+      modal.paymentSource.set({ payment_source: 'other' });
       modal.onSubmit('paid');
       expect(toast.success).not.toHaveBeenCalled();
       expect(toast.warning).toHaveBeenCalledOnceWith(
@@ -371,8 +373,17 @@ describe('Registrar un gasto (QUI-1270)', () => {
       expect(dispatch).toHaveBeenCalledWith(ExpensesActions.clearFilters());
     });
 
-    it('dice cuando quedó pagado', () => {
+    it('QUI-1423: sin decir de dónde salió el dinero no guarda ni paga', () => {
       form.onSubmit('paid');
+      expect(service.createExpense).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledOnceWith('Elige de dónde salió el dinero.');
+    });
+
+    it('dice cuando quedó pagado y envía de dónde salió el dinero', () => {
+      const payment = { payment_source: 'cash' as const, cash_session_id: 4 };
+      form.paymentSource.set(payment);
+      form.onSubmit('paid');
+      expect(service.payExpense).toHaveBeenCalledOnceWith(7, payment);
       expect(toast.success.calls.mostRecent().args[0]).toBe(
         'Gasto registrado, aprobado y pagado',
       );

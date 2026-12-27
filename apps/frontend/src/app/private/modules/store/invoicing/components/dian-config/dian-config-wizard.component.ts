@@ -33,6 +33,7 @@ import {
 import { nitDvValidator } from '../../../../../../shared/utils/nit.util';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { pollAsyncJob } from '../../../../../../core/utils/async-job-poll.util';
 import {
   DianAuditLog,
@@ -73,8 +74,13 @@ import {
 import {
   DIAN_CONFIGURATION_TYPES,
   DIAN_CONFIGURATION_TYPE_LABELS,
+  DianEnablementInheritancePanelComponent,
+  INHERITANCE_CONFIGURATION_TYPES,
   defaultDocumentTypeFor,
   requirementsFor,
+  testSetBlockedReason,
+  testSetNumberingMissingMessage,
+  testSetNumberings,
   type DianConfigurationType,
 } from '../../../../../../shared/components/dian';
 
@@ -277,6 +283,7 @@ interface PersistedTestResult {
     SelectorComponent,
     StepsLineComponent,
     DianTechnicalResponseComponent,
+    DianEnablementInheritancePanelComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
   ],
@@ -289,6 +296,16 @@ interface PersistedTestResult {
         [clickable]="false"
         [size]="configurationTypeLocked() ? 'sm' : 'md'"
       ></app-steps-line>
+
+      <!-- Visible en todos los pasos hasta heredar: guardar credenciales avanza solo. -->
+      @if (inheritanceTarget(); as target) {
+        <app-dian-enablement-inheritance-panel
+          [configId]="target.id"
+          [refreshKey]="target.key"
+          [disabled]="mutating()"
+          (inherited)="refreshConfig()"
+        ></app-dian-enablement-inheritance-panel>
+      }
 
       <!-- ═══ Step 1: Credentials ═══ -->
       @if (activeStep() === 0) {
@@ -355,11 +372,7 @@ interface PersistedTestResult {
                 {{ configurationTypeHint() }}
               </p>
               @if (salesInvoiceRedirected()) {
-                <app-alert-banner variant="info" heading="La factura de venta se activa en su propio asistente">
-                  <p>
-                    Para habilitar la factura de venta ante la DIAN usa el asistente
-                    «Activar facturación electrónica»: son 6 pasos y puedes retomarlo donde quedó.
-                  </p>
+                <app-alert-banner variant="info" heading="Activa la factura de venta en 6 pasos">
                   <app-button bannerActions size="sm" variant="outline" customClasses="min-h-11" (clicked)="goToActivation()">
                     Ir al asistente de activación
                   </app-button>
@@ -914,16 +927,20 @@ interface PersistedTestResult {
           @if (selectedConfig()) {
             <div class="space-y-4">
               <div class="space-y-3 mb-4">
-                @if (resolutionsError()) {
+                @if (testSetPassed()) {
+                  <p role="status" class="text-sm text-text-secondary">La DIAN ya aprobó el set de pruebas de esta configuración: no hay que volver a enviarlo.</p>
+                } @else if (testSetBlocked(); as reason) {
+                  <app-alert-banner variant="info" icon="lock">{{ reason }}</app-alert-banner>
+                } @else if (resolutionsError()) {
                   <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-error/30 bg-error-light p-3 text-sm text-error">
                     <span>{{ resolutionsError() }}</span>
                     <app-button variant="outline" size="sm" (clicked)="loadResolutions()">Reintentar</app-button>
                   </div>
                 } @else if (resolutionsLoading()) {
                   <p role="status" class="text-sm text-text-secondary">Consultando resoluciones de facturación…</p>
-                } @else if (!resolutions().length) {
+                } @else if (!testNumberings().length) {
                   <div role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-[var(--color-surface-secondary)] p-3 text-sm text-text-secondary">
-                    <span>No hay resoluciones disponibles para ejecutar el set de pruebas.</span>
+                    <span>{{ missingTestNumbering() }}</span>
                     <app-button variant="outline" size="sm" (clicked)="loadResolutions()">Consultar resoluciones</app-button>
                   </div>
                 } @else {
@@ -950,7 +967,7 @@ interface PersistedTestResult {
                 <app-button
                   variant="primary"
                   (clicked)="runTestSet()"
-                  [disabled]="mutating() || !selectedResolutionId() || resolutionsLoading() || !!resolutionsError() || !resolutions().length || testSetState() === 'pending' || testSetState() === 'passed'"
+                  [disabled]="mutating() || testSetPassed() || !!testSetBlocked() || !testNumberingId() || resolutionsLoading() || !!resolutionsError() || testSetState() === 'pending' || testSetState() === 'passed'"
                   [loading]="runningTestSet()"
                 >
                   <app-icon slot="icon" name="play" [size]="14"></app-icon>
@@ -1485,13 +1502,29 @@ export class DianConfigWizardComponent {
   readonly resolutions = signal<InvoiceResolution[]>([]);
   readonly resolutionsLoading = signal(false);
   readonly resolutionsError = signal<string | null>(null);
+  /** Por qué este tipo todavía no tiene set en Vendix; `null` si lo tiene. */
+  readonly testSetBlocked = computed(() =>
+    testSetBlockedReason(this.effectiveConfigurationType()),
+  );
+  /** Solo numeraciones de pruebas del documento de esta configuración. */
+  readonly testNumberings = computed(() =>
+    testSetNumberings(this.effectiveConfigurationType(), this.resolutions()),
+  );
+  readonly missingTestNumbering = computed(() =>
+    testSetNumberingMissingMessage(this.effectiveConfigurationType()),
+  );
   readonly resolutionOptions = computed<SelectorOption[]>(() =>
-    this.resolutions().map((resolution) => ({
+    this.testNumberings().map((resolution) => ({
       value: resolution.id,
       label: `${resolution.prefix} — Resolucion ${resolution.resolution_number} (${resolution.range_from} - ${resolution.range_to})`,
     })),
   );
   readonly selectedResolutionId = signal<number | null>(null);
+  /** La elegida, solo si sigue siendo una numeración de pruebas de este tipo. */
+  readonly testNumberingId = computed(() => {
+    const id = this.selectedResolutionId();
+    return this.testNumberings().some((row) => row.id === id) ? id : null;
+  });
   readonly testSetResult = signal<DianTestResult | null>(null);
   /**
    * `last_test_result` sin mapear. `mapPersistedResult` produce el veredicto
@@ -1662,6 +1695,17 @@ export class DianConfigWizardComponent {
       this.configurationTypeValue() ??
       'invoicing',
   );
+
+  /** Guardar solo el PIN no cambia NIT ni software: sin esto su error seguiría a la vista. */
+  private readonly credentialsSaves = signal(0);
+
+  /** Configuración guardada de documento soporte o nómina que aún puede heredar. */
+  readonly inheritanceTarget = computed(() => {
+    const cfg = this.selectedConfig();
+    if (!cfg || this.testSetPassed()) return null;
+    if (!INHERITANCE_CONFIGURATION_TYPES.includes(this.effectiveConfigurationType())) return null;
+    return { id: cfg.id, key: `${cfg.nit}|${cfg.software_id}|${this.credentialsSaves()}` };
+  });
 
   readonly configurationTypeLabel = computed(
     () =>
@@ -2158,6 +2202,7 @@ export class DianConfigWizardComponent {
         next: (response: any) => {
           const persisted: DianConfig = response?.data || response;
           this.selectedConfig.set(persisted);
+          this.credentialsSaves.update((n) => n + 1);
           this.savingCredentials.set(false);
           this.toast.success(cfg ? 'Credenciales actualizadas' : 'Credenciales guardadas');
           this.saved.emit(persisted);
@@ -2368,9 +2413,9 @@ export class DianConfigWizardComponent {
    * elección hecha a mano.
    */
   private reconcileSelectedResolution(): void {
-    if (this.selectedResolutionId() !== null) return;
+    if (this.testNumberingId() !== null) return;
 
-    const list = this.resolutions();
+    const list = this.testNumberings();
     if (list.length === 0) return;
 
     const remembered = this.testSetResult()?.resolution_id ?? null;
@@ -2595,7 +2640,7 @@ export class DianConfigWizardComponent {
       });
   }
 
-  private refreshConfig(): void {
+  refreshConfig(): void {
     const cfg = this.selectedConfig();
     if (!cfg) return;
     this.invoicingService
@@ -2772,8 +2817,8 @@ export class DianConfigWizardComponent {
 
   runTestSet(): void {
     const cfg = this.selectedConfig();
-    const resId = this.selectedResolutionId();
-    if (!cfg || !resId) return;
+    const resId = this.testNumberingId();
+    if (!cfg || !resId || this.testSetBlocked()) return;
     // Guard in the UI too: a pending batch must be polled, never re-sent.
     if (this.testSetResult()?.pending) {
       this.toast.warning(
@@ -2845,6 +2890,13 @@ export class DianConfigWizardComponent {
               'El envío excedió el tiempo de espera. Consulta el estado del set antes de reenviar.',
             );
             this.checkTestSetStatus(true);
+            return;
+          }
+          // No salió ningún lote: se avisa y se repone el resultado guardado,
+          // sin preguntarle nada a la DIAN.
+          if (parseApiError(err).errorCode === 'DIAN_TEST_SET_ALREADY_APPROVED') {
+            this.toast.warning(extractApiErrorMessage(err));
+            this.loadTestResults(cfg.id);
             return;
           }
           // 409 = a batch is already in flight for this config. Surface the real

@@ -46,6 +46,7 @@ import {
 } from '../../interfaces/ical-export.interface';
 import { LodgingIcalExportService } from '../../services/ical-export.service';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
+import { panelDateFormat } from '../../../../../../../shared/utils/panel-reading.util';
 
 type ChannelTab = 'export' | 'import';
 
@@ -511,7 +512,7 @@ export class HospitalityIcalChannelsComponent implements OnInit {
         host_label: host(item.url),
         sync_state: item.last_sync_status ?? ('never' as const),
         synced_label: item.last_synced_at
-          ? (this.datePipe.transform(item.last_synced_at, 'dd/MM/yyyy HH:mm') ?? '')
+          ? (this.datePipe.transform(item.last_synced_at, panelDateFormat('dd/MM/yyyy HH:mm')) ?? '')
           : 'Sin sincronizar',
         message_label: item.last_sync_message ?? '',
       }))

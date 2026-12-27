@@ -67,7 +67,7 @@ describe('ImportReceivedXmlController · ruta', () => {
 
 // ─── In memory ───────────────────────────────────────────────────────────────
 
-function build(opts: { body?: Buffer; file_name?: string; table_key?: string; run?: object } = {}) {
+function build(opts: { body?: Buffer; file_name?: string; table_key?: string; run?: Record<string, unknown> } = {}) {
   const w = buildArchiveWorld();
   const body = opts.body ?? XML;
   const run = w.run(opts.run);

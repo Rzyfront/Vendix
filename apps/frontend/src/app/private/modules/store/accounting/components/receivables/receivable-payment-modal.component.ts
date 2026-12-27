@@ -43,7 +43,7 @@ import {
             <div class="flex justify-between text-sm">
               <span class="text-text-secondary">Cliente</span>
               <span class="font-medium">{{
-                receivableData.customer?.name || '—'
+                receivableData.customer?.name || 'Sin cliente registrado'
               }}</span>
             </div>
             <div class="flex justify-between text-sm">

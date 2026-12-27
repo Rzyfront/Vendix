@@ -43,10 +43,9 @@ export function bookingModeOf(sells: boolean): AppPageMode {
         Reserva con fechas: la página busca disponibilidad entre tus {{ roomCount() }} tipo(s) de habitación activos, con su tarifa y política de cancelación.
       </p>
       <p class="mt-1 text-xs text-[var(--color-text-secondary)]">
-        Las fechas disponibles, la duración de la estadía, los cupos y las tarifas se administran en
         <a routerLink="/admin/hospitality/rooms" class="text-[var(--color-primary)] hover:underline" data-testid="booking-general-rooms-link">Habitaciones</a>
-        y
-        <a routerLink="/admin/hospitality/rates" class="text-[var(--color-primary)] hover:underline" data-testid="booking-general-rates-link">Tarifas</a>.
+        ·
+        <a routerLink="/admin/hospitality/rates" class="text-[var(--color-primary)] hover:underline" data-testid="booking-general-rates-link">Tarifas</a>
       </p>
       <label class="mt-3 flex items-start gap-2 text-sm">
         <input type="checkbox" [checked]="sells()" (change)="sellsChange.emit($any($event.target).checked)" data-testid="booking-sells" />

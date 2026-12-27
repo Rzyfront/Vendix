@@ -35,12 +35,26 @@ describe('OrderFlowService.writeOffUndeliveredBalanceInTx (QUI-1127)', () => {
         findFirst: jest.fn().mockResolvedValue(order()),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      payments: {
+        findMany: jest.fn().mockResolvedValue([{ id: 71 }]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
     };
     historyMock = { record: jest.fn().mockResolvedValue({}) };
     service = Object.create(OrderFlowService.prototype);
     Object.assign(service as any, {
       logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
       orderHistoryService: historyMock,
+    });
+  });
+
+  it('solo anula la promesa contra entrega cuando ya no queda nada por cobrar', async () => {
+    await writeOff(100);
+    expect(tx.payments.updateMany).not.toHaveBeenCalled();
+    await writeOff(300);
+    expect(tx.payments.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: [71] }, state: 'pending' },
+      data: { state: 'cancelled', updated_at: expect.any(Date) },
     });
   });
 

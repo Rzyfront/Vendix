@@ -229,6 +229,51 @@ describe('Asientos y períodos únicos por entidad contable (modo tienda / modo 
       expect(tables.fiscal_periods).toHaveLength(2);
     });
 
+    it('QUI-1376: si otro asiento toma el consecutivo a la vez, se usa el siguiente', async () => {
+      const { sale, tables, client, failures } = build('STORE');
+      await sale(63);
+      // Los dos leen el mismo último consecutivo antes de escribir.
+      const read = client.accounting_entries.findFirst;
+      let stale = true;
+      client.accounting_entries.findFirst = async (args: Row) => {
+        if (stale && args.where?.entry_number) {
+          stale = false;
+          return null;
+        }
+        return read(args);
+      };
+
+      await sale(63);
+
+      expect(failures.recordFailure).not.toHaveBeenCalled();
+      expect(tables.accounting_entries.map((e) => e.entry_number)).toEqual([
+        `AE-${YEAR}-000001`,
+        `AE-${YEAR}-000002`,
+      ]);
+    });
+
+    it('QUI-1376: dos asientos sin documento no son el mismo asiento', async () => {
+      const { service, tables } = build('STORE');
+      const collect = () =>
+        service.createAutoEntry({
+          source_type: 'payment.received',
+          source_id: null as any,
+          organization_id: ORG,
+          store_id: 63,
+          entry_date: ENTRY_DATE,
+          description: 'Recaudo de ruta',
+          lines: [
+            { account_code: '110505', description: 'Caja', debit_amount: 1000, credit_amount: 0 },
+            { account_code: '413595', description: 'Ingreso', debit_amount: 0, credit_amount: 1000 },
+          ],
+        });
+
+      await collect();
+      await collect();
+
+      expect(tables.accounting_entries).toHaveLength(2);
+    });
+
     it('un duplicado dentro de la MISMA tienda sigue rechazado por la base', async () => {
       const { sale, client } = build('STORE');
       await sale(63);

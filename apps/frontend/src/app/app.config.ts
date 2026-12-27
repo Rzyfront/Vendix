@@ -30,6 +30,7 @@ import { fiscalGateInterceptor } from './core/interceptors/fiscal-gate.intercept
 import { approvalGateInterceptor } from './core/interceptors/approval-gate.interceptor';
 import { errorSafetyInterceptor } from './core/interceptors/error-safety.interceptor';
 import { cacheBustingInterceptor } from './core/interceptors/cache-busting.interceptor';
+import { imageSizesInterceptor } from './core/interceptors/image-sizes.interceptor';
 import { tenantStoreIdInterceptor } from './core/interceptors/tenant-store-id.interceptor';
 import { unsavedWorkInterceptor } from './core/app-update/unsaved-work.interceptor';
 import { AppUpdateErrorHandler } from './core/app-update/app-update-error-handler';
@@ -141,6 +142,8 @@ export const baseAppProviders: Array<Provider | EnvironmentProviders> = [
         // header (which the dev frontend strips by pointing at api.vendix.com).
         tenantStoreIdInterceptor,
         cacheBustingInterceptor,
+        // Tamaños livianos de las fotos del panel, el POS y las páginas públicas.
+        imageSizesInterceptor,
         subscriptionPaywallInterceptor,
         // F4 — abre el gate "no responsable de IVA" ante FISCAL_VAT_NOT_RESPONSIBLE_001.
         fiscalGateInterceptor,

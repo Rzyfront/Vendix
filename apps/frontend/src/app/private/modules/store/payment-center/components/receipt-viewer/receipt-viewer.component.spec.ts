@@ -54,4 +54,13 @@ describe('ReceiptViewerComponent (QUI-1197: descargar y HEIC)', () => {
     expect(el.textContent).toContain('Descárgala para verla');
     expect(el.querySelector('[data-testid="receipt-download"]')).not.toBeNull();
   });
+
+  it('sin pedirlo, la imagen conserva ancho completo, pantalla completa y pestaña nueva (QUI-1369)', () => {
+    const { el } = setup();
+    expect(el.querySelector('img')!.style.width).toBe('100%');
+    expect(el.querySelector('[aria-label="Ver en pantalla completa"]')).not.toBeNull();
+    expect(el.querySelector('[aria-label="Abrir en una pestaña nueva"]')).not.toBeNull();
+    el.querySelector('img')!.dispatchEvent(new Event('error'));
+    expect(el.querySelector('[data-testid="receipt-retry"]')).toBeNull();
+  });
 });

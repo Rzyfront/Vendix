@@ -149,6 +149,8 @@ export function buildPaymentsFilterConfigs(
       label: 'Período',
       type: 'date-range',
       showPresets: true,
+      calendar: true,
+      withTime: true,
     });
   }
   configs.push(
@@ -400,9 +402,12 @@ export function paymentsUrlHasNoFilters(params: ParamMap): boolean {
 
 /**
  * URL -> estado. Lo ausente/ inválido cae a los defaults (mes en curso, sin
- * estados ni métodos).
+ * estados ni métodos). `fallbackRange` es el período ya elegido en otra vista.
  */
-export function queryParamsToState(params: ParamMap): PaymentsFilterState {
+export function queryParamsToState(
+  params: ParamMap,
+  fallbackRange?: DateRangeFilter,
+): PaymentsFilterState {
   const base = defaultPaymentsFilterState();
   const range = queryParamsToDateRange(params);
   const preset = range?.preset;
@@ -415,7 +420,7 @@ export function queryParamsToState(params: ParamMap): PaymentsFilterState {
               ? preset
               : undefined,
         }
-      : base.date_range,
+      : (fallbackRange ?? base.date_range),
     state: toStates(splitCsv(params.getAll('state'))),
     payment_method_id: toIds(splitCsv(params.getAll('payment_method_id'))),
     seller_user_id: toIds(splitCsv(params.getAll('seller_user_id'))),

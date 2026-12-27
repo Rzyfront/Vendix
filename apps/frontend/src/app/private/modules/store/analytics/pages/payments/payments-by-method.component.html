@@ -51,20 +51,23 @@
         </p>
       </div>
     </div>
-    <app-options-dropdown
-      class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
-      [filters]="filterConfigs()"
-      [filterValues]="filterValues()"
-      [headerPin]="headerPin"
-      [actions]="dropdownActions()"
-      [isLoading]="loading()"
-      triggerLabel="Filtros"
-      triggerIcon="filter"
-      [debounceMs]="350"
-      (filterChange)="onFilterChange($event)"
-      (clearAllFilters)="onClearAllFilters()"
-      (actionClick)="onActionClick($event)"
-    ></app-options-dropdown>
+    <div class="flex items-end gap-2 flex-wrap shrink-0">
+      <app-options-dropdown
+        [adaptive]="true"
+        class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+        [filters]="filterConfigs()"
+        [filterValues]="filterValues()"
+        [headerPin]="headerPin"
+        [showActions]="false"
+        [isLoading]="loading()"
+        triggerLabel="Filtros"
+        triggerIcon="filter"
+        [debounceMs]="350"
+        (filterChange)="onFilterChange($event)"
+        (clearAllFilters)="onClearAllFilters()"
+      ></app-options-dropdown>
+      <vendix-export-button [loading]="exporting()" (export)="exportReport()" />
+    </div>
   </div>
 
   <!-- Gráfica de participación -->

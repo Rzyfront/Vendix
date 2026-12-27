@@ -1964,7 +1964,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(tableRows(h, 'ai-p2')).toHaveLength(1);
       expect(h.source(11).pages_failed_ai).toEqual([]);
       expect(h.batches(11).at(-1)).toMatchObject({ status: 'failed' });
-      expect(rereadFailedPages(h.source(11))).toMatchObject([{ page: 2 }]);
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toMatchObject([{ page: 2 }]);
       expect(h.run().error_detail).toBeNull();
     });
 
@@ -1977,7 +1977,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.calls).toHaveLength(1);
       expect(h.batches(11).map((b) => [b.pages, b.status])).toEqual([[[1, 2], 'saved'], [[3], 'failed']]);
       expect(h.batches(11)[1]).toMatchObject({ calls: 0, tokens_in: 0, reason: 'skipped' });
-      expect(rereadFailedPages(h.source(11))).toEqual([{ page: 3, code: 'skipped' }]);
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toEqual([{ page: 3, code: 'skipped' }]);
       expect(third.status).toBe('pending');
       expect(h.run().status).toBe('analyzing');
     });

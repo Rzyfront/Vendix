@@ -175,3 +175,12 @@ test('deploy-s3.yml publica en orden y nunca borra al sincronizar', () => {
   assert.match(yml, /app-version\.json \\\n\s+--cache-control "no-store"/);
   assert.match(yml, /name: Clean old assets[^\n]*\n\s*continue-on-error: true/);
 });
+
+test('deploy-s3.yml revisa las páginas y guías publicadas haya o no función nueva', () => {
+  const yml = fs.readFileSync(path.join(__dirname, '../../../.github/workflows/deploy-s3.yml'), 'utf8').replace(/^\s*#.*$/gm, '');
+  const steps = yml.split(/\n\s*- name: /).filter((step) => step.includes('spa-rewrite.sh verify-pages'));
+  const when = steps.map((step) => /\n\s*if: steps\.spa_rewrite\.outputs\.changed (==|!=) 'true'\n/.exec(step)?.[1]);
+  assert.deepEqual(when, ['==', '!=']);
+  assert.ok(!steps[1].includes('continue-on-error'), 'una guía que no abre deja el deploy en rojo');
+  assert.ok(!steps[1].includes('restore'), 'sin función nueva no hay nada que restaurar');
+});

@@ -37,6 +37,7 @@ import {
 import { BrandFormModalComponent } from './components/brand-form-modal.component';
 import { BrandListComponent } from './components/brand-list/brand-list.component';
 import { ProductAssignmentModalComponent } from '../../components/product-assignment-modal/product-assignment-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 type BrandStateFilter = BrandState | 'all';
 
@@ -145,7 +146,7 @@ export class BrandsPageComponent implements OnInit {
   isProductsModalOpen = signal(false);
   productsTarget = signal<Brand | null>(null);
 
-  filters = signal<{ page: number; limit: number }>({ page: 1, limit: 10 });
+  filters = signal<{ page: number; limit: number }>({ page: 1, limit: initialPageSize(10) });
   totalItems = signal(0);
 
   stats = signal({

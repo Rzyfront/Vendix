@@ -82,7 +82,7 @@ const INDEXES: string[] = [
   ...(migration('20270306090100_drop_legacy_org_unique_indexes').match(/CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_[^"]*number[^"]*"[^;]*;/g) ?? []),
   ...(migration('20260517170000_add_invoice_accounting_entity_scope').match(/CREATE UNIQUE INDEX IF NOT EXISTS "accounting_entries_source_entity_uq"[^;]*;/g) ?? []),
 ];
-const COPY_MAPPING = migration('20270504090000_opening_equity_mapping_copy');
+const COPY_MAPPING = migration('20270606090000_opening_equity_mapping_copy');
 
 interface SpecStore {
   organization_id: number;

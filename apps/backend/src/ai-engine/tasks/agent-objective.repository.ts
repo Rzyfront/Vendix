@@ -1,3 +1,4 @@
+import { TASK_MEMORY_TOOL } from './agent-task-memory';
 import {
   consumeAgentVerification,
   agentVerificationContractsHash,
@@ -79,7 +80,10 @@ const UNRESOLVED_EFFECT_STATUSES = [
   'unknown',
 ] as const;
 /** Tool names that never count as an observed business read. */
-const INTERNAL_RESULT_TOOLS = new Set(['agent_recovery_checkpoint']);
+const INTERNAL_RESULT_TOOLS = new Set([
+  'agent_recovery_checkpoint',
+  TASK_MEMORY_TOOL,
+]);
 
 type Tx = Prisma.TransactionClient;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -737,6 +741,26 @@ export class AgentObjectiveRepository {
   }
 
   /**
+   * Frees the lease of an executor known to be dead (its process is gone), so
+   * the person does not wait for the TTL. Fenced twice: only that generation
+   * is released, and it moves on so a zombie could never write again.
+   */
+  async releaseDeadLease(
+    id: string,
+    leaseGeneration: number,
+  ): Promise<boolean> {
+    const scope = this.scope();
+    this.validId(id);
+    if (!Number.isSafeInteger(leaseGeneration)) return false;
+    return this.transaction(
+      async (tx) =>
+        (await tx.$executeRaw(
+          Prisma.sql`UPDATE ai_agent_objectives SET lease_until=NULL,lease_generation=lease_generation+1,version=version+1,updated_at=CURRENT_TIMESTAMP WHERE id=${id}::uuid AND ${scopeSql(scope)} AND lease_generation=${leaseGeneration} AND lease_until IS NOT NULL`,
+        )) === 1,
+    );
+  }
+
+  /**
    * Narrow D1 crash recovery, not a domain verifier/retry: a durable known applied
    * receipt may have committed before its tool-result checkpoint. Recover only
    * the waiting lifecycle; never replay a write or assert completed_verified.
@@ -1047,7 +1071,7 @@ export class AgentObjectiveRepository {
   /** Server-owned runtime checkpoints, never supplied by a model/tool payload. */
   async latestInternalResult(
     id: string,
-    toolName: 'agent_recovery_checkpoint',
+    toolName: 'agent_recovery_checkpoint' | typeof TASK_MEMORY_TOOL,
   ): Promise<AgentToolResult | null> {
     const scope = this.scope();
     return this.transaction(async (tx) => {
@@ -1082,7 +1106,7 @@ export class AgentObjectiveRepository {
         ? Prisma.sql`AND (created_at,id)>(${cursor[0].created_at},${cursor[0].id}::uuid)`
         : Prisma.empty;
       const rows = await tx.$queryRaw<AgentToolResult[]>(
-        Prisma.sql`SELECT id,store_id,organization_id,user_id,objective_id,task_id,tool_call_id,tool_name,tool_version,args_hash,receipt,CASE WHEN octet_length(data::text)<=1500 THEN data ELSE NULL END AS data,pagination,freshness,resource_ids,evidence_refs,lease_generation,stale_lease,created_at,(octet_length(data::text)>1500) AS data_omitted FROM ai_agent_tool_results WHERE objective_id=${id}::uuid AND ${scopeSql(scope)} AND tool_name <> 'agent_recovery_checkpoint' ${after} ORDER BY created_at,id LIMIT ${limit + 1}`,
+        Prisma.sql`SELECT id,store_id,organization_id,user_id,objective_id,task_id,tool_call_id,tool_name,tool_version,args_hash,receipt,CASE WHEN octet_length(data::text)<=1500 THEN data ELSE NULL END AS data,pagination,freshness,resource_ids,evidence_refs,lease_generation,stale_lease,created_at,(octet_length(data::text)>1500) AS data_omitted FROM ai_agent_tool_results WHERE objective_id=${id}::uuid AND ${scopeSql(scope)} AND tool_name <> 'agent_recovery_checkpoint' AND tool_name <> 'agent_task_memory' ${after} ORDER BY created_at,id LIMIT ${limit + 1}`,
       );
       const items = rows.slice(0, limit);
       return {

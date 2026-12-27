@@ -17,12 +17,14 @@
     (keydown.enter)="onBannerKeydown($event)"
   >
     @if (banner_config.image_url) {
-      <div
+      <img
         class="hero-background"
-        [style.background-image]="
-          'url(&quot;' + banner_config.image_url + '&quot;)'
-        "
-      ></div>
+        [appImage]="banner_config.image_url"
+        [imageSizes]="banner_config.image_url_sizes"
+        [display]="heroDisplay()"
+        [priority]="true"
+        alt=""
+      />
     }
 
     @if (banner_config.show_overlay) {
@@ -67,10 +69,12 @@
       [class.hero-profile-logo--right]="logo.position === 'right'"
     >
       <img
-        [src]="logo.url"
+        [appImage]="logo.url"
+        [imageSizes]="logo.sizes"
+        [fixedWidth]="logoWidth"
+        [eager]="true"
         [alt]="profileLogoAltText()"
-        decoding="async"
-        (error)="onProfileLogoError(logo.url)"
+        (error)="onProfileLogoError(logo.url, $event)"
       />
     </div>
   }

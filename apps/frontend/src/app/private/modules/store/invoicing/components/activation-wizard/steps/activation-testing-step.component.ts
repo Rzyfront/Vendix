@@ -161,6 +161,7 @@ import type { ActivationContext } from '../activation-wizard.model';
           }
           <app-dian-test-set-panel
             [configId]="configId()"
+            configurationType="invoicing"
             [enablementStatus]="context().axis?.enablement_status ?? null"
             [resolutions]="context().axis?.resolutions ?? []"
             [lastResult]="lastResult()"

@@ -27,6 +27,7 @@ import {
   forkJoin,
   of,
   timeout,
+  type Observable,
 } from 'rxjs';
 import { catchError, map, switchMap, tap } from 'rxjs/operators';
 import { CommonModule } from '@angular/common';
@@ -168,6 +169,12 @@ const PLAN_NEEDS_BOOKING_MESSAGE =
 /** PR #2011 r5 m1: pedido por WhatsApp a una dirección sin envío. */
 const WHATSAPP_NO_COVERAGE_MESSAGE =
   'Sin cobertura de envío a esa dirección: elige Recoger en tienda o cambia la dirección.';
+
+/** La tarifa elegida dejó de servir entre cotizar y confirmar. */
+const SHIPPING_CHANGED_CODES: readonly string[] = [
+  'ECOM_CHECKOUT_003',
+  'ORD_SHIP_RATE_MISMATCH_001',
+];
 
 /** Domicilio por distancia sin punto: «Continuar» y el pedido directo (r6 M1). */
 const LOCATION_REQUIRED_MESSAGE =
@@ -3120,13 +3127,7 @@ export class CheckoutComponent implements OnInit {
     this.selected_delivery.set(mode);
     this.error_message.set('');
     // Toda selección de envío anterior queda obsoleta al cambiar de modo.
-    this.shipping_quote_key.set(null);
-    this.shipping_quote_failed.set(false);
-    this.shipping_options.set([]);
-    this.selected_shipping_method_id = null;
-    this.selected_shipping_option_id = null;
-    this.selected_shipping_method_type = null;
-    this.shipping_cost.set(0);
+    this.clearShippingQuote();
     if (mode === 'pickup') {
       this.selected_address_id.set(null);
       // Se rastrea la promesa para que Continuar la espere si sigue en vuelo.
@@ -3139,6 +3140,116 @@ export class CheckoutComponent implements OnInit {
       }
       this.loadPaymentMethods('home');
     }
+  }
+
+  private clearShippingQuote(): void {
+    this.shipping_quote_key.set(null);
+    this.shipping_quote_failed.set(false);
+    this.shipping_options.set([]);
+    this.selected_shipping_method_id = null;
+    this.selected_shipping_option_id = null;
+    this.selected_shipping_method_type = null;
+    this.shipping_cost.set(0);
+  }
+
+  /** Valor de los productos según el servidor, solo para el carrito que lo recibió. */
+  private charged_products: { cart: string; gross: number } | null = null;
+
+  private cartSignature(): string {
+    return JSON.stringify(
+      (this.cart()?.items ?? []).map((item) => [this.lineKey(item), item.quantity]),
+    );
+  }
+
+  /** Cotiza con el valor vigente de los productos cuando el servidor ya lo dijo. */
+  private quoteShipping(
+    address: Parameters<CartService['getShippingEstimates']>[0],
+  ): Observable<any[]> {
+    const charged = this.charged_products;
+    return charged && charged.cart === this.cartSignature()
+      ? this.cart_service.getShippingEstimates(address, charged.gross)
+      : this.cart_service.getShippingEstimates(address);
+  }
+
+  /**
+   * La tienda cambió la tarifa mientras el comprador pagaba: se recotiza sola y
+   * vuelve a mostrar el pago con el envío nuevo, para que lo revise y confirme.
+   */
+  private async requoteChangedShipping(err: unknown): Promise<void> {
+    const details = (parseApiError(err).details ?? {}) as {
+      shipping_rate_id?: unknown;
+      shipping_cost?: unknown;
+      products_gross?: unknown;
+    };
+    const rejected = {
+      id: this.selected_shipping_option_id,
+      cost: this.shipping_cost(),
+    };
+    if (typeof details.products_gross === 'number') {
+      this.charged_products = {
+        cart: this.cartSignature(),
+        gross: details.products_gross,
+      };
+    }
+    this.clearShippingQuote();
+    this.error_message.set('');
+    if (this.selected_delivery() === 'pickup') {
+      await this.preparePickupQuote();
+    } else {
+      const key = this.currentAddressKey();
+      if (key) await this.refreshShippingQuote(key);
+    }
+    // La tarifa que eligió se conserva si la tienda la sigue ofreciendo.
+    const same = this.shipping_options().find((o) => o.id === rejected.id);
+    if (same && this.selected_shipping_option_id !== same.id) {
+      this.selectShippingMethod(same, same.cost);
+    }
+    // Se muestra lo que el servidor va a cobrar por ella, aunque la cotización
+    // diga otra cosa: si no, la siguiente confirmación se rechazaría igual.
+    const charged = details.shipping_cost;
+    if (
+      typeof charged === 'number' &&
+      this.selected_shipping_option_id != null &&
+      this.selected_shipping_option_id === details.shipping_rate_id
+    ) {
+      this.shipping_cost.set(charged);
+      this.shipping_options.update((options) =>
+        options.map((o) =>
+          o.id === details.shipping_rate_id ? { ...o, cost: charged } : o,
+        ),
+      );
+    }
+    if (this.selected_shipping_option_id == null) {
+      const message =
+        this.error_message() ||
+        (this.shipping_coverage() === 'none' || this.shipping_coverage() === 'pickup_only'
+          ? 'No hay envío a domicilio para esta dirección. Prueba con otra dirección o elige "Recoger en tienda".'
+          : 'No pudimos calcular el envío. Revisa tu conexión e intenta de nuevo.');
+      this.step.set(1);
+      this.error_message.set(message);
+      this.toast.warning(message, 'El envío cambió');
+      return;
+    }
+    if (this.step() > this.paymentStep) this.step.set(this.paymentStep);
+    const unchanged =
+      this.selected_shipping_option_id === rejected.id &&
+      this.shipping_cost() === rejected.cost;
+    const message = unchanged
+      ? 'No pudimos confirmar este envío. Intenta de nuevo o elige otra opción de entrega.'
+      : 'El envío cambió mientras pagabas. Revisa el nuevo valor y confirma.';
+    this.error_message.set(message);
+    this.toast.warning(message, unchanged ? 'Revisa el envío' : 'El envío cambió');
+  }
+
+  /** El envío que el comprador tiene en pantalla, si eligió una tarifa. */
+  private quotedShippingCost(): number | undefined {
+    const cost = Number(this.shipping_cost());
+    return this.selected_shipping_option_id && Number.isFinite(cost) ? cost : undefined;
+  }
+
+  private isShippingChange(err: unknown): boolean {
+    const code = parseApiError(err).errorCode;
+    return !!code && SHIPPING_CHANGED_CODES.includes(code) && !this.cartHasOnlyServices;
   }
 
   /**
@@ -3249,13 +3360,12 @@ export class CheckoutComponent implements OnInit {
     }
     this.loading_shipping.set(true);
     return new Promise<void>((resolve) => {
-      this.cart_service
-        .getShippingEstimates({
-          country_code: addr.country_code ?? 'CO',
-          state_province: addr.state_province,
-          city: addr.city,
-          postal_code: addr.postal_code,
-        })
+      this.quoteShipping({
+        country_code: addr.country_code ?? 'CO',
+        state_province: addr.state_province,
+        city: addr.city,
+        postal_code: addr.postal_code,
+      })
         .subscribe({
           next: (options) => {
             this.loading_shipping.set(false);
@@ -3448,7 +3558,7 @@ export class CheckoutComponent implements OnInit {
     this.shipping_quote_failed_key = null;
 
     return new Promise<void>((resolve) => {
-      this.cart_service.getShippingEstimates(address).subscribe({
+      this.quoteShipping(address).subscribe({
         next: (options) => {
           // Anti-carrera: la respuesta lenta de una dirección vieja se
           // descarta antes de tocar signals (auditoría D.3).
@@ -3990,6 +4100,7 @@ export class CheckoutComponent implements OnInit {
         ? {
             shipping_method_id: this.selected_shipping_method_id,
             shipping_rate_id: this.selected_shipping_option_id ?? undefined,
+            quoted_shipping_cost: this.quotedShippingCost(),
           }
         : {}),
       ...(inlineAddress ? { shipping_address: inlineAddress } : {}),
@@ -4024,8 +4135,12 @@ export class CheckoutComponent implements OnInit {
           });
           this.finishDirectWhatsappOrder(response.data);
         },
-        error: (err) => {
+        error: async (err) => {
+          // Sigue ocupado mientras recotiza: un segundo toque no manda la tarifa vieja.
+          const changed = this.isShippingChange(err);
+          if (changed) await this.requoteChangedShipping(err);
           this.is_submitting.set(false);
+          if (changed) return;
           const msg = extractApiErrorMessage(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'No se pudo procesar tu pedido');
@@ -4974,6 +5089,7 @@ export class CheckoutComponent implements OnInit {
         ? {
             shipping_method_id: this.selected_shipping_method_id || undefined,
             shipping_rate_id: this.selected_shipping_option_id || undefined,
+            quoted_shipping_cost: this.quotedShippingCost(),
           }
         : {}),
       // Include booking data if there are bookable services
@@ -5112,8 +5228,11 @@ export class CheckoutComponent implements OnInit {
                 });
             }
           },
-          error: (err) => {
+          error: async (err) => {
+            const changed = this.isShippingChange(err);
+            if (changed) await this.requoteChangedShipping(err);
             this.wompiWidgetLoading.set(false);
+            if (changed) return;
             const msg = extractApiErrorMessage(err);
             this.error_message.set(msg);
             this.toast.error(msg, 'Error al procesar el pedido');
@@ -5137,8 +5256,11 @@ export class CheckoutComponent implements OnInit {
             );
           }
         },
-        error: (err) => {
+        error: async (err) => {
+          const changed = this.isShippingChange(err);
+          if (changed) await this.requoteChangedShipping(err);
           this.is_submitting.set(false);
+          if (changed) return;
           const msg = extractApiErrorMessage(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'Error al procesar el pedido');

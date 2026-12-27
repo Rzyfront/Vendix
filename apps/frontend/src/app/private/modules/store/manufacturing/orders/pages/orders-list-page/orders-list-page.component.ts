@@ -6,7 +6,7 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
-import { ActivatedRoute, Router } from '@angular/router';
+import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -41,15 +41,29 @@ import {
 } from '../../../services';
 import { ProductionOrdersService } from '../../../../restaurant-ops/production/services/production-orders.service';
 import { ProductionSseService } from '../../../../restaurant-ops/production/services/production-sse.service';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlDate,
+  urlId,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 const STATUSES = Object.keys(ORDER_STATUS_LABELS) as ManufacturingOrderStatus[];
 
-/** Id de planta válido (entero > 0) o null. */
-function parsePlantId(raw: string | null | undefined): number | null {
-  if (raw == null || raw === '') return null;
-  const id = Number(raw);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/manufacturing/orders',
+  rules: {
+    status: urlOneOf(STATUSES),
+    product_id: urlId(),
+    // QUI-1065: mismo nombre que la sesión de producción.
+    plant_id: urlId(),
+    due_start: urlDate(),
+    due_end: urlDate(),
+  },
+};
 
 @Component({
   selector: 'app-manufacturing-orders-list-page',
@@ -70,12 +84,12 @@ export class OrdersListPageComponent implements OnInit {
   private readonly plantsService = inject(ManufacturingPlantsService);
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
-  private readonly route = inject(ActivatedRoute);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly sse = inject(ProductionSseService);
 
   readonly orders = signal<ManufacturingOrder[]>([]);
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
 
@@ -135,6 +149,9 @@ export class OrdersListPageComponent implements OnInit {
       key: 'due',
       label: 'Fecha de creación',
       type: 'date-range',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
       showPresets: true,
     },
   ]);
@@ -244,13 +261,10 @@ export class OrdersListPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
-    // QUI-1065 — el filtro por planta vive en `?plant_id=` (mismo nombre que la
-    // sesión de producción) para sobrevivir a recargas y enlaces compartidos.
-    const plantFromUrl = parsePlantId(this.route.snapshot.queryParamMap.get('plant_id'));
-    if (plantFromUrl != null) {
-      this.plantFilter.set(plantFromUrl);
-      this.filterValues = { ...this.filterValues, plant_id: String(plantFromUrl) };
-    }
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page }));
     this.loadProductOptions();
     this.loadPlantOptions();
     this.loadOrders();
@@ -314,8 +328,13 @@ export class OrdersListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.orders.set(data);
-          this.totalItems.set(response.meta?.pagination?.total ?? data.length);
+          this.totalItems.set(response.meta?.total ?? data.length);
           this.isLoading.set(false);
         },
         error: (error) => {
@@ -332,10 +351,16 @@ export class OrdersListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page: 1 }));
+    this.saveAndLoad();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
     this.filterValues = values;
     const status = values['status'] as string | undefined;
     this.statusFilter.set(
@@ -349,8 +374,15 @@ export class OrdersListPageComponent implements OnInit {
     this.plantFilter.set(Number.isInteger(plant) && plant > 0 ? plant : null);
     this.dateFrom.set((values['due_start'] as string | undefined) || null);
     this.dateTo.set((values['due_end'] as string | undefined) || null);
-    this.filters.update((f) => ({ ...f, page: 1 }));
-    this.syncPlantToUrl();
+  }
+
+  /** Búsqueda, filtros y página en la URL: sobreviven a abrir un registro y volver. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
     this.loadOrders();
   }
 
@@ -368,21 +400,7 @@ export class OrdersListPageComponent implements OnInit {
     delete rest['plant_id'];
     this.filterValues = rest;
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.syncPlantToUrl();
-    this.loadOrders();
-  }
-
-  /** Refleja la planta en `?plant_id=` sin tocar el resto de la URL ni el historial. */
-  private syncPlantToUrl(): void {
-    const plant = this.plantFilter();
-    const current = parsePlantId(this.route.snapshot.queryParamMap.get('plant_id'));
-    if (current === plant) return;
-    this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: { plant_id: plant },
-      queryParamsHandling: 'merge',
-      replaceUrl: true,
-    });
+    this.saveAndLoad();
   }
 
   clearFilters(): void {
@@ -394,13 +412,12 @@ export class OrdersListPageComponent implements OnInit {
     this.dateTo.set(null);
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.syncPlantToUrl();
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadOrders();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

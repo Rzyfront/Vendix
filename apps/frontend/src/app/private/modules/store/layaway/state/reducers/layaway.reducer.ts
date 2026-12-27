@@ -1,6 +1,7 @@
 import { createReducer, on } from '@ngrx/store';
 import { INITIAL_LAYAWAY_STATE } from '../layaway.state';
 import * as LayawayActions from '../actions/layaway.actions';
+import { pageSizeChanged } from '../../../../../../core/store/auth/auth.actions';
 
 export const layawayReducer = createReducer(
   INITIAL_LAYAWAY_STATE,
@@ -32,6 +33,8 @@ export const layawayReducer = createReducer(
 
   // Filters
   on(LayawayActions.setSearch, (state, { search }) => ({ ...state, search, page: 1 })),
+  // QUI-1395: con otra cantidad por página, la guardada ya no apunta a lo mismo.
+  on(pageSizeChanged, (state) => ({ ...state, page: 1 })),
   on(LayawayActions.setPage, (state, { page }) => ({ ...state, page })),
   on(LayawayActions.setSort, (state, { sort_by, sort_order }) => ({ ...state, sort_by, sort_order, page: 1 })),
   on(LayawayActions.setStateFilter, (state, { state: state_filter }) => ({ ...state, state_filter, page: 1 })),

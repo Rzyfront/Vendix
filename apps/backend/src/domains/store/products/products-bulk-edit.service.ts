@@ -1,5 +1,6 @@
 import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { randomUUID } from 'crypto';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ProductsService } from './products.service';
@@ -941,6 +942,7 @@ export class ProductsBulkEditService {
       ...scalarChanges
     } = dto.changes;
     const results: BulkEditResultItemDto[] = [];
+    const taxBatchId = randomUUID();
 
     // En serie y con try/catch por producto: el fallo de una fila NO aborta las
     // siguientes. Delegación íntegra en `update()` (ver docblock de la clase).
@@ -1120,6 +1122,10 @@ export class ProductsBulkEditService {
                 string,
                 Prisma.Decimal | number | string | null
               >,
+            }),
+            // QUI-1209 — los productos de esta edición se registran juntos.
+            ...(productPayload.tax_category_ids !== undefined && {
+              tax_change: { via: 'manual' as const, batch_id: taxBatchId },
             }),
           },
         );

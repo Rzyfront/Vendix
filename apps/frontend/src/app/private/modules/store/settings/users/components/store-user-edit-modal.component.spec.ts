@@ -23,6 +23,7 @@ describe('StoreUserEditModalComponent (QUI-1275)', () => {
   let store: MockStore;
   let actions$: Subject<Action>;
   let closed: number;
+  const storeSettings = signal<unknown>(null);
 
   const ana = { id: 7, first_name: 'Ana', last_name: 'Ruiz' } as StoreUser;
   const anaDetail = {
@@ -40,6 +41,7 @@ describe('StoreUserEditModalComponent (QUI-1275)', () => {
   };
 
   beforeEach(() => {
+    storeSettings.set(null);
     actions$ = new Subject<Action>();
     TestBed.configureTestingModule({
       providers: [
@@ -59,6 +61,7 @@ describe('StoreUserEditModalComponent (QUI-1275)', () => {
             hasPermission: () => true,
             isOwner: () => false,
             isAdmin: () => true,
+            storeSettings,
           },
         },
         {
@@ -172,6 +175,13 @@ describe('StoreUserEditModalComponent (QUI-1275)', () => {
       StoreUsersActions.loadUserDetail({ id: 8 }),
       StoreUsersActions.loadAvailableRoles(),
     ]);
+  });
+
+  it('QUI-1375: la pestaña Asistencia aparece solo si la tienda la lleva', () => {
+    const tabs = () => component.tabItems().map((tab) => tab.id as string);
+    expect(tabs()).not.toContain('attendance');
+    storeSettings.set({ attendance: { enabled: true } });
+    expect(tabs()).toContain('attendance');
   });
 
   it('una respuesta tardía de roles no pisa el detalle de otro usuario', () => {

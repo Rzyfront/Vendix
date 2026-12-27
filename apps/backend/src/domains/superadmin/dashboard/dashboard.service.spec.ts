@@ -1,4 +1,5 @@
 import { DashboardService } from './dashboard.service';
+import { Prisma } from '@prisma/client';
 import { vendixUserWhere } from '@common/utils/vendix-user.util';
 
 const VENDIX_USER = vendixUserWhere();
@@ -16,7 +17,8 @@ function buildPrisma() {
   };
   const models = new Map<string, Record<string, jest.Mock>>();
   return new Proxy({} as Record<string, Record<string, jest.Mock>>, {
-    get(_target, model: string) {
+    get(target, model: string) {
+      if (model in target) return target[model];
       if (!models.has(model)) {
         models.set(
           model,
@@ -37,6 +39,23 @@ function buildPrisma() {
   });
 }
 
+/** Una fila de totales; 15 = mes actual, mes anterior, 7 días y 6 meses. */
+async function fakeTotals() {
+  return [
+    {
+      total: 4,
+      periods: Array(15).fill(4),
+      active: 0,
+      grace: 0,
+      suspended: 0,
+      mrr: null,
+      pending: 0,
+      overdue: 0,
+      revenue: Array(15).fill(null),
+    },
+  ];
+}
+
 /** El `where` de usuarios incluye el criterio de usuario de Vendix. */
 function isVendixUserWhere(where: unknown): boolean {
   return (
@@ -52,24 +71,29 @@ describe('Superadmin DashboardService — users are Vendix users only', () => {
   let prisma: ReturnType<typeof buildPrisma>;
   let service: DashboardService;
 
+  let queryRaw: jest.Mock;
+
   beforeEach(() => {
     prisma = buildPrisma();
+    queryRaw = jest.fn(fakeTotals);
+    prisma.$queryRaw = queryRaw as never;
     service = new DashboardService(prisma as never);
   });
 
   it('counts total, monthly, weekly and trend users without end customers', async () => {
-    prisma.users.count.mockResolvedValue(4);
-
     const result = await service.getDashboardStats();
 
-    const calls = prisma.users.count.mock.calls;
-    // total + mes anterior + mes actual + 7 días de la semana + 6 meses.
-    expect(calls).toHaveLength(16);
-    for (const [args] of calls) {
-      expect(isVendixUserWhere(args?.where)).toBe(true);
-    }
+    const usersQuery = queryRaw.mock.calls
+      .map(([sql]) => sql as Prisma.Sql)
+      .filter((sql) => sql.sql.includes('FROM users'));
+    // Una sola consulta para todos los periodos, con el criterio compartido.
+    expect(usersQuery).toHaveLength(1);
+    expect(usersQuery[0].sql).toContain('WHERE EXISTS');
+    expect(usersQuery[0].values).toContain('customer');
     expect(result.totalUsers).toBe(4);
+    expect(result.weeklyData).toHaveLength(7);
     expect(result.weeklyData.every((day) => day.users === 4)).toBe(true);
+    expect(result.monthlyTrend).toHaveLength(6);
     expect(result.monthlyTrend.every((month) => month.newUsers === 4)).toBe(
       true,
     );

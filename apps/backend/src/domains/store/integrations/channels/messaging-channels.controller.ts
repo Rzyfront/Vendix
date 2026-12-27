@@ -7,7 +7,7 @@ import { UpdateSmsChannelDto } from './dto/update-sms-channel.dto';
 import { UpdateEmailChannelDto } from './dto/update-email-channel.dto';
 
 /**
- * SMS and email settings under Integraciones → Canales (PLAN-CRM §4.2).
+ * SMS and email settings under Configuración → Conectores (PLAN-CRM §4.2).
  * Same prefix as the WhatsApp channel endpoints; only the routes it declares.
  */
 @Controller('store/integrations/channels')

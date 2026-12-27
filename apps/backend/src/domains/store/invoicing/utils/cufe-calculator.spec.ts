@@ -735,6 +735,25 @@ describe('CufeCalculator', () => {
       ).toBe(CufeCalculator.generateSupportDocumentCuds(annex));
     });
 
+    it('hashes the letters of a non-resident seller id, without dots or dashes', () => {
+      const cuds = (seller_id: string) =>
+        CufeCalculator.generateSupportDocumentCuds({
+          ...annex,
+          seller_id,
+          seller_document_type: '41',
+        });
+      const expected = createHash('sha384')
+        .update(
+          '00000000012020-10-2414:04:35-05:0015000.000119.0016350.00' +
+            'AB123456' +
+            '8355990' +
+            '123451',
+        )
+        .digest('hex');
+      expect(cuds('AB123456')).toBe(expected);
+      expect(cuds('AB-123.456')).toBe(expected);
+    });
+
     it('keeps a non-NIT seller id whole (cédula has no DV)', () => {
       const with_cc = CufeCalculator.generateSupportDocumentCuds({
         ...annex,

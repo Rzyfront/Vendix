@@ -7,7 +7,7 @@ import { OrdersListComponent } from '../components/orders-list';
 import { OrderStatsComponent } from '../components/order-stats';
 
 // Import interfaces and services
-import { ExtendedOrderStats } from '../interfaces/order.interface';
+import { OrderStats } from '../interfaces/order.interface';
 import { StoreOrdersService } from '../services/store-orders.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import {
@@ -53,7 +53,7 @@ export class OrdersComponent {
   );
 
   // Stats data
-  orderStats = signal<ExtendedOrderStats>({
+  orderStats = signal<OrderStats>({
     total_orders: 0,
     total_revenue: 0,
     pending_orders: 0,
@@ -61,10 +61,6 @@ export class OrdersComponent {
     cancelled_orders: 0,
     refunded_orders: 0,
     average_order_value: 0,
-    ordersGrowthRate: 0,
-    pendingGrowthRate: 0,
-    completedGrowthRate: 0,
-    revenueGrowthRate: 0,
   });
 
   /**
@@ -314,13 +310,7 @@ export class OrdersComponent {
       .subscribe({
         next: (response: any) => {
           const stats = response.data || response;
-          this.orderStats.set({
-            ...stats,
-            ordersGrowthRate: 5.2, // Mock data - should come from backend
-            pendingGrowthRate: -2.1,
-            completedGrowthRate: 8.7,
-            revenueGrowthRate: 12.3,
-          });
+          this.orderStats.set(stats);
         },
         error: (err: any) => {
           console.error('Error loading order stats:', err);

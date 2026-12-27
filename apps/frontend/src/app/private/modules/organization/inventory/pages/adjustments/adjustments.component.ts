@@ -3,6 +3,7 @@ import {
   computed,
   DestroyRef,
   inject,
+  Injector,
   OnInit,
   signal,
 } from '@angular/core';
@@ -42,6 +43,7 @@ import {
   ImportStoreChoice,
   ImportStorePickerModalComponent,
 } from './components/import-store-picker-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Roles the server lets into the panel of any store of the organization (`auth/switch-environment`). */
 const ANY_STORE_ROLES = ['owner', 'admin', 'super_admin'];
@@ -103,7 +105,7 @@ interface AdjustmentStats {
         <app-stats
           title="Aprobados"
           [value]="stats().approved"
-          smallText="Stock ya aplicado"
+          smallText="Ya revisados"
           iconName="check-circle"
           iconBgColor="bg-emerald-100"
           iconColor="text-emerald-500"
@@ -195,7 +197,8 @@ export class OrgAdjustmentsComponent implements OnInit {
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly launcher = inject(ImportLauncher);
-  private readonly environmentSwitch = inject(EnvironmentSwitchService);
+  /** Asked only when entering a store to import: it pulls the whole session chain. */
+  private readonly injector = inject(Injector);
   private readonly orgStores = inject(OrganizationStoresService);
   private readonly importEntry = injectImportEntry('org_inventory_adjustments');
 
@@ -210,7 +213,7 @@ export class OrgAdjustmentsComponent implements OnInit {
   readonly locationOptions = signal<SelectorOption[]>([]);
   readonly pagination = signal({
     page: 1,
-    limit: 25,
+    limit: initialPageSize(25),
     total: 0,
     totalPages: 0,
   });
@@ -373,7 +376,7 @@ export class OrgAdjustmentsComponent implements OnInit {
     if (this.openingStore()) return;
     this.openingStore.set(true);
     try {
-      const entered = await this.environmentSwitch.performEnvironmentSwitch(
+      const entered = await this.injector.get(EnvironmentSwitchService).performEnvironmentSwitch(
         'STORE_ADMIN',
         storeSlug,
         `${IMPORTS_BASE_ROUTE}/new`,
@@ -404,8 +407,8 @@ export class OrgAdjustmentsComponent implements OnInit {
         next: () => {
           this.toast.success(
             dto.auto_approve
-              ? 'Ajustes creados y aplicados al inventario'
-              : 'Ajustes creados como pendientes',
+              ? 'Existencias actualizadas y ajuste aprobado.'
+              : 'Existencias actualizadas. Solo falta la aprobación.',
           );
           this.showCreateModal.set(false);
           this.isSubmitting.set(false);
@@ -429,7 +432,7 @@ export class OrgAdjustmentsComponent implements OnInit {
         adjustment.products?.name || 'producto'
       } (${adjustment.quantity_change > 0 ? '+' : ''}${
         adjustment.quantity_change
-      })? Se aplicará el movimiento al inventario.`,
+      })? Las existencias ya cambiaron; aprobar no las mueve.`,
       confirmText: 'Aprobar',
       cancelText: 'Cancelar',
     });

@@ -4,6 +4,7 @@ import { Observable, map } from 'rxjs';
 
 import { environment } from '../../../../../../../environments/environment';
 import type {
+  ImportRevertDocuments,
   ImportRevertNode,
   ImportRevertPreview,
   ImportRevertRecords,
@@ -48,6 +49,8 @@ export interface ImportRevertView {
   unrecognised: number;
   /** How the undos so far left the whole import, once this one ended. */
   so_far?: ImportRevertRecords[];
+  /** Compensating adjustments and reversal entries this person can open. */
+  documents?: ImportRevertDocuments[];
 }
 
 /** HTTP client of «Deshacer» (ODD §14.11). */
@@ -68,10 +71,19 @@ export class ImportRevertApi {
     return this.post(`${this.url(publicId)}/revert/approval`, request);
   }
 
-  status(publicId: string, revertPublicId: string): Observable<ImportRevertView> {
+  /** The last undo, whoever started it and from any tab; `null` without one. */
+  latest(publicId: string): Observable<ImportRevertView | null> {
     return this.http
-      .get<{ data: ImportRevertView }>(`${this.url(publicId)}/reverts/${encodeURIComponent(revertPublicId)}`)
+      .get<{ data: ImportRevertView | null }>(`${this.url(publicId)}/reverts/latest`)
       .pipe(map((res) => res.data));
+  }
+
+  /** XLSX with everything that stays and why: of a selection, or as the last undo left it (`null`). */
+  blockedFile(publicId: string, request: ImportRevertRequest | null): Observable<Blob> {
+    const url = this.url(publicId);
+    return request
+      ? this.http.post(`${url}/revert/blocked`, request, { responseType: 'blob' })
+      : this.http.get(`${url}/reverts/latest/blocked`, { responseType: 'blob' });
   }
 
   private post<T>(url: string, body: ImportRevertRequest): Observable<T> {
@@ -80,28 +92,5 @@ export class ImportRevertApi {
 
   private url(publicId: string): string {
     return `${environment.apiUrl}/store/imports/${encodeURIComponent(publicId)}`;
-  }
-}
-
-const STORAGE_KEY = 'vendix.imports.last-revert';
-
-/**
- * The import does not say which undo was the last one, so this tab remembers
- * it to tell why it stopped. Without it, the counters of the import remain.
- */
-export function rememberImportRevert(revert: Pick<ImportRevertView, 'public_id' | 'run_public_id'>): void {
-  try {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ run: revert.run_public_id, revert: revert.public_id }));
-  } catch {
-    // Without storage the result still has the counters.
-  }
-}
-
-export function recallImportRevert(runPublicId: string): string | null {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null') as Record<string, unknown> | null;
-    return saved?.['run'] === runPublicId && typeof saved['revert'] === 'string' ? saved['revert'] : null;
-  } catch {
-    return null;
   }
 }

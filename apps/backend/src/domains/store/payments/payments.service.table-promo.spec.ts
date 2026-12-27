@@ -281,6 +281,26 @@ describe('Cuenta de mesa con promoción de producto', () => {
     expect(result.tableBalanceDue).toBe(56800);
   });
 
+  it('un cobro devuelto sin quitar productos se vuelve a cobrar en la mesa', async () => {
+    tx.payments = {
+      findMany: jest.fn().mockResolvedValue([
+        { id: 1, state: 'succeeded', amount: 30000, withheld_amount: 0 },
+        { id: 2, state: 'succeeded', amount: 30000, withheld_amount: 0 },
+      ]),
+    };
+    tx.table_sessions.findUnique.mockResolvedValue({
+      id: 5, store_id: 105, closed_at: null, order_id: ORDER_ID,
+      order: {
+        id: ORDER_ID, store_id: 105, customer_id: null, grand_total: 111800, tip_amount: 0,
+        refunds: [{
+          state: 'completed', amount: 30000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [],
+        }],
+      },
+    });
+    const result = await charge(payments(), { expected_amount_due: 81800 });
+    expect(result.tableBalanceDue).toBe(81800);
+  });
+
   describe('QUI-1343: el monto cobrado es el que mostró la pantalla', () => {
     const openCheck = (grand_total: number, order: any = {}) =>
       tx.table_sessions.findUnique.mockResolvedValue({

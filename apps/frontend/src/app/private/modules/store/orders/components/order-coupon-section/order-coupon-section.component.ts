@@ -245,17 +245,25 @@ export class OrderCouponSectionComponent {
     };
   });
 
-  private readonly lastOrderRef = signal<Order | null>(null);
+  /** Cambia al cambiar de orden o de cupón aplicado, no con cada relectura. */
+  private readonly couponKey = computed(() => {
+    const order = this.order();
+    return JSON.stringify([
+      order?.id,
+      order?.coupon_id,
+      order?.coupon_code,
+      order?.coupon_uses?.map((use) => use.id),
+    ]);
+  });
 
   constructor() {
+    // Una relectura en vivo de la misma orden no borra el código a medio
+    // escribir (QUI-1368).
     effect(() => {
-      const currentOrder = this.order();
+      this.couponKey();
       untracked(() => {
-        if (currentOrder !== this.lastOrderRef()) {
-          this.lastOrderRef.set(currentOrder);
-          this.couponCode.set('');
-          this.showReplaceInput.set(false);
-        }
+        this.couponCode.set('');
+        this.showReplaceInput.set(false);
       });
     });
   }

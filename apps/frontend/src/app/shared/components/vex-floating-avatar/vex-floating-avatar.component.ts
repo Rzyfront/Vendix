@@ -16,6 +16,7 @@ import { DOCUMENT, isPlatformBrowser } from '@angular/common';
 import { NavigationEnd, Router, RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { filter, map } from 'rxjs';
+import { VexTurnActivityService } from '../../../core/services/vex-turn-activity.service';
 import { IconComponent } from '../icon/icon.component';
 import { VexPanelPresenceService } from './vex-panel-presence.service';
 import {
@@ -58,7 +59,8 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
 /**
  * Floating Vex button for the store admin (agentes-admin S3).
  *
- * Still not a chat: tapping it is a plain navigation to `/admin/vex`. The
+ * Still not a chat: tapping it is a plain navigation to Vex, straight to the
+ * chat that waits for the person when there is one. The
  * layout mounts it only when the store turned on `vex.floating_avatar` while
  * Vex itself is on, and only for owner/admin.
  *
@@ -167,7 +169,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
           >
             <a
               #link
-              [routerLink]="vexRoute"
+              [routerLink]="vexRoute()"
               class="vex-floating-avatar"
               [class.vex-floating-avatar--dragging]="gesture() === 'drag'"
               aria-label="Abrir Vex"
@@ -548,7 +550,8 @@ export class VexFloatingAvatarComponent {
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
-  readonly vexRoute = VEX_FAB_ROUTE;
+  /** Same destination as the header button: the chat waiting, or Vex itself. */
+  readonly vexRoute = inject(VexTurnActivityService).target;
   readonly crossfadeMs = VEX_FAB_CROSSFADE_MS;
   readonly frames = VEX_FAB_FRAMES;
 
@@ -1015,7 +1018,7 @@ export class VexFloatingAvatarComponent {
   /** Tapping the bubble opens Vex, same destination as the button. */
   openVexFromBubble(): void {
     this.endCycle();
-    void this.router.navigateByUrl(VEX_FAB_ROUTE);
+    void this.router.navigateByUrl(this.vexRoute());
   }
 
   // ── Scheduling ──────────────────────────────────────────────────────────

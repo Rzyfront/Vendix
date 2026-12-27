@@ -247,6 +247,20 @@
             />
 
             @if (filteredServices().length > 0) {
+              <label class="services-select-all" [class.saving]="savingServices()">
+                <input
+                  type="checkbox"
+                  data-testid="provider-services-select-all"
+                  [checked]="allVisibleServicesAssigned()"
+                  [indeterminate]="someVisibleServicesAssigned()"
+                  [disabled]="savingServices()"
+                  (click)="toggleAllVisibleServices($event)"
+                />
+                <span>Seleccionar todos</span>
+                @if (savingServices()) {
+                  <app-icon name="loader" [size]="14" class="animate-spin" />
+                }
+              </label>
               <div class="services-grid">
                 @for (service of filteredServices(); track service.id) {
                   <div class="service-card" [class.assigned]="isServiceAssigned(service.id)">
@@ -277,6 +291,7 @@
                     </div>
                     <app-toggle
                       [checked]="isServiceAssigned(service.id)"
+                      [disabled]="savingServices()"
                       [ariaLabel]="'Asignar ' + service.name"
                       (toggled)="toggleServiceAssignment(service.id, !isServiceAssigned(service.id))"
                     />

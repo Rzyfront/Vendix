@@ -54,6 +54,40 @@ const unique = (values: readonly (string | null)[]): string[] => [
 
 const clean = (column: string): Prisma.Sql => Prisma.raw(`lower(btrim(${column}))`);
 
+/** From how many values on {@link idsByText} costs less than comparing them one by one. */
+export const MANY_VALUES = 10;
+
+/**
+ * Ids of the records of the tenant whose `columns` say, ignoring capitals, one
+ * of their `values`; any of `keys` is enough. `mode: 'insensitive'` compares
+ * every record with every value (500 emails against 50.000 customers: 6 s);
+ * this reads the table once. It only narrows: the caller filters `id IN (…)`
+ * with its own rules and compares the whole key.
+ */
+export async function idsByText(
+  db: ExistingRawClient,
+  tenant: ImportTenantScope,
+  table: string,
+  keys: readonly (readonly { column: string; values: readonly string[] }[])[],
+): Promise<number[]> {
+  const quoted = (name: string): Prisma.Sql => {
+    if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error(`invalid identifier "${name}"`);
+    return Prisma.raw(`"${name}"`);
+  };
+  const clauses = keys.map((key) => {
+    const parts = key.map(
+      ({ column, values }) => Prisma.sql`lower(${quoted(column)}::text) = ANY(${[...new Set(values.map((value) => value.toLowerCase()))]}::text[])`,
+    );
+    return Prisma.sql`(${Prisma.join(parts, ' AND ')})`;
+  });
+  if (clauses.length === 0) return [];
+  const found = await importScopedQueryRaw<{ id: number }[]>(
+    db,
+    importScopedSql`SELECT "id" FROM ${quoted(table)} WHERE ${tenantSql(tenant)} AND (${Prisma.join(clauses, ' OR ')})`,
+  );
+  return found.map((row) => Number(row.id));
+}
+
 /**
  * `value` (SQL text) is one of the documents `forms` (`documentForms`), also
  * when a hyphen sets off its verification digit; `sameDocument` decides afterwards.

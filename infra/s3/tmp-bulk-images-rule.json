@@ -1,0 +1,7 @@
+{
+  "ID": "vendix-tmp-bulk-images",
+  "Status": "Enabled",
+  "Filter": { "Prefix": "tmp/bulk-images/" },
+  "Expiration": { "Days": 2 },
+  "AbortIncompleteMultipartUpload": { "DaysAfterInitiation": 2 }
+}

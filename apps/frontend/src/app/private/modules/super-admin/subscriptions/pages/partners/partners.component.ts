@@ -17,6 +17,7 @@ import {
   IconComponent,
 } from '../../../../../../shared/components';
 import { PartnerToggleModalComponent } from '../../components/partner-toggle-modal.component';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-partners',
@@ -158,7 +159,7 @@ export class PartnersComponent {
 
   readonly pagination = signal({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     total: 0,
     totalPages: 0,
   });

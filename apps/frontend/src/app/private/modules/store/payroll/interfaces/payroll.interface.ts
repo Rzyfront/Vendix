@@ -362,6 +362,24 @@ export interface ApiResponse<T> {
 
 // ─── Settlement Interfaces ──────────────────────────────────
 
+/** Cómo se obtuvo un valor de la liquidación, redactado para quien la lee. */
+export interface SettlementCalculationStep {
+  concept: string;
+  amount: number;
+  explanation: string;
+  legal_basis: string;
+}
+
+/**
+ * Detalle guardado con la liquidación. Las creadas antes de
+ * `calculation_version` 2 no traen pasos ni avisos.
+ */
+export interface SettlementCalculationDetail {
+  calculation_version?: number;
+  steps?: SettlementCalculationStep[];
+  warnings?: string[];
+}
+
 export interface PayrollSettlement {
   id: number;
   organization_id: number;
@@ -387,7 +405,7 @@ export interface PayrollSettlement {
   total_deductions: number;
   gross_settlement: number;
   net_settlement: number;
-  calculation_detail: any;
+  calculation_detail: SettlementCalculationDetail | null;
   document_url: string | null;
   notes: string | null;
   employee?: any;
@@ -409,6 +427,8 @@ export interface CreateSettlementDto {
   termination_reason: string;
   notes?: string;
   pending_salary_days?: number;
+  /** Días hábiles ya disfrutados o pagados; sin él se usan los registrados en nómina. */
+  vacation_days_taken?: number;
 }
 
 // ─── Advance Interfaces ─────────────────────────────────────

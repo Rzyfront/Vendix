@@ -163,3 +163,21 @@ describe('resolveEmployeeCostCenter (alta y edición de empleados)', () => {
     });
   });
 });
+
+describe('CostCentersService.findAll · consulta sin escribir (Vex)', () => {
+  it('una tienda sin centros ve los tres por defecto y no se guarda nada', () =>
+    run(async () => {
+      const prisma = db({ centers: [] });
+      const service = new CostCentersService(prisma, { log: jest.fn() } as any);
+      const centers = await service.findAll({ read_only: true });
+      expect(centers.map((c) => c.code)).toEqual(['ADM', 'OPE', 'VEN']);
+      expect(prisma.cost_centers.createMany).not.toHaveBeenCalled();
+    }));
+
+  it('la pantalla los sigue creando en la primera lectura', () =>
+    run(async () => {
+      const prisma = db({ centers: [] });
+      await new CostCentersService(prisma, { log: jest.fn() } as any).findAll();
+      expect(prisma.cost_centers.createMany).toHaveBeenCalledTimes(1);
+    }));
+});

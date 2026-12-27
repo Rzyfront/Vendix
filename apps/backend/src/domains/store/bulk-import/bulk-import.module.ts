@@ -30,6 +30,7 @@ import { ServicesBulkImportHandler } from './handlers/services-bulk-import.handl
 import { EmployeesBulkImportHandler } from './handlers/employees-bulk-import.handler';
 import { MembershipsBulkImportHandler } from './handlers/memberships-bulk-import.handler';
 import { JournalEntriesBulkImportHandler } from './handlers/journal-entries-bulk-import.handler';
+import { JournalEntriesService } from '../accounting/journal-entries/journal-entries.service';
 import { ImportsModule } from '../imports/imports.module';
 import { ProductsImportTargetsRegistrar } from '../imports/adapters/products-import-targets.registrar';
 import { PartyImportTargetsRegistrar } from '../imports/adapters/party/party-import-targets.registrar';
@@ -96,6 +97,7 @@ export class BulkImportModule implements OnModuleInit {
     private readonly membershipsHandler: MembershipsBulkImportHandler,
     private readonly journalEntriesHandler: JournalEntriesBulkImportHandler,
     private readonly s3: S3Service,
+    private readonly journalEntries: JournalEntriesService,
   ) {}
 
   onModuleInit(): void {
@@ -116,6 +118,7 @@ export class BulkImportModule implements OnModuleInit {
       createFiscalImportVexTools({
         bulkImport: this.bulkImportService,
         s3: this.s3,
+        journalEntries: this.journalEntries,
       }),
     );
   }

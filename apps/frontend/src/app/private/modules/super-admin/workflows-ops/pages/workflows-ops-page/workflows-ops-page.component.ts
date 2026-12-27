@@ -34,6 +34,7 @@ import {
   formatPercent,
   outboxKindLabel,
 } from '../../workflows-ops.format';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const ALERTS_PAGE_SIZE = 10;
 /** Same threshold the alert rule uses: no cycle for this long means the dispatcher is stalled. */
@@ -204,7 +205,7 @@ export class WorkflowsOpsPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly formatDateTime = formatDateTime;
-  readonly alertsPageSize = ALERTS_PAGE_SIZE;
+  readonly alertsPageSize = initialPageSize(ALERTS_PAGE_SIZE);
 
   readonly metrics = signal<WorkflowOpsMetrics | null>(null);
   readonly alerts = signal<WorkflowOpsAlert[]>([]);
@@ -356,7 +357,7 @@ export class WorkflowsOpsPageComponent implements OnInit {
     this.loadFailed.set(false);
     forkJoin({
       metrics: this.api.getMetrics(),
-      alerts: this.api.getAlerts(alertsPage, ALERTS_PAGE_SIZE),
+      alerts: this.api.getAlerts(alertsPage, this.alertsPageSize),
     })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

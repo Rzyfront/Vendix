@@ -74,6 +74,8 @@ const as = <T>(store: { store_id: number; organization_id: number; user_id: numb
 
 const STORE = { store_id: 1, organization_id: 1, user_id: 9 };
 
+const PHONE = '3001234567';
+
 /** Segments and members answered by table name; the matcher by a fixed map. */
 function unit(
   segments: { id: number; name: string }[],
@@ -81,8 +83,17 @@ function unit(
   current: { segment_id: number; customer_id: number; created_by_user_id: number | null }[] = [],
   shared: Record<string, number[]> = {},
 ) {
+  // The document and the phone are each looked for in their own column.
+  const people = [
+    ...Object.entries(customers).flatMap(([value, id]) => (shared[value] ? [] : [{ value, id }])),
+    ...Object.entries(shared).flatMap(([value, ids]) => ids.map((id) => ({ value, id }))),
+  ].map(({ value, id }) => ({ id, document: value === PHONE ? '' : value, phone: value === PHONE ? value : '' }));
   const db = {
-    $queryRaw: jest.fn(async (query: Prisma.Sql) => (query.sql.includes('"crm_segment_members"') ? current : segments)),
+    $queryRaw: jest.fn(async (query: Prisma.Sql): Promise<unknown[]> => {
+      if (query.sql.includes('"store_users"')) return people;
+      if (query.sql.includes('"import_staging_rows"')) return [];
+      return query.sql.includes('"crm_segment_members"') ? current : segments;
+    }),
   };
   const members = {
     matchIdentifiers: jest.fn(async (values: string[]) => ({
@@ -119,15 +130,15 @@ describe('CrmSegmentMembersImportTarget · rules of a row', () => {
     as(STORE, () => u.target.validateRows(rows, { table_id: '1', decisions: decisions as never }));
 
   it('unknown, without data, two customers in one row, already in the segment and repeated', async () => {
-    const u = unit([VIP, MAYORISTAS], { 'ana@x.co': 11, '300': 12, '900': 11 }, [{ segment_id: 5, customer_id: 12, created_by_user_id: null }]);
+    const u = unit([VIP, MAYORISTAS], { 'ana@x.co': 11, [PHONE]: 12, '900': 11 }, [{ segment_id: 5, customer_id: 12, created_by_user_id: null }]);
     const result = await validate(u, [
       staging(1, { email: 'ana@x.co', segment: 'vip' }),
       staging(2, { email: 'nadie@x.co', segment: 'VIP' }),
       staging(3, { segment: 'VIP' }),
-      staging(4, { email: 'ana@x.co', phone: '300', segment: 'VIP' }),
-      staging(5, { phone: '300', segment: 'VIP' }),
+      staging(4, { email: 'ana@x.co', phone: PHONE, segment: 'VIP' }),
+      staging(5, { phone: PHONE, segment: 'VIP' }),
       staging(6, { document: 900, segment: 'VIP' }),
-      staging(7, { phone: '300', segment: 'Mayoristas' }),
+      staging(7, { phone: PHONE, segment: 'Mayoristas' }),
     ]);
     expect(result.map((r) => [r.row_id, r.action, codes(r.issues)])).toEqual([
       [1, 'create', []],
@@ -144,8 +155,8 @@ describe('CrmSegmentMembersImportTarget · rules of a row', () => {
   });
 
   it('one datum matches and another is not on file → loads with a warning', async () => {
-    const u = unit([VIP, MAYORISTAS], { '300': 12 });
-    const [row] = await validate(u, [staging(1, { document: '99', phone: '300', segment: 'VIP' })]);
+    const u = unit([VIP, MAYORISTAS], { [PHONE]: 12 });
+    const [row] = await validate(u, [staging(1, { document: '99', phone: PHONE, segment: 'VIP' })]);
     expect([row.action, row.status, codes(row.issues)]).toEqual(['create', 'warning', ['partial_match']]);
   });
 
@@ -165,21 +176,21 @@ describe('CrmSegmentMembersImportTarget · rules of a row', () => {
   });
 
   it('a phone two customers share: another datum of the row tells who; alone, or with none in common → error', async () => {
-    const u = unit([VIP], { '300': 12, 'ana@x.co': 11, 'eva@x.co': 13 }, [], { '300': [11, 12] });
+    const u = unit([VIP], { [PHONE]: 12, 'ana@x.co': 11, 'eva@x.co': 13 }, [], { [PHONE]: [11, 12] });
     const result = await validate(u, [
-      staging(1, { phone: '300', segment: 'VIP' }),
-      staging(2, { phone: '300', email: 'ana@x.co', segment: 'VIP' }),
-      staging(3, { phone: '300', email: 'eva@x.co', segment: 'VIP' }),
+      staging(1, { phone: PHONE, segment: 'VIP' }),
+      staging(2, { phone: PHONE, email: 'ana@x.co', segment: 'VIP' }),
+      staging(3, { phone: PHONE, email: 'eva@x.co', segment: 'VIP' }),
     ]);
     expect(result.map((r) => [r.action, codes(r.issues)])).toEqual([['error', ['ambiguous']], ['create', []], ['error', ['match_conflict']]]);
   });
 
   it('a customer repeated in another page of the same validation enters once', async () => {
-    const u = unit([VIP], { 'ana@x.co': 11, '300': 11 });
+    const u = unit([VIP], { 'ana@x.co': 11, [PHONE]: 11 });
     const pass = new Map<string, unknown>();
     const page = (row: ImportStagingRow) => as(STORE, () => u.target.validateRows([row], { table_id: '1', pass }));
     const [first] = await page(staging(1, { email: 'ana@x.co', segment: 'VIP' }));
-    const [again] = await page(staging(700, { phone: '300', segment: 'VIP' }));
+    const [again] = await page(staging(700, { phone: PHONE, segment: 'VIP' }));
     expect([first.action, again.action, codes(again.issues)]).toEqual(['create', 'skip', ['duplicate_in_file']]);
   });
 

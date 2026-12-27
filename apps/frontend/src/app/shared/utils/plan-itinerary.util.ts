@@ -103,11 +103,16 @@ export function formatClockTime(time: string | null | undefined): string {
  * Ticket A — when a package ends: «vie, 12 dic 2099 · 9:00 a. m.». A package of N days
  * ends N × 24 h after its entry, so the date alone reads as one more full day.
  * Without a valid time it shows only the date.
+ * `read` adapts the clock to how the person reads it in the panel (QUI-1395).
  */
-export function formatPlanEnd(date: string | null | undefined, time: string | null | undefined): string {
+export function formatPlanEnd(
+  date: string | null | undefined,
+  time: string | null | undefined,
+  read: (value: string, own: string) => string = (_value, own) => own,
+): string {
   const day = formatItineraryDate(date);
   const clock = formatClockTime(time);
-  return day && clock ? `${day} · ${clock}` : day;
+  return day && clock ? `${day} · ${read((time ?? '').slice(0, 5), clock)}` : day;
 }
 
 /** «3 días / 2 noches», «1 día». */

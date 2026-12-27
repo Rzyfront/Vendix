@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { ORGANIZATION_WIDE_ROLES } from '@common/utils/vendix-user.util';
 import {
   WorkflowAssigneeDef,
   WorkflowStageDef,
@@ -21,12 +22,6 @@ const NONE: AssigneeFields = {
   assignee_group_id: null,
 };
 const OPEN_STATUSES = ['open', 'claimed'];
-
-/**
- * These roles reach every store of their organization without a store row,
- * the same rule login applies (`hasHighPrivilege`).
- */
-const ORGANIZATION_WIDE_ROLES = ['owner', 'admin'];
 
 /** Resolves a `WorkflowAssigneeDef` to task assignee fields and to user ids. */
 

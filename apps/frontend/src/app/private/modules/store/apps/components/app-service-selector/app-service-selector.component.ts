@@ -20,6 +20,7 @@ import { formatDuration } from '../../../../../../public/service-page/service-pa
 import type { ServicePageContext } from '../../page-builder/service-page/service-page-builder';
 import { StoreAppsService } from '../../services/store-apps.service';
 import { MAX_BLOCK_SERVICE_IDS } from '../../templates/app-page.types';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /** Un servicio en línea de la tienda, tal como lo pinta la página (precio final incluido). */
 export type SelectableService = ServicePageContext['services'][number];
@@ -46,7 +47,7 @@ function normalize(value: string): string {
 @Component({
   selector: 'app-service-selector',
   standalone: true,
-  imports: [IconComponent, ModalComponent, SpinnerComponent, CurrencyPipe],
+  imports: [AppImageDirective, IconComponent, ModalComponent, SpinnerComponent, CurrencyPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="space-y-2.5" data-testid="app-service-selector">
@@ -66,7 +67,7 @@ function normalize(value: string): string {
             >
               <span class="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded bg-[var(--color-background)] text-[var(--color-text-secondary)]">
                 @if (chip.image_url) {
-                  <img [src]="chip.image_url" alt="" class="h-full w-full object-cover" loading="lazy" />
+                  <img [appImage]="chip.image_url" display="112px" alt="" class="h-full w-full object-cover" loading="lazy" />
                 } @else {
                   <app-icon name="calendar" [size]="14" />
                 }
@@ -209,7 +210,7 @@ function normalize(value: string): string {
                   </span>
                   <span class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-secondary)]">
                     @if (service.image_url) {
-                      <img [src]="service.image_url" alt="" class="h-full w-full object-cover" loading="lazy" />
+                      <img [appImage]="service.image_url" display="112px" alt="" class="h-full w-full object-cover" loading="lazy" />
                     } @else {
                       <app-icon name="calendar" [size]="16" />
                     }

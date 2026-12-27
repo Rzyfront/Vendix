@@ -1057,7 +1057,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
           [['11050501', 'Caja menor'], ['110599', 'Otra'], ['110598', 'Más']],
           [planned('1'), planned('11'), planned('1105'), planned('110505', leaf), planned('110510', leaf)],
         );
-        const card = () => t.cards().find((c: any) => c.kind === 'puc_leaf_mapped');
+        const card = () => t.cards().find((c: any) => c.kind === 'puc_leaf_mapped')!;
         await asUser(AUTHOR, () =>
           t.w.staging.decide(t.run.public_id, card().id, { revision: fresh(t.w, t.run).revision, value: 'create', typed_confirmation: 'CARGAR' }),
         );

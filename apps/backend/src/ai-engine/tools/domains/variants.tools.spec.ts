@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { ConflictException } from '@nestjs/common';
 import { createVariantTools, VariantToolDeps } from './variants.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
@@ -180,13 +181,14 @@ describe('variants.tools · contrato canónico T4', () => {
         price_override: 5000,
         stock_quantity: 0,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Variante "Pet 1L (SKU COCA-1L)" creada en "Coca Cola".',
         data: {
           product_id: 101,
           product_variant_id: 2,
           sku: 'COCA-1L',
           name: 'Pet 1L',
+          manages_inventory: true,
         },
         next_step:
           'Si la variante lleva stock en varias bodegas, muévelo con create_stock_transfer.',
@@ -258,7 +260,7 @@ describe('variants.tools · contrato canónico T4', () => {
       expect(deps.productsService.createVariant).not.toHaveBeenCalled();
     });
 
-    it('(c) producto inexistente → {error, next_step} hacia find_product', async () => {
+    it('(c) producto inexistente → {error, next_step} hacia find_products', async () => {
       const { deps, tools } = buildTools();
       deps.productsService.findProductVariantWriteContextForAgent.mockResolvedValue(
         {
@@ -277,7 +279,7 @@ describe('variants.tools · contrato canónico T4', () => {
       expect(answer).toEqual({
         error: 'No existe un producto con id 999 en esta tienda.',
         next_step:
-          'Usa find_product con el nombre o el SKU para obtener el product_id correcto.',
+          'Usa find_products con el nombre o el SKU para obtener el product_id correcto.',
       });
       expect(deps.productsService.createVariant).not.toHaveBeenCalled();
     });
@@ -501,12 +503,13 @@ describe('variants.tools · contrato canónico T4', () => {
       expect(deps.productsService.updateVariant).toHaveBeenCalledWith(2, {
         price_override: 5500,
       });
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Coca Cola (COCA) — Pet 1L: 1 campo(s) actualizado(s).',
         data: {
           product_id: 101,
           product_variant_id: 2,
           updated_fields: ['price_override'],
+          manages_inventory: true,
         },
       });
     });
@@ -640,7 +643,7 @@ describe('variants.tools · contrato canónico T4', () => {
         stock_quantity: 5,
       });
 
-      expect(answer.error).toContain('INV_STOCK_001');
+      expect(answer.code).toBe('INV_STOCK_001');
       expect(answer.error).toContain('varias ubicaciones');
     });
   });
@@ -692,7 +695,7 @@ describe('variants.tools · contrato canónico T4', () => {
         deps.productsService.findVariantWriteTargetForAgent,
       ).toHaveBeenCalledWith(2);
       expect(deps.productsService.removeVariant).toHaveBeenCalledWith(2);
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         summary: 'Variante "Coca Cola (COCA) — Pet 1L" eliminada.',
         data: { product_id: 101, product_variant_id: 2, sku: 'COCA-1L' },
       });
@@ -821,7 +824,7 @@ describe('variants.tools · contrato canónico T4', () => {
         product_variant_id: 2,
       });
 
-      expect(answer.error).toContain('PROD_VARIANT_HAS_STOCK_001');
+      expect(answer.code).toBe('PROD_VARIANT_HAS_STOCK_001');
       expect(answer.error).toContain('3 unidad(es) en existencia');
       expect(answer.next_step).toContain('adjust_stock');
     });

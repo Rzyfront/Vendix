@@ -1,3 +1,5 @@
+import { registerLocaleData } from '@angular/common';
+import localeEsCO from '@angular/common/locales/es-CO';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
@@ -8,6 +10,8 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { AccountReceivable, CollectionActivitiesResponse } from '../../interfaces/cartera.interface';
+
+registerLocaleData(localeEsCO, 'es-CO');
 
 const RECEIVABLE = {
   id: 5,
@@ -84,6 +88,17 @@ describe('ArCollectionPanelComponent (QUI-1113)', () => {
         { provide: CurrencyFormatService, useValue: { format: (v: number) => String(v) } },
       ],
     });
+  });
+
+  it('fuera de horario, el próximo día sale en español', async () => {
+    const text = (
+      await render(
+        response({
+          window: { allowed: false, reason: 'after_hours', next_allowed_at: '2026-12-26T08:00:00' },
+        } as never),
+      )
+    ).textContent!.replace(/\s/g, ' ');
+    expect(text).toContain('Próximo horario: sábado 26/12 8:00 a. m.');
   });
 
   it('muestra el documento con DV y la dirección del deudor', async () => {

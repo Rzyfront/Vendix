@@ -53,6 +53,7 @@ import { OrdersBulkInvoicingService } from './bulk/orders-bulk-invoicing.service
 import { OrderLeaseModule } from '../../../common/locks/order-lease.module';
 import { ManualInvoiceEmissionService } from './manual-invoice-emission.service';
 import { PurchaseOrderSupportDocumentService } from './purchase-order-support/purchase-order-support-document.service';
+import { SupportDocumentsService } from './support-documents/support-documents.service';
 import { PosSaleCompletedListener } from './pos/pos-sale-completed.listener';
 import { ProfilesController } from './profiles/profiles.controller';
 import { ProfilesModule } from './profiles/profiles.module';
@@ -196,6 +197,7 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     ManualInvoiceEmissionService,
     // QUI-684 — documento soporte generado desde la orden de compra.
     PurchaseOrderSupportDocumentService,
+    SupportDocumentsService,
     PosSaleCompletedListener,
   ],
   exports: [

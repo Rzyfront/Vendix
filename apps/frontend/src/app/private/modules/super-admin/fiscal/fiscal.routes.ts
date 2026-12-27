@@ -223,6 +223,14 @@ export const FISCAL_ROUTES: Routes = [
         (m) => m.OfficialUvtComponent,
       ),
   },
+  // QUI-1208 — tabla oficial fiscal y biblioteca de documentos.
+  {
+    path: 'official-table',
+    loadComponent: () =>
+      import('../official-fiscal/official-fiscal.component').then(
+        (m) => m.OfficialFiscalComponent,
+      ),
+  },
   {
     path: 'certificates-pending',
     loadComponent: () =>

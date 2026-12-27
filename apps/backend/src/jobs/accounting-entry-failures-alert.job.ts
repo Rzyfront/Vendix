@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { StorePrismaService } from '../prisma/services/store-prisma.service';
+import { MANUAL_REFUND_DELIVERY_KEY } from '../domains/store/accounting/auto-entries/manual-refund-delivery.service';
 import { NotificationFlowPolicyService } from '../domains/store/notifications/flows/notification-flow-policy.service';
 import { NotificationsService } from '../domains/store/notifications/notifications.service';
 import { NotificationDispatcher } from '../domains/store/notifications/notification-dispatcher.service';
@@ -78,7 +79,15 @@ export class AccountingEntryFailuresAlertJob {
     try {
       const db = this.prisma.withoutScope();
       const rows = await db.accounting_entry_failures.findMany({
-        where: { resolved_at: null },
+        where: {
+          resolved_at: null,
+          // QUI-1397: una devolución sin asiento porque la tienda apagó esa
+          // contabilidad no es un fallo. Su fila sigue abierta para entregarla después.
+          NOT: {
+            handler_key: MANUAL_REFUND_DELIVERY_KEY,
+            error_message: { startsWith: 'SKIPPED_FLOW_DISABLED' },
+          },
+        },
         select: {
           id: true,
           organization_id: true,

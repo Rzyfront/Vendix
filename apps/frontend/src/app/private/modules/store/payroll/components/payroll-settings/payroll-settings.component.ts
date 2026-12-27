@@ -1,4 +1,4 @@
-import { Component, inject, DestroyRef, signal, computed } from '@angular/core';
+import { Component, inject, DestroyRef, Injector, afterNextRender, signal, computed } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { DatePipe, NgClass } from '@angular/common';
 import {
@@ -7,12 +7,15 @@ import {
   ReactiveFormsModule,
   Validators } from '@angular/forms';
 
+import { firstValueFrom } from 'rxjs';
 import { finalize, startWith } from 'rxjs/operators';
 
+import { registerEmbeddedDraft } from '../../../settings/center/settings-embedded-draft';
 import { PayrollService } from '../../services/payroll.service';
 import {
   PayrollRules,
   PayrollUpdateAvailable } from '../../interfaces/payroll.interface';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../../shared/components/input/input.component';
@@ -466,8 +469,10 @@ const PERCENT_FIELDS = new Set<string>(PERCENT_KEYS);
 export class PayrollSettingsComponent {
   private payrollService = inject(PayrollService);
   private toastService = inject(ToastService);
+  private dialog = inject(DialogService);
   private currencyFormat = inject(CurrencyFormatService);
   private destroyRef = inject(DestroyRef);
+  private injector = inject(Injector);
 
   readonly loading = signal(false);
   readonly saving = signal(false);
@@ -478,15 +483,13 @@ export class PayrollSettingsComponent {
 
   readonly arlLevels = ARL_LEVELS;
 
-  /** Selector de año (fuente de verdad para el año fiscal activo). */
+  /** Selector de año; el año abierto es `selectedYear`. */
   readonly yearControl = new FormControl<string>(
     String(new Date().getFullYear()),
     { nonNullable: true },
   );
-  readonly selectedYear = toSignal(
-    this.yearControl.valueChanges.pipe(startWith(this.yearControl.value)),
-    { initialValue: this.yearControl.value },
-  );
+  /** Año de las reglas en pantalla. */
+  readonly selectedYear = signal(this.yearControl.value);
   readonly availableYears = signal<string[]>([
     String(new Date().getFullYear()),
   ]);
@@ -579,7 +582,17 @@ export class PayrollSettingsComponent {
 
   readonly hasChanges = computed(() => this.modifiedKeys().size > 0);
 
+  /** In Configuración the common bar saves; here, the button of the header. */
+  private readonly embedded = registerEmbeddedDraft({
+    dirty: this.hasChanges,
+    saving: this.saving,
+    valid: this.formValid,
+    save: () => this.saveChanges(),
+    discard: () => this.form.patchValue(this.baseline() ?? {}),
+  });
+
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
+    if (this.embedded) return [];
     const saving = this.saving();
     return [
       {
@@ -742,7 +755,7 @@ export class PayrollSettingsComponent {
     // con emitEvent:false para no disparar una recarga duplicada).
     this.yearControl.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe(() => this.onYearChange());
+      .subscribe((year) => void this.onYearChange(year));
   }
 
   private loadYears(): void {
@@ -754,6 +767,7 @@ export class PayrollSettingsComponent {
           this.availableYears.set(res.data.years);
           this.yearControl.setValue(res.data.default_year, {
             emitEvent: false });
+          this.selectedYear.set(this.yearControl.value);
           this.loadRules();
           this.loadAvailableUpdates();
         },
@@ -764,20 +778,48 @@ export class PayrollSettingsComponent {
   }
 
   onHeaderAction(actionId: string): void {
-    if (actionId === 'save') this.saveChanges();
+    if (actionId === 'save') void this.saveChanges();
   }
 
-  private onYearChange(): void {
+  private async onYearChange(year: string): Promise<void> {
+    if (this.embedded && this.hasChanges()) {
+      // The selector goes back to the open year until the person decides. After
+      // the render: in the same turn the bound value would not change and the
+      // native <select> would keep showing the rejected year.
+      afterNextRender(
+        () => this.yearControl.setValue(this.selectedYear(), { emitEvent: false }),
+        { injector: this.injector },
+      );
+      if (this.saving() || !(await this.canLeaveYear())) return;
+      this.yearControl.setValue(year, { emitEvent: false });
+    }
+    this.selectedYear.set(year);
     this.baseline.set(null);
     this.show_diff.set(false);
     this.loadRules();
     this.loadAvailableUpdates();
   }
 
+  /** Same question as leaving the section (`settingsLeaveGuard`). */
+  private async canLeaveYear(): Promise<boolean> {
+    const choice = await this.dialog.confirmChoice({
+      title: 'Cambios sin guardar',
+      message: '¿Quieres guardarlos antes de cambiar de año?',
+      confirmText: 'Guardar',
+      cancelText: 'Cambiar sin guardar',
+    });
+    if (choice !== 'confirm') return choice === 'cancel';
+    if (!this.formValid()) {
+      this.toastService.warning('Corrige los datos marcados para guardar');
+      return false;
+    }
+    return this.saveChanges();
+  }
+
   private loadRules(): void {
     this.loading.set(true);
     this.payrollService
-      .getPayrollRules(+this.yearControl.value)
+      .getPayrollRules(+this.selectedYear())
       .pipe(
         takeUntilDestroyed(this.destroyRef),
         finalize(() => this.loading.set(false)),
@@ -799,7 +841,7 @@ export class PayrollSettingsComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
-          const year = +this.yearControl.value;
+          const year = +this.selectedYear();
           const update = res.data.find((u) => u.year === year && u.has_diff);
           this.available_update.set(update ?? null);
         },
@@ -926,29 +968,34 @@ export class PayrollSettingsComponent {
     return patch;
   }
 
-  saveChanges(): void {
-    if (!this.hasChanges() || this.saving() || !this.formValid()) return;
+  /** `true` when the server kept everything on screen. */
+  async saveChanges(): Promise<boolean> {
+    if (!this.hasChanges() || this.saving() || !this.formValid()) return false;
 
     const patch = this.buildPatch();
+    const year = this.selectedYear();
+    const sent: Record<string, number | null> = this.form.getRawValue();
     this.saving.set(true);
-    this.payrollService
-      .updatePayrollRules(+this.yearControl.value, patch)
-      .pipe(
-        takeUntilDestroyed(this.destroyRef),
-        finalize(() => this.saving.set(false)),
-      )
-      .subscribe({
-        next: (res) => {
-          const values = this.rulesToFormValues(res.data);
-          this.baseline.set(values);
-          this.form.patchValue(values);
-          this.toastService.success(
-            'Reglas de nómina actualizadas exitosamente',
-          );
-        },
-        error: () => {
-          this.toastService.error('Error al actualizar las reglas de nómina');
-        } });
+    try {
+      const res = await firstValueFrom(
+        this.payrollService.updatePayrollRules(+year, patch),
+      );
+      this.toastService.success('Reglas de nómina actualizadas exitosamente');
+      // Another year is on screen: this answer is not for it.
+      if (year !== this.selectedYear()) return true;
+      const values = this.rulesToFormValues(res.data);
+      const now: Record<string, number | null> = this.form.getRawValue();
+      this.baseline.set(values);
+      // A field changed while it was saving keeps its new value, unsaved.
+      this.form.patchValue(
+        Object.fromEntries(Object.entries(values).filter(([key]) => now[key] === sent[key])),
+      );
+      return !this.hasChanges();
+    } catch {
+      this.toastService.error('Error al actualizar las reglas de nómina');
+      return false;
+    } finally {
+      this.saving.set(false);
+    }
   }
 }
-

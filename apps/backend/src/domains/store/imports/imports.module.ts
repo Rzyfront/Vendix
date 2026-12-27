@@ -87,6 +87,7 @@ import {
 } from './revert/import-revert.service';
 import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert.runner';
 import { AccountingModule } from '../accounting/accounting.module';
+import { OpeningBalancesImportTargetsRegistrar } from './adapters/accounting/opening-balances.import-target';
 import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
 import { ImportToolsRegistrar } from './vex/import-tools.registrar';
 
@@ -143,6 +144,8 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  * - u6-25: the stock target (`inventory_adjustments`) registers here; it also
  *   loads the «Cantidad» of a Products table. Products, customers, suppliers
  *   and members register from `BulkImportModule`, which owns their writers.
+ * - u3-10: the opening balances target registers here; it stays deferred
+ *   (`IMPORT_DEFERRED_KINDS`) until O5.
  * - u5-11: the Vex tools (`vex/`). The playbook `importar-datos.md` names them,
  *   so the backend does not boot without this provider; they stay hidden until O5.
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
@@ -163,7 +166,8 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ImportCleanupModule,
     // Writer of the stock target (`InventoryAdjustmentsService`).
     InventoryAdjustmentsModule,
-    // Accounts of the initial stock (`AccountMappingService`, u6-22).
+    // Accounts of the initial stock (`AccountMappingService`, u6-22) and the
+    // journal writer, periods and mappings of the opening balances (u3-10).
     AccountingModule,
     BullModule.registerQueue(
       { name: IMPORT_ANALYZE_QUEUE },
@@ -232,6 +236,7 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ImportHistoryService,
     ImportDuplicateFileCheck,
     InventoryAdjustmentsImportTargetsRegistrar,
+    OpeningBalancesImportTargetsRegistrar,
     ImportToolsRegistrar,
     ImportSplitService,
     { provide: ImportSplitStage, useExisting: ImportSplitService },

@@ -44,6 +44,7 @@ import { ServiceDepositsService, isDepositAdvancePayment } from '../service-depo
 import type { ServiceDepositPaymentReceived, ServiceDepositReceivedEvent, ServiceDepositRefundedEvent } from '../service-deposits/service-deposits.service';
 import { applicableCents, centsToAmount, toCents } from '../service-deposits/utils/service-deposit-math';
 import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid, paymentsKept } from '../reservations/booking-order-paid.util';
 import { cashMethodLabel } from '../cash-registers/sessions/sales-by-method.util';
 import { buildSessionCharge, paymentMethodLabel, type ChargePaymentSource } from './utils/session-charge.util';
 import { STATION_CHARGE_SELECT, depositCoveredValueCents, stationBookingCharge, stationDepositMinimumCents, type StationBookingCharge } from '../service-stations/station-booking-charge.util';
@@ -145,15 +146,18 @@ function plannedRentalCents(
 const IN_FLIGHT_PAYMENT_STATES = ['pending', 'authorized'];
 
 /**
- * Paid and owed amounts of a separate rental order, from its settled payment rows. Its stored
+ * Paid and owed amounts of a separate rental order, from its settled payments and refunds. Its stored
  * `remaining_balance`/`total_paid` are not maintained for booking orders (`OrdersService.create`
  * leaves the schema default 0), so an unpaid booking would otherwise read as settled.
  */
-function rentalOrderBalance(row: { state: string; grand_total: Prisma.Decimal | number | string | null; payments: ReadonlyArray<{ state: string; amount: Prisma.Decimal | number | string; withheld_amount: Prisma.Decimal | number | string }> }) {
-  const paidCents = toCents(getSettledOrderAmount(row));
-  const owedCents = row.state === 'cancelled' ? 0 : Math.max(0, toCents(row.grand_total) - paidCents);
-  return { paidCents, owedCents };
+function rentalOrderBalance(row: Parameters<typeof bookingOrderPaid>[0] & Required<Pick<Parameters<typeof bookingOrderPaid>[0], 'payments' | 'refunds' | 'tip_amount'>> & { state: string }) {
+  const { paidCents, owedCents } = bookingOrderPaid(row);
+  return { paidCents, owedCents: row.state === 'cancelled' ? 0 : owedCents };
 }
+/** Order whose payments the charge summary lists. */
+type ChargeOrderSource = Omit<Parameters<typeof bookingOrderPaid>[0], 'payments'> & {
+  payments: Array<ChargePaymentSource & { withheld_amount: Prisma.Decimal | number | string }>;
+};
 /** QUI-1169: payment columns the charge summary reads (paid, state and method). */
 const CHARGE_PAYMENT_SELECT = {
   id: true,
@@ -617,8 +621,7 @@ export class ServiceSessionsService {
             service_session_id: true,
             channel: true,
             delivery_type: true,
-            grand_total: true,
-            payments: { select: { amount: true, withheld_amount: true, state: true } },
+            ...BOOKING_ORDER_PAID_SELECT,
           },
         });
         // A booking order that already holds the rental line (paid online) is the RENTAL order of the
@@ -1508,7 +1511,7 @@ export class ServiceSessionsService {
     if (!rentalOrderId) return 0;
     const rental = await this.prisma.orders.findFirst({
       where: { id: rentalOrderId, store_id: storeId },
-      select: { state: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+      select: { state: true, ...BOOKING_ORDER_PAID_SELECT },
     });
     if (!rental || rental.state === 'cancelled') return 0;
     return rentalOrderBalance(rental).owedCents;
@@ -1673,7 +1676,7 @@ export class ServiceSessionsService {
           if (lockedRental.state !== 'cancelled') {
             const rentalTotals = await tx.orders.findFirst({
               where: { id: rentalOrderId, store_id: storeId },
-              select: { customer_id: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+              select: { customer_id: true, ...BOOKING_ORDER_PAID_SELECT },
             });
             if (rentalTotals) {
               remaining += centsToAmount(rentalOrderBalance({ ...rentalTotals, state: lockedRental.state }).owedCents);
@@ -1732,9 +1735,10 @@ export class ServiceSessionsService {
           const rental = await lockOrderLifecycle(tx, rentalOrderId, storeId);
           const rentalTotals = await tx.orders.findFirst({
             where: { id: rentalOrderId, store_id: storeId },
-            select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+            select: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
           });
-          const rentalPaidCents = rentalTotals ? rentalOrderBalance({ ...rentalTotals, state: rental.state }).paidCents : 0;
+          // Money received, even if part of it was given back: that order keeps its own history.
+          const rentalPaidCents = rentalTotals ? toCents(getSettledOrderAmount(rentalTotals)) : 0;
           if ((OPEN_RENTAL_ORDER_STATES as readonly string[]).includes(rental.state) && rentalPaidCents === 0) {
             await this.stockLevelManager.releaseReservationsByReference('order', rentalOrderId, 'cancelled', tx);
             await tx.orders.updateMany({ where: { id: rentalOrderId, store_id: storeId, state: { in: [...OPEN_RENTAL_ORDER_STATES] } }, data: { state: 'cancelled', updated_at: new Date() } });
@@ -1876,10 +1880,10 @@ export class ServiceSessionsService {
     const order = orderId
       ? await this.prisma.orders.findFirst({
           where: { id: orderId, store_id: storeId },
-          select: { state: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+          select: { state: true, ...BOOKING_ORDER_PAID_SELECT },
         })
       : null;
-    const paidCents = order && order.state !== 'cancelled' ? toCents(getSettledOrderAmount(order)) : 0;
+    const paidCents = order && order.state !== 'cancelled' ? bookingOrderPaid(order).minimumCents : 0;
     if (paidCents < charge.min_cents) {
       throw new VendixHttpException(
         ErrorCodes.STATION_BOOKING_021,
@@ -2185,7 +2189,7 @@ export class ServiceSessionsService {
     if (heldCents <= 0) return false;
     const order = await this.prisma.orders.findFirst({
       where: { id: session.order_id, store_id: storeId },
-      select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+      select: BOOKING_ORDER_PAID_SELECT,
     });
     if (!order) return false;
     // A session opened before the package with its rental on a separate order (`SVC-<id>-R`) still owes that
@@ -2193,11 +2197,11 @@ export class ServiceSessionsService {
     if (session.rental_order_id) {
       const rentalOrder = await this.prisma.orders.findFirst({
         where: { id: session.rental_order_id, store_id: storeId },
-        select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+        select: BOOKING_ORDER_PAID_SELECT,
       });
-      if (rentalOrder && toCents(rentalOrder.grand_total) - toCents(getSettledOrderAmount(rentalOrder)) > 0) return false;
+      if (rentalOrder && bookingOrderPaid(rentalOrder).owedCents > 0) return false;
     }
-    const owedCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
+    const { owedCents } = bookingOrderPaid(order);
     // The part already paid on the account is inside `owedCents`; only the free rest of the deposit covers more.
     const onOrderCents = await this.deposits.onOrderCents({ sessionId: session.id, bookingId: session.booking_id }, session.order_id);
     return heldCents - onOrderCents >= owedCents;
@@ -2233,10 +2237,10 @@ export class ServiceSessionsService {
     if (heldCents <= 0) return none;
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId, store_id: storeId },
-      select: { customer_id: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+      select: { customer_id: true, ...BOOKING_ORDER_PAID_SELECT },
     });
     if (!order) return none;
-    const owedCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
+    const { owedCents } = bookingOrderPaid(order);
     if (owedCents <= 0) return none;
     if (heldCents >= owedCents) {
       throw new VendixHttpException(
@@ -2279,10 +2283,10 @@ export class ServiceSessionsService {
       if (heldCents <= 0) return null;
       const order = await tx.orders.findFirst({
         where: { id: orderId, store_id: storeId },
-        select: { customer_id: true, currency: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+        select: { customer_id: true, currency: true, ...BOOKING_ORDER_PAID_SELECT },
       });
       if (!order) return null;
-      const owedCents = toCents(order.grand_total) - toCents(getSettledOrderAmount(order));
+      const { owedCents } = bookingOrderPaid(order);
       if (owedCents <= 0) return null;
       if (heldCents >= owedCents) {
         throw new VendixHttpException(
@@ -2508,6 +2512,8 @@ export class ServiceSessionsService {
                 orderBy: { id: 'asc' },
                 select: CHARGE_PAYMENT_SELECT,
               },
+              // QUI-1397: only for the charge summary (not projected).
+              refunds: BOOKING_ORDER_MONEY.refunds,
               users: {
                 select: { id: true, first_name: true, last_name: true, email: true, phone: true, document_number: true },
               },
@@ -2540,7 +2546,7 @@ export class ServiceSessionsService {
             (payment) => SETTLED_PAYMENT_STATES.has(payment.state) && !isDepositAdvancePayment(payment.transaction_id),
           )));
     const normalizedOrder = order
-      ? (({ users, payments, ...orderData }) => ({
+      ? (({ users, payments, refunds: _refunds, ...orderData }) => ({
           ...orderData,
           order_items: orderData.order_items.map((line) => {
             const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
@@ -2590,7 +2596,7 @@ export class ServiceSessionsService {
     const rentalOrder = session.rental_order_id
       ? await this.prisma.orders.findFirst({
           where: { id: session.rental_order_id, store_id: storeId },
-          select: { id: true, state: true, grand_total: true, payments: { select: CHARGE_PAYMENT_SELECT } },
+          select: { id: true, state: true, ...BOOKING_ORDER_PAID_SELECT, payments: { select: CHARGE_PAYMENT_SELECT } },
         })
       : null;
     const rentalBalance = rentalOrder ? rentalOrderBalance(rentalOrder) : null;
@@ -2645,8 +2651,8 @@ export class ServiceSessionsService {
     storeId: number,
     session: { id: number; booking_id: number | null; opened_at: Date | null; settled_at: Date | null },
     parts: {
-      order: { payments?: ChargePaymentSource[] | null } | null;
-      rentalOrder: { payments?: ChargePaymentSource[] | null } | null;
+      order: ChargeOrderSource | null;
+      rentalOrder: ChargeOrderSource | null;
       deposit: { received: number; prepaid?: number; balance: number; on_order?: number; leftover_policy?: string | null } | null;
       consumption: { total: number; remaining: number } | null;
       rental: { total: number; remaining: number } | null;
@@ -2661,7 +2667,8 @@ export class ServiceSessionsService {
       openedAt: session.opened_at ?? null,
       totalCents: toCents(parts.consumption?.total ?? 0) + toCents(parts.rental?.total ?? 0),
       owedCents: toCents(parts.toCollect),
-      payments: [...(parts.order?.payments ?? []), ...(parts.rentalOrder?.payments ?? [])],
+      // A payment shows what is left of it after a refund, so total − paid is what is due.
+      payments: [...(parts.order ? paymentsKept(parts.order) : []), ...(parts.rentalOrder ? paymentsKept(parts.rentalOrder) : [])],
       depositHeldCents: heldCents,
       depositMethods,
       depositCoverableCents: toCents(parts.consumption?.remaining ?? 0),
@@ -3364,10 +3371,10 @@ export class ServiceSessionsService {
     if (session.rental_order_id != null && session.rental_order_id !== orderId) {
       const rental = await client.orders.findFirst({
         where: { id: session.rental_order_id, store_id: storeId },
-        select: { state: true, grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true, transaction_id: true } } },
+        select: { state: true, ...BOOKING_ORDER_PAID_SELECT, payments: { select: { ...BOOKING_ORDER_MONEY.payments.select, transaction_id: true } } },
       });
       if (rental && rental.state !== 'cancelled') {
-        rentalPaidCents = toCents(getSettledOrderAmount({ payments: rental.payments.filter((payment) => !isDepositAdvancePayment(payment.transaction_id)) }));
+        rentalPaidCents = bookingOrderPaid({ ...rental, payments: rental.payments.filter((payment) => !isDepositAdvancePayment(payment.transaction_id)) }).paidCents;
         rentalExcessCents = Math.max(0, rentalPaidCents - toCents(rental.grand_total));
       }
     }

@@ -1,3 +1,4 @@
+import * as bcrypt from 'bcrypt';
 import { InvoiceDataRequestsService } from './invoice-data-requests.service';
 
 describe('InvoiceDataRequestsService (nominative conversion)', () => {
@@ -217,6 +218,13 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
       const { prisma } = await run(jest.fn().mockResolvedValue(null), null);
       expect(prisma.users.create).toHaveBeenCalledTimes(1);
       expect(upsert).not.toHaveBeenCalled();
+    });
+
+    it('el cliente nuevo nace con una contraseña aleatoria', async () => {
+      const { prisma } = await run(jest.fn().mockResolvedValue(null), null);
+      const { username, password } = prisma.users.create.mock.calls[0][0].data;
+      expect(password).toMatch(/^\$2[aby]\$12\$/);
+      expect(await bcrypt.compare(username, password)).toBe(false);
     });
   });
 
@@ -674,7 +682,7 @@ describe('InvoiceDataRequestsService#getOrderSummaryByToken (reservas en la conf
       {} as any,
       {} as any,
       {} as any,
-      {} as any,
+      { signThumbnailUrl: async () => null } as any,
       {} as any,
     );
 

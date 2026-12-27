@@ -1,6 +1,11 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
+import {
+  localInstantFilter,
+  resolveOrganizationTimezoneOrDefault,
+} from '@common/utils/store-timezone.util';
 import { RequestContextService } from '@common/context/request-context.service';
 
 import { OrgMovementQueryDto } from './dto/org-movement-query.dto';
@@ -63,42 +68,50 @@ export class OrgMovementsService {
       ...(query.to_location_id != null
         ? { to_location_id: query.to_location_id }
         : {}),
-      ...(query.movement_type != null
-        ? { movement_type: query.movement_type }
+      ...(query.movement_type?.length
+        ? { movement_type: { in: query.movement_type } }
         : {}),
       ...(query.user_id != null ? { user_id: query.user_id } : {}),
     };
 
     if (query.start_date || query.end_date) {
-      where.created_at = {};
-      if (query.start_date) where.created_at.gte = new Date(query.start_date);
-      if (query.end_date) where.created_at.lte = new Date(query.end_date);
+      const tz = await resolveOrganizationTimezoneOrDefault(
+        this.orgPrisma,
+        organization_id,
+      );
+      where.created_at = localInstantFilter(query.start_date, query.end_date, tz);
     }
 
+    // Search and store breakdown are two conditions: each keeps its own OR.
+    const conditions: Prisma.inventory_movementsWhereInput[] = [];
     if (query.search) {
-      where.OR = [
-        { reason: { contains: query.search } },
-        { notes: { contains: query.search } },
-        { reference_number: { contains: query.search } },
-        { batch_number: { contains: query.search } },
-        { serial_number: { contains: query.search } },
-      ];
+      const contains = { contains: query.search, mode: 'insensitive' as const };
+      conditions.push({
+        OR: [
+          { products: { name: contains } },
+          { products: { sku: contains } },
+          { reason: contains },
+          { notes: contains },
+        ],
+      });
     }
 
     // Store breakdown applied via either from_location or to_location belonging to that store.
     if (scoped.store_id != null) {
-      where.OR = [
-        ...(where.OR ?? []),
-        { from_location: { store_id: scoped.store_id } },
-        { to_location: { store_id: scoped.store_id } },
-      ];
+      conditions.push({
+        OR: [
+          { from_location: { store_id: scoped.store_id } },
+          { to_location: { store_id: scoped.store_id } },
+        ],
+      });
     }
+    if (conditions.length) where.AND = conditions;
 
     const page = query.page && query.page > 0 ? query.page : 1;
     const limit = query.limit && query.limit > 0 ? query.limit : 25;
     const skip = (page - 1) * limit;
 
-    const [data, total] = await Promise.all([
+    const [data, byType] = await Promise.all([
       this.orgPrisma.inventory_movements.findMany({
         where,
         include: {
@@ -126,12 +139,22 @@ export class OrgMovementsService {
           },
           users: { select: { id: true, first_name: true, last_name: true } },
         },
-        orderBy: { created_at: 'desc' },
+        // `id` breaks ties so a row never repeats or vanishes between pages.
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
         skip,
         take: limit,
       }),
-      this.orgPrisma.inventory_movements.count({ where }),
+      // One query gives the total and the cards over the whole filtered set.
+      this.orgPrisma.inventory_movements.groupBy({
+        by: ['movement_type'],
+        where,
+        _count: { _all: true },
+      }),
     ]);
+    const by_type = Object.fromEntries(
+      byType.map((group) => [group.movement_type, group._count._all]),
+    );
+    const total = Object.values(by_type).reduce((sum, n) => sum + n, 0);
 
     return {
       data: data.map((r) => this.toFlatRow(r)),
@@ -140,6 +163,7 @@ export class OrgMovementsService {
         page,
         limit,
         total_pages: Math.ceil(total / Math.max(limit, 1)),
+        by_type,
       },
     };
   }

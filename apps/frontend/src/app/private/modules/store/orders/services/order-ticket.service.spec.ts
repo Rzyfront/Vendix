@@ -71,6 +71,11 @@ describe('OrderTicketService — sección Crédito (QUI-979)', () => {
     ...over,
   });
 
+  it('el envío cobrado viaja al tiquete; sin envío el payload no cambia', () => {
+    expect(service.toTicketData(baseOrder({ shipping_cost: '5000' as any })).shipping).toBe(5000);
+    expect('shipping' in service.toTicketData(baseOrder({ shipping_cost: 0 }))).toBe(false);
+  });
+
   it('contado: sin llave credit (payload byte-idéntico)', () => {
     const ticket = service.toTicketData(baseOrder({ payment_form: '1' }));
 
@@ -187,6 +192,84 @@ describe('OrderTicketService — sección Crédito (QUI-979)', () => {
       date_formatted: '10/09/2026',
     });
     expect(credit.pending_installments.map((p) => p.number)).toEqual([2]);
+  });
+
+  it('QUI-1360: el sobrante abonado a la misma venta sale una sola vez', () => {
+    const surplus = (applied: number) =>
+      payment({
+        amount: 30000,
+        gateway_response: { applied_amount: applied, reconciliation_required: true },
+      });
+    const abono = (amount: number, from_customer_credit: boolean) => ({
+      id: 5, amount, payment_date: '2026-09-10T15:00:00.000Z', payment_method: null,
+      collector: { kind: 'user', user_id: 3, name: 'Juan Paz' }, from_customer_credit,
+    });
+    const printed = (applied: number, collections: any[]) =>
+      service
+        .toTicketData(baseOrder({ payments: [surplus(applied)] as any, receivable_collections: collections }))
+        .credit!.payments.map((p) => p.amount);
+
+    expect(printed(0, [abono(30000, true)])).toEqual([30000]);
+    expect(printed(10000, [abono(20000, true)])).toEqual([10000, 20000]);
+    expect(printed(10000, [])).toEqual([10000]);
+  });
+
+  describe('descuento por devolución (D21)', () => {
+    const back = (over: any = {}) => ({
+      state: 'completed', amount: '20000', order_effect: 'discount',
+      order_discount_amount: '20000', refund_items: [], ...over,
+    });
+    const figures = (order: any, refunds?: any[]) => {
+      const { total, paid_total, balance } = service.toTicketData(baseOrder({ ...order, refunds })).credit!;
+      return [total, paid_total, balance];
+    };
+    const discounted = { grand_total: 80000, total_paid: 20000, remaining_balance: 60000 };
+
+    it('total 80.000, abonado 20.000, saldo 60.000', () => {
+      expect(figures(discounted, [back()])).toEqual([80000, 20000, 60000]);
+    });
+
+    it('con intereses, solo baja el descuento', () => {
+      expect(
+        figures({ ...discounted, total_with_interest: 110000, remaining_balance: 70000 }, [back()]),
+      ).toEqual([90000, 20000, 70000]);
+    });
+
+    it('no se resta dos veces: sin total financiado aparte o descontado antes del crédito', () => {
+      for (const total_with_interest of [null, 80000]) {
+        expect(figures({ ...discounted, total_with_interest }, [back()])).toEqual([80000, 20000, 60000]);
+      }
+    });
+
+    it('con intereses, el descuento de antes del crédito ya venía restado y el de después sí baja', () => {
+      const order_installments = [installment({ created_at: '2026-08-27T14:15:00.000Z' })];
+      const before = back({ order_effect_at: '2026-08-27T14:00:00.000Z' });
+      const after = back({ order_discount_amount: '10000', order_effect_at: '2026-08-28T09:00:00.000Z' });
+      const sale = { grand_total: 80000, total_with_interest: 88000, total_paid: 0, remaining_balance: 88000, order_installments };
+      expect(figures(sale, [before])).toEqual([88000, 0, 88000]);
+      expect(
+        figures({ ...sale, grand_total: 70000, remaining_balance: 68000 }, [before, after]),
+      ).toEqual([78000, 10000, 68000]);
+      // La impresión masiva no trae las cuotas, solo la fecha.
+      expect(
+        figures({ ...sale, order_installments: undefined, credit_since: '2026-08-27T14:15:00.000Z' }, [before]),
+      ).toEqual([88000, 0, 88000]);
+    });
+
+    it('sin descuento completado sale igual que antes, también con cuota condonada', () => {
+      const forgiven = { total_with_interest: 110000, remaining_balance: 60000 };
+      const owed = back({ order_effect: 'owed', order_discount_amount: 0 });
+      for (const refunds of [undefined, [], [owed, back({ state: 'processing' })]]) {
+        expect(figures(forgiven, refunds)).toEqual([110000, 50000, 60000]);
+      }
+    });
+
+    it('venta de contado con abono: sin sección Crédito', () => {
+      const ticket = service.toTicketData(
+        baseOrder({ ...discounted, payment_form: '1', refunds: [back()] as any }),
+      );
+      expect('credit' in ticket).toBe(false);
+    });
   });
 
   it('crédito libre: totales + historial, sin calendario ni nota de cuotas', () => {
@@ -361,6 +444,13 @@ describe('OrderTicketService — neto con reembolsos', () => {
       { state: 'completed', amount: 40 },
     ]);
     expect(section).toEqual(jasmine.objectContaining({ refunded_total: 30, net_total: 70 }));
+  });
+
+  it('QUI-1397: imprime el dinero devuelto como descuento y no lo resta dos veces', () => {
+    const section = refundsOf(80, [], [
+      { state: 'completed', amount: 20, order_effect: 'discount', order_discount_amount: 20, refund_items: [] },
+    ]);
+    expect(section).toEqual(jasmine.objectContaining({ refunded_total: 20, net_total: 80 }));
   });
 
   it('MINOR-2: cuenta el reembolso solo de propina en el total reembolsado y el neto, sin contar reembolsos directos del pago', () => {

@@ -35,6 +35,10 @@ import {
 } from '../subscriptions/guards/ai-access.guard';
 import { AIFeatureKey } from '../subscriptions/types/access.types';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import {
+  APPLIED_SUMMARY_MAX,
+  withUnconfirmedNotice,
+} from '../../../ai-engine/tools/applied-output';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { UploadAttachmentDto } from '../vexi/dto/ui-result.dto';
 import { VexiAttachmentsService } from '../vexi/vexi-attachments.service';
@@ -431,7 +435,11 @@ export class VexController {
       output,
       agent_key: 'vex',
     });
-    const summary = this.applySummary(output);
+    const summary = withUnconfirmedNotice(
+      output,
+      this.applySummary(output),
+      APPLIED_SUMMARY_MAX,
+    );
     await this.activity.recordAppliedNarration({
       conversationId,
       summary,

@@ -1,5 +1,9 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes } from '../../../../common/errors';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  fiscalDayFilter,
+} from '../../../../common/utils/store-timezone.util';
 import { InvoicingService } from '../invoicing.service';
 import { PurchaseOrderSupportDocumentService } from './purchase-order-support-document.service';
 
@@ -204,13 +208,26 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
         await missingCodes(
           purchaseOrder({
             suppliers: supplier({
-              document_type: 'CC',
+              document_type: 'CE',
               verification_digit: null,
             }),
           }),
         ),
       ).toEqual([]);
     });
+
+    it.each(['CC', '13', 'PPT', '48'])(
+      'avisa que la DIAN rechaza un proveedor identificado con %s (QUI-1382)',
+      async (document_type) => {
+        expect(
+          await missingCodes(
+            purchaseOrder({
+              suppliers: supplier({ document_type, verification_digit: null }),
+            }),
+          ),
+        ).toEqual(['SUPPLIER_DOCUMENT_TYPE_REQUIRED']);
+      },
+    );
 
     it('OC sin ítems -> ITEMS_REQUIRED (target review)', async () => {
       poFindFirst.mockResolvedValue(
@@ -601,6 +618,16 @@ describe('PurchaseOrderSupportDocumentService (QUI-684)', () => {
       expect(invoicingCreateIdem).not.toHaveBeenCalled();
     });
 
+    it('lleva los conceptos de retención elegidos', async () => {
+      await service.createFromPurchaseOrder(40, {
+        ...body(),
+        withholding_concept_ids: [7],
+      } as any);
+      expect(invoicingCreate.mock.calls[0][0]).toMatchObject({
+        withholding_concept_ids: [7],
+      });
+    });
+
     it('con client_request_id usa createIdempotently y propaga purchase_order_id', async () => {
       const key = '3dd5fe96-659c-4ef7-b489-753007e411ca';
       const result = await service.createFromPurchaseOrder(
@@ -841,28 +868,27 @@ describe('InvoicingService.findAll (QUI-684)', () => {
 
   const whereOf = () => findMany.mock.calls[0][0].where;
 
-  it('date_to sin date_from aplica lte solo', async () => {
+  it('date_to sin date_from filtra solo hasta ese día fiscal', async () => {
     await service.findAll({ date_to: '2026-11-30' } as any);
-    expect(whereOf().issue_date).toEqual({ lte: new Date('2026-11-30') });
+    expect(whereOf().AND).toEqual([fiscalDayFilter(undefined, '2026-11-30', DEFAULT_STORE_TIMEZONE)]);
   });
 
   it('date_from solo y ambos rangos conservan su comportamiento', async () => {
     await service.findAll({ date_from: '2026-11-01' } as any);
-    expect(whereOf().issue_date).toEqual({ gte: new Date('2026-11-01') });
+    expect(whereOf().AND).toEqual([fiscalDayFilter('2026-11-01', undefined, DEFAULT_STORE_TIMEZONE)]);
     findMany.mockClear();
     await service.findAll({
       date_from: '2026-11-01',
       date_to: '2026-11-30',
     } as any);
-    expect(whereOf().issue_date).toEqual({
-      gte: new Date('2026-11-01'),
-      lte: new Date('2026-11-30'),
-    });
+    expect(whereOf().AND).toEqual([
+      fiscalDayFilter('2026-11-01', '2026-11-30', DEFAULT_STORE_TIMEZONE),
+    ]);
   });
 
-  it('sin fechas no agrega issue_date', async () => {
+  it('sin fechas no filtra por día', async () => {
     await service.findAll({} as any);
-    expect(whereOf()).not.toHaveProperty('issue_date');
+    expect(whereOf()).not.toHaveProperty('AND');
   });
 
   it('filtra por purchase_order_id y trae la OC de origen en cada fila', async () => {

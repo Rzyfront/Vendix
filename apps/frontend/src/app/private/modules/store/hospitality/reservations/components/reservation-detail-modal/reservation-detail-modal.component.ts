@@ -10,7 +10,6 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
 import {
@@ -57,6 +56,7 @@ import { guestCountLabel } from './guest-count.util';
 import { FolioPanelComponent } from '../folio-panel/folio-panel.component';
 import { DepositPanelComponent } from '../deposit-panel/deposit-panel.component';
 import { CheckOutModalComponent } from '../check-out-modal/check-out-modal.component';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /** Step a list opens the detail on (U1 check-in/out and account tab, U8 cancel). */
 export type DetailStartStep = 'check_in' | 'check_out' | 'cancel' | 'account' | null;
@@ -112,7 +112,7 @@ const BLOCKED_HOUSEKEEPING = ['out_of_order', 'out_of_service'];
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     ReactiveFormsModule,
     ModalComponent,
     BadgeComponent,
@@ -382,7 +382,7 @@ const BLOCKED_HOUSEKEEPING = ['out_of_order', 'out_of_service'];
                     {{ e.from_status === e.to_status ? 'Cambio' : labelOf(e.to_status) }}
                   </p>
                   <p class="text-xs text-text-secondary">
-                    {{ e.created_at | date: 'dd/MM/yyyy HH:mm' }} ·
+                    {{ e.created_at | panelDate: 'dd/MM/yyyy HH:mm' }} ·
                     {{ e.user ? e.user.first_name + ' ' + (e.user.last_name ?? '') : 'Automático' }}
                   </p>
                   @if (e.reason) {
@@ -393,7 +393,7 @@ const BLOCKED_HOUSEKEEPING = ['out_of_order', 'out_of_service'];
                 </li>
               } @empty {
                 <li class="text-xs text-text-secondary">
-                  Creada {{ r.created_at | date: 'dd/MM/yyyy HH:mm' }}
+                  Creada {{ r.created_at | panelDate: 'dd/MM/yyyy HH:mm' }}
                 </li>
               }
             </ol>

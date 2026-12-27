@@ -26,6 +26,7 @@ import {
   CreateCouponRequest,
 } from './interfaces/coupon.interface';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { reloadOnPageSizeChange } from '../../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-coupons',
@@ -247,6 +248,10 @@ export class CouponsComponent implements OnInit {
       action: (item: Coupon) => this.onDelete(item),
     },
   ];
+
+  constructor() {
+    reloadOnPageSizeChange(() => this.store.dispatch(CouponActions.loadCoupons()));
+  }
 
   ngOnInit() {
     this.store.dispatch(CouponActions.loadCoupons());

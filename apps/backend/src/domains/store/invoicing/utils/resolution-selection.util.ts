@@ -4,6 +4,11 @@ import {
 } from '../fiscal-document-requirements';
 import type { EstablishmentFilter } from './establishment-resolution.util';
 import {
+  findNumberingRegisteredElsewhere,
+  issuerPrefixesElsewhere,
+  loadIssuerNits,
+} from './cross-tenant-numbering-guard.util';
+import {
   lockSameIssuerNumberingPrefixes,
   sameIssuerEntityIds,
 } from './same-issuer-numbering.util';
@@ -782,6 +787,9 @@ export function derivedInternalSeriesPrefixes(
  *   fila archivada de la propia tienda: no se reabre ni se inventa otra).
  * - Ocupado en otra entidad con el mismo NIT (STORE) o en la entidad
  *   compartida (ORGANIZATION) → el primer derivado libre en la organización.
+ * - Ocupado por OTRA CUENTA con el mismo NIT (QUI-1431: una tienda demo y Super
+ *   Admin emiten con el NIT de la plataforma) → igual, un derivado que tampoco
+ *   use esa cuenta. `occupying_id` queda `null`: el id ajeno no sale de aquí.
  */
 export async function pickInternalSeriesPrefix(
   client: any,
@@ -827,18 +835,89 @@ export async function pickInternalSeriesPrefix(
       },
       select: { id: true },
     }));
-  if (!occupying) {
+  const elsewhere = await issuerPrefixesElsewhere(client, accounting_entity_id);
+  if (!occupying && !elsewhere.has(default_prefix.toUpperCase())) {
     return { prefix: default_prefix, derived: false, occupying_id: null };
   }
+  const derived = await firstFreeDerivedPrefix(client, {
+    organization_where,
+    elsewhere,
+    document_type,
+    seed: scope.store_id,
+  });
+  return {
+    prefix: derived,
+    derived: derived != null,
+    occupying_id: occupying?.id ?? null,
+  };
+}
+
+/** Primer derivado que no usa la organización ni otra cuenta con el mismo NIT. */
+async function firstFreeDerivedPrefix(
+  client: any,
+  params: {
+    organization_where: Record<string, unknown>;
+    elsewhere: Set<string>;
+    document_type: FiscalDocumentType | string;
+    /** Id de la tienda; sin tienda (plataforma), el de la entidad. */
+    seed: number;
+  },
+): Promise<string | null> {
   const taken: Array<{ prefix: string | null }> =
     await client.invoice_resolutions.findMany({
-      where: organization_where,
+      where: params.organization_where,
       select: { prefix: true },
     });
   const used = new Set(taken.map((row) => (row.prefix ?? '').toUpperCase()));
-  const derived =
-    derivedInternalSeriesPrefixes(document_type, scope.store_id).find(
-      (candidate) => !used.has(candidate),
-    ) ?? null;
-  return { prefix: derived, derived: derived != null, occupying_id: occupying.id };
+  return (
+    derivedInternalSeriesPrefixes(params.document_type, params.seed).find(
+      (candidate) => !used.has(candidate) && !params.elsewhere.has(candidate),
+    ) ?? null
+  );
+}
+
+/** Respuesta de `GET .../resolutions/note-prefix`. */
+export interface NotePrefixCheck {
+  /** Otra cuenta con el mismo NIT ya tiene una serie de ESTE tipo con el prefijo. */
+  used_elsewhere: boolean;
+  /** Prefijo libre para proponer en su lugar; `null` si no hace falta. */
+  suggested_prefix: string | null;
+}
+
+/**
+ * QUI-1431 · ¿El prefijo que la persona escribe para una serie de NOTAS ya lo
+ * usa otra cuenta con el mismo NIT? Solo informa: las series internas no tienen
+ * guarda entre cuentas (D10). En los demás tipos el rechazo es de la 017.
+ */
+export async function checkNotePrefix(
+  client: any,
+  params: {
+    accounting_entity_id: number;
+    document_type: FiscalDocumentType | string;
+    prefix: string;
+    store_id: number | null;
+  },
+): Promise<NotePrefixCheck> {
+  const { accounting_entity_id, document_type } = params;
+  const free: NotePrefixCheck = { used_elsewhere: false, suggested_prefix: null };
+  const prefix = params.prefix.trim();
+  if (!prefix || !isSingleActiveDocumentType(document_type)) return free;
+
+  const registered = await findNumberingRegisteredElsewhere(client, {
+    accounting_entity_id,
+    prefixes: [prefix],
+  });
+  if (!registered.some((row) => row.document_type === document_type)) return free;
+
+  const { organization_id } = await loadIssuerNits(client, accounting_entity_id);
+  return {
+    used_elsewhere: true,
+    suggested_prefix: await firstFreeDerivedPrefix(client, {
+      organization_where:
+        organization_id != null ? { organization_id } : { accounting_entity_id },
+      elsewhere: await issuerPrefixesElsewhere(client, accounting_entity_id),
+      document_type,
+      seed: params.store_id ?? accounting_entity_id,
+    }),
+  };
 }

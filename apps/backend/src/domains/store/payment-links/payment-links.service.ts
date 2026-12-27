@@ -42,7 +42,7 @@ export class PaymentLinksService {
     const wompiMethod = await this.findWompiMethod();
     if (!wompiMethod?.custom_config) {
       throw new BadRequestException(
-        'Wompi no está configurado para esta tienda. Configúralo en Ajustes > Pagos.',
+        'Wompi no está configurado para esta tienda. Configúralo en Configuración → Métodos de pago.',
       );
     }
 

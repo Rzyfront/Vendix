@@ -5,5 +5,8 @@ const { jest: base } = require('./package.json');
 
 module.exports = {
   ...base,
-  transform: { '^.+\\.(t|j)s$': ['ts-jest', { isolatedModules: true }] },
+  transform: {
+    ...base.transform,
+    '^.+\\.(t|j)s$': ['ts-jest', { isolatedModules: true }],
+  },
 };

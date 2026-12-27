@@ -514,6 +514,7 @@ export class PosTicketService {
               trigger: printOptions.trigger ?? 'explicit',
             });
             receiptPrinted = result.documents > 0;
+            if (result.announced) printOptions.onAnnounced?.();
           }
 
           // A central automatic-print gate may intentionally omit printing
@@ -948,6 +949,16 @@ export class PosTicketService {
           <tr>
             <td style="text-align: left; padding: 2px;">Descuento:</td>
             <td style="text-align: right; padding: 2px;">-${this.currencyService.format(ticketData.discount)}</td>
+          </tr>
+          `
+              : ''
+          }
+          ${
+            (ticketData.shipping ?? 0) > 0
+              ? `
+          <tr>
+            <td style="text-align: left; padding: 2px;">Envío:</td>
+            <td style="text-align: right; padding: 2px;">${this.currencyService.format(ticketData.shipping ?? 0)}</td>
           </tr>
           `
               : ''

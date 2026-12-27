@@ -129,7 +129,13 @@ export class CodeModeBridgeService implements CodeModeRunner {
 
     const limits = CODEMODE_LIMITS;
     const source = this.validSource(request);
-    const manifest = this.validManifest(request);
+    // The names the script calls. The runtime and its replay only know these.
+    const scriptNames = this.validManifest(request);
+    // Authority, audit and metering use today's names: the old name of a joined
+    // read grants nothing of its own.
+    const manifest = [
+      ...new Set(scriptNames.map((name) => this.registry.canonicalName(name))),
+    ];
     // Tenant, user, roles and permissions are fixed HERE from the session.
     const snapshot = Object.freeze({
       ...ctx,
@@ -256,7 +262,7 @@ export class CodeModeBridgeService implements CodeModeRunner {
           round,
           language: 'javascript',
           source,
-          manifest,
+          manifest: scriptNames,
           journal: journal.slice(), // a COPY: the Lambda cannot alter ours
           clock_ms: clockMs,
           seed,
@@ -316,6 +322,7 @@ export class CodeModeBridgeService implements CodeModeRunner {
           try {
             done = await this.executeCall({
               call,
+              scriptNames,
               manifest,
               executionId,
               snapshot,
@@ -404,6 +411,7 @@ export class CodeModeBridgeService implements CodeModeRunner {
    */
   private async executeCall(input: {
     call: { seq: number; tool: string; args: Record<string, CodeModeJson> };
+    scriptNames: string[];
     manifest: string[];
     executionId: string;
     snapshot: NonNullable<ReturnType<typeof RequestContextService.getContext>>;
@@ -424,7 +432,10 @@ export class CodeModeBridgeService implements CodeModeRunner {
     const t0 = Date.now();
     input.assertLive();
     input.assertTenant();
+    // The journal answers the script with the name and args IT sent; the tool
+    // runs with today's name plus what the old name implied.
     const argsHash = codeModeArgsHash(call.args);
+    const { name: tool, args } = this.registry.resolveCall(call.tool, call.args);
     const entry = (outcome: CodeModeJournalEntry['outcome']): CodeModeJournalEntry => ({
       seq: call.seq,
       tool: call.tool,
@@ -436,30 +447,30 @@ export class CodeModeBridgeService implements CodeModeRunner {
       const fresh = await invocation.revalidate();
       input.assertLive();
       if (
-        !input.manifest.includes(call.tool) ||
-        !fresh.includes(call.tool) ||
-        !this.policy.eligible(this.registry.get(call.tool))
+        !input.scriptNames.includes(call.tool) ||
+        !fresh.includes(tool) ||
+        !this.policy.eligible(this.registry.get(tool))
       )
         throw new CallDenied('herramienta no autorizada');
       // A script can never name a tenant, at any depth, whatever the tool.
       if (containsTenantKey(call.args))
         throw new CallDenied('los argumentos no pueden indicar tienda ni organización');
-      this.policy.assertArgs(call.tool, call.args);
+      this.policy.assertArgs(tool, args);
       const filtered = await this.policy.authorize(
         input.snapshot,
         invocation.agentKey,
         input.manifest,
         input.objectivePermissions,
         async (_grant, names) => {
-          if (!names.includes(call.tool)) throw this.denied(call.tool);
+          if (!names.includes(tool)) throw this.denied(call.tool);
           const result: ToolExecutionResult = await dispatchSandboxTool(
             this.registry,
             this.audit,
             {
               executionId: input.executionId,
               seq: call.seq,
-              tool: call.tool,
-              args: call.args,
+              tool,
+              args,
               argsHash,
               deadline: input.deadline,
               assertLive: input.assertLive,
@@ -473,10 +484,10 @@ export class CodeModeBridgeService implements CodeModeRunner {
             input.manifest,
             input.objectivePermissions,
             async (_current, allowed) => {
-              if (!allowed.includes(call.tool)) throw this.denied(call.tool);
+              if (!allowed.includes(tool)) throw this.denied(call.tool);
             },
           );
-          return this.policy.filterResult(call.tool, result);
+          return this.policy.filterResult(tool, result);
         },
       );
       input.assertTenant();
@@ -514,14 +525,14 @@ export class CodeModeBridgeService implements CodeModeRunner {
       }
       await this.audit.appendCall(input.executionId, {
         seq: call.seq,
-        tool: call.tool,
+        tool,
         args_hash: argsHash,
         status: status === 'ok' ? filtered.status : 'blocked',
         rows,
         duration_ms: Date.now() - t0,
       });
       if (status === 'ok' && countsAsToolSuccess(filtered))
-        await input.invocation.onToolSuccess?.(call.seq, call.tool);
+        await input.invocation.onToolSuccess?.(call.seq, tool);
       return {
         entry: entry(outcome),
         summary: {
@@ -540,7 +551,7 @@ export class CodeModeBridgeService implements CodeModeRunner {
       await this.audit
         .appendCall(input.executionId, {
           seq: call.seq,
-          tool: call.tool,
+          tool,
           args_hash: argsHash,
           status: 'denied',
           denial: 'SANDBOX_DENIED',

@@ -19,6 +19,34 @@ export const API_KEY_MAX_LENGTH = 128;
 
 export const MAX_ACTIVE_API_KEYS = 20;
 
+/**
+ * Family of a key. `integration` = Flujos and fiscal keys (`/api/v1`); `mcp` =
+ * a person's own connection of an external AI (`/api/mcp`). They share the
+ * table and nothing else: prefix, scopes, cap and management screens differ,
+ * and neither surface accepts the other's keys.
+ */
+export type ApiKeyFamily = 'integration' | 'mcp';
+
+export const MCP_API_KEY_PREFIX = 'vdx_mcp_';
+
+/**
+ * Kept out of `API_KEY_SCOPES` on purpose: that list is what the Flujos and
+ * partner panels accept, so neither can create a key of this family.
+ *  - `mcp:read`: consult.
+ *  - `mcp:personal_data`: also see contact details, documents and employees.
+ *  - `mcp:propose`: propose changes; the person approves each one in Vendix.
+ */
+export const MCP_API_KEY_SCOPES = [
+  'mcp:read',
+  'mcp:personal_data',
+  'mcp:propose',
+] as const;
+export type McpApiKeyScope = (typeof MCP_API_KEY_SCOPES)[number];
+
+/** Active connections allowed; they do not use up the cap of the other keys. */
+export const MAX_ACTIVE_MCP_KEYS_PER_USER = 5;
+export const MAX_ACTIVE_MCP_KEYS_PER_STORE = 50;
+
 /** Requests per key per window (the global per-IP throttler still applies). */
 export const API_KEY_THROTTLE = { limit: 120, ttl: 60_000 } as const;
 

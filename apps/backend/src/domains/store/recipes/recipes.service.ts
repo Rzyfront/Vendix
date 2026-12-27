@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
 import { signProductImageUrls } from '@common/helpers/sign-product-images.helper';
+import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
@@ -139,6 +140,137 @@ export class RecipesService {
   }
 
   async create(dto: CreateRecipeDto) {
+    return this.prisma.recipes.create({ data: await this.buildCreateData(dto) });
+  }
+
+  /**
+   * Receta con sus insumos en UNA sola escritura: o queda completa o no queda.
+   * Crear la cabecera y después los insumos deja, si algo falla en medio, una
+   * receta activa y vacía que vende sin descontar inventario (QUI-1054).
+   */
+  async createWithItems(dto: CreateRecipeDto, items: RecipeItemInputDto[]) {
+    if (!items.length) {
+      throw new VendixHttpException(ErrorCodes.RECIPE_ITEMS_REQUIRED);
+    }
+    if (
+      new Set(items.map((item) => item.component_product_id)).size <
+      items.length
+    ) {
+      throw new VendixHttpException(ErrorCodes.RECIPE_ITEM_DUP);
+    }
+    const data = await this.buildCreateData(dto);
+    for (const item of items) {
+      await this.assertComponentValid({ product_id: dto.product_id }, item);
+      await this.assertNoCycleAddingLink(
+        dto.product_id,
+        item.component_product_id,
+      );
+    }
+    return this.prisma.recipes.create({
+      data: {
+        ...data,
+        items: {
+          create: items.map((item) => ({
+            component_product_id: item.component_product_id,
+            quantity: new Prisma.Decimal(item.quantity),
+            waste_percent: new Prisma.Decimal(item.waste_percent ?? 0),
+            updated_at: new Date(),
+          })),
+        },
+      },
+    });
+  }
+
+  /**
+   * Contexto de `create_recipes`: platos, insumos con su unidad, recetas que ya
+   * existen para esos platos y los insumos de las recetas activas de la tienda
+   * (para detectar una receta que termine usándose a sí misma, y qué insumos
+   * salen de verdad del inventario).
+   */
+  async loadBulkRecipeContextForAgent(productIds: number[]) {
+    const storeId = this.requireStoreId();
+    const [products, existing, subRecipes, units, store] = await Promise.all([
+      this.prisma.products.findMany({
+        where: { id: { in: productIds } },
+        select: {
+          id: true,
+          name: true,
+          sku: true,
+          state: true,
+          product_type: true,
+          is_combo: true,
+          is_batch_produced: true,
+          track_inventory: true,
+          stock_unit: true,
+          stock_uom: {
+            select: {
+              code: true,
+              name: true,
+              dimension: true,
+              factor_to_base: true,
+            },
+          },
+          product_variants: {
+            select: { id: true, name: true, sku: true },
+            orderBy: { id: 'asc' },
+          },
+        },
+      }),
+      this.prisma.recipes.findMany({
+        where: { product_id: { in: productIds } },
+        select: {
+          id: true,
+          product_id: true,
+          product_variant_id: true,
+          is_active: true,
+        },
+      }),
+      this.prisma.recipes.findMany({
+        where: { product_variant_id: null, is_active: true },
+        select: {
+          product_id: true,
+          items: {
+            select: {
+              component_product_id: true,
+              component_product: {
+                select: {
+                  id: true,
+                  name: true,
+                  is_batch_produced: true,
+                  track_inventory: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.units_of_measure.findMany({
+        where: { is_active: true },
+        select: {
+          code: true,
+          name: true,
+          dimension: true,
+          factor_to_base: true,
+        },
+      }),
+      this.prisma.stores.findUnique({
+        where: { id: storeId },
+        select: { industries: true },
+      }),
+    ]);
+    return {
+      products,
+      existing,
+      sub_recipes: subRecipes,
+      units,
+      is_restaurant: storeIsRestaurant(store?.industries),
+    };
+  }
+
+  /** Valida la cabecera y arma lo que se guarda, sin escribir nada. */
+  private async buildCreateData(
+    dto: CreateRecipeDto,
+  ): Promise<Prisma.recipesUncheckedCreateInput> {
     const storeId = this.requireStoreId();
 
     // 1. The yield product must exist in this store.
@@ -214,23 +346,21 @@ export class RecipesService {
     }
 
     const isActive = dto.is_active ?? true;
-    return this.prisma.recipes.create({
-      data: {
-        store_id: storeId,
-        product_id: dto.product_id,
-        product_variant_id: variantId,
-        yield_quantity: new Prisma.Decimal(dto.yield_quantity),
-        yield_unit: dto.yield_unit,
-        waste_percent:
-          dto.waste_percent != null
-            ? new Prisma.Decimal(dto.waste_percent)
-            : new Prisma.Decimal(0),
-        preparation_notes: dto.preparation_notes ?? null,
-        is_active: isActive,
-        status: isActive ? 'active' : 'archived',
-        updated_at: new Date(),
-      },
-    });
+    return {
+      store_id: storeId,
+      product_id: dto.product_id,
+      product_variant_id: variantId,
+      yield_quantity: new Prisma.Decimal(dto.yield_quantity),
+      yield_unit: dto.yield_unit,
+      waste_percent:
+        dto.waste_percent != null
+          ? new Prisma.Decimal(dto.waste_percent)
+          : new Prisma.Decimal(0),
+      preparation_notes: dto.preparation_notes ?? null,
+      is_active: isActive,
+      status: isActive ? 'active' : 'archived',
+      updated_at: new Date(),
+    };
   }
 
   /**

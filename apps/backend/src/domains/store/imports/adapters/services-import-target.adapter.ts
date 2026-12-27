@@ -25,13 +25,11 @@ import {
   type LaterActivity,
   type MovementKind,
 } from '../contracts/imports-contract';
-import type {
-  ImportRunItemF0 as ImportRunItem,
-  RevertOutcomeF0 as RevertOutcome,
-} from '../contracts/imports-f0-legacy.types';
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
 import {
   BulkImportTargetAdapter,
+  type BulkImportUndoItem,
+  type BulkImportUndoOutcome,
   type BulkImportTargetAdapterConfig,
 } from './bulk-import-target.adapter';
 import {
@@ -291,6 +289,11 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
     });
   }
 
+  /** Departure date of the row as the writer reads it (`AAAA-MM-DD`), or `null`. */
+  departureDate(data: Record<string, unknown>): string | null {
+    return isEmptyValue(data.departure_date) ? null : this.mapper.parseIsoDate(data.departure_date);
+  }
+
   // ─── Undo (§9.2, §9.3) ────────────────────────────────────────────────────
 
   /** §9.5: a service uses the stations it is attended at. */
@@ -372,17 +375,17 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
 
   /** Base archive, with the departure the row created (checked first). */
   protected override async revertCreated(
-    item: ImportRunItem,
+    item: BulkImportUndoItem,
     tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
+  ): Promise<BulkImportUndoOutcome> {
     return this.withDeparture(item, tx, () => super.revertCreated(item, tx));
   }
 
   /** Base column restore, with the departure the row created (checked first). */
   protected override async revertUpdated(
-    item: ImportRunItem,
+    item: BulkImportUndoItem,
     tx: Record<string, unknown>,
-  ): Promise<RevertOutcome> {
+  ): Promise<BulkImportUndoOutcome> {
     return this.withDeparture(item, tx, () => super.revertUpdated(item, tx));
   }
 
@@ -394,10 +397,10 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
    * them: a blocked item touches nothing (§9.3).
    */
   private async withDeparture(
-    item: ImportRunItem,
+    item: BulkImportUndoItem,
     tx: Record<string, unknown>,
-    revertPlan: () => Promise<RevertOutcome>,
-  ): Promise<RevertOutcome> {
+    revertPlan: () => Promise<BulkImportUndoOutcome>,
+  ): Promise<BulkImportUndoOutcome> {
     if (item.id === undefined) return revertPlan();
     const client = tx as unknown as DepartureClient;
     const storeId = item.store_id;

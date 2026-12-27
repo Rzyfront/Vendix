@@ -47,6 +47,7 @@ const CODES: Record<string, string> = {
   'refund.completed.vat_payable': '240802',
   'refund.completed.shipping_income_reversal': '414505',
   'refund.completed.cash': '110505',
+  'refund.completed.store_credit': '280505',
   'ar.write_off.bad_debt': '519910',
   'ar.write_off.accounts_receivable': '130505',
 };
@@ -59,7 +60,7 @@ function build() {
   const t: Record<string, Row[]> = Object.fromEntries(
     ['invoices', 'refunds', 'return_orders', 'payments', 'invoice_data_requests', 'accounting_entries',
       'accounting_entry_failures', 'invoice_items', 'withholding_concepts', 'fiscal_transmissions',
-      'accounts_receivable', 'orders', 'order_events'].map((name) => [name, [] as Row[]]),
+      'accounts_receivable', 'orders', 'order_events', 'order_items'].map((name) => [name, [] as Row[]]),
   );
   const db: any = Object.fromEntries(Object.keys(t).map((name) => [name, {
     findMany: jest.fn(async ({ where }: any = {}) => t[name].filter((row) => matches(row, where))),
@@ -154,18 +155,33 @@ function build() {
       tax_breakdown: [{ tax_type: 'iva', tax_amount: row.tax_refund }], effective_channel: 'cash', ...extra,
     } as any);
   };
-  const note = (id: number, base: number, tax: number, refund_id: number | null = null) => {
-    if (!t.invoices.length) {
-      t.invoices.push({
-        id: 10, organization_id: ORG, order_id: ORDER, invoice_type: 'sales_invoice', status: 'accepted',
-        accounting_status: 'not_applicable', total_amount: 119000, tax_amount: 19000, created_at: now(),
-        invoice_taxes: [{ tax_type: 'iva', tax_amount: 19000 }], invoice_items: [],
-      });
-    }
+  /** Producto cancelado: el evento del historial que deja la orden. */
+  const reduceRow = (id: number, sale_amount: number, tax_amount: number, tip_amount = 0, order_item_ids: number[] = []) => t.order_events.push({
+    id, order_id: ORDER, event_type: 'credit_debt_reduced', created_at: now(),
+    payload: { order_item_ids, sale_amount, tax_amount, tip_amount, tax_breakdown: tax_amount ? [{ tax_type: 'iva', tax_amount }] : [] },
+  });
+  const reduce = (id: number, sale_amount: number, tax_amount: number, tip_amount = 0, order_item_ids: number[] = []) => {
+    reduceRow(id, sale_amount, tax_amount, tip_amount, order_item_ids);
+    return service.onCreditSaleReduced(order);
+  };
+  /** El último producto: la orden quedó en cero. */
+  const close = (id: number, sale_amount: number, tax_amount: number, tip_amount = 0, order_item_ids: number[] = []) => {
+    reduceRow(id, sale_amount, tax_amount, tip_amount, order_item_ids);
+    t.order_events.at(-1)!.payload.closes_sale = true;
+    return service.onCreditSaleReduced(order);
+  };
+  /** Factura aceptada de la venta a crédito: la venta ya la contabilizó el crédito. */
+  const invoice = (id = 10, base = 100000, tax = 19000, invoice_items: Row[] = []) => t.invoices.push({
+    id, organization_id: ORG, order_id: ORDER, invoice_type: 'sales_invoice', status: 'accepted',
+    accounting_status: 'not_applicable', total_amount: base + tax, tax_amount: tax, created_at: now(),
+    invoice_taxes: [{ tax_type: 'iva', tax_amount: tax }], invoice_items,
+  });
+  const note = (id: number, base: number, tax: number, refund_id: number | null = null, invoice_items: Row[] = []) => {
+    if (!t.invoices.length) invoice();
     t.invoices.push({
       id, organization_id: ORG, order_id: ORDER, invoice_type: 'credit_note', status: 'accepted', accounting_status: 'blocked',
       total_amount: base + tax, tax_amount: tax, related_invoice_id: 10, related_invoice: t.invoices[0], refund_id,
-      created_at: now(), invoice_taxes: [{ tax_type: 'iva', tax_amount: tax, tax_rate: 19 }], invoice_items: [],
+      created_at: now(), invoice_taxes: [{ tax_type: 'iva', tax_amount: tax, tax_rate: 19 }], invoice_items,
     });
     return service.onCreditNoteAccepted({
       invoice_id: id, ...scope, subtotal: base, tax_amount: tax,
@@ -189,7 +205,7 @@ function build() {
     for (const code of ['130505', '240802', '238005', '135515', '110505']) expect([code, balance(code)]).toEqual([code, 0]);
   };
   return {
-    t, db, failures, service, create, sale, abono, refundRow, bookRefund, note, post, balance, expectNoSale,
+    t, db, failures, service, create, sale, reduce, reduceRow, close, order, abono, refundRow, bookRefund, note, post, balance, expectNoSale, invoice,
     cancel: () => service.onCreditSaleVoided(order) as Promise<any>,
     reactivate: () => {
       t.order_events.push({ order_id: ORDER, from_state: 'cancelled', created_at: now() });
@@ -200,6 +216,335 @@ function build() {
     entries: (type: string) => t.accounting_entries.filter((entry) => entry.source_type === type),
   };
 }
+
+describe('Cancelar un producto de una venta a crédito', () => {
+  it('su valor sale de cartera, ingresos e impuestos, una sola vez', async () => {
+    const h = build();
+    await h.sale();
+    await h.reduce(500, 35700, 5700);
+    await h.service.onCreditSaleReduced(h.order);
+    expect(h.entries('credit_sale.reduced')).toHaveLength(1);
+    expect(h.entries('credit_sale.reduced')[0]).toMatchObject({
+      source_id: 500, source_document: { type: 'order', id: ORDER }, accounting_entity_id: 5,
+    });
+    expect(h.balance('130505')).toBe(83300);
+    expect(h.balance('240802')).toBe(-13300);
+    expect(h.balance(...INCOME)).toBe(-70000);
+    // Solo cambia lo que se debe: ni caja ni saldo a favor.
+    expect(h.balance('110505', '280505')).toBe(0);
+  });
+
+  it('cancelar después la orden reversa solo el resto, y reactivarla lo devuelve', async () => {
+    const h = build();
+    await h.sale();
+    await h.reduce(500, 35700, 5700);
+    expect((await h.cancel()).total_credit).toBe(83300);
+    h.expectNoSale();
+    expect((await h.reactivate()).total_credit).toBe(83300);
+    expect(h.balance('130505')).toBe(83300);
+    await h.reduce(501, 23800, 3800);
+    expect(h.balance('130505')).toBe(59500);
+    expect((await h.cancel()).total_credit).toBe(59500);
+    h.expectNoSale();
+  });
+
+  it('el aviso que llega tarde: la cancelación contabiliza antes lo pendiente y no se repite', async () => {
+    const h = build();
+    await h.sale();
+    h.reduceRow(500, 35700, 5700);
+    await h.cancel();
+    await h.service.onCreditSaleReduced(h.order);
+    expect(h.entries('credit_sale.reduced')).toHaveLength(1);
+    h.expectNoSale();
+  });
+
+  it('cancelar todos los productos deja la venta en cero, con propina y retención', async () => {
+    const h = build();
+    await h.sale({
+      tip_amount: 5000, total_amount: 124000,
+      withholding_breakdown: [{ type: 'retefuente', withholding_type: 'retefuente', amount: 2500 }],
+    });
+    await h.reduce(500, 62000, 9500, 2500);
+    await h.reduce(501, 62000, 9500, 2500);
+    h.expectNoSale();
+    expect(await h.cancel()).toBeNull();
+  });
+
+  describe('el último producto, cuando antes salió otro sin bajar la deuda («Modificar»)', () => {
+    it('saca de los libros todo lo que queda de la venta, una sola vez', async () => {
+      const h = build();
+      await h.sale();
+      await h.close(500, 83300, 13300);
+      await h.service.onCreditSaleReduced(h.order);
+      expect(h.entries('credit_sale.reduced')).toHaveLength(1);
+      h.expectNoSale();
+      expect(await h.cancel()).toBeNull();
+    });
+
+    it('con propina, flete y retención también queda en cero', async () => {
+      const h = build();
+      await h.sale({
+        tip_amount: 5000, shipping_amount: 8000, total_amount: 132000,
+        withholding_breakdown: [{ type: 'retefuente', withholding_type: 'retefuente', amount: 2500 }],
+      });
+      await h.reduce(500, 35700, 5700);
+      await h.close(501, 47600, 7600, 2000);
+      h.expectNoSale();
+    });
+
+    it('sin nada pendiente, el asiento es el del producto y nada más', async () => {
+      const h = build();
+      await h.sale();
+      await h.reduce(500, 35700, 5700);
+      await h.close(501, 83300, 13300);
+      expect(h.entries('credit_sale.reduced')[1].accounting_entry_lines).toHaveLength(3);
+      h.expectNoSale();
+    });
+
+    it.each([true, false])('con la nota crédito del producto (antes: %s) no se resta dos veces', async (note_first) => {
+      const h = build();
+      const B = {
+        product_id: 2, product_variant_id: null, description: 'P2', quantity: 1,
+        total_amount: 83300, tax_amount: 13300, invoice_taxes: [{ tax_type: 'iva', tax_amount: 13300 }],
+      };
+      h.t.order_items.push({
+        id: 202, order_id: ORDER, product_id: 2, product_variant_id: null, product_name: 'P2', quantity: 1,
+        total_price: 70000, tax_amount_item: 13300, cancelled_at: new Date(), order_item_taxes: [{ tax_type: 'iva', tax_amount: 13300 }],
+      });
+      await h.sale();
+      h.invoice(10, 70000, 13300, [B]);
+      if (note_first) await h.note(20, 70000, 13300, null, [B]);
+      await h.close(500, 83300, 13300, 0, [202]);
+      if (!note_first) await h.note(20, 70000, 13300, null, [B]);
+      h.expectNoSale();
+    });
+  });
+
+  it('sin asiento de la venta no crea nada; cuando se contabiliza, entra también el producto cancelado', async () => {
+    const h = build();
+    await h.reduce(500, 35700, 5700);
+    expect(h.create).not.toHaveBeenCalled();
+    await h.sale();
+    h.t.orders.push({ id: ORDER, state: 'processing', order_number: 'CR-70', store_id: STORE, stores: { organization_id: ORG } });
+    await h.service.voidRetriedCreditSale({ order_id: ORDER, organization_id: ORG });
+    expect(h.balance('130505')).toBe(83300);
+  });
+
+  it('si la cuenta ya se castigó, el producto cancelado después no vuelve a bajar la cartera', async () => {
+    const h = build();
+    await h.sale();
+    h.t.accounts_receivable.push({ id: 90, source_id: ORDER, source_type: 'credit_sale' });
+    await h.service.onArWrittenOff({ ar_id: 90, organization_id: ORG, store_id: STORE, amount: 119000 } as any);
+    // Lo que deja la orden con la cuenta castigada: la baja, sin nada que contabilizar.
+    await h.reduce(500, 0, 0);
+    expect(h.entries('credit_sale.reduced')).toHaveLength(0);
+    expect(await h.cancel()).toBeNull();
+    expect(h.balance('130505')).toBe(0);
+  });
+
+  it('un abono posterior y su devolución siguen cuadrando', async () => {
+    const h = build();
+    await h.sale();
+    await h.reduce(500, 35700, 5700);
+    await h.abono(1, 40000);
+    h.refundRow(801, 40000, 6386.55);
+    await h.bookRefund(801);
+    expect((await h.cancel()).total_credit).toBe(43300);
+    h.expectNoSale();
+  });
+
+  it('el aviso llega por el evento y respeta el flujo contable apagado', async () => {
+    const service = { onCreditSaleReduced: jest.fn() };
+    const listener = new AccountingEventsListener(service as any, {} as any, {} as any, {} as any, {} as any);
+    const flow = jest.spyOn(listener as any, 'isFlowEnabled').mockResolvedValue(true);
+    await listener.handleCreditSaleReduced({ order_id: ORDER, organization_id: ORG, store_id: STORE });
+    expect(service.onCreditSaleReduced).toHaveBeenCalledTimes(1);
+    flow.mockResolvedValue(false);
+    await listener.handleCreditSaleReduced({ order_id: ORDER, organization_id: ORG, store_id: STORE });
+    expect(service.onCreditSaleReduced).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * Como dueño de un restaurante, quiero que cancelar un plato en cocina y hacer su
+ * nota crédito ante la DIAN reste esa venta una sola vez, en cualquier orden.
+ *
+ * Venta a crédito de $119.000 ya facturada: plato A $35.700, plato B $83.300.
+ */
+describe('Plato cancelado en cocina con la factura ya aceptada, y su nota crédito', () => {
+  const billed = (product_id: number, base: number, tax: number, quantity = 1): Row => ({
+    product_id, product_variant_id: null, description: `Plato ${product_id}`, quantity,
+    total_amount: base + tax, tax_amount: tax, invoice_taxes: [{ tax_type: 'iva', tax_amount: tax }],
+  });
+  const A = billed(1, 30000, 5700);
+  const B = billed(2, 70000, 13300);
+  const item = (id: number, product_id: number, base: number, tax: number): Row => ({
+    id, order_id: ORDER, product_id, product_variant_id: null, product_name: `Plato ${product_id}`, quantity: 1,
+    total_price: base, tax_amount_item: tax, cancelled_at: null, order_item_taxes: [{ tax_type: 'iva', tax_amount: tax }],
+  });
+  const setup = async () => {
+    const h = build();
+    h.t.order_items.push(item(201, 1, 30000, 5700), item(202, 2, 70000, 13300));
+    await h.sale();
+    h.invoice(10, 100000, 19000, [A, B]);
+    /** Cocina cancela el plato de esa línea. */
+    const kitchen = (event_id: number, line_id: number) => {
+      const line = h.t.order_items.find((row) => row.id === line_id)!;
+      line.cancelled_at = new Date();
+      h.reduceRow(event_id, line.total_price + line.tax_amount_item, line.tax_amount_item, 0, [line_id]);
+      return h.service.onCreditSaleReduced(h.order);
+    };
+    const expectBooks = (receivable: number, tax: number, income: number) =>
+      expect([h.balance('130505'), h.balance('240802'), h.balance(...INCOME)]).toEqual([receivable, -tax, -income]);
+    return { ...h, kitchen, expectBooks, noteA: (id = 20) => h.note(id, 30000, 5700, null, [A]) };
+  };
+
+  it('cancelar y luego la nota del plato: se resta una vez', async () => {
+    const h = await setup();
+    await h.kitchen(500, 201);
+    expect(await h.noteA()).toMatchObject({ skipped: true });
+    h.expectBooks(83300, 13300, 70000);
+  });
+
+  it('la nota del plato y luego cancelar: se resta una vez, también si el aviso se repite', async () => {
+    const h = await setup();
+    await h.noteA();
+    await h.kitchen(500, 201);
+    await h.service.onCreditSaleReduced(h.order);
+    expect(h.entries('credit_sale.reduced')).toHaveLength(0);
+    h.expectBooks(83300, 13300, 70000);
+  });
+
+  it('cancelar y luego la nota por toda la factura: la venta queda en cero', async () => {
+    const h = await setup();
+    await h.kitchen(500, 201);
+    expect((await h.note(20, 100000, 19000, null, [A, B])).total_credit).toBe(83300);
+    h.expectNoSale();
+  });
+
+  it('la nota por toda la factura y luego cancelar no deja la cartera en negativo', async () => {
+    const h = await setup();
+    await h.note(20, 100000, 19000, null, [A, B]);
+    await h.kitchen(500, 201);
+    h.expectNoSale();
+  });
+
+  it('una nota de otro plato es otra devolución: se restan las dos', async () => {
+    for (const note_first of [true, false]) {
+      const h = await setup();
+      if (!note_first) await h.kitchen(500, 201);
+      await h.note(20, 70000, 13300, null, [B]);
+      if (note_first) await h.kitchen(500, 201);
+      h.expectNoSale();
+    }
+  });
+
+  it('una nota por parte del plato: la cancelación resta solo lo que falta, con su impuesto', async () => {
+    const h = await setup();
+    await h.note(20, 10000, 1900, null, [billed(1, 10000, 1900)]);
+    await h.kitchen(500, 201);
+    expect(h.entries('credit_sale.reduced')[0].total_credit).toBe(23800);
+    h.expectBooks(83300, 13300, 70000);
+  });
+
+  it('dos platos iguales y la nota de uno: el segundo cancelado sí se resta', async () => {
+    const h = build();
+    h.t.order_items.push(item(201, 1, 50000, 9500), item(202, 1, 50000, 9500));
+    await h.sale();
+    h.invoice(10, 100000, 19000, [billed(1, 100000, 19000, 2)]);
+    await h.note(20, 50000, 9500, null, [billed(1, 50000, 9500)]);
+    for (const [event_id, line] of [[500, 201], [501, 202]]) {
+      h.t.order_items.find((row) => row.id === line)!.cancelled_at = new Date();
+      await h.reduce(event_id, 59500, 9500, 0, [line]);
+      expect(h.balance('130505')).toBe(event_id === 500 ? 59500 : 0);
+    }
+    h.expectNoSale();
+    // Y su nota tampoco vuelve a restarlo.
+    await h.note(21, 50000, 9500, null, [billed(1, 50000, 9500)]);
+    h.expectNoSale();
+  });
+
+  it('cancelado antes de facturar: la nota de esa factura resta completa', async () => {
+    const h = build();
+    h.t.order_items.push(item(201, 1, 30000, 5700), item(202, 2, 70000, 13300));
+    await h.sale();
+    await h.reduce(500, 35700, 5700, 0, [201]);
+    h.invoice(10, 70000, 13300, [B]);
+    expect((await h.note(20, 70000, 13300, null, [B])).total_credit).toBe(83300);
+    h.expectNoSale();
+  });
+
+  it('la propina del plato sale aunque la nota ya haya restado el plato', async () => {
+    const h = build();
+    h.t.order_items.push(item(201, 1, 30000, 5700), item(202, 2, 70000, 13300));
+    await h.sale({ tip_amount: 10000, total_amount: 129000 });
+    h.invoice(10, 100000, 19000, [A, B]);
+    await h.note(20, 30000, 5700, null, [A]);
+    await h.reduce(500, 38700, 5700, 3000, [201]);
+    expect(h.balance('238005')).toBe(-7000);
+    expect(h.balance('130505')).toBe(90300);
+  });
+
+  it('cancelar después la orden reversa solo el resto, en los dos órdenes', async () => {
+    for (const note_first of [true, false]) {
+      const h = await setup();
+      if (note_first) await h.noteA();
+      await h.kitchen(500, 201);
+      if (!note_first) await h.noteA();
+      expect((await h.cancel()).total_credit).toBe(83300);
+      h.expectNoSale();
+      expect((await h.reactivate()).total_credit).toBe(83300);
+      h.expectBooks(83300, 13300, 70000);
+    }
+  });
+
+  it('nota total, plato cancelado, orden cancelada y reactivada: vuelve lo que la orden debe', async () => {
+    for (const note_first of [true, false]) {
+      const h = await setup();
+      if (note_first) await h.note(20, 100000, 19000, null, [A, B]);
+      await h.kitchen(500, 201);
+      if (!note_first) await h.note(20, 100000, 19000, null, [A, B]);
+      expect(await h.cancel()).toBeNull();
+      await h.reactivate();
+      h.expectBooks(83300, 13300, 70000);
+    }
+  });
+});
+
+describe('Devolver por «Pago original» lo pagado con efectivo y saldo a favor', () => {
+  it('cada parte sale de su cuenta: caja y saldo a favor', async () => {
+    const h = build();
+    await h.sale();
+    h.refundRow(801, 119000, 19000);
+    await h.bookRefund(801, {
+      payouts: [{ effective_channel: 'cash', amount: 49500 }, { effective_channel: 'store_credit', amount: 69500 }],
+    });
+    expect(h.balance('110505')).toBe(-49500);
+    expect(h.balance('280505')).toBe(-69500);
+    expect(h.balance('240802')).toBe(0);
+    expect(h.balance(...INCOME)).toBe(0);
+  });
+
+  it('en dos devoluciones, la que sale entera por un solo medio va a su cuenta y no a la del primer pago', async () => {
+    const h = build();
+    await h.sale();
+    h.refundRow(801, 49500, 7903.36);
+    await h.bookRefund(801);
+    h.refundRow(802, 69500, 11096.64);
+    await h.bookRefund(802, { payouts: [{ effective_channel: 'store_credit', amount: 69500 }] });
+    expect(h.balance('110505')).toBe(-49500);
+    expect(h.balance('280505')).toBe(-69500);
+  });
+
+  it('si las partes no suman lo devuelto, sale todo por el canal de siempre', async () => {
+    const h = build();
+    await h.sale();
+    h.refundRow(801, 40000, 6386.55);
+    await h.bookRefund(801, { payouts: [{ effective_channel: 'store_credit', amount: 10 }] });
+    expect(h.balance('110505')).toBe(-40000);
+    expect(h.balance('280505')).toBe(0);
+  });
+});
 
 describe('Cancelar una venta a crédito reversa su asiento (QUI-1361)', () => {
   it('sin abonos: es el espejo exacto de la venta, en las mismas cuentas y a nombre del cliente', async () => {

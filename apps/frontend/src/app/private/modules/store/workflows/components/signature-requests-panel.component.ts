@@ -9,7 +9,7 @@ import {
   ModalComponent,
   ToastService,
 } from '../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import {
   DocumentSignaturesApiService,
@@ -356,7 +356,7 @@ export class SignatureRequestsPanelComponent implements OnInit {
   }
 
   dateText(value: string): string {
-    return formatStoreDateTime(value, this.timezone());
+    return formatPanelDateTime(value, this.timezone());
   }
 
   eventText(req: SignatureRequestView, event: SignatureEventView): string {

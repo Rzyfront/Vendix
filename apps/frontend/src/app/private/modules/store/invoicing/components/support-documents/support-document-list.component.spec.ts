@@ -87,10 +87,25 @@ describe('SupportDocumentListComponent — OC de origen, proveedor y colores (QU
     expect(colors['voided']).toBe('var(--color-warning)');
   });
 
+  it('un documento que la DIAN no recibió no se muestra como rechazado', () => {
+    const list = setup();
+    const row = { status: 'rejected', dian_status: 'error' };
+    const column = list.columns.find((col) => col.key === 'status');
+    expect(column?.transform?.('rejected', row)).toBe('No recibido');
+    expect(column?.transform?.('rejected', { ...row, dian_status: 'rejected' })).toBe('Rechazado');
+    expect(column?.badgeConfig?.colorFn?.('rejected', row)).toBe('var(--color-warning)');
+    expect(column?.badgeConfig?.colorFn?.('rejected', { ...row, dian_status: 'rejected' })).toBeNull();
+
+    service.list.and.returnValue(of({ data: [row], meta: { total: 1 } }));
+    list.load();
+    const [loaded] = list.rows() as unknown as Record<string, unknown>[];
+    expect(list.cardConfig.badgeTransform?.(loaded[list.cardConfig.badgeKey!])).toBe('No recibido');
+  });
+
   it('usa etiquetas masculinas de documento', () => {
     const list = setup();
 
     expect(list.getStatusLabel('validated')).toBe('Validado');
-    expect(list.getStatusLabel('sent')).toBe('Enviado');
+    expect(list.getStatusLabel('sent')).toBe('En proceso');
   });
 });

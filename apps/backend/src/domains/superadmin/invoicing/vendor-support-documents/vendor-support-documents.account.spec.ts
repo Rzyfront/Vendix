@@ -24,7 +24,11 @@ describe('VendorSupportDocumentsService · cuenta del documento soporte (r9 H3)'
           ) ?? null,
         ),
       },
-      vendor_support_documents: { create },
+      vendor_support_documents: {
+        create,
+        findFirst: jest.fn().mockResolvedValue({ id: 1, organization_id: 1, status: 'pending' }),
+      },
+      fiscal_transmissions: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const service = new VendorSupportDocumentsService(
       { withoutScope: () => db } as any,
@@ -37,11 +41,19 @@ describe('VendorSupportDocumentsService · cuenta del documento soporte (r9 H3)'
 
   const dto = (account_code: string) =>
     ({
+      vendor_document_type: '31',
       vendor_nit: '900123456',
       vendor_name: 'Proveedor SAS',
+      vendor_person_type: '1',
+      vendor_country_code: 'CO',
+      vendor_city_code: '05001',
+      vendor_address: 'Calle 10 # 20-30',
       invoice_number: 'FV-1',
-      issue_date: '2026-12-01',
-      total: 100000,
+      issue_date: '2026-06-01',
+      items: [{ description: 'Energía', quantity: 1, unit_price: 100000 }],
+      tax_rate: 0,
+      payment_form: '1',
+      payment_means_code: '47',
       account_code,
     }) as any;
 

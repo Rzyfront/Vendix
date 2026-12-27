@@ -15,6 +15,7 @@ import { ResponseModule } from '../../../common/responses/response.module';
 import { SettingsModule } from '../settings/settings.module';
 import { RoutingModule } from '../../ecommerce/routing/routing.module';
 import { GeocodingModule } from '../../ecommerce/geocoding/geocoding.module';
+import { createAvailableShippingTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
 
 @Module({
   imports: [
@@ -72,6 +73,11 @@ export class ShippingModule implements OnModuleInit {
         shippingDistanceService: this.shippingDistanceService,
         methodsService: this.methodsService,
         zonesService: this.zonesService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createAvailableShippingTools({
+        storeShippingMethodsService: this.methodsService,
       }),
     );
   }

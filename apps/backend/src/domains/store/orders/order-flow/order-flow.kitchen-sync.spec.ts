@@ -599,6 +599,20 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
       expect(kitchenFireService.cancelTicketItemInTx).not.toHaveBeenCalled();
     });
 
+    it.each([
+      [[ITEM_ID], true],
+      [undefined, undefined],
+    ])('QUI-1349 — el historial guarda si el plato ya estaba listo (%j)', async (readyOrderItemIds, ready) => {
+      const { service, txMock, history } = buildService();
+      txMock.order_items.findMany
+        .mockResolvedValueOnce([{ id: ITEM_ID }])
+        .mockResolvedValue([]);
+
+      await service.cancelItemsFromKitchenInTx(txMock, params({ readyOrderItemIds }));
+
+      expect(history.record.mock.calls[0][1].payload.kitchen_ready).toBe(ready);
+    });
+
     it('waste → after_fire_waste', async () => {
       const { service, txMock } = buildService();
       txMock.order_items.findMany

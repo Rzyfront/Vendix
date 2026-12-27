@@ -116,6 +116,8 @@ export interface CreateOrgAdjustmentBulkRequest {
     quantity_after: number;
     reason_code?: string;
     description?: string;
+    /** Enciende el control de inventario del producto con este ajuste. */
+    enable_inventory_control?: boolean;
   }[];
   auto_approve?: boolean;
   reason?: string;

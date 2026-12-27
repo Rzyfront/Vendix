@@ -41,7 +41,7 @@ function setup() {
     stale_lease: false,
     data_omitted: false,
     freshness: 'observed',
-    tool_name: 'lookup_customer',
+    tool_name: 'find_customer',
     receipt: { status: 'ok', evidence_refs: ['call:verified'] },
     data: {
       id: 99,
@@ -159,7 +159,7 @@ describe('F private procedural memory', () => {
       const s = setup();
       s.result.tool_name = 'run_readonly_script';
       expect(await s.memory.capture(objectiveId)).toEqual([]);
-      s.result.tool_name = 'lookup_customer';
+      s.result.tool_name = 'find_customer';
       s.result.stale_lease = true;
       expect(await s.memory.capture(objectiveId)).toEqual([]);
       s.result.stale_lease = false;
@@ -249,7 +249,7 @@ describe('F private procedural memory', () => {
     scoped(async () => {
       const s = setup(),
         session = s.session();
-      s.registry.get('lookup_customer')!.version = '2';
+      s.registry.get('find_customer')!.version = '2';
       expect(
         await s.memory.search(session, { query: 'cliente' }),
       ).toHaveProperty('results', []);

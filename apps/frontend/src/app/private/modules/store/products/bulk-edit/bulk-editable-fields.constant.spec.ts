@@ -15,6 +15,8 @@ import {
 import {
   findBulkEditableField,
   getVisibleBulkEditGroups,
+  lockTaxField,
+  TAX_FIELD_LOCKED_REASON,
 } from './bulk-editable-fields.constant';
 import {
   buildChangesForm,
@@ -953,6 +955,43 @@ describe('QUI-1122 — duración en la edición masiva', () => {
     );
     form.get(['service_duration_minutes', 'amount'])!.setValue('90');
     expect(component.durationError()).toBe('');
+    fixture.destroy();
+  });
+});
+
+describe('T37.5 — impuestos en la edición masiva', () => {
+  const groups = () =>
+    getVisibleBulkEditGroups({ targetType: 'physical', industries: ['retail'] });
+  const taxField = (approver: boolean) =>
+    lockTaxField(groups(), approver)
+      .flatMap((group) => group.fields)
+      .find((field) => field.key === 'tax_category_action')!;
+
+  it('sin permiso solo se bloquea Impuestos; con permiso todo sigue igual', () => {
+    expect(
+      lockTaxField(groups(), false)
+        .flatMap((group) => group.fields)
+        .filter((field) => field.lockedReason)
+        .map((field) => field.key),
+    ).toEqual(['tax_category_action']);
+    expect(lockTaxField(groups(), true)).toEqual(groups());
+  });
+
+  it('el campo bloqueado no se activa y dice quién puede', () => {
+    TestBed.configureTestingModule({ imports: [BulkEditFieldControlComponent] });
+    const fixture = TestBed.createComponent(BulkEditFieldControlComponent);
+    fixture.componentRef.setInput('form', buildChangesForm());
+    fixture.componentRef.setInput('active', false);
+    fixture.componentRef.setInput('field', taxField(false));
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const check = () => host.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    expect(check().disabled).toBeTrue();
+    expect(host.textContent).toContain(TAX_FIELD_LOCKED_REASON);
+    fixture.componentRef.setInput('field', taxField(true));
+    fixture.detectChanges();
+    expect(check().disabled).toBeFalse();
+    expect(host.textContent).not.toContain(TAX_FIELD_LOCKED_REASON);
     fixture.destroy();
   });
 });

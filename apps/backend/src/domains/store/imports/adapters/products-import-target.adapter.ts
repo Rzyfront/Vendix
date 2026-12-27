@@ -53,6 +53,8 @@ import {
 import {
   candidatesOf,
   loadReadScope,
+  idsByText,
+  MANY_VALUES,
   readExistingProducts,
   requestReadScope,
   type ExistingRawClient,
@@ -1051,6 +1053,14 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     return { ...buildGroups(merged, storeProducts, this.parsers, facts), data: new Map(merged.map((row) => [row.id, row.data])) };
   }
 
+  /** Filter of the products of the store with one of `skus`, ignoring capitals. */
+  private async withSku(skus: string[]): Promise<Prisma.productsWhereInput> {
+    if (skus.length < MANY_VALUES) return { OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' } })) };
+    const { store_id } = requestReadScope(this.key);
+    const db = this.prisma.withoutScope() as unknown as ExistingRawClient;
+    return { id: { in: await idsByText(db, { store_id }, 'products', [[{ column: 'sku', values: skus }]]) } };
+  }
+
   /** Non-archived store products whose SKU some row names as its parent. */
   async storeParents(tableRows: readonly TableRow[]): Promise<Map<string, StoreProductRef>> {
     const skus = [
@@ -1066,7 +1076,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
         ...((await this.prisma.products.findMany({
           where: {
             state: { not: 'archived' },
-            OR: skus.slice(i, i + PARENT_LOOKUP_CHUNK).map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })),
+            ...(await this.withSku(skus.slice(i, i + PARENT_LOOKUP_CHUNK))),
           },
           select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
         })) as StoreProductRow[]),

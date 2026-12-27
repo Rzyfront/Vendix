@@ -3,14 +3,17 @@ import { BullModule } from '@nestjs/bullmq';
 import { ExpensesController } from './expenses.controller';
 import { ExpensesService } from './expenses.service';
 import { ExpenseFlowService } from './expense-flow/expense-flow.service';
+import { ExpenseReceiptService } from './expense-receipt.service';
 import { ExpenseScannerService } from './expense-scanner.service';
 import { ExpenseScanProcessor } from './expense-scan.processor';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { AiIngestModule } from '../../../common/ai-ingest/ai-ingest.module';
+import { CashRegistersModule } from '../cash-registers/cash-registers.module';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createExpenseTools } from '../../../ai-engine/tools/domains/expenses.tools';
+import { createExpenseCategoryTools } from '../../../ai-engine/tools/domains/store-lists.tools';
 
 @Module({
   imports: [
@@ -20,6 +23,8 @@ import { createExpenseTools } from '../../../ai-engine/tools/domains/expenses.to
     // the upload travels through S3, not Redis.
     S3Module,
     AiIngestModule,
+    // QUI-1423: un gasto pagado con dinero de la caja sale de la caja abierta.
+    CashRegistersModule,
     // Cola dedicada para el OCR asíncrono de facturas de gasto. El root BullMQ
     // (conexión Redis) es @Global vía QueueModule, así que aquí solo se declara
     // la cola local del dominio.
@@ -29,6 +34,7 @@ import { createExpenseTools } from '../../../ai-engine/tools/domains/expenses.to
   providers: [
     ExpensesService,
     ExpenseFlowService,
+    ExpenseReceiptService,
     ExpenseScannerService,
     ExpenseScanProcessor,
   ],
@@ -47,6 +53,11 @@ export class ExpensesModule implements OnModuleInit {
       createExpenseTools({
         expensesService: this.expenses,
         expenseFlowService: this.expenseFlow,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createExpenseCategoryTools({
+        expensesService: this.expenses,
       }),
     );
   }

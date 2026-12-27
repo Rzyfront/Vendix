@@ -10,6 +10,7 @@
 import type {
   Invoice,
   InvoiceStatus,
+  InvoiceTax,
 } from './invoice.interface';
 
 /** Tipos de documento soportados por este tab. */
@@ -49,6 +50,15 @@ export interface CreateSupportDocumentDto {
    * soporte original aceptado por la DIAN (ver `findAcceptedSupportDocumentOriginal`).
    */
   related_invoice_id?: number;
+  /** '1' contado, '2' crédito. */
+  payment_form?: string;
+  payment_means_code?: string;
+  /** Retenciones elegidas; lista vacía = ninguna; ausente = según la configuración fiscal. */
+  withholding_concept_ids?: number[];
+  /** Cuenta del gasto; vacía usa la del mapeo contable. */
+  expense_account_code?: string;
+  client_request_id?: string;
+  emit_immediately?: boolean;
   /** Ítems del documento soporte — descripción, cantidad, precio, IVA. */
   items: SupportDocumentItemDto[];
   /** Impuestos desglosados por ítem (renglón `invoice_taxes`). */
@@ -60,6 +70,8 @@ export interface SupportDocumentItemDto {
   product_variant_id?: number;
   description: string;
   quantity: number;
+  /** Unidad UN/ECE (`KGM`, `LTR`…). Al corregir se conserva la guardada. */
+  unit_code?: string;
   unit_price: number;
   discount_amount?: number;
   tax_amount?: number;
@@ -77,6 +89,8 @@ export interface SupportDocumentLineRate {
   /** Porcentaje (ej: 19 para 19%). */
   tax_rate: number;
   tax_type?: string;
+  /** Solo si difiere entre los impuestos de la línea. */
+  is_inclusive?: boolean;
 }
 
 /** Impuesto de una línea del borrador de la OC (filas `purchase_order_item_taxes`). */
@@ -136,7 +150,54 @@ export type SupportDocumentDetail = SupportDocumentRow & {
     name: string;
     tax_id?: string | null;
   } | null;
+  /** Retenciones elegidas; `null` = se calculan al enviar. */
+  supplier_withholdings?: SupportWithholdingLine[] | null;
+  expense_account_code?: string | null;
+  supplier_attachment_key?: string | null;
 };
+
+/** Retención que la tienda le practica al proveedor. */
+export interface SupportWithholdingLine {
+  concept_id: number;
+  name: string | null;
+  /** Fracción: 0,04 es 4 %. */
+  rate: number;
+  base: number;
+  amount: number;
+}
+
+/** `GET /store/invoicing/support-documents/form-options`. */
+export interface SupportFormOptions {
+  auto_emit: boolean;
+  accounts: Array<{ code: string; name: string }>;
+  withholding_concepts: Array<{
+    id: number;
+    name: string;
+    withholding_type: string;
+    rate: number;
+    min_base: number;
+  }>;
+}
+
+/** Declaración cerrada que una nota de ajuste ya no recalcula. */
+export interface SupportClosedDeclaration {
+  id: number;
+  declaration_type: string;
+  status: string;
+  period_start: string;
+  period_end: string;
+}
+
+/** Cuerpo de `PATCH :id` (borrador) y `PATCH :id/correct-support` (rechazado). */
+export type UpdateSupportDocumentDto = Partial<
+  Omit<CreateSupportDocumentDto, 'invoice_type' | 'emit_immediately' | 'client_request_id'>
+>;
+
+/** Resultado de consultar un documento que quedó en proceso. */
+export interface SupportConfirmation {
+  invoice: SupportDocumentDetail;
+  outcome: 'accepted' | 'rejected' | 'not_received' | 'in_process';
+}
 
 /**
  * Respuesta de `GET /store/invoicing/:id/dian-status` (QUI-683): la consulta
@@ -168,6 +229,8 @@ export interface SupportDocumentAdjustmentSource {
   id: number;
   invoice_number: string;
   supplier_id: number | null;
+  /** Los impuestos de la compra, para que la nota los ofrezca. */
+  invoice_taxes?: InvoiceTax[];
 }
 
 // ── Documento soporte desde una orden de compra (QUI-684) ───────────────────
@@ -268,7 +331,8 @@ export interface CreatePurchaseOrderSupportDocumentDto {
   payment_form: '1' | '2';
   payment_means_code?: string;
   notes?: string;
-  withholding_amount?: number;
+  /** Lista vacía = ninguna; ausente = según la configuración fiscal. */
+  withholding_concept_ids?: number[];
   items: SupportDocumentItemDto[];
   client_request_id?: string;
   emit_immediately?: boolean;

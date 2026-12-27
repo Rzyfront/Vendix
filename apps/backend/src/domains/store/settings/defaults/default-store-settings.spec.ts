@@ -51,6 +51,27 @@ describe('store settings defaults', () => {
     expect(merged.pos.show_onscreen_keypad).toBe(false);
   });
 
+  // QUI-1224 — 35A: compras en tabla para todas; el POS no cambia solo.
+  it('opens the POS in the graphic layout and purchases in the table layout by default', () => {
+    const merged = mergeStoreSettingsWithDefaults({
+      pos: { allow_anonymous_sales: true },
+      inventory: { low_stock_threshold: 3 },
+    });
+
+    expect(merged.pos.layout_mode).toBe('graphic');
+    expect(merged.inventory.purchase_layout_mode).toBe('table');
+  });
+
+  it('respects the layouts a store chose', () => {
+    const merged = mergeStoreSettingsWithDefaults({
+      pos: { layout_mode: 'table' },
+      inventory: { purchase_layout_mode: 'graphic' },
+    });
+
+    expect(merged.pos.layout_mode).toBe('table');
+    expect(merged.inventory.purchase_layout_mode).toBe('graphic');
+  });
+
   it('falls back to default section objects when persisted sections are invalid', () => {
     const merged = mergeStoreSettingsWithDefaults({
       pos: null,

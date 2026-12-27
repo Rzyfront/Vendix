@@ -10,6 +10,7 @@ import {
   ButtonComponent,
 } from '../../../../../../shared/components/index';
 import { toLocalDateString } from '../../../../../../shared/utils/date.util';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 interface FlowStatus {
   key: string;
@@ -124,6 +125,6 @@ export class AccountingFlowsComponent {
 
   formatDate(date: string): string {
     if (!date) return '-';
-    return new Date(date).toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    return new Date(date).toLocaleString('es-CO', panelHour({ day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }));
   }
 }

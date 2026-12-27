@@ -319,4 +319,26 @@ describe('normalizePaymentLegs', () => {
       'Unknown',
     ]);
   });
+
+  it.each([
+    ['dos métodos', [5000, 6933.33], 11933.33],
+    ['tres métodos', [5000, 3000, 3933.33], 11933.33],
+    ['con propina', [5000, 8126.66], 13126.66],
+  ])('un total con centavos en %s suma exacto y no exige referencia', (_case, amounts, payable) => {
+    const ids = [CASH, TRANSFER, CARD];
+    const { legs, change } = normalizePaymentLegs(
+      {
+        payments: amounts.map((amount, i) => ({
+          store_payment_method_id: ids[i],
+          amount,
+          ...(i === 0 ? { amount_received: 10000 } : {}),
+        })),
+      },
+      payable,
+      methodsById,
+    );
+    const cents = (n: number) => Math.round(n * 100);
+    expect(legs.reduce((sum, leg) => sum + cents(leg.amount), 0)).toBe(cents(payable));
+    expect(change).toBe(5000);
+  });
 });

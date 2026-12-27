@@ -19,7 +19,7 @@ import {
   reconciliationNote,
 } from './cash-session-products.component';
 import { getReportById } from '../../reports/config/report-registry';
-import { cashSessionOptionLabel } from '../../reports/pages/generic-report-page/generic-report-page.component';
+import { cashSessionOptionLabel } from '../../shared/utils/cash-session-option.util';
 
 /** QUI-1288 — «Productos vendidos» por sesión de caja (pantalla, ticket y filtros). */
 

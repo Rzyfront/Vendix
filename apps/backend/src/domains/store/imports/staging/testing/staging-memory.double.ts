@@ -16,7 +16,7 @@ import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contra
 
 type Row = Record<string, any>;
 /** A stored row: the columns the services under test read by name. */
-type StoredRow = Row & { id: any; store_id: any; context: any };
+type StoredRow = Row & { id: any; store_id: any; public_id: any; context: any };
 
 const same = (a: unknown, b: unknown): boolean => {
   if (a === null || a === undefined) return b === null || b === undefined;

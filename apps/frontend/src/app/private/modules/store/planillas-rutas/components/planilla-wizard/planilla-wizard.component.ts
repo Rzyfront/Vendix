@@ -54,6 +54,9 @@ import {
   CreateFromOrdersBatchDto,
   CreateFromOrdersBatchResultItem,
 } from '../../../dispatch-notes/services/dispatch-notes.service';
+import { storeWallTimeToIso } from '../../../reservations/components/service-stations/service-stations-time.util';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
+import { toStoreWallClock } from '../../../../../../shared/utils/date.util';
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 
 /** Tamaño de página del selector de remisiones disponibles (máx. 100 en backend). */
@@ -683,6 +686,7 @@ export class PlanillaWizardComponent {
   private readonly authFacade = inject(AuthFacade);
   private readonly ordersService = inject(OrdersService);
   private readonly dispatchNotesService = inject(DispatchNotesService);
+  private readonly storeTimezone = inject(STORE_TIMEZONE);
 
   /** Contexto precargado al llegar desde un método de envío (atajo). */
   readonly prefillNote = input<string | null>(null);
@@ -714,7 +718,8 @@ export class PlanillaWizardComponent {
   readonly currentStep = signal<1 | 2>(1);
 
   readonly routeCode = signal('');
-  readonly plannedDate = signal(new Date().toISOString().slice(0, 16));
+  /** Hora de la tienda (`YYYY-MM-DDTHH:mm`); sin tienda, la del equipo. */
+  readonly plannedDate = signal(toStoreWallClock(new Date().toISOString(), this.timezone()));
   readonly driverIsExternal = signal(false);
   readonly driverUserId = signal<number | null>(null);
   readonly assistantIds = signal<number[]>([]);
@@ -1329,7 +1334,9 @@ export class PlanillaWizardComponent {
     return {
       route_code: this.routeCode() || undefined,
       vehicle_id: this.vehicleId() ?? undefined,
-      planned_date: new Date(this.plannedDate()).toISOString(),
+      planned_date:
+        storeWallTimeToIso(this.plannedDate(), this.timezone()) ??
+        new Date(this.plannedDate()).toISOString(),
       driver_user_id: isExternal ? undefined : this.driverUserId() ?? undefined,
       external_driver_name: isExternal ? this.extName() || undefined : undefined,
       external_driver_id_number: isExternal ? this.extId() || undefined : undefined,
@@ -1341,6 +1348,10 @@ export class PlanillaWizardComponent {
       external_carrier_supplier_id: this.carrierSupplierId() ?? undefined,
       stops,
     };
+  }
+
+  private timezone(): string {
+    return this.storeTimezone() ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   }
 
   submit(): void {

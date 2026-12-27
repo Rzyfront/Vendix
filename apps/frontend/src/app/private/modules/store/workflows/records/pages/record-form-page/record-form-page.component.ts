@@ -22,6 +22,7 @@ import {
 } from '../../interfaces/records.interfaces';
 import { RecordsApiService } from '../../services/records-api.service';
 import { formFromValues, valuesFromForm } from '../../utils/records-ui.util';
+import { ListUrlStateService } from '../../../../../../../shared/services/list-url-state.service';
 
 type FormState = Record<string, string | boolean>;
 
@@ -141,6 +142,7 @@ export class RecordFormPageComponent implements OnInit {
   private readonly api = inject(RecordsApiService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -249,7 +251,8 @@ export class RecordFormPageComponent implements OnInit {
   }
 
   cancel(): void {
-    this.router.navigateByUrl(this.backRoute());
+    const back = this.backRoute();
+    this.router.navigate([back], { queryParams: this.listUrl.returnParams(back) });
   }
 
   save(): void {

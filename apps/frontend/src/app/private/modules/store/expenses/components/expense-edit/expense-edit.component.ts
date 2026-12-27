@@ -1,5 +1,4 @@
-import {Component, inject, signal, effect, input, output, DestroyRef} from '@angular/core';
-import { DatePipe } from '@angular/common';
+import {Component, computed, inject, signal, effect, input, linkedSignal, output, DestroyRef} from '@angular/core';
 import {
   FormBuilder,
   FormGroup,
@@ -26,7 +25,7 @@ import {
   selectActiveExpenseCategories,
   selectExpensesLoading,
 } from '../../state/selectors/expenses.selectors';
-import { Expense, ExpenseCategory } from '../../interfaces/expense.interface';
+import { Expense, ExpenseCategory, PayExpenseDto } from '../../interfaces/expense.interface';
 import { toUTCDateString } from '../../../../../../shared/utils/date.util';
 import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
@@ -37,14 +36,18 @@ import {
 } from '../../../../../../shared/components/selector/selector.component';
 import { TextareaComponent } from '../../../../../../shared/components/textarea/textarea.component';
 import { FileUploadDropzoneComponent } from '../../../../../../shared/components/file-upload-dropzone/file-upload-dropzone.component';
+import { ExpensePaymentSourceComponent } from '../expense-payment-source/expense-payment-source.component';
+import { ExpenseReceiptModalComponent } from '../expense-receipt/expense-receipt-modal.component';
+import { ExpenseReceiptSectionComponent } from '../expense-receipt/expense-receipt-section.component';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'vendix-expense-edit',
   standalone: true,
   imports: [
+    PanelDatePipe,
     AccountingEntriesPanelComponent,
-    DatePipe,
     ReactiveFormsModule,
     FormsModule,
     ModalComponent,
@@ -53,6 +56,9 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
     SelectorComponent,
     TextareaComponent,
     FileUploadDropzoneComponent,
+    ExpenseReceiptModalComponent,
+    ExpenseReceiptSectionComponent,
+    ExpensePaymentSourceComponent,
     WorkflowEntityLinkComponent,
 ],
   template: `
@@ -87,7 +93,7 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
             >
             <p class="text-sm text-orange-800">
               <strong>Reembolsado:</strong>
-              {{ expense()!.refunded_at | date: 'short' }}
+              {{ expense()!.refunded_at | panelDate: 'short' }}
             </p>
             @if (expense()!.refunded_by_user) {
               <p class="text-sm text-orange-700">
@@ -105,6 +111,12 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
           </div>
         }
     
+        @if (paidFrom(); as origin) {
+          <p class="mb-4 text-sm text-text-secondary">
+            <strong class="text-text-primary">Se pagó con:</strong> {{ origin }}
+          </p>
+        }
+
         <form
           [formGroup]="expenseForm"
           (ngSubmit)="onSubmit()"
@@ -160,22 +172,15 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
     
           <!-- Receipt -->
           <div class="space-y-2">
-            @if (expense()?.receipt_url) {
-              <div class="flex items-center gap-2">
-                <span class="text-sm text-text-secondary">Comprobante:</span>
-                <a
-                  [href]="expense()!.receipt_url"
-                  target="_blank"
-                  class="text-sm text-primary hover:underline"
-                  >
-                  Ver comprobante actual
-                </a>
-              </div>
+            <!-- Solo con el detalle abierto: el enlace es temporal -->
+            @if (isOpen() && expense(); as e) {
+              <vendix-expense-receipt-section [expense]="e" (view)="receiptOpen.set(true)" />
             }
             <!-- Upload new receipt (only for pending) -->
             @if (expense()?.state === 'pending') {
               <app-file-upload-dropzone
-                label="Subir comprobante"
+                class="block"
+                [label]="expense()?.receipt_url ? 'Reemplazar comprobante' : 'Subir comprobante'"
                 helperText="Imágenes o PDF"
                 accept="image/*,application/pdf"
                 (fileSelected)="onFileSelected($event)"
@@ -261,8 +266,9 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
                       variant="success"
                       size="sm"
                       [fullWidth]="true"
-                      (clicked)="onPay()"
+                      (clicked)="showPay.set(true)"
                       [loading]="loading() || false"
+                      [disabled]="showPay()"
                       >
                       Marcar Pagado
                     </app-button>
@@ -276,6 +282,23 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
                       Cancelar
                     </app-button>
                   </div>
+                  @if (showPay()) {
+                    <vendix-expense-payment-source [(value)]="paymentSource" />
+                    <div class="flex justify-end gap-2">
+                      <app-button variant="outline" size="sm" (clicked)="showPay.set(false)">
+                        Volver
+                      </app-button>
+                      <app-button
+                        variant="primary"
+                        size="sm"
+                        (clicked)="onPay()"
+                        [disabled]="!paymentSource()"
+                        [loading]="loading() || false"
+                        >
+                        Confirmar pago
+                      </app-button>
+                    </div>
+                  }
                 }
                 <!-- Rejected: Delete only -->
                 @if (expense()!.state === 'rejected') {
@@ -311,6 +334,11 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
                     <p class="text-sm text-orange-800 mb-2">
                       Confirme el motivo del reembolso:
                     </p>
+                    @if (expense()!.payment_source === 'cash') {
+                      <p class="text-xs text-orange-700 mb-2">
+                        El dinero vuelve a la caja. Si la tienda usa cajas, debe haber una abierta.
+                      </p>
+                    }
                     <textarea
                       [ngModel]="refundReason()"
                       (ngModelChange)="refundReason.set($event)"
@@ -371,6 +399,11 @@ import { AccountingEntriesPanelComponent } from '../../../accounting/components/
           </div>
         </div>
       </app-modal>
+
+      <vendix-expense-receipt-modal
+        [(isOpen)]="receiptOpen"
+        [expenseId]="expense()?.id ?? null"
+      />
     `,
 })
 export class ExpenseEditComponent {
@@ -399,10 +432,35 @@ export class ExpenseEditComponent {
     { initialValue: [] as { label: string; value: number }[] }
   );
 
+  /** Visor del comprobante; se cierra junto con el detalle. */
+  readonly receiptOpen = linkedSignal({ source: this.isOpen, computation: () => false });
   readonly receiptFile = signal<File | null>(null);
   readonly submitting = signal(false);
   readonly showRefundModal = signal(false);
   readonly refundReason = signal('');
+  /** Pregunta «¿De dónde salió el dinero?»; se cierra con el detalle o al cambiar de gasto. */
+  readonly showPay = linkedSignal({
+    source: () => `${this.isOpen()}-${this.expense()?.id}`,
+    computation: () => false,
+  });
+  readonly paymentSource = linkedSignal<boolean, PayExpenseDto | null>({
+    source: this.showPay,
+    computation: () => null,
+  });
+  /** De dónde salió el dinero de un gasto ya pagado; vacío si no se preguntó. */
+  readonly paidFrom = computed(() => {
+    const expense = this.expense();
+    switch (expense?.payment_source) {
+      case 'cash':
+        return 'Dinero de la caja';
+      case 'bank':
+        return expense.bank_account ? `Banco (${expense.bank_account.name})` : 'Banco';
+      case 'other':
+        return 'Otro medio';
+      default:
+        return null;
+    }
+  });
 
   expenseForm: FormGroup = this.fb.group({
     description: ['', [Validators.required, Validators.minLength(3)]],
@@ -524,8 +582,9 @@ export class ExpenseEditComponent {
 
   onPay(): void {
     const expense = this.expense();
-    if (expense) {
-      this.store.dispatch(payExpense({ id: expense.id }));
+    const payment = this.paymentSource();
+    if (expense && payment) {
+      this.store.dispatch(payExpense({ id: expense.id, payment }));
       this.onClose();
     }
   }

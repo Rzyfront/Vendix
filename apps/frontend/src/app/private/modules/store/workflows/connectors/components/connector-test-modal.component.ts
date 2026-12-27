@@ -97,7 +97,7 @@ import { ConnectorsApiService } from '../services/connectors-api.service';
           }
           @case ('wompi') {
             <p class="text-sm text-text-secondary">
-              Revisa con Wompi las llaves configuradas en Ajustes &gt; Pagos. No crea links ni cobra nada.
+              Revisa con Wompi las llaves configuradas en Configuración → Métodos de pago. No crea links ni cobra nada.
             </p>
           }
         }

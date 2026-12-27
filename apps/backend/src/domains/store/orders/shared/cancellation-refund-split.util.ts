@@ -82,6 +82,8 @@ export interface ReturnedRefund {
   subtotal_refund?: Money;
   tax_refund?: Money;
   shipping_refund?: Money;
+  order_effect?: string | null;
+  order_discount_amount?: Money;
   refund_items?: ReadonlyArray<{
     order_item_id: number;
     quantity: number;
@@ -101,7 +103,7 @@ const lineTax = (line: SoldLine) =>
 /**
  * Líneas que entraron en la venta a crédito. La cuenta por cobrar nace con el
  * saldo de ese momento: lo que se quitó antes nunca se vendió, y lo cancelado
- * después sigue contando porque la deuda sí lo incluye. Sin cuenta por cobrar no
+ * después sigue contando si la deuda lo incluye (ver `stillOwedCancellations`). Sin cuenta por cobrar no
  * hay corte y cuentan todas.
  */
 export function linesInCreditSale<T extends Pick<SoldLine, 'cancelled_at'>>(
@@ -115,6 +117,29 @@ export function linesInCreditSale<T extends Pick<SoldLine, 'cancelled_at'>>(
   );
 }
 
+/**
+ * Desde que cancelar un producto baja la deuda, su evento lleva `debt_lowered`:
+ * esa parte ya no se debe y sale del reparto. Las cancelaciones anteriores no lo
+ * llevan y siguen contando.
+ */
+export function stillOwedCancellations<T extends Pick<SoldLine, 'id' | 'cancelled_at'>>(
+  lines: ReadonlyArray<T>,
+  events: ReadonlyArray<ItemCancelledEvent>,
+): { lines: T[]; events: ItemCancelledEvent[] } {
+  const read = (event: ItemCancelledEvent) => (event.payload ?? {}) as Record<string, unknown>;
+  const lowered = new Set(
+    events
+      .filter((event) => read(event).debt_lowered === true && read(event).partial !== true)
+      .map((event) => event.order_item_id),
+  );
+  return {
+    lines: lines.filter(
+      (line) => line.cancelled_at == null || line.id == null || !lowered.has(line.id),
+    ),
+    events: events.filter((event) => read(event).debt_lowered !== true),
+  };
+}
+
 /** Unidades que una edición quitó de la línea; negativo si las aumentó. */
 const unitsLowered = (payload: Record<string, unknown>): number => {
   const changes = Array.isArray(payload.changes) ? payload.changes : [];
@@ -124,7 +149,7 @@ const unitsLowered = (payload: Record<string, unknown>): number => {
 
 /**
  * Unidades canceladas en parte, o bajadas con «Modificar», después de vender a
- * crédito. La línea se reduce en sitio y la deuda no baja, así que se suman como
+ * crédito sin que la deuda bajara. La línea se reduce en sitio, así que se suman como
  * si fueran una línea cancelada completa. El valor sale del evento; los anteriores a QUI-1311 no lo
  * guardaban y se recalcula con la misma fórmula que redujo la línea. Una edición
  * tampoco lo guarda, y puede volver a subir la cantidad: ahí cuenta el neto.
@@ -260,6 +285,8 @@ export function pendingRefundConcepts(
     shipping = shipping.minus(dec(refund.shipping_refund));
     const beyond = floor0(
       dec(refund.amount)
+        // QUI-1397 — lo que quedó como descuento ya salió de `discount_amount`.
+        .minus(dec(refund.order_discount_amount))
         .minus(dec(refund.subtotal_refund))
         .minus(dec(refund.tax_refund))
         .minus(dec(refund.shipping_refund)),

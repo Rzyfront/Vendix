@@ -69,7 +69,7 @@ describe('DianNumberingRangeService — guarda entre cuentas dentro de la transa
     const res = await (service as any).createFromDian(RANGE, 1, 3, {
       organization_id: 1,
       store_id: 1,
-    });
+    }, 'sales_invoice');
 
     expect(res.created).toBe(true);
     expect(tx.$executeRaw).toHaveBeenCalled();
@@ -91,7 +91,7 @@ describe('DianNumberingRangeService — guarda entre cuentas dentro de la transa
     await (service as any).createFromDian(RANGE, 1, 3, {
       organization_id: 1,
       store_id: 138,
-    });
+    }, 'sales_invoice');
 
     expect(tx.invoice_resolutions.create.mock.calls[0][0].data.store_id).toBe(138);
     expect(tx.invoice_resolution_establishments.createMany).toHaveBeenCalledWith({
@@ -117,7 +117,12 @@ describe('DianNumberingRangeService — guarda entre cuentas dentro de la transa
       technical_key_encrypted: null,
       technical_key_fingerprint: null,
     };
-    const res = await (service as any).updateFromDian(local, RANGE, 1);
+    const res = await (service as any).updateFromDian(
+      local,
+      RANGE,
+      1,
+      'sales_invoice',
+    );
 
     expect(res.applied_fields).toEqual(expect.arrayContaining(['prefix']));
     expect(tx.$executeRaw).toHaveBeenCalled();

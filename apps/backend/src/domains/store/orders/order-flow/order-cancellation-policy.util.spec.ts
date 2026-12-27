@@ -159,17 +159,36 @@ describe('Order cancellation policy', () => {
     }))).toEqual({ can_cancel: false, can_cancel_payment: false, reason_code: PAYMENT_BLOCKER }),
   );
 
-  it.each(['wompi', 'wallet'])(
-    'recognizes legacy deferred type %s without processing_mode',
-    (type) => expect(getCancellationBlocker(snapshot({
-      payments: [payment('succeeded', undefined, type)],
-    }))).toBe(PAYMENT_BLOCKER),
+  it('recognizes legacy deferred type wallet without processing_mode', () => {
+    expect(getCancellationBlocker(snapshot({
+      payments: [payment('succeeded', undefined, 'wallet')],
+    }))).toBe(PAYMENT_BLOCKER);
+  });
+
+  it.each([undefined, 'DIRECT', 'ONLINE'])(
+    'a whole Wompi payment (%s) lets the order be cancelled (Wompi is asked for it) but never voided by hand',
+    (mode) => {
+      for (const state of ['succeeded', 'captured']) {
+        expect(getOrderCancellationPolicy(snapshot({ payments: [payment(state, mode, 'wompi')] })))
+          .toEqual({ can_cancel: true, can_cancel_payment: false, reason_code: null });
+      }
+    },
   );
 
-  it('does not trust a DIRECT flag on a legacy Wompi method', () => {
+  it('a Wompi payment returned only in part still needs its own flow', () => {
+    expect(getCancellationBlocker(snapshot({ payments: [payment('partially_refunded', 'ONLINE', 'wompi')] }))).toBe(PAYMENT_BLOCKER);
+  });
+
+  it('QUI-1397: a Wompi payment already returned whole lets the order be cancelled, never voided by hand', () => {
+    expect(getOrderCancellationPolicy(snapshot({ payments: [payment('refunded', 'ONLINE', 'wompi')] })))
+      .toEqual({ can_cancel: true, can_cancel_payment: false, reason_code: null });
+  });
+
+  it('a delivered order paid through Wompi is still not cancellable', () => {
     expect(getCancellationBlocker(snapshot({
-      payments: [payment('succeeded', 'DIRECT', 'wompi')],
-    }))).toBe(PAYMENT_BLOCKER);
+      order_items: [{ inventory_committed: true, delivered_at: '2026-12-08T15:00:00Z' }],
+      payments: [payment('succeeded', 'ONLINE', 'wompi')],
+    }))).toBe(STOCK_BLOCKER);
   });
 
   it.each(['cash', 'card', 'bank_transfer', 'cash_on_delivery'])(
@@ -206,7 +225,7 @@ describe('Order cancellation policy', () => {
   it('does not mutate the snapshot or use a cash payment to hide a second online charge', () => {
     const order = snapshot({ payments: [
       payment('succeeded', 'DIRECT', 'cash'),
-      payment('succeeded', 'ONLINE', 'wompi'),
+      payment('succeeded', 'ONLINE', 'card'),
     ] });
     const before = JSON.stringify(order);
     expect(getCancellationBlocker(order)).toBe(PAYMENT_BLOCKER);
@@ -238,11 +257,11 @@ describe('Order cancellation policy', () => {
       })).can_cancel_payment).toBe(true),
     );
 
-    it('una transferencia no tapa un segundo cobro Wompi/wallet en la misma orden', () => {
-      for (const type of ['wompi', 'wallet']) {
+    it('una transferencia o un cobro Wompi no tapan un cobro wallet en la misma orden', () => {
+      for (const type of ['bank_transfer', 'wompi']) {
         expect(getCancellationBlocker(snapshot({ payments: [
-          payment('succeeded', 'ONLINE', 'bank_transfer'),
           payment('succeeded', 'ONLINE', type),
+          payment('succeeded', 'ONLINE', 'wallet'),
         ] }))).toBe(PAYMENT_BLOCKER);
       }
     });

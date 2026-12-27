@@ -215,6 +215,30 @@ describe('RefundFlowService — gate de resolve canónico (paso 5, CP-REFUND-FLO
       expect(completedEmit()).toMatchObject({ is_full_refund: false });
     });
 
+    // QUI-1397 — la cuenta por pago es solo para devoluciones sin productos.
+    it.each([
+      ['con productos, por transferencia', RefundPayoutChannel.BANK_TRANSFER, 10000, [[100, 'refunded'], [101, 'refunded']], 1],
+      ['con productos, en efectivo', RefundPayoutChannel.CASH, 10000, [[100, 'refunded'], [101, 'refunded']], 1],
+      ['de un producto, en efectivo', RefundPayoutChannel.CASH, 3000, [[100, 'partially_refunded']], 0],
+    ])('%s y con otro pago en la orden: cierra igual que siempre', async (_name, channel, amount, legs, promoted) => {
+      mockPrisma.orders.findFirst.mockResolvedValue(orderRow({
+        payments: [{ id: 100, state: 'succeeded', amount: 10000 }, { id: 101, state: 'succeeded', amount: 10000 }],
+      }));
+      mockPrisma.refunds.findFirst.mockResolvedValue(refundRow({
+        amount: new Prisma.Decimal(amount), subtotal_refund: new Prisma.Decimal(amount),
+        refund_items: [{
+          id: 1, order_item_id: 11, quantity: 1, refund_amount: new Prisma.Decimal(amount),
+          tax_amount: new Prisma.Decimal(0), order_items: { cancelled_at: null, order_item_taxes: [] },
+        }],
+      }));
+
+      await service.manuallyResolveRefund(1, 55, 'completed', 'verificado', 7, 'MAN-005', channel);
+
+      expect(mockPrisma.payments.update.mock.calls.map(([arg]: any[]) => [arg.where.id, arg.data.state])).toEqual(legs);
+      expect(mockPrisma.orders.update).toHaveBeenCalledTimes(promoted);
+      expect(completedEmit()).toMatchObject({ is_full_refund: promoted === 1, amount });
+    });
+
     it('lo devuelto antes de entregar no cuenta como cobertura del total que ya bajó', async () => {
       // Orden de 100: 30 devueltos antes de entregar (total 70) y 40 después.
       // Quedan 30 sin devolver: sigue siendo un reembolso parcial.

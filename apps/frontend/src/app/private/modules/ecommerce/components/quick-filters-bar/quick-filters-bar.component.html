@@ -11,4 +11,11 @@
       ></app-scrollable-tabs>
     </div>
   </div>
+} @else if (loading()) {
+  <!-- Misma fila, invisible: reserva el alto mientras llegan las categorías. -->
+  <div class="quick-filters-bar" aria-hidden="true" data-testid="quick-filters-placeholder">
+    <div class="quick-filters-bar__inner quick-filters-bar__inner--hidden">
+      <app-scrollable-tabs size="sm" [tabs]="placeholder_tabs" activeTab=""></app-scrollable-tabs>
+    </div>
+  </div>
 }

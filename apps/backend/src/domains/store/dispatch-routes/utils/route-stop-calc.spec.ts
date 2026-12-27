@@ -3,6 +3,7 @@ import {
   buildRouteReconciliation,
   buildStopsData,
   computeRouteTotals,
+  deriveExpectedCollection,
   derivePendingAmount,
   deriveStopIsPrepaid,
   resolveIsPrepaid,
@@ -255,6 +256,65 @@ describe('computeRouteTotals + buildRouteReconciliation consistency', () => {
   });
 });
 
+/**
+ * QUI-1376 — como encargado de despacho, quiero que «Total a recaudar» reste el
+ * abono desde que armo la ruta, para que el conductor salga con el valor real.
+ */
+describe('computeRouteTotals descuenta el abono desde el principio', () => {
+  const note = (id: number, order_id: number, grand_total: number, remaining_balance: number) =>
+    [id, { id, order_id, grand_total, needs_collection: true, order: { remaining_balance } }] as const;
+  const totals = (...rows: ReturnType<typeof note>[]) => {
+    const notes = new Map(rows);
+    return computeRouteTotals(
+      buildStopsData(rows.map(([id]) => ({ dispatch_note_id: id })), notes),
+      notes,
+    ).total_to_collect;
+  };
+
+  it('orden de 595 con abono de 200: 395', () => {
+    expect(totals(note(1, 1, 595, 395))).toBe(395);
+  });
+
+  it('dos remisiones de la misma orden con abono: 990, no 1.190', () => {
+    expect(totals(note(1, 1, 595, 990), note(2, 1, 595, 990))).toBe(990);
+    // Otra orden no comparte ese saldo.
+    expect(totals(note(1, 1, 595, 990), note(2, 1, 595, 990), note(3, 2, 100, 100))).toBe(1090);
+  });
+
+  it('una remisión de solo una parte de la orden pide su propio valor', () => {
+    expect(totals(note(1, 1, 300, 990))).toBe(300);
+  });
+
+  it('agregar una parada cuenta lo ya liquidado una sola vez', () => {
+    const notes = new Map([note(1, 1, 595, 395), note(2, 1, 595, 395), note(3, 2, 100, 100)]);
+    const { total_to_collect } = computeRouteTotals(
+      buildStopsData([{ dispatch_note_id: 2 }], notes),
+      notes,
+      [
+        { dispatch_note_id: 1, is_prepaid: false, status: 'delivered', result: 'delivered', collected_amount: 595 },
+        { dispatch_note_id: 3, is_prepaid: false, status: 'released', result: 'released' },
+      ],
+    );
+    expect(total_to_collect).toBe(990);
+  });
+
+  it('el cuadre por parada reparte el mismo saldo', () => {
+    const stop = (dispatch_note_id: number) => ({
+      stop_sequence: dispatch_note_id,
+      dispatch_note_id,
+      is_prepaid: false,
+      result: null,
+      dispatch_note_grand_total: 595,
+      order_id: 1,
+      order_remaining_balance: 990,
+    });
+    const r = buildRouteReconciliation([stop(1), stop(2)], { is_closed: false });
+    expect(r.by_stop.map((s) => s.expected)).toEqual([595, 395]);
+    expect(r.total_to_collect).toBe(990);
+    expect(r.pending_collection).toBe(990);
+  });
+});
+
 describe('deriveStopIsPrepaid after a route collection', () => {
   const note = { grand_total: 10000, order: { remaining_balance: 0 } };
 
@@ -334,5 +394,65 @@ describe('derivePendingAmount', () => {
   it('falls back to grand_total without an order balance, 0 without a note', () => {
     expect(derivePendingAmount(stop({ grand_total: 80 }))).toBe(80);
     expect(derivePendingAmount(stop(null))).toBe(0);
+  });
+});
+
+describe('deriveExpectedCollection (QUI-1376)', () => {
+  it('a rejected or released stop expects nothing', () => {
+    expect(deriveExpectedCollection({ grand_total: 595, result: 'rejected' })).toBe(0);
+    expect(deriveExpectedCollection({ grand_total: 595, result: 'released' })).toBe(0);
+  });
+
+  it('what was paid before the route is not expected again, before or after collecting', () => {
+    const half_paid = { grand_total: 595, order_remaining_balance: 395 };
+    expect(deriveExpectedCollection(half_paid)).toBe(395);
+    expect(
+      deriveExpectedCollection({
+        ...half_paid,
+        result: 'delivered',
+        collected_amount: 395,
+        order_remaining_balance: 0,
+      }),
+    ).toBe(395);
+  });
+
+  it('what the customer withheld is not money the driver brings', () => {
+    expect(
+      deriveExpectedCollection({
+        grand_total: 595,
+        result: 'delivered',
+        collected_amount: 582.5,
+        withholding_amount: 12.5,
+        order_remaining_balance: 0,
+      }),
+    ).toBe(582.5);
+  });
+
+  it('a delivered_only partial expects what was delivered, to the cent', () => {
+    expect(
+      deriveExpectedCollection({
+        grand_total: 140.3,
+        result: 'partial',
+        partial_collection_mode: 'delivered_only',
+        undelivered_amount: 81.47,
+      }),
+    ).toBe(58.83);
+  });
+
+  it('a rejected prepaid stop does not count as prepaid', () => {
+    expect(
+      aggregateRouteTotals([
+        {
+          is_prepaid: true,
+          result: 'rejected',
+          dispatch_note_grand_total: 595,
+          collected_amount: 0,
+          anticipo_amount: 0,
+          change_amount: 0,
+          withholding_amount: 0,
+          credit_amount: 0,
+        } as any,
+      ]).total_prepaid,
+    ).toBe(0);
   });
 });

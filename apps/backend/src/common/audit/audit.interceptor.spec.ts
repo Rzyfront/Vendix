@@ -1,3 +1,5 @@
+import { SSE_METADATA } from '@nestjs/common/constants';
+import { lastValueFrom, of } from 'rxjs';
 import { AuditInterceptor } from './audit.interceptor';
 import { AuditService } from './audit.service';
 
@@ -46,5 +48,41 @@ describe('AuditInterceptor — extractIdFromUrl (B3, release-855)', () => {
 
   it('does not treat a long numeric-looking segment (e.g. a timestamp) as an id', () => {
     expect(extractIdFromUrl('/api/store/orders/1234567890123')).toBeNull();
+  });
+});
+
+describe('AuditInterceptor — respuestas en vivo (QUI-1396)', () => {
+  const run = async (live: boolean, ...messages: unknown[]) => {
+    const audit = { log: jest.fn().mockResolvedValue(undefined) };
+    const handler = () => undefined;
+    if (live) Reflect.defineMetadata(SSE_METADATA, true, handler);
+    const context = {
+      getHandler: () => handler,
+      switchToHttp: () => ({
+        getRequest: () => ({
+          method: 'GET',
+          url: '/api/store/orders/stream',
+          query: {},
+          headers: {},
+          user: { id: 7, organization_id: 1, store_id: 5 },
+        }),
+      }),
+    };
+    await lastValueFrom(
+      new AuditInterceptor(audit as never).intercept(context as never, { handle: () => of(...messages) }),
+    );
+    return audit.log;
+  };
+
+  it('una conexión deja una sola fila, no una por mensaje', async () => {
+    const log = await run(true, 'latido', 'latido', 'pedido');
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 7, storeId: 5, action: 'VIEW', resource: 'orders' }),
+    );
+  });
+
+  it('una consulta normal se sigue guardando igual', async () => {
+    expect(await run(false, { data: [] })).toHaveBeenCalledTimes(1);
   });
 });

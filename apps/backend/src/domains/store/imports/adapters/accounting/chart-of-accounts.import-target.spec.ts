@@ -682,7 +682,7 @@ describe('planChartImport · correcciones de la revisión 4', () => {
 
 describe('planChartImport · una rama con dos niveles bajo la hoja', () => {
   const LEAF_KINDS = [
-    ['puc_leaf_mapped', { mapped: ['Caja general'] }],
+    ['puc_leaf_mapped', { mapped: ['Caja general'] as string[] }],
     ['puc_leaf_with_entries', { has_lines: true }],
   ] as const;
   const undone = { is_active: false, undone_by_import: true };
@@ -1659,7 +1659,7 @@ describeTwoStores('ChartOfAccountsImportTarget · Postgres (writer y sonda reale
       const results = await w.target.applyPage([dbRow(run, 1, { code: '11050501', name: 'Caja menor' })], ctxOf(w, run));
       const manual = (await h.insert('chart_of_accounts', {
         organization_id: w.store.organization_id, accounting_entity_id: w.entity, code: '11050599', name: 'Caja a mano',
-        account_type: 'asset', nature: 'debit', level: 5, parent_id: w.ids.get('110505'), accepts_entries: true, is_active: true,
+        account_type: 'asset', nature: 'debit', level: 5, parent_id: w.ids.get('110505')!, accepts_entries: true, is_active: true,
       })) as number;
       const items = await recordItems(w, run, results);
       const outcomes = await w.target.revert(items, [], await revertCtx(w, run));
@@ -1785,7 +1785,7 @@ describeTwoStores('ChartOfAccountsImportTarget · Postgres (writer y sonda reale
       const items = await recordItems(w, run, results);
       await h.insert('chart_of_accounts', {
         organization_id: w.store.organization_id, accounting_entity_id: w.entity, code: '15924001', name: 'Ya deshecha',
-        account_type: 'asset', nature: 'credit', level: 5, parent_id: results[0].entity_id, accepts_entries: true, is_active: false,
+        account_type: 'asset', nature: 'credit', level: 5, parent_id: results[0].entity_id!, accepts_entries: true, is_active: false,
       });
       const [o] = await w.target.revert(items, [], await revertCtx(w, run));
       expect(o.status).toBe('reverted');
@@ -1816,7 +1816,7 @@ describeTwoStores('ChartOfAccountsImportTarget · Postgres (writer y sonda reale
       const again = await w.target.applyPage(rowsOf(second), ctxOf(w, second));
       await h.insert('bank_accounts', {
         organization_id: w.store.organization_id, store_id: w.store.store_id, name: 'Banco', bank_name: 'Banco',
-        account_number: `cta-${second.id}`, chart_account_id: again[0].entity_id,
+        account_number: `cta-${second.id}`, chart_account_id: again[0].entity_id!,
       });
       const items = await recordItems(w, second, again);
       const outcomes = await w.target.revert(items, [], await revertCtx(w, second));

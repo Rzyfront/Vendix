@@ -23,6 +23,13 @@ import { ButtonComponent } from '../../button/button.component';
 import { CardComponent } from '../../card/card.component';
 import { IconComponent } from '../../icon/icon.component';
 import { ToastService } from '../../toast/toast.service';
+import type { DianConfigurationType } from '../fiscal-document-requirements';
+
+/** Habilitaciones que ofrecen heredar en Configuración DIAN (QUI-1428). */
+export const INHERITANCE_CONFIGURATION_TYPES: readonly DianConfigurationType[] = [
+  'support_document',
+  'payroll',
+];
 
 /**
  * Ofrece heredar la habilitación DIAN de un software que ya la tiene, sin
@@ -105,6 +112,8 @@ export class DianEnablementInheritancePanelComponent {
 
   readonly configId = input.required<number>();
   readonly disabled = input(false);
+  /** Al cambiar vuelve a consultar: el NIT o el software se pueden editar con el mismo id. */
+  readonly refreshKey = input<string>('');
   /** La habilitación se heredó: el host recarga su estado. */
   readonly inherited = output<void>();
 
@@ -130,6 +139,7 @@ export class DianEnablementInheritancePanelComponent {
   constructor() {
     effect(() => {
       const id = this.configId();
+      this.refreshKey();
       const supported = this.supported();
       this.lookup?.unsubscribe();
       this.info.set(null);

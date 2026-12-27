@@ -33,10 +33,10 @@ import {
   type ImportRevertRequest,
   type ImportRevertRetry,
   type ImportRevertView,
-  rememberImportRevert,
 } from '../../services/revert.api';
 import { ImportRevertApprovalComponent } from './import-revert-approval.component';
 import { ImportRevertBlockedComponent } from './import-revert-blocked.component';
+import { ImportRevertDownloadComponent } from './import-revert-download.component';
 import {
   type ImportRevertFound,
   importRevertBoxes,
@@ -59,6 +59,7 @@ import {
     IconComponent,
     ImportRevertApprovalComponent,
     ImportRevertBlockedComponent,
+    ImportRevertDownloadComponent,
     ModalComponent,
     SpinnerComponent,
   ],
@@ -140,7 +141,16 @@ import {
                 [preview]="result"
                 (requested)="reload()"
               />
-              <app-import-revert-blocked [preview]="result" />
+              <app-import-revert-blocked [preview]="result">
+                @if (!missing()) {
+                  <app-import-revert-download
+                    class="pl-6"
+                    [publicId]="publicId()"
+                    [number]="number()"
+                    [request]="request()"
+                  />
+                }
+              </app-import-revert-blocked>
               @for (line of stays(); track line) {
                 <p class="flex items-start gap-2" data-testid="stays">
                   <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
@@ -352,7 +362,6 @@ export class ImportRevertDialogComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (revert) => {
-          rememberImportRevert(revert);
           forgetApplyProgress();
           this.started.emit(revert);
         },

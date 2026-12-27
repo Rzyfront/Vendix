@@ -447,8 +447,9 @@ export interface BankAccount {
   bank_name: string;
   bank_code?: string;
   currency: string;
-  opening_balance: number;
-  current_balance: number;
+  /** `null`: cuenta compartida cuyos saldos solo ve su responsable. */
+  opening_balance: number | null;
+  current_balance: number | null;
   status: 'active' | 'inactive' | 'closed';
   store_id?: number | null;
   store?: { id: number; name: string } | null;
@@ -537,6 +538,10 @@ export interface BankReconciliation {
   total_matches?: number;
   unmatched_bank?: number;
   unmatched_accounting?: number;
+  /** Conciliación nueva (QUI-1330): lo que falta por explicar. */
+  difference_to_explain?: number | null;
+  previous_method?: boolean;
+  can_operate?: boolean;
   created_at: string;
 }
 
@@ -550,14 +555,318 @@ export interface ReconciliationMatch {
   accounting_entry?: JournalEntry;
 }
 
+// QUI-1330 — conciliación nueva, detrás del interruptor por tienda.
+/** Con qué se compara el banco: los libros, o ventas y gastos. */
+export type ReconciliationBasis = 'ledger' | 'sales';
+
+export interface BankReconciliationCapabilities {
+  enabled: boolean;
+  basis: ReconciliationBasis | null;
+  /** P11: la tienda puede decidir que nadie reabre lo cerrado. */
+  allow_reopen?: boolean;
+}
+
+export type ReconciliationSupportKind = 'entry' | 'payment' | 'expense';
+
+export interface ReconciliationSupport {
+  kind: ReconciliationSupportKind;
+  id: number;
+  date: string;
+  label: string;
+  description: string;
+  amount: number;
+  type: 'debit' | 'credit';
+  required: boolean;
+  selectable: boolean;
+  blocked_by?: 'other_reconciliation' | 'other_period_reversal';
+  /** De un periodo ya cerrado: solo lo cruza una persona. */
+  closed_period?: boolean;
+  /** Fecha en los días vecinos al periodo: se ofrece, no es obligatorio. */
+  neighbor?: boolean;
+  /** Quedó pendiente en un cierre anterior. */
+  carried?: boolean;
+  /** Asiento del saldo inicial: no pasó por el banco. */
+  opening?: boolean;
+}
+
+export type ReconciliationSupportRef = Pick<ReconciliationSupport, 'kind' | 'id'>;
+
+/** Candidato para un movimiento pendiente, con su motivo. */
+export interface ReconciliationSuggestion {
+  line_ids: number[];
+  supports: ReconciliationSupportRef[];
+  confidence: number;
+  reason: string;
+}
+
+export interface ReconciliationReviewLine extends BankTransaction {
+  match_id: number | null;
+  is_matched: boolean;
+  /** Quedó pendiente en un cierre anterior. */
+  carried?: boolean;
+  /** Ya la usa otra conciliación: aquí no se puede cruzar. */
+  blocked_by?: 'other_reconciliation';
+  suggestions?: ReconciliationSuggestion[];
+}
+
+export interface ReconciliationReviewMatch extends ReconciliationMatch {
+  supported: boolean;
+  support: Pick<
+    ReconciliationSupport,
+    'kind' | 'id' | 'label' | 'description'
+  > | null;
+  /** Todos los registros del cruce: puede ser más de uno. */
+  supports: Pick<
+    ReconciliationSupport,
+    'kind' | 'id' | 'label' | 'description' | 'amount' | 'type'
+  >[];
+  /** Los movimientos cruzados juntos comparten esta clave. */
+  group_key: string;
+  /** Lo cruzó Vendix sin estar seguro: conviene revisarlo (P4). */
+  probable: boolean;
+  match_reason?: string | null;
+}
+
+export interface ReconciliationBooks {
+  status: 'ok' | 'missing_ledger_account' | 'shared_ledger_account';
+  balance: number | null;
+  difference: number | null;
+  /** La organización tiene registros en esta cuenta que la tienda no ve. */
+  partial?: boolean;
+}
+
+/** QUI-1330 (E4) — un cierre y, si la hubo, su reapertura. */
+export interface ReconciliationClosing {
+  id: number;
+  closed_at: string;
+  closed_by: string | null;
+  note: string | null;
+  reopened_at: string | null;
+  reopened_by: string | null;
+  reopen_reason: string | null;
+}
+
+/** Lo que quedó sin cruzar al cerrar; el valor lleva su signo. */
+export interface ReconciliationPendingItem {
+  date: string;
+  label?: string;
+  description: string;
+  amount: number;
+}
+
+export interface ReconciliationCause {
+  bank_transaction_id: number;
+  kind: string;
+  label: string;
+  reason: string;
+  source: 'rules' | 'ai';
+  /** Un gasto registrado por el mismo valor: puede ser este pago. */
+  notice?: string;
+  /** Ventas o cartera por el mismo valor: decide una persona (P8). */
+  candidates: { kind: 'order' | 'receivable'; id: number; label: string }[];
+}
+
+export interface AdjustmentAccount {
+  id: number;
+  code: string;
+  name: string;
+}
+
+/** QUI-1330 (E3) — ajuste sugerido: no es un asiento hasta aprobarlo. */
+export interface AdjustmentProposal {
+  key: string;
+  concept: string;
+  label: string;
+  reason: string;
+  source: 'rules' | 'ai';
+  confidence: number;
+  amount: number;
+  bank_transaction_ids: number[];
+  supports: (Pick<ReconciliationSupport, 'kind' | 'id' | 'label' | 'date'> & {
+    amount: number;
+  })[];
+  account: AdjustmentAccount | null;
+  account_fixed: boolean;
+  /** Traslado: el movimiento del otro banco. */
+  counterpart?: { bank_account_name: string; date: string; description: string };
+  /** El gasto que ya está en los libros y se pasa a este banco. */
+  recorded?: {
+    id: number;
+    label: string;
+    description: string;
+    date: string;
+    amount: number;
+  }[];
+  /** Otro registro por el mismo valor que conviene revisar antes de aprobar. */
+  notice?: string;
+  /** Descuento de tarjetas: se reparte según el soporte antes de aprobar. */
+  parts?: AdjustmentPart[];
+}
+
+export interface AdjustmentPart {
+  concept: string;
+  label: string;
+  account: AdjustmentAccount | null;
+}
+
+export interface AppliedAdjustment {
+  id: number;
+  concept: string;
+  label: string;
+  amount: number;
+  movements: number;
+  /** Las cuentas a las que fue: varias si se repartió. */
+  parts: {
+    label: string;
+    amount: number;
+    account: AdjustmentAccount | null;
+  }[];
+  accounting_entry_id: number | null;
+  entry_number: string | null;
+  voided: boolean;
+  approved_by: string | null;
+  approved_at: string;
+}
+
+export interface ReconciliationAdjustments {
+  can_adjust: boolean;
+  ai: 'available' | 'no_quota' | 'off';
+  can_ask_ai: number;
+  causes: ReconciliationCause[];
+  proposals: AdjustmentProposal[];
+  applied: AppliedAdjustment[];
+}
+
+export interface AdjustmentChoice {
+  key: string;
+  bank_transaction_ids: number[];
+}
+
+export interface AdjustmentApproval extends AdjustmentChoice {
+  account_id?: number;
+  amount: number;
+  parts?: { concept: string; account_id: number; amount: number }[];
+  /** Obligatorio si alguna parte es una retención. */
+  withheld_by?: WithheldBy;
+}
+
+/** Quien practicó la retención: el banco o la pasarela. */
+export interface WithheldBy {
+  tax_id: string;
+  name: string;
+}
+
+export interface ReconciliationReview {
+  id: number;
+  bank_account_id: number;
+  bank_account?: BankAccount;
+  period_start: string;
+  period_end: string;
+  status: BankReconciliation['status'];
+  basis: ReconciliationBasis | null;
+  /** `null` = cuenta compartida que concilia otra persona. */
+  opening_balance: number | null;
+  statement_balance: number | null;
+  reconciled_balance: number | null;
+  difference: number | null;
+  previous_method: boolean;
+  can_operate: boolean;
+  can_complete: boolean;
+  books: ReconciliationBooks | null;
+  /** Saldo final − (saldo inicial + movimientos importados). */
+  statement_gap?: number | null;
+  /** Parte de la diferencia que no sale de ningún pendiente. */
+  unidentified?: number | null;
+  /** Cruzado con registros de después del periodo. */
+  later_matched?: number | null;
+  has_invalid_matches?: boolean;
+  closings?: ReconciliationClosing[];
+  /** Solo en lo cerrado: lo que pasó al periodo siguiente. */
+  closing_pending?: {
+    bank: ReconciliationPendingItem[];
+    records: ReconciliationPendingItem[];
+  } | null;
+  can_reopen?: boolean;
+  matches: ReconciliationReviewMatch[];
+  bank_transactions: ReconciliationReviewLine[];
+  supports: ReconciliationSupport[];
+  summary: {
+    matched: number;
+    unmatched_bank: number;
+    unmatched_accounting: number;
+    difference: number | null;
+  };
+}
+
 export interface ImportStatementResult {
   imported: number;
   duplicates_skipped: number;
   errors: string[];
 }
 
+/** QUI-1330 — lo que la persona escribe o confirma al cargar un extracto. */
+export interface StatementOptions {
+  password?: string;
+  opening_balance?: number;
+  closing_balance?: number;
+  include_similar?: boolean;
+  /** Cuántos parecidos vio la persona al marcarlo. */
+  similar_seen?: number;
+}
+
+/** QUI-1330 — extracto leído, antes de cargarlo. */
+export interface StatementPreview {
+  transactions: {
+    date: string;
+    description: string;
+    amount: number;
+    type: 'credit' | 'debit';
+  }[];
+  total_parsed: number;
+  duplicates_found: number;
+  new_transactions: number;
+  errors: string[];
+  account_number?: string | null;
+  opening_balance: number | null;
+  closing_balance: number | null;
+  statement: {
+    bank: { code: string; name: string; tested: boolean } | null;
+    account_check: 'match' | 'mismatch' | 'unknown';
+    period_start: string;
+    period_end: string;
+    period_source: 'header' | 'movements';
+    read_method: 'rules' | 'ai';
+    credits: number;
+    debits: number;
+    gap: number | null;
+    break_at: string | null;
+    similar: number;
+    /** Hay líneas sin leer: el saldo impreso no se puede cambiar. */
+    balances_locked?: { opening: boolean; closing: boolean };
+    /** El archivo nombra otro banco fuera del encabezado: solo avisa. */
+    other_bank?: string | null;
+    problem:
+      | 'account_mismatch'
+      | 'bank_mismatch'
+      | 'balances_missing'
+      | 'balances_mismatch'
+      | null;
+  };
+}
+
+/** QUI-1330 — extracto original guardado. */
+export interface BankStatementFile {
+  id: number;
+  file_name: string;
+  period_start: string | null;
+  period_end: string | null;
+  has_file: boolean;
+}
+
 export interface AutoMatchResult {
   total_matched: number;
+  /** De esos, los que conviene revisar. */
+  probable_matches?: number;
   remaining_unmatched_bank: number;
   remaining_unmatched_accounting: number;
 }

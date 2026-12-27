@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import {
+  IsBoolean,
   IsIn,
   IsInt,
   IsNumber,
@@ -88,4 +89,13 @@ export class CreateAdjustmentDto {
   @IsString()
   @MaxLength(500)
   description?: string;
+
+  /**
+   * Enciende el control de inventario del producto (o de la variante) en la
+   * misma operación, si estaba apagado. Sin esta bandera, ajustar un producto
+   * sin control se rechaza: las cantidades no se moverían.
+   */
+  @IsOptional()
+  @IsBoolean()
+  enable_inventory_control?: boolean;
 }

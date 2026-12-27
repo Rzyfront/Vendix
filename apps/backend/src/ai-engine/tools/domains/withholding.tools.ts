@@ -1,4 +1,3 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
@@ -6,7 +5,7 @@ import {
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
-import { ErrorCodes, VendixHttpException } from '../../../common/errors';
+import { ErrorCodes } from '../../../common/errors';
 import { isNonSalesTaxType } from '../../../domains/store/taxes/utils/sales-tax-type.util';
 import { WithholdingTaxService } from '../../../domains/store/withholding-tax/withholding-tax.service';
 import {
@@ -33,6 +32,11 @@ import {
   TaxType,
   UpdateTaxCategoryDto,
 } from '../../../domains/store/taxes/dto';
+import { toolErrorMessage } from '../tool-error-guide';
+import { readBack } from './read-back';
+import { EXOGENOUS_STATUS_LABELS, statusLabel } from './status-labels';
+import { pageArgs, pageParameters, pageRows } from '../tool-page';
+import { givenArg } from '../tool-args.validator';
 
 export interface WithholdingToolDeps {
   withholdingTaxService: WithholdingTaxService;
@@ -107,28 +111,6 @@ function toValidatedDto<T extends object>(
     ok: false,
     message: `Los datos no pasaron la validación: ${details || 'revisa los campos enviados'}.`,
   };
-}
-
-/** Traduce una excepción del dominio a texto que el modelo pueda narrar. */
-function describeReadError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return response;
-    const raw = response?.message;
-    return Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-  }
-  if (error instanceof Error) return error.message;
-  return 'Error desconocido';
 }
 
 /** Respuesta de fallo de un handler de lectura. Nunca se lanza. */
@@ -226,11 +208,42 @@ function nonSalesTaxHint(taxType: unknown): string {
 const WITHHOLDING_NOT_SALES_TAX_HINT =
   'Las retenciones se manejan con conceptos de retención en Contabilidad → Retenciones y declaraciones, no como categoría de impuesto de venta.';
 
-function isTaxCalcType(value: unknown): value is TaxType {
-  return (
-    typeof value === 'string' &&
-    (Object.values(TaxType) as string[]).includes(value)
-  );
+// El impuesto de venta solo se guarda como porcentaje: no hay columna para un
+// valor fijo, y un «fixed» de 50 quedaría como 50 %. Se rechaza antes de aprobar.
+const FIXED_TAX_MESSAGE =
+  'Un impuesto de venta solo puede ser un porcentaje sobre la base: el valor fijo en pesos no está disponible y no se guardó nada.';
+const FIXED_TAX_HINT =
+  'Díselo a la persona y pídele la tarifa en porcentaje; no conviertas por tu cuenta el valor fijo en un porcentaje.';
+
+/** Tarifa guardada como fracción (0.19), en el porcentaje que ve la persona. */
+function ratePercent(value: unknown): string | null {
+  const fraction = toNumberOrNull(value);
+  return fraction === null
+    ? null
+    : `${Math.round(fraction * 100 * 10000) / 10000} %`;
+}
+
+/** Certificate with its monthly detail cut; totals always cover the year. */
+function certificateBody(
+  certificate: object,
+  args: Record<string, unknown>,
+  kind: string,
+  year: number,
+): string {
+  const rows = (certificate as { monthly_breakdown?: unknown[] })
+    .monthly_breakdown;
+  const { limit, offset } = pageArgs(args, 60, 200);
+  if (!rows || (!offset && rows.length <= limit)) {
+    return JSON.stringify({ ...certificate, kind, year });
+  }
+  const { rows: shown, page } = pageRows(rows, args, 60, 200);
+  return JSON.stringify({
+    ...certificate,
+    monthly_breakdown: shown,
+    ...page,
+    kind,
+    year,
+  });
 }
 
 export function createWithholdingTools(
@@ -243,6 +256,41 @@ export function createWithholdingTools(
     taxesService,
   } = deps;
 
+  /** Lo que quedó guardado del reporte de exógena, leído de nuevo. */
+  const readSavedReport = (reportId: number) =>
+    readBack(
+      () => exogenousService.findOne(reportId) as Promise<any>,
+      (saved) => ({
+        formato: saved.format_code,
+        ano: saved.fiscal_year,
+        estado: statusLabel(EXOGENOUS_STATUS_LABELS, saved.status),
+        registros: toNumberOrNull(saved.total_records),
+        total: toNumberOrNull(saved.total_amount),
+        presentado_el: toIsoDate(saved.submitted_at),
+      }),
+      'list_exogenous_reports',
+    );
+
+  /** Lo que quedó guardado de la categoría de impuesto, leído de nuevo. */
+  const readSavedCategory = (categoryId: number) =>
+    readBack(
+      () => taxesService.findOne(categoryId, null) as Promise<any>,
+      (saved) => ({
+        nombre: saved.name,
+        descripcion: saved.description ?? null,
+        tipo_de_impuesto: saved.tax_type,
+        incluido_en_precio: saved.is_inclusive ?? null,
+        tarifas: (saved.tax_rates ?? []).map((rate: any) => ({
+          nombre: rate.name ?? null,
+          tarifa: ratePercent(rate.rate),
+          incluida_en_precio: rate.is_inclusive ?? null,
+          compuesta: rate.is_compound ?? null,
+          orden: toNumberOrNull(rate.priority),
+        })),
+      }),
+      'list_tax_categories',
+    );
+
   return [
     // ─── F-39: preview_withholding ─────────────────────────────────────
     {
@@ -251,7 +299,7 @@ export function createWithholdingTools(
       domain: 'withholding',
       readOnly: true,
       description:
-        'Proyección de solo lectura de las retenciones aplicables a una operación, calculada por el motor fiscal determinista (el modelo nunca calcula a mano): practiced para compras a un proveedor, suffered para ventas a un cliente agente retenedor. En suffered con venta mixta, envía items con su product_type y el motor resuelve una línea por grupo (bienes y servicios); sin cliente o sin agente retenedor la respuesta es lines vacía. No persiste nada.',
+        'Calcula por adelantado las retenciones de una compra o una venta, sin guardar nada. Úsala para «cuánto le retengo a este proveedor» o «cuánto me van a retener en esta venta» (practiced = tú compras, suffered = tú vendes). No la uses para calcular por un concepto exacto (calculate_withholding) ni para ver lo ya retenido (list_withholding_calculations). Requiere la UVT del año cargada. En venta mixta envía items con product_type; sin cliente agente retenedor devuelve lines vacía; nunca calcules a mano. Devuelve las líneas y el total retenido. Ejemplo: {"role":"practiced","base":1500000,"supplier_id":4}',
       parameters: {
         type: 'object',
         properties: {
@@ -348,7 +396,7 @@ export function createWithholdingTools(
           const organizationId = toPositiveInt(context.organization_id);
           if (!organizationId) {
             return readToolError(
-              'Sin organización en contexto: el preview sufrido se resuelve siempre dentro de un tenant.',
+              'Sin organización en contexto: la retención que te practican se calcula siempre dentro de una tienda.',
               'Reintenta desde una sesión con tienda seleccionada.',
             );
           }
@@ -433,8 +481,8 @@ export function createWithholdingTools(
               });
           } catch (error) {
             return readToolError(
-              `No se pudo proyectar la retención sufrida: ${describeReadError(error)}`,
-              'Verifica la contraparte y que la UVT del año esté cargada.',
+              `No se pudo proyectar la retención sufrida: ${toolErrorMessage(error)}`,
+              'Verifica el cliente con find_customer y que la UVT del año esté cargada. La UVT del año se carga en Contabilidad → Retenciones y declaraciones.',
             );
           }
 
@@ -483,8 +531,8 @@ export function createWithholdingTools(
             await withholdingTaxService.previewWithholding(validated.dto);
         } catch (error) {
           return readToolError(
-            `No se pudo proyectar la retención practicada: ${describeReadError(error)}`,
-            'Verifica el proveedor y que la UVT del año esté cargada.',
+            `No se pudo proyectar la retención practicada: ${toolErrorMessage(error)}`,
+            'Verifica el proveedor con find_supplier y que la UVT del año esté cargada. La UVT del año se carga en Contabilidad → Retenciones y declaraciones.',
           );
         }
 
@@ -503,7 +551,7 @@ export function createWithholdingTools(
       domain: 'withholding',
       readOnly: true,
       description:
-        'Histórico paginado de retenciones calculadas (practicadas a proveedores y sufridas ante clientes), con concepto, base, tarifa, valor retenido y contraparte. Con include_stats=true agrega el resumen mensual/anual y la UVT vigente.',
+        'Lista las retenciones ya calculadas, a proveedores y de clientes. Úsala para «qué retenciones he hecho este año» o «cuánto me retuvieron en marzo». No la uses para calcular una nueva (preview_withholding) ni para el certificado de un tercero (get_withholding_certificate). No tiene requisitos. Devuelve por páginas concepto, base, tarifa, valor y contraparte, con el total; con include_stats=true suma el resumen mensual, anual y la UVT vigente. El correo del cliente solo sale con detail=true.',
       parameters: {
         type: 'object',
         properties: {
@@ -514,7 +562,7 @@ export function createWithholdingTools(
           limit: {
             type: 'number',
             description:
-              'Filas por página, 1 a 100. Por defecto 20.',
+              'Filas por página (por defecto 20, máximo 100).',
           },
           role: {
             type: 'string',
@@ -536,12 +584,17 @@ export function createWithholdingTools(
           },
           concept_id: {
             type: 'number',
-            description: 'Filtra por concepto de retención.',
+            description: 'Filtra por concepto de retención (sale de list_withholding_concepts).',
           },
           include_stats: {
             type: 'boolean',
             description:
-              'Si es true, incluye el resumen mensual/anual y la UVT vigente.',
+              'Si es true, incluye el resumen mensual/anual y la UVT vigente (por defecto false).',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Si es true, incluye el correo del cliente (por defecto false).',
           },
         },
         required: [],
@@ -585,7 +638,7 @@ export function createWithholdingTools(
           );
         } catch (error) {
           return readToolError(
-            `No se pudo leer el histórico de retenciones: ${describeReadError(error)}`,
+            `No se pudo leer el histórico de retenciones: ${toolErrorMessage(error)}`,
             'Revisa los filtros de año, mes y rol.',
           );
         }
@@ -605,7 +658,9 @@ export function createWithholdingTools(
                   [row.customer.first_name, row.customer.last_name]
                     .filter(Boolean)
                     .join(' ') || null,
-                email: row.customer.email ?? null,
+                ...(args.detail === true && {
+                  email: row.customer.email ?? null,
+                }),
               }
             : null;
           return {
@@ -654,7 +709,7 @@ export function createWithholdingTools(
             payload.stats = await withholdingTaxService.getStats();
           } catch (error) {
             return readToolError(
-              `No se pudo leer el resumen de retenciones: ${describeReadError(error)}`,
+              `No se pudo leer el resumen de retenciones: ${toolErrorMessage(error)}`,
               'Reintenta sin include_stats para ver solo el histórico.',
             );
           }
@@ -671,7 +726,7 @@ export function createWithholdingTools(
       domain: 'withholding',
       readOnly: true,
       description:
-        'Calcula una retención sin persistir nada, resolviendo por rol: practiced calcula sobre un concepto exacto (concept_code + monto, compra a proveedor); suffered resuelve por tipo de operación vía el flujo determinista (venta a cliente agente retenedor, nunca cálculo directo). Lee primero preview_withholding (F-39) para proyectar y list_withholding_calculations (F-41) para el histórico. Requiere role.',
+        'Calcula una retención por concepto (compra) o por tipo de operación (venta), sin guardar nada. Úsala para «calcula la retención de compras sobre 2 millones» o «cuánto me retiene este cliente». No la uses para proyectar una operación con varias líneas (preview_withholding) ni para ver el histórico (list_withholding_calculations). Requiere role, la UVT del año cargada y, en compras (practiced), amount y concept_code de un concepto activo; en ventas (suffered), base. Devuelve el valor retenido y la tarifa, o las líneas y el total; nunca calcules a mano. Ejemplo: {"role":"practiced","concept_code":"RTE_COMPRAS","amount":2000000}',
       parameters: {
         type: 'object',
         properties: {
@@ -762,8 +817,8 @@ export function createWithholdingTools(
             );
           } catch (error) {
             return readToolError(
-              `No se pudo calcular la retención: ${describeReadError(error)}`,
-              'Verifica que el concepto exista y esté activo, y que la UVT del año esté cargada.',
+              `No se pudo calcular la retención: ${toolErrorMessage(error)}`,
+              'Verifica que el concepto exista y esté activo en Contabilidad → Retenciones y declaraciones, y que la UVT del año esté cargada allí mismo.',
             );
           }
           return JSON.stringify({
@@ -784,7 +839,7 @@ export function createWithholdingTools(
         const organizationId = toPositiveInt(context.organization_id);
         if (!organizationId) {
           return readToolError(
-            'Sin organización en contexto: el cálculo sufrido se resuelve siempre dentro de un tenant.',
+            'Sin organización en contexto: la retención que te practican se calcula siempre dentro de una tienda.',
             'Reintenta desde una sesión con tienda seleccionada.',
           );
         }
@@ -848,8 +903,8 @@ export function createWithholdingTools(
             });
         } catch (error) {
           return readToolError(
-            `No se pudo calcular la retención sufrida: ${describeReadError(error)}`,
-            'Verifica la contraparte y que la UVT del año esté cargada.',
+            `No se pudo calcular la retención sufrida: ${toolErrorMessage(error)}`,
+            'Verifica el cliente con find_customer y que la UVT del año esté cargada. La UVT del año se carga en Contabilidad → Retenciones y declaraciones.',
           );
         }
         const lines = resolution.lines ?? [];
@@ -873,7 +928,7 @@ export function createWithholdingTools(
       domain: 'withholding',
       readOnly: true,
       description:
-        'Certificado anual de retenciones: practiced agrega lo retenido a un proveedor; suffered agrega lo que un cliente o proveedor le retuvo a la tienda (crédito a favor, nunca saldo a pagar); employee es el certificado de ingresos y retenciones de un empleado (formulario 220). Requiere kind y el id de la contraparte.',
+        'Saca el certificado anual de retenciones de un tercero o empleado. Úsala para «el certificado de retenciones de este proveedor» o «el certificado de ingresos de Ana». No la uses para ver retenciones sueltas (list_withholding_calculations) ni para reportar a la DIAN (generate_exogenous_report). Requiere kind y el id de la contraparte: practiced (proveedor al que retuviste), suffered (quien te retuvo; es crédito a favor, nunca saldo a pagar) o employee (formulario 220). Devuelve nombres, documento, totales y el detalle por mes, cortado si es largo.',
       parameters: {
         type: 'object',
         properties: {
@@ -907,6 +962,7 @@ export function createWithholdingTools(
             description:
               'Año gravable del certificado. Por defecto el año en curso.',
           },
+          ...pageParameters(60, 200),
         },
         required: ['kind'],
       },
@@ -940,7 +996,7 @@ export function createWithholdingTools(
                 supplierId,
                 year,
               );
-            return JSON.stringify({ ...certificate, kind, year });
+            return certificateBody(certificate, args, kind, year);
           }
           if (kind === 'suffered') {
             const counterpartyType = args.counterparty_type;
@@ -966,7 +1022,7 @@ export function createWithholdingTools(
                 counterpartyId,
                 year,
               );
-            return JSON.stringify({ ...certificate, kind, year });
+            return certificateBody(certificate, args, kind, year);
           }
           const employeeId = toPositiveInt(args.employee_id);
           if (!employeeId) {
@@ -980,11 +1036,11 @@ export function createWithholdingTools(
               employeeId,
               year,
             );
-          return JSON.stringify({ ...certificate, kind, year });
+          return certificateBody(certificate, args, kind, year);
         } catch (error) {
           return readToolError(
-            `No se pudo generar el certificado: ${describeReadError(error)}`,
-            'Verifica la contraparte y el año gravable.',
+            `No se pudo generar el certificado: ${toolErrorMessage(error)}`,
+            'Verifica el tercero con find_supplier, find_customer o list_employees, y el año gravable.',
           );
         }
       },
@@ -997,7 +1053,7 @@ export function createWithholdingTools(
       domain: 'withholding',
       readOnly: true,
       description:
-        'Reportes de información exógena del año: formato 1001 (retenciones practicadas a proveedores) y 1003 (retenciones que le practicaron a la tienda, crédito a favor). Es la lectura habilitante de generate_exogenous_report (F-45) y get_exogenous_status (F-44).',
+        'Lista los reportes de información exógena (1001 practicadas, 1003 que te practicaron) con su estado, o revisa uno con report_id. Úsala para «ya generé la exógena del 2025» o, con report_id, «está listo el reporte para presentar». No la uses para ver qué formatos están configurados (list_exogenous_configs) ni para marcarlo presentado (submit_exogenous_report). No tiene requisitos. Devuelve por páginas año, formato, estado, registros, valor total y fecha de presentación; de uno solo, sus líneas, totales y los errores del año que impedirían presentarlo. Ejemplo: {"fiscal_year":2025}',
       parameters: {
         type: 'object',
         properties: {
@@ -1008,7 +1064,7 @@ export function createWithholdingTools(
           status: {
             type: 'string',
             description:
-              'Filtra por estado (generating, generated, submitted, draft).',
+              'Filtra por estado (generating, generated, submitted, draft). Por defecto todos.',
           },
           page: {
             type: 'number',
@@ -1016,7 +1072,11 @@ export function createWithholdingTools(
           },
           limit: {
             type: 'number',
-            description: 'Filas por página. Por defecto 20.',
+            description: 'Filas por página (por defecto 20, máximo 100).',
+          },
+          report_id: {
+            type: 'number',
+            description: 'Revisar solo este reporte: sus líneas y lo que le falta.',
           },
         },
         required: [],
@@ -1046,7 +1106,7 @@ export function createWithholdingTools(
           result = await exogenousService.findAll(validated.dto);
         } catch (error) {
           return readToolError(
-            `No se pudieron leer los reportes exógenos: ${describeReadError(error)}`,
+            `No se pudieron leer los reportes exógenos: ${toolErrorMessage(error)}`,
             'Revisa el año fiscal y el estado.',
           );
         }
@@ -1079,8 +1139,12 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       readOnly: true,
+      mergedInto: {
+        tool: 'list_exogenous_reports',
+        when: (args) => givenArg(args.report_id),
+      },
       description:
-        'Estado de un reporte exógeno: su cabecera (formato, estado, líneas, totales) más la completitud del año fiscal (errores que bloquearían la presentación). Es la lectura habilitante de generate_exogenous_report (F-45) y submit_exogenous_report (F-46). Requiere report_id.',
+        'Muestra un reporte exógeno y los errores del año que impedirían presentarlo. Úsala para «está listo el reporte para presentar» o «qué le falta a la exógena». No la uses para listar reportes (list_exogenous_reports) ni para marcarlo presentado (submit_exogenous_report). Requiere report_id (sácalo de list_exogenous_reports). Devuelve formato, estado, líneas, totales y la lista de errores de completitud.',
       parameters: {
         type: 'object',
         properties: {
@@ -1097,7 +1161,7 @@ export function createWithholdingTools(
         if (!reportId) {
           return readToolError(
             'report_id inválido: debe ser un entero positivo.',
-            'Obtén el id con list_exogenous_reports (F-43).',
+            'Obtén el id con list_exogenous_reports.',
           );
         }
         let report: any;
@@ -1105,8 +1169,8 @@ export function createWithholdingTools(
           report = await exogenousService.findOne(reportId);
         } catch (error) {
           return readToolError(
-            `No se pudo leer el reporte ${reportId}: ${describeReadError(error)}`,
-            'Obtén el id con list_exogenous_reports (F-43).',
+            `No se pudo leer el reporte ${reportId}: ${toolErrorMessage(error)}`,
+            'Obtén el id con list_exogenous_reports.',
           );
         }
         let completeness: any = null;
@@ -1116,7 +1180,7 @@ export function createWithholdingTools(
           );
         } catch (error) {
           return readToolError(
-            `No se pudo validar la completitud del año ${report.fiscal_year}: ${describeReadError(error)}`,
+            `No se pudo validar la completitud del año ${report.fiscal_year}: ${toolErrorMessage(error)}`,
             'Revisa el año fiscal del reporte.',
           );
         }
@@ -1148,7 +1212,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Genera (o regenera) un reporte exógeno 1001 (practicadas a proveedores) o 1003 (sufridas ante clientes, crédito a favor y nunca saldo a pagar). Lee primero list_exogenous_reports (F-43) y get_exogenous_status (F-44). Requiere fiscal_year y format_code.',
+        'Genera o vuelve a generar el reporte exógeno 1001 (retenciones que practicaste) o 1003 (las que te practicaron, crédito a favor y nunca saldo a pagar). Úsala para «genera la exógena del 2025». No la uses para descargar el archivo (export_exogenous_report) ni para marcarlo presentado (submit_exogenous_report). Requiere fiscal_year y format_code, y que no lo haya generado otra tienda u organización; si ya existe se rehace, incluso si estaba presentado. Antes mira list_exogenous_reports, y con report_id lo que falta. Devuelve id, estado, registros y valor. Ejemplo: {"fiscal_year":2025,"format_code":"1001"}',
       parameters: {
         type: 'object',
         properties: {
@@ -1266,8 +1330,8 @@ export function createWithholdingTools(
           generated = await exogenousService.generateReport(validated.dto);
         } catch (error) {
           return writeToolError(
-            `No se pudo generar el reporte: ${describeReadError(error)}`,
-            'Revisa la completitud del año con get_exogenous_status (F-44).',
+            `No se pudo generar el reporte: ${toolErrorMessage(error)}`,
+            'Revisa la completitud del año con list_exogenous_reports (report_id).',
           );
         }
         return JSON.stringify({
@@ -1282,6 +1346,7 @@ export function createWithholdingTools(
           total_amount: toNumberOrNull(
             generated?.report?.total_amount ?? generated?.total_amount,
           ),
+          ...(await readSavedReport(generated?.report?.id ?? generated?.id)),
         });
       },
     },
@@ -1292,7 +1357,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Marca un reporte exógeno generado como presentado ante la DIAN. Solo procede sobre un reporte en estado generated: lee primero get_exogenous_status (F-44) para verificarlo. Requiere report_id.',
+        'Marca un reporte exógeno como ya presentado ante la DIAN; es solo el registro interno, no lo envía. Úsala para «ya presenté la exógena, márcala». No la uses para generar el reporte (generate_exogenous_report) ni para descargar el archivo (export_exogenous_report). Requiere report_id de un reporte en estado generated: verifícalo antes con list_exogenous_reports (report_id). Devuelve formato, año, estado y fecha de presentación.',
       parameters: {
         type: 'object',
         properties: {
@@ -1315,7 +1380,7 @@ export function createWithholdingTools(
             target: 'Presentar reporte exógeno',
             changes: [],
             message:
-              'report_id inválido: debe ser un entero positivo. Obtén el id con list_exogenous_reports (F-43).',
+              'report_id inválido: debe ser un entero positivo. Obtén el id con list_exogenous_reports.',
           };
         }
         let report: any;
@@ -1326,7 +1391,7 @@ export function createWithholdingTools(
             status: 'error',
             target: 'Presentar reporte exógeno',
             changes: [],
-            message: `No se pudo leer el reporte ${reportId}: ${describeReadError(error)}. Obtén el id con list_exogenous_reports (F-43).`,
+            message: `No se pudo leer el reporte ${reportId}: ${toolErrorMessage(error)}. Obtén el id con list_exogenous_reports.`,
           };
         }
         if (report?.status !== 'generated') {
@@ -1335,7 +1400,7 @@ export function createWithholdingTools(
               ? 'Ya está marcado como presentado.'
               : report?.status === 'generating'
                 ? 'Aún se está generando: espera a que termine.'
-                : 'Regenéralo con generate_exogenous_report (F-45) antes de presentarlo.';
+                : 'Regenéralo con generate_exogenous_report antes de presentarlo.';
           return {
             status: 'error',
             target: `Presentar reporte exógeno #${reportId}`,
@@ -1370,7 +1435,7 @@ export function createWithholdingTools(
         if (!reportId) {
           return writeToolError(
             'report_id inválido: debe ser un entero positivo.',
-            'Obtén el id con list_exogenous_reports (F-43).',
+            'Obtén el id con list_exogenous_reports.',
           );
         }
         let report: any;
@@ -1378,14 +1443,14 @@ export function createWithholdingTools(
           report = await exogenousService.findOne(reportId);
         } catch (error) {
           return writeToolError(
-            `No se pudo leer el reporte ${reportId}: ${describeReadError(error)}`,
-            'Obtén el id con list_exogenous_reports (F-43).',
+            `No se pudo leer el reporte ${reportId}: ${toolErrorMessage(error)}`,
+            'Obtén el id con list_exogenous_reports.',
           );
         }
         if (report?.status !== 'generated') {
           return writeToolError(
             `El reporte ${reportId} está en '${report?.status ?? 'desconocido'}' y ya no admite presentación.`,
-            'Verifica su estado con get_exogenous_status (F-44).',
+            'Verifica su estado con list_exogenous_reports (report_id).',
           );
         }
         let submitted: any;
@@ -1393,8 +1458,8 @@ export function createWithholdingTools(
           submitted = await exogenousService.markAsSubmitted(reportId);
         } catch (error) {
           return writeToolError(
-            `No se pudo marcar el reporte ${reportId}: ${describeReadError(error)}`,
-            'Verifica su estado con get_exogenous_status (F-44).',
+            `No se pudo marcar el reporte ${reportId}: ${toolErrorMessage(error)}`,
+            'Verifica su estado con list_exogenous_reports (report_id).',
           );
         }
         return JSON.stringify({
@@ -1403,6 +1468,7 @@ export function createWithholdingTools(
           fiscal_year: submitted?.fiscal_year ?? null,
           status: submitted?.status ?? 'submitted',
           submitted_at: toIsoDate(submitted?.submitted_at),
+          ...(await readSavedReport(reportId)),
         });
       },
     },
@@ -1414,7 +1480,7 @@ export function createWithholdingTools(
       domain: 'withholding',
       readOnly: true,
       description:
-        'Categorías de impuestos de la tienda con su clasificación fiscal (tax_type) y sus tarifas. Una categoría sin tax_type se comporta como IVA en todos los filtros. Es la lectura habilitante de create_tax_category (F-48) y update_tax_category (F-49).',
+        'Lista los impuestos de venta de la tienda con su clasificación y tarifas. Úsala para «qué impuestos tengo creados» o «qué tarifa de IVA manejo». No la uses para conceptos de retención (pantalla Contabilidad → Retenciones y declaraciones) ni para calcular lo retenido (preview_withholding). No tiene requisitos. Devuelve por páginas nombre, clasificación, estado y tarifas; una categoría sin clasificación se comporta como IVA. Léela antes de crear o cambiar una.',
       parameters: {
         type: 'object',
         properties: {
@@ -1428,7 +1494,7 @@ export function createWithholdingTools(
           },
           limit: {
             type: 'number',
-            description: 'Filas por página. Por defecto 10.',
+            description: 'Filas por página (por defecto 10, máximo 100).',
           },
         },
         required: [],
@@ -1456,7 +1522,7 @@ export function createWithholdingTools(
           result = await taxesService.findAll(validated.dto);
         } catch (error) {
           return readToolError(
-            `No se pudieron leer las categorías: ${describeReadError(error)}`,
+            `No se pudieron leer las categorías: ${toolErrorMessage(error)}`,
             'Revisa los filtros de búsqueda.',
           );
         }
@@ -1489,7 +1555,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Crea una categoría de «Impuestos de venta» con su tarifa. El tax_type es OBLIGATORIO (iva o inc): nunca se asume IVA por defecto, porque una categoría INC mal tipada se declararía como un IVA del 8 % que no existe. La tasa (rate) va en porcentaje 0-100. Lee primero list_tax_categories (F-47). Requiere name, type, rate y tax_type. Las retenciones (retefuente, reteIVA, reteICA) y el ICA NO son categorías de impuesto de venta: se configuran en Contabilidad → Retenciones y declaraciones.',
+        'Crea un impuesto de venta (IVA o INC) con su tarifa. Úsala para «crea el IVA del 19%» o «necesito el impoconsumo del 8%». No la uses para retenciones ni ICA (se configuran en Contabilidad → Retenciones y declaraciones) ni para cambiar uno existente (update_tax_category). Requiere name, type, rate (porcentaje 0-100) y tax_type iva o inc, que nunca se asume; no se puede si los impuestos los administra la organización. Antes mira list_tax_categories; si ya hay una con ese nombre, se actualiza. Devuelve id, nombre, clasificación y tarifas.',
       parameters: {
         type: 'object',
         properties: {
@@ -1499,9 +1565,8 @@ export function createWithholdingTools(
           },
           type: {
             type: 'string',
-            enum: ['percentage', 'fixed'],
             description:
-              'Método de cálculo: percentage (sobre la base) o fixed (valor fijo).',
+              'Método de cálculo: siempre percentage (sobre la base). El valor fijo en pesos no está disponible: si lo piden, dilo y no lo conviertas en porcentaje.',
           },
           rate: {
             type: 'number',
@@ -1560,13 +1625,15 @@ export function createWithholdingTools(
               'tax_type es obligatorio (iva o inc): nunca se asume IVA. Indica a qué impuesto pertenece la categoría.',
           };
         }
-        if (!isTaxCalcType(args.type)) {
+        if (args.type !== TaxType.PERCENTAGE) {
           return {
             status: 'error',
             target: 'Crear categoría de impuesto',
             changes: [],
             message:
-              'type es obligatorio: percentage (sobre la base) o fixed (valor fijo).',
+              args.type === TaxType.FIXED
+                ? `${FIXED_TAX_MESSAGE} ${FIXED_TAX_HINT}`
+                : 'type es obligatorio: percentage (sobre la base).',
           };
         }
         const validated = toValidatedDto(CreateTaxCategoryDto, {
@@ -1631,9 +1698,12 @@ export function createWithholdingTools(
             'Indica a qué impuesto pertenece la categoría; nunca se asume IVA.',
           );
         }
-        if (!isTaxCalcType(args.type)) {
+        if (args.type === TaxType.FIXED) {
+          return writeToolError(FIXED_TAX_MESSAGE, FIXED_TAX_HINT);
+        }
+        if (args.type !== TaxType.PERCENTAGE) {
           return writeToolError(
-            'type es obligatorio: percentage o fixed.',
+            'type es obligatorio: percentage.',
             'Indica el método de cálculo de la categoría.',
           );
         }
@@ -1665,7 +1735,7 @@ export function createWithholdingTools(
           });
         } catch (error) {
           return writeToolError(
-            `No se pudo crear la categoría: ${describeReadError(error)}`,
+            `No se pudo crear la categoría: ${toolErrorMessage(error)}`,
             'Verifica que no exista otra categoría con el mismo nombre.',
           );
         }
@@ -1673,10 +1743,9 @@ export function createWithholdingTools(
           category_id: created?.id ?? null,
           name: created?.name ?? null,
           tax_type: created?.tax_type ?? null,
-          rates: (created?.tax_rates ?? []).map((rate: any) => ({
-            id: rate.id ?? null,
-            rate: toNumberOrNull(rate.rate),
-          })),
+          // La tarifa sale de lo releído: si la categoría ya existía, `created`
+          // trae todavía la tarifa anterior.
+          ...(await readSavedCategory(created?.id)),
         });
       },
     },
@@ -1687,7 +1756,7 @@ export function createWithholdingTools(
       version: '1',
       domain: 'withholding',
       description:
-        'Actualiza una categoría de «Impuestos de venta» existente (nombre, descripción, método, tasa en porcentaje 0-100 o clasificación fiscal iva/inc; nunca a retención ni ICA). Solo viajan los campos enviados; cambiar el tax_type re-rutea el impuesto a otra cuenta PUC y otra declaración. Lee primero list_tax_categories (F-47). Requiere category_id.',
+        'Cambia un impuesto de venta existente: nombre, descripción, tarifa o clasificación (solo iva o inc; nunca retención ni ICA). Úsala para «cambia la tarifa de este impuesto». No la uses para crear uno nuevo (create_tax_category) ni para retenciones (Contabilidad → Retenciones y declaraciones). Requiere category_id (míralo en list_tax_categories) y que los impuestos no los administre la organización. Solo cambia lo que envíes; cambiar tax_type mueve el impuesto a otra cuenta contable y otra declaración. Devuelve id, nombre y clasificación.',
       parameters: {
         type: 'object',
         properties: {
@@ -1697,14 +1766,10 @@ export function createWithholdingTools(
           },
           name: { type: 'string', description: 'Nuevo nombre.' },
           description: { type: 'string', description: 'Nueva descripción.' },
-          type: {
-            type: 'string',
-            enum: ['percentage', 'fixed'],
-            description: 'Nuevo método de cálculo.',
-          },
           rate: {
             type: 'number',
-            description: 'Nueva tasa en PORCENTAJE 0-100.',
+            description:
+              'Nueva tasa en PORCENTAJE 0-100. El valor fijo en pesos no está disponible: si lo piden, dilo y no lo conviertas en porcentaje.',
           },
           tax_type: {
             type: 'string',
@@ -1712,9 +1777,15 @@ export function createWithholdingTools(
             description:
               'Nueva clasificación fiscal de venta (re-rutea PUC y declaración). Solo acepta iva o inc; las retenciones (retefuente, reteIVA, reteICA) y el ICA se configuran en Contabilidad → Retenciones y declaraciones.',
           },
-          is_inclusive: { type: 'boolean' },
-          is_compound: { type: 'boolean' },
-          sort_order: { type: 'number' },
+          is_inclusive: {
+            type: 'boolean',
+            description: 'Si el impuesto va incluido en el precio.',
+          },
+          is_compound: {
+            type: 'boolean',
+            description: 'Si se calcula sobre otros impuestos.',
+          },
+          sort_order: { type: 'number', description: 'Orden de aplicación.' },
         },
         required: ['category_id'],
       },
@@ -1729,7 +1800,7 @@ export function createWithholdingTools(
             target: 'Actualizar categoría de impuesto',
             changes: [],
             message:
-              'category_id inválido: debe ser un entero positivo. Obtén el id con list_tax_categories (F-47).',
+              'category_id inválido: debe ser un entero positivo. Obtén el id con list_tax_categories.',
           };
         }
         // Defense in depth: the registry validates args against the schema
@@ -1751,19 +1822,20 @@ export function createWithholdingTools(
             message: 'tax_type inválido: usa iva o inc.',
           };
         }
-        if (args.type !== undefined && args.type !== null && !isTaxCalcType(args.type)) {
+        // `type` ya no se ofrece, pero si llega «fixed» no se ignora: la tasa
+        // que lo acompaña se guardaría como porcentaje.
+        if (args.type === TaxType.FIXED) {
           return {
             status: 'error',
             target: 'Actualizar categoría de impuesto',
             changes: [],
-            message: 'type inválido: usa percentage o fixed.',
+            message: `${FIXED_TAX_MESSAGE} ${FIXED_TAX_HINT}`,
           };
         }
         const patch: Record<string, unknown> = {};
         for (const field of [
           'name',
           'description',
-          'type',
           'rate',
           'tax_type',
           'is_inclusive',
@@ -1800,13 +1872,12 @@ export function createWithholdingTools(
             status: 'error',
             target: 'Actualizar categoría de impuesto',
             changes: [],
-            message: `No se pudo leer la categoría ${categoryId}: ${describeReadError(error)}. Obtén el id con list_tax_categories (F-47).`,
+            message: `No se pudo leer la categoría ${categoryId}: ${toolErrorMessage(error)}. Obtén el id con list_tax_categories.`,
           };
         }
         const labels: Record<string, string> = {
           name: 'Nombre',
           description: 'Descripción',
-          type: 'Método de cálculo',
           rate: 'Tasa (%)',
           tax_type: 'Clasificación fiscal',
           is_inclusive: 'Incluido en precio',
@@ -1842,7 +1913,7 @@ export function createWithholdingTools(
         if (!categoryId) {
           return writeToolError(
             'category_id inválido: debe ser un entero positivo.',
-            'Obtén el id con list_tax_categories (F-47).',
+            'Obtén el id con list_tax_categories.',
           );
         }
         // Defense in depth: the registry validates args against the schema
@@ -1860,17 +1931,13 @@ export function createWithholdingTools(
             'Revisa la clasificación fiscal a asignar.',
           );
         }
-        if (args.type !== undefined && args.type !== null && !isTaxCalcType(args.type)) {
-          return writeToolError(
-            'type inválido: usa percentage o fixed.',
-            'Revisa el método de cálculo a asignar.',
-          );
+        if (args.type === TaxType.FIXED) {
+          return writeToolError(FIXED_TAX_MESSAGE, FIXED_TAX_HINT);
         }
         const patch: Record<string, unknown> = {};
         for (const field of [
           'name',
           'description',
-          'type',
           'rate',
           'tax_type',
           'is_inclusive',
@@ -1898,8 +1965,8 @@ export function createWithholdingTools(
           await taxesService.findOne(categoryId, null);
         } catch (error) {
           return writeToolError(
-            `No se pudo leer la categoría ${categoryId}: ${describeReadError(error)}`,
-            'Obtén el id con list_tax_categories (F-47).',
+            `No se pudo leer la categoría ${categoryId}: ${toolErrorMessage(error)}`,
+            'Obtén el id con list_tax_categories.',
           );
         }
         let updated: any;
@@ -1911,14 +1978,15 @@ export function createWithholdingTools(
           );
         } catch (error) {
           return writeToolError(
-            `No se pudo actualizar la categoría ${categoryId}: ${describeReadError(error)}`,
-            'Revisa los campos con list_tax_categories (F-47).',
+            `No se pudo actualizar la categoría ${categoryId}: ${toolErrorMessage(error)}`,
+            'Revisa los campos con list_tax_categories.',
           );
         }
         return JSON.stringify({
           category_id: updated?.id ?? categoryId,
           name: updated?.name ?? null,
           tax_type: updated?.tax_type ?? null,
+          ...(await readSavedCategory(categoryId)),
         });
       },
     },

@@ -1,4 +1,6 @@
-import * as AdmZip from 'adm-zip';
+// `import * as` no sirve aquí: la imagen de Docker compila con swc, que lo vuelve
+// un objeto y `new AdmZip()` falla (todo .xlsx saldría «dañado»).
+import AdmZip = require('adm-zip');
 import { promisify } from 'util';
 import { constants, inflateRaw, inflateRawSync } from 'zlib';
 

@@ -7,8 +7,8 @@ import { buildReportFilename } from '../../../../common/reports/report-response.
 import type { ReportColumn } from '../../../../common/reports/report-column.types';
 import {
   DEFAULT_STORE_TIMEZONE,
+  localInstantFilter,
   resolveStoreTimezone,
-  zonedWallClockToUtc,
 } from '../../../../common/utils/store-timezone.util';
 import { AI_WRITE_BATCH_STEP_UNDONE } from './write-batch-compensation.service';
 import {
@@ -52,8 +52,9 @@ const SCOPE_LABELS: Record<string, string> = {
   ORGANIZATION: 'La organización',
 };
 
-function isDateOnly(value: string | undefined): value is string {
-  return !!value && /^\d{4}-\d{2}-\d{2}$/.test(value);
+/** «2026-12-01 08:30»: the filter end as the person picked it. */
+function readableEnd(value: string | undefined): string {
+  return value ? value.replace('T', ' ') : 'Sin límite';
 }
 
 function formatValue(value: unknown): string {
@@ -97,13 +98,7 @@ export class VexFiscalLogService {
    * the store filter is explicit and always present.
    */
   private where(storeId: number, filters: VexFiscalLogFilters, tz: string) {
-    const created_at: Record<string, Date> = {};
-    if (isDateOnly(filters.date_from))
-      created_at.gte = zonedDayStart(filters.date_from, tz);
-    if (isDateOnly(filters.date_to)) {
-      const end = zonedDayStart(filters.date_to, tz);
-      created_at.lt = new Date(end.getTime() + 24 * 60 * 60 * 1000);
-    }
+    const created_at = localInstantFilter(filters.date_from, filters.date_to, tz);
     return {
       store_id: storeId,
       OR: [
@@ -121,7 +116,7 @@ export class VexFiscalLogService {
         ? { metadata: { path: ['module'], equals: filters.module } }
         : {}),
       ...(filters.user_id ? { user_id: filters.user_id } : {}),
-      ...(Object.keys(created_at).length ? { created_at } : {}),
+      ...(created_at ? { created_at } : {}),
     };
   }
 
@@ -234,8 +229,8 @@ export class VexFiscalLogService {
               value: filters.module ? fiscalModuleLabel(filters.module) : 'Todos',
             },
             { filter: 'Usuario', value: userLabel },
-            { filter: 'Desde', value: isDateOnly(filters.date_from) ? filters.date_from : 'Sin límite' },
-            { filter: 'Hasta', value: isDateOnly(filters.date_to) ? filters.date_to : 'Sin límite' },
+            { filter: 'Desde', value: readableEnd(filters.date_from) },
+            { filter: 'Hasta', value: readableEnd(filters.date_to) },
             { filter: 'Zona horaria', value: tz },
             { filter: 'Filas', value: String(items.length) },
             ...(truncated
@@ -289,10 +284,4 @@ export class VexFiscalLogService {
 function personName(user: { first_name?: string; last_name?: string } | null | undefined): string {
   const name = [user?.first_name, user?.last_name].filter(Boolean).join(' ').trim();
   return name || 'Usuario';
-}
-
-/** UTC instant of 00:00 of `day` in `tz` (store business day). */
-function zonedDayStart(day: string, tz: string): Date {
-  const [y, m, d] = day.split('-').map(Number);
-  return zonedWallClockToUtc(y, m, d, 0, 0, 0, 0, tz);
 }

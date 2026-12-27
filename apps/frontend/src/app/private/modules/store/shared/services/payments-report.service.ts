@@ -37,7 +37,7 @@ export class PaymentsReportService {
   }
 
   /**
-   * - `date_preset` se envía siempre; `date_from/date_to` solo con `custom`.
+   * - `date_preset` se envía siempre; `date_from/date_to` solo con `custom` y `day`.
    * - Arrays -> CSV (`a,b`); vacíos, `null`, `undefined` y '' se omiten.
    */
   private buildParams(query: PaymentsReportQuery): HttpParams {
@@ -50,7 +50,7 @@ export class PaymentsReportService {
     if (query.date_preset) {
       set('date_preset', query.date_preset);
     }
-    if (!query.date_preset || query.date_preset === 'custom') {
+    if (!query.date_preset || query.date_preset === 'custom' || query.date_preset === 'day') {
       if (query.date_from && query.date_to) {
         set('date_from', query.date_from);
         set('date_to', query.date_to);

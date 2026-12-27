@@ -32,6 +32,8 @@ export class OrgMovementsController {
       result.meta.page,
       result.meta.limit,
       'Movimientos obtenidos exitosamente',
+      undefined,
+      { by_type: result.meta.by_type },
     );
   }
 

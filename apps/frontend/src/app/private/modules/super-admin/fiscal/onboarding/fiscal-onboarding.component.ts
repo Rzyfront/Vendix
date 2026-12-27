@@ -34,6 +34,7 @@ import {
   FiscalOnboardingState,
   FiscalOnboardingSummary,
 } from './fiscal-onboarding.interface';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /** Age buckets of the onboarding, in days since it started. */
 const AGE_BUCKETS: Record<string, { min_days?: number; max_days?: number }> = {
@@ -195,7 +196,7 @@ export class FiscalOnboardingComponent implements OnInit {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly pageSize = PAGE_SIZE;
+  readonly pageSize = initialPageSize(PAGE_SIZE);
 
   readonly rows = signal<FiscalOnboardingRow[]>([]);
   readonly summary = signal<FiscalOnboardingSummary | null>(null);
@@ -498,7 +499,7 @@ export class FiscalOnboardingComponent implements OnInit {
     const upgrade = pick('upgrade_opportunity');
     return {
       page: this.page(),
-      limit: PAGE_SIZE,
+      limit: this.pageSize,
       search: this.search() || undefined,
       state: pick('state') as FiscalOnboardingState | undefined,
       plan: pick('plan'),

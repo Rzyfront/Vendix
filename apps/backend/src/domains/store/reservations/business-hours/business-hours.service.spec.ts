@@ -38,9 +38,12 @@ describe('BusinessHoursService', () => {
         update: jest.fn().mockResolvedValue({}),
         create: jest.fn().mockResolvedValue({}),
       },
+      $queryRaw: jest.fn(),
       $transaction: jest.fn(async (cb: any) => {
         // Eagerly evaluate the callback with a passthrough tx.
         const tx = {
+          $queryRaw: prisma.$queryRaw,
+          store_settings: prisma.store_settings,
           store_business_hours: {
             deleteMany: prisma.store_business_hours.deleteMany,
             createMany: prisma.store_business_hours.createMany,
@@ -145,6 +148,18 @@ describe('BusinessHoursService', () => {
     expect(pos.schedule_mode).toBe('continuous');
     expect(prisma.store_business_hours.createMany).not.toHaveBeenCalled();
     expect(prisma.store_business_hours.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('upsertAll keeps the accounting entry another person switched off meanwhile', async () => {
+    const { service, prisma } = buildService();
+    // Lo que se lee sin el candado ya es viejo.
+    prisma.store_settings.findUnique.mockImplementation(async () => ({
+      settings: { pos: {}, module_flows: { accounting: { payroll: prisma.$queryRaw.mock.calls.length === 0 } } },
+    }));
+    await service.upsertAll(1, { items: [{ day_of_week: 1, start_time: '08:00', end_time: '18:00', is_active: true }] } as any);
+    const { settings } = prisma.store_settings.update.mock.calls[0][0].data;
+    expect(settings.module_flows.accounting.payroll).toBe(false);
+    expect(settings.pos.business_hours.monday).toMatchObject({ open: '08:00', close: '18:00' });
   });
 
   it('upsertAll copies the legacy table days first so a store without POS hours loses none', async () => {
