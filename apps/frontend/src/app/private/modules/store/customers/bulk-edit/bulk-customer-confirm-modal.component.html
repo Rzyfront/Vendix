@@ -47,28 +47,30 @@
       <div class="grid grid-cols-2 gap-2 md:grid-cols-4">
         <div class="rounded-xl border border-border bg-surface px-3 py-2">
           <p class="text-[10px] font-semibold uppercase text-text-secondary">
-            Clientes
+            Sin cambio
           </p>
           <p class="text-lg font-bold text-text-primary">
-            {{ previewResult()!.total }}
+            {{ unchangedCount() }}
           </p>
         </div>
         <div class="rounded-xl border border-border bg-green-50 px-3 py-2">
           <p class="text-[10px] font-semibold uppercase text-green-700">
-            Se aplicarán
+            Cambian
           </p>
-          <p class="text-lg font-bold text-green-700">{{ previewResult()!.ok }}</p>
+          <p class="text-lg font-bold text-green-700">{{ changingCount() }}</p>
         </div>
         <div class="rounded-xl border border-border bg-amber-50 px-3 py-2">
           <p class="text-[10px] font-semibold uppercase text-amber-700">
             Con avisos
           </p>
           <p class="text-lg font-bold text-amber-700">
-            {{ previewResult()!.warnings }}
+            {{ warnedCount() }}
           </p>
         </div>
         <div class="rounded-xl border border-border bg-red-50 px-3 py-2">
-          <p class="text-[10px] font-semibold uppercase text-error">Fallarán</p>
+          <p class="text-[10px] font-semibold uppercase text-error">
+            No se pueden
+          </p>
           <p class="text-lg font-bold text-error">
             {{ previewResult()!.errors }}
           </p>
@@ -86,18 +88,32 @@
         </app-alert-banner>
       }
 
-      @if (applicableCount() === 0) {
+      @if (previewResult()!.deactivate_with_balance_count > 0) {
+        <app-alert-banner variant="warning" icon="alert-triangle">
+          {{ previewResult()!.deactivate_with_balance_count }}
+          {{
+            previewResult()!.deactivate_with_balance_count === 1
+              ? 'cliente que vas a desactivar debe dinero o tiene saldo a favor'
+              : 'clientes que vas a desactivar deben dinero o tienen saldo a favor'
+          }}. Abajo dice cuál es cada caso.
+        </app-alert-banner>
+      }
+
+      @if (changingCount() === 0) {
         <app-alert-banner variant="danger" icon="alert-triangle">
-          Ninguno de los clientes seleccionados admite estos cambios. Corrige los
-          motivos de abajo o cambia la selección: confirmar ahora solo produciría
-          fallos.
+          @if (unchangedCount() === previewResult()!.total) {
+            Los clientes seleccionados ya tienen estos valores: no hay nada que
+            cambiar.
+          } @else {
+            No hay clientes para cambiar. Revisa los motivos de abajo o cambia
+            la selección.
+          }
         </app-alert-banner>
       } @else if (previewResult()!.errors > 0) {
         <app-alert-banner variant="warning" icon="alert-triangle">
           {{ previewResult()!.errors }} de {{ previewResult()!.total }} clientes
-          no se van a poder editar. Al confirmar, los otros
-          {{ applicableCount() }} sí se editan: la operación es parcial a
-          propósito.
+          no se van a poder editar. Al confirmar,
+          {{ changingCount() }} sí cambian. Abajo está el motivo de cada uno.
         </app-alert-banner>
       }
 
@@ -140,7 +156,7 @@
                     "
                     [size]="11"
                   />
-                  {{ statusLabel(item.status) }}
+                  {{ statusLabel(item) }}
                 </span>
               </div>
 
@@ -292,8 +308,8 @@
         (clicked)="onConfirm()"
       >
         <app-icon slot="icon" name="check" [size]="14" />
-        Aplicar a {{ applicableCount() }}
-        {{ applicableCount() === 1 ? 'cliente' : 'clientes' }}
+        Aplicar a {{ changingCount() }}
+        {{ changingCount() === 1 ? 'cliente' : 'clientes' }}
       </app-button>
     }
 

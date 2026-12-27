@@ -87,6 +87,8 @@
 **/crm/pages/crm-main-page/crm-main-page.component.spec.ts
 **/crm/segments/segment-members-modal.component.spec.ts
 **/customer-holder-completion-modal/holder-issue.model.spec.ts
+**/customers/bulk-edit/bulk-customer-filters.spec.ts
+**/customers/bulk-edit/bulk-editable-customer-fields.constant.spec.ts
 **/customers/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
 **/customers/components/customer-list/crm-filters.util.spec.ts
 **/customers/components/customer-list/customer-list.component.spec.ts

@@ -21,7 +21,6 @@ import { AdminReviewsService } from './customers/reviews/services/reviews.servic
 import { OrderReviewsListComponent } from './customers/reviews/components/order-reviews-list/order-reviews-list.component';
 import { CustomersBulkEditPageComponent } from './customers/bulk-edit/customers-bulk-edit-page.component';
 import { CustomersBulkEditService } from './customers/bulk-edit/customers-bulk-edit.service';
-import { CrmService } from './customers/crm/shared/crm.service';
 import { CustomersService } from './customers/services/customers.service';
 import { SuppliersService } from './inventory/services';
 import { SuppliersComponent } from './inventory/suppliers/suppliers.component';
@@ -368,9 +367,10 @@ describe('«Volver» conserva los filtros de la lista (QUI-1372)', () => {
       component: CustomersBulkEditPageComponent,
       back: (page: CustomersBulkEditPageComponent) => page.onHeaderAction('back'),
       services: [
-        [CustomersBulkEditService, { getPage: () => EMPTY }],
-        [CustomersService, { getFilterOptions: () => EMPTY }],
-        [CrmService, { tags: () => EMPTY }],
+        [
+          CustomersBulkEditService,
+          { getPage: () => EMPTY, getOptions: () => EMPTY },
+        ],
         [PriceTiersService, { list: () => EMPTY }],
       ],
     },

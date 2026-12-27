@@ -21,7 +21,8 @@
  * ## `warning` no significa «no se aplicará»
  *
  * Significa que se aplicará CON una consecuencia que debe conocer: sobrescribir
- * otra tarifa, o vaciar nombre y apellido al marcar persona jurídica.
+ * otra tarifa, vaciar nombre y apellido al marcar persona jurídica, o desactivar
+ * a quien debe o tiene saldo a favor.
  *
  * ## Por qué el preview vive aquí y no en la página
  *
@@ -57,7 +58,9 @@ import {
 import { getTaxRegimeLabel } from '../../../../../shared/constants/tax-regime.constants';
 import { getFiscalResponsibilityLabel } from '../../../../../shared/constants/fiscal-responsibilities.constants';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS } from '../crm/shared/crm.utils';
 import {
+  CUSTOMER_STATE_LABELS,
   findBulkCustomerField,
   PERSON_TYPE_OPTIONS,
 } from './bulk-editable-customer-fields.constant';
@@ -80,6 +83,31 @@ export type BulkCustomerConfirmStage =
   | 'preview-failed'
   | 'applying'
   | 'done';
+
+/** Campos del diff que no se llaman igual que el cambio que los produce. */
+const DIFF_FIELD_LABELS: Record<string, string> = {
+  tags: 'Etiquetas',
+  segments: 'Segmentos',
+  contact_consent: 'Permiso para comunicarnos',
+  smart_ads_consent: 'Publicidad inteligente',
+};
+
+/** Cómo se lee «vacío» en cada campo. */
+const EMPTY_VALUE_LABELS: Record<string, string> = {
+  price_tier_id: 'Sin tarifa',
+  source: 'Sin canal',
+  owner_user_id: 'Sin asignar',
+  person_type: 'Sin definir',
+  tax_regime: 'Sin definir',
+};
+
+/** Etiquetas de los valores con código. */
+const VALUE_LABELS: Record<string, Record<string, string>> = {
+  state: CUSTOMER_STATE_LABELS,
+  source: CRM_SOURCE_LABELS,
+  contact_consent: { ...CRM_CONSENT_LABELS, mixed: 'Distinto por canal' },
+  smart_ads_consent: CRM_CONSENT_LABELS,
+};
 
 @Component({
   selector: 'app-bulk-customer-confirm-modal',
@@ -120,14 +148,29 @@ export class BulkCustomerConfirmModalComponent {
     return Math.round((progress.doneIds / progress.totalIds) * 100);
   });
 
-  /** Clientes que el backend SÍ va a intentar escribir. */
-  readonly applicableCount = computed<number>(() => {
-    const preview = this.previewResult();
-    return preview ? preview.ok + preview.warnings : 0;
-  });
+  /** Clientes que de verdad cambian. */
+  readonly changingCount = computed<number>(
+    () => this.previewItems().filter((item) => this.changesItem(item)).length,
+  );
+
+  /** Ya tenían esos valores: no se tocan. */
+  readonly unchangedCount = computed<number>(
+    () =>
+      this.previewItems().filter(
+        (item) => item.status !== 'error' && !this.changesItem(item),
+      ).length,
+  );
+
+  /** De los que cambian, cuántos llevan aviso. */
+  readonly warnedCount = computed<number>(
+    () =>
+      this.previewItems().filter(
+        (item) => item.status === 'warning' && this.changesItem(item),
+      ).length,
+  );
 
   readonly canConfirm = computed<boolean>(
-    () => this.stage() === 'ready' && this.applicableCount() > 0,
+    () => this.stage() === 'ready' && this.changingCount() > 0,
   );
 
   /** Items ordenados: primero los errores, para que no pasen desapercibidos. */
@@ -198,32 +241,30 @@ export class BulkCustomerConfirmModalComponent {
 
   /** Etiqueta humana de un campo del contrato, tomada del registro. */
   describeField(key: string): string {
-    if (key === 'tags') return 'Etiquetas';
-    return findBulkCustomerField(key)?.label ?? key;
+    return DIFF_FIELD_LABELS[key] ?? findBulkCustomerField(key)?.label ?? key;
   }
 
-  statusLabel(status: BulkCustomerItemStatus): string {
-    switch (status) {
-      case 'ok':
-        return 'Se aplicará';
-      case 'warning':
-        return 'Se aplicará con avisos';
-      default:
-        return 'No se aplicará';
-    }
+  statusLabel(item: BulkCustomerPreviewItem): string {
+    if (item.status === 'error') return 'No se puede';
+    if (!this.changesItem(item)) return 'Sin cambio';
+    return item.status === 'warning' ? 'Cambia, con aviso' : 'Cambia';
+  }
+
+  private changesItem(item: BulkCustomerPreviewItem): boolean {
+    return item.status !== 'error' && item.changes.length > 0;
   }
 
   /** Texto de un valor del diff, según el campo al que pertenece. */
   formatValue(field: string, value: unknown): string {
     if (value === null || value === undefined || value === '') {
-      return field === 'price_tier_id' ? 'Sin tarifa' : '—';
+      return EMPTY_VALUE_LABELS[field] ?? '—';
     }
     if (typeof value === 'boolean') {
       return value ? 'Sí' : 'No';
     }
     if (Array.isArray(value)) {
       if (value.length === 0) {
-        return field === 'tags' ? 'Ninguna' : 'Ninguna';
+        return field === 'segments' ? 'Ninguno' : 'Ninguna';
       }
       return value
         .map((entry) => this.describeArrayEntry(field, entry))
@@ -244,7 +285,7 @@ export class BulkCustomerConfirmModalComponent {
         return tier?.label ?? `Tarifa #${value}`;
       }
       default:
-        return String(value);
+        return VALUE_LABELS[field]?.[String(value)] ?? String(value);
     }
   }
 

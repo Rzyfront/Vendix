@@ -35,6 +35,8 @@ import {
   type MultiSelectorOption,
   type SelectorOption,
 } from '../../../../../shared/components/index';
+import { MARKETING_CONSENT_COPY } from '../../../../../shared/constants/marketing-consent.constants';
+import { MAX_CONSENT_ORIGIN_LENGTH } from './bulk-edit-customers.interface';
 import type { BulkCustomerField } from './bulk-editable-customer-fields.constant';
 
 @Component({
@@ -120,6 +122,46 @@ import type { BulkCustomerField } from './bulk-editable-customer-fields.constant
                 placeholder="Selecciona una o varias"
                 size="sm"
               />
+              @if (field().hint) {
+                <p class="mt-1.5 text-[10px] leading-tight text-text-secondary">
+                  {{ field().hint }}
+                </p>
+              }
+            }
+
+            @case ('owner') {
+              <app-selector
+                [formControlName]="field().key"
+                [options]="options()"
+                [searchable]="true"
+                placeholder="Elige a la persona"
+                size="sm"
+              />
+            }
+
+            @case ('consent') {
+              <div class="flex flex-col gap-3" [formGroupName]="field().key">
+                <app-input-buttons
+                  formControlName="contact"
+                  [label]="consentCopy.contact.label"
+                  [helperText]="consentCopy.contact.staffDescription"
+                  [options]="consentOptions"
+                />
+                <app-input-buttons
+                  formControlName="smart_ads"
+                  [label]="consentCopy.smartAds.label"
+                  [helperText]="consentCopy.smartAds.staffDescription"
+                  [options]="consentOptions"
+                />
+                <app-input
+                  formControlName="origin"
+                  size="sm"
+                  label="¿De dónde salió la autorización?"
+                  placeholder="Ej.: firmaron la planilla de la feria del 12 de diciembre"
+                  helperText="Obligatorio para registrar un permiso. Retirarlo no lo necesita."
+                  [maxlength]="maxOriginLength"
+                />
+              </div>
             }
 
             @case ('tag-action') {
@@ -131,12 +173,11 @@ import type { BulkCustomerField } from './bulk-editable-customer-fields.constant
                 <app-multi-selector
                   formControlName="ids"
                   [options]="multiOptions()"
-                  placeholder="Etiquetas a aplicar"
+                  [placeholder]="field().placeholder ?? ''"
                   size="sm"
                 />
                 <p class="text-[10px] leading-tight text-text-secondary">
-                  Añadir no quita nada y quitar no añade nada: cada cliente
-                  conserva sus otras etiquetas.
+                  {{ field().hint }}
                 </p>
               </div>
             }
@@ -147,6 +188,7 @@ import type { BulkCustomerField } from './bulk-editable-customer-fields.constant
                 size="sm"
                 [maxlength]="field().maxLength ?? null"
                 placeholder="Nuevo valor"
+                helperText="Si lo dejas vacío, se borra en todos los seleccionados."
               />
             }
           }
@@ -168,6 +210,14 @@ export class BulkCustomerFieldControlComponent {
   readonly tagModeOptions: InputButtonOption[] = [
     { value: 'add', label: 'Añadir' },
     { value: 'remove', label: 'Quitar' },
+  ];
+
+  readonly consentCopy = MARKETING_CONSENT_COPY;
+  readonly maxOriginLength = MAX_CONSENT_ORIGIN_LENGTH;
+  readonly consentOptions: InputButtonOption[] = [
+    { value: 'keep', label: 'No cambiar' },
+    { value: 'grant', label: 'Autoriza' },
+    { value: 'revoke', label: 'Retirar' },
   ];
 
   /**
