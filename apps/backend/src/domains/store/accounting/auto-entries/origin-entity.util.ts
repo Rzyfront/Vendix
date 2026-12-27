@@ -664,7 +664,14 @@ export async function walletSpendByBook(
   params: {
     organization_id: number;
     store_id: number;
-    usage: { payment_id: number } | { wallet_id: number; amount: number };
+    usage:
+      | { payment_id: number }
+      | {
+          wallet_id: number;
+          amount: number;
+          /** Sin él se toma el último uso de ese valor. */
+          wallet_transaction_id?: number;
+        };
   },
 ): Promise<{
   wallet_transaction_id: number;
@@ -687,7 +694,11 @@ export async function walletSpendByBook(
       wallet: { store_id, organization_id },
       ...('payment_id' in usage
         ? { reference_type: 'payment', reference_id: usage.payment_id }
-        : { wallet_id: usage.wallet_id, amount: usage.amount }),
+        : {
+            wallet_id: usage.wallet_id,
+            amount: usage.amount,
+            ...(usage.wallet_transaction_id != null && { id: usage.wallet_transaction_id }),
+          }),
     },
     orderBy: { id: 'desc' },
     select: { id: true, wallet_id: true, amount: true, created_at: true },

@@ -1163,7 +1163,6 @@ export class FiscalProductionReadinessService {
   async collectIssuerReadiness(
     requested: ResolveConfigParams,
   ): Promise<EmitReadinessFinding[]> {
-    const params = await this.withCurrentEntity(requested);
     const findings: EmitReadinessFinding[] = [];
     const push = (error: unknown): void => {
       const finding = exceptionToFinding(error);
@@ -1171,16 +1170,27 @@ export class FiscalProductionReadinessService {
       findings.push(finding);
     };
 
-    const issuer_entity = startRead(() => this.loadIssuerEntity(params));
+    const requested_entity = startRead(() => this.loadIssuerEntity(requested));
     let config: Awaited<
       ReturnType<FiscalProductionReadinessService['resolveOwnSoftwareConfig']>
     >;
     try {
-      config = await this.resolveOwnSoftwareConfig(params);
+      // Con la entidad del documento: es ella quien decide si sirve la de la
+      // organización o, si no está habilitada, la de la tienda (QUI-1451).
+      config = await this.resolveOwnSoftwareConfig(requested);
     } catch (error) {
       if (this.isProductionRuntime()) push(error);
       return findings;
     }
+    // El emisor es el dueño de la configuración que va a firmar.
+    const params = {
+      ...requested,
+      accounting_entity_id: config.accounting_entity_id ?? requested.accounting_entity_id,
+    };
+    const issuer_entity =
+      params.accounting_entity_id === requested.accounting_entity_id
+        ? requested_entity
+        : this.loadIssuerEntity(params);
 
     // En producción `resolveOwnSoftwareConfig` ya corrió `assertProductionReady`.
     // Fuera de ella sólo se juzga el certificado, que firma igual.

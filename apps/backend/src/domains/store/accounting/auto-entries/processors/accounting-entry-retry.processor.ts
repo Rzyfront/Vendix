@@ -211,6 +211,8 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           if (posted && payload.expense_kind === 'vendor_support_document') {
             await this.auto_entry_service.settleSupportDocumentEntry(payload);
           }
+          // QUI-1451: el saldo que usó este documento puede estar en otro libro.
+          if (posted) await this.auto_entry_service.carryAfterRetry(payload, posted);
           return posted;
         },
       );

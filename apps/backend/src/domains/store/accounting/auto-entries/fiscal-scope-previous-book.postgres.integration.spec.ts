@@ -10,6 +10,8 @@ import {
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { AutoEntryService } from './auto-entry.service';
+import { AccountingEntryRetryProcessor } from './processors/accounting-entry-retry.processor';
+import { PayrollFlowService } from '../../payroll/payroll-runs/payroll-flow.service';
 
 /**
  * QUI-1451 — Como dueño que pasó sus tiendas a una sola empresa, quiero que lo
@@ -608,24 +610,267 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
     };
   }
 
-  describe.each(SENSES)('prestaciones de un empleado, %s', (_name, back) => {
-    async function employee(shop: Company) {
-      const person = await db.employees.create({
+  async function employee(shop: Company) {
+    const person = await db.employees.create({
+      data: {
+        organization_id: shop.organization_id,
+        employee_code: `E-${++sequence}`,
+        first_name: 'Eva',
+        last_name: 'Prueba',
+        document_type: 'CC',
+        document_number: String(1000 + sequence),
+        hire_date: new Date('2026-01-01'),
+        contract_type: 'indefinite',
+        base_salary: 2_000_000,
+        employee_stores: { create: { store_id: shop.store_id, is_primary: true } },
+      },
+    });
+    return person.id;
+  }
+  /** «Reintentar» en la bandeja de pendientes, por el camino real. */
+  async function retry(shop: Company, source_type: string) {
+    const row = await db.accounting_entry_failures.findFirstOrThrow({
+      where: { organization_id: shop.organization_id, source_type, resolved_at: null },
+    });
+    await new AccountingEntryRetryProcessor(service, failures, {} as any, {} as any).process({
+      data: { failure_id: row.id },
+    } as any);
+  }
+  /** El próximo asiento de ese tipo falla una vez y queda en la bandeja. */
+  function failOnce(source_type: string) {
+    const real = service.postAutoEntry.bind(service);
+    const spy = jest.spyOn(service, 'postAutoEntry').mockImplementation(async (event, ...rest) => {
+      if (event.source_type !== source_type) return real(event, ...rest);
+      spy.mockRestore();
+      throw new Error('fallo de prueba');
+    });
+  }
+
+  describe.each(SENSES)('anticipos a empleados, %s', (_name, back) => {
+    const EMPLOYEE_ADVANCE = '133015';
+    async function advances(shop: Company) {
+      const employee_id = await employee(shop);
+      const event = (advance: { id: number; advance_number: string }, amount: number) => ({
+        advance_id: advance.id,
+        advance_number: advance.advance_number,
+        organization_id: shop.organization_id,
+        store_id: shop.store_id,
+        amount,
+        employee: { id: employee_id, name: 'Eva Prueba' },
+      });
+      const create = (amount: number) =>
+        db.employee_advances.create({
+          data: {
+            organization_id: shop.organization_id,
+            employee_id,
+            advance_number: `ADV-${++sequence}`,
+            amount_requested: amount,
+            amount_approved: amount,
+            amount_pending: amount,
+            status: 'approved',
+            advance_date: new Date(),
+          },
+        });
+      const post = <T>(fn: () => Promise<T>) => as(shop, fn, shop.store_id);
+      const deliver = async (amount: number) => {
+        const advance = await create(amount);
+        await post(() =>
+          service.onEmployeeAdvanceDelivered({ ...event(advance, amount), payment_source: 'cash' }),
+        );
+        return advance;
+      };
+      /** Nómina aprobada que descuenta cada anticipo. */
+      const payroll = async (
+        accounting_entity_id: number,
+        discounts: Array<[{ id: number }, number]>,
+        store_id: number | null = shop.store_id,
+      ) => {
+        const discount = discounts.reduce((sum, [, amount]) => sum + amount, 0);
+        const payroll_run = await db.payroll_runs.create({
+          data: {
+            organization_id: shop.organization_id,
+            store_id,
+            accounting_entity_id,
+            payroll_number: `NOM-${run}-${++sequence}`,
+            status: 'approved',
+            frequency: 'monthly',
+            period_start: new Date('2026-11-01'),
+            period_end: new Date('2026-11-30'),
+            payroll_items: {
+              create: {
+                employee_id,
+                accounting_entity_id,
+                base_salary: 2_000_000,
+                worked_days: 30,
+                earnings: { total: 2_000_000 },
+                deductions: { advance_deduction: discount, total: discount },
+                total_earnings: 2_000_000,
+                total_deductions: discount,
+                net_pay: 2_000_000 - discount,
+                advance_payments: {
+                  create: discounts.map(([advance, amount]) => ({
+                    advance_id: advance.id,
+                    amount,
+                    payment_date: new Date(),
+                    payment_type: 'payroll_deduction',
+                  })),
+                },
+              },
+            },
+          },
+        });
+        const approve = () =>
+          post(() =>
+            service.onPayrollApproved({
+              payroll_run_id: payroll_run.id,
+              organization_id: shop.organization_id,
+              store_id: store_id ?? undefined,
+              accounting_entity_id,
+            }),
+          );
+        return { id: payroll_run.id, approve };
+      };
+      return { create, deliver, payroll, event, post };
+    }
+
+    it('la nómina siguiente lo descuenta y ningún libro queda con la deuda', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { deliver, payroll } = await advances(shop);
+      const from = await old_book();
+      const old_advance = await deliver(300_000);
+      const to = await switchMode();
+      const new_advance = await deliver(50_000);
+      expect(await balances(from, [EMPLOYEE_ADVANCE])).toEqual([300_000]);
+
+      // Una sola nómina con anticipos de los dos libros; repetir el aviso no duplica.
+      const first = await payroll(to, [[old_advance, 100_000], [new_advance, 50_000]]);
+      await first.approve();
+      await first.approve();
+      expect(await balances(from, [EMPLOYEE_ADVANCE, RECEIVABLE])).toEqual([200_000, 100_000]);
+      expect(await balances(to, [EMPLOYEE_ADVANCE, PAYABLE])).toEqual([0, -100_000]);
+
+      const second = await payroll(to, [[old_advance, 200_000]]);
+      await second.approve();
+      expect(await balances(from, [EMPLOYEE_ADVANCE, RECEIVABLE])).toEqual([0, 300_000]);
+      expect(await balances(to, [EMPLOYEE_ADVANCE, PAYABLE])).toEqual([0, -300_000]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it('si la causación falla, reintentarla desde la bandeja también traslada', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { deliver, payroll } = await advances(shop);
+      const from = await old_book();
+      const advance = await deliver(300_000);
+      const to = await switchMode();
+      const { approve } = await payroll(to, [[advance, 300_000]]);
+      failOnce('payroll.approved');
+      await expect(approve()).rejects.toThrow('fallo de prueba');
+      expect(await balances(from, [EMPLOYEE_ADVANCE])).toEqual([300_000]);
+
+      await retry(shop, 'payroll.approved');
+      expect(await balances(from, [EMPLOYEE_ADVANCE])).toEqual([0]);
+      expect(await balances(to, [EMPLOYEE_ADVANCE])).toEqual([0]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it('una entrega que esperaba en la bandeja cuadra con la nómina que ya la descontó', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { deliver, payroll, create, event, post } = await advances(shop);
+      const from = await old_book();
+      await deliver(1_000);
+      const advance = await create(300_000);
+      failOnce('employee_advance.delivered');
+      await expect(
+        post(() =>
+          service.onEmployeeAdvanceDelivered({ ...event(advance, 300_000), payment_source: 'cash' }),
+        ),
+      ).rejects.toThrow('fallo de prueba');
+      // Se causó antes del cambio; la entrega se asienta después, en el libro vigente.
+      await (await payroll(from, [[advance, 300_000]])).approve();
+      const to = await switchMode();
+      await retry(shop, 'employee_advance.delivered');
+      expect(await balances(from, [EMPLOYEE_ADVANCE])).toEqual([1_000]);
+      expect(await balances(to, [EMPLOYEE_ADVANCE])).toEqual([0]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it('revertir la aprobación devuelve la deuda al libro de la entrega', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { deliver, payroll, post } = await advances(shop);
+      const from = await old_book();
+      const advance = await deliver(300_000);
+      const to = await switchMode();
+      const { id, approve } = await payroll(to, [[advance, 300_000]]);
+      await approve();
+      expect(await balances(from, [EMPLOYEE_ADVANCE])).toEqual([0]);
+
+      const flow = new PayrollFlowService(
+        prisma, {} as any, {} as any, {} as any, {} as any, {} as any,
+      );
+      jest.spyOn(flow as any, 'withTransmission').mockImplementation(async (row: any) => row);
+      await post(() => flow.revertApproval(id));
+      expect(await balances(from, [EMPLOYEE_ADVANCE, RECEIVABLE])).toEqual([300_000, 0]);
+      expect(await balances(to, [EMPLOYEE_ADVANCE, PAYABLE])).toEqual([0, 0]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it('un pago por banco entra a la cuenta de ese banco en el libro de la entrega', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { deliver, event, post } = await advances(shop);
+      const from = await old_book();
+      const parent = await db.chart_of_accounts.findFirstOrThrow({
+        where: { accounting_entity_id: from, code: { startsWith: '1110' }, accepts_entries: true },
+      });
+      const { id: _id, created_at: _c, updated_at: _u, ...copy } = parent;
+      const chart = await db.chart_of_accounts.create({
+        data: { ...copy, code: '11100577', name: 'Banco inventado' },
+      });
+      const bank = await db.bank_accounts.create({
         data: {
           organization_id: shop.organization_id,
-          employee_code: `E-${++sequence}`,
-          first_name: 'Eva',
-          last_name: 'Prueba',
-          document_type: 'CC',
-          document_number: String(1000 + sequence),
-          hire_date: new Date('2026-01-01'),
-          contract_type: 'indefinite',
-          base_salary: 2_000_000,
-          employee_stores: { create: { store_id: shop.store_id, is_primary: true } },
+          name: 'Banco inventado',
+          account_number: '001',
+          bank_name: 'Banco inventado',
+          chart_account_id: chart.id,
         },
       });
-      return person.id;
-    }
+      const advance = await deliver(300_000);
+      await switchMode();
+      const payment = await db.employee_advance_payments.create({
+        data: { advance_id: advance.id, amount: 300_000, payment_date: new Date(), payment_type: 'manual' },
+      });
+      await post(() =>
+        service.onEmployeeAdvancePayment({
+          ...event(advance, 300_000),
+          payment_id: payment.id,
+          payment_source: 'bank',
+          bank_account_id: bank.id,
+        }),
+      );
+      expect(await balances(from, [EMPLOYEE_ADVANCE, '11100577'])).toEqual([0, 300_000]);
+      expect(await pending(shop)).toEqual([]);
+    });
+  });
+
+  describe.each(SENSES)('saldo a favor cuyo cobro falló, %s', (_name, back) => {
+    it('al reintentarlo desde la bandeja también se traslada, una sola vez', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const from = await old_book();
+      const { topUp, spend } = await walletOf(shop);
+      await topUp(100_000);
+      const to = await switchMode();
+      failOnce('payment.received');
+      await expect(spend(100_000)).rejects.toThrow('fallo de prueba');
+      expect(await balance(from, ADVANCE)).toBe(-100_000);
+
+      await retry(shop, 'payment.received');
+      expect(await balance(from, ADVANCE)).toBe(0);
+      expect(await balance(to, ADVANCE)).toBe(0);
+      expect(await pending(shop)).toEqual([]);
+    });
+  });
+
+  describe.each(SENSES)('prestaciones de un empleado, %s', (_name, back) => {
     /** Lo que dejó la nómina del mes: el gasto y la deuda de cesantías. */
     const accrue = (shop: Company, book: number, amount: number, source_id: number) =>
       as(

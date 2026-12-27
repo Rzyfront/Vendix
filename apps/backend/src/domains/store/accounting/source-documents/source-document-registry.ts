@@ -282,6 +282,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'lodging.carried_in': doc('Anticipo trasladado entre libros', 'order'),
   'settlement.carried_out': doc('Prestaciones trasladadas entre libros', 'payroll_settlement'),
   'settlement.carried_in': doc('Prestaciones trasladadas entre libros', 'payroll_settlement'),
+  // `source_id` = employee_advance_payments.id del descuento en nómina.
+  'advance_deduction.carried_out': doc('Anticipo a empleado trasladado entre libros', null),
+  'advance_deduction.carried_in': doc('Anticipo a empleado trasladado entre libros', null),
   'supplier_advance.carried_out': doc('Anticipo de compra trasladado entre libros', 'purchase_order', 'purchase_order_reception'),
   'supplier_advance.carried_in': doc('Anticipo de compra trasladado entre libros', 'purchase_order', 'purchase_order_reception'),
   'purchase_payment.carried_out': doc('Deuda con proveedor trasladada entre libros', 'purchase_order', 'purchase_order_payment'),

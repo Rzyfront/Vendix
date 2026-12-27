@@ -3194,6 +3194,7 @@ export class AccountingEventsListener {
   @OnEvent('wallet.debited')
   async handleWalletDebited(event: {
     wallet_id: number;
+    wallet_transaction_id?: number;
     store_id: number;
     organization_id: number;
     amount: number;
@@ -3212,6 +3213,7 @@ export class AccountingEventsListener {
         return;
       await this.auto_entry_service.onWalletDebited({
         wallet_id: event.wallet_id,
+        wallet_transaction_id: event.wallet_transaction_id,
         organization_id: event.organization_id,
         store_id: event.store_id,
         amount: Number(event.amount),

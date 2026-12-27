@@ -20,6 +20,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       reconcilePurchaseVatContributionEntry: jest.fn(),
       voidRetriedCreditSale: jest.fn(),
       settleSupportDocumentEntry: jest.fn(),
+      carryAfterRetry: jest.fn(),
       retryIntercompanyTransfer: jest.fn(),
       retryCreditSaleLifecycle: jest.fn(),
       retryEmployeeAdvance: jest.fn(),
@@ -233,6 +234,36 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       await expect(processor.process({ data: { failure_id: FAILURE_ID } } as any)).rejects.toThrow('boom');
       expect(failure_service.markResolved).not.toHaveBeenCalled();
     });
+  });
+
+  it('QUI-1451: tras el asiento repite el traslado entre libros; si falla, la fila sigue abierta', async () => {
+    const { processor, auto_entry_service, failure_service } = createProcessor();
+    const event_payload = {
+      source_type: 'payment.received',
+      source_id: 70,
+      organization_id: 3,
+      store_id: 10,
+      lines: [],
+      paid_advance: { payment_id: 70 },
+    };
+    failure_service.findOne.mockResolvedValue({ id: FAILURE_ID, handler_key: 'payment.received', resolved_at: null, event_payload });
+    const entry = { id: 501, accounting_entity_id: 90 };
+    const retry = () => processor.process({ data: { failure_id: FAILURE_ID } } as any);
+
+    auto_entry_service.postAutoEntry.mockResolvedValueOnce(null).mockResolvedValue(entry);
+    await retry();
+    expect(auto_entry_service.carryAfterRetry).not.toHaveBeenCalled();
+
+    auto_entry_service.carryAfterRetry.mockRejectedValueOnce(new Error('boom'));
+    await expect(retry()).rejects.toThrow('boom');
+    expect(failure_service.markResolved).not.toHaveBeenCalled();
+
+    await retry();
+    expect(auto_entry_service.carryAfterRetry).toHaveBeenLastCalledWith(
+      expect.objectContaining({ paid_advance: { payment_id: 70 } }),
+      entry,
+    );
+    expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
   });
 
   describe('abono de Cartera sin asiento (u3-21)', () => {
