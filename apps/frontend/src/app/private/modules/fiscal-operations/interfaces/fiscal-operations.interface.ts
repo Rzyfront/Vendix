@@ -300,6 +300,14 @@ export interface FiscalCalendarChangePreview {
   pending_obligations: number;
 }
 
+/** QUI-1441 — `GET store/settings/rnt`. */
+export interface StoreRnt {
+  /** Vacío si la tienda no tiene RNT. */
+  rnt_number: string;
+  /** La tienda es de una industria turística: el campo se muestra de una. */
+  is_tourism: boolean;
+}
+
 /**
  * GET/PATCH fiscal-data difieren por scope: el controller de store envuelve
  * con ResponseService (`{ success, data: { fiscal_data } }`) y el de

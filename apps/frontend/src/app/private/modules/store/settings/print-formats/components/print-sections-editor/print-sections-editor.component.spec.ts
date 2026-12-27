@@ -43,6 +43,7 @@ describe('PrintSectionsEditorComponent (QUI-1199 P16)', () => {
     // Same contract as the facade: the updater gets a copy, the result replaces the draft.
     const facade = {
       draftDefinition: draft,
+      editorFormatType: signal('pos_sale_ticket'),
       galleryImagesAllowed: galleryAllowed,
       fiscalMisplacedImageIds: misplaced,
       selectElement,

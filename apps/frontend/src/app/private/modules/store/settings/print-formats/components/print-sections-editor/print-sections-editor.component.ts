@@ -20,6 +20,7 @@ import {
   catalogFieldsForSectionType,
   defaultFieldsForSectionType,
   mergeSectionFields,
+  withoutUnprintedRnt,
   usesKitchenSheet,
 } from '../../services/section-field-catalog';
 import {
@@ -787,7 +788,7 @@ export class PrintSectionsEditorComponent {
   private readonly kitchenSheet = computed(() => usesKitchenSheet(this.facade.draftDefinition()));
 
   availableFields(section: PrintSectionDefinition): Array<{ id: string; key: string; label: string }> {
-    const fields = mergeSectionFields(section.fields as any, section.type);
+    const fields = withoutUnprintedRnt(mergeSectionFields(section.fields as any, section.type), this.facade.editorFormatType());
     if (!this.kitchenSheet()) return fields;
     return section.type === 'header' ? [] : fields.filter((field) => field.key !== 'document.notes');
   }
@@ -796,7 +797,9 @@ export class PrintSectionsEditorComponent {
   defaultFields(section: PrintSectionDefinition): Array<{ id: string; key: string; label: string }> {
     if (this.kitchenSheet()) return [];
     const storedIds = new Set((section.fields ?? []).map((f) => f.id));
-    return defaultFieldsForSectionType(section.type).filter((d) => !storedIds.has(d.id));
+    return withoutUnprintedRnt(defaultFieldsForSectionType(section.type), this.facade.editorFormatType()).filter(
+      (d) => !storedIds.has(d.id),
+    );
   }
 
   /** Apagar un "Por defecto" lo persiste con `enabled:false` (no duplica). */

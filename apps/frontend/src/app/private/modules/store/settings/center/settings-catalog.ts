@@ -694,7 +694,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         permissionAnyOf: ['store:settings:fiscal_data:read'],
         former: ['Operación fiscal › Identidad fiscal', 'Asistente fiscal'],
         settings: [
-          { id: 'datos-fiscales', name: 'Datos fiscales', hint: 'NIT, régimen y responsabilidades', keywords: 'rut razón social iva municipio ciiu' },
+          { id: 'datos-fiscales', name: 'Datos fiscales', hint: 'NIT, régimen, responsabilidades y RNT', keywords: 'rut razón social iva municipio ciiu turismo' },
         ],
       },
       {

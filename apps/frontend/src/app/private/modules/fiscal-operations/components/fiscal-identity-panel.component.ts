@@ -26,6 +26,7 @@ import {
 import type { SameNitContext } from '../../../../shared/components/same-nit-notice/same-nit.model';
 import { RutScannerModalComponent } from '../../../../shared/components/fiscal-activation-wizard/components/rut-scanner-modal.component';
 import { FiscalCalendarChangeDialogComponent } from './fiscal-calendar-change-dialog.component';
+import { StoreRntCardComponent } from './store-rnt-card.component';
 import {
   RutScanResult,
   RutScannerScope,
@@ -111,6 +112,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
     LegalDataFormComponent,
     RutScannerModalComponent,
     FiscalCalendarChangeDialogComponent,
+    StoreRntCardComponent,
   ],
   template: `
     <section class="space-y-4 pb-2" data-testid="fiscal-identity">
@@ -216,6 +218,10 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
           </app-alert-banner>
         }
 
+        @if (apiScope === 'store') {
+          <app-store-rnt-card></app-store-rnt-card>
+        }
+
         <!-- ================= Formulario por secciones ================= -->
         <app-card [responsive]="true">
           <!--
@@ -313,7 +319,7 @@ export class FiscalIdentityPanelComponent {
   private readonly headerActions = inject(FiscalOperationsHeaderActionsService);
 
   /** Scope del API resuelto desde la data de la ruta (igual que el resto del módulo). */
-  private readonly apiScope: FiscalApiScope = this.resolveScope();
+  protected readonly apiScope: FiscalApiScope = this.resolveScope();
 
   /** El scanner usa el mismo namespace de tenant que el resto del módulo. */
   readonly scannerScope: RutScannerScope = this.apiScope;

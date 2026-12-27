@@ -73,6 +73,7 @@ describe('FiscalIdentityPanelComponent — periodicidad de IVA y calendario', ()
             vat_periodicity: fiscalPeriodicity,
           },
         }),
+      getStoreRnt: () => of({ success: true, data: { rnt_number: '', is_tourism: false } }),
       getFiscalCalendarChangePreview: previewSpy,
       patchFiscalDataSettings: patchSpy,
     };
@@ -305,6 +306,7 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
           useValue: {
             getResponsibilitiesCatalog: () =>
               of({ success: true, data: { version: 1, responsibilities: [] } }),
+            getStoreRnt: () => of({ success: true, data: { rnt_number: '', is_tourism: false } }),
             getFiscalDataSettings: getSpy,
             getFiscalCalendarChangePreview: () => of({ data: null }),
             patchFiscalDataSettings: patchSpy,

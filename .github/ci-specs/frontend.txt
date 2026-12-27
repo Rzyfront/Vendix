@@ -209,6 +209,7 @@
 **/fiscal-operations/components/fiscal-calendar-change-dialog.component.spec.ts
 **/fiscal-operations/components/fiscal-dashboard.component.spec.ts
 **/fiscal-operations/components/fiscal-identity-panel.component.spec.ts
+**/fiscal-operations/components/store-rnt-card.component.spec.ts
 **/fiscal-operations/fiscal-core-shell.component.spec.ts
 **/fiscal-operations/fiscal-operations-org-amounts.component.spec.ts
 **/fiscal-operations/fiscal-operations.component.spec.ts
