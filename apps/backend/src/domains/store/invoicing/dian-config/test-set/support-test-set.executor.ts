@@ -1,12 +1,10 @@
 import { Logger } from '@nestjs/common';
-import type { dian_configurations } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { resolveInvoiceControl } from '../../../../../common/helpers/invoice-control.helper';
 import {
   localDateString,
   localTimeString,
 } from '../../../../../common/utils/store-timezone.util';
-import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { WsSecurityCredentials } from '../../providers/dian-direct/dian-soap.client';
 import {
   buildDianXmlFileName,
@@ -14,7 +12,6 @@ import {
   softwareCodeForOperationMode,
 } from '../../utils/dian-file-naming.util';
 import type { TestSetPollAttempt } from '../dian-test.service';
-import { isWithinHabilitationRange } from '../habilitation-numbering.util';
 import { buildNotePhaseView, canWriteEnablementStatus } from '../note-phase-gate.util';
 import { analyzeTestSetWait } from '../test-set-wait.util';
 import {
@@ -39,9 +36,12 @@ import {
   aggregateSupportTestSet,
   buildSupportTestSetView,
   canSendHeldNotes,
+  findTestSetClosure,
   isSendingHeldNotes,
+  mayHaveReachedTestSet,
   sendableHeldNotes,
 } from './support-test-set.verdict';
+import { assertOwnTestSetId } from './test-set-id.guard';
 import { resolveTestSetIssuer } from './test-set-issuer';
 
 interface SignedFile {
@@ -76,9 +76,8 @@ export const supportTestSetExecutor: DianTestSetExecutor = {
   numbering_document_type: 'support_document',
   // El anexo del documento soporte no fija un rango de pruebas: cada empresa
   // recibe el suyo en el portal y queda marcado al registrarlo como tal.
-  isTestNumbering: (resolution) =>
-    resolution.is_test_numbering === true ||
-    isWithinHabilitationRange(resolution),
+  // Sin la marca seguiría sirviendo para documentos reales.
+  isTestNumbering: (resolution) => resolution.is_test_numbering === true,
   assertOptions(options) {
     if (options.smoke || options.validate_only || options.validate_kind) {
       throw new VendixHttpException(
@@ -108,6 +107,7 @@ export const supportTestSetExecutor: DianTestSetExecutor = {
     );
   },
   sendableHeldNotes,
+  keepsBatchOnFailure: true,
   run: runSupportTestSet,
 };
 
@@ -225,6 +225,15 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
           }),
         }),
       );
+      // La DIAN ya cerró el set: lo que falta recibiría la misma respuesta.
+      if (
+        findTestSetClosure({
+          test_set_id: config.test_set_id,
+          submissions: sent,
+        })
+      ) {
+        break;
+      }
     }
     return sent;
   };
@@ -238,6 +247,9 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     number_from: first_number,
     number_to: last_number,
     operation_mode: config.operation_mode,
+    test_set_id: config.test_set_id,
+    // Sin esto no se cree que el set «ya está aceptado».
+    reached_before: mayHaveReachedTestSet(previous, config.test_set_id),
     composition,
     timezone,
     issue_date,
@@ -343,13 +355,15 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     pending: aggregate.pending,
     rejected: aggregate.rejected,
     tracking_id: result.zip_key,
-    dian_response: {
-      success: aggregate.success,
-      status_code: primary?.status_code ?? first?.status_code,
-      status_message: primary?.status_message ?? first?.status_message,
-      error_messages: primary?.error_messages ?? first?.error_messages ?? [],
-      raw_response: primary?.raw_response,
-    },
+    dian_response: aggregate.closure
+      ? { success: true, error_messages: [], ...aggregate.closure }
+      : {
+          success: aggregate.success,
+          status_code: primary?.status_code ?? first?.status_code,
+          status_message: primary?.status_message ?? first?.status_message,
+          error_messages: primary?.error_messages ?? first?.error_messages ?? [],
+          raw_response: primary?.raw_response,
+        },
   });
   await saveResult(run, tools, {
     result,
@@ -387,29 +401,6 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     support_set: buildSupportTestSetView(result),
     response_time_ms: Date.now() - started_at,
   };
-}
-
-/** El identificador del set de otro documento enviaría contra un set ajeno. */
-async function assertOwnTestSetId(
-  prisma: StorePrismaService,
-  config: Pick<dian_configurations, 'id' | 'organization_id' | 'test_set_id'>,
-): Promise<void> {
-  if (!config.test_set_id) return;
-  const other = await prisma.withoutScope().dian_configurations.findFirst({
-    where: {
-      id: { not: config.id },
-      organization_id: config.organization_id,
-      test_set_id: config.test_set_id,
-      configuration_type: { not: 'support_document' },
-    },
-    select: { id: true },
-  });
-  if (!other) return;
-  throw new VendixHttpException(
-    ErrorCodes.DIAN_SUPPORT_SET_005,
-    'El identificador del set de pruebas es el de otro documento electrónico de la empresa. Copia el del set de documento soporte que muestra el portal de la DIAN. No se envió nada ni se gastó numeración.',
-    { dian_configuration_id: config.id },
-  );
 }
 
 /** Reserva atómica: dos envíos a la vez no pueden tomar el mismo bloque. */
@@ -542,7 +533,15 @@ function outcomeMessage(
   aggregate: ReturnType<typeof aggregateSupportTestSet>,
   composition: SupportTestSetComposition,
 ): string {
-  if (aggregate.success) return 'La DIAN aprobó el set de documento soporte.';
+  if (aggregate.closure) {
+    return 'La DIAN confirmó que el set de documento soporte está aceptado.';
+  }
+  if (aggregate.success) {
+    return (
+      `La DIAN aceptó el mínimo indicado: ${composition.min_support_documents} documento(s) soporte ` +
+      `y ${composition.min_adjustment_notes} nota(s) de ajuste. Confirma en su portal que el set esté aceptado.`
+    );
+  }
   if (aggregate.pending) {
     return 'La DIAN recibió el set de documento soporte y todavía lo está validando.';
   }

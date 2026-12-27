@@ -1,5 +1,7 @@
 import { RequestContextService } from '../../../../../common/context/request-context.service';
 import { DianTestService } from '../dian-test.service';
+import { DianTestSetProcessor } from '../dian-test-set.processor';
+import { resolveTestSetProof } from '../test-set-wait.util';
 import { assertTestNumberingStaysTest } from '../../utils/test-numbering.util';
 import { supportTestSetExecutor } from './support-test-set.executor';
 import { saveSupportTestNumbering } from './support-test-set.numbering';
@@ -47,6 +49,12 @@ const REAL_NUMBERING = {
 };
 
 const ACCEPTED = { success: true, status_code: '00' };
+const CLOSED = {
+  success: false,
+  status_code: '2',
+  status_message:
+    'Set de prueba con identificador 1b4e28ba-2fa1-41d2-883f-0016d3cca427 se encuentra Aceptado.',
+};
 const REJECTED = {
   success: false,
   status_code: '99',
@@ -143,11 +151,15 @@ function build(
 async function run(
   wait: (keys: string[]) => { ready: boolean; verdicts: Record<string, any> },
   overrides: Record<string, unknown> = {},
+  answer: (sent: number) => Record<string, unknown> = (n) => ({
+    success: true,
+    zip_key: `zip-${n}`,
+  }),
 ) {
   const ctx = build(TEST_NUMBERING, overrides);
   let sent = 0;
   ctx.soap_client.sendTestSetAsync.mockImplementation(() =>
-    Promise.resolve({ success: true, zip_key: `zip-${++sent}` }),
+    Promise.resolve(answer(++sent)),
   );
   const signed: string[] = [];
   const tools: any = {
@@ -253,6 +265,10 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
 
     it.each([
       ['real sin usar', REAL_NUMBERING],
+      [
+        'del rango de pruebas pero sin marcar',
+        { ...REAL_NUMBERING, range_from: 990000000, range_to: 990000100 },
+      ],
       ['de pruebas de facturas', { ...TEST_NUMBERING, document_type: 'sales_invoice' }],
     ])('rechaza la numeración %s', async (_name, resolution) => {
       const ctx = build(resolution);
@@ -292,6 +308,135 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
         support_composition: COMPOSITION,
       });
     });
+  });
+
+  describe('set que la DIAN ya aceptó', () => {
+    const closed = (keys: string[]) => ({
+      ready: false,
+      verdicts: Object.fromEntries(keys.map((k) => [k, CLOSED])),
+    });
+    const passed = (saved: any) =>
+      (resolveTestSetProof(saved) as any)?.dian_response?.success === true;
+
+    it('si se perdió la respuesta de un documento, el reintento lo reconoce como aprobado', async () => {
+      // El segundo documento llega a la DIAN, pero su respuesta no vuelve.
+      const first = await run(
+        (keys) => ({
+          ready: true,
+          verdicts: Object.fromEntries(keys.map((k) => [k, ACCEPTED])),
+        }),
+        {},
+        (n) =>
+          n === 2
+            ? { success: false, status_code: 'TIMEOUT', status_message: 'Sin respuesta' }
+            : { success: true, zip_key: `zip-${n}` },
+      );
+      expect(first.result).toMatchObject({ success: false });
+
+      const retry = await run(closed, {
+        last_test_result: first.saved.last_test_result,
+      });
+      expect(retry.result).toMatchObject({
+        success: true,
+        rejected: false,
+        enablement_status: 'test_set_passed',
+      });
+      expect(retry.result.support_set.approval).toBe('dian');
+      expect(retry.saved.enablement_status).toBe('test_set_passed');
+      expect(retry.saved.enablement_evidence.dian_response).toMatchObject({
+        success: true,
+        status_message: CLOSED.status_message,
+      });
+      expect(passed(retry.saved)).toBe(true);
+      expect(retry.tools.recordTestSetPassed).toHaveBeenCalled();
+
+      // Queda cerrado: otro intento ya no gasta números.
+      const again = build(TEST_NUMBERING, { ...retry.saved });
+      await expect(
+        again.service.enqueueTestSet(27, 9, { support_composition: COMPOSITION }),
+      ).rejects.toMatchObject({ errorCode: 'DIAN_TEST_SET_006' });
+    });
+
+    it('si se descartó un envío lento que la DIAN aprobó después, deja de enviar al primer aviso', async () => {
+      const slow = await run(() => ({ ready: false, verdicts: {} }));
+      const { zip_key: _discarded, ...stored } = slow.saved.last_test_result;
+      const retry = await run(
+        () => ({ ready: false, verdicts: {} }),
+        { last_test_result: { ...stored, pending: false, abandoned: true } },
+        () => ({ ...CLOSED }),
+      );
+      expect(retry.soap_client.sendTestSetAsync).toHaveBeenCalledTimes(1);
+      expect(retry.result).toMatchObject({ success: true });
+      expect(passed(retry.saved)).toBe(true);
+    });
+
+    it('sin envíos anteriores no lo da por aprobado, ni al repetir: puede ser el set de otro documento', async () => {
+      const first = await run(closed);
+      expect(first.result).toMatchObject({ success: false, rejected: true });
+      expect(first.result.support_set.rows[0].messages.join()).toContain(
+        'Revisa que el identificador',
+      );
+      const again = await run(closed, {
+        last_test_result: first.saved.last_test_result,
+      });
+      expect(again.result).toMatchObject({ success: false, rejected: true });
+    });
+
+    it('no cuenta la respuesta de otro identificador', async () => {
+      const other = {
+        ...CLOSED,
+        status_message: CLOSED.status_message.replace('1b4e28ba', '16bea3b2'),
+      };
+      const slow = await run(() => ({ ready: false, verdicts: {} }));
+      const retry = await run(
+        (keys) => ({
+          ready: false,
+          verdicts: Object.fromEntries(keys.map((k) => [k, other])),
+        }),
+        { last_test_result: slow.saved.last_test_result },
+      );
+      expect(retry.result).toMatchObject({ success: false, rejected: true });
+    });
+
+    it('«Consultar resultado» también lo reconoce', async () => {
+      const slow = await run(() => ({ ready: false, verdicts: {} }));
+      const ctx = build(TEST_NUMBERING, {
+        last_test_result: { ...slow.saved.last_test_result, reached_before: true },
+      });
+      ctx.prisma.dian_audit_logs = { create: jest.fn() };
+      jest.spyOn(ctx.service as any, 'loadWsCredentials').mockResolvedValue({});
+      jest.spyOn(ctx.service as any, 'decodeRejection').mockReturnValue({});
+      ctx.soap_client.getStatusZip = jest
+        .fn()
+        .mockResolvedValue({ ...CLOSED, has_dian_verdict: true });
+      await expect(ctx.service.checkTestSetStatus(27)).resolves.toMatchObject({
+        success: true,
+        enablement_status: 'test_set_passed',
+      });
+      const saved = ctx.prisma.dian_configurations.update.mock.calls.at(-1)[0].data;
+      expect(passed(saved)).toBe(true);
+    });
+  });
+
+  it('si el servidor se reinicia durante la espera, el envío sigue consultable', async () => {
+    const fail = async (configuration_type: string) => {
+      const service: any = {
+        getConfigById: jest.fn().mockResolvedValue({
+          configuration_type,
+          last_test_result: { pending: true, zip_key: 'zip-1' },
+        }),
+        persistTestSetAbandonment: jest.fn(),
+      };
+      await new DianTestSetProcessor(service).onFailed(
+        { id: '1', data: { config_id: 27 } } as any,
+        new Error('stalled'),
+        'active',
+      );
+      return service.persistTestSetAbandonment;
+    };
+    expect(await fail('support_document')).not.toHaveBeenCalled();
+    // El set de facturas conserva su comportamiento.
+    expect(await fail('invoicing')).toHaveBeenCalledTimes(1);
   });
 
   describe('veredicto', () => {
@@ -395,7 +540,7 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
         success: true,
         zip_key: 'z-n1',
       });
-      jest.spyOn(ctx.service as any, 'loadWsCredentials').mockResolvedValue(undefined);
+      jest.spyOn(ctx.service as any, 'loadWsCredentials').mockResolvedValue({});
       return ctx;
     };
 
@@ -427,6 +572,19 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       await expect(
         withHeld(sending(31)).service.transmitDeferredNotes(27),
       ).resolves.toMatchObject({ transmitted: 1 });
+    });
+
+    it('sin certificado legible no aparta las notas: se pueden enviar enseguida', async () => {
+      const ctx = withHeld(held());
+      const load = jest.spyOn(ctx.service as any, 'loadWsCredentials');
+      load.mockResolvedValueOnce(undefined);
+      await expect(ctx.service.transmitDeferredNotes(27)).rejects.toMatchObject({
+        errorCode: 'DIAN_CERT_001',
+      });
+      expect(ctx.soap_client.sendTestSetAsync).not.toHaveBeenCalled();
+      await expect(ctx.service.transmitDeferredNotes(27)).resolves.toMatchObject({
+        transmitted: 1,
+      });
     });
 
     it('no envía la nota de un documento que la DIAN rechazó', async () => {

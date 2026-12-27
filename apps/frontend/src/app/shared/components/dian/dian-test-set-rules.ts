@@ -37,8 +37,7 @@ const DIAN_TEST_SET_RULES: Partial<
   support_document: {
     numberingDocumentType: 'support_document',
     // Cada empresa recibe su rango de pruebas en el portal: decide la marca.
-    isTestNumbering: (row) =>
-      row.is_test_numbering === true || isWithinHabilitationRange(row),
+    isTestNumbering: (row) => row.is_test_numbering === true,
   },
 };
 

@@ -49,6 +49,8 @@ export interface SupportTestSet {
   notes: SupportTestSetKindCounts;
   rows: SupportTestSetRow[];
   can_send_notes: boolean;
+  /** `minimum`: solo se alcanzó el mínimo escrito; la DIAN no lo confirmó. */
+  approval?: 'dian' | 'minimum' | null;
   test_numberings: SupportTestNumbering[];
 }
 

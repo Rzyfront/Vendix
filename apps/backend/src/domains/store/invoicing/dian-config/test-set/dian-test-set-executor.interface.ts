@@ -122,6 +122,7 @@ export interface DianTestSetExecutor {
   assertConfig?(
     prisma: StorePrismaService,
     config: dian_configurations,
+    options: DianTestSetRunOptions,
   ): Promise<void>;
   /** Criterio propio de aprobación. Sin él, el de facturación. */
   aggregate?(
@@ -131,6 +132,8 @@ export interface DianTestSetExecutor {
   ): TestSetZipAggregate;
   /** Corta el envío de notas retenidas que la DIAN rechazaría. */
   assertHeldNotesReady?(config: dian_configurations): void;
+  /** Si el proceso muere con envíos guardados, se siguen consultando. */
+  readonly keepsBatchOnFailure?: boolean;
   /** De las notas retenidas, las que todavía sirven. Sin él, todas. */
   sendableHeldNotes?(result: Record<string, any>): { name: string }[];
   run(run: DianTestSetRun, tools: DianTestSetTools): Promise<unknown>;

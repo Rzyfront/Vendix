@@ -44,15 +44,101 @@ export interface SupportTestSetView {
   rows: SupportTestSetRow[];
   /** Las notas guardadas ya se pueden enviar: sus documentos están aceptados. */
   can_send_notes: boolean;
+  /**
+   * Con qué quedó aprobado: la DIAN dijo que el set está aceptado (`dian`), o
+   * se alcanzó el mínimo que escribió la persona (`minimum`).
+   */
+  approval: 'dian' | 'minimum' | null;
 }
 
 type StoredResult = Record<string, any>;
 
 const NOTE = 'support_adjustment_note' as const;
 
+/** «Set de prueba con identificador … se encuentra Aceptado.» */
+const CLOSED_SET =
+  /set\s+de\s+pruebas?\s+con\s+identificador\s+([0-9a-f-]{8,})\s+se\s+encuentra\s+aceptado/i;
+
+type TestSetClosure = NonNullable<TestSetZipAggregate['closure']>;
+
+/**
+ * La respuesta con la que la DIAN dice que ESTE set ya está aceptado. Llega en
+ * cada documento enviado después, sea como veredicto o al recibirlo.
+ */
+export function findTestSetClosure(
+  result: StoredResult,
+  verdicts: Record<string, TestSetZipVerdict> = result?.zip_verdicts ?? {},
+): TestSetClosure | null {
+  const test_set_id = String(result?.test_set_id ?? '').toLowerCase();
+  if (!test_set_id) return null;
+  const answers: any[] = [
+    ...Object.values(verdicts),
+    ...(Array.isArray(result.submissions) ? result.submissions : []),
+  ];
+  for (const answer of answers) {
+    const message = answerTexts(answer).find((text) => {
+      const id = CLOSED_SET.exec(text)?.[1]?.toLowerCase();
+      // La DIAN puede nombrarlo completo o solo por su primer bloque.
+      return !!id && test_set_id.startsWith(id);
+    });
+    if (!message) continue;
+    return {
+      status_code: String(answer.status_code ?? ''),
+      status_message: message,
+      ...(answer.raw_response ? { raw_response: answer.raw_response } : {}),
+    };
+  }
+  return null;
+}
+
+function answerTexts(answer: any): string[] {
+  return [
+    answer?.status_message,
+    ...(answer?.error_messages ?? []),
+    ...(answer?.rejection_rules ?? []).map((rule: any) => rule?.message),
+  ].filter((text): text is string => typeof text === 'string');
+}
+
+/**
+ * ¿Un envío guardado pudo llegar a este set? Sin eso, «ya está aceptado» no
+ * prueba nada: también lo responde el set de otro documento pegado por error.
+ */
+export function mayHaveReachedTestSet(
+  result: StoredResult,
+  test_set_id: string | null,
+): boolean {
+  if (!test_set_id || result?.test_set_id !== test_set_id) return false;
+  if (result.reached_before === true || hasAcceptedDocument(result)) return true;
+  if (findTestSetClosure(result)) return false;
+  const submissions: any[] = Array.isArray(result.submissions)
+    ? result.submissions
+    : [];
+  return submissions.some((s) => s?.zip_key || s?.status_code === 'TIMEOUT');
+}
+
+function hasAcceptedDocument(
+  result: StoredResult,
+  verdicts: Record<string, TestSetZipVerdict> = result?.zip_verdicts ?? {},
+): boolean {
+  return Object.values(verdicts).some((verdict) => verdict?.success === true);
+}
+
+/** El cierre que sí prueba la aprobación de documento soporte. */
+function provenClosure(
+  result: StoredResult,
+  verdicts?: Record<string, TestSetZipVerdict>,
+): TestSetClosure | null {
+  if (result?.reached_before !== true && !hasAcceptedDocument(result, verdicts)) {
+    return null;
+  }
+  return findTestSetClosure(result, verdicts);
+}
+
 /**
  * Veredicto del lote. Aprueba cuando la DIAN aceptó el mínimo de CADA tipo:
  * con el mínimo global de facturación, un solo documento aprobaría el set.
+ * También aprueba si la DIAN responde que el set ya está aceptado: un envío
+ * anterior lo completó aunque Vendix no haya recibido todas las respuestas.
  */
 export function aggregateSupportTestSet(
   result: StoredResult,
@@ -76,9 +162,11 @@ export function aggregateSupportTestSet(
   const pending_docs = pending.length - pending_notes;
   const held_notes = sendableHeldNotes({ ...result, zip_verdicts: verdicts }).length;
 
+  const closure = provenClosure(result, verdicts);
   const success =
-    accepted_docs >= composition.min_support_documents &&
-    accepted_notes >= composition.min_adjustment_notes;
+    !!closure ||
+    (accepted_docs >= composition.min_support_documents &&
+      accepted_notes >= composition.min_adjustment_notes);
   // Con notas guardadas el lote sigue vivo solo si todavía puede aprobarse.
   const reachable =
     accepted_docs + pending_docs >= composition.min_support_documents &&
@@ -99,6 +187,7 @@ export function aggregateSupportTestSet(
     success,
     pending: is_pending,
     rejected: !success && !is_pending,
+    ...(closure ? { closure } : {}),
   };
 }
 
@@ -151,7 +240,15 @@ export function buildSupportTestSetView(
     notes: countRows(rows.filter((r) => r.kind === NOTE)),
     rows,
     can_send_notes: canSendHeldNotes(result) && !isSendingHeldNotes(result),
+    approval: readApproval(result),
   };
+}
+
+function readApproval(result: StoredResult): SupportTestSetView['approval'] {
+  if (result.abandoned === true || result.dian_response?.success !== true) {
+    return null;
+  }
+  return provenClosure(result) ? 'dian' : 'minimum';
 }
 
 function heldNotes(result: StoredResult): { name: string }[] {
@@ -176,7 +273,19 @@ function notesWithoutDocument(result: StoredResult): Set<string> {
   );
 }
 
+const WRONG_SET_HINT =
+  'Vendix no había enviado nada a ese set. Revisa que el identificador sea el de documento soporte en el portal de la DIAN.';
+
 function buildRows(result: StoredResult): SupportTestSetRow[] {
+  const unproven = !!findTestSetClosure(result) && !provenClosure(result);
+  return listRows(result).map((row) =>
+    unproven && row.messages.some((message) => CLOSED_SET.test(message))
+      ? { ...row, messages: [...row.messages, WRONG_SET_HINT] }
+      : row,
+  );
+}
+
+function listRows(result: StoredResult): SupportTestSetRow[] {
   const useless = notesWithoutDocument(result);
   return readRows(result).map(({ file_name, ...row }) =>
     row.status === 'held' && useless.has(file_name)

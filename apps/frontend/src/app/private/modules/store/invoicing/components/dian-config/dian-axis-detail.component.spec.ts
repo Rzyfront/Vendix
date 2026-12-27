@@ -74,7 +74,7 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
             rows: [],
             can_send_notes: false,
             test_numberings: [
-              { id: 9, prefix: 'SEDS', range_from: 1, range_to: 100, available: 100 },
+              { id: 9, resolution_number: '18760000777', prefix: 'SEDS', range_from: 1, range_to: 100, available: 100 },
             ],
           },
         },
@@ -143,6 +143,38 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
 
     expect(text()).toContain('Consulta el resultado antes de volver a enviar.');
     expect(toast.error).toHaveBeenCalled();
+  });
+
+  it('antes de enviar muestra la resolución, el rango y el mínimo que aprueba', () => {
+    const message = panel().sendMessage();
+    expect(message).toContain('resolución 18760000777, prefijo SEDS, del 1 al 100');
+    expect(message).toContain('no tu numeración real');
+    expect(message).toContain('con 2 documentos y 1 notas aceptados');
+  });
+
+  it('solo dice que la DIAN aprobó el set cuando la DIAN lo confirmó', () => {
+    const show = (approval: 'dian' | 'minimum') => {
+      const data = panel().data()!;
+      panel().data.set({
+        ...data,
+        enablement_status: 'test_set_passed',
+        support_set: {
+          ...data.support_set!,
+          approval,
+          rows: [
+            { number: 'SEDS1', kind: 'support_document', status: 'rejected', messages: [] },
+          ],
+        },
+      });
+      fixture.detectChanges();
+      return text();
+    };
+    expect(show('minimum')).toContain('La DIAN aceptó el mínimo');
+    expect(text()).not.toContain('La DIAN aprobó el set');
+    expect(text()).toContain('SEDS1');
+    expect(show('dian')).toContain('La DIAN aprobó el set');
+    // Los rechazos por «ya aceptado» no se muestran como problemas.
+    expect(text()).not.toContain('SEDS1');
   });
 
   it('registrar la numeración no borra las cantidades escritas', () => {

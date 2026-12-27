@@ -22,8 +22,13 @@
       @if (approved()) {
         <div class="flex flex-col gap-2" data-testid="support-set-approved">
           <p class="text-sm font-medium text-[var(--color-success)]">
-            La DIAN aprobó el set de pruebas.
+            {{ approvedByMinimum() ? 'La DIAN aceptó el mínimo de documentos que indicaste.' : 'La DIAN aprobó el set de pruebas.' }}
           </p>
+          @if (approvedByMinimum() && !inProduction()) {
+            <p class="text-xs text-[var(--color-text-secondary)]">
+              Antes de seguir, confirma en el portal de la DIAN que el set aparezca como «Aceptado».
+            </p>
+          }
           @if (!inProduction()) {
             <ol class="list-decimal pl-5 text-xs text-[var(--color-text-secondary)] flex flex-col gap-1">
               <li>Pide en la DIAN la numeración real de documento soporte y asóciala a tu software.</li>
@@ -84,6 +89,9 @@
               <p class="text-xs font-semibold text-[var(--color-text-primary)]">
                 Numeración de pruebas del portal
               </p>
+              <p class="text-xs text-[var(--color-text-secondary)]">
+                No registres aquí tu numeración real: quedaría marcada como de pruebas y no serviría para documentos reales.
+              </p>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <app-input label="Resolución" formControlName="resolution_number" [maxlength]="100"></app-input>
                 <app-input label="Prefijo" formControlName="prefix" [maxlength]="10"></app-input>
@@ -117,7 +125,7 @@
         }
       }
 
-      @if (rows().length) {
+      @if (resultVisible()) {
         <div class="flex flex-col gap-3 pt-3 border-t border-[var(--color-border)]" data-testid="support-set-result">
           @if (waiting()) {
             <p class="text-xs text-[var(--color-text-secondary)]" role="status">

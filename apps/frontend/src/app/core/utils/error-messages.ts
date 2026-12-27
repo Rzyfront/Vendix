@@ -2041,7 +2041,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   DIAN_SUPPORT_SET_004:
     'Revisa la numeración de pruebas: copia la resolución, el prefijo, el rango y las fechas que muestra el portal de la DIAN.',
   DIAN_SUPPORT_SET_005:
-    'El identificador del set de pruebas es el de otro documento electrónico. Copia el del set de documento soporte que muestra el portal de la DIAN.',
+    'Este identificador del set de pruebas también está en otro documento electrónico de la empresa. Compáralos con el portal de la DIAN y corrige el equivocado.',
   DIAN_SUPPORT_SET_006:
     'Esta numeración es solo de pruebas y no sirve para documentos reales. Registra la numeración real que autorizó la DIAN.',
   DIAN_TEST_SET_009:

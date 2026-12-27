@@ -97,7 +97,7 @@ export class DianSupportTestSetPanelComponent {
     rejected: { label: 'Rechazado', variant: 'error' },
     pending: { label: 'En validación', variant: 'warning' },
     held: { label: 'Por enviar', variant: 'neutral' },
-    not_received: { label: 'No recibido', variant: 'error' },
+    not_received: { label: 'Sin respuesta de la DIAN', variant: 'error' },
   };
 
   readonly data = signal<SupportTestSetResults | null>(null);
@@ -281,8 +281,25 @@ export class DianSupportTestSetPanelComponent {
     const c = this.composition();
     const numbering = this.selectedNumbering();
     if (!c || !numbering) return '';
-    return `Se envían a la DIAN ${c.support_documents} documentos soporte y ${c.adjustment_notes} notas de ajuste de prueba con el prefijo ${numbering.prefix}. No crean compras ni movimientos en tu contabilidad.`;
+    return (
+      `Se envían a la DIAN ${c.support_documents} documentos soporte y ${c.adjustment_notes} notas de ajuste de prueba. ` +
+      `El set se da por aprobado con ${c.min_support_documents} documentos y ${c.min_adjustment_notes} notas aceptados. ` +
+      `Se usa la resolución ${numbering.resolution_number}, prefijo ${numbering.prefix}, del ${numbering.range_from} al ${numbering.range_to}: ` +
+      'confirma que es la de pruebas del portal y no tu numeración real, porque los números enviados no se recuperan. ' +
+      'No crea compras ni movimientos en tu contabilidad.'
+    );
   });
+
+  /** Aprobado solo por el mínimo escrito: no se afirma que lo dijo la DIAN. */
+  readonly approvedByMinimum = computed(
+    () => this.set()?.approval === 'minimum',
+  );
+  /** Un envío anterior ya había aprobado el set: sus rechazos no son problemas. */
+  readonly resultVisible = computed(
+    () =>
+      this.rows().length > 0 &&
+      !(this.approved() && this.set()?.approval === 'dian'),
+  );
 
   constructor() {
     effect(() => {
@@ -483,7 +500,7 @@ export class DianSupportTestSetPanelComponent {
 
   private describe(counts: SupportTestSetKindCounts, minimum: number): string {
     const parts = [
-      `${counts.accepted} aceptados de ${minimum} que pide la DIAN`,
+      `${counts.accepted} aceptados (mínimo indicado: ${minimum})`,
       `${counts.rejected} rechazados`,
     ];
     if (counts.pending) parts.push(`${counts.pending} en validación`);

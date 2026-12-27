@@ -609,7 +609,7 @@ export class DianTestService {
     const config = await this.getConfigById(config_id);
     const executor = resolveTestSetExecutor(config);
     executor.assertOptions?.(options);
-    await executor.assertConfig?.(this.prisma, config);
+    await executor.assertConfig?.(this.prisma, config, options);
     // F5-R7: missing requirements answer the list; nothing is queued.
     assertTestSetRequirements(config, options);
 
@@ -885,7 +885,7 @@ export class DianTestService {
     // La configuración pudo cambiar de tipo entre el encolado y el worker.
     const executor = resolveTestSetExecutor(config);
     executor.assertOptions?.(options);
-    await executor.assertConfig?.(this.prisma, config);
+    await executor.assertConfig?.(this.prisma, config, options);
     // F5-R7: the queue can be fed without `enqueueTestSet`, so the worker
     // repeats the guard BEFORE reserving numbering or calling the DIAN.
     assertTestSetRequirements(config, options);
@@ -2665,7 +2665,16 @@ export class DianTestService {
         aggregate &&
           ((keys, verdicts) => aggregate(previous, keys, verdicts)),
       );
-      verdict = batch.primary;
+      // Si la DIAN dice que el set ya está aceptado, esa respuesta es la evidencia.
+      verdict = batch.aggregate.closure
+        ? {
+            ...batch.primary,
+            raw_response: '',
+            ...batch.aggregate.closure,
+            success: true,
+            error_messages: [],
+          }
+        : batch.primary;
       zip_verdicts = batch.verdicts;
       zip_aggregate = batch.aggregate;
       zip_counts = batch.aggregate.counts;
@@ -3132,6 +3141,17 @@ export class DianTestService {
       );
     }
 
+    // Antes de apartar las notas: si el certificado no se puede leer, no quedan
+    // bloqueadas sin haber salido.
+    const ws_credentials = await this.loadWsCredentials(config);
+    if (executor.assertHeldNotesReady && !ws_credentials) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_CERT_001,
+        'No se pudo leer el certificado digital de la empresa. No se envió ninguna nota; revisa el certificado y vuelve a intentarlo.',
+        { dian_configuration_id: config_id },
+      );
+    }
+
     // Este envío no pasa por la cola: se aparta en la base antes de mandar nada,
     // para que dos pestañas no envíen las mismas notas.
     const previous = (
@@ -3169,7 +3189,6 @@ export class DianTestService {
         ? transmittable.slice(0, limit)
         : transmittable;
 
-    const ws_credentials = await this.loadWsCredentials(config);
     const software_code = softwareCodeForOperationMode(config.operation_mode);
     const documents: any[] = Array.isArray(previous.documents)
       ? previous.documents
