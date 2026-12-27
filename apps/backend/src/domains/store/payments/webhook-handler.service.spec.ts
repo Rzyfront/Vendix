@@ -323,6 +323,22 @@ describe('WebhookHandlerService', () => {
       expect(emitted).not.toContain('payment.received');
     });
 
+    it('la aprobación de un pago fallido con el pedido abierto otra vez no se pierde: queda por conciliar', async () => {
+      const db = given('failed', 'pending_payment');
+      await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
+      expect(db.payments.updateMany.mock.calls[0][0]).toMatchObject({
+        where: { state: 'failed' },
+        data: {
+          state: 'succeeded',
+          gateway_response: {
+            reconciliation_required: true,
+            reconciliation_reason: 'approved_after_local_cancellation',
+          },
+        },
+      });
+      expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    });
+
     it('lo que ya se devolvió no vuelve a entrar si Addi repite su aviso', async () => {
       const db = given('refunded', 'cancelled');
       await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');

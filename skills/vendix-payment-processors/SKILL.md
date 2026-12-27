@@ -95,6 +95,7 @@ Wompi specifics:
 - One request per order for its whole life (`payments.gateway_reference = addi_{store}_{order}_{hex}`); a payment page keeps its attempts in `payment_links` (`wompi_link_id` starts with `addi_`), so any query of the store's links must exclude them.
 - Addi has no status query: a cron expires what nobody finished and releases the inventory.
 - Addi takes ONE refund per purchase, whole or partial (`REFUND_ADDI_ONCE_001`).
+- A late approval that Addi gave back ends as `cancelled` with `late_return`, never `refunded`: `refunded` counts as money received whose way out is in `refunds`.
 - Its `system_payment_methods` row is born `is_active = false`: no store sees it until the platform turns it on.
 
 ## Wompi Recurrent Charges

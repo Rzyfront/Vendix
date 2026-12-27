@@ -124,9 +124,15 @@ export class AddiPaymentsService {
 
   /** Whether `amount` can be paid with Addi in this store, asking Addi for its limits. */
   async availability(storeId: number, amount: number, currency = 'COP'): Promise<AddiAvailability> {
-    return this.availabilityIn(await this.enabledAccount(storeId), amount, currency);
+    try {
+      return await this.availabilityIn(await this.enabledAccount(storeId), amount, currency);
+    } catch (error) {
+      if (!(error instanceof AddiApiError)) throw error;
+      return unavailable('Addi no está disponible en este momento. Elige otro medio de pago.');
+    }
   }
 
+  /** Throws `AddiApiError` when Addi did not answer: that says nothing about the purchase. */
   private async availabilityIn(
     account: AddiAccount | null,
     amount: number,
@@ -139,6 +145,7 @@ export class AddiPaymentsService {
       limits = await this.client(account).getAllyConfig(amount);
     } catch (error) {
       this.logger.warn(`Addi limits could not be read: ${(error as Error).message}`);
+      if (!refusedByGateway(error)) throw error;
       return unavailable('Addi no está disponible en este momento. Elige otro medio de pago.');
     }
     const min_amount = Number(limits.minAmount);
@@ -522,6 +529,7 @@ export class AddiPaymentsService {
 
     // Its money is already being given back: a repeated notice does not bring it again.
     if (link && jsonOf(link.wompi_response).unapplied === true) return 'applied';
+    if (payment && readAddiLateReturn(payment.gateway_response)?.status === 'returned') return 'applied';
 
     const status = String(notice.status ?? '').toUpperCase();
     const outcome = NOTICE_STATUS[status];
@@ -607,7 +615,21 @@ export class AddiPaymentsService {
       addi: attempt,
       ...(attempt.message ? { transaction: { status_message: attempt.message } } : {}),
     }, transaction_id);
-    if (status === 'succeeded') await this.emptyCart(payment.order_id);
+    if (status === 'succeeded' && (await this.paidTheSale(payment.id))) {
+      await this.emptyCart(payment.order_id);
+    }
+  }
+
+  /** A late approval bought nothing: that customer keeps the cart. */
+  private async paidTheSale(paymentId: number): Promise<boolean> {
+    const saved = await this.prisma.withoutScope().payments.findUnique({
+      where: { id: paymentId },
+      select: { state: true, gateway_response: true },
+    });
+    return (
+      ['succeeded', 'captured'].includes(saved?.state ?? '') &&
+      jsonOf(saved?.gateway_response).reconciliation_required !== true
+    );
   }
 
   /**
@@ -783,12 +805,19 @@ export class AddiPaymentsService {
           this.logger.error(`Addi payment ${row.id} could not expire: ${(error as Error).message}`);
         }
       }
+      const overdue = {
+        status: 'active' as const,
+        wompi_link_id: { startsWith: ADDI_LINK_PREFIX },
+        expires_at: { lt: new Date(now - EXPIRY_MARGIN_MS) },
+      };
+      // Approved for another amount: it stays open until the store looks at it. Asked apart
+      // because a negated JSON filter also drops the rows without that key.
+      const inReview = await db.payment_links.findMany({
+        where: { ...overdue, wompi_response: { path: ['addi', 'review'], equals: true } },
+        select: { id: true },
+      });
       await db.payment_links.updateMany({
-        where: {
-          status: 'active',
-          wompi_link_id: { startsWith: ADDI_LINK_PREFIX },
-          expires_at: { lt: new Date(now - EXPIRY_MARGIN_MS) },
-        },
+        where: { ...overdue, id: { notIn: inReview.map(({ id }) => id) } },
         data: { status: 'expired', updated_at: new Date() },
       });
     } catch (error) {
@@ -938,8 +967,10 @@ export class AddiPaymentsService {
     await db.payments.updateMany({
       where: { id: paymentId, state: { in: ['succeeded', 'captured'] } },
       data: {
-        // It was never booked as a sale, so there is nothing else to undo.
-        ...(returned ? { state: 'refunded' as const } : {}),
+        // `cancelled`, not `refunded`: that one counts as money received whose way out is in
+        // `refunds`, and this never entered a sale. `paid_at` stays, so a repeated notice
+        // does not bring it back.
+        ...(returned ? { state: 'cancelled' as const } : {}),
         gateway_response: {
           ...saved,
           late_return,
@@ -1130,7 +1161,17 @@ export class AddiPaymentsService {
     refuse: (attempt: AddiAttempt, message: string) => Promise<unknown>;
   }): Promise<{ checkout_url: string; expires_at: string }> {
     const { account, attempt, purchase } = input;
-    const limits = await this.availabilityIn(account, purchase.amount, input.currency);
+    // Addi may have received it: the next try goes with the same reference.
+    const retryLater = async (): Promise<never> => {
+      await input.save({ ...attempt, starting_at: new Date(0).toISOString() });
+      throw new VendixHttpException(ErrorCodes.PAY_ADDI_UNREACHABLE_001);
+    };
+    let limits: AddiAvailability;
+    try {
+      limits = await this.availabilityIn(account, purchase.amount, input.currency);
+    } catch {
+      return retryLater();
+    }
     if (!limits.available) {
       const message = limits.message ?? ErrorCodes.PAY_ADDI_UNAVAILABLE_001.devMessage;
       await input.refuse(attempt, message);
@@ -1156,9 +1197,7 @@ export class AddiPaymentsService {
         await input.refuse(attempt, message);
         throw new VendixHttpException(ErrorCodes.PAY_ADDI_REFUSED_001, message);
       }
-      // It may have been received: the next try goes with the same reference.
-      await input.save({ ...attempt, starting_at: new Date(0).toISOString() });
-      throw new VendixHttpException(ErrorCodes.PAY_ADDI_UNREACHABLE_001);
+      return retryLater();
     }
     const opened = { ...attempt, checkout_url };
     // Closed while Addi answered: the customer is not sent to pay something closed.

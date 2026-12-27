@@ -381,7 +381,8 @@ export class WebhookHandlerService {
         }
         const lateApproval = approved && (payment.state === 'cancelled' ||
           ['cancelled', 'refunded'].includes(locked.state) ||
-          (posReservedPayment && payment.state === 'failed'));
+          // QUI-1406 — Addi may approve what was closed as failed, with the order open again.
+          ((posReservedPayment || options?.addi) && payment.state === 'failed'));
         // QUI-1406 — Addi repeats its notices for a day: money that already came in once
         // (and was given back with the cancelled order) does not come in again.
         if (options?.addi && lateApproval && payment.paid_at) return base;
