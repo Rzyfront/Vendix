@@ -313,7 +313,8 @@ export class CouponsService {
 
   /**
    * Vista previa del cupón sobre una orden YA guardada: su propio uso no
-   * cuenta contra los límites, igual que al cobrarla. No consume usos.
+   * cuenta contra los límites. Mira además el estado de la orden, que el cobro no
+   * usa. No consume usos.
    */
   async validateForOrder(dto: ValidateCouponDto, orderId?: number | null) {
     const order =
