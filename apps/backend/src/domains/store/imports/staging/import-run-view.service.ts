@@ -61,7 +61,7 @@ import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } fro
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { isDocumentTable, printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
-import { failedAiPages, fixedPages, handwrittenPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
+import { failedAiPages, fixedPages, handwrittenPages, improvablePages, rereadFailedPages, type HandwrittenTable } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
   IMPORT_EXISTING_CODES,
@@ -348,9 +348,9 @@ export function failedPagesOf(value: unknown): { page: number; code: ImportAiBat
 }
 
 /** The failed pages still to solve: not the ones written by hand in a table that loads (§7.6). */
-function openFailedPages(
+export function openFailedPages(
   source: Pick<StagingSourceRecord, 'id' | 'pages_failed_ai'>,
-  tables: readonly StagingTableRecord[],
+  tables: readonly HandwrittenTable[],
 ): { page: number; code: ImportAiBatchReason }[] {
   const failed = failedPagesOf(source.pages_failed_ai);
   if (!failed.length) return failed;
