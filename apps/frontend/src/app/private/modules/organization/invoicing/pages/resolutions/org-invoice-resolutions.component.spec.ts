@@ -410,9 +410,6 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
 
     it('QUI-1451 · con ?edit=… abre la numeración que ya existe con la tienda elegida', () => {
       configure();
-      const service = TestBed.inject(OrgInvoicingService) as jasmine.SpyObj<OrgInvoicingService>;
-      const row = { ...base, id: 8, prefix: 'NTE', current_number: 0, store_id: null };
-      service.getResolutions.and.returnValue(of({ success: true, data: [row] } as any));
       TestBed.overrideProvider(ActivatedRoute, {
         useValue: {
           queryParamMap: of(
@@ -420,6 +417,9 @@ describe('OrgInvoiceResolutionsComponent edicion y cambio de tipo', () => {
           ),
         },
       });
+      const service = TestBed.inject(OrgInvoicingService) as jasmine.SpyObj<OrgInvoicingService>;
+      const row = { ...base, id: 8, prefix: 'NTE', current_number: 0, store_id: null };
+      service.getResolutions.and.returnValue(of({ success: true, data: [row] } as any));
       const cmp = TestBed.runInInjectionContext(() => new OrgInvoiceResolutionsComponent());
 
       expect(cmp.resolutionModalOpen()).toBeTrue();
