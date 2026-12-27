@@ -32,6 +32,7 @@ import {
   findInheritableCertificate,
   type InheritableCertificate,
 } from './certificates/inheritance.util';
+import { isPlatformNit } from './platform-nit.util';
 import { buildDianIdentityDocumentS3Key } from './certificates/certificate-s3-key.util';
 import {
   DIAN_IDENTITY_DOCUMENT_LABELS,
@@ -122,7 +123,9 @@ export class DianConfigService {
    * store of the same organization in per-store fiscal mode. It runs only when
    * a NIT is configured or changed, so stores that already share one keep
    * emitting. Other organizations are not compared: demo stores legitimately
-   * emit with the platform's NIT (see «Herencia de habilitación DIAN»).
+   * emit with the platform's NIT (see «Herencia de habilitación DIAN»). For the
+   * same reason that NIT is exempt inside one organization too (QUI-1430);
+   * duplicate consecutives stay blocked by the numbering guards (017 / 018).
    */
   private async assertNitNotConfiguredElsewhere(
     organization_id: number,
@@ -141,6 +144,7 @@ export class DianConfigService {
     });
     const clash = rows.find((r) => this.onlyDigits(r.nit) === digits);
     if (!clash) return;
+    if (await isPlatformNit(this.prisma, digits)) return;
     const store = await this.prisma.withoutScope().stores.findUnique({
       where: { id: Number(clash.store_id) },
       select: { name: true },
