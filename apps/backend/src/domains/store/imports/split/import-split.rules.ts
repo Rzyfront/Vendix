@@ -113,7 +113,8 @@ export interface ImportSplitTable {
    * split. Tables with the same value are the same document and go together.
    */
   document?: string | null;
-  groups: readonly { key: string; rows: number }[];
+  /** `twin`: groups with the same value, also of other tables, go to the same part (identical movements of one statement). */
+  groups: readonly { key: string; rows: number; twin?: string }[];
 }
 
 export type ImportSplitPlan =
@@ -139,8 +140,9 @@ export const importSplitCount = (n: number): string => String(Math.trunc(n)).rep
  *    the part with more room; if it fits in none → impossible. The same for
  *    the lines of one document (`document`), with all the tables it has; if
  *    one of them goes to part 1 by rule 1, all of them do.
- * 3. Any other table is spread by `group_key`, never inside a group, so both
- *    parts end with about the same rows and none over `max`.
+ * 3. Any other table is spread by `group_key`, never inside a group nor
+ *    between twins, so both parts end with about the same rows and none over
+ *    `max`.
  */
 export function planImportSplit(
   tables: readonly ImportSplitTable[],
@@ -175,6 +177,13 @@ export function planImportSplit(
     };
   }
 
+  /** Where the first of each twin went: the others follow it. */
+  const partOfTwin = new Map<string, 1 | 2>();
+  const follow = (unit: readonly ImportSplitTable[], part: 1 | 2) => {
+    for (const t of unit) for (const g of t.groups) if (g.twin) partOfTwin.set(g.twin, part);
+  };
+  for (const unit of fixed) follow(unit, 1);
+
   const moves: { table_id: bigint; whole: boolean; groups: string[]; rows: number }[] = [];
   const isWhole = (t: ImportSplitTable) => t.atomicity === 'table' || !!t.document;
   const wholes = [...units.values()].filter((unit) => !fixed.includes(unit) && isWhole(unit[0])).sort((a, b) => sizeOf(b) - sizeOf(a));
@@ -190,6 +199,7 @@ export function planImportSplit(
         reason: `La tabla ${unit[0].label} (${importSplitCount(rows)} filas) no cabe entera en ninguna de las dos partes y no se puede partir`,
       };
     }
+    follow(unit, part);
     if (part === 1) part1 += rows;
     else {
       part2 += rows;
@@ -198,47 +208,71 @@ export function planImportSplit(
   }
 
   const spread = live.filter((t) => !isWhole(t) && !fixed.some((unit) => unit.includes(t)));
+  const twinRows = new Map<string, number>();
+  for (const t of spread) for (const g of t.groups) if (g.twin) twinRows.set(g.twin, (twinRows.get(g.twin) ?? 0) + g.rows);
+  for (const t of spread) if (t.groups.some((g) => (g.twin ? (twinRows.get(g.twin) as number) : g.rows) > max)) return { ok: false, reason: alone([t]) };
+  // The ones that follow a table already placed take their room first.
+  for (const [twin, rows] of twinRows) {
+    const part = partOfTwin.get(twin);
+    if (part === 1) part1 += rows;
+    else if (part === 2) part2 += rows;
+  }
+
   const target = Math.ceil(total / 2);
-  let toPart2 = false;
-  for (const t of spread) {
-    const groups: string[] = [];
-    let moved = 0;
-    for (const g of t.groups) {
-      if (g.rows > max) return { ok: false, reason: alone([t]) };
+  /** Shares out the rest in file order, after `first` (twins, biggest first). */
+  const share = (first: readonly (readonly [string, number])[]) => {
+    let [a, b] = [part1, part2];
+    const partOf = new Map(partOfTwin);
+    const add = (part: 1 | 2, rows: number): 1 | 2 => {
+      if (part === 1) a += rows;
+      else b += rows;
+      return part;
+    };
+    for (const [twin, rows] of first) partOf.set(twin, add(a <= b ? 1 : 2, rows));
+    let toPart2 = false;
+    const place = (rows: number): 1 | 2 => {
       if (!toPart2) {
-        const after = part1 + g.rows;
-        if (after <= target) {
-          part1 = after;
-          continue;
-        }
+        const after = a + rows;
+        if (after <= target) return 1;
         // The group that crosses the middle stays in part 1 when that is
         // closer to the middle (and still fits); every group after it goes
         // to part 2, so each part keeps a run of whole groups.
         toPart2 = true;
-        if (after <= max && after - target <= target - part1) {
-          part1 = after;
-          continue;
+        if (after <= max && after - target <= target - a) return 1;
+      }
+      return b + rows > max && a + rows <= max ? 1 : 2;
+    };
+    const shared: typeof moves = [];
+    for (const t of spread) {
+      const groups: string[] = [];
+      let moved = 0;
+      for (const g of t.groups) {
+        let part = g.twin ? partOf.get(g.twin) : undefined;
+        if (!part) {
+          const rows = g.twin ? (twinRows.get(g.twin) as number) : g.rows;
+          part = add(place(rows), rows);
+          if (g.twin) partOf.set(g.twin, part);
         }
+        if (part === 1) continue;
+        moved += g.rows;
+        groups.push(g.key);
       }
-      if (part2 + g.rows > max && part1 + g.rows <= max) {
-        part1 += g.rows;
-        continue;
-      }
-      part2 += g.rows;
-      moved += g.rows;
-      groups.push(g.key);
+      if (groups.length) shared.push({ table_id: t.id, whole: groups.length === t.groups.length, groups, rows: moved });
     }
-    if (groups.length) {
-      moves.push({ table_id: t.id, whole: groups.length === t.groups.length, groups, rows: moved });
-    }
+    return { ok: a <= max && b <= max && b > 0, a, b, shared };
+  };
+  let result = share([]);
+  // In file order a big set of twins may come when neither part has room for it.
+  if (!result.ok) {
+    result = share([...twinRows].filter(([twin]) => !partOfTwin.has(twin)).sort((x, y) => y[1] - x[1]));
   }
-  if (part1 > max || part2 > max || part2 === 0) {
+  if (!result.ok) {
     return {
       ok: false,
       reason: `No pudimos repartir las ${importSplitCount(total)} filas en dos partes de máximo ${importSplitCount(max)} sin separar registros que van juntos`,
     };
   }
-  return { ok: true, part1_rows: part1, part2_rows: part2, moves };
+  return { ok: true, part1_rows: result.a, part2_rows: result.b, moves: [...moves, ...result.shared] };
 }
 
 // ─── Count of the rows of the file (§18.1), pure ─────────────────────────

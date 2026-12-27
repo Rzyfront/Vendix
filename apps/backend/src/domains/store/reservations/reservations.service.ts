@@ -17,6 +17,7 @@ import {
   bookingInterval,
   bookingMinuteSpan,
   bookingsOverlappingRangeWhere,
+  durationEnd,
   longServiceEnd,
   spansOverlap,
   toMinutes,
@@ -41,6 +42,7 @@ import {
 import { TablesService } from '../tables/tables.service';
 import { TableSessionsService } from '../tables/table-sessions.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { STATION_CHARGES_ONLINE_WHERE } from '../service-stations/station-online-charge.util';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -48,6 +50,7 @@ import { isCancelledCreditSale } from '../orders/order-flow/credit-sale-closed.u
 import { storeSupportsBookingArrival } from '../../../common/helpers/industry-capabilities.helper';
 import { assertSaleNatureProducts } from '../products/services/product-usage-nature.util';
 import { ReservationDepositsService, type BookingCancelActor } from './reservation-deposits.service';
+import { acceptedStationBooking } from '../service-stations/booking-offer/accepted-booking.util';
 import { RentalQuoteService } from '../service-stations/rental-quote/rental-quote.service';
 import type { RentalQuote } from '../service-stations/rental-quote/rental-quote.service';
 import { RentalPrepayService } from './rental-prepay/rental-prepay.service';
@@ -93,6 +96,7 @@ const RESCHEDULE_DURATION_SELECT = {
   service_pricing_type: true,
   plan_duration_days: true,
   rental_pricing_mode: true,
+  requires_station: true,
 } satisfies Prisma.productsSelect;
 
 @Injectable()
@@ -438,6 +442,9 @@ export class ReservationsService {
 
     if (product.requires_station && !this.allocationCoordinator) {
       throw new VendixHttpException(ErrorCodes.STATION_012, 'No se pudo validar la asignación requerida para este servicio.');
+    }
+    if (options.storefrontDirect && product.requires_station) {
+      await this.assertStationTakesUnpaidBooking(store_id, dto);
     }
     // S14: a deposit received at the desk is cash flow of the user who registers it. Creating the booking
     // alone needs no session; only the in-person deposit does, checked before anything is written.
@@ -1278,7 +1285,7 @@ export class ReservationsService {
    * time and the legacy end day (D+1 when `end <= start`).
    */
   private async rescheduleEnd(
-    booking: { product_id: number; product_variant_id?: number | null },
+    booking: { id: number; store_id: number; product_id: number; product_variant_id?: number | null },
     date: string,
     startTime: string,
     endTime: string,
@@ -1288,7 +1295,7 @@ export class ReservationsService {
       select: RESCHEDULE_DURATION_SELECT,
     });
     const long = product
-      ? await this.rescheduleLongEnd(product, booking.product_variant_id, date, startTime, endTime)
+      ? await this.rescheduleLongEnd(product, booking, date, startTime, endTime)
       : null;
     const end = long?.fixed ? long.endTime : endTime;
     return { endDate: long?.endDate ?? bookingEndDateFor(date.slice(0, 10), startTime, end), endTime: end };
@@ -1325,14 +1332,24 @@ export class ReservationsService {
    * at the entry time, with the days of `planDaysOf` (so an old package with only
    * `plan_duration_days` and no duration in minutes also gets its full days). Any other
    * service keeps `longServiceEndFor` (QUI-1123).
+   * QUI-1413: a booking with frozen station terms keeps the length it was made and paid with, whatever its
+   * service lasts today.
    */
   private async rescheduleLongEnd(
     product: Prisma.productsGetPayload<{ select: typeof RESCHEDULE_DURATION_SELECT }>,
-    variantId: number | null | undefined,
+    booking: { id: number; store_id: number; product_id: number; product_variant_id?: number | null },
     date: string,
     startTime: string | null | undefined,
     endTime: string | null | undefined,
-  ): Promise<{ endDate: string; endTime: string; fixed: boolean } | null> {
+  ): Promise<{ endDate: string | null; endTime: string; fixed: boolean } | null> {
+    const accepted = product.requires_station && startTime
+      ? await acceptedStationBooking(this.prisma, { storeId: booking.store_id, productId: booking.product_id, bookingId: booking.id })
+      : null;
+    if (accepted?.minutes) {
+      const own = durationEnd(date, startTime!, accepted.minutes);
+      return { endDate: own.end_date, endTime: own.end_time, fixed: true };
+    }
+    const variantId = booking.product_variant_id;
     const variant = variantId
       ? await this.prisma.product_variants.findFirst({
           where: { id: variantId },
@@ -1649,6 +1666,34 @@ export class ReservationsService {
     const storeToday = localDateString(new Date(), await resolveStoreTimezone(this.prisma, storeId));
     if (date.slice(0, 10) < storeToday) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
+    }
+  }
+
+  /**
+   * QUI-1413: the storefront's direct booking has no payment step, so a station that asks for money to book is
+   * refused before any write (it may have started asking after the customer saw the hours). Same reading as the
+   * checkout: the named station, or any active one that offers the service.
+   */
+  private async assertStationTakesUnpaidBooking(
+    storeId: number,
+    dto: { product_id: number; station_id?: number },
+  ): Promise<void> {
+    const charging = await this.prisma.service_stations.findFirst({
+      where: {
+        store_id: storeId,
+        status: 'active',
+        ...STATION_CHARGES_ONLINE_WHERE,
+        ...(dto.station_id
+          ? { id: dto.station_id }
+          : { service_station_services_station_fkey: { some: { product_id: dto.product_id } } }),
+      },
+      select: { id: true },
+    });
+    if (charging) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_010,
+        'Este horario ahora pide un pago para reservar. Vuelve a elegir la fecha para continuar.',
+      );
     }
   }
 
@@ -2794,11 +2839,11 @@ export class ReservationsService {
     const targetProviderId = dto.provider_id ?? booking.provider_id ?? undefined;
     const product = await this.prisma.products.findFirst({
       where: { id: booking.product_id },
-      select: { requires_station: true, booking_mode: true, ...RESCHEDULE_DURATION_SELECT },
+      select: { booking_mode: true, ...RESCHEDULE_DURATION_SELECT },
     });
     // QUI-1060 / QUI-1123 / Ticket A: a service or package of N days keeps its full N x 24 h from the new entry.
     const rescheduleLongEnd = product
-      ? await this.rescheduleLongEnd(product, booking.product_variant_id, dto.date, dto.start_time, dto.end_time)
+      ? await this.rescheduleLongEnd(product, booking, dto.date, dto.start_time, dto.end_time)
       : null;
     if (rescheduleLongEnd?.fixed) dto.end_time = rescheduleLongEnd.endTime;
     const rescheduleEndDate =

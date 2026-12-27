@@ -3,10 +3,15 @@ import {
   HttpTestingController,
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { ToastService } from '../../shared/components/toast/toast.service';
+import {
+  DEFAULT_VEX_PREFERENCES,
+  VexPreferences,
+  VexPreferencesService,
+} from './vex-preferences.service';
 import {
   VexTurnActivity,
   VexTurnActivityService,
@@ -28,8 +33,11 @@ describe('VexTurnActivityService', () => {
   let http: HttpTestingController;
   let toast: { show: jasmine.Spy };
   let router: { navigateByUrl: jasmine.Spy };
+  const preferences = signal<VexPreferences>(DEFAULT_VEX_PREFERENCES);
 
   beforeEach(() => {
+    sessionStorage.removeItem('vendix:vex-left-in-voice');
+    preferences.set(DEFAULT_VEX_PREFERENCES);
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date(2026, 11, 23));
     toast = { show: jasmine.createSpy('show') };
@@ -43,6 +51,7 @@ describe('VexTurnActivityService', () => {
         provideHttpClientTesting(),
         { provide: ToastService, useValue: toast },
         { provide: Router, useValue: router },
+        { provide: VexPreferencesService, useValue: { preferences } },
       ],
     });
     service = TestBed.inject(VexTurnActivityService);
@@ -172,5 +181,78 @@ describe('VexTurnActivityService', () => {
     expect(service.label()).toBeNull();
     await answer();
     expect(service.label()).toBeNull();
+  });
+
+  it('what failed goes before what ended well, and everything is counted', async () => {
+    service.start();
+    await answer(
+      turn('running', 1),
+      turn('done', 2),
+      turn('failed', 3),
+      turn('running', 4),
+    );
+    expect(service.mood()).toBe('failed');
+    expect(service.target()).toBe('/admin/vex/c/3');
+    expect(service.tally()).toEqual({
+      working: 2,
+      ready: 1,
+      needs: 0,
+      failed: 1,
+    });
+  });
+
+  it('a question is not announced as an approval', async () => {
+    service.start();
+    await answer();
+    service.watch(7);
+    await answer({ ...turn('needs_approval'), needs: 'answer' });
+    expect(service.mood()).toBe('needs');
+    expect(service.label()).toBe('Vex necesita tu respuesta');
+    expect(toast.show.calls.mostRecent().args[0].title).toBe(
+      'Vex necesita tu respuesta',
+    );
+  });
+
+  describe('what has to be said aloud (QUI-1446)', () => {
+    const leave = async (in_voice: boolean): Promise<void> => {
+      service.start();
+      await answer();
+      service.watch(7, in_voice);
+      await answer(turn('running'));
+      jasmine.clock().tick(5_000);
+      await answer(turn('done'));
+    };
+
+    it('by default, only what was left in voice mode, until it is said', async () => {
+      await leave(true);
+      expect(service.unsaid().length).toBe(1);
+      expect(service.isWaiting(service.unsaid()[0])).toBeTrue();
+      service.said(7);
+      expect(service.unsaid()).toEqual([]);
+    });
+
+    it('left in writing: silent, unless the person asked for always', async () => {
+      await leave(false);
+      expect(service.unsaid()).toEqual([]);
+    });
+
+    it('always: also what was left in writing', async () => {
+      preferences.set({ ...DEFAULT_VEX_PREFERENCES, voice_notice: 'always' });
+      await leave(false);
+      expect(service.unsaid().length).toBe(1);
+    });
+
+    it('never: not even what was left in voice mode', async () => {
+      preferences.set({ ...DEFAULT_VEX_PREFERENCES, voice_notice: 'never' });
+      await leave(true);
+      expect(service.unsaid()).toEqual([]);
+    });
+
+    it('opening that conversation leaves nothing to say', async () => {
+      await leave(true);
+      service.setOpen(7);
+      service.setOpen(null);
+      expect(service.unsaid()).toEqual([]);
+    });
   });
 });

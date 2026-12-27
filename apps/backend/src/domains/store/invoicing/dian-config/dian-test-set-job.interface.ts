@@ -1,3 +1,5 @@
+import type { SupportTestSetComposition } from './test-set/support-test-set.composition';
+
 /**
  * Contrato tipado del job asíncrono del set de pruebas DIAN
  * (cola BullMQ `dian-test-set`).
@@ -84,6 +86,8 @@ export interface DianTestSetJob {
    * «la nota está mal armada» y «la factura a la que apunta no ha nacido».
    */
   validate_kind?: 'invoice' | 'debit_note' | 'credit_note';
+  /** Cantidades del set de documento soporte, tal como las muestra el portal. */
+  support_composition?: Partial<SupportTestSetComposition>;
   /**
    * Snapshot del contexto tomado al encolar. El worker lo restaura con
    * `RequestContextService.run(...)` porque `StorePrismaService` lee el scope de

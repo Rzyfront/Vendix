@@ -77,6 +77,15 @@ describe('EnvironmentSwitchService (QUI-981)', () => {
     service = TestBed.inject(EnvironmentSwitchService);
   });
 
+  it('pide al servidor solo las tiendas a las que la persona puede entrar', () => {
+    const get = jasmine.createSpy('get').and.returnValue(of({ data: [{ slug: 'norte', name: 'Norte' }] }));
+    Object.assign(TestBed.inject(HttpClient), { get });
+    let stores: unknown;
+    service.listEnterableStores().subscribe((value) => (stores = value));
+    expect(get.calls.mostRecent().args[0]).toMatch(/\/auth\/switch-environment\/stores$/);
+    expect(stores).toEqual([{ slug: 'norte', name: 'Norte' }]);
+  });
+
   function switchResponds(response: unknown): void {
     spyOn(service, 'switchToStore').and.returnValue(of(response as any));
   }

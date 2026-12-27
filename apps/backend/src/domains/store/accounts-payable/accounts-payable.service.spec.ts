@@ -185,6 +185,69 @@ describe('AccountsPayableService — castigo con el saldo vigente (QUI-1382)', (
     expect(tx.accounts_payable.update).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
   });
+
+  /** La cuenta de una compra de 1.000.000 con 400.000 ya pagados. */
+  const setupPurchase = (status: string) => {
+    const emit = jest.fn();
+    let saved = status;
+    const steps: string[] = [];
+    const tx = {
+      $queryRaw: jest.fn(async (sql: TemplateStringsArray) => {
+        if (sql.join('?').includes('FROM purchase_orders')) {
+          steps.push('bloquea la compra');
+          return [{ payment_due_date: null }];
+        }
+        steps.push('bloquea la cuenta');
+        return [{ original_amount: 1_000_000, paid_amount: 400_000, balance: 600_000, status: saved, notes: null }];
+      }),
+      accounts_payable: {
+        update: jest.fn(async ({ data }: any) => {
+          saved = data.status;
+          steps.push('castiga');
+          return { id: 1, status: saved };
+        }),
+        aggregate: jest.fn(async () => ({ _sum: { balance: saved === 'written_off' ? 600_000 : null } })),
+      },
+      purchase_order_payments: { aggregate: jest.fn(async () => ({ _sum: { amount: 400_000 } })) },
+      purchase_orders: {
+        findUnique: jest.fn(async () => ({ total_amount: 1_000_000 })),
+        update: jest.fn(async () => {
+          steps.push('recalcula la compra');
+        }),
+      },
+    };
+    const service = new AccountsPayableService(
+      {
+        accounts_payable: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 1, organization_id: 1, store_id: 70, status: 'open', balance: 600_000, notes: null,
+            source_type: 'purchase_order', source_id: 9,
+          }),
+        },
+        $transaction: (run: (client: unknown) => unknown) => run(tx),
+      } as any,
+      { emit } as any,
+    );
+    return { service, tx, emit, steps };
+  };
+
+  it('la de una compra: la castiga y después recalcula la compra, que ya no debe nada', async () => {
+    const { service, tx, emit, steps } = setupPurchase('partial');
+    await expect(service.writeOff(1, 5)).resolves.toMatchObject({ status: 'written_off' });
+    expect(steps).toEqual(['bloquea la compra', 'bloquea la cuenta', 'castiga', 'recalcula la compra']);
+    expect(tx.purchase_orders.update).toHaveBeenCalledWith({ where: { id: 9 }, data: { payment_status: 'paid' } });
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith('ap.written_off', expect.objectContaining({ amount: 600_000 }));
+  });
+
+  it('la de una compra, cancelada: 409, sin recalcular la compra ni avisar a contabilidad (u3-12)', async () => {
+    const { service, tx, emit, steps } = setupPurchase('cancelled');
+    await expect(service.writeOff(1, 5)).rejects.toMatchObject({ status: 409 });
+    expect(steps).toEqual(['bloquea la compra', 'bloquea la cuenta']);
+    expect(tx.accounts_payable.update).not.toHaveBeenCalled();
+    expect(tx.purchase_orders.update).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
 });
 
 /**

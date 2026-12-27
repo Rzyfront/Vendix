@@ -23,6 +23,7 @@ import {
   PersonType,
   TaxRegime,
 } from '../../../../shared/components/forms/legal-data-form/legal-data-form.component';
+import type { SameNitContext } from '../../../../shared/components/same-nit-notice/same-nit.model';
 import { RutScannerModalComponent } from '../../../../shared/components/fiscal-activation-wizard/components/rut-scanner-modal.component';
 import { FiscalCalendarChangeDialogComponent } from './fiscal-calendar-change-dialog.component';
 import {
@@ -232,6 +233,7 @@ const TAX_REGIME_LABELS: Record<TaxRegime, string> = {
             [savedCiiu]="savedCiiu()"
             [showResponsibilities]="true"
             [requireMunicipalityCode]="true"
+            [sameNitContext]="sameNitContext"
             [showVatPeriodicity]="true"
             [showLocationHelpers]="true"
             (validityChange)="onValidityChange($event)"
@@ -315,6 +317,9 @@ export class FiscalIdentityPanelComponent {
 
   /** El scanner usa el mismo namespace de tenant que el resto del módulo. */
   readonly scannerScope: RutScannerScope = this.apiScope;
+  /** QUI-1451: en el panel de la organización esta identidad es la suya. */
+  readonly sameNitContext: SameNitContext | null =
+    this.apiScope === 'store' ? { scope: 'store' } : null;
 
   // ── Estado de carga / guardado ────────────────────────────
   readonly loading = signal(true);

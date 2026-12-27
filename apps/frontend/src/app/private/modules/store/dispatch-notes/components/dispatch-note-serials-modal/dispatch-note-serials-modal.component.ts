@@ -40,6 +40,8 @@ export interface DispatchNoteSerialLine {
   product_name: string;
   /** Serials in stock, when the server already sent them. Otherwise they are read. */
   available_serials?: { id: number; serial_number: string }[];
+  /** Goods coming in: their serials are typed, the ones in stock are others. */
+  incoming?: boolean;
 }
 
 /**
@@ -174,7 +176,16 @@ export class DispatchNoteSerialsModalComponent {
             ...this.parseFreeText(s.freeText()),
           ]),
         ]);
-        return this.parseFreeText(state.freeText()).filter((n) => used.has(n));
+        const typed = this.splitFreeText(state.freeText());
+        // On a receipt, a number typed twice is an error to point out.
+        return Array.from(
+          new Set(
+            typed.filter(
+              (n, index) =>
+                used.has(n) || (!!line.incoming && typed.indexOf(n) !== index),
+            ),
+          ),
+        );
       }),
     };
     return state;
@@ -195,12 +206,14 @@ export class DispatchNoteSerialsModalComponent {
 
   /** Parse a free-text blob into trimmed, de-duped serial strings. */
   private parseFreeText(raw: string): string[] {
-    if (!raw || !raw.trim()) return [];
-    const parts = raw
+    return Array.from(new Set(this.splitFreeText(raw)));
+  }
+
+  private splitFreeText(raw: string): string[] {
+    return (raw ?? '')
       .split(/[\n,]/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0);
-    return Array.from(new Set(parts));
   }
 
   /** Total serials chosen for a line (pool selection + free text). */
@@ -259,7 +272,12 @@ export class DispatchNoteSerialsModalComponent {
   private loadPools(states: SerialLineState[]): void {
     states.forEach((state) => {
       const { product_id, location_id, product_variant_id } = state.line;
-      if (state.line.available_serials || !product_id || location_id == null) {
+      if (
+        state.line.incoming ||
+        state.line.available_serials ||
+        !product_id ||
+        location_id == null
+      ) {
         return;
       }
       state.loading.set(true);

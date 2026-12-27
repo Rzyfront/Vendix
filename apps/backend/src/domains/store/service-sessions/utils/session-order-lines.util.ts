@@ -7,6 +7,7 @@ import type { SellableStockAllocator } from '../../inventory/shared/services/sel
 import type { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import type { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
 import type { ShippingTaxService } from '../../shipping/services/shipping-tax.service';
+import { withStationTerms } from '../../service-stations/booking-offer/booking-offer.util';
 import { priceToCents, quoteBlocks, RateWindow } from '../../../../common/utils/rate-window.util';
 
 /**
@@ -217,7 +218,7 @@ export function priceRentalBlocks(
  * la cuenta ya tenga un pago registrado (lo cobrado no se reescribe) o la línea esté
  * anulada. Sin producto ni inventario. El impuesto es el configurado en la estación
  * (`rental_tax_category_id` + `rental_tax_is_inclusive`), resuelto con la misma regla que
- * la tarifa de envío y reaplicado en cada recálculo; sin configuración la línea sale sin
+ * la tarifa de envío y reaplicado en cada recálculo (el de la reserva, si lo congeló); sin configuración la línea sale sin
  * impuesto. El llamador garantiza la orden en borrador. Devuelve si creó o cambió la
  * línea; el llamador recalcula los totales.
  */
@@ -236,11 +237,13 @@ export async function ensureSessionRentalLine(
     plannedMinutes?: number | null;
     /** Store timezone, required only when the snapshot has windows. */
     tz?: string | null;
+    /** QUI-1413: conditions the booking was made with (`station_terms`): the rental keeps their tax. */
+    terms?: unknown;
   },
   taxes: Pick<ShippingTaxService, 'taxRowsForCategory'>,
 ): Promise<boolean> {
-  const { storeId, sessionId, orderId, stationId, openedAt, now, snapshot = null, plannedMinutes = null, tz = null } = args;
-  const station = await tx.service_stations.findFirst({
+  const { storeId, sessionId, orderId, stationId, openedAt, now, snapshot = null, plannedMinutes = null, tz = null, terms } = args;
+  const live = await tx.service_stations.findFirst({
     where: { id: stationId, store_id: storeId },
     select: {
       name: true,
@@ -250,6 +253,7 @@ export async function ensureSessionRentalLine(
       rental_tax_is_inclusive: true,
     },
   });
+  const station = live && withStationTerms(live, terms);
   // A snapshot freezes the rate: a later change of the station never reprices a session already open.
   const blockMinutes = snapshot ? snapshot.block_minutes ?? 0 : station?.rental_block_minutes ?? 0;
   const blockPrice = snapshot ? snapshot.block_price ?? 0 : Number(station?.rental_block_price ?? 0);
@@ -357,7 +361,7 @@ const UNIT_MINUTES: Record<string, number> = { minute: 1, hour: 60, day: 1440 };
 /**
  * Charge for time added by an admin extension (S10): one `Extensión · <n> <unidad>` line,
  * `service_line_kind 'extension'`, no product, qty 1, priced block by block from the OLD end
- * over the snapshot windows, with the station tax. The caller guarantees a draft order, the
+ * over the snapshot windows, with the station tax (the one the booking was made with, when it froze it). The caller guarantees a draft order, the
  * `planned` mode and a time rate, runs it inside the allocation transaction and recalculates
  * the totals. Returns the charged minutes, or null when nothing was charged.
  */
@@ -373,17 +377,20 @@ export async function addSessionExtensionLine(
     newEnd: Date;
     tz: string | null;
     now: Date;
+    /** QUI-1413: conditions the booking was made with (`station_terms`): the added time keeps their tax too. */
+    terms?: unknown;
   },
   taxes: Pick<ShippingTaxService, 'taxRowsForCategory'>,
 ): Promise<{ extra_minutes: number; blocks: number; total_cents: number } | null> {
-  const { storeId, sessionId, orderId, stationId, snapshot, oldEnd, newEnd, tz, now } = args;
+  const { storeId, sessionId, orderId, stationId, snapshot, oldEnd, newEnd, tz, now, terms } = args;
   const extraMinutes = (newEnd.getTime() - oldEnd.getTime()) / 60_000;
   if (!(extraMinutes > 0)) return null;
   const blocks = Math.max(1, Math.ceil(extraMinutes / snapshot.block_minutes));
-  const station = await tx.service_stations.findFirst({
+  const live = await tx.service_stations.findFirst({
     where: { id: stationId, store_id: storeId },
     select: { rental_block_unit: true, rental_tax_category_id: true, rental_tax_is_inclusive: true },
   });
+  const station = live && withStationTerms(live, terms);
   const priced = priceRentalBlocks(snapshot, oldEnd, blocks, tz);
   const unit = station?.rental_block_unit ?? 'minute';
   const amount = Math.round(((blocks * snapshot.block_minutes) / (UNIT_MINUTES[unit] ?? 1)) * 100) / 100;

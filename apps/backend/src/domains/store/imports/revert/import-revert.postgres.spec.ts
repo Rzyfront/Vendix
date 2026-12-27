@@ -757,6 +757,56 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       expect(await sizeItem()).toMatchObject(ZEROED);
     });
 
+    it('the product and its other sizes in the same file go back to their data; only the new size stays, in 0 (u6-qa2 P3)', async () => {
+      const who = await createStore('P');
+      const tag = uid();
+      const sku = `T-${tag}`;
+      const old = await db().products.create({
+        data: { store_id: who.store_id, name: 'Camiseta', slug: `camiseta-${tag}`, sku, base_price: 30_000, cost_price: 4_100, state: 'active', track_inventory: true },
+      });
+      const small = await db().product_variants.create({ data: { product_id: old.id, sku: `${sku}-S`, name: 'Camiseta S', attributes: { Talla: 'S' }, price_override: 30_000 } });
+      const job = await createRun(
+        who,
+        'products',
+        [
+          { sku, name: 'Camiseta', base_price: 33_000 },
+          { parent_sku: sku, sku: `${sku}-S`, name: 'Camiseta S', variant_size: 'S', base_price: 33_000 },
+          { parent_sku: sku, sku: `${sku}-XL`, name: 'Camiseta XL', variant_size: 'XL', base_price: 33_000, cost_price: 4_100, stock_quantity: 7 },
+        ],
+        'upsert',
+      );
+      realCosting();
+      expect(await load(who, job)).toBe('completed');
+      const prices = async () => [
+        Number((await db().products.findUniqueOrThrow({ where: { id: old.id } })).base_price),
+        Number((await db().product_variants.findUniqueOrThrow({ where: { id: small.id } })).price_override),
+      ];
+      expect(await prices()).toEqual([33_000, 33_000]);
+      const { blocked_total, blocked } = (await preview(who, job)).preview;
+      expect({ blocked_total, blocked: blocked.map((b) => [b.locator, b.label, b.revert_reason]) }).toEqual({
+        blocked_total: 1, blocked: [[expect.any(String), expect.stringContaining('XL'), 'used_downstream']],
+      });
+      expect(await undo(who, job)).toBe('partially_reverted');
+      expect(await prices()).toEqual([30_000, 30_000]);
+      const size = await db().product_variants.findFirstOrThrow({ where: { sku: `${sku}-XL` } });
+      const stock = await db().stock_levels.aggregate({ where: { product_variant_id: size.id }, _sum: { quantity_on_hand: true } });
+      expect(Number(stock._sum.quantity_on_hand)).toBe(0);
+      const held = (await itemsOf(job)).filter((i) => i.revert_status !== 'reverted');
+      expect(held).toEqual([expect.objectContaining({ entity: 'product_variants', entity_id: size.id, ...ZEROED })]);
+      // What the plan reads, without `before`/`after`: only a product whose state the file left alone lets go of its new size.
+      const kept = async () => {
+        const run = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+        const item = ((await store.allItems(db(), run)) as any[]).find((i) => i.entity === 'products');
+        return [item.before, item.after, item.state_kept];
+      };
+      expect(await kept()).toEqual([null, null, true]);
+      await db().import_run_items.updateMany({
+        where: { run_id: job.run_id, entity: 'products' },
+        data: { before: { state: 'archived' }, after: { state: 'active' } },
+      });
+      expect(await kept()).toEqual([null, null, false]);
+    });
+
     it('sold afterwards: neither its stock nor the size are touched', async () => {
       const who = await createStore('V');
       const { job, old, size, stock, sizeItem } = await added(who);

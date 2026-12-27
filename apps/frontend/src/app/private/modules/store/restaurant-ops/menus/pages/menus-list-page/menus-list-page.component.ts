@@ -31,6 +31,8 @@ import { Menu, MenuStats } from '../../interfaces';
 import { MenusService } from '../../services';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../../../../shared/services/list-url-state.service';
 import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../../shared/services/import-entry';
+import { ImportModuleNoticeComponent } from '../../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 const LIST_URL: ListUrlConfig = {
   path: '/admin/restaurant-ops/menus',
@@ -48,6 +50,7 @@ const LIST_URL: ListUrlConfig = {
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './menus-list-page.component.html',
   styleUrl: './menus-list-page.component.scss',
@@ -93,6 +96,9 @@ export class MenusListPageComponent implements OnInit {
     },
   ];
 
+  /** «Importar» (importador), al final del menú. */
+  protected readonly importEntry = injectImportEntry('menu_items');
+
   readonly dropdownActions = computed<DropdownAction[]>(() => [
     { label: 'Refrescar', icon: 'refresh-cw', action: 'refresh' },
     {
@@ -101,6 +107,7 @@ export class MenusListPageComponent implements OnInit {
       action: 'create',
       variant: 'primary',
     },
+    ...(this.importEntry.visible() ? [IMPORT_MENU_ACTION] : []),
   ]);
 
   readonly tableColumns: TableColumn[] = [
@@ -277,6 +284,9 @@ export class MenusListPageComponent implements OnInit {
     switch (action) {
       case 'create':
         this.createMenu();
+        break;
+      case IMPORT_MENU_ACTION.action:
+        this.importEntry.open();
         break;
       case 'refresh':
         this.loadMenus();

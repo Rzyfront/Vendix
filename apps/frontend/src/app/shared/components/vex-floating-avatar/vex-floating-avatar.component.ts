@@ -16,7 +16,12 @@ import { DOCUMENT, isPlatformBrowser } from '@angular/common';
 import { NavigationEnd, Router, RouterLink } from '@angular/router';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { filter, map } from 'rxjs';
-import { VexTurnActivityService } from '../../../core/services/vex-turn-activity.service';
+import {
+  VexMood,
+  VexTurnActivityService,
+} from '../../../core/services/vex-turn-activity.service';
+import { VexVoiceAnnouncerService } from '../../../core/services/vex-voice-announcer.service';
+import { panelReading } from '../../utils/panel-reading.util';
 import { IconComponent } from '../icon/icon.component';
 import { VexPanelPresenceService } from './vex-panel-presence.service';
 import {
@@ -31,12 +36,17 @@ import {
   VEX_FAB_FRAME_MS,
   VEX_FAB_GREETINGS,
   VEX_FAB_GREETING_FRAME,
+  VEX_FAB_MOOD_FRAMES,
+  VEX_FAB_MOOD_CROSSFADE_MS,
+  VEX_FAB_MOOD_TITLES,
   VEX_FAB_ROUTE,
+  VEX_FAB_SCENES,
   VEX_FAB_SETTLE_MS,
   VEX_FAB_WOBBLE_LEAD_MS,
   VEX_FAB_WOBBLE_MS,
   nextVexFabCycleDelay,
   pickVexFabGreeting,
+  vexFabMoodFrameMs,
 } from './vex-floating-avatar.constants';
 
 /** True for `/admin/vex` and its children, not for look-alikes like `/admin/vexx`. */
@@ -79,6 +89,10 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
  * is put back against the side it parked on (`VexFabPositionService`). No
  * greeting or bounce runs while it is being moved.
  *
+ * QUI-1446: while Vex works on something the person left, the figure works too
+ * and a bubble says so; when it ends it stays on the outcome until touched. No
+ * greeting runs then. Who asked for less motion sees one fixed drawing.
+ *
  * The header avatar (`assets/vex/vexicon*`) is a different asset on purpose.
  */
 @Component({
@@ -89,10 +103,12 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
   host: {
     '(window:resize)': 'onViewportChange()',
     '(window:orientationchange)': 'onViewportChange()',
-    '[style.--vex-fab-crossfade]': "crossfadeMs + 'ms'",
+    '[style.--vex-fab-crossfade]': "crossfadeMs() + 'ms'",
     '[style.--vex-fab-size]': 'sizeVar()',
     '[style.--vex-fab-figure-width]': 'figureWidthVar()',
     '[style.--vex-fab-figure-height]': 'figureHeightVar()',
+    '[style.--vex-fab-text]': 'textScale()',
+    '[class.vex-fab--still]': 'still()',
     '[class.vex-fab--hidden]': 'vexOpen()',
     '[attr.aria-hidden]': "vexOpen() ? 'true' : null",
     '[attr.inert]': "vexOpen() ? '' : null",
@@ -105,7 +121,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
       class="vex-fab__sr-only"
       aria-live="polite"
       data-testid="vex-fab-announce"
-      >{{ greeting() ?? '' }}</span
+      >{{ greeting() ?? status()?.title ?? '' }}</span
     >
 
     <!-- The anchor carries the position (drag + settle glide), like the Vexi
@@ -154,6 +170,58 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
               <app-icon name="x" [size]="14" />
             </button>
           </div>
+        } @else if (shownStatus(); as status) {
+          <div
+            #bubble
+            class="vex-fab__bubble"
+            data-testid="vex-fab-status"
+            (keydown.escape)="closeStatus()"
+          >
+            <div class="vex-fab__status">
+              <button
+                type="button"
+                class="vex-fab__bubble-text"
+                data-testid="vex-fab-status-open"
+                (click)="openVex()"
+              >
+                <strong class="vex-fab__status-title">{{ status.title }}</strong>
+                @if (status.detail) {
+                  <span class="vex-fab__status-detail">{{ status.detail }}</span>
+                }
+              </button>
+              @if (voice.speaking()) {
+                <button
+                  type="button"
+                  class="vex-fab__status-voice"
+                  data-testid="vex-fab-mute"
+                  (click)="voice.mute()"
+                >
+                  <app-icon name="volume-x" [size]="14" />
+                  Callar
+                </button>
+              } @else if (voice.blocked()) {
+                <button
+                  type="button"
+                  class="vex-fab__status-voice"
+                  data-testid="vex-fab-listen"
+                  (click)="voice.listen()"
+                >
+                  <app-icon name="volume-2" [size]="14" />
+                  Toca para escuchar
+                </button>
+              }
+            </div>
+            <button
+              type="button"
+              class="vex-fab__bubble-close"
+              aria-label="Cerrar mensaje de Vex"
+              title="Cerrar"
+              data-testid="vex-fab-status-close"
+              (click)="closeStatus()"
+            >
+              <app-icon name="x" [size]="14" />
+            </button>
+          </div>
         }
       </div>
 
@@ -172,8 +240,8 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
               [routerLink]="vexRoute()"
               class="vex-floating-avatar"
               [class.vex-floating-avatar--dragging]="gesture() === 'drag'"
-              aria-label="Abrir Vex"
-              title="Abrir Vex"
+              [attr.aria-label]="linkLabel()"
+              [title]="linkLabel()"
               draggable="false"
               data-testid="vex-floating-avatar"
               (pointerdown)="onPointerDown($event)"
@@ -186,7 +254,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
               (keydown)="onLinkKeydown()"
             >
               <span class="vex-floating-avatar__figure">
-                @for (src of frames; track src; let i = $index) {
+                @for (src of frames(); track src; let i = $index) {
                   <img
                     class="vex-floating-avatar__frame"
                     [class.vex-floating-avatar__frame--active]="i === frame()"
@@ -199,6 +267,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
                     decoding="async"
                     [attr.fetchpriority]="i === 0 ? null : 'low'"
                     [attr.data-frame]="i"
+                    (load)="onFrameLoad(i)"
                   />
                 }
               </span>
@@ -239,10 +308,20 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         transition-duration: 300ms, 0s !important;
       }
 
-      /* Vex animates ALWAYS, also with the OS "reduce motion" setting: the
-         global reduced-motion rule in styles.scss sets every duration to
-         ~0 with !important, so each timing here is pinned with !important
-         too (these selectors are more specific than its universal one). */
+      /* Each timing here is pinned with !important so the global
+         reduced-motion rule in styles.scss does not turn it into a flicker;
+         who asked for less motion gets vex-fab--still, a fixed drawing. */
+      :host(.vex-fab--still) .vex-fab__float,
+      :host(.vex-fab--still) .vex-fab__wave,
+      :host(.vex-fab--still) .vex-fab__shake,
+      :host(.vex-fab--still) .vex-fab__live .vex-fab__bubble {
+        animation: none !important;
+      }
+      :host(.vex-fab--still) .vex-fab__anchor,
+      :host(.vex-fab--still) .vex-floating-avatar,
+      :host(.vex-fab--still) .vex-floating-avatar__frame {
+        transition: none !important;
+      }
       .vex-fab__sr-only {
         position: absolute;
         width: 1px;
@@ -268,6 +347,9 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         left: 0;
         width: var(--vex-fab-size, 3.5rem);
         height: var(--vex-fab-size, 3.5rem);
+        /* The host is 0px wide: a page-wide max-width:100% (the old orders
+           stylesheet leaks one) would flatten Vex and its bubble. */
+        max-width: none;
         will-change: transform;
       }
       /* Only while gliding back to a side after a drag. Never permanent: the
@@ -431,6 +513,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         position: absolute;
         right: 0;
         bottom: calc(100% + 10px);
+        max-width: none;
       }
       .vex-fab__live--left {
         right: auto;
@@ -446,7 +529,10 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         align-items: flex-start;
         gap: 0.25rem;
         width: max-content;
-        max-width: min(240px, calc(100vw - 24px));
+        max-width: min(
+          calc(240px * var(--vex-fab-text, 1)),
+          calc(100vw - 24px)
+        );
         padding: 0.5rem 0.25rem 0.5rem 0.75rem;
         border-radius: 0.75rem;
         background: rgb(0 0 0 / 0.82);
@@ -489,9 +575,35 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         background: none;
         color: inherit;
         font: inherit;
-        font-size: 0.8rem;
+        font-size: calc(0.8rem * var(--vex-fab-text, 1));
         line-height: 1.35;
         text-align: left;
+        cursor: pointer;
+      }
+      .vex-fab__status {
+        flex: 1;
+        min-width: 0;
+      }
+      .vex-fab__status-title,
+      .vex-fab__status-detail {
+        display: block;
+      }
+      .vex-fab__status-detail {
+        opacity: 0.85;
+      }
+      .vex-fab__status-voice {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.375rem;
+        min-height: 2.75rem;
+        margin-top: 0.25rem;
+        padding: 0 0.75rem;
+        border: 0;
+        border-radius: 0.5rem;
+        background: rgb(255 255 255 / 0.16);
+        color: inherit;
+        font: inherit;
+        font-size: calc(0.8rem * var(--vex-fab-text, 1));
         cursor: pointer;
       }
       .vex-fab__bubble-close {
@@ -514,6 +626,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         background: rgb(255 255 255 / 0.12);
       }
       .vex-fab__bubble-text:focus-visible,
+      .vex-fab__status-voice:focus-visible,
       .vex-fab__bubble-close:focus-visible {
         outline: 2px solid var(--color-primary);
         outline-offset: 2px;
@@ -551,9 +664,20 @@ export class VexFloatingAvatarComponent {
   private readonly isBrowser = isPlatformBrowser(inject(PLATFORM_ID));
 
   /** Same destination as the header button: the chat waiting, or Vex itself. */
-  readonly vexRoute = inject(VexTurnActivityService).target;
-  readonly crossfadeMs = VEX_FAB_CROSSFADE_MS;
-  readonly frames = VEX_FAB_FRAMES;
+  private readonly activity = inject(VexTurnActivityService);
+  readonly vexRoute = this.activity.target;
+  readonly voice = inject(VexVoiceAnnouncerService);
+  readonly crossfadeMs = computed(() =>
+    this.activity.mood() ? VEX_FAB_MOOD_CROSSFADE_MS : VEX_FAB_CROSSFADE_MS,
+  );
+
+  /** The drawings of the moods are only downloaded once one is needed. */
+  private readonly moodSeen = signal(false);
+  readonly frames = computed(() =>
+    this.moodSeen()
+      ? [...VEX_FAB_FRAMES, ...VEX_FAB_MOOD_FRAMES]
+      : VEX_FAB_FRAMES,
+  );
 
   /**
    * Painted size of the box and of the figure, published as custom properties
@@ -570,7 +694,18 @@ export class VexFloatingAvatarComponent {
     () => `${this.positionService.figure().height}px`,
   );
 
-  /** Index of the visible frame in `VEX_FAB_FRAMES`; 0 is the resting pose. */
+  /** The bubble grows with the figure, but only half as much. */
+  readonly textScale = computed(
+    () => 1 + (this.positionService.factor() - 1) / 2,
+  );
+
+  private readonly systemStill = signal(false);
+  /** Asked for less motion, in the device or in «Mi perfil». */
+  readonly still = computed(
+    () => this.systemStill() || panelReading().reduced_motion,
+  );
+
+  /** Index of the visible frame in `frames()`; 0 is the resting pose. */
   readonly frame = signal(0);
 
   /**
@@ -603,6 +738,58 @@ export class VexFloatingAvatarComponent {
   readonly vexOpen = computed(
     () => isVexRoute(this.url()) || this.panelPresence.anyOpen(),
   );
+
+  // ── What Vex is doing ───────────────────────────────────────────────────
+
+  /** Outcome or work going on, in words; `null` when Vex is just around. */
+  readonly status = computed(() => {
+    const mood = this.activity.mood();
+    const lead = this.activity.lead();
+    if (!mood || !lead || this.vexOpen()) return null;
+    const { working, ready, needs, failed } = this.activity.tally();
+    let detail: string | null = null;
+    if (working + ready + needs + failed > 1) {
+      detail = [
+        needs && `${needs} te ${needs === 1 ? 'espera' : 'esperan'}`,
+        failed && `${failed} sin terminar`,
+        ready && `${ready} ${ready === 1 ? 'lista' : 'listas'}`,
+        working && `${working} en curso`,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    } else if (mood === 'working' && lead.progress) {
+      detail = `Paso ${lead.progress.step} de ${lead.progress.total}`;
+    } else if (mood === 'needs') {
+      detail =
+        lead.needs === 'answer'
+          ? 'Tengo una pregunta'
+          : 'Hay un cambio por aprobar';
+    }
+    return {
+      title: VEX_FAB_MOOD_TITLES[mood],
+      detail,
+      // A new step does not bring back a closed bubble; a new outcome does.
+      key: [lead.stream_id, mood, working, ready, needs, failed].join(':'),
+    };
+  });
+
+  private readonly closedStatus = signal<string | null>(null);
+
+  /** The bubble, unless it was closed; its voice controls are always at hand. */
+  readonly shownStatus = computed(() => {
+    const status = this.status();
+    if (!status) return null;
+    return status.key !== this.closedStatus() ||
+      this.voice.speaking() ||
+      this.voice.blocked()
+      ? status
+      : null;
+  });
+
+  readonly linkLabel = computed(() => {
+    const title = this.status()?.title;
+    return title ? `Abrir Vex: ${title}` : 'Abrir Vex';
+  });
 
   // ── Dragging (same machine and rules as the old Vexi dock) ──────────────
 
@@ -697,6 +884,13 @@ export class VexFloatingAvatarComponent {
   private lastGreetingIndex = -1;
   private playing = false;
 
+  private moodTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Mood being drawn and the beat it goes by. */
+  private scene: { mood: VexMood; beat: number } | null = null;
+  /** Drawing the mood asked for; shown as soon as it is downloaded. */
+  private wanted: number | null = null;
+  private readonly loaded = new Set<number>();
+
   constructor() {
     if (!this.isBrowser) return;
 
@@ -714,18 +908,44 @@ export class VexFloatingAvatarComponent {
     // a browser (same as the Vexi dock).
     afterNextRender(() => this.positionService.restore());
 
+    const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const onMotionChange = (): void => this.systemStill.set(motion.matches);
+    if (motion) {
+      onMotionChange();
+      motion.addEventListener?.('change', onMotionChange);
+    }
+
+    // Vex speaks only while its figure is on screen.
+    effect((onCleanup) => {
+      if (this.vexOpen()) return;
+      const release = untracked(() => this.voice.attach());
+      // Leaving for the POS is not opening Vex: what it was saying waits.
+      onCleanup(() => release(untracked(() => this.vexOpen())));
+    });
+
     // Opening Vex stops any cycle and the wait; closing it starts a fresh
-    // random wait. The first run (Vex closed) arms the first greeting.
+    // random wait. The first run (Vex closed) arms the first greeting. Work
+    // going on or an outcome waiting takes the place of the greetings.
     effect(() => {
       const open = this.vexOpen();
+      const mood = this.activity.mood();
+      const still = this.still();
       untracked(() => {
+        this.stopScene();
         if (open) {
           // A hidden, inert button cannot receive the pointerup: never leave
           // a gesture hanging that would block the next drag.
           this.abortGesture();
           this.stopPlayback();
           this.clearCycleTimer();
+        } else if (mood) {
+          this.stopGreeting();
+          this.clearCycleTimer();
+          this.moodSeen.set(true);
+          this.scene = { mood, beat: 0 };
+          this.playScene(still);
         } else {
+          this.stopPlayback();
           this.armCycle(nextVexFabCycleDelay());
         }
       });
@@ -737,6 +957,8 @@ export class VexFloatingAvatarComponent {
         onVisibilityChange,
       );
       host.removeEventListener('click', onClickCapture, true);
+      motion?.removeEventListener?.('change', onMotionChange);
+      this.stopScene();
       this.clearCycleTimer();
       this.clearPlaybackTimers();
       this.clearPrevFrameTimer();
@@ -1018,7 +1240,69 @@ export class VexFloatingAvatarComponent {
   /** Tapping the bubble opens Vex, same destination as the button. */
   openVexFromBubble(): void {
     this.endCycle();
+    this.openVex();
+  }
+
+  openVex(): void {
     void this.router.navigateByUrl(this.vexRoute());
+  }
+
+  /** Closes the bubble (and quiets Vex); the figure keeps telling. */
+  closeStatus(): void {
+    const bubble = this.bubbleRef()?.nativeElement;
+    const hadFocus = !!bubble && bubble.contains(this.document.activeElement);
+    this.closedStatus.set(this.status()?.key ?? null);
+    if (this.voice.speaking() || this.voice.blocked()) this.voice.mute();
+    if (hadFocus) this.linkRef()?.nativeElement.focus();
+  }
+
+  // ── Mood ────────────────────────────────────────────────────────────────
+
+  /** Draws the current beat and arms the next one, if the scene moves on. */
+  private playScene(still = this.still()): void {
+    if (!this.scene) return;
+    const { intro, loop, still: fixed } = VEX_FAB_SCENES[this.scene.mood];
+    if (still) {
+      this.want(fixed);
+      return;
+    }
+    const { beat } = this.scene;
+    const drawing =
+      beat < intro.length
+        ? intro[beat]
+        : loop[(beat - intro.length) % loop.length];
+    this.want(drawing);
+    const rests = loop.length === 1 && beat >= intro.length;
+    if (rests || this.document.hidden) return;
+    this.moodTimer = setTimeout(() => {
+      this.moodTimer = null;
+      if (!this.scene) return;
+      this.scene.beat++;
+      this.playScene();
+    }, vexFabMoodFrameMs(drawing));
+  }
+
+  /** Never a blank Vex: a drawing still on its way waits for its download. */
+  private want(index: number): void {
+    this.wanted = index;
+    if (this.loaded.has(index)) this.showFrame(index);
+  }
+
+  onFrameLoad(index: number): void {
+    this.loaded.add(index);
+    if (this.wanted === index) this.showFrame(index);
+  }
+
+  private stopScene(): void {
+    this.clearMoodTimer();
+    this.scene = null;
+    this.wanted = null;
+  }
+
+  private clearMoodTimer(): void {
+    if (this.moodTimer === null) return;
+    clearTimeout(this.moodTimer);
+    this.moodTimer = null;
   }
 
   // ── Scheduling ──────────────────────────────────────────────────────────
@@ -1040,6 +1324,11 @@ export class VexFloatingAvatarComponent {
   }
 
   private handleVisibilityChange(): void {
+    if (this.scene) {
+      this.clearMoodTimer();
+      if (!this.document.hidden) this.playScene();
+      return;
+    }
     if (this.document.hidden) {
       if (this.cycleTimer !== null) {
         this.cycleRemaining = Math.max(0, this.cycleDueAt - Date.now());
@@ -1058,7 +1347,7 @@ export class VexFloatingAvatarComponent {
   // ── Cycle ───────────────────────────────────────────────────────────────
 
   private startCycle(): void {
-    if (this.vexOpen()) return;
+    if (this.vexOpen() || this.scene) return;
     // A hidden tab cannot see the greeting and a button on the move must not
     // wave: wait a fresh while instead.
     if (this.document.hidden || this.isMoving()) {
@@ -1066,6 +1355,10 @@ export class VexFloatingAvatarComponent {
       return;
     }
     this.playing = true;
+    if (this.still()) {
+      this.showGreeting();
+      return;
+    }
     this.showFrame(0);
     this.advanceFrame();
   }
@@ -1127,27 +1420,35 @@ export class VexFloatingAvatarComponent {
     const current = this.frame();
     if (index === current) return;
     this.clearPrevFrameTimer();
-    this.prevFrame.set(current);
     this.frame.set(index);
+    if (this.still()) {
+      this.prevFrame.set(null);
+      return;
+    }
+    this.prevFrame.set(current);
     this.prevFrameTimer = setTimeout(() => {
       this.prevFrameTimer = null;
       this.prevFrame.set(null);
-    }, this.crossfadeMs);
+    }, this.crossfadeMs());
   }
 
   /** Back to frame 1 (crossfaded), no bubble, next cycle armed. */
   private endCycle(): void {
     this.stopPlayback();
-    if (!this.vexOpen()) this.armCycle(nextVexFabCycleDelay());
+    if (!this.vexOpen() && !this.scene) this.armCycle(nextVexFabCycleDelay());
   }
 
   /** Back to frame 1 with no bubble; does not schedule anything. */
   private stopPlayback(): void {
+    this.stopGreeting();
+    this.showFrame(0);
+  }
+
+  private stopGreeting(): void {
     this.clearPlaybackTimers();
     this.greetingIndex.set(null);
     this.bubbleHovered = false;
     this.bubbleFocused = false;
-    this.showFrame(0);
     this.playing = false;
   }
 

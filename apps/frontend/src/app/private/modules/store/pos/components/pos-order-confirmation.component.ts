@@ -52,6 +52,7 @@ import {
   shouldAutoPrintDispatchTicket,
   type ShouldAutoPrintDispatchTicketContext,
 } from '../../../../../shared/services/print/dispatch-ticket-autoprint';
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
 import type { PrintOptions } from '../models/ticket.model';
 import { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
@@ -227,16 +228,22 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
                 <span>-{{ formatCurrency(orderDiscount) }}</span>
               </div>
             }
+            @if (printsVatBreakdown()) {
+              <div class="confirm-sum-row">
+                <span>Impuesto:</span>
+                <span>{{ formatCurrency(orderTax) }}</span>
+              </div>
+            }
             @if (derivedOrderShipping() > 0) {
               <div class="confirm-sum-row" data-testid="confirm-shipping">
                 <span>Envío:</span>
                 <span>{{ formatCurrency(derivedOrderShipping()) }}</span>
               </div>
             }
-            @if (printsVatBreakdown()) {
-              <div class="confirm-sum-row">
-                <span>Impuesto:</span>
-                <span>{{ formatCurrency(orderTax) }}</span>
+            @if (derivedOrderTip() > 0) {
+              <div class="confirm-sum-row" data-testid="confirm-tip">
+                <span>Propina:</span>
+                <span>{{ formatCurrency(derivedOrderTip()) }}</span>
               </div>
             }
             <div class="confirm-grand">
@@ -252,6 +259,26 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
               <div class="confirm-sum-row confirm-partial-balance">
                 <span><strong>Saldo pendiente:</strong></span>
                 <span><strong>{{ formatCurrency(orderBalance) }}</strong></span>
+              </div>
+            }
+            <!-- QUI-1436 — venta a crédito: lo abonado y lo que queda debiendo.
+                 Sin «Cobrar saldo»: esa deuda se abona desde Cartera. -->
+            @if (creditBalance(); as credit) {
+              @if (credit.interest > 0) {
+                <div class="confirm-sum-row" data-testid="confirm-credit-interest">
+                  <span>Intereses:</span>
+                  <span>{{ formatCurrency(credit.interest) }}</span>
+                </div>
+              }
+              @if (credit.paid > 0) {
+                <div class="confirm-sum-row" data-testid="confirm-credit-paid">
+                  <span>Abono:</span>
+                  <span>{{ formatCurrency(credit.paid) }}</span>
+                </div>
+              }
+              <div class="confirm-sum-row" data-testid="confirm-credit-balance">
+                <span><strong>Saldo pendiente:</strong></span>
+                <span><strong>{{ formatCurrency(credit.balance) }}</strong></span>
               </div>
             }
             <!-- QUI-576 — el cliente agente retenedor retuvo parte del total:
@@ -696,6 +723,11 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
         color: var(--color-neutral-600);
       }
 
+      .confirm-sum-row > span:last-child {
+        flex-shrink: 0;
+        white-space: nowrap;
+      }
+
       .confirm-sum-promo {
         font-size: 12px;
         color: var(--color-success-700);
@@ -706,9 +738,8 @@ import { panelHour } from '../../../../../shared/utils/panel-reading.util';
         align-items: center;
         gap: 4px;
         min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        flex-wrap: wrap;
+        overflow-wrap: anywhere;
       }
 
       .confirm-sum-promo-code {
@@ -1169,6 +1200,30 @@ export class PosOrderConfirmationComponent {
     const d = this.orderData();
     if (d?.invoice?.subtotal_amount != null) return 0;
     return Number(d?.shipping_cost ?? 0) || 0;
+  });
+  /** La propina no se factura: el total de la factura no la incluye. */
+  readonly derivedOrderTip = computed(() => {
+    const d = this.orderData();
+    if (d?.invoice?.total_amount != null) return 0;
+    return Number(d?.tip_amount ?? 0) || 0;
+  });
+  /**
+   * Venta a crédito: nace sin `payment` y con su saldo guardado. La abonada de
+   * contado (`is_partial`) y la contra entrega sí traen `payment`.
+   */
+  readonly creditBalance = computed(() => {
+    const d = this.orderData();
+    if (!d || d.is_partial === true || d.isCreateOrder === true) return null;
+    if (d.payment || d.payments?.length) return null;
+    const balance = Number(d.remaining_balance) || 0;
+    if (balance <= 0) return null;
+    const withInterest = Number(d.total_with_interest) || 0;
+    const interest = Math.round((withInterest - this.derivedOrderTotal()) * 100) / 100;
+    return {
+      paid: Number(d.total_paid) || 0,
+      interest: withInterest > 0 ? Math.max(0, interest) : 0,
+      balance,
+    };
   });
   readonly derivedInvoiceDataToken = computed(() => this.orderData()?.invoiceDataToken ?? this.orderData()?.invoice_data_token);
   readonly derivedInvoiceDataQrUrl = computed(() => {
@@ -1911,7 +1966,7 @@ private authFacade = inject(AuthFacade);
       error: (error: any) => {
         this.finishPrinting();
         console.error('Error al imprimir ticket:', error);
-        this.toastService.error('Error al imprimir ticket');
+        this.toastService.error(printFailureMessage(error, 'Error al imprimir ticket'));
         // Misma lógica en el path de error — no perdemos el intento.
         if (this.autoPrintedOrderId !== this.orderId) {
           void this.printDispatchTicketIfNeeded(trigger);

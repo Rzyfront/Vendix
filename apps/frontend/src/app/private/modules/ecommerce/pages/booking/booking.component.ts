@@ -411,6 +411,15 @@ export class BookingComponent implements OnInit {
     () => !this.usesSyntheticSlots() && this.selectedSlot()?.charges_online === true,
   );
 
+  /** QUI-1413: the station asks nothing to book: it is booked here, without the checkout, and paid at the store. */
+  readonly paysAtStore = computed(
+    () => !this.usesSyntheticSlots() && this.selectedSlot()?.pays_at_store === true,
+  );
+  /** What is left to pay at the store; null while the price of the hour is unknown. */
+  readonly payAtStoreAmount = computed<number | null>(() =>
+    this.isStationRate() ? (this.rentalQuote()?.amount ?? null) : Number(this.product()?.final_price ?? 0),
+  );
+
   /** QUI-1166: what reserving the chosen slot asks, shown before «Reservar y pagar». */
   readonly onlineCharge = computed(() => {
     const charge = this.chargesOnline() ? this.rentalQuote()?.charge : null;
@@ -901,13 +910,14 @@ export class BookingComponent implements OnInit {
       }
     }
 
-    if (this.chargesOnline()) {
-      // The hold is created here, so a visitor gives the contact data now.
+    if (this.chargesOnline() || this.paysAtStore()) {
+      // The booking is created here, so a visitor gives the contact data now.
       if (isGuest) {
         this.guestContactTouched.set(true);
         if (this.guestContactError()) return;
       }
-      this.holdAndPay(date, startTime, endTime);
+      if (this.paysAtStore()) this.bookWithoutPayment(date, startTime!, endTime!);
+      else this.holdAndPay(date, startTime, endTime);
       return;
     }
 
@@ -1015,6 +1025,39 @@ export class BookingComponent implements OnInit {
     };
   }
 
+  /** Books the slot right away; what it costs is paid at the store. */
+  private bookWithoutPayment(date: string, startTime: string, endTime: string): void {
+    if (this.submitting()) return;
+    const location = this.serviceLocation();
+    this.submitting.set(true);
+    this.errorMessage.set('');
+    this.bookingService
+      .createBooking({
+        product_id: this.productId(),
+        product_variant_id: this.selectedVariantId() ?? undefined,
+        station_id: this.selectedSlot()?.station_id,
+        provider_id: this.providerId() ?? undefined,
+        date,
+        start_time: startTime,
+        end_time: endTime,
+        notes: this.bookingNotes().trim() || undefined,
+        service_location_type: location ?? undefined,
+        service_address_id: location === 'home' ? (this.selectedAddressId() ?? undefined) : undefined,
+        guest: this.guestContact(),
+      })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => {
+          this.submitting.set(false);
+          this.bookingResult.set({ ...response.data, date: String(response.data.date).slice(0, 10) });
+        },
+        error: (err) => {
+          this.submitting.set(false);
+          this.errorMessage.set(extractApiErrorMessage(err));
+        },
+      });
+  }
+
   /** Holds the slot and opens its payment page; the booking is confirmed by that payment. */
   private holdAndPay(date: string, startTime?: string, endTime?: string): void {
     const slot = this.selectedSlot();
@@ -1099,6 +1142,10 @@ export class BookingComponent implements OnInit {
     } else {
       this.router.navigate(['/']);
     }
+  }
+
+  goHome(): void {
+    this.router.navigate(['/']);
   }
 
   goToMyReservations(): void {

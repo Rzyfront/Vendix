@@ -3,7 +3,7 @@ import { DianConfigService } from './dian-config.service';
 describe('DianConfigService — SEC-1: production-readiness no devuelve la ClTec', () => {
   const KEY = 'a'.repeat(40);
 
-  const build = () => {
+  const build = (configuration_type = 'invoicing') => {
     const prisma: any = {
       dian_configurations: {
         findFirst: jest.fn().mockResolvedValue({
@@ -11,7 +11,7 @@ describe('DianConfigService — SEC-1: production-readiness no devuelve la ClTec
           organization_id: 1,
           store_id: 1,
           accounting_entity_id: null,
-          configuration_type: 'invoicing',
+          configuration_type,
           environment: 'test',
           enablement_status: 'enabled',
         }),
@@ -61,5 +61,12 @@ describe('DianConfigService — SEC-1: production-readiness no devuelve la ClTec
     expect(resolution.technical_key_length).toBe(40);
     expect(resolution).toMatchObject({ id: 7, is_habilitacion_range: false });
     expect(JSON.stringify(report)).not.toContain(KEY);
+  });
+
+  // La resolución 18760000001 es la de pruebas de la DIAN, con cualquier prefijo.
+  it('documento soporte no pasa a producción con la numeración de pruebas', async () => {
+    const report: any = await build('support_document').getProductionReadiness(10);
+    expect(report.missing).toContain('production_resolution');
+    expect(report.resolutions[0].is_habilitacion_range).toBe(true);
   });
 });

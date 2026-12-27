@@ -3680,8 +3680,11 @@ export class PosComponent {
       const csm = this.cartSummary();
       const sc = this.selectedCustomer();
 
+      // Wompi confirma sin la orden: llegan solo sus montos guardados.
+      const saved = paymentData.order || paymentData.saleTotals || {};
+
       this.completedOrder.set({
-        ...(paymentData.order || {}),
+        ...saved,
         // QUI-1358 — el servidor envía los platos a cocina dentro del cobro.
         kitchenExpected: this.hasUnfiredPreparedItems(),
         isCreditSale: !!paymentData.isCreditSale,
@@ -3715,11 +3718,11 @@ export class PosComponent {
             // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
             dispatch_texts: cartDispatchLineTexts(item),
           })),
-        subtotal: paymentData.order?.subtotal || csm.subtotal,
-        tax_amount: paymentData.order?.tax_amount || csm.taxAmount,
+        subtotal: saved.subtotal || saved.subtotal_amount || csm.subtotal,
+        tax_amount: saved.tax_amount || csm.taxAmount,
         discount_amount:
-          paymentData.order?.discount_amount || csm.discountAmount,
-        total_amount: paymentData.order?.total_amount || csm.total,
+          saved.discount_amount || csm.discountAmount,
+        total_amount: saved.total_amount || csm.total,
         customer_name: resolvePosPaymentCustomerName(
           paymentData.order,
           sc,
@@ -4799,7 +4802,7 @@ export class PosComponent {
             // Respaldo local del tiquete de despacho: caja, adiciones, nota y unidad.
             dispatch_texts: cartDispatchLineTexts(item),
           })),
-        subtotal: shippingData.order?.subtotal || csm.subtotal,
+        subtotal: shippingData.order?.subtotal || shippingData.order?.subtotal_amount || csm.subtotal,
         tax_amount: shippingData.order?.tax_amount || csm.taxAmount,
         discount_amount:
           shippingData.order?.discount_amount || csm.discountAmount,

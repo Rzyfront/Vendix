@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
+import { CASH_REGISTER_FORMATS, DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
 import { SavePrintRouteDto } from '../dto/vendix-print.dto';
 import { PrintRouteScope } from '../utils/print-routing.util';
 
@@ -46,6 +46,15 @@ export class PrintRoutesService {
     return routes.length ? this.withScopeNames(routes) : [];
   }
 
+  /** ¿El área tiene su propia regla, aunque su impresora esté apagada o desvinculada? */
+  async hasOwnKitchenRoute(kdsId: number): Promise<boolean> {
+    return (
+      (await this.prisma.print_routes.count({
+        where: { format_type: KITCHEN_FORMAT, kds_id: kdsId },
+      })) > 0
+    );
+  }
+
   async list() {
     return this.withScopeNames(
       await this.prisma.print_routes.findMany({
@@ -56,16 +65,22 @@ export class PrintRoutesService {
     );
   }
 
-  /** Áreas de cocina y cajas activas a las que se les puede poner impresora. */
+  /**
+   * Áreas y cajas activas a las que se les puede poner impresora. También un área
+   * apagada que todavía tiene productos: sigue recibiendo platos.
+   */
   async scopes() {
-    const query = {
-      where: { is_active: true },
-      orderBy: { id: 'asc' },
-      select: { id: true, name: true },
-    } as const;
     const [stations, cash_registers] = await Promise.all([
-      this.prisma.kds.findMany(query),
-      this.prisma.cash_registers.findMany(query),
+      this.prisma.kds.findMany({
+        where: { OR: [{ is_active: true }, { products: { some: {} } }] },
+        orderBy: { id: 'asc' },
+        select: { id: true, name: true, is_active: true },
+      }),
+      this.prisma.cash_registers.findMany({
+        where: { is_active: true },
+        orderBy: { id: 'asc' },
+        select: { id: true, name: true },
+      }),
     ]);
     return { stations, cash_registers };
   }
@@ -123,10 +138,11 @@ export class PrintRoutesService {
     return { id };
   }
 
-  /** Estación solo en comandas, caja solo en ticket y factura, y de esta tienda. */
+  /** Estación solo en comandas, caja solo en lo que sale de una caja, y de esta tienda. */
   private async assertScope(dto: SavePrintRouteDto) {
-    const isKitchen = dto.format_type === KITCHEN_FORMAT;
-    const wrongScope = isKitchen ? dto.cash_register_id : dto.kds_id;
+    const wrongScope =
+      (dto.kds_id && dto.format_type !== KITCHEN_FORMAT) ||
+      (dto.cash_register_id && !CASH_REGISTER_FORMATS.includes(dto.format_type));
     const found = dto.kds_id
       ? await this.prisma.kds.findFirst({ where: { id: dto.kds_id }, select: { id: true } })
       : dto.cash_register_id

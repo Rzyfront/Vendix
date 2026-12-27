@@ -214,10 +214,10 @@ export const reportsRoutes: Routes = [
         data: { categoryId: 'accounting' },
         children: [
           { path: '', redirectTo: 'trial-balance', pathMatch: 'full' },
-          { path: 'trial-balance', loadComponent: () => import('./pages/accounting/trial-balance-report/trial-balance-report.component').then(c => c.TrialBalanceReportComponent) },
-          { path: 'balance-sheet', loadComponent: () => import('./pages/accounting/balance-sheet-report/balance-sheet-report.component').then(c => c.BalanceSheetReportComponent) },
-          { path: 'income-statement', loadComponent: () => import('./pages/accounting/income-statement-report/income-statement-report.component').then(c => c.IncomeStatementReportComponent) },
-          { path: 'general-ledger', loadComponent: () => import('./pages/accounting/general-ledger-report/general-ledger-report.component').then(c => c.GeneralLedgerReportComponent) },
+          { path: 'trial-balance', data: { reportId: 'trial-balance' }, loadComponent: () => import('./pages/accounting/accounting-report-page/accounting-report-page.component').then(c => c.AccountingReportPageComponent) },
+          { path: 'balance-sheet', data: { reportId: 'balance-sheet' }, loadComponent: () => import('./pages/accounting/accounting-report-page/accounting-report-page.component').then(c => c.AccountingReportPageComponent) },
+          { path: 'income-statement', data: { reportId: 'income-statement' }, loadComponent: () => import('./pages/accounting/accounting-report-page/accounting-report-page.component').then(c => c.AccountingReportPageComponent) },
+          { path: 'general-ledger', data: { reportId: 'general-ledger' }, loadComponent: () => import('./pages/accounting/accounting-report-page/accounting-report-page.component').then(c => c.AccountingReportPageComponent) },
           // FT2 · RT4.1: libro auxiliar por cuenta y por tercero (pantalla propia: pide cuenta o tercero).
           { path: 'subsidiary-ledger', loadComponent: () => import('../accounting/components/reports/subsidiary-ledger/subsidiary-ledger.component').then(c => c.SubsidiaryLedgerComponent) },
         ],

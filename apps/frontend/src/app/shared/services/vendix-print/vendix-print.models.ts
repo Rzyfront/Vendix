@@ -12,7 +12,21 @@ export const VENDIX_PRINT_PERMISSIONS = {
   PRINT: 'store:vendix_print:print',
 } as const;
 
-export type DirectPrintFormat = 'kitchen_ticket' | 'pos_sale_ticket' | 'pos_electronic_invoice';
+export type DirectPrintFormat =
+  | 'kitchen_ticket'
+  | 'pos_sale_ticket'
+  | 'pos_electronic_invoice'
+  | 'dispatch_ticket'
+  | 'dispatch_note'
+  | 'cash_session_close';
+
+/** Hojas que arma la pantalla. Salen por la impresora de tickets de la caja. */
+export type LocalPrintDocument =
+  | 'pre_bill'
+  | 'split_ticket'
+  | 'layaway'
+  | 'reservation'
+  | 'refund_ticket';
 
 export type PrintJobStatus =
   | 'pending'
@@ -71,6 +85,8 @@ export interface SavePrintRoute {
 export interface PrintScope {
   id: number;
   name: string;
+  /** `false` = área apagada que todavía recibe platos. */
+  is_active?: boolean;
 }
 
 export interface PrintRouteScopes {
@@ -102,6 +118,19 @@ export interface SendPrint {
   /** Uno por pulsación; un reenvío lo repite para no imprimir dos veces. */
   request_id?: string;
   notices?: PrintNotice[];
+}
+
+export interface SendLocalPrint {
+  document: LocalPrintDocument;
+  document_id: string;
+  title: string;
+  html: string;
+  copies: number;
+  width_mm: number;
+  printable_width_mm: number;
+  content_width_mm: number;
+  request_id: string;
+  order_id?: number;
 }
 
 export interface SentPrint {

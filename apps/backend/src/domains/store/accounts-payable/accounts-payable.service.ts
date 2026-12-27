@@ -11,6 +11,11 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
 import { apDueWindow } from './utils/ap-due-window.util';
+import {
+  findOrderPayable,
+  orderPaymentStatus,
+  writtenOffForOrder,
+} from './utils/ap-order-payable.util';
 import { pendingInstallments, sumInstallments } from './utils/ap-pending-installments.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
@@ -23,8 +28,10 @@ import {
 import { lockPurchaseOrderRow } from '../orders/purchase-orders/purchase-order-row-lock';
 import {
   applyPaymentToPoSchedulesInTx,
+  PO_SCHEDULE_PENDING_STATUSES,
   syncApSchedulesFromPoInTx,
 } from '../orders/purchase-orders/purchase-order-schedule-payment';
+import { toCents } from '../orders/purchase-orders/purchase-order-schedule-allocation';
 import {
   LateWithholdingService,
   LatePaymentDeduction,
@@ -271,7 +278,7 @@ export class AccountsPayableService {
   }
 
   /** Bloquea la cuenta hasta el fin de la transacción y devuelve sus valores vigentes. */
-  private async lockPayable(tx: Prisma.TransactionClient, ap_id: number) {
+  async lockPayable(tx: Prisma.TransactionClient, ap_id: number) {
     const [current] = await tx.$queryRaw<
       Array<{
         original_amount: Prisma.Decimal;
@@ -425,33 +432,7 @@ export class AccountsPayableService {
           }
         }
 
-        // Recalc payment_status del PO in-line (mismo algoritmo que
-        // PurchaseOrdersService.recalculatePaymentStatus — duplicado a
-        // propósito para evitar dependencia circular PO↔AP; cualquier
-        // cambio debe replicarse en ambos sitios).
-        const poTotals = await tx.purchase_orders.findUnique({
-          where: { id: ap.source_id },
-          select: { total_amount: true },
-        });
-        if (poTotals) {
-          const agg = await tx.purchase_order_payments.aggregate({
-            where: { purchase_order_id: ap.source_id },
-            _sum: { amount: true },
-          });
-          const grossTotal = Number(poTotals.total_amount);
-          const totalPaid = Number(agg._sum.amount || 0);
-          const EPS = 0.005;
-          let newPoStatus: 'unpaid' | 'partial' | 'paid' = 'unpaid';
-          if (totalPaid >= grossTotal - EPS) newPoStatus = 'paid';
-          else if (totalPaid > EPS) newPoStatus = 'partial';
-          await tx.purchase_orders.update({
-            where: { id: ap.source_id },
-            data: { payment_status: newPoStatus as any },
-          });
-          // 'mirror' is referenced to avoid unused-var; carries the
-          // purchase_order_payment_id that was just mirrored.
-          void mirror;
-        }
+        await this.refreshOrderPaymentStatusInTx(tx, ap.source_id);
       }
 
       // Flujos P1.1: payable.payment_registered in the same transaction
@@ -501,75 +482,17 @@ export class AccountsPayableService {
     };
   }
 
-  /** Helper que el lado PO llama en su registerPayment para resolver la
-   *  CxP de la OC (si existe) y espejar el pago hacia AP dentro del mismo tx. */
-  async findPayableForPurchaseOrder(
+  /** Vuelve a guardar el estado de pago de la compra. Corre con la orden bloqueada. */
+  private async refreshOrderPaymentStatusInTx(
+    tx: Prisma.TransactionClient,
     purchase_order_id: number,
-    parent_tx?: any,
-  ): Promise<{ id: number } | null> {
-    const client = parent_tx ?? this.prisma;
-    const ap = await client.accounts_payable.findFirst({
-      where: {
-        source_type: 'purchase_order',
-        source_id: purchase_order_id,
-      },
-      select: { id: true },
+  ): Promise<void> {
+    const payment_status = await orderPaymentStatus(tx, purchase_order_id);
+    if (!payment_status) return;
+    await tx.purchase_orders.update({
+      where: { id: purchase_order_id },
+      data: { payment_status },
     });
-    return ap;
-  }
-
-  /** Sube el balance de una CxP al original_amount (compensación de espejo PO).
-   *  Usado por el lado PO en registerPayment cuando NO existe CxP previa. */
-  async applyPoPaymentToApBalance(params: {
-    purchase_order_id: number;
-    purchase_order_payment_id: number;
-    amount: number;
-    payment_date: Date;
-    payment_method: string;
-    reference?: string;
-    notes?: string;
-    user_id?: number;
-  }, parent_tx?: any): Promise<{ applied: boolean; ap_payment_id?: number }> {
-    const run = async (tx: any) => {
-      const ap = await tx.accounts_payable.findFirst({
-        where: {
-          source_type: 'purchase_order',
-          source_id: params.purchase_order_id,
-        },
-      });
-      if (!ap) return { applied: false };
-
-      const mirror = await this.mirrorPoPaymentToAp(
-        {
-          purchase_order_payment_id: params.purchase_order_payment_id,
-          accounts_payable_id: ap.id,
-          amount: params.amount,
-          payment_date: params.payment_date,
-          payment_method: params.payment_method,
-          reference: params.reference,
-          notes: params.notes,
-          user_id: params.user_id,
-        },
-        tx,
-      );
-
-      // Bajar balance / paid_amount de la CxP (consolidación 1:1).
-      const newPaid = Number(ap.paid_amount) + params.amount;
-      const newBalance = Math.max(Number(ap.original_amount) - newPaid, 0);
-      const newStatus =
-        newBalance <= 0 ? 'paid' : Number(ap.balance) <= 0 ? 'partial' : ap.status;
-      await tx.accounts_payable.update({
-        where: { id: ap.id },
-        data: {
-          paid_amount: newPaid,
-          balance: newBalance,
-          status: newStatus,
-        },
-      });
-      return { applied: true, ap_payment_id: mirror.ap_payment_id };
-    };
-    if (parent_tx) return run(parent_tx);
-    return this.prisma.$transaction(run);
   }
 
   // ─── WRITE OFF ─────────────────────────────────────────────
@@ -584,7 +507,10 @@ export class AccountsPayableService {
 
     // QUI-1382 — el saldo se lee con la fila bloqueada: se castiga lo que de
     // verdad queda, aunque entre un pago o una nota de ajuste al mismo tiempo.
+    const order_id = ap.source_type === 'purchase_order' ? ap.source_id : null;
     const { updated, amount } = await this.prisma.$transaction(async (tx) => {
+      // La orden primero, como en los pagos y la recepción.
+      if (order_id != null) await lockPurchaseOrderRow(tx, order_id);
       const current = await this.lockPayable(tx, ap_id);
       if (current.status === 'paid') {
         throw new BadRequestException(
@@ -599,17 +525,17 @@ export class AccountsPayableService {
           'No se puede castigar una cuenta cancelada: no tiene saldo por pagar',
         );
       }
-      return {
-        amount: Number(current.balance),
-        updated: await tx.accounts_payable.update({
-          where: { id: ap_id },
-          data: {
-            status: 'written_off',
-            notes:
-              `${current.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
-          },
-        }),
-      };
+      const updated = await tx.accounts_payable.update({
+        where: { id: ap_id },
+        data: {
+          status: 'written_off',
+          notes:
+            `${current.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
+        },
+      });
+      // Si lo demás ya estaba pagado, la compra no debe nada más.
+      if (order_id != null) await this.refreshOrderPaymentStatusInTx(tx, order_id);
+      return { amount: Number(current.balance), updated };
     });
 
     // Emit event for accounting entry
@@ -671,8 +597,10 @@ export class AccountsPayableService {
   // ─── UPSERT PAYABLE FOR OC RECEPTION (Fase 2) ─────────────
   // A single OC may be received in N partial batches. The OLD createFromEvent
   // spawned a fresh `accounts_payable` per reception, creating duplicate CxP
-  // rows for the same supplier × same OC. This method guarantees ONE CxP per
-  // (source_type='purchase_order', source_id=poId), increments the gross on
+  // rows for the same supplier × same OC. This method guarantees ONE active CxP
+  // per (source_type='purchase_order', source_id=poId) — written-off ones do not
+  // count: what arrives after a write-off is new debt (QUI-1421) — and the DB
+  // enforces it (`accounts_payable_po_active_source_unique`). Increments the gross on
   // each subsequent reception (never decreasing `original_amount` or
   // `balance` below what has already been paid), and is idempotent per
   // reception via `ap_reception_links.reception_id @unique`.
@@ -693,21 +621,17 @@ export class AccountsPayableService {
     order_payable_total?: number;
     document_number?: string;
     currency?: string;
-    due_date?: Date;
     organization_id: number;
     store_id?: number;
   }) {
-    const due_date =
-      data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-
     return this.prisma.$transaction(async (tx) => {
       // QUI-714 — bloqueo de la orden ANTES de leer nada: un pago de la OC que
       // llegue a la vez espera a que el plan quede materializado (o la
       // materialización espera al pago) y no se pisa el `paid_amount` ni el
       // estado de las cuotas. Mismo orden de bloqueo que `registerPayment`.
-      if (data.source_id) {
-        await lockPurchaseOrderRow(tx, data.source_id);
-      }
+      const order = data.source_id
+        ? await lockPurchaseOrderRow(tx, data.source_id)
+        : undefined;
       // 1. Idempotency: if this reception is already linked to a CxP, return it.
       const existing_link = await tx.ap_reception_links.findUnique({
         where: { reception_id: data.reception_id },
@@ -717,15 +641,19 @@ export class AccountsPayableService {
         return existing_link.accounts_payable;
       }
 
-      // 2. Find or create the single CxP for this (OC, supplier).
-      const ap = await tx.accounts_payable.findFirst({
-        where: {
-          source_type: 'purchase_order',
-          source_id: data.source_id,
-        },
-      });
+      // 2. Find or create the single active CxP for this (OC, supplier).
+      const found = await findOrderPayable(tx, data.source_id);
+      // Se lee con la fila bloqueada: la tarea de mora no bloquea la orden.
+      const current = found && {
+        id: found.id,
+        ...(await this.lockPayable(tx, found.id)),
+      };
 
-      const contribution = await this.receptionContribution(tx, data, ap?.id);
+      const contribution = await this.receptionContribution(tx, data, current?.id);
+      // Una cuenta castigada no recibe pagos: lo que llega después del castigo
+      // es deuda nueva y nace en su propia cuenta.
+      const ap =
+        current?.status === 'written_off' && contribution > 0 ? null : current;
 
       let result_ap: { id: number; original_amount: any; balance: any };
       if (!ap) {
@@ -742,7 +670,12 @@ export class AccountsPayableService {
             balance: contribution,
             currency: data.currency ?? 'COP',
             issue_date: new Date(),
-            due_date,
+            // QUI-1421 — vence el día escogido en la compra, leído ahora y no
+            // en el aviso: el plan pudo cambiar después de recibir. Es una
+            // fecha a medianoche UTC; pasarla a hora local correría el día.
+            due_date:
+              order?.payment_due_date ??
+              new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
             status: 'open',
             days_overdue: 0,
             priority: 'normal',
@@ -767,39 +700,10 @@ export class AccountsPayableService {
         // pagos marquen ambas (D3). Una fila por cuota (no createMany) porque
         // el enlace necesita el id creado; un plan tiene pocas cuotas.
         if (data.source_id) {
-          const planned = await tx.purchase_order_payment_schedules.findMany({
-            where: {
-              purchase_order_id: data.source_id,
-              status: { in: ['planned', 'partial'] },
-              ap_payment_schedule_id: null,
-            },
-            orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
-          });
-          for (const p of planned as Array<{
-            id: number;
-            scheduled_date: Date;
-            amount: unknown;
-            paid_amount: unknown;
-            status: string;
-          }>) {
-            const apSchedule = await tx.ap_payment_schedules.create({
-              data: {
-                accounts_payable_id: result_ap.id,
-                scheduled_date: p.scheduled_date,
-                amount: p.amount as never,
-                paid_amount: (p.paid_amount ?? 0) as never,
-                status: 'scheduled',
-              },
-            });
-            await tx.purchase_order_payment_schedules.update({
-              where: { id: p.id },
-              data: {
-                ap_payment_schedule_id: apSchedule.id,
-                materialized_at: new Date(),
-                ...(p.status === 'planned' ? { status: 'materialized' } : {}),
-              },
-            });
+          if (current) {
+            await this.releaseSchedulesFromWrittenOff(data.source_id, current.id, tx);
           }
+          await this.materializePoSchedules(data.source_id, result_ap.id, tx);
         }
 
         // FASE 3 — Backfill anticipos: si la OC ya tenía pagos del modal PO
@@ -828,7 +732,13 @@ export class AccountsPayableService {
             data: {
               paid_amount: seededPaid,
               balance: Math.max(Number(result_ap.original_amount) - seededPaid, 0),
-              status: seededPaid >= Number(result_ap.original_amount) ? 'paid' : 'partial',
+              // Un pago copiado antes a una cuenta castigada no abona a esta.
+              status:
+                seededPaid >= Number(result_ap.original_amount)
+                  ? 'paid'
+                  : seededPaid > 0
+                    ? 'partial'
+                    : 'open',
             },
           });
         }
@@ -868,6 +778,190 @@ export class AccountsPayableService {
       });
 
       return result_ap;
+    });
+  }
+
+  /** Copia a la cuenta por pagar las cuotas de la compra que aún no están en ella. */
+  private async materializePoSchedules(
+    purchase_order_id: number,
+    accounts_payable_id: number,
+    tx: any,
+  ): Promise<void> {
+    const planned = await tx.purchase_order_payment_schedules.findMany({
+      where: {
+        purchase_order_id,
+        status: { in: ['planned', 'partial'] },
+        ap_payment_schedule_id: null,
+      },
+      orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
+    });
+    for (const p of planned as Array<{
+      id: number;
+      scheduled_date: Date;
+      amount: unknown;
+      paid_amount: unknown;
+      status: string;
+    }>) {
+      const apSchedule = await tx.ap_payment_schedules.create({
+        data: {
+          accounts_payable_id,
+          scheduled_date: p.scheduled_date,
+          amount: p.amount as never,
+          paid_amount: (p.paid_amount ?? 0) as never,
+          status: 'scheduled',
+        },
+      });
+      await tx.purchase_order_payment_schedules.update({
+        where: { id: p.id },
+        data: {
+          ap_payment_schedule_id: apSchedule.id,
+          materialized_at: new Date(),
+          ...(p.status === 'planned' ? { status: 'materialized' } : {}),
+        },
+      });
+    }
+  }
+
+  /**
+   * QUI-1421 — la cuenta de la compra se castigó y lo que llega después nace en
+   * otra: suelta las cuotas pendientes para que se copien a la nueva.
+   *
+   * Lo castigado era lo recibido primero, así que cubre las cuotas más antiguas:
+   * las que quedan cubiertas enteras pasan a `written_off` y no se cobran otra
+   * vez. Una cubierta a medias se suelta completa; Cartera nunca muestra más
+   * cuotas que el saldo de la cuenta.
+   */
+  private async releaseSchedulesFromWrittenOff(
+    purchase_order_id: number,
+    written_off_payable_id: number,
+    tx: any,
+  ): Promise<void> {
+    await this.cancelPoSchedulesInAp(purchase_order_id, written_off_payable_id, tx);
+    const schedules: Array<{
+      id: number;
+      amount: unknown;
+      paid_amount: unknown;
+      status: string;
+    }> = await tx.purchase_order_payment_schedules.findMany({
+      where: {
+        purchase_order_id,
+        status: { in: [...PO_SCHEDULE_PENDING_STATUSES, 'written_off'] },
+      },
+      orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
+      select: { id: true, amount: true, paid_amount: true, status: true },
+    });
+    const pending = (s: { amount: unknown; paid_amount: unknown }) =>
+      toCents(Number(s.amount)) - toCents(Number(s.paid_amount ?? 0));
+
+    // Un castigo anterior ya pudo cubrir algunas cuotas.
+    let forgiven = toCents(await writtenOffForOrder(tx, purchase_order_id));
+    for (const s of schedules) {
+      if (s.status === 'written_off') forgiven -= pending(s);
+    }
+    let covered = true;
+    for (const s of schedules) {
+      if (s.status === 'written_off') continue;
+      covered = covered && pending(s) <= forgiven;
+      if (covered) forgiven -= pending(s);
+      await tx.purchase_order_payment_schedules.update({
+        where: { id: s.id },
+        data: covered
+          ? { status: 'written_off' }
+          : {
+              ap_payment_schedule_id: null,
+              status: s.status === 'partial' ? 'partial' : 'planned',
+            },
+      });
+    }
+  }
+
+  /**
+   * QUI-1421 — cancela en Cartera las cuotas que vinieron del plan anterior de
+   * la compra. Las que alguien programó a mano en la cuenta no se tocan.
+   *
+   * Las copiadas antes de QUI-714 no tienen enlace: primero se enlazan por fecha
+   * y monto, con la misma regla de `syncApSchedulesFromPoInTx`.
+   */
+  async cancelPoSchedulesInAp(
+    purchase_order_id: number,
+    accounts_payable_id: number,
+    tx: any,
+  ): Promise<void> {
+    const unlinked = await tx.purchase_order_payment_schedules.findMany({
+      where: {
+        purchase_order_id,
+        status: 'materialized',
+        ap_payment_schedule_id: null,
+      },
+      orderBy: { id: 'asc' },
+    });
+    for (const s of unlinked) {
+      const match = await tx.ap_payment_schedules.findFirst({
+        where: {
+          accounts_payable_id,
+          scheduled_date: s.scheduled_date,
+          amount: s.amount,
+          purchase_order_schedule: { is: null },
+        },
+        orderBy: { id: 'asc' },
+        select: { id: true },
+      });
+      if (!match) continue;
+      await tx.purchase_order_payment_schedules.update({
+        where: { id: s.id },
+        data: { ap_payment_schedule_id: match.id },
+      });
+    }
+    await tx.ap_payment_schedules.updateMany({
+      where: { status: 'scheduled', purchase_order_schedule: { purchase_order_id } },
+      data: { status: 'cancelled' },
+    });
+  }
+
+  /**
+   * QUI-1421 — lleva a una cuenta que ya existe el plan que se acaba de
+   * configurar en la compra: sus cuotas y su vencimiento. Corre en la
+   * transacción de `configurePaymentPlan`, con la orden y la cuenta bloqueadas.
+   */
+  async applyPoPlanToAp(
+    params: {
+      accounts_payable_id: number;
+      purchase_order_id: number;
+      /** Fecha escogida en el plan nuevo, a medianoche UTC. */
+      due_date: Date | null;
+      /** El plan anterior tenía fecha escogida. */
+      had_due_date: boolean;
+      /** Hoy en la tienda, a medianoche UTC. */
+      today: Date;
+    },
+    tx: any,
+  ): Promise<void> {
+    await this.materializePoSchedules(
+      params.purchase_order_id,
+      params.accounts_payable_id,
+      tx,
+    );
+    // Sin fecha antes ni ahora, el vencimiento no cambia.
+    if (!params.due_date && !params.had_due_date) return;
+    const ap = await tx.accounts_payable.findUnique({
+      where: { id: params.accounts_payable_id },
+      select: { issue_date: true, status: true, paid_amount: true },
+    });
+    // Se quitó la fecha escogida: vuelve a los 30 días de siempre.
+    const due_date =
+      params.due_date ??
+      new Date(ap.issue_date.getTime() + 30 * 24 * 60 * 60 * 1000);
+    await tx.accounts_payable.update({
+      where: { id: params.accounts_payable_id },
+      data: {
+        due_date,
+        ...(ap.status === 'overdue' && due_date >= params.today
+          ? {
+              status: Number(ap.paid_amount) > 0 ? 'partial' : 'open',
+              days_overdue: 0,
+            }
+          : {}),
+      },
     });
   }
 

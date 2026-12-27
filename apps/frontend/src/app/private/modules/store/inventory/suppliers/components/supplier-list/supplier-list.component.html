@@ -16,6 +16,14 @@
       (actionClick)="onActionClick($event)"
     />
 
+    @if (canImport()) {
+      <app-import-module-notice
+        target="suppliers"
+        [canImport]="true"
+        (launch)="openImport()"
+      />
+    }
+
     <!-- Loading State -->
     @if (isLoading()) {
       <div class="p-4 md:p-6 text-center">

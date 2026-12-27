@@ -14,6 +14,7 @@ export interface TestSetNumberingRow {
   resolution_number?: string | null;
   range_from: number;
   range_to: number;
+  is_test_numbering?: boolean;
 }
 
 interface DianTestSetRule {
@@ -33,6 +34,11 @@ const DIAN_TEST_SET_RULES: Partial<
     numberingDocumentType: 'sales_invoice',
     isTestNumbering: isWithinHabilitationRange,
   },
+  support_document: {
+    numberingDocumentType: 'support_document',
+    // Cada empresa recibe su rango de pruebas en el portal: decide la marca.
+    isTestNumbering: (row) => row.is_test_numbering === true,
+  },
 };
 
 /** Por qué no se puede enviar el set de este tipo; `null` si sí se puede. */
@@ -41,6 +47,10 @@ export function testSetBlockedReason(
 ): string | null {
   if (DIAN_TEST_SET_RULES[type]) return null;
   const { label } = requirementsFor(defaultDocumentTypeFor(type));
+  // La nómina no usa resolución: su set vive en `app-dian-payroll-enablement`.
+  if (type === 'payroll') {
+    return `El set de pruebas de «${label}» se envía desde su propia guía, en la configuración DIAN de la nómina. Desde aquí no se envía nada.`;
+  }
   return `Vendix todavía no puede enviar el set de pruebas de «${label}». Mientras tanto no se envía nada a la DIAN ni se gasta tu numeración.`;
 }
 

@@ -2232,6 +2232,7 @@ describe('AIAgentService.runAgentStream', () => {
       expect(chat.mock.calls[1][1]?.tools).toBeUndefined();
       expect(result.content).toBe('Encontré 3 cosas.');
       expect(result.exhausted).not.toBe(true);
+      expect(result.cut_short).toBe(true);
       expect(result.execution?.next_action).toBeTruthy();
     });
     // Prod (Vexi): the model answers `stop` with an empty body right after its
@@ -3325,6 +3326,10 @@ describe('D1 durable loop seam', () => {
       const good = rows.find((c) => c.tool?.id === 'good');
       expect(bad?.tool?.execution?.error_code).toBe('INVALID_ARGS');
       expect(bad?.tool?.failed).toBe(true);
+      // Never retried: the turn is not announced as done, and what was asked
+      // stays inside the server.
+      expect(result.tool_failed).toBe(true);
+      expect(bad?.tool).not.toHaveProperty('asked');
       // The model must learn WHICH field failed, not only the field list.
       const badMessage = chat.mock.calls[1][0].find(
         (m: { role: string; tool_call_id?: string }) =>

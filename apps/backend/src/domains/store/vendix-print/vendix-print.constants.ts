@@ -12,7 +12,35 @@ export const POS_FORMATS = [
   'pos_sale_ticket',
   'pos_electronic_invoice',
 ] as const satisfies readonly print_format_type_enum[];
-export const DIRECT_PRINT_FORMATS = [KITCHEN_FORMAT, ...POS_FORMATS] as const;
+/**
+ * Despacho y cierre de caja. Salen directo solo si la plantilla es de rollo: en
+ * hoja carta se imprimen desde el navegador.
+ */
+export const ROLL_ONLY_FORMATS = [
+  'dispatch_ticket',
+  'dispatch_note',
+  'cash_session_close',
+] as const satisfies readonly print_format_type_enum[];
+export const DIRECT_PRINT_FORMATS = [KITCHEN_FORMAT, ...POS_FORMATS, ...ROLL_ONLY_FORMATS] as const;
+/** Los que se asignan por caja. */
+export const CASH_REGISTER_FORMATS: readonly DirectPrintFormat[] = [
+  ...POS_FORMATS,
+  'cash_session_close',
+];
+/**
+ * Hojas que arma la pantalla y no el servidor. Salen por la impresora de tickets
+ * de la caja y se guardan como `LOCAL_DOCUMENT_FORMAT`.
+ */
+export const LOCAL_PRINT_DOCUMENTS = [
+  'pre_bill',
+  'split_ticket',
+  'layaway',
+  'reservation',
+  'refund_ticket',
+] as const;
+export type LocalPrintDocument = (typeof LOCAL_PRINT_DOCUMENTS)[number];
+export const LOCAL_DOCUMENT_FORMAT = 'pos_sale_ticket' satisfies print_format_type_enum;
+export const LOCAL_DOCUMENT_MAX_CHARS = 2_000_000;
 /** Uno de estos abre hoy un ticket o una factura: los mismos de `POST print-formats/render`. */
 export const POS_DOCUMENT_PERMISSIONS = [
   'store:pos:access',
@@ -52,6 +80,8 @@ export const JOB_IMAGES_FRESH_MS = 11 * 60 * MINUTE;
 /** Una falla sin resolver se cierra (y se borra el documento) a los 7 días. */
 export const UNRESOLVED_JOB_RETENTION_DAYS = 7;
 export const FINISHED_JOB_RETENTION_DAYS = 30;
+/** Una hoja entregada al navegador se guarda este tiempo por si se perdió la respuesta. */
+export const BROWSER_SHEET_RETENTION_DAYS = 1;
 
 /** Por qué un trabajo falló o pide decisión (`print_jobs.error_code`). */
 export const PRINT_JOB_REASONS = {

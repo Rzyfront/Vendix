@@ -66,6 +66,13 @@ describe('DianConfigComponent redirect al asistente de activación', () => {
     expect(cmp.isWizardOpen()).toBeFalse();
   });
 
+  it('la nómina abre su guía, no el asistente de facturas', async () => {
+    const cmp = await create(true, [axis({ configuration_type: 'payroll' })]);
+    cmp.onConfigure(cmp.axes()[0]);
+    expect(navigate).toHaveBeenCalledWith(['payroll'], jasmine.anything());
+    expect(cmp.isWizardOpen()).toBeFalse();
+  });
+
   it('sin axisDetailRoute (super admin) no navega y abre el modal', async () => {
     const cmp = await create(false);
     cmp.onConfigure(cmp.axes()[0]);

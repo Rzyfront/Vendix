@@ -1,6 +1,6 @@
 import { Injectable, inject, signal, computed } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, type Observable } from 'rxjs';
 import {
   PrintFormatType,
   StorePrintFormatSummary,
@@ -21,6 +21,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
 import { PrintAnnexValidatorService } from './print-annex-validator.service';
 import { fiscalMisplacedImageSectionIds, isFiscalPrintFormat } from '../../../../../../core/lib/print-image';
+import type { TicketLogoSizeChoice } from '../../../../../../core/lib/print-logo-size';
 import { preparePosSaleTicketDraft, sortSectionsByOrder } from './section-field-catalog';
 import {
   POS_DISCLAIMER_REQUIRED_MESSAGE,
@@ -39,6 +40,16 @@ export function stripPreviewScripts(html: string): string {
  */
 export const PRINT_PREVIEW_ZOOM_MIN = 25;
 export const PRINT_PREVIEW_ZOOM_MAX = 200;
+
+/** The logo as the paper preview loaded it (QUI-1442). */
+export interface PrintPreviewLogo {
+  width_px: number;
+  height_px: number;
+  /** `false`: the store has no logo and Vendix's prints in its place. */
+  own: boolean;
+  /** An SVG has no pixels to run short of. */
+  vector: boolean;
+}
 
 @Injectable({
   providedIn: 'root',
@@ -105,6 +116,8 @@ export class PrintFormatsFacade {
   readonly previewProfileTemplate = signal<{ name: string | null } | null>(null);
   /** The document chosen for the preview could not be read: it shows sample data. */
   readonly previewSampleFallback = signal(false);
+  /** Null until the paper shows a logo. */
+  readonly previewLogo = signal<PrintPreviewLogo | null>(null);
   readonly isLoading = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
   /** Error of the last failed save (a 422 carries the invalid variables to mark); null after a success. */
@@ -318,6 +331,7 @@ export class PrintFormatsFacade {
     this.savedDefinition.set(null);
     this.draftDefinition.set(null);
     this.previewHtml.set('');
+    this.previewLogo.set(null);
     this.previewPrintableWidthMm.set(null);
     this.previewConfigError.set(null);
     this.previewError.set(null);
@@ -602,6 +616,38 @@ export class PrintFormatsFacade {
     }
   }
 
+  /**
+   * QUI-1442 · The same logo size on every ticket of the store. Returns
+   * whether any ticket changed; the ones that did not are named.
+   */
+  async applyTicketLogoSize(choice: TicketLogoSizeChoice): Promise<boolean> {
+    if (this.isSaving()) return false;
+    this.isSaving.set(true);
+    try {
+      const { updated, skipped, failed } = await firstValueFrom(this.client.applyTicketLogoSize(choice));
+      if (updated.length > 0) {
+        this.toast.success(
+          updated.length === 1
+            ? 'Listo: 1 ticket usa este tamaño de logo.'
+            : `Listo: ${updated.length} tickets usan este tamaño de logo.`,
+        );
+      }
+      if (skipped.length > 0) {
+        this.toast.info(
+          `No cambiaron porque usan una plantilla de texto libre: ${skipped.map(({ name }) => name).join(', ')}.`,
+        );
+      }
+      for (const { name, message } of failed) this.toast.error(`${name}: ${message}`);
+      void this.refreshFormatsQuietly();
+      return updated.length > 0;
+    } catch (err: unknown) {
+      this.toast.error(parseApiError(err).userMessage);
+      return false;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
   /** Whether the editor still shows what a save that just finished was saving. */
   private isCurrentTarget(
     detail: StorePrintFormatDetail | null,
@@ -704,14 +750,30 @@ export class PrintFormatsFacade {
    * later open (the person went elsewhere meanwhile) wins over this late answer.
    */
   async cloneTemplate(templateId: number): Promise<boolean> {
+    return this.replaceStoreFormat(
+      () => this.client.cloneLibraryTemplate(templateId),
+      'Plantilla aplicada correctamente a la tienda.',
+    );
+  }
+
+  /** QUI-1443: leaves the previous kitchen ticket for the new one; the old design stays in the history. */
+  async useNewKitchenDesign(): Promise<boolean> {
+    if (this.isSaving()) return false;
+    return this.replaceStoreFormat(() => this.client.useNewKitchenDesign(), 'Listo: tu comanda usa el diseño nuevo.');
+  }
+
+  private async replaceStoreFormat(
+    request: () => Observable<StorePrintFormatDetail>,
+    success: string,
+  ): Promise<boolean> {
     const generation = ++this.openGeneration;
     this.isSaving.set(true);
     try {
-      const updated = await firstValueFrom(this.client.cloneLibraryTemplate(templateId));
+      const updated = await firstValueFrom(request());
       if (generation !== this.openGeneration) return false;
       this.selectedFormatDetail.set(updated);
       this.startDraft(updated.format_type, updated.definition);
-      this.toast.success('Plantilla aplicada correctamente a la tienda.');
+      this.toast.success(success);
       await this.loadFormats();
       if (generation !== this.openGeneration) return true;
       await this.refreshPreview(undefined, true);

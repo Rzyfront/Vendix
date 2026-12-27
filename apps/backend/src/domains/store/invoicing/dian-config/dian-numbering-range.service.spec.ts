@@ -96,6 +96,34 @@ describe('DianNumberingRangeService — resoluciones archivadas', () => {
     expect(report.local_only).toHaveLength(0);
   });
 
+  it('una numeración marcada como de pruebas ni se cambia ni se empareja solo por número (QUI-1426)', async () => {
+    const test_row = {
+      ...row(null),
+      document_type: 'support_document',
+      is_test_numbering: true,
+    };
+    dian.getConfigById.mockResolvedValue({
+      organization_id: 1,
+      store_id: 1,
+      configuration_type: 'support_document',
+    });
+    prisma.invoice_resolutions.findMany.mockResolvedValue([test_row]);
+
+    const result = await service.applyRanges(1, {
+      ranges: [{ resolution_number: '18760000001', prefix: 'SETP' }],
+    } as any);
+    expect(result.results[0].error?.code).toBe('INVOICING_RESOLUTION_008');
+    expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
+
+    expect(
+      (service as any).matchLocal(
+        { ...RANGE, prefix: 'DSRE', technical_key: null },
+        [test_row],
+        'support_document',
+      ),
+    ).toBeNull();
+  });
+
   it('aplicar sobre una fila archivada falla con INVOICING_RESOLUTION_016 sin escribir', async () => {
     const result = await service.applyRanges(1, {
       ranges: [{ resolution_number: '18760000001', prefix: 'SETP' }],

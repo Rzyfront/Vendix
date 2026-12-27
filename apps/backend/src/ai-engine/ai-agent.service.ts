@@ -461,6 +461,18 @@ export interface AgentResult {
   execution?: AgentExecutionSummary;
   error_code?: string;
   exhausted?: boolean;
+  /**
+   * The loop was cut while the model still wanted to work, and a tool-free
+   * closing told what it had. `content` is a real answer, but the task is not
+   * known to be finished: never announce it as done.
+   */
+  cut_short?: boolean;
+  /**
+   * Something asked to a tool ended in error and was never retried well. The
+   * model may still have closed well in prose, but the task is not announced
+   * as done.
+   */
+  tool_failed?: boolean;
   awaiting_input?: boolean;
   /** The turn was superseded by a newer one (`shouldAbort`); nothing was emitted. */
   aborted?: boolean;
@@ -3575,6 +3587,7 @@ export class AIAgentService {
         // own (INVALID_ARGS) by the serial circuit and never takes its valid
         // siblings down with it. Value = schema guidance for the model.
         const invalidArgCalls = new Map<string, string>();
+        const rejectedFields = new Map<string, string[]>();
         // L1: calls whose tool the robust pre-validation loaded by the hard
         // rule this round (value = it is now in the working set). The serial
         // circuit still treats them as hard-rule calls: an INVALID_ARGS shows
@@ -3677,6 +3690,8 @@ export class AIAgentService {
                 call.arguments,
               );
             if (!check?.ok) {
+              if (check?.fields)
+                rejectedFields.set(call.call_id, check.fields);
               // The field-level error is what lets the model fix the call;
               // the expected-fields line alone made it resend the same args.
               invalidArgCalls.set(
@@ -4093,15 +4108,15 @@ export class AIAgentService {
                     ) === toolName,
                 )
               : undefined;
-            const invalidStreamSchema =
-              streaming &&
-              streamDefinition &&
-              !malformedArgs &&
-              !validateToolArgs(
-                toolName,
-                streamDefinition.function.parameters,
-                toolArgs,
-              ).ok;
+            const streamCheck =
+              streaming && streamDefinition && !malformedArgs
+                ? validateToolArgs(
+                    toolName,
+                    streamDefinition.function.parameters,
+                    toolArgs,
+                  )
+                : undefined;
+            const invalidStreamSchema = streamCheck?.ok === false;
             const batchInvalid = invalidArgCalls.get(toolCall.id);
             if (
               batchInvalid !== undefined ||
@@ -4161,6 +4176,19 @@ export class AIAgentService {
                   name: toolName,
                   summary: 'Faltan argumentos válidos.',
                   failed: true,
+                  ...(malformedArgs ||
+                  !toolArgs ||
+                  typeof toolArgs !== 'object' ||
+                  Array.isArray(toolArgs)
+                    ? {}
+                    : {
+                        asked: {
+                          arguments: publicSandboxArgs(toolName, toolArgs),
+                          rejected_fields:
+                            rejectedFields.get(toolCall.id) ??
+                            streamCheck?.fields,
+                        },
+                      }),
                   execution: toolReceipt(normalized),
                 },
               };
@@ -4560,6 +4588,7 @@ export class AIAgentService {
                       suppressed.next_action ??
                       'No repetiré la llamada sin un cambio útil.',
                     execution: toolReceipt(suppressed),
+                    asked: { arguments: publicSandboxArgs(toolName, toolArgs) },
                   },
                 };
                 continue;
@@ -4586,6 +4615,7 @@ export class AIAgentService {
                   name: toolName,
                   summary: 'Ya lo había consultado.',
                   execution: observedReceipt(),
+                  asked: { arguments: publicSandboxArgs(toolName, toolArgs) },
                 },
               };
               continue;
@@ -5693,6 +5723,7 @@ export class AIAgentService {
           tools_used: toolsUsed,
           total_tokens: totalTokens,
           success: true,
+          cut_short: true,
           pending_confirmation: pendingConfirmation,
         };
       }

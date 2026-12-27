@@ -51,6 +51,7 @@ export {
   CERTIFICATE_EXPIRY_ALERT_DAYS,
   RESOLUTION_RANGE_WARNING_PERCENT,
   DIAN_ENABLEMENT_STATUS_LABELS,
+  dianAxisStatusLabel,
   DIAN_ENVIRONMENT_LABELS,
 } from './fiscal-readiness.interface';
 export type {
@@ -79,6 +80,8 @@ export type { ReadinessSummary } from './readiness-summary.util';
 export { DianDocumentTypeCardComponent } from './dian-document-type-card/dian-document-type-card.component';
 export { DianCertificatePanelComponent } from './dian-certificate-panel/dian-certificate-panel.component';
 export { DianTestSetPanelComponent } from './dian-test-set-panel/dian-test-set-panel.component';
+export { DianPayrollEnablementComponent } from './dian-payroll-enablement/dian-payroll-enablement.component';
+export { DianSupportTestSetPanelComponent } from './dian-support-test-set-panel/dian-support-test-set-panel.component';
 export {
   DianEnablementInheritancePanelComponent,
   INHERITANCE_CONFIGURATION_TYPES,

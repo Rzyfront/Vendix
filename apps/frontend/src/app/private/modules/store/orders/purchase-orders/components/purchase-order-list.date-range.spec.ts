@@ -7,6 +7,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PurchaseOrdersService, SuppliersService } from '../../../inventory/services';
 import { PurchaseOrderPrintService } from '../services/purchase-order-print.service';
 import { PurchaseOrderListComponent } from './purchase-order-list.component';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 
 describe('PurchaseOrderListComponent — rango de fechas', () => {
   it('el rango va al servidor junto con los demás filtros y se limpia', () => {
@@ -22,6 +23,7 @@ describe('PurchaseOrderListComponent — rango de fechas', () => {
         { provide: SuppliersService, useValue: { getSuppliers: () => of({ data: [] }) } },
         { provide: DialogService, useValue: {} },
         { provide: PurchaseOrderPrintService, useValue: {} },
+        { provide: AuthFacade, useValue: { userPermissions: () => [] } },
         { provide: CurrencyFormatService, useValue: { format: String } },
         { provide: ToastService, useValue: { error: jasmine.createSpy() } },
       ],
@@ -66,6 +68,7 @@ describe('PurchaseOrderListComponent — rango de fechas', () => {
         { provide: SuppliersService, useValue: { getSuppliers: () => of({ data: [] }) } },
         { provide: DialogService, useValue: {} },
         { provide: PurchaseOrderPrintService, useValue: {} },
+        { provide: AuthFacade, useValue: { userPermissions: () => [] } },
         { provide: CurrencyFormatService, useValue: { format: String } },
         { provide: ToastService, useValue: { error: jasmine.createSpy() } },
       ],

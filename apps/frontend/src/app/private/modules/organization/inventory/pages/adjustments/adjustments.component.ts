@@ -9,14 +9,13 @@ import {
 } from '@angular/core';
 import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
-import { catchError, map, of, switchMap } from 'rxjs';
+import { catchError, of, switchMap } from 'rxjs';
 
 import { EnvironmentSwitchService } from '../../../../../../core/services/environment-switch.service';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { ImportLauncher } from '../../../../../../shared/services/import-launcher.service';
 import { IMPORTS_BASE_ROUTE } from '../../../../store/settings/imports/constants/import-return';
-import { OrganizationStoresService } from '../../../stores/services/organization-stores.service';
 import {
   AlertBannerComponent,
   DialogService,
@@ -44,9 +43,6 @@ import {
   ImportStorePickerModalComponent,
 } from './components/import-store-picker-modal.component';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
-
-/** Roles the server lets into the panel of any store of the organization (`auth/switch-environment`). */
-const ANY_STORE_ROLES = ['owner', 'admin', 'super_admin'];
 
 interface AdjustmentStats {
   total: number;
@@ -197,9 +193,8 @@ export class OrgAdjustmentsComponent implements OnInit {
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly launcher = inject(ImportLauncher);
-  /** Asked only when entering a store to import: it pulls the whole session chain. */
+  /** `EnvironmentSwitchService` is asked for only to import: it pulls the whole session chain. */
   private readonly injector = inject(Injector);
-  private readonly orgStores = inject(OrganizationStoresService);
   private readonly importEntry = injectImportEntry('org_inventory_adjustments');
 
   readonly adjustments = signal<OrgAdjustment[]>([]);
@@ -246,19 +241,20 @@ export class OrgAdjustmentsComponent implements OnInit {
   );
 
   // ─── «Importar» (SP33) ──────────────────────────────────────────────────
-  /** The importer lives in the store panel: only who may enter a store gets it. */
-  private readonly mayImport = computed(
-    () => this.canCreate() && this.importEntry.visible() && this.authFacade.hasAnyRole(ANY_STORE_ROLES),
-  );
-  /** Active stores of the organization; empty while loading or if they cannot be read. */
+  private readonly mayImport = computed(() => this.canCreate() && this.importEntry.visible());
+  /**
+   * The importer lives in the store panel: the active stores this person may
+   * enter (all, or only the assigned ones). Empty while loading or if they
+   * cannot be read.
+   */
   readonly importStores = toSignal(
     toObservable(this.mayImport).pipe(
       switchMap((may) =>
         may
-          ? this.orgStores.getAllStores({ is_active: true }).pipe(
-              map((stores): ImportStoreChoice[] => stores.map(({ slug, name }) => ({ slug, name }))),
-              catchError(() => of<ImportStoreChoice[]>([])),
-            )
+          ? this.injector
+              .get(EnvironmentSwitchService)
+              .listEnterableStores()
+              .pipe(catchError(() => of<ImportStoreChoice[]>([])))
           : of<ImportStoreChoice[]>([]),
       ),
     ),

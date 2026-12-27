@@ -11,6 +11,7 @@ import { ListUrlStateService } from '../../../../../../../shared/services/list-u
 import type { Menu } from '../../interfaces';
 import { MenusService } from '../../services';
 import { MenusListPageComponent } from './menus-list-page.component';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 
 describe('MenusListPageComponent · secciones y horarios de cada carta', () => {
   const menu = (id: number, _count?: Menu['_count']): Menu => ({
@@ -36,6 +37,7 @@ describe('MenusListPageComponent · secciones y horarios de cada carta', () => {
       deferBlockBehavior: DeferBlockBehavior.Manual,
       providers: [
         provideZonelessChangeDetection(),
+        { provide: AuthFacade, useValue: { userPermissions: () => [] } },
         { provide: MenusService, useValue: {} },
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },

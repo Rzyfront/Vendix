@@ -1243,6 +1243,24 @@ describe('OrderLineBookingsService (QUI-1089)', () => {
       expect(availability.isSlotAvailable).toHaveBeenCalledWith(40, '2030-01-10', '09:00', '09:00', 5, undefined, '2030-01-12');
     });
 
+    it('QUI-1413: una reserva de estación de 2 días se mueve completa aunque hoy la estación dure 1 día', async () => {
+      const finca = { id: 60, store_id: STORE, ...bookable, booking_mode: 'free_booking', requires_station: true, service_duration_minutes: 1440 };
+      const db = memoryDb({ products: [finca] });
+      const { service } = build();
+      const booking = { date: '2030-02-01', start_time: '15:00', end_time: '15:00' };
+      const slot = await db.$transaction((tx: any) => {
+        tx.service_allocations = {
+          findFirst: jest.fn().mockResolvedValue({
+            station_id: 4,
+            station_terms: { product_id: 60, rules: {} },
+            booking: { date: new Date('2030-01-10'), end_date: new Date('2030-01-12'), start_time: '15:00', end_time: '15:00', is_open_ended: false },
+          }),
+        };
+        return service.resolveEditorSlot(tx, { storeId: STORE, customerId: 9, productId: 60, productVariantId: null, booking, excludeBookingId: 7 });
+      });
+      expect(slot.endDate).toBe('2030-02-03');
+    });
+
     it('la duración de la variante manda (3 días → D+3)', async () => {
       const db = memoryDb({ products: [tour], providerServices: guides, variants: [{ id: 41, product_id: 40, service_duration_minutes: 4320 }] });
       const { service } = build();
