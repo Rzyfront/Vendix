@@ -21,3 +21,19 @@ export async function findOrderPayable(
     }))
   );
 }
+
+/** Lo castigado de una compra: ya no se le puede pagar al proveedor. */
+export async function writtenOffForOrder(
+  tx: Pick<Prisma.TransactionClient, 'accounts_payable'>,
+  purchaseOrderId: number,
+): Promise<number> {
+  const { _sum } = await tx.accounts_payable.aggregate({
+    where: {
+      source_type: 'purchase_order',
+      source_id: purchaseOrderId,
+      status: 'written_off',
+    },
+    _sum: { balance: true },
+  });
+  return Number(_sum.balance ?? 0);
+}

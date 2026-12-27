@@ -1133,6 +1133,13 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
 
       it('desde la compra no se puede pagar lo castigado', async () => {
         const { po, state } = await secondPartAfterWriteOff(20_000);
+        // El pago anterior es de la cuenta castigada: la nueva no tiene abonos.
+        expect(await state()).toEqual([
+          ['written_off', 60_000, 20_000, 40_000],
+          ['open', 60_000, 0, 60_000],
+        ]);
+        const detail = await asStaff(() => purchases.findOne(po.id));
+        expect(detail.written_off_amount).toBe(40_000);
         await expect(pay(po, 60_001)).rejects.toThrow(
           'lo máximo que puedes pagar es $60000',
         );

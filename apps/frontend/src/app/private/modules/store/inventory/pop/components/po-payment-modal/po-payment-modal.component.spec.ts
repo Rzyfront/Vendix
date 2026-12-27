@@ -104,6 +104,24 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
 
   afterEach(() => http.verify());
 
+  it('QUI-1421: propone lo que se puede pagar, sin lo castigado', () => {
+    fixture.componentRef.setInput('isOpen', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('order', {
+      ...ORDER,
+      paid_amount: 100,
+      written_off_amount: 500,
+    });
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+
+    expect(component.amountValue()).toBe(400);
+    expect(component.isPayValid()).toBeTrue();
+    expect(fixture.nativeElement.textContent).toContain('Castigado: $500.00');
+    component.amountValue.set(401);
+    expect(component.isPayValid()).toBeFalse();
+  });
+
   function setMode(
     mode: 'immediate' | 'partial' | 'deferred' | 'installments',
   ): void {

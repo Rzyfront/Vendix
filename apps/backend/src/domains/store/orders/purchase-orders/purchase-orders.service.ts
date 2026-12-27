@@ -102,7 +102,10 @@ import {
   DEFAULT_STORE_TIMEZONE,
 } from '@common/utils/store-timezone.util';
 import { AccountsPayableService } from '../../accounts-payable/accounts-payable.service';
-import { findOrderPayable } from '../../accounts-payable/utils/ap-order-payable.util';
+import {
+  findOrderPayable,
+  writtenOffForOrder,
+} from '../../accounts-payable/utils/ap-order-payable.util';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import {
   differsByAtLeastCents,
@@ -3813,6 +3816,8 @@ export class PurchaseOrdersService {
       purchase_order_items: await this.withReceiptUomBlocks(
         order.purchase_order_items,
       ),
+      // QUI-1421 — la ventana de pago no propone lo que ya se castigó.
+      written_off_amount: await writtenOffForOrder(this.prisma, id),
     };
   }
 
@@ -8367,15 +8372,7 @@ export class PurchaseOrdersService {
     purchaseOrderId: number,
     paymentAmount: number,
   ): Promise<void> {
-    const writtenOff = await tx.accounts_payable.aggregate({
-      where: {
-        source_type: 'purchase_order',
-        source_id: purchaseOrderId,
-        status: 'written_off',
-      },
-      _sum: { balance: true },
-    });
-    const forgiven = Number(writtenOff._sum.balance ?? 0);
+    const forgiven = await writtenOffForOrder(tx, purchaseOrderId);
     if (forgiven <= 0) return;
     const { total_amount } = await tx.purchase_orders.findUniqueOrThrow({
       where: { id: purchaseOrderId },

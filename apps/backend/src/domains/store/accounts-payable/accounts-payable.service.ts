@@ -495,77 +495,6 @@ export class AccountsPayableService {
     };
   }
 
-  /** Helper que el lado PO llama en su registerPayment para resolver la
-   *  CxP de la OC (si existe) y espejar el pago hacia AP dentro del mismo tx. */
-  async findPayableForPurchaseOrder(
-    purchase_order_id: number,
-    parent_tx?: any,
-  ): Promise<{ id: number } | null> {
-    const client = parent_tx ?? this.prisma;
-    const ap = await client.accounts_payable.findFirst({
-      where: {
-        source_type: 'purchase_order',
-        source_id: purchase_order_id,
-      },
-      select: { id: true },
-    });
-    return ap;
-  }
-
-  /** Sube el balance de una CxP al original_amount (compensación de espejo PO).
-   *  Usado por el lado PO en registerPayment cuando NO existe CxP previa. */
-  async applyPoPaymentToApBalance(params: {
-    purchase_order_id: number;
-    purchase_order_payment_id: number;
-    amount: number;
-    payment_date: Date;
-    payment_method: string;
-    reference?: string;
-    notes?: string;
-    user_id?: number;
-  }, parent_tx?: any): Promise<{ applied: boolean; ap_payment_id?: number }> {
-    const run = async (tx: any) => {
-      const ap = await tx.accounts_payable.findFirst({
-        where: {
-          source_type: 'purchase_order',
-          source_id: params.purchase_order_id,
-        },
-      });
-      if (!ap) return { applied: false };
-
-      const mirror = await this.mirrorPoPaymentToAp(
-        {
-          purchase_order_payment_id: params.purchase_order_payment_id,
-          accounts_payable_id: ap.id,
-          amount: params.amount,
-          payment_date: params.payment_date,
-          payment_method: params.payment_method,
-          reference: params.reference,
-          notes: params.notes,
-          user_id: params.user_id,
-        },
-        tx,
-      );
-
-      // Bajar balance / paid_amount de la CxP (consolidación 1:1).
-      const newPaid = Number(ap.paid_amount) + params.amount;
-      const newBalance = Math.max(Number(ap.original_amount) - newPaid, 0);
-      const newStatus =
-        newBalance <= 0 ? 'paid' : Number(ap.balance) <= 0 ? 'partial' : ap.status;
-      await tx.accounts_payable.update({
-        where: { id: ap.id },
-        data: {
-          paid_amount: newPaid,
-          balance: newBalance,
-          status: newStatus,
-        },
-      });
-      return { applied: true, ap_payment_id: mirror.ap_payment_id };
-    };
-    if (parent_tx) return run(parent_tx);
-    return this.prisma.$transaction(run);
-  }
-
   // ─── WRITE OFF ─────────────────────────────────────────────
   async writeOff(ap_id: number, user_id: number) {
     const ap = await this.prisma.accounts_payable.findFirst({
@@ -788,7 +717,13 @@ export class AccountsPayableService {
             data: {
               paid_amount: seededPaid,
               balance: Math.max(Number(result_ap.original_amount) - seededPaid, 0),
-              status: seededPaid >= Number(result_ap.original_amount) ? 'paid' : 'partial',
+              // Un pago copiado antes a una cuenta castigada no abona a esta.
+              status:
+                seededPaid >= Number(result_ap.original_amount)
+                  ? 'paid'
+                  : seededPaid > 0
+                    ? 'partial'
+                    : 'open',
             },
           });
         }

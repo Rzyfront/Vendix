@@ -70,6 +70,8 @@ export interface PoPaymentModalOrder {
   id: number;
   total_amount: number | string;
   paid_amount: number | string;
+  /** Lo castigado en Cuentas por Pagar: el servidor no deja pagarlo. */
+  written_off_amount?: number | string | null;
   payment_plan?: string | null;
   status?: string | null;
 }
@@ -224,7 +226,11 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
                 data-testid="po-amount-input"
               />
               <p class="text-xs text-text-muted mt-1">
-                Total orden: {{ formatCurrency(total()) }} · Pagado: {{ formatCurrency(paidAmount()) }} · Pendiente: {{ formatCurrency(remaining()) }}
+                Total orden: {{ formatCurrency(total()) }} · Pagado: {{ formatCurrency(paidAmount()) }}
+                @if (writtenOff() > 0) {
+                  · Castigado: {{ formatCurrency(writtenOff()) }}
+                }
+                · Pendiente: {{ formatCurrency(remaining()) }}
               </p>
               <!--
                 Los dos límites del monto tienen que DECIRSE, no solo apagar el
@@ -428,7 +434,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
                     type="date"
                     inputId="po-due-date"
                     label="Fecha de pago del saldo (opcional)"
-                    helperText="Si la defines, el saldo queda con fecha en CxP. Vacío = sin fecha."
+                    helperText="Si la defines, el saldo queda con fecha en CxP. Vacío = 30 días desde la recepción."
                     [min]="todayMin()"
                     [formControl]="form.controls.dueDate"
                     [control]="form.controls.dueDate"
@@ -905,8 +911,12 @@ export class PoPaymentModalComponent {
     round2(Number(this.order()?.paid_amount ?? 0)),
   );
 
+  readonly writtenOff = computed<number>(() =>
+    round2(Number(this.order()?.written_off_amount ?? 0)),
+  );
+
   readonly remaining = computed<number>(() =>
-    Math.max(0, this.total() - this.paidAmount()),
+    Math.max(0, round2(this.total() - this.paidAmount() - this.writtenOff())),
   );
 
   /**
@@ -1154,7 +1164,7 @@ export class PoPaymentModalComponent {
     if (presetAmt !== null && presetAmt > 0) {
       this.amountValue.set(Math.min(presetAmt, this.remaining()));
     } else {
-      this.amountValue.set(this.remaining() || this.total() || 0);
+      this.amountValue.set(this.remaining());
     }
     if (presetDt) {
       this.form.controls.paymentDate.setValue(presetDt);

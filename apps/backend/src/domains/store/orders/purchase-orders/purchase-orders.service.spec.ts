@@ -280,8 +280,6 @@ describe('PurchaseOrdersService.receive()', () => {
             mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ ap_payment_id: 0 }),
             mirrorApPaymentToPo: jest.fn().mockResolvedValue({ purchase_order_payment_id: 0 }),
             backfillAdvancePayments: jest.fn().mockResolvedValue(0),
-            findPayableForPurchaseOrder: jest.fn().mockResolvedValue(null),
-            applyPoPaymentToApBalance: jest.fn().mockResolvedValue({ applied: false }),
             createFromEvent: jest.fn(),
             upsertPayableForReception: jest.fn(),
           },
@@ -2226,8 +2224,6 @@ describe('PurchaseOrdersService.receive()', () => {
               mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ ap_payment_id: 0 }),
               mirrorApPaymentToPo: jest.fn().mockResolvedValue({ purchase_order_payment_id: 0 }),
               backfillAdvancePayments: jest.fn().mockResolvedValue(0),
-              findPayableForPurchaseOrder: jest.fn().mockResolvedValue(null),
-              applyPoPaymentToApBalance: jest.fn().mockResolvedValue({ applied: false }),
               createFromEvent: jest.fn(),
               upsertPayableForReception: jest.fn(),
             },
@@ -2664,8 +2660,6 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
             mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ ap_payment_id: 0 }),
             mirrorApPaymentToPo: jest.fn().mockResolvedValue({ purchase_order_payment_id: 0 }),
             backfillAdvancePayments: jest.fn().mockResolvedValue(0),
-            findPayableForPurchaseOrder: jest.fn().mockResolvedValue(null),
-            applyPoPaymentToApBalance: jest.fn().mockResolvedValue({ applied: false }),
             createFromEvent: jest.fn(),
             upsertPayableForReception: jest.fn(),
           },
@@ -3419,9 +3413,7 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
           { provide: EventEmitter2, useValue: { emit: jest.fn() } },
           {
             provide: AccountsPayableService,
-            useValue: {
-              findPayableForPurchaseOrder: jest.fn().mockResolvedValue(null),
-            },
+            useValue: {},
           },
           // B.1 — servicio REAL. Este arnés declara
           // `tax_responsibilities=['O-48']`, así que el predicado canónico
@@ -5365,6 +5357,9 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
   beforeEach(async () => {
     prismaService = {
       purchase_orders: { findUnique: jest.fn() },
+      accounts_payable: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { balance: '60000' } }),
+      },
       $transaction: jest.fn(),
     };
 
@@ -5500,6 +5495,8 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
     await expect(service.findOne(PO_ID)).resolves.toEqual({
       ...orden,
       purchase_order_items: [{ id: 1, receipt_uom_block: null }],
+      // QUI-1421 — lo castigado, para que la ventana de pago no lo proponga.
+      written_off_amount: 60_000,
     });
 
     // El include no cambió: proveedor, ubicación, líneas y el calendario de

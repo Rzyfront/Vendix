@@ -926,6 +926,7 @@ export class StorePurchaseOrderDetailComponent {
       id: o.id,
       total_amount: o.total_amount ?? 0,
       paid_amount: this.totalPaid(),
+      written_off_amount: (o as { written_off_amount?: number }).written_off_amount ?? 0,
       payment_plan: o.payment_plan ?? null,
       status: o.status ?? null,
     };
