@@ -59,7 +59,7 @@ export async function fileRowsWith(
         AND r."excluded" = false AND r."action" <> 'skip'
         AND (r."matched_by" IS NULL ${chosen ? Prisma.sql`OR r."existing_choice" IN ('update', 'replace')` : Prisma.empty})
         ${field === null ? Prisma.empty : Prisma.sql`AND btrim(coalesce(r."data" ->> ${field}::text, '')) <> ''`} ${only}
-      ORDER BY r."table_id", r."row_number", r."id"`,
+      ORDER BY t."apply_order" NULLS LAST, r."table_id", r."row_number", r."id"`,
   );
   return found.map((row) => ({ ...row, id: Number(row.id), row_number: Number(row.row_number), data: row.data ?? {}, existing_id: row.existing_id === null ? null : Number(row.existing_id) }));
 }

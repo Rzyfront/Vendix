@@ -98,6 +98,7 @@ src/domains/platform-crm/platform-crm.seed.spec.ts
 src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
+src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
@@ -186,6 +187,7 @@ src/domains/store/documents/templates/issued-documents.service.spec.ts
 src/domains/store/documents/templates/template-body.spec.ts
 src/domains/store/documents/templates/template-pdf.spec.ts
 src/domains/store/documents/templates/template-tokens.spec.ts
+src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts

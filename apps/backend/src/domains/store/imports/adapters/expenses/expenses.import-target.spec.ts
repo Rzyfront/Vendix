@@ -594,7 +594,7 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
     const target = new ExpensesImportTarget(
       { withoutScope: () => h.tx } as never,
       new ExpensesService(scoped),
-      new ExpenseFlowService(scoped, events as never),
+      new ExpenseFlowService(scoped, events as never, {} as never),
     );
     const run = await h.createRun(store);
     return {

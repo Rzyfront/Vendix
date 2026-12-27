@@ -11,14 +11,14 @@
 -- Expected row changes: una fila nueva por cada organización o tienda con una
 --   elección activa de una persona (origin = 'user') en
 --   inventory.initial_load.equity y sin fila de opening_balance.equity.
---   Conteo real de producción: PENDIENTE (lo toma el padre, solo lectura, antes
---   del PR)
+--   Conteo real de producción: se toma en solo lectura antes de publicar en
+--   main y queda en el PR de release
 -- Destructive operations: ninguna; la fila original queda como está
 -- FK/cascade risk: ninguno; reutiliza los ids de una fila que ya los cumple
 -- Idempotency: NOT EXISTS por ámbito; la segunda pasada inserta 0 filas
--- Approval: diseño aprobado por Perla el 2026-12-23 (ODD §18.6.1); el diff
---   espera su OK en el freno u3-hold-mapeos
--- Snapshot: PENDIENTE; el respaldo de producción se toma antes de desplegar
+-- Approval: Perla, 2026-12-26, PERLA-MAPEOS sobre 231d0418aa (diseño aprobado
+--   el 2026-12-23, ODD §18.6.1)
+-- Snapshot: obligatorio antes del despliegue; queda en el PR de release
 
 INSERT INTO "accounting_account_mappings"
   ("organization_id", "store_id", "accounting_entity_id", "mapping_key", "account_id", "is_active", "origin")

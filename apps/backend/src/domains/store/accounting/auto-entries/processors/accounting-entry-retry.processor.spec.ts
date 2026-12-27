@@ -1,7 +1,6 @@
 import { RequestContextService } from '../../../../../common/context/request-context.service';
 import { AccountingEntryRetryProcessor } from './accounting-entry-retry.processor';
 import { REFUND_CASH_MOVEMENT_KEY } from '../../../cash-registers/movements/movements.service';
-import { RequestContextService } from '../../../../../common/context/request-context.service';
 import { AutoEntryService } from '../auto-entry.service';
 import { MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 

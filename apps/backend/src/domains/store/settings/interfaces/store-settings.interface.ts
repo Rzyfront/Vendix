@@ -657,7 +657,7 @@ export interface StoreSettings {
   // Bandeja de clientes (QUI-1198): respuestas de correo hacia la Bandeja
   crm?: CrmSettings;
 
-  // Conciliación bancaria nueva (QUI-1330): sin clave = apagada
+  // Conciliación bancaria nueva (QUI-1330): sin clave = encendida (QUI-1438)
   bank_reconciliation?: BankReconciliationSettings;
 
   // Secciones existentes
