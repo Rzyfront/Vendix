@@ -227,8 +227,6 @@ const SIDE_EFFECT_EXCEPTIONS: Record<string, string> = {
     'H4: previewFire solo lee (prepareFireContext); no dispara a cocina ni persiste.',
   'store:brands:read POST store/brands/:id/products/preview':
     'Vista previa de asignación de productos a una marca; no persiste.',
-  'store:promotions:read POST store/promotions/quote-automatic':
-    'Calcula las promociones automáticas del carrito; no las consume ni persiste.',
   'store:promotions:read POST store/promotions/validate-code':
     'Valida un código promocional contra el carrito; no lo consume ni persiste.',
   'store:products:read POST store/products/search-selections':
