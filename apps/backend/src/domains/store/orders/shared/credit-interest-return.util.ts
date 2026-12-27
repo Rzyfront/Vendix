@@ -133,17 +133,33 @@ export function decidedInterestOf(rows: readonly RefundInterestRow[]): DecidedIn
   };
 }
 
+const VOID_REFUND_STATES = ['failed', 'cancelled'] as const;
+
+/** Devoluciones en las que se decidió que el cliente siga debiendo intereses. */
+export const INTEREST_KEPT_OWED_WHERE = {
+  interest_kept_owed: { gt: 0 },
+  state: { notIn: [...VOID_REFUND_STATES] },
+} satisfies Prisma.refundsWhereInput;
+
+/** Lo mismo que `keepsOwingInterest`, con la orden y sus `refunds` ya leídos. */
+export const owesKeptInterest = (order: {
+  payment_form?: string | null;
+  refunds?: readonly RefundInterestRow[] | null;
+}): boolean =>
+  order.payment_form === '2' &&
+  (order.refunds ?? []).some(
+    (row) =>
+      !(VOID_REFUND_STATES as readonly string[]).includes(row.state ?? '') &&
+      toCents(row.interest_kept_owed) > 0,
+  );
+
 /** ¿Alguna devolución de la orden dejó al cliente debiendo intereses? */
 export async function keepsOwingInterest(
   tx: Pick<Prisma.TransactionClient, 'refunds'>,
   order_id: number,
 ): Promise<boolean> {
   const row = await tx.refunds.findFirst({
-    where: {
-      order_id,
-      interest_kept_owed: { gt: 0 },
-      state: { notIn: ['failed', 'cancelled'] },
-    },
+    where: { order_id, ...INTEREST_KEPT_OWED_WHERE },
     select: { id: true },
   });
   return row !== null;

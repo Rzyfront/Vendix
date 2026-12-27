@@ -4963,6 +4963,11 @@
                 automáticamente, queda pendiente y te avisamos para devolverlo a mano.
               </p>
             }
+            @if (cancelKeptInterest(); as notice) {
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-kept-interest">
+                {{ notice }}
+              </p>
+            }
             @if (cancelCustomerCredit() > 0) {
               <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-customer-credit">
                 El cliente conserva {{ cancelCustomerCredit() | currency }} a favor: es lo que pagó de

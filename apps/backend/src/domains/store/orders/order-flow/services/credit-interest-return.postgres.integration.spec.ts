@@ -33,6 +33,12 @@ import { InventoryTransactionsService } from '../../../inventory/transactions/in
 import { PaymentsService } from '../../../payments/payments.service';
 import { RecipesService } from '../../../recipes/recipes.service';
 import { OrderHistoryService } from '../../order-history/order-history.service';
+import {
+  computeOrderPendingBalance,
+  orderBalanceDue,
+  pendingBalanceOrderWhere,
+} from '../../shared/pending-balance.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../shared/refund-cancelled-lines.util';
 import type { CreateReturnDecisionDto } from '../dto/return-decision.dto';
 import { OrderFlowService } from '../order-flow.service';
 import { RefundCalculationService } from './refund-calculation.service';
@@ -476,7 +482,17 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
     const sale = await sell();
     await pay(sale, SALE);
     await giveBack(sale, sale.items, { interest_owed: 'keep' });
+    // «Sin pagar» y «Saldo» de la lista de órdenes dicen lo mismo que Cartera.
+    const unpaid = () =>
+      db.orders.findFirst({
+        where: { AND: [{ id: sale.id }, pendingBalanceOrderWhere()] },
+        include: { payments: true, refunds: COMPLETED_REFUNDS_NET_SELECT },
+      });
+    const listed = (await unpaid())!;
+    expect(listed.state).toBe('refunded');
+    expect([computeOrderPendingBalance(listed), orderBalanceDue(listed)]).toEqual([INTEREST, INTEREST]);
     await pay(sale, INTEREST);
+    expect(await unpaid()).toBeNull();
     expect(await look(sale)).toEqual({
       cliente: 0, cuotas: 0, cartera: 0, cxc: 0, ingreso: INTEREST, devuelto: SALE,
     });
@@ -497,6 +513,37 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
     await giveBack(sale, sale.items, { interest_paid: 'refund' }, undefined, 'store_credit');
     expect(wallet.creditForRefund.mock.calls.map(([, amount]) => amount)).toEqual([SALE + INTEREST]);
     expect(await look(sale)).toMatchObject({ cliente: 0, cartera: 0, cxc: 0, ingreso: 0 });
+  });
+
+  it('mitad en dinero y mitad a favor: los intereses se reparten y suman el total', async () => {
+    const sale = await sell();
+    await pay(sale, SALE + 40_000);
+    await as(() =>
+      returns.decide(
+        sale.id,
+        {
+          request_key: `k-${++sequence}`, reason: 'Llegó dañado',
+          lines: sale.items.map((order_item_id, index) => ({
+            order_item_id, quantity: 1, decision: index < 2 ? 'refund' : 'store_credit',
+            inventory_action: 'restock',
+          })),
+          money: {
+            refund_method: 'cash', include_shipping: false,
+            interest_owed: 'forgive', interest_paid: 'refund',
+            // Cada medio trae su mitad, como la muestra la pantalla.
+            interest_seen: { owed: 30_000, paid: 20_000 },
+            credit_interest_seen: { owed: 30_000, paid: 20_000 },
+          },
+        } as CreateReturnDecisionDto,
+        user,
+      ),
+    );
+    await settle();
+    expect(wallet.creditForRefund.mock.calls.map(([, amount]) => amount)).toEqual([520_000]);
+    expect(await look(sale)).toEqual({
+      cliente: 0, cuotas: 0, cartera: 0, cxc: 0, ingreso: 0, devuelto: SALE + 40_000,
+    });
+    expect(await pendingEntries()).toBe(0);
   });
 
   it('sin respuesta, o con otros montos que los que vio, no se mueve nada', async () => {

@@ -530,6 +530,7 @@ export class MovementOriginService {
               },
             },
           },
+          refunds: { select: { state: true, interest_kept_owed: true } },
           users_orders_seller: { select: ORDER_PERSON_SELECT },
           users_orders_created_by: { select: ORDER_CREATOR_SELECT },
           table_sessions: {

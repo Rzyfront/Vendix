@@ -1,5 +1,6 @@
 import { Workbook } from 'exceljs';
 import { COMPLETED_REFUNDS_NET_SELECT } from './shared/refund-cancelled-lines.util';
+import { pendingBalanceOrderWhere } from './shared/pending-balance.util';
 import { Test, TestingModule } from '@nestjs/testing';
 import { OrdersService } from './orders.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
@@ -836,19 +837,8 @@ describe('OrdersService', () => {
     });
 
     describe('QUI-1314 — «Sin pagar» (pending_balance)', () => {
-      const pendingWhere = {
-        state: { notIn: ['cancelled', 'refunded'] },
-        OR: [
-          { remaining_balance: { gt: 0 } },
-          {
-            grand_total: { gt: 0 },
-            OR: [{ payment_form: { not: '2' } }, { payment_form: null }],
-            payments: {
-              none: { state: { in: ['succeeded', 'captured', 'partially_refunded', 'refunded'] } },
-            },
-          },
-        ],
-      };
+      // El contenido del filtro se prueba en `pending-balance.util.spec.ts`.
+      const pendingWhere = pendingBalanceOrderWhere();
 
       it('pending_balance=true deja solo las órdenes con saldo por cobrar, también en el conteo', async () => {
         await service.findAll({ pending_balance: true } as any);

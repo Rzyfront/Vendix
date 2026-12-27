@@ -3340,12 +3340,10 @@ export class PaymentsService {
                 : 0;
             const creditSaleOrderId = order.id;
             const creditSaleOrderNumber = order.order_number;
-            // QUI-540: `createOrderInstallments` corre post-commit sin `await`,
-            // así que al emitir el evento las filas de `order_installments`
-            // aún pueden no existir y el listener de CxC caía al +30 días.
-            // Se envía el vencimiento de la 1ª cuota en el payload (mismo
-            // parseo que `createOrderInstallments`) para no depender de esa
-            // carrera; sin cuotas queda `undefined` y el listener usa su fallback.
+            // QUI-540: el vencimiento de la 1ª cuota va en el payload (mismo
+            // parseo que `createOrderInstallments`): el listener de CxC no
+            // depende de volver a leer las cuotas; sin cuotas queda `undefined`
+            // y el listener usa su fallback.
             const creditSaleDueDate =
               (createPosPaymentDto.credit_type || 'installments') ===
                 'installments' &&

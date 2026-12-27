@@ -1,4 +1,9 @@
-import { customerCreditMoney, isEmptiedOrder, retainedOrderMoney } from './emptied-order.util';
+import {
+  customerCreditMoney,
+  isEmptiedOrder,
+  keptInterestNotice,
+  retainedOrderMoney,
+} from './emptied-order.util';
 import type { Order } from '../interfaces/order.interface';
 
 const order = (over: Record<string, unknown>) => over as unknown as Order;
@@ -100,5 +105,44 @@ describe('emptied-order.util (QUI-1311)', () => {
       refunds: [],
     });
     expect([retainedOrderMoney(paid), customerCreditMoney(paid)]).toEqual([60, 0]);
+  });
+
+  describe('QUI-1398: intereses de una venta a crédito devuelta', () => {
+    const credit = (refund: object, over: object = {}) => order({
+      payment_form: '2',
+      total_paid: 1_040_000,
+      remaining_balance: 0,
+      payments: [],
+      refunds: [{ state: 'completed', amount: '1000000.00', ...refund }],
+      ...over,
+    });
+    const format = (value: number) => `$${value}`;
+
+    it('los intereses que ya se devolvieron no se anuncian otra vez', () => {
+      expect(retainedOrderMoney(credit({ interest_refund: '40000.00' }))).toBe(0);
+      expect(retainedOrderMoney(credit({ interest_kept_paid: '40000.00' }))).toBe(40_000);
+    });
+
+    it('cancelar avisa que cambia lo que se decidió', () => {
+      expect(
+        keptInterestNotice(
+          credit({ interest_kept_owed: 60_000, interest_kept_paid: 40_000 }, { remaining_balance: 60_000 }),
+          format,
+        ),
+      ).toBe(
+        'Esto cambia lo que se decidió en la devolución: al cancelar, el cliente deja de deber $60000 de intereses y se le devuelven $40000 de intereses que ya pagó.',
+      );
+      // Los siguió debiendo y después los pagó.
+      expect(keptInterestNotice(credit({ interest_kept_owed: 40_000 }), format)).toContain(
+        'se le devuelven $40000',
+      );
+    });
+
+    it('si se quitaron y devolvieron, no hay nada que avisar', () => {
+      expect(
+        keptInterestNotice(credit({ interest_refund: 40_000, interest_forgiven: 60_000 }), format),
+      ).toBeNull();
+      expect(keptInterestNotice(null, format)).toBeNull();
+    });
   });
 });

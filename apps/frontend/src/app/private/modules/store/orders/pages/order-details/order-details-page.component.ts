@@ -167,6 +167,7 @@ import {
   isEmptiedOrder,
   customerCreditMoney,
   canReplaceEmptiedCredit,
+  keptInterestNotice,
   retainedOrderMoney,
 } from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
@@ -3471,10 +3472,10 @@ export class OrderDetailsPageComponent {
       canReplaceEmptiedCredit(order) &&
       this.hasNamedPermission('store:orders:order_flow:create')
     ) {
+      const interest = this.cancelKeptInterest();
       return {
         ...info,
-        label:
-          'Todos los productos de esta venta a crédito están cancelados o reembolsados. Puedes hacer una venta nueva para el cliente: al confirmarla, esta se cancela y su deuda se anula.',
+        label: `Todos los productos de esta venta a crédito están cancelados o reembolsados. Puedes hacer una venta nueva para el cliente: al confirmarla, esta se cancela y su deuda se anula.${interest ? ` ${interest}` : ''}`,
       };
     }
     return {
@@ -5930,6 +5931,13 @@ export class OrderDetailsPageComponent {
   /** QUI-1311 — dinero cobrado que la cancelación le devolverá al cliente. */
   readonly cancelRetainedMoney = computed(() =>
     this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
+  );
+
+  /** QUI-1398 — cancelar deshace lo que se decidió con los intereses de la devolución. */
+  readonly cancelKeptInterest = computed(() =>
+    this.isEmptied()
+      ? keptInterestNotice(this.order(), (value) => this.currencyService.format(value))
+      : null,
   );
 
   /** Lo cobrado por Wompi que al cancelar se le pide que devuelva completo. */
