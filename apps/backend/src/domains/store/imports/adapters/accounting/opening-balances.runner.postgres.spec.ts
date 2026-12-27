@@ -1354,10 +1354,23 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await left()).toEqual([0, 0]);
     cut.mockRestore();
 
+    // With an active workflow, every entry is announced with its final number.
+    const scope = { store_id: store.store_id };
+    const flow = await db().workflow_definitions.create({ data: { ...scope, organization_id: store.organization_id, key: 'cartera', name: 'Cartera', status: 'active', created_by_user_id: store.user_id } });
+    const version = await db().workflow_versions.create({
+      data: { ...scope, definition_id: flow.id, version: 1, schema_version: 'vendix.workflow/v1', definition: {}, definition_hash: '0'.repeat(64), published_by_user_id: store.user_id },
+    });
+    await db().workflow_definitions.update({ where: { id: flow.id }, data: { published_version_id: version.id } });
+
     expect(await errorsOf(await run(store, [sheet]))).toEqual([]);
     const docs = await documents(store, 'accounts_receivable');
     const booked_ = await entriesOf(store);
     expect(docs).toHaveLength(COUNT);
+    const events_ = await db().workflow_outbox.findMany({ where: scope, orderBy: { id: 'asc' } });
+    expect(events_.map((e: any) => [e.kind, e.status, e.payload.event, e.payload.business_id])).toEqual(
+      booked_.map((e) => ['business_event', 'pending', 'journal_entry.posted', String(e.id)]),
+    );
+    expect(events_.map((e: any) => e.payload.context)).toEqual(booked_.map((e) => expect.objectContaining({ entry_number: e.entry_number })));
     // In the order of the file, with neither a document nor an entry on its own.
     expect(booked_.map((e) => [e.source_id, Number(e.total_debit), Number(e.entry_number.split('-')[2])])).toEqual(
       docs.map((d, i) => [d.id, Number(d.original_amount), i + 1]),

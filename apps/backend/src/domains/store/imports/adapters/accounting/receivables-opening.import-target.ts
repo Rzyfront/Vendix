@@ -450,6 +450,48 @@ interface Evaluation {
   info: TableInfo;
 }
 
+/** Events written per statement, all of them before the commit. */
+const EVENTS_PER_INSERT = 1_000;
+
+/**
+ * The transaction as the renumbering sees it (u5-37). It announces every
+ * entry to the workflows of the store, one by one and with the numbering
+ * taken: with 10,000 documents every other load of the same books waited for
+ * those round trips. Here the store is asked once whether it has an active
+ * workflow, and the same events, in the same order, are written together by
+ * `save`, still inside the transaction.
+ */
+export function groupedEvents(tx: Prisma.TransactionClient): { tx: Prisma.TransactionClient; save(): Promise<void> } {
+  const asked = new Map<string, Promise<unknown>>();
+  const events: Prisma.workflow_outboxCreateManyInput[] = [];
+  const definitions = {
+    findFirst: (args: Prisma.workflow_definitionsFindFirstArgs) => {
+      const key = JSON.stringify(args);
+      const answer = asked.get(key) ?? tx.workflow_definitions.findFirst(args);
+      asked.set(key, answer);
+      return answer;
+    },
+  };
+  const outbox = {
+    create: async ({ data }: { data: Prisma.workflow_outboxCreateManyInput }) => void events.push(data),
+  };
+  const own: Record<PropertyKey, unknown> = { workflow_definitions: definitions, workflow_outbox: outbox };
+  return {
+    tx: new Proxy(tx, {
+      get: (target, name) => {
+        if (Object.prototype.hasOwnProperty.call(own, name)) return own[name];
+        const value = Reflect.get(target, name);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }),
+    save: async () => {
+      for (let i = 0; i < events.length; i += EVENTS_PER_INSERT) {
+        await tx.workflow_outbox.createMany({ data: events.slice(i, i + EVENTS_PER_INSERT) });
+      }
+    },
+  };
+}
+
 export abstract class OpeningPortfolioImportTarget implements ImportTargetHandler, ImportApplyHandlerHooks {
   private readonly logger = new Logger(this.constructor.name);
   private readonly reader: AccountingTableReader;
@@ -811,7 +853,9 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const { organization_id, store_id } = ctx.snapshot;
     const { id } = await this.deps.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id, tx: ctx.tx });
     try {
-      await this.deps.entries.renumberProvisionalEntries(ctx.tx, id, provisionalPrefix(ctx.run_public_id));
+      const events = groupedEvents(ctx.tx);
+      await this.deps.entries.renumberProvisionalEntries(events.tx, id, provisionalPrefix(ctx.run_public_id));
+      await events.save();
     } catch (error) {
       if (isEntryNumberConflict(error)) throw numberConflict();
       throw error;
