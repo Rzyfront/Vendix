@@ -1,0 +1,132 @@
+/** Contrato de `store/vendix-print` (backend: `domains/store/vendix-print`). */
+
+/**
+ * Descarga de la app para Windows. `null` mientras no esté publicada: la pantalla
+ * lo dice en vez de ofrecer un botón que no lleva a ninguna parte.
+ */
+export const VENDIX_PRINT_DOWNLOAD_URL: string | null = null;
+
+export const VENDIX_PRINT_PERMISSIONS = {
+  READ: 'store:vendix_print:read',
+  MANAGE: 'store:vendix_print:manage',
+  PRINT: 'store:vendix_print:print',
+} as const;
+
+export type DirectPrintFormat = 'kitchen_ticket' | 'pos_sale_ticket' | 'pos_electronic_invoice';
+
+export type PrintJobStatus =
+  | 'pending'
+  | 'sent'
+  | 'printed'
+  | 'failed'
+  | 'needs_review'
+  | 'cancelled';
+
+export interface PrintPrinter {
+  id: number;
+  agent_id: number;
+  name: string;
+  printer_key: string;
+  connection: 'windows' | 'network';
+  paper_width_mm: number;
+  is_active: boolean;
+  is_available: boolean;
+  status_message: string | null;
+}
+
+/** Un PC de la tienda con la app vinculada. */
+export interface PrintAgent {
+  id: number;
+  name: string;
+  app_version: string | null;
+  os_version: string | null;
+  last_seen_at: string | null;
+  created_at: string;
+  is_online: boolean;
+  printers: PrintPrinter[];
+}
+
+export interface PrintRoute {
+  id: number;
+  format_type: DirectPrintFormat;
+  kds_id: number | null;
+  cash_register_id: number | null;
+  kds_name: string | null;
+  cash_register_name: string | null;
+  printer_id: number;
+  copies: number | null;
+}
+
+export interface SavePrintRoute {
+  format_type: DirectPrintFormat;
+  kds_id?: number;
+  cash_register_id?: number;
+  printer_id: number;
+  /** Ausente = las copias de la plantilla. */
+  copies?: number;
+}
+
+export interface PrintScope {
+  id: number;
+  name: string;
+}
+
+export interface PrintRouteScopes {
+  stations: PrintScope[];
+  cash_registers: PrintScope[];
+}
+
+export interface PrintJob {
+  id: number;
+  /** `null` = hoja de prueba. */
+  format_type: DirectPrintFormat | null;
+  title: string;
+  copies: number;
+  status: PrintJobStatus;
+  error_code: string | null;
+  error_message: string | null;
+  created_at: string;
+  printed_at: string | null;
+  printer: { id: number; name: string; agent_id: number };
+}
+
+/** Rótulos del tiquete: cuenta sin pagar y factura electrónica que aún no sale. */
+export type PrintNotice = 'pre_bill' | 'fe_pending';
+
+export interface SendPrint {
+  format_type: DirectPrintFormat;
+  document_id: string;
+  trigger: 'auto' | 'manual';
+  /** Uno por pulsación; un reenvío lo repite para no imprimir dos veces. */
+  request_id?: string;
+  notices?: PrintNotice[];
+}
+
+export interface SentPrint {
+  /** Salen directo en su impresora. */
+  jobs: PrintJob[];
+  /** Hojas sin impresora: van con el cuadro del navegador, como siempre. */
+  browser_documents: string[];
+}
+
+export interface PrintSummaryPrinter {
+  id: number;
+  name: string;
+  agent_name: string;
+  is_available: boolean;
+  is_online: boolean;
+}
+
+export interface PrintSummary {
+  direct_formats: DirectPrintFormat[];
+  /** Impresiones que fallaron o hay que verificar. */
+  needs_attention: number;
+  /** Impresiones que esperan a un equipo desconectado. */
+  waiting_offline: number;
+  printers: PrintSummaryPrinter[];
+}
+
+export type PrintPanelEvent =
+  | { type: 'print_job.updated'; data: { id: number } }
+  | { type: 'print_agent.updated'; data: { id: number; linked?: boolean } }
+  | { type: 'ping' };

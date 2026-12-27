@@ -5,6 +5,7 @@ import {
   Patch,
   Body,
   Param,
+  Req,
   Res,
   UseGuards,
   UseInterceptors,
@@ -22,10 +23,13 @@ import { DispatchRoutesService } from '../dispatch-routes.service';
 import { AiScanJobService } from '@common/ai-scan-jobs/ai-scan-job.service';
 import {
   CloseDispatchRouteDto,
+  QuickCloseDto,
+  QuickClosePreviewDto,
   ReleaseStopDto,
   ReorderStopsDto,
   SettleStopDto,
   VoidDispatchRouteDto,
+  RouteSerialsDto,
 } from '../dto';
 import {
   ConfirmRouteSheetDto,
@@ -39,6 +43,43 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { ResponseService } from '@common/responses/response.service';
 import { IndustryModuleGuard } from '../../../../common/guards/industry-module.guard';
 import { IndustryModule } from '../../../../common/decorators/industry-module.decorator';
+
+interface RouteRequestUser {
+  roles?: string[];
+  permissions?: Array<{ name?: string; status?: string }>;
+}
+
+/**
+ * The quick close also settles and releases stops, so it asks for the same
+ * permissions those endpoints ask (`PermissionsGuard` only checks one of the
+ * listed names): nobody closes here a route they could not close stop by stop.
+ * The preview asks for them too, so the user finds out before filling the table.
+ */
+function assertMayQuickClose(
+  user: RouteRequestUser | undefined,
+  dto: QuickClosePreviewDto,
+): void {
+  if (user?.roles?.includes('super_admin')) return;
+  const may = (name: string) =>
+    (user?.permissions ?? []).some(
+      (p) => p.status === 'active' && p.name === name,
+    );
+  if (!may('store:dispatch_routes:settle')) {
+    throw new VendixHttpException(
+      ErrorCodes.AUTH_PERM_001,
+      'No tienes permiso para registrar las paradas de la ruta, y el cierre rápido las registra todas.',
+    );
+  }
+  if (
+    dto.stops?.some((s) => s.action === 'release') &&
+    !may('store:dispatch_routes:release_stop')
+  ) {
+    throw new VendixHttpException(
+      ErrorCodes.AUTH_PERM_001,
+      'No tienes permiso para sacar remisiones y dejarlas para otra ruta.',
+    );
+  }
+}
 
 @Controller('store/dispatch-routes')
 @UseGuards(PermissionsGuard, IndustryModuleGuard)
@@ -55,8 +96,15 @@ export class RouteFlowController {
   @Post(':id/dispatch')
   @HttpCode(HttpStatus.OK)
   @Permissions('store:dispatch_routes:dispatch')
-  async dispatch(@Param('id', ParseIntPipe) id: number) {
-    const result = await this.routeFlowService.dispatch(id);
+  async dispatch(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto?: RouteSerialsDto,
+  ) {
+    const result = await this.routeFlowService.dispatch(
+      id,
+      undefined,
+      dto?.item_serials,
+    );
     return this.responseService.success(result, 'Ruta despachada');
   }
 
@@ -135,6 +183,40 @@ export class RouteFlowController {
   ) {
     const result = await this.routeFlowService.close(id, dto);
     return this.responseService.success(result, 'Ruta cerrada');
+  }
+
+  /**
+   * QUI-1376 — quick close, step 1: figures of closing the whole route with
+   * these choices. Reads only.
+   */
+  @Post(':id/quick-close/preview')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('store:dispatch_routes:close')
+  async previewQuickClose(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: QuickClosePreviewDto,
+    @Req() req: { user?: RouteRequestUser },
+  ) {
+    assertMayQuickClose(req?.user, dto);
+    const result = await this.routeFlowService.previewQuickClose(id, dto);
+    return this.responseService.success(result, 'Vista previa del cierre');
+  }
+
+  /** QUI-1376 — quick close, step 2: settle everything and close, all or nothing. */
+  @Post(':id/quick-close')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('store:dispatch_routes:close')
+  async quickClose(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: QuickCloseDto,
+    @Req() req: { user?: RouteRequestUser },
+  ) {
+    assertMayQuickClose(req?.user, dto);
+    const result = await this.routeFlowService.quickClose(id, dto);
+    return this.responseService.success(
+      result,
+      result.already_closed ? 'La ruta ya estaba cerrada' : 'Ruta cerrada',
+    );
   }
 
   @Post(':id/void')

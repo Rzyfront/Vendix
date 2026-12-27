@@ -12,7 +12,7 @@ import {
   AgingReport,
   AgingBucket,
   AccountReceivable,
-  AccountPayable,
+  UpcomingPayable,
 } from '../../../../store/accounting/interfaces/cartera.interface';
 import {
   AlertBannerComponent,
@@ -27,7 +27,7 @@ interface CarteraDashboardBundle {
   ar_aging: AgingReport | null;
   ap_aging: AgingReport | null;
   ar_upcoming: AccountReceivable[];
-  ap_upcoming: AccountPayable[];
+  ap_upcoming: UpcomingPayable[];
 }
 
 @Component({
@@ -60,7 +60,7 @@ interface CarteraDashboardBundle {
               <app-stats
                 title="Pendiente"
                 [value]="ar_total_pending()"
-                smallText="Total por cobrar"
+                smallText="Súmale «Vencido» para el total"
                 iconName="wallet"
                 iconBgColor="bg-blue-100"
                 iconColor="text-blue-600"
@@ -101,7 +101,7 @@ interface CarteraDashboardBundle {
               <app-card [responsive]="true">
                 <div class="p-4">
                   <h3 class="text-sm font-semibold text-text-primary mb-3">
-                    Antiguedad de Cartera (CxC)
+                    Antigüedad de Cartera (CxC)
                   </h3>
                   <div class="space-y-2">
                     @for (bucket of ar_aging.buckets; track bucket.label; let i = $index) {
@@ -136,14 +136,14 @@ interface CarteraDashboardBundle {
             <app-card [responsive]="true" class="mt-4">
               <div class="p-4">
                 <h3 class="text-sm font-semibold text-text-primary mb-3">
-                  Proximos Vencimientos (CxC)
+                  Próximos Vencimientos (CxC)
                 </h3>
                 <div class="space-y-2">
                   @for (item of ar_upcoming(); track item.id) {
                     <div class="flex items-center justify-between p-3 bg-[var(--color-surface-secondary)] rounded-lg">
                       <div class="min-w-0">
                         <p class="text-sm font-medium truncate">
-                          {{ item.customer?.name || '—' }}
+                          {{ item.customer?.name || 'Sin cliente registrado' }}
                         </p>
                         <p class="text-xs text-text-secondary">
                           {{ item.document_number || '—' }} · Vence:
@@ -173,7 +173,7 @@ interface CarteraDashboardBundle {
               <app-stats
                 title="Pendiente"
                 [value]="ap_total_pending()"
-                smallText="Total por pagar"
+                smallText="Súmale «Vencido» para el total"
                 iconName="wallet"
                 iconBgColor="bg-orange-100"
                 iconColor="text-orange-600"
@@ -214,7 +214,7 @@ interface CarteraDashboardBundle {
               <app-card [responsive]="true">
                 <div class="p-4">
                   <h3 class="text-sm font-semibold text-text-primary mb-3">
-                    Antiguedad de Cartera (CxP)
+                    Antigüedad de Cartera (CxP)
                   </h3>
                   <div class="space-y-2">
                     @for (bucket of ap_aging.buckets; track bucket.label; let i = $index) {
@@ -249,14 +249,14 @@ interface CarteraDashboardBundle {
             <app-card [responsive]="true" class="mt-4">
               <div class="p-4">
                 <h3 class="text-sm font-semibold text-text-primary mb-3">
-                  Proximos Vencimientos (CxP)
+                  Próximos Vencimientos (CxP)
                 </h3>
                 <div class="space-y-2">
                   @for (item of ap_upcoming(); track item.id) {
                     <div class="flex items-center justify-between p-3 bg-[var(--color-surface-secondary)] rounded-lg">
                       <div class="min-w-0">
                         <p class="text-sm font-medium truncate">
-                          {{ item.supplier?.name || '—' }}
+                          {{ item.supplier?.name || 'Sin proveedor registrado' }}
                         </p>
                         <p class="text-xs text-text-secondary">
                           {{ item.document_number || '—' }} · Vence:
@@ -325,7 +325,7 @@ export class OrgCarteraDashboardComponent {
             ),
             ap_upcoming: this.service.getApUpcoming(7, storeId).pipe(
               map((r) => r.data ?? []),
-              catchError(() => of([] as AccountPayable[])),
+              catchError(() => of([] as UpcomingPayable[])),
             ),
           });
         }),

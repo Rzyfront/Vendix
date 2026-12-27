@@ -1,6 +1,5 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { DatePipe } from '@angular/common';
 import {
   CardComponent,
   AlertBannerComponent,
@@ -13,6 +12,7 @@ import {
   OrgTrialBalance,
 } from '../../services/org-reports.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * ORG_ADMIN — Balance de Comprobación (Trial Balance) consolidado.
@@ -21,12 +21,12 @@ import { ApiErrorService } from '../../../../../../core/services/api-error.servi
   selector: 'vendix-org-financial-report',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CardComponent,
     AlertBannerComponent,
     SpinnerComponent,
     EmptyStateComponent,
     CurrencyPipe,
-    DatePipe,
   ],
   template: `
     <div class="w-full p-2 md:p-4">
@@ -38,7 +38,7 @@ import { ApiErrorService } from '../../../../../../core/services/api-error.servi
         @if (data(); as d) {
           @if (d.period_start || d.period_end) {
             <p class="text-xs text-text-secondary mt-1">
-              {{ d.period_start | date: 'shortDate' }} — {{ d.period_end | date: 'shortDate' }}
+              {{ d.period_start | panelDate: 'shortDate' }} — {{ d.period_end | panelDate: 'shortDate' }}
             </p>
           }
         }

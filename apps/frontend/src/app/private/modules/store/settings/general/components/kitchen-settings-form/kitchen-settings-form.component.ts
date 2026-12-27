@@ -15,11 +15,11 @@ import type {
   HybridPrintingSettings,
   KitchenMode,
 } from '../../../../../../../core/models/store-settings.interface';
-import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { ToggleComponent } from '../../../../../../../shared/components/toggle/toggle.component';
-import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
-import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { SpinnerComponent } from '../../../../../../../shared/components/spinner/spinner.component';
+import { SettingChoiceComponent } from '../../../center/components/setting-choice.component';
+import { SettingRowComponent } from '../../../center/components/setting-row.component';
 import { KdsStationsService } from '../../../../restaurant-ops/kds/services/kds-stations.service';
 import type { KdsStation } from '../../../../restaurant-ops/kds/interfaces/kds-station.interface';
 import {
@@ -35,73 +35,27 @@ export interface KitchenSettingsValue {
 
 interface KitchenModeOption {
   readonly value: KitchenMode;
-  readonly title: string;
-  readonly description: string;
-  /** Lo que pasa al enviar un pedido a cocina en este modo. */
-  readonly onFire: string;
-  readonly icon: 'printer' | 'monitor' | 'layers';
-  readonly badge?: string;
+  readonly label: string;
+  /** What happens when an order goes to the kitchen, in one line. */
+  readonly hint: string;
 }
 
 interface PrintTriggerOption {
   readonly value: HybridPrintTrigger;
-  readonly title: string;
-  readonly description: string;
-  readonly icon: 'play' | 'send' | 'mouse-pointer-click';
-  readonly badge?: string;
+  readonly label: string;
+  readonly hint: string;
 }
 
 const KITCHEN_MODES: ReadonlyArray<KitchenModeOption> = [
-  {
-    value: 'physical',
-    title: 'Físico',
-    description: 'Comandas impresas, sin pantalla de cocina.',
-    onFire:
-      'Se imprime la comanda en el equipo que envía y los platos se entregan a mano.',
-    icon: 'printer',
-  },
-  {
-    value: 'virtual',
-    title: 'Virtual',
-    description: 'Pantalla de cocina (KDS), sin papel.',
-    onFire:
-      'El pedido aparece en el KDS «En espera» y cocina lo avanza en la pantalla.',
-    icon: 'monitor',
-    badge: 'Por defecto',
-  },
-  {
-    value: 'hybrid',
-    title: 'Híbrido',
-    description: 'Pantalla de cocina y comanda impresa a la vez.',
-    onFire:
-      'El pedido llega al KDS como en virtual y además se imprime la comanda cuando tú elijas.',
-    icon: 'layers',
-  },
+  { value: 'physical', label: 'Físico', hint: 'Comandas impresas, sin pantalla' },
+  { value: 'virtual', label: 'Virtual', hint: 'Pantalla de cocina, sin papel' },
+  { value: 'hybrid', label: 'Híbrido', hint: 'Pantalla y comanda impresa' },
 ];
 
 const PRINT_TRIGGERS: ReadonlyArray<PrintTriggerOption> = [
-  {
-    value: 'on_preparation',
-    title: 'Al pasar a preparación',
-    description:
-      'Se imprime sola cuando cocina toca «Iniciar» en el KDS, en ese mismo equipo. Una sola vez por ticket: si vuelve a espera, no se repite.',
-    icon: 'play',
-  },
-  {
-    value: 'on_fire',
-    title: 'Al enviar a cocina',
-    description:
-      'Se imprime sola en el equipo que envía el pedido (POS, mesa u orden).',
-    icon: 'send',
-  },
-  {
-    value: 'manual',
-    title: 'Solo cuando la pida',
-    description:
-      'Nada se imprime solo. Usa «Imprimir comanda» en la orden o la mesa, o «Reimprimir comanda» en el KDS.',
-    icon: 'mouse-pointer-click',
-    badge: 'Por defecto',
-  },
+  { value: 'on_preparation', label: 'Al preparar', hint: 'Cuando cocina toca «Iniciar»' },
+  { value: 'on_fire', label: 'Al enviar', hint: 'En el equipo que envía el pedido' },
+  { value: 'manual', label: 'Solo si la pides', hint: 'Con «Imprimir comanda»' },
 ];
 
 /**
@@ -112,9 +66,9 @@ const PRINT_TRIGGERS: ReadonlyArray<PrintTriggerOption> = [
 @Component({
   selector: 'app-kitchen-settings-form',
   standalone: true,
-  imports: [IconComponent, ToggleComponent, BadgeComponent, AlertBannerComponent, SpinnerComponent],
+  imports: [ToggleComponent, SpinnerComponent, ButtonComponent, SettingRowComponent, SettingChoiceComponent],
+  host: { class: 'block' },
   templateUrl: './kitchen-settings-form.component.html',
-  styleUrl: './kitchen-settings-form.component.scss',
 })
 export class KitchenSettingsForm {
   private readonly stationsService = inject(KdsStationsService);
@@ -136,6 +90,10 @@ export class KitchenSettingsForm {
   );
   readonly selectedMode = computed(
     () => KITCHEN_MODES.find((m) => m.value === this.mode()) ?? KITCHEN_MODES[1],
+  );
+
+  readonly selectedTrigger = computed(
+    () => PRINT_TRIGGERS.find((t) => t.value === this.trigger()) ?? PRINT_TRIGGERS[2],
   );
 
   /** Estaciones activas: solo se piden la primera vez que se ve el híbrido. */

@@ -56,7 +56,7 @@ Every `run()` row in `ai_engine_logs` carries `finish_reason`, and ai-ingest cal
 
 - Specs per profile with a fixed answer: the normalized output (amounts, taxes, fiscal fields) must stay identical to the old path.
 - Mock `AIEngineService` (`jest.mock(... { AIEngineService: class {} })`) to avoid type-checking the whole engine graph.
-- Every new spec goes into the literal `--runTestsByPath` list of its job in `.github/workflows/ci.yml` (documental P4 for `common/ai-ingest`, Flujos P1 for domain scanners).
+- Every new spec goes, one path per line, into `.github/ci-specs/backend-workflows.txt` (never into `ci.yml`); `node scripts/ci/specs.cjs ordenar` sorts it.
 
 ## Related Skills
 

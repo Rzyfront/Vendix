@@ -8,7 +8,8 @@ import { TemplateContextRefs } from './template-flows.types';
 import { DURATION_UNIT_MINUTES } from '../../../common/utils/service-rules.util';
 import { resolveTimezoneCascade } from '../../../common/utils/store-timezone.util';
 import { depositBalance } from '../service-deposits/utils/service-deposit-math';
-import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { getPaidTowardSale, refundedBeforeDelivery } from '../payments/services/payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
 import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 
 const ORDER_STATE_LABELS: Record<string, string> = {
@@ -275,8 +276,12 @@ export class TemplateTokenResolver {
             default_carrier_supplier: { select: { name: true } },
           },
         },
+        tip_amount: true,
+        // QUI-1397: what was given back and is still owed no longer pays the order.
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
         payments: {
           select: {
+            id: true,
             state: true,
             amount: true,
             withheld_amount: true,
@@ -309,6 +314,7 @@ export class TemplateTokenResolver {
       },
     });
     if (!order) return null;
+    const owed = Number(order.grand_total ?? 0) - Number(getPaidTowardSale(order));
     const items = order.order_items ?? [];
     const count = items.reduce((sum, item) => sum + (item.quantity ?? 0), 0);
     const orderCurrency = order.currency || currency;
@@ -337,9 +343,7 @@ export class TemplateTokenResolver {
       // 0 on unpaid checkout/POS orders), so the balance is derived from the
       // settled payments, same as the folio and the check-out.
       balance_due: formatMoney(
-        CLOSED_ORDER_STATES.has(order.state)
-          ? 0
-          : Math.max(0, Number(order.grand_total ?? 0) - Number(getSettledOrderAmount(order))),
+        CLOSED_ORDER_STATES.has(order.state) || owed <= refundedBeforeDelivery(order.refunds).tolerance ? 0 : owed,
         orderCurrency,
       ),
       payment_method: [...new Set(methods)].join(', '),

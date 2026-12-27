@@ -1059,6 +1059,8 @@ export class SubscriptionAccessService {
    */
   async getAutoRenewWarningState(
     storeId: number,
+    /** Suscripción de ESA tienda, si quien llama ya la leyó. */
+    knownSubscriptionId?: number,
   ): Promise<AutoRenewWarningState> {
     const empty: AutoRenewWarningState = {
       auto_renew_warning_type: null,
@@ -1071,10 +1073,13 @@ export class SubscriptionAccessService {
     }
 
     try {
-      const sub = await this.prisma.store_subscriptions.findUnique({
-        where: { store_id: storeId },
-        select: { id: true },
-      });
+      const sub =
+        knownSubscriptionId !== undefined
+          ? { id: knownSubscriptionId }
+          : await this.prisma.store_subscriptions.findUnique({
+              where: { store_id: storeId },
+              select: { id: true },
+            });
       if (!sub) {
         return empty;
       }

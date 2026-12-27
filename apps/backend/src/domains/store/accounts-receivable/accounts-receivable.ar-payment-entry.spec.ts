@@ -218,6 +218,20 @@ describe('AccountsReceivableService.registerPayment → asiento del abono de Car
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('abono con already_received (sobrante aplicado, QUI-1360): no emite el evento; su asiento es credit_surplus.applied (PERLA-C2)', async () => {
+    const { service, create, arPaymentEmits, settle } = setup({ creditSalePosted: true });
+
+    await service.registerPayment(
+      50,
+      { amount: 300000, payment_method: 'cash', already_received: true },
+      9,
+    );
+    await settle();
+
+    expect(arPaymentEmits()).toHaveLength(0);
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('venta a crédito sin credit_sale.created: el abono se guarda, sin asiento y con fila SKIPPED_ORIGIN_UNPOSTED', async () => {
     const { service, create, failures, settle, tx } = setup({ creditSalePosted: false });
 

@@ -76,6 +76,8 @@ export interface PaymentHistoryItem {
 export interface PaymentCenterDetail extends PaymentCenterItem {
   reference: string | null;
   order_state: string | null;
+  /** Revertir la validación también quita la propina de la orden. */
+  revert_removes_tip?: boolean;
   description: string | null;
   receipt: {
     available: boolean;

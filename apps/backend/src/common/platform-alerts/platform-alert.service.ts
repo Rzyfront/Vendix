@@ -1,3 +1,6 @@
+import { performance } from 'perf_hooks';
+import { currentRequestTiming } from '../observability/request-timing';
+import { runtimePauses } from '../observability/runtime-pauses';
 import {
   Inject,
   Injectable,
@@ -283,6 +286,7 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
         'Umbral (ms)': slowRequestMs,
         'Código HTTP': input.statusCode,
         'Petición (id)': input.requestId,
+        ...this.timingDetails(),
         ...(identity.params ? { Parámetros: this.paramsLine(identity.params) } : {}),
       },
       organizationId: identity.organizationId,
@@ -293,6 +297,19 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
         action: described.action,
       },
     });
+  }
+
+  /** QUI-1396: en qué se fue el tiempo, para distinguir la base del servidor. */
+  private timingDetails(): Record<string, number> {
+    const timing = currentRequestTiming();
+    if (!timing) return {};
+    const { loopMs } = runtimePauses.within(timing.startedAt, performance.now());
+    return {
+      'Espera por conexión (ms)': Math.round(timing.wait.ms),
+      'Base de datos (ms)': Math.round(timing.db.ms),
+      'Servidor ocupado (ms)': Math.round(loopMs),
+      Consultas: timing.queries,
+    };
   }
 
   /** Quién y de qué tienda es la alerta: lo explícito del request manda sobre el ALS. */

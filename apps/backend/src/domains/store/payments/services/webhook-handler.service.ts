@@ -33,7 +33,9 @@ import {
 import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
 import { StockValidatorService } from '../../inventory/shared/services/stock-validator.service';
 import { buildOrderSaleTaxPayload } from '../utils/order-sale-tax-payload.util';
+import { readReturnedCharge } from '../utils/returned-charge-sale.util';
 import {
+  type PaymentReceivedSaleFields,
   bookedPaymentAmount,
   readRecognizedSale,
   resolvePaymentReceivedSaleFields,
@@ -47,7 +49,14 @@ import {
 } from '../../tables/gateway-table-payment.event';
 import { SETTLED_PAYMENT_STATES } from '../../orders/order-flow/order-cancellation-policy.util';
 import { isEmptiedOrder } from '../../orders/shared/emptied-order.util';
-import { getSettledOrderAmount } from './payment-validator.service';
+import {
+  getCompletedRefundAmount,
+  getPaidTowardSale,
+  getSettledOrderAmount,
+  isOrderFullyPaid,
+  refundedBeforeDelivery,
+} from './payment-validator.service';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   creditOrderBalanceDue,
   syncOrderBalanceFromPayments,
@@ -55,7 +64,6 @@ import {
   withCreditReceivable,
 } from '../utils/order-balance-sync.util';
 import { bookEmptiedOrderPayment } from '../utils/emptied-order-payment.util';
-import { settledPaymentDecimal } from '../utils/payment-settled-amount.util';
 import {
   knownWompiTransactionId,
   lacksGatewayTransactionId,
@@ -79,8 +87,8 @@ interface WebhookPaymentTransition {
   staleReopenClaim?: boolean;
   /** QUI-1343 — approved gateway payment of a table check. */
   tablePayment?: GatewayTablePaymentEvent;
-  /** QUI-1360 — part of an online payment above what a credit check owed. */
-  creditSurplus?: number;
+  /** QUI-1360 — money that stays as balance of the customer of a credit check. */
+  customerBalance?: number;
   /** QUI-1311 — the paid order had no active items: its invoice branch is already decided. */
   emptiedOrder?: boolean;
 }
@@ -448,7 +456,11 @@ export class WebhookHandlerService {
           (!lateApproval || (lateTableMoney && !orderClosed))
           ? await this.exceededTableBalance(tx, payment, receivedAmount) : null;
         const tableOverpaid = exceededBalance != null && !lateApproval;
-        const finalResponse = tableOverpaid ? {
+        const isCredit = order.payment_form === '2';
+        // QUI-1360 — late money of a credit check is not an abono either: all of it
+        // is customer balance in the books, to be returned or applied from the app.
+        const lateCreditMoney = lateTableMoney && isCredit && !reopenClaimed;
+        const finalResponse = lateCreditMoney ? { ...response, applied_amount: 0 } : tableOverpaid ? {
           ...(response && typeof response === 'object' && !Array.isArray(response) ? response : { gateway_event: response }),
           reconciliation_required: true,
           reconciliation_reason: 'table_overpaid',
@@ -461,10 +473,10 @@ export class WebhookHandlerService {
             ...(chargedAmount != null ? { amount: chargedAmount } : {}) },
         });
         if (cas.count === 0) return base;
-        const isCredit = order.payment_form === '2';
         // QUI-1360 — surplus of a credit check: customer balance in the books.
         const creditSurplus = tableOverpaid && isCredit
           ? Math.round((receivedAmount - exceededBalance) * 100) / 100 : 0;
+        const customerBalance = lateCreditMoney ? receivedAmount : creditSurplus;
         // A late approval is never booked: finance reconciles it by hand.
         let bookedAmount = lateTableMoney ? 0 : receivedAmount;
         let emptiedOrder = false;
@@ -503,7 +515,7 @@ export class WebhookHandlerService {
           });
         }
         return { ...base, transitioned: true, reconciliationRequired: lateApproval,
-          posReservedPayment, reopenClaimed, creditSurplus, emptiedOrder,
+          posReservedPayment, reopenClaimed, customerBalance, emptiedOrder,
           ...(tableSession && (!lateApproval || lateTableMoney) ? { tablePayment: {
             store_id: order.store_id, order_id: order.id, order_number: order.order_number ?? null,
             table_session_id: tableSession.id, payment_id: payment.id,
@@ -512,7 +524,9 @@ export class WebhookHandlerService {
             ...(lateTableMoney ? { late: orderClosed ? 'order_closed' as const : 'charge_voided' as const } : {}),
             overpaid_amount: exceededBalance != null && creditSurplus === 0
               ? Math.round((receivedAmount - exceededBalance) * 100) / 100 : 0,
-            unbooked_amount: Math.round((receivedAmount - bookedAmount) * 100) / 100,
+            // QUI-1360 — late money of a credit check is booked: as customer balance.
+            unbooked_amount: lateCreditMoney ? 0 : Math.round((receivedAmount - bookedAmount) * 100) / 100,
+            ...(lateCreditMoney ? { customer_balance: receivedAmount } : {}),
           } } : {}),
           shouldConfirmOrder: approved && !lateApproval &&
             ['pending_payment', 'processing'].includes(locked.state) &&
@@ -533,7 +547,7 @@ export class WebhookHandlerService {
       result.tablePayment.unbooked_amount >= result.tablePayment.amount;
     // QUI-1360 — same notice and entry (customer balance) as the surplus of an
     // online abono to a credit sale.
-    if (result.creditSurplus && result.tablePayment) {
+    if (result.customerBalance && result.tablePayment) {
       this.eventEmitter.emit('credit.online_payment_unapplied', {
         store_id: order.store_id,
         organization_id: null,
@@ -543,7 +557,9 @@ export class WebhookHandlerService {
         order_number: order.order_number ?? null,
         payment_id: result.tablePayment.payment_id,
         amount: result.tablePayment.amount,
-        unapplied_amount: result.creditSurplus,
+        unapplied_amount: result.customerBalance,
+        // Its late arrival is already told by the notice of the table payment.
+        ...(result.tablePayment.late ? { already_noticed: true } : {}),
       });
     }
     if (moneyEntersSale && result.paymentId && !nothingToBook) {
@@ -609,7 +625,8 @@ export class WebhookHandlerService {
       where: { id: payment.order_id },
       select: {
         id: true, store_id: true, grand_total: true, payment_form: true,
-        total_paid: true, remaining_balance: true,
+        total_paid: true, remaining_balance: true, tip_amount: true,
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
       },
     });
     if (!row) return null;
@@ -620,12 +637,14 @@ export class WebhookHandlerService {
         id: { not: payment.id },
         state: { in: [...SETTLED_PAYMENT_STATES] as payments_state_enum[] },
       },
-      select: { state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true },
+      select: {
+        id: true, state: true, amount: true, withheld_amount: true, paid_at: true, gateway_response: true,
+      },
     });
     const owed = tracksCreditDebt(order)
       ? creditOrderBalanceDue(order, others)
       : Math.max(
-          Number(order.grand_total ?? 0) - getSettledOrderAmount({ payments: others }).toNumber(),
+          Number(order.grand_total ?? 0) - getPaidTowardSale({ ...order, payments: others }).toNumber(),
           0,
         );
     if (amount <= owed + 0.01) return null;
@@ -922,16 +941,37 @@ export class WebhookHandlerService {
       { matchedPayment: payment });
   }
 
-  private async isOrderFullyPaid(tx: Prisma.TransactionClient, orderId: number): Promise<boolean> {
-    const row = await tx.orders.findUnique({ where: { id: orderId }, include: { payments: true } });
+  /**
+   * `countReturnedCharges`: a charge given back without its products still counts
+   * as paid. Only to decide whether a declined attempt may cancel the order.
+   */
+  private async isOrderFullyPaid(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    { countReturnedCharges = false } = {},
+  ): Promise<boolean> {
+    const row = await tx.orders.findUnique({
+      where: { id: orderId },
+      include: {
+        payments: true,
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
+      },
+    });
     if (!row || row.active_financial_split_id) return false;
     const order = await withCreditReceivable(tx, row);
     // QUI-1360 — the abonos from Cuentas por cobrar are not in `payments`.
     if (tracksCreditDebt(order)) return creditOrderBalanceDue(order, order.payments) <= 0.01;
-    const paid = order.payments.filter((p) => ['succeeded', 'captured'].includes(p.state))
-      // QUI-576 — lo SALDADO (neto + retención sufrida).
-      .reduce((total, p) => total.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
-    return paid.greaterThanOrEqualTo(order.grand_total);
+    if (!countReturnedCharges) return isOrderFullyPaid(order);
+    // What went back with its products counts too, once: lines that left before
+    // delivery already lowered the total.
+    const withProducts = { refunds: (order.refunds ?? []).filter((refund) => refund.refund_items?.length) };
+    const { refunded } = refundedBeforeDelivery(withProducts.refunds);
+    return isOrderFullyPaid(
+      order,
+      getSettledOrderAmount(order)
+        .plus(getCompletedRefundAmount(withProducts))
+        .minus(refunded.times(2)),
+    );
   }
 
   /**
@@ -960,6 +1000,10 @@ export class WebhookHandlerService {
       if (!(ORDER_OPEN_STATES as readonly string[]).includes(order.state)) {
         return;
       }
+
+      // Otro pago ya la cubre: cancelarla le devolvería al cliente un cobro bueno.
+      if (await this.isOrderFullyPaid(client as unknown as Prisma.TransactionClient, orderId,
+        { countReturnedCharges: true })) return;
 
       const reason =
         gatewayResponse?.transaction?.status_message ||
@@ -1105,6 +1149,13 @@ export class WebhookHandlerService {
       // payment recognizes: the entry must say exactly the same.
       const recognized = readRecognizedSale(payment.gateway_response, Number(payment.amount));
       const booked = bookedPaymentAmount(payment.gateway_response, Number(payment.amount));
+      // QUI-1397 — paga otra vez una parte devuelta: asienta solo esa parte.
+      const again =
+        recognized || reservedPos
+          ? null
+          : await this.returnedSaleShare(
+              client, order.id, payment.id, booked, booked >= Number(order.grand_total),
+            );
       const saleShare = recognized
         ? {
             ...recognized,
@@ -1119,8 +1170,8 @@ export class WebhookHandlerService {
             payment_id: payment.id,
             amount: Number(payment.amount),
           })
-        : null;
-      if (saleShare && !recognized) {
+        : again;
+      if (saleShare && !recognized && !again) {
         const shareCents = Math.round((
           saleShare.subtotal_amount - saleShare.discount_amount +
           saleShare.tax_amount + (saleShare.shipping_amount ?? 0) + saleShare.tip_amount
@@ -1199,6 +1250,35 @@ export class WebhookHandlerService {
         error instanceof Error ? error.stack : undefined,
       );
     }
+  }
+
+  /**
+   * QUI-1397 — parte de la venta que cobra un pago menor que la orden, cuando la
+   * orden devolvió antes un cobro sin productos y volvió a deberlo o lo dejó como
+   * descuento. En ese último caso también aplica a un pago igual al total (`whole`): el
+   * cobro devuelto ya asentó su propina y su envío. `null` = asienta lo de siempre.
+   */
+  private async returnedSaleShare(
+    client: Prisma.TransactionClient | ReturnType<StorePrismaService['withoutScope']>,
+    order_id: number,
+    payment_id: number,
+    amount: number,
+    whole: boolean,
+  ): Promise<PaymentReceivedSaleFields | null> {
+    const refunds = await client.refunds?.findMany({
+      where: { order_id, state: 'completed' },
+      select: { gateway_response: true, order_discount_amount: true },
+    });
+    const applies = refunds?.some(
+      (row) =>
+        Number(row.order_discount_amount ?? 0) > 0 ||
+        (!whole && readReturnedCharge(row.gateway_response)?.left_debt),
+    );
+    if (!applies) return null;
+    const sale = await resolvePaymentReceivedSaleFields(client, { order_id, payment_id, amount });
+    return saleShareMatches(sale, amount) && (!sale.tax_amount || sale.tax_breakdown?.length)
+      ? sale
+      : null;
   }
 
   /**

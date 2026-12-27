@@ -51,6 +51,16 @@
   }
 }
 
+// `UNSAVED_CHANGES_DIALOG`: dos botones de texto largo. Más ancha en computador
+// y, si en el celular no caben en una fila, uno debajo del otro.
+:host ::ng-deep .unsaved-changes-dialog {
+  max-width: 28rem;
+
+  .modal-footer {
+    flex-wrap: wrap;
+  }
+}
+
 // Default modal improvements
 .modal-content {
   border-radius: 12px;

@@ -34,6 +34,7 @@ import { InvoiceDataRequestsService } from '../../store/invoicing/invoice-data-r
 import type { GuestStreamBinding } from '../../store/invoicing/invoice-data-requests/invoice-data-requests.service';
 import { SubmitInvoiceDataDto } from '../../store/invoicing/invoice-data-requests/dto/submit-invoice-data.dto';
 import { ResponseService } from '@common/responses/response.service';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 
 /**
  * Paso 6 — mismo mapa productor→guest que el stream comensal
@@ -63,6 +64,7 @@ export class EcommerceInvoiceDataController {
 
   @Public()
   @Get(':token/order-summary')
+  @UseInterceptors(ImageSizesInterceptor)
   async getOrderSummary(@Param('token') token: string) {
     const summary = await this.invoiceDataService.getOrderSummaryByToken(token);
     return this.responseService.success(summary);

@@ -194,6 +194,7 @@ describe('OrderFlowService.payOrder — payment_registered / state_changed', () 
   it('delivered sin pago liquidado: registra payment_registered por tramo y NO un state_changed a finished', async () => {
     let paySeq = 500;
     const prismaMock: any = {
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       // `createLegPayments` corre dentro de `this.prisma.$transaction(async
       // (tx) => …)` (commit bb6ba552c); resolver con el MISMO `prismaMock`
@@ -335,7 +336,7 @@ describe('OrderFlowService.payOrder — payment_registered / state_changed', () 
       },
       // Real OrderHistoryService target: la ÚNICA forma de probar "NO
       // registra" es dejar correr la guarda real (fromState === toState).
-      order_events: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]), create: jest.fn().mockResolvedValue({ id: 1 }) },
     };
 
     const orderHistoryService = new OrderHistoryService({} as any);
@@ -599,6 +600,7 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
       invoices: ['findFirst'],
       ar_payments: ['findMany'],
     });
+    prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) } as any;
     // B16: la reversa de caja corre en la tx de cancelPayment; sin `sale` no hay nada que compensar.
     prismaMock.cash_register_movements = { findMany: jest.fn().mockResolvedValue([]) } as any;
     prismaMock.ar_payments?.findMany.mockResolvedValue([]);
@@ -689,6 +691,37 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
         toState: 'created',
       }),
     );
+  });
+
+  it('anular otro abono deja la orden en created y conserva el dinero del que se devolvió en parte', async () => {
+    const { service } = buildHarness();
+    const order: any = buildOrder({
+      id: ORDER_ID,
+      state: 'pending_payment',
+      grand_total: new Prisma.Decimal(80000),
+      tip_amount: new Prisma.Decimal(0),
+      stores: { organization_id: 1 },
+      payments: [
+        directCashPayment({ id: 5001, amount: new Prisma.Decimal(40000), state: 'partially_refunded' }),
+        directCashPayment({ id: 5002, amount: new Prisma.Decimal(10000) }),
+      ],
+    } as any);
+    prismaMock.refunds = {
+      findMany: jest.fn().mockResolvedValue([{
+        id: 1, state: 'completed', payment_id: 5001, amount: 20000, order_effect: 'discount',
+        order_discount_amount: 20000, refund_items: [],
+      }]),
+    } as any;
+    prismaMock.$queryRaw = jest.fn(async () => [{ id: ORDER_ID, state: 'pending_payment' }]) as any;
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+
+    await service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
+
+    expect(prismaMock.payments.update).toHaveBeenCalledTimes(1);
+    expect(prismaMock.payments.update.mock.calls[0][0].where).toEqual({ id: 5002 });
+    const { data } = prismaMock.orders.update.mock.calls[0][0];
+    expect(data.state).toBe('created');
+    expect([Number(data.total_paid), Number(data.remaining_balance)]).toEqual([20000, 60000]);
   });
 
   describe('QUI-1362: la mesa abierta deja de estar pagada', () => {
@@ -917,6 +950,7 @@ describe('OrderFlowService.cancelPayment — D: el stock comprometido no bloquea
       ar_payments: ['findMany'],
       order_items: ['updateMany', 'update'],
     });
+    prismaMock.order_events = { findMany: jest.fn().mockResolvedValue([]) } as any;
     // B16: la reversa de caja corre en la tx de cancelPayment; sin `sale` no hay nada que compensar.
     prismaMock.cash_register_movements = { findMany: jest.fn().mockResolvedValue([]) } as any;
     prismaMock.ar_payments?.findMany.mockResolvedValue([]);
@@ -1105,6 +1139,7 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
     };
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: { findFirst: jest.fn().mockResolvedValue(orderView) },
       // kitchen_mode (modo cocina fisica): sin ajustes => 'virtual'.
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
@@ -1173,6 +1208,14 @@ describe('OrderFlowService.deliverOrderItem — la barra aún no lo marca listo 
   it('la mesa y la orden no pueden entregarlo: 409 con la estación, sin sello ni descuento', async () => {
     const prismaMock: any = {
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 2001,
+          store_id: 4,
+          state: 'processing',
+          stores: { organization_id: 9, industries: ['restaurant'] },
+        }),
+      },
       order_items: {
         findFirst: jest.fn().mockResolvedValue({
           id: 701,
@@ -1226,6 +1269,14 @@ describe('OrderFlowService.deliverOrderItem — doble toque concurrente (QUI-127
     const prismaMock: any = {
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: ORDER_ID,
+          store_id: 4,
+          state: 'processing',
+          stores: { organization_id: 9 },
+        }),
+      },
       order_items: {
         findFirst: jest
           .fn()
@@ -1647,7 +1698,7 @@ describe('OrderFlowService.applyDispatchCodPayment — payment_registered (liste
   const build = () => {
     const prismaMock = createPrismaMock({
       dispatch_notes: ['findFirst'],
-      payments: ['findFirst', 'create'],
+      payments: ['findFirst', 'findMany', 'create', 'updateMany'],
       orders: ['findFirst', 'updateMany'],
     });
     prismaMock.dispatch_notes.findFirst.mockResolvedValue({ order_id: ORDER_ID });
@@ -1660,6 +1711,7 @@ describe('OrderFlowService.applyDispatchCodPayment — payment_registered (liste
       customer_id: 12,
       stores: { organization_id: 3 },
     });
+    prismaMock.payments.findMany.mockResolvedValue([]);
     prismaMock.payments.create.mockResolvedValue({ id: PAYMENT_ID });
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
     const orderHistoryService = { record: jest.fn().mockResolvedValue(null) };
@@ -1885,7 +1937,8 @@ describe('OrderFlowService.cancelOrder — item_cancelled en cascada (cascade: t
         organizationId: 1,
         type: 'item_cancelled',
         orderItemId: ADVANCED_ITEM,
-        payload: { reason: 'Mesa se fue', cancellation_type: 'after_fire_waste', cascade: true },
+        // QUI-1349 — el plato ya estaba listo al cancelar.
+        payload: { reason: 'Mesa se fue', cancellation_type: 'after_fire_waste', cascade: true, kitchen_ready: true },
       },
     ]);
     // El ítem no disparado no se cancela a nivel ítem → sin evento.
@@ -1990,7 +2043,7 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
   const build = (orderOverrides: Record<string, unknown> = {}) => {
     const prismaMock = createPrismaMock({
       dispatch_notes: ['findFirst'],
-      payments: ['findFirst', 'create'],
+      payments: ['findFirst', 'findMany', 'create', 'updateMany'],
       orders: ['findFirst', 'updateMany'],
       order_installments: ['findMany', 'update'],
     });
@@ -2009,6 +2062,7 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
       stores: { organization_id: 3 },
       ...orderOverrides,
     });
+    prismaMock.payments.findMany.mockResolvedValue([]);
     prismaMock.payments.create.mockResolvedValue({ id: PAYMENT_ID });
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.order_installments.findMany.mockResolvedValue([
@@ -2167,11 +2221,23 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
     expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
-  it('contra entrega con C = 0: NO-OP aunque venga retención', async () => {
+  // QUI-1376: lo que retuvo el cliente ya no se le sigue debiendo a la orden.
+  it('contra entrega con C = 0 y retención: la orden baja lo retenido, sin plata', async () => {
     const { prismaMock, service } = build({ payment_form: '1', credit_type: null });
     await service.applyDispatchCodPayment(
       input(0, { withholdingAmount: 20, withholdingBreakdown: { retefuente: 20 } }),
     );
+    expect(prismaMock.payments.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 0, withheld_amount: 20 }),
+    });
+    expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { total_paid: 0, remaining_balance: 280 } }),
+    );
+  });
+
+  it('contra entrega con C = 0 y sin retención: NO-OP', async () => {
+    const { prismaMock, service } = build({ payment_form: '1', credit_type: null });
+    expect(await service.applyDispatchCodPayment(input(0))).toBeNull();
     expect(prismaMock.payments.create).not.toHaveBeenCalled();
   });
 
@@ -2261,7 +2327,7 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
     expect(payload).not.toHaveProperty('withholding_breakdown');
   });
 
-  it('contra entrega con retención: se ignora (saldo baja solo C, sin evento)', async () => {
+  it('contra entrega con retención: el saldo baja C + W y el pago guarda lo retenido (QUI-1376)', async () => {
     const { prismaMock, eventEmitter, service } = build({ payment_form: '1', credit_type: null });
 
     await service.applyDispatchCodPayment(
@@ -2269,8 +2335,11 @@ describe('OrderFlowService.applyDispatchCodPayment — credit orders (payment_fo
     );
 
     expect(prismaMock.orders.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ data: { total_paid: 100, remaining_balance: 200 } }),
+      expect.objectContaining({ data: { total_paid: 100, remaining_balance: 180 } }),
     );
+    expect(prismaMock.payments.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ amount: 100, withheld_amount: 20 }),
+    });
     expect(eventEmitter.emit).not.toHaveBeenCalledWith(
       'installment_payment.received',
       expect.anything(),

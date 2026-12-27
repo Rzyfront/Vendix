@@ -144,6 +144,9 @@ export class TransferTableModalComponent {
 
   readonly source = computed(() => this.table());
 
+  /** Cada relectura de la cuenta trae otro objeto: la misma mesa no reinicia. */
+  private readonly sourceId = computed(() => this.table()?.id ?? null);
+
   readonly target = computed<Table | null>(() => {
     const id = this.selectedId();
     if (id == null) return null;
@@ -216,8 +219,8 @@ export class TransferTableModalComponent {
 
   constructor() {
     /*
-     * Un ÚNICO effect que depende solo de `isOpen` y `table`, y que hace
-     * todas sus escrituras dentro de `untracked`.
+     * Un ÚNICO effect que depende solo de `isOpen`, del `id` de la mesa,
+     * de `mode` y de `orderId`, y que hace todas sus escrituras dentro de `untracked`.
      *
      * Antes había dos: el segundo leía `fetchedTables` / `isLoadingTables`
      * en su guarda y las escribía en la respuesta. En la rama de error
@@ -229,7 +232,7 @@ export class TransferTableModalComponent {
      */
     effect(() => {
       const open = this.isOpen();
-      this.table();
+      this.sourceId();
       this.mode();
       this.orderId();
       untracked(() => {

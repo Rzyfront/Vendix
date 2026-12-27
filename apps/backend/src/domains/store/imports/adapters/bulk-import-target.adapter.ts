@@ -41,6 +41,7 @@ import type {
   RevertOutcomeF0 as RevertOutcome,
 } from '../contracts/imports-f0-legacy.types';
 import { tenantWhere, type ImportTenantScope } from '../common/import-tenant-sql';
+import { idsByText, MANY_VALUES, requestReadScope, type ExistingRawClient } from '../match/import-existing.reader';
 
 /** A row elsewhere that makes a created record "already used" (§9.2). */
 export interface ImportTargetDependent {
@@ -89,6 +90,8 @@ export interface BulkImportTargetAdapterConfig {
    * analysis already set.
    */
   matchColumns?: Readonly<Record<string, string>>;
+  /** Tenant column of `model` for the lookup of `matchColumns`: `store_id` unless it is of the organization. */
+  matchTenant?: 'store_id' | 'organization_id';
   /**
    * Data that withdraws a created record on undo (archive or soft delete,
    * e.g. `() => ({ state: 'archived' })`). `null`: creations are not undone.
@@ -735,7 +738,7 @@ export class BulkImportTargetAdapter
     for (const key of usableKeys) {
       for (const field of key) select[columns[field]] = true;
     }
-    const keyFilter = { OR: [...clauses.values()] };
+    const keyFilter = clauses.size < MANY_VALUES ? { OR: [...clauses.values()] } : { id: { in: await this.idsOfKeys(rows, usableKeys, columns) } };
     const records = await this.delegate(this.config.model).findMany({
       where: this.config.matchWhere
         ? { AND: [{ ...this.config.matchWhere }, keyFilter] }
@@ -762,6 +765,24 @@ export class BulkImportTargetAdapter
       result.set(row.id, match);
     }
     return result;
+  }
+
+  /** Records that may carry a key of `rows`, archived or not: the filters of the target come next. */
+  private idsOfKeys(
+    rows: readonly ImportStagingRow[],
+    keys: readonly (readonly string[])[],
+    columns: Readonly<Record<string, string>>,
+  ): Promise<number[]> {
+    const tenant = requestReadScope(this.key);
+    return idsByText(
+      (this.prisma as unknown as { withoutScope(): unknown }).withoutScope() as ExistingRawClient,
+      this.config.matchTenant === 'organization_id' ? { organization_id: tenant.organization_id } : { store_id: tenant.store_id },
+      this.config.model,
+      keys.map((key) => {
+        const complete = rows.filter((row) => this.keyOf(row, key) !== null);
+        return key.map((field) => ({ column: columns[field], values: complete.map((row) => String(row.data[field]).trim()) }));
+      }),
+    );
   }
 
   // ─── Undo capture (§9.1) ──────────────────────────────────────────────────

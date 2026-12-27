@@ -3,7 +3,7 @@ import {
   input,
   output,
 } from '@angular/core';
-import { IconComponent } from '../../index';
+import { IconComponent } from '../../icon/icon.component';
 
 @Component({
   selector: 'app-completion-step',

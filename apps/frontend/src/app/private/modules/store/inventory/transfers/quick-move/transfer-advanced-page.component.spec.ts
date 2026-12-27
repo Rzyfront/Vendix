@@ -12,6 +12,7 @@ import {
   TransferAdvancedApi,
 } from '../advanced/transfer-advanced-api';
 import { EMPTY_ADVANCED_OPTIONS } from '../advanced/transfer-advanced';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 
 function row(over: Partial<TransferPickerRow> = {}): TransferPickerRow {
@@ -348,6 +349,10 @@ describe('TransferAdvancedPageComponent — orden avanzada', () => {
     component.setMode('mass_only');
     component.saveDraft();
     expect(localStorage.getItem('test.advanced-draft')).not.toBeNull();
+    const params = { status: 'pending' };
+    spyOn(TestBed.inject(ListUrlStateService), 'returnParams')
+      .withArgs('/admin/inventory/transfers')
+      .and.returnValue(params);
 
     component.submit();
 
@@ -360,9 +365,23 @@ describe('TransferAdvancedPageComponent — orden avanzada', () => {
       }),
     );
     expect(localStorage.getItem('test.advanced-draft')).toBeNull();
-    expect(router.navigate).toHaveBeenCalledWith([
-      '/admin/inventory/transfers',
-    ]);
+    expect(router.navigate).toHaveBeenCalledWith(['/admin/inventory/transfers'], {
+      queryParams: params,
+    });
+  });
+
+  it('«Atrás» sin pantalla anterior vuelve a la lista con sus filtros', () => {
+    setup();
+    const navigateByUrl = spyOn(router, 'navigateByUrl').and.resolveTo(true);
+    spyOn(TestBed.inject(ListUrlStateService), 'returnParams')
+      .withArgs('/admin/inventory/transfers')
+      .and.returnValue({ status: 'pending' });
+
+    component.onHeaderAction('back');
+
+    expect(String(navigateByUrl.calls.mostRecent().args[0])).toBe(
+      '/admin/inventory/transfers?status=pending',
+    );
   });
 
   it('ofrece retomar un borrador guardado', () => {

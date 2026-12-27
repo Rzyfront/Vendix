@@ -918,7 +918,7 @@
                     <div class="min-w-0 flex-1">
                       <p class="text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-0.5">Creada</p>
                       <p class="text-sm font-medium text-gray-900 truncate">
-                        {{ store()?.created_at | date: 'medium' }}
+                        {{ store()?.created_at | panelDate: 'medium' }}
                       </p>
                     </div>
                   </div>
@@ -932,7 +932,7 @@
                     <div class="min-w-0 flex-1">
                       <p class="text-[10px] font-bold uppercase tracking-wider text-gray-500 mb-0.5">Última actualización</p>
                       <p class="text-sm font-medium text-gray-900 truncate">
-                        {{ store()?.updated_at | date: 'medium' }}
+                        {{ store()?.updated_at | panelDate: 'medium' }}
                       </p>
                     </div>
                   </div>

@@ -111,6 +111,7 @@ function setup(parent: Record<string, unknown> = sourceInvoice()) {
     fiscal_transmissions: ['findFirst'],
     refunds: ['findFirst'],
     order_items: ['findMany'],
+    dispatch_route_stops: ['findMany'],
     credit_note_refund_items: ['createMany'],
     store_settings: ['findFirst'],
   });
@@ -120,7 +121,7 @@ function setup(parent: Record<string, unknown> = sourceInvoice()) {
   let lastCreatedData: Record<string, unknown> | null = null;
   let nextItemId = 9001;
   prisma.invoices.findFirst.mockImplementation(async ({ where }: { where?: { id?: number } }) => {
-    if ('refund_id' in (where ?? {})) return null;
+    if ('refund_id' in (where ?? {}) || 'refund_answers' in (where ?? {})) return null;
     if (where?.id === parent.id) return parent;
     return {
       ...(lastCreatedData ?? {}),
@@ -135,6 +136,7 @@ function setup(parent: Record<string, unknown> = sourceInvoice()) {
   prisma.dian_document_events.findFirst.mockResolvedValue(null);
   prisma.refunds.findFirst.mockResolvedValue(null);
   prisma.order_items.findMany.mockResolvedValue([]);
+  prisma.dispatch_route_stops.findMany.mockResolvedValue([]);
   prisma.invoice_items.findMany.mockImplementation(async () => [
     { id: nextItemId, source_invoice_item_id: 501 },
   ]);

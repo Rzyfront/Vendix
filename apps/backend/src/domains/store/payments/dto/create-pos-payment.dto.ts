@@ -1,3 +1,4 @@
+import type { ChatOrderOrigin } from '../../orders/order-history/chat-order-origin.util';
 import {
   IsSellerCode,
   normalizeSellerCodeInput,
@@ -240,6 +241,16 @@ export class PosOrderItemDto {
   @Min(1)
   @Type(() => Number)
   applied_price_tier_id?: number;
+
+  /**
+   * Código de barras leído, cuando es el propio de la presentación aplicada.
+   * Prueba que la caja se leyó y no se eligió de una lista: sin el permiso de
+   * listas, el servidor solo acepta la presentación si este código es el suyo.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  scanned_barcode?: string;
 
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 4 })
@@ -813,6 +824,12 @@ export class CreatePosPaymentDto {
    */
   resolved_seller_user_id?: number | null;
 
+  /**
+   * QUI-1312 · Conversación de la que salió la orden. SOLO servidor: sin
+   * decoradores, así que el ValidationPipe rechaza el campo si llega en la petición.
+   */
+  chat_origin?: ChatOrderOrigin;
+
   @IsOptional()
   @IsString()
   @MaxLength(500)
@@ -911,6 +928,17 @@ export class CreatePosPaymentDto {
   table_session_id?: number;
 
   /**
+   * QUI-1341 — venta a crédito sin productos que esta venta reemplaza. Al
+   * confirmarse, la anterior se cancela (deuda, cuotas y abonos) y las dos quedan
+   * enlazadas. Solo para el mismo cliente y con una venta que queda en firme.
+   */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  replaces_order_id?: number;
+
+  /**
    * QUI-535 — optional table id for the restaurant POS.
    *
    * Mutually exclusive with `table_session_id`, and they encode two
@@ -993,6 +1021,8 @@ export interface PosPaymentWithholdingSummary {
 export class PosPaymentResponseDto {
   success: boolean;
   message: string;
+  /** QUI-1341 — venta a crédito que esta reemplazó (`cancelled: false` = sigue por cancelar). */
+  replaced_order?: { id: number; order_number: string; cancelled: boolean; warnings: string[]; reason_code?: string };
   /** Prior status only when POS opened a new table session during this charge. */
   previous_table_status?: table_status_enum;
   order?: {

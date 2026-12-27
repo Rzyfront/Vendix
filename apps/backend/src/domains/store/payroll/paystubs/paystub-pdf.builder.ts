@@ -53,7 +53,25 @@ export interface SettlementPaystubData {
   gross_settlement: number;
   total_deductions: number;
   net_settlement: number;
+  /** Operation behind each amount; empty on settlements that predate it. */
+  calculation_steps?: {
+    concept: string;
+    amount: number;
+    explanation: string;
+    legal_basis: string;
+  }[];
 }
+
+const SETTLEMENT_CONCEPT_LABELS: Record<string, string> = {
+  severance: 'Cesantías',
+  severance_interest: 'Intereses sobre Cesantías',
+  bonus: 'Prima de Servicios',
+  vacation: 'Vacaciones',
+  pending_salary: 'Salario Pendiente',
+  indemnification: 'Indemnización',
+  health_deduction: 'Salud',
+  pension_deduction: 'Pensión',
+};
 
 const COP = new Intl.NumberFormat('es-CO', {
   style: 'currency',
@@ -284,9 +302,9 @@ export class PaystubPdfBuilder {
         this.drawSectionTitle(doc, 'PRESTACIONES SOCIALES');
 
         const benefits: { label: string; value: number }[] = [
-          { label: 'Cesantias', value: data.severance },
+          { label: 'Cesantías', value: data.severance },
           {
-            label: 'Intereses sobre Cesantias',
+            label: 'Intereses sobre Cesantías',
             value: data.severance_interest,
           },
           { label: 'Prima de Servicios', value: data.bonus },
@@ -296,7 +314,7 @@ export class PaystubPdfBuilder {
 
         if (data.indemnification > 0) {
           benefits.push({
-            label: 'Indemnizacion',
+            label: 'Indemnización',
             value: data.indemnification,
           });
         }
@@ -312,7 +330,7 @@ export class PaystubPdfBuilder {
 
         const deductions: { label: string; value: number }[] = [
           { label: 'Salud', value: data.health_deduction },
-          { label: 'Pension', value: data.pension_deduction },
+          { label: 'Pensión', value: data.pension_deduction },
         ];
 
         if (data.other_deductions > 0) {
@@ -330,7 +348,7 @@ export class PaystubPdfBuilder {
         // --- Totals ---
         doc.moveDown(0.8);
         this.drawTotals(doc, [
-          { label: 'Bruto Liquidacion', value: data.gross_settlement },
+          { label: 'Bruto Liquidación', value: data.gross_settlement },
           { label: 'Total Deducciones', value: data.total_deductions },
         ]);
 
@@ -339,6 +357,12 @@ export class PaystubPdfBuilder {
 
         // --- Footer ---
         this.drawFooter(doc);
+
+        // --- How each amount was obtained (own page, signatures stay put) ---
+        if (data.calculation_steps?.length) {
+          doc.addPage();
+          this.drawCalculationSteps(doc, data.calculation_steps);
+        }
 
         doc.end();
       } catch (error) {
@@ -413,6 +437,36 @@ export class PaystubPdfBuilder {
         align: 'right',
       });
       doc.moveDown(0.2);
+    }
+  }
+
+  /** The employee reads this: notices for the employer stay on screen. */
+  private static drawCalculationSteps(
+    doc: PDFKit.PDFDocument,
+    steps: NonNullable<SettlementPaystubData['calculation_steps']>,
+  ): void {
+    this.drawSectionTitle(doc, 'CÓMO SE CALCULÓ');
+
+    for (const step of steps) {
+      const label = SETTLEMENT_CONCEPT_LABELS[step.concept] ?? step.concept;
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(9)
+        .text(`${label}: ${COP.format(step.amount)}`, MARGIN, doc.y, {
+          width: CONTENT_WIDTH,
+        });
+      doc
+        .font('Helvetica')
+        .fontSize(8)
+        .text(
+          `${step.explanation} Norma: ${step.legal_basis}.`,
+          MARGIN,
+          doc.y,
+          {
+            width: CONTENT_WIDTH,
+          },
+        );
+      doc.moveDown(0.6);
     }
   }
 

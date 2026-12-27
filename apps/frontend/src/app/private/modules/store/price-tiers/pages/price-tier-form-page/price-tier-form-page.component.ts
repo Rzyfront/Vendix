@@ -44,6 +44,7 @@ import {
   isFixedAmountTierType,
 } from '../../utils/price-tier-rule.util';
 import { PriceTiersService, PriceTierCacheService } from '../../services';
+import { ListUrlStateService } from '../../../../../../shared/services/list-url-state.service';
 
 /**
  * Reactive form group typed for the price tier form.
@@ -181,6 +182,7 @@ export class PriceTierFormPageComponent implements OnInit {
   private readonly fb = inject(FormBuilder);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly priceTiersService = inject(PriceTiersService);
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly toastService = inject(ToastService);
@@ -293,7 +295,7 @@ export class PriceTierFormPageComponent implements OnInit {
       const id = Number(idParam);
       if (!Number.isFinite(id) || id <= 0) {
         this.toastService.error('Identificador de tarifa inválido');
-        this.router.navigate(['/admin/price-tiers']);
+        this.router.navigate(['/admin/price-tiers'], { queryParams: this.listUrl.returnParams('/admin/price-tiers') });
         return;
       }
       this.tierId.set(id);
@@ -316,7 +318,7 @@ export class PriceTierFormPageComponent implements OnInit {
             typeof error === 'string' ? error : 'Error al cargar la tarifa',
           );
           this.isLoading.set(false);
-          this.router.navigate(['/admin/price-tiers']);
+          this.router.navigate(['/admin/price-tiers'], { queryParams: this.listUrl.returnParams('/admin/price-tiers') });
         },
       });
   }
@@ -352,7 +354,7 @@ export class PriceTierFormPageComponent implements OnInit {
   }
 
   cancel(): void {
-    this.router.navigate(['/admin/price-tiers']);
+    this.router.navigate(['/admin/price-tiers'], { queryParams: this.listUrl.returnParams('/admin/price-tiers') });
   }
 
   save(): void {
@@ -424,7 +426,7 @@ export class PriceTierFormPageComponent implements OnInit {
           // Force POS/quotations/etc. to re-fetch the catalog on next open.
           this.priceTierCache.invalidate();
           this.isSubmitting.set(false);
-          this.router.navigate(['/admin/price-tiers']);
+          this.router.navigate(['/admin/price-tiers'], { queryParams: this.listUrl.returnParams('/admin/price-tiers') });
         },
         error: (error) => {
           this.toastService.error(

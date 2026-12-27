@@ -23,7 +23,7 @@ import type { Worksheet, Cell } from 'exceljs';
 import {
   DEFAULT_STORE_TIMEZONE,
   localCivil,
-} from '@common/utils/store-timezone.util';
+} from '../utils/civil-time.util';
 import {
   ReportColumn,
   ReportColumnAlign,
@@ -31,6 +31,7 @@ import {
   ReportSheet,
   ReportWorkbookInput,
 } from './report-column.types';
+import { buildInWorker } from './report-worker';
 
 /** Per-type default Excel number formats. */
 const DEFAULT_NUM_FMT: Record<
@@ -55,6 +56,28 @@ const DEFAULT_WIDTH: Record<ReportColumnType, number> = {
   percent: 12,
   'date-only': 14,
 };
+
+/** Bounds for auto-sized columns (Excel width units). */
+const MAX_AUTO_WIDTH = 48;
+/** Rows measured to size a column; enough without re-reading a long report. */
+const AUTO_WIDTH_SAMPLE = 500;
+
+/**
+ * Width of a column without an explicit one: its type default, widened so the
+ * header and (for text) the sampled values are not cut.
+ */
+function autoWidth(column: ReportColumn, rows: Record<string, unknown>[]): number {
+  let width = Math.max(DEFAULT_WIDTH[column.type], column.header.length + 4);
+  if (column.type === 'text') {
+    for (const row of rows.slice(0, AUTO_WIDTH_SAMPLE)) {
+      const value = row[column.key];
+      if (value !== null && value !== undefined) {
+        width = Math.max(width, String(value).length + 2);
+      }
+    }
+  }
+  return Math.min(width, MAX_AUTO_WIDTH);
+}
 
 /** Per-type default horizontal alignment. */
 const DEFAULT_ALIGN: Record<ReportColumnType, ReportColumnAlign> = {
@@ -295,10 +318,11 @@ export class ReportBuilder {
     worksheet.columns = columns.map((col) => ({
       header: col.header,
       key: col.key,
-      width: col.width ?? DEFAULT_WIDTH[col.type],
+      width: col.width ?? autoWidth(col, sheet.rows ?? []),
     }));
 
     this.styleHeaderRow(worksheet, columns);
+    this.enableNavigation(worksheet, columns.length, (sheet.rows ?? []).length);
 
     // Data rows — explicit per-cell typing (row 1 is the header).
     let rowIndex = 2;
@@ -331,6 +355,21 @@ export class ReportBuilder {
     }
   }
 
+  /** Header always visible, and filterable without swallowing the totals row. */
+  private enableNavigation(
+    worksheet: Worksheet,
+    columnCount: number,
+    rowCount: number,
+  ): void {
+    worksheet.views = [{ state: 'frozen', ySplit: 1 }];
+    if (columnCount > 0 && rowCount > 0) {
+      worksheet.autoFilter = {
+        from: { row: 1, column: 1 },
+        to: { row: rowCount + 1, column: columnCount },
+      };
+    }
+  }
+
   private styleHeaderRow(
     worksheet: Worksheet,
     columns: ReportColumn[],
@@ -356,11 +395,62 @@ export class ReportBuilder {
   }
 }
 
+/** From here on a workbook is worth its own thread (starting one takes ~0.1 s). */
+const WORKER_MIN_CELLS = 10_000;
+
+/**
+ * Only what {@link applyTypedCell} would read, as values that can cross to
+ * another thread: a `Decimal` loses its methods on the way, so numbers and
+ * texts are resolved here with the same rules, and resolving twice is a no-op.
+ */
+export function toTransferable(input: ReportWorkbookInput): ReportWorkbookInput {
+  const pick = (
+    columns: ReportColumn[],
+    row: Record<string, unknown>,
+  ): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const { key, type } of columns) {
+      const value = row[key];
+      if (type === 'number' || type === 'currency' || type === 'percent') {
+        out[key] = coerceNumber(value);
+      } else if (
+        value === null ||
+        value === undefined ||
+        type === 'date' ||
+        type === 'datetime' ||
+        type === 'date-only'
+      ) {
+        out[key] = value;
+      } else {
+        out[key] = String(value);
+      }
+    }
+    return out;
+  };
+  return {
+    sheets: input.sheets.map((sheet) => ({
+      ...sheet,
+      rows: (sheet.rows ?? []).map((row) => pick(sheet.columns ?? [], row)),
+      totals: sheet.totals && pick(sheet.columns ?? [], sheet.totals),
+    })),
+  };
+}
+
 /**
  * Convenience one-shot: builds an xlsx buffer without managing an instance.
+ * Large workbooks are built off the server thread (QUI-1396).
  */
-export function buildReportBuffer(
+export async function buildReportBuffer(
   input: ReportWorkbookInput,
 ): Promise<Buffer> {
-  return new ReportBuilder().build(input);
+  const cells = (input.sheets ?? []).reduce(
+    (sum, sheet) =>
+      sum + (sheet.rows ?? []).length * (sheet.columns ?? []).length,
+    0,
+  );
+  const built =
+    cells >= WORKER_MIN_CELLS
+      ? await buildInWorker(toTransferable(input))
+      : null;
+  return built ?? new ReportBuilder().build(input);
 }

@@ -104,7 +104,7 @@ describe('F quality gate (synthetic signed evidence, NOT human/live review)', ()
   it('pins schema, playbook, verifier release and policy code', () => {
     const { quality, recipe, registry, doc } = fixture();
     expect(quality.compatible(recipe)).toBe(true);
-    registry.get('lookup_customer')!.parameters = {
+    registry.get('find_customer')!.parameters = {
       type: 'object',
       properties: { new: { type: 'integer' } },
     };

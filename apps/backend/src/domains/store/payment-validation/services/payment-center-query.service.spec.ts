@@ -298,6 +298,7 @@ describe('PaymentCenterQueryService', () => {
         bank_payment_notices: { findFirst: jest.fn() },
         payment_requests: { findFirst: jest.fn() },
         order_events: { findMany: jest.fn().mockResolvedValue([]) },
+        orders: { findFirst: jest.fn().mockResolvedValue(null) },
         users: { findMany: jest.fn().mockResolvedValue([]) },
       });
     });
@@ -373,6 +374,18 @@ describe('PaymentCenterQueryService', () => {
       expect(json).not.toContain('receipt_s3_key');
       expect(prisma.order_events.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: STORE_ID, order_id: 5, payment_id: 11 } }));
       expect(prisma.payment_validation_records.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: STORE_ID, source_type: 'order_payment', source_id: 11 } }));
+    });
+
+    it('avisa que revertir quita la propina, salvo en una venta a crédito', async () => {
+      raw.$queryRaw.mockResolvedValue([orderRow()]);
+      for (const [order, removes] of [[{ payment_form: '1' }, true], [{ payment_form: '2' }, false], [null, false]] as const) {
+        prisma.orders.findFirst.mockResolvedValue(order);
+        const out: any = await run(() => service.detail('order_payment:11'));
+        expect(out.revert_removes_tip).toBe(removes);
+      }
+      expect(prisma.orders.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 5, store_id: STORE_ID, tip_amount: { gt: 0 } } }),
+      );
     });
 
     it('el anticipo mezcla su ciclo de vida con los eventos de validación', async () => {

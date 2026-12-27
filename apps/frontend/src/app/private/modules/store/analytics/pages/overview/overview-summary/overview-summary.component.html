@@ -36,8 +36,12 @@
       <div class="flex items-end gap-2 flex-wrap shrink-0">
       <vendix-date-range-filter
               [value]="dateRange()"
+              [calendar]="true"
+              [withTime]="true"
+              calendarNote="Las ventas respetan la hora; los gastos cuentan por día completo."
               (valueChange)="onDateRangeChange($event)"
             ></vendix-date-range-filter>
+      <vendix-export-button [loading]="exporting()" (export)="exportReport()"></vendix-export-button>
       <app-options-dropdown
               [filters]="[]"
               [actions]="dropdownActions()"

@@ -26,6 +26,7 @@ import type {
   PlatformRadianStatus,
   PlatformRadianSummary,
 } from '../../../../subscriptions/interfaces/platform-invoice-document.interface';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /** Errors meaning "this document does not carry RADIAN events": hide the card. */
 const UNSUPPORTED_CODES = new Set(['FISCAL_DOCUMENT_UNSUPPORTED', 'DIAN_EVENT_001']);
@@ -69,6 +70,7 @@ const EVENT_STATUS: Record<string, { label: string; classes: string }> = {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelDatePipe,
     DatePipe,
     AlertBannerComponent,
     ButtonComponent,
@@ -137,7 +139,7 @@ const EVENT_STATUS: Record<string, { label: string; classes: string }> = {
         } @else if (summary(); as s) {
           <p class="text-xs text-text-secondary">
             @if (s.last_synced_at) {
-              Consultado en la DIAN el {{ s.last_synced_at | date: 'short' }}.
+              Consultado en la DIAN el {{ s.last_synced_at | panelDate: 'short' }}.
             } @else {
               No hay eventos del comercio guardados; use «Actualizar desde la DIAN» para consultarlos.
             }

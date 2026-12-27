@@ -18,6 +18,7 @@ import * as ExpensesActions from '../actions/expenses.actions';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { selectExpensesState } from '../selectors/expenses.selectors';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 @Injectable()
 export class ExpensesEffects {
@@ -38,7 +39,7 @@ export class ExpensesEffects {
         this.expensesService
           .getExpenses({
             page: state.page,
-            limit: state.limit,
+            limit: initialPageSize(state.limit),
             search: state.search || undefined,
             sort_by: state.sortBy,
             sort_order: state.sortOrder,

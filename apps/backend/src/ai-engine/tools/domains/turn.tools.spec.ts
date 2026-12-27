@@ -27,7 +27,7 @@ describe('finish_turn (cierre de turno)', () => {
 
   it('la descripción prohíbe usarla para anunciar algo futuro', () => {
     expect(tool.description).toBe(
-      'Llama a esta herramienta SOLO cuando ya terminaste tu turno: ejecutaste lo que tenías que hacer o ya diste la respuesta completa. No la uses para anunciar algo que vas a hacer después.',
+      'Cierra tu turno; no hace nada más. Úsala SOLO cuando ya ejecutaste lo que tenías que hacer o diste la respuesta completa, por ejemplo tras responder «cuánto vendimos hoy». No la uses para anunciar algo que vas a hacer después ni para pedir datos a la persona (escríbelo en tu respuesta). No tiene requisitos. Devuelve solo la confirmación del cierre.',
     );
   });
 

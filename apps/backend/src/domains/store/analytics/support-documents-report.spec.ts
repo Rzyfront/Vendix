@@ -201,7 +201,7 @@ describe('Support documents report (QUI-684)', () => {
     } as unknown as StorePrismaService;
 
     service = new SupportDocumentsReportService(prisma);
-    controller = new SupportDocumentsReportController(service, new ResponseService(), prisma);
+    controller = new SupportDocumentsReportController(service, new ResponseService(), prisma, { describe: jest.fn().mockResolvedValue([]) } as any);
     headers = {};
     body = undefined;
     res = {
@@ -413,7 +413,7 @@ describe('Support documents report (QUI-684)', () => {
       await controller.exportSupportDocuments({ ...NOVEMBER, page: 3, limit: 1 }, res);
 
       expect(headers['Content-Type']).toBe(XLSX_CONTENT_TYPE);
-      expect(headers['Content-Disposition']).toContain('documentos_soporte_2026-11-30.xlsx');
+      expect(headers['Content-Disposition']).toContain('documentos_soporte_2026-11-01_a_2026-11-30.xlsx');
       const book = await workbook();
       const sheet = book.getWorksheet('Documentos soporte')!;
 
@@ -475,7 +475,7 @@ describe('Support documents report (QUI-684)', () => {
       const screen = await service.getSummary(NOVEMBER);
       const sheet = book.getWorksheet('Por proveedor')!;
 
-      expect(book.worksheets.map((w) => w.name)).toEqual(['Documentos soporte', 'Por proveedor', 'Resumen']);
+      expect(book.worksheets.map((w) => w.name)).toEqual(['Documentos soporte', 'Por proveedor', 'Resumen', 'Filtros aplicados']);
       expect(sheet.getRow(1).values).toEqual([
         undefined, 'Proveedor', 'NIT / Documento', 'Documentos', 'Subtotal', 'Impuestos', 'Retenciones', 'Total',
         'Anulados/cancelados (fuera)',
@@ -512,7 +512,7 @@ describe('Support documents report (QUI-684)', () => {
       sheet = (await workbook()).getWorksheet('Documentos soporte')!;
       expect(sheet.getCell('A7').value).toBe('2026-11-01');
       expect((sheet.getCell('M7').value as Date).toISOString()).toBe('2026-11-02T00:00:00.000Z');
-      expect(headers['Content-Disposition']).toContain('documentos_soporte_2026-12-01.xlsx');
+      expect(headers['Content-Disposition']).toContain('documentos_soporte_2026-11-01_a_2026-11-30.xlsx');
     });
 
     it('un fallo de lectura no envía cabeceras ni archivo', async () => {

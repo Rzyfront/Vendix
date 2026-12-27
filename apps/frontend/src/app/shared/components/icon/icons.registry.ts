@@ -72,6 +72,7 @@ import {
   ArrowRight,
   SkipForward,
   Loader2,
+  Sparkle,
   Sparkles,
   Mail,
   Palette,
@@ -315,6 +316,7 @@ import {
   UserRound,
   UtensilsCrossed,
   Wifi,
+  Wrench,
   // Alias-only imports (no canonical Lucide name for the legacy key):
   // 'close'      -> X        (already imported)
   // 'bank'       -> Building (already imported)
@@ -509,6 +511,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'arrow-right': ArrowRight,
   'skip-forward': SkipForward,
   'loader-2': Loader2,
+  sparkle: Sparkle,
   sparkles: Sparkles,
   mail: Mail,
   palette: Palette,
@@ -805,6 +808,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'user-round': UserRound,
   'utensils-crossed': UtensilsCrossed,
   'wifi': Wifi,
+  wrench: Wrench,
 
   // Aliases for renamed Lucide icons (legacy keys used by app code):
   'line-chart': ChartLine,

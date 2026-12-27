@@ -27,8 +27,10 @@ import { ThemeService } from './theme.service';
 import {
   getPanelSessionEnvironment,
   hasStoredAuthState,
+  hasStoredHomeScreen,
   isPanelAppType,
 } from '../utils/panel-session.util';
+import { takeDomainPreload } from '../utils/domain-preload.util';
 
 // Alias for backwards compatibility
 const AppEnvironment = AppType;
@@ -176,10 +178,11 @@ export class AppConfigService {
   /**
    * Get the dashboard path for a given environment
    */
-  private getDashboardPathForEnvironment(env: AppType): string {
+  private getDashboardPathForEnvironment(env: AppType): string | (() => string) {
     switch (env) {
       case AppType.STORE_ADMIN:
-        return '/admin/dashboard';
+        // QUI-1395: `/admin` abre la pantalla de inicio elegida; sin elegir, como siempre.
+        return () => (hasStoredHomeScreen() ? '/admin' : '/admin/dashboard');
       case AppType.ORG_ADMIN:
         return '/admin/dashboard';
       case AppType.VENDIX_ADMIN:
@@ -330,11 +333,13 @@ export class AppConfigService {
   private async resolveDomainFromAPI(
     hostname: string,
   ): Promise<DomainResolution> {
+    const url = `${environment.apiUrl}/public/domains/resolve/${hostname}`;
+    const early = await takeDomainPreload<DomainResolutionResponse>(url);
+    if (early?.data) return early.data;
+
     const response = await firstValueFrom(
       this.http
-        .get<DomainResolutionResponse>(
-          `${environment.apiUrl}/public/domains/resolve/${hostname}`,
-        )
+        .get<DomainResolutionResponse>(url)
         .pipe(
           // Reintentar SOLO ante error transitorio (red/CORS/cert, 5xx,
           // timeout). Un 404 es definitivo: se re-lanza de inmediato sin
@@ -408,6 +413,7 @@ export class AppConfigService {
       store_id: domainInfo.store_id,
       // NUEVO: customConfig ahora incluye datos desde store_settings
       store_logo_url: domainInfo.store_logo_url,
+      store_logo_url_sizes: domainInfo.store_logo_url_sizes,
       customConfig: {
         // NUEVO: Branding desde store_settings (prioridad) o config.branding (fallback)
         branding: {

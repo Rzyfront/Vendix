@@ -4,7 +4,7 @@ import { Observable, catchError, firstValueFrom, map, of } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
-import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../shared/utils/date.util';
 import {
   BULK_UPLOAD_STATUS_LABELS,
   BulkUploadDuplicateInfo,
@@ -112,7 +112,7 @@ export class BulkUploadLogService {
   }
 
   duplicateMessage(duplicate: BulkUploadDuplicateInfo): string {
-    const when = formatStoreDateTime(
+    const when = formatPanelDateTime(
       duplicate.created_at,
       this.settings.timezone(),
     );

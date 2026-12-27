@@ -50,6 +50,10 @@ describe('Tamaño de la interfaz · pantallas raíz del panel', () => {
           expect(source)
             .withContext(`${label} → ${component.name}`)
             .toContain('.applyWhile(');
+          // QUI-1395: lectura y listas rige en las mismas pantallas.
+          expect(source.match(/\.applyWhile\(/g)?.length)
+            .withContext(`${label} → ${component.name}`)
+            .toBe(2);
         }
       }
     });

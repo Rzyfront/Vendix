@@ -138,6 +138,18 @@ describe('help tools (T28)', () => {
     expect(h.knowledge.findPublishedLearningPathForAgent).toHaveBeenCalledWith({ id: 11 }, 9);
   });
 
+  it('get_learning_path cuts a long path but keeps the real total and next video', async () => {
+    const videos = Array.from({ length: 25 }, (_, i) => ({ id: i + 1, title: `V${i + 1}`, slug: `v${i + 1}`, summary: '', status: 'PUBLISHED' }));
+    const series = [{ id: 11, title: 'Larga', slug: 'larga', summary: '', status: 'PUBLISHED',
+      items: videos.map((v) => ({ video_id: v.id, article_id: null, position: v.id })) }];
+    const h = build({ series, videos });
+    const out = await h.run('get_learning_path', { id: 11 });
+    expect(out.series.items).toHaveLength(20);
+    expect(out.total).toBe(25);
+    expect(out.has_more).toBe(true);
+    expect(out.next_video_id).toBe(1);
+  });
+
   it('mark_learning_progress upserts the CURRENT user progress for a published video only', async () => {
     const { run, knowledge } = build();
     const out = await run('mark_learning_progress', { video_id: 5, series_id: 11, seconds_watched: 120, completed: true });

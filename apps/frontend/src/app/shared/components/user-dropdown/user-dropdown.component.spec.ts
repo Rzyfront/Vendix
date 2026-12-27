@@ -3,13 +3,17 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { BehaviorSubject, of } from 'rxjs';
 
 import { UserDropdownComponent } from './user-dropdown.component';
+import { UserMenuShortcutService } from './user-menu-shortcut.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { AuthService } from '../../../core/services/auth.service';
 import { GlobalFacade } from '../../../core/store/global.facade';
 import { EnvironmentSwitchService } from '../../../core/services/environment-switch.service';
 import { EnvironmentContextService } from '../../../core/services/environment-context.service';
+import { StartMenuService } from '../../../core/services/start-menu.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { UserUiService } from '../../services/user-ui.service';
+import { MenuFilterService } from '../../../core/services/menu-filter.service';
+import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 
 describe('QUI-1214 · desplegable del usuario', () => {
@@ -19,13 +23,19 @@ describe('QUI-1214 · desplegable del usuario', () => {
   let canSwitchToStore: boolean;
   const newModuleCount = signal(0);
   const userSettings = signal<any>(null);
+  const selectedAppType = signal('STORE_ADMIN');
+  const opensUsers = signal(true);
+  let canOpenFiscalRoute: jasmine.Spy;
   let updateUserSettings: jasmine.Spy;
+  let accountSettings: unknown;
+  let syncReading: jasmine.Spy;
+  let accountLoaded: jasmine.Spy;
+  let performEnvironmentSwitch: jasmine.Spy;
+  let logout: jasmine.Spy;
 
   async function render(): Promise<HTMLElement> {
-    userUi = jasmine.createSpyObj<UserUiService>('UserUiService', [
-      'openProfile',
-      'openSettings',
-    ]);
+    userUi = jasmine.createSpyObj<UserUiService>('UserUiService', ['openProfile', 'canLeave']);
+    userUi.canLeave.and.resolveTo(true);
     await TestBed.configureTestingModule({
       imports: [UserDropdownComponent],
       providers: [
@@ -34,24 +44,28 @@ describe('QUI-1214 · desplegable del usuario', () => {
           useValue: {
             hasNewModules: signal(false),
             newModuleCount,
+            selectedAppType,
             getUserSettings: () => ({ app_type: 'STORE_ADMIN' }),
             setDefaultPanelUi: () => undefined,
             refreshUser: () => undefined,
-            logout: jasmine.createSpy('logout'),
+            logout,
             userSettings,
             updateUserSettings,
           },
         },
-        { provide: AuthService, useValue: { getSettings: () => of({}) } },
+        { provide: AuthService, useValue: { getSettings: () => of(accountSettings) } },
+        { provide: MenuFilterService, useValue: { canOpenFiscalRoute } },
+        { provide: StartMenuService, useValue: { accountLoaded } },
+        { provide: ReadingPreferencesService, useValue: { beginSync: () => syncReading } },
         {
           provide: GlobalFacade,
           useValue: {
             getUserContext: () => ({
-              user: { first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co', roles: ['owner'] },
+              user: { first_name: 'Ana', last_name: 'Pérez', email: 'ana@x.co', roles: ['owner'], stores: [{ slug: 'centro' }] },
             }),
           },
         },
-        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch: async () => true } },
+        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch } },
         {
           provide: EnvironmentContextService,
           useValue: {
@@ -86,7 +100,15 @@ describe('QUI-1214 · desplegable del usuario', () => {
     canSwitchToStore = false;
     newModuleCount.set(0);
     userSettings.set(null);
+    selectedAppType.set('STORE_ADMIN');
+    opensUsers.set(true);
+    canOpenFiscalRoute = jasmine.createSpy('canOpenFiscalRoute').and.callFake(() => opensUsers());
+    performEnvironmentSwitch = jasmine.createSpy('performEnvironmentSwitch').and.resolveTo(true);
+    logout = jasmine.createSpy('logout');
     updateUserSettings = jasmine.createSpy('updateUserSettings');
+    accountSettings = {};
+    syncReading = jasmine.createSpy('syncReading');
+    accountLoaded = jasmine.createSpy('accountLoaded');
     localStorage.removeItem('vendix_auth_state');
   });
 
@@ -99,6 +121,19 @@ describe('QUI-1214 · desplegable del usuario', () => {
       'Administrar organización',
       'Cerrar sesión',
     ]);
+  });
+
+  it('QUI-1395: al cargar trae inicio y lectura elegidos en otro equipo', async () => {
+    const reading = { page_size: 50, time_format: '24h' };
+    accountSettings = { config: { reading, start_menu: { STORE_ADMIN: { home: '/admin/pos', favorites: [] } } } };
+    await render();
+    expect(syncReading).toHaveBeenCalledOnceWith(reading);
+    expect(accountLoaded).toHaveBeenCalledOnceWith({ home: '/admin/pos', favorites: [] });
+  });
+
+  it('QUI-1395: sin ajustes en la cuenta no toca los de este equipo', async () => {
+    await render();
+    expect(syncReading).not.toHaveBeenCalled();
   });
 
   it('en la organización cambia a «Ir a tienda»', async () => {
@@ -119,7 +154,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
     expect(text).not.toContain('Mis notificaciones');
   });
 
-  it('«Mi perfil» abre la vista única en la pestaña Perfil', async () => {
+  it('«Mi perfil» abre la vista de la persona', async () => {
     const host = await render();
     const item = Array.from(host.querySelectorAll<HTMLButtonElement>('.dropdown-item')).find(
       (b) => b.textContent?.includes('Mi perfil'),
@@ -128,14 +163,161 @@ describe('QUI-1214 · desplegable del usuario', () => {
     expect(userUi.openProfile).toHaveBeenCalledOnceWith();
   });
 
-  it('el contador de módulos nuevos va en «Mi perfil» y el aviso apunta a Preferencias', async () => {
-    newModuleCount.set(2);
+  it('cambiar de panel o cerrar sesión respeta «Seguir editando» de Mi perfil', async () => {
+    canSwitchToOrganization = true;
+    canSwitchToStore = true;
     const host = await render();
-    const profileItem = Array.from(host.querySelectorAll('.dropdown-item')).find((b) =>
-      b.textContent?.includes('Mi perfil'),
-    );
-    expect(profileItem?.querySelector('.settings-sync-badge')?.textContent?.trim()).toBe('2');
-    expect(host.querySelector('.new-modules-banner')?.textContent).toContain('Preferencias');
+    const pick = async (label: string) => {
+      Array.from(host.querySelectorAll<HTMLButtonElement>('.dropdown-item'))
+        .find((b) => b.textContent?.includes(label))!
+        .click();
+      await fixture.whenStable();
+    };
+    const exits = async () => {
+      await pick('Administrar organización');
+      await pick('Ir a tienda');
+      await pick('Cerrar sesión');
+    };
+
+    userUi.canLeave.and.resolveTo(false);
+    await exits();
+    expect(userUi.canLeave).toHaveBeenCalledTimes(3);
+    expect(performEnvironmentSwitch).not.toHaveBeenCalled();
+    expect(logout).not.toHaveBeenCalled();
+
+    userUi.canLeave.and.resolveTo(true);
+    await exits();
+    expect(performEnvironmentSwitch.calls.allArgs()).toEqual([['ORG_ADMIN'], ['STORE_ADMIN', 'centro']]);
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  describe('aviso de módulos nuevos', () => {
+    const notice = (host: HTMLElement) =>
+      host.querySelector('.new-modules-banner')?.textContent?.replace(/\s+/g, ' ').trim();
+
+    it('manda a donde se activan, no a Apariencia; el contador sigue en «Mi perfil»', async () => {
+      newModuleCount.set(2);
+      const host = await render();
+      const profileItem = Array.from(host.querySelectorAll('.dropdown-item')).find((b) =>
+        b.textContent?.includes('Mi perfil'),
+      );
+      expect(profileItem?.querySelector('.settings-sync-badge')?.textContent?.trim()).toBe('2');
+      expect(notice(host)).toBe(
+        'Tienes 2 módulos nuevos disponibles. Actívalos en Configuración › Equipo y acceso › Usuarios › Gestionar › Módulos.',
+      );
+      expect(canOpenFiscalRoute).toHaveBeenCalledWith('/admin/settings/users', 'store');
+    });
+
+    it('a quien no puede abrir Usuarios solo le dice cuántos hay', async () => {
+      newModuleCount.set(1);
+      opensUsers.set(false);
+      const host = await render();
+      expect(notice(host)).toBe('Tienes 1 módulo nuevo disponible.');
+      opensUsers.set(true);
+      await fixture.whenStable();
+      expect(notice(host)).toContain('Usuarios › Gestionar › Módulos');
+    });
+
+    it('fuera del panel de la tienda esa pantalla no existe: no la nombra', async () => {
+      newModuleCount.set(3);
+      for (const panel of ['ORG_ADMIN', 'VENDIX_ADMIN']) {
+        selectedAppType.set(panel);
+        const host = await render();
+        expect(notice(host)).withContext(panel).toBe('Tienes 3 módulos nuevos disponibles.');
+        TestBed.resetTestingModule();
+      }
+    });
+  });
+
+  describe('opción que publica un módulo (asistencia)', () => {
+    const entry = {
+      label: 'Marcar entrada',
+      ariaLabel: 'Asistencia. Marcar entrada',
+      icon: 'log-in',
+      pending: 'Falta marcar tu entrada' as string | null,
+      action: () => undefined as void,
+    };
+    const option = (host: HTMLElement) =>
+      host.querySelectorAll<HTMLButtonElement>('.dropdown-item')[1];
+    const triggers = (host: HTMLElement) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('.user-trigger'));
+
+    async function renderWith(over: Partial<typeof entry> = {}) {
+      const host = await render();
+      const { shortcut } = TestBed.inject(UserMenuShortcutService);
+      shortcut.set({ ...entry, ...over });
+      await fixture.whenStable();
+      return { host, shortcut };
+    }
+
+    it('sin nada publicado el menú queda igual, sin punto', async () => {
+      const host = await render();
+      expect(labels(host)).toEqual(['Mi perfil', 'Pantalla completa', 'Cerrar sesión']);
+      expect(host.querySelector('.pending-dot, .item-pending-dot')).toBeNull();
+      expect(triggers(host).map((t) => t.getAttribute('aria-label'))).toEqual([
+        'Menú de usuario',
+        'Menú de usuario',
+      ]);
+    });
+
+    it('sale debajo de «Mi perfil»; al tocarla cierra el menú, abre y deja el foco en la foto', async () => {
+      const action = jasmine.createSpy('action');
+      const { host } = await renderWith({ action });
+      expect(labels(host)).toEqual([
+        'Mi perfil',
+        'Marcar entrada',
+        'Pantalla completa',
+        'Cerrar sesión',
+      ]);
+      expect(option(host).getAttribute('aria-label')).toBe('Asistencia. Marcar entrada');
+      fixture.componentInstance.isOpen.set(true);
+      await fixture.whenStable();
+      let focused: Element | null = null;
+      action.and.callFake(() => (focused = document.activeElement));
+      option(host).click();
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(triggers(host)).toContain(focused as unknown as HTMLButtonElement);
+      expect(fixture.componentInstance.isOpen()).toBeFalse();
+    });
+
+    it('con algo por marcar hay un punto en la foto, anunciado y aparte del de módulos nuevos', async () => {
+      const { host, shortcut } = await renderWith();
+      expect(host.querySelectorAll('.pending-dot').length).toBe(2);
+      expect(host.querySelector('.settings-badge')).toBeNull();
+      for (const trigger of triggers(host)) {
+        expect(trigger.getAttribute('aria-label')).toBe('Menú de usuario. Falta marcar tu entrada');
+      }
+      shortcut.set({ ...entry, label: 'Salida 1:34 p. m.', pending: null });
+      await fixture.whenStable();
+      expect(labels(host)[1]).toBe('Salida 1:34 p. m.');
+      expect(host.querySelector('.pending-dot, .item-pending-dot')).toBeNull();
+      expect(triggers(host)[0].getAttribute('aria-label')).toBe('Menú de usuario');
+    });
+
+    it('si el texto cambia con el menú abierto, es el mismo botón: no pierde el foco', async () => {
+      const { host, shortcut } = await renderWith();
+      const before = option(host);
+      shortcut.set({ ...entry, label: 'Marcar salida' });
+      await fixture.whenStable();
+      expect(option(host)).toBe(before);
+      expect(before.textContent).toContain('Marcar salida');
+    });
+
+    it('Escape cierra y devuelve el foco a la foto', async () => {
+      const { host } = await renderWith();
+      const menu = host.querySelector<HTMLElement>('.dropdown-menu')!;
+      menu.style.transition = 'none';
+      // La opción anima también la visibilidad que hereda: sin esto sigue oculta
+      // hasta el primer cuadro y no recibe el foco.
+      option(host).style.transition = 'none';
+      fixture.componentInstance.isOpen.set(true);
+      await fixture.whenStable();
+      option(host).focus();
+      expect(document.activeElement).toBe(option(host));
+      option(host).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(fixture.componentInstance.isOpen()).toBeFalse();
+      expect(triggers(host)).toContain(document.activeElement as HTMLButtonElement);
+    });
   });
 
   describe('QUI-1229 · fila «Tamaño» (− / +)', () => {

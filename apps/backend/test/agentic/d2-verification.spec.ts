@@ -116,7 +116,7 @@ function harness() {
     handler: read,
   });
   registry.register({
-    name: 'get_active_cash_session',
+    name: 'get_cash_session_status',
     version: '1',
     domain: 'cash',
     description: 'active',

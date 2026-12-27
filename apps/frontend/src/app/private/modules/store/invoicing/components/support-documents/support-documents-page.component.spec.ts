@@ -55,4 +55,17 @@ describe('SupportDocumentsPageComponent — deep link ?document=<id> (QUI-684)',
     expect(page.isDetailModalOpen()).toBeFalse();
     expect(router.navigate).toHaveBeenCalled();
   });
+
+  it('«Corregir» abre el formulario con el documento y, al guardar, vuelve a su detalle (QUI-1382)', () => {
+    const { page } = setup({});
+    const document = { id: 30, status: 'rejected' } as never;
+
+    page.openEdit(document);
+    expect(page.isCreateModalOpen()).toBeTrue();
+    expect(page.editing()).toBe(document);
+
+    page.onCreated(document);
+    expect(page.detailDocumentId()).toBe(30);
+    expect(page.isDetailModalOpen()).toBeTrue();
+  });
 });

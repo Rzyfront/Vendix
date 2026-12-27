@@ -43,7 +43,6 @@ export function toDepositPaymentInput(submit: PaymentSubmit, requestId: string):
       (openChange)="open.set($event)"
       [title]="title()"
       [subtitle]="subtitleText()"
-      size="md"
       context="generic"
       [amount]="amount()"
       [customer]="customer()"

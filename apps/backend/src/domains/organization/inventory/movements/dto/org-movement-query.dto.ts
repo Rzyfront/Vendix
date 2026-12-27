@@ -6,7 +6,7 @@ import {
   IsDateString,
   IsInt,
 } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { movement_type_enum } from '@prisma/client';
 
 export class OrgMovementQueryDto {
@@ -37,8 +37,11 @@ export class OrgMovementQueryDto {
   to_location_id?: number;
 
   @IsOptional()
-  @IsEnum(movement_type_enum)
-  movement_type?: movement_type_enum;
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.split(',').filter(Boolean) : value,
+  )
+  @IsEnum(movement_type_enum, { each: true })
+  movement_type?: movement_type_enum[];
 
   @IsOptional()
   @IsNumber()

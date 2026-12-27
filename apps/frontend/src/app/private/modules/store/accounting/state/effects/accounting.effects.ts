@@ -8,6 +8,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { AccountingService } from '../../services/accounting.service';
 import * as AccountingActions from '../actions/accounting.actions';
 import { selectAccountingState } from '../selectors/accounting.selectors';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 /** Map API entry (accounting_entry_lines) → frontend interface (lines) */
 function mapEntry(raw: any): any {
@@ -138,7 +139,7 @@ export class AccountingEffects {
       switchMap(([, state]) =>
         this.accounting_service.getJournalEntries({
           page: state.page,
-          limit: state.limit,
+          limit: initialPageSize(state.limit),
           search: state.search || undefined,
           sort_by: state.sort_by,
           sort_order: state.sort_order,

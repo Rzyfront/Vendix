@@ -1,10 +1,10 @@
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { signal } from '@angular/core';
 import {
   PosPaymentStepComponent,
   isAdoptedOrEditedOrder,
-  isOnscreenKeypadEnabled,
 } from './pos-payment-step.component';
+import { isOnscreenKeypadEnabled } from '../../../../../../../core/utils/onscreen-keypad.util';
 
 describe('PosPaymentStepComponent — cobro de una sola sección (S9: un toque en «Cobrar»)', () => {
   const makeStep = (canSubmit: boolean) => {
@@ -173,6 +173,59 @@ describe('PosPaymentStepComponent — S7 abono (confirmación y envío)', () => 
     expect(charge).toHaveBeenCalledTimes(1);
   });
 
+  describe('mesa comprobada justo antes de cobrar', () => {
+    const sale = { mode: 'contado', method: { id: '1', type: 'cash' } } as any;
+    const submit = (step: any): void => PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, sale);
+
+    it('no cobra hasta saber que está libre, y un segundo toque no cobra dos veces', () => {
+      const free = new Subject<void>();
+      const ensureTableIsFree = jasmine.createSpy('ensure').and.returnValue(free);
+      const { step, charge } = makeStep({ tableId: () => 7, integration: { ensureTableIsFree } });
+      submit(step);
+      submit(step);
+      expect(ensureTableIsFree).toHaveBeenCalledOnceWith(7, null);
+      expect(charge).not.toHaveBeenCalled();
+      free.next();
+      expect(charge).toHaveBeenCalledTimes(1);
+      expect(charge.calls.mostRecent().args[4]).toBe(7);
+    });
+
+    it('si ya tiene una cuenta, no cobra, lo dice y deja volver a intentar', () => {
+      const taken = new Subject<void>();
+      const { step, charge, completed } = makeStep({
+        tableId: () => 7,
+        integration: { ensureTableIsFree: () => taken },
+        handleStationDepositRejection: () => {},
+      });
+      submit(step);
+      taken.error(new Error('Mesa 7 ya tiene una cuenta abierta.'));
+      expect(charge).not.toHaveBeenCalled();
+      expect(completed).not.toHaveBeenCalled();
+      expect(step.processing()).toBeFalse();
+      expect(step.toastService.show).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ variant: 'error', description: 'Mesa 7 ya tiene una cuenta abierta.' }),
+      );
+    });
+
+    it('la cuenta propia de la mesa, sin mesa o con la orden ya guardada: cobra como siempre', () => {
+      const ensureTableIsFree = jasmine.createSpy('ensure');
+      const integration = { ensureTableIsFree };
+      for (const extra of [{ tableId: () => 7, sessionId: () => 3 }, { tableId: () => null }]) {
+        const { step, charge } = makeStep({ ...extra, integration });
+        submit(step);
+        expect(charge).toHaveBeenCalledTimes(1);
+      }
+      const flowPayOrder = jasmine.createSpy('flowPay').and.returnValue(of({ success: true, order: { id: 5 } }));
+      const { step } = makeStep({
+        tableId: () => 7, integration, editingOrderId: () => 5, ordersService: { flowPayOrder },
+        resolveChargeRoute: () => ({ route: 'flow_pay', immediateSerials: false, walletMultiInExistingOrder: false }),
+      });
+      submit(step);
+      expect(flowPayOrder).toHaveBeenCalledTimes(1);
+      expect(ensureTableIsFree).not.toHaveBeenCalled();
+    });
+  });
+
   it('a normal exact-total sale charges directly with no abono flag', () => {
     const { step, charge } = makeStep();
     PosPaymentStepComponent.prototype.onCollectorSubmit.call(step, {
@@ -262,6 +315,7 @@ describe('PosPaymentStepComponent — B.5 cleaning warning', () => {
         destroyRef: { onDestroy: () => {} },
         sessionId: () => null,
         tableId: () => 4,
+        integration: { ensureTableIsFree: () => of(undefined) },
         deliveryType: () => null,
         takeawayOrder: () => false,
         fulfillment: () => 'mesa',
@@ -568,5 +622,23 @@ describe('PosPaymentStepComponent — código de vendedor (QUI-1284)', () => {
     await Promise.resolve();
     expect(processing).not.toHaveBeenCalled();
     expect(info).toHaveBeenCalledWith(jasmine.stringContaining('Ana Ruiz'));
+  });
+});
+
+describe('PosPaymentStepComponent — forma de pago del encabezado (QUI-1224)', () => {
+  const pick = (preferredId: string | null) => {
+    const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      preferredMethodId: () => preferredId,
+    });
+    return step.preferredMethod([
+      { id: 1, type: 'cash' },
+      { id: 3, type: 'card' },
+    ])?.id;
+  };
+
+  it('propone la elegida; sin elección o si ya no existe, la de siempre', () => {
+    expect(pick('3')).toBe(3);
+    expect(pick(null)).toBeUndefined();
+    expect(pick('99')).toBeUndefined();
   });
 });

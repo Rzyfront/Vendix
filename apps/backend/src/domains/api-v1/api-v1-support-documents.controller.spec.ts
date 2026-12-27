@@ -323,6 +323,15 @@ describe('/api/v1/support-documents and /api/v1/support-adjustment-notes', () =>
       }
     });
 
+    it('a withheld amount without its concept is refused like on a live key', async () => {
+      const refused = await failure(postSupport(test(), supportBody({ withholding_amount: 5000 })));
+      expect(refused.getStatus()).toBe(422);
+      expect(errorCode(refused)).toBe('INVOICING_WITHHOLDING_002');
+      for (const ok of [{ withholding_amount: 0 }, { withholding_amount: 5000, withholding_concept_ids: [7] }]) {
+        await expect(postSupport(test(), supportBody(ok))).resolves.toMatchObject({ test: true });
+      }
+    });
+
     it('adjustment note over a simulated support document: simulated, with its supplier; over an invoice or a stored id: 404', async () => {
       const doc = await postSupport(test(), supportBody());
       const note = await postAdjustment(test(), adjustmentBody(doc.id));

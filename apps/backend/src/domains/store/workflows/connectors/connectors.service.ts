@@ -232,7 +232,7 @@ export class WorkflowConnectorsService {
       return {
         ok: false,
         simulated: false,
-        message: 'Wompi no está configurado para esta tienda. Configúralo en Ajustes > Pagos.',
+        message: 'Wompi no está configurado para esta tienda. Configúralo en Configuración → Métodos de pago.',
       };
     }
     const report = await this.paymentLinks.checkConnection();
@@ -318,7 +318,7 @@ export class WorkflowConnectorsService {
       : {
           state: 'not_connected',
           summary: 'La tienda no tiene Wompi configurado',
-          missing: 'Configura Wompi en Ajustes > Pagos con las llaves de tu cuenta.',
+          missing: 'Configura Wompi en Configuración → Métodos de pago con las llaves de tu cuenta.',
           details: {},
         };
   }

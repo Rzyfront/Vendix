@@ -94,7 +94,7 @@ describe('Store SEO (tienda en línea)', () => {
       doc = document.implementation.createHTMLDocument('Vendix — Plataforma');
       Object.defineProperty(doc, 'URL', { value: ORIGIN + '/products/cerveza-club-colombia?utm_source=x' });
       const meta = new Meta(doc);
-      // Lo que trae el index.html compartido de Vendix.
+      // El peor caso: un documento con los metadatos de Vendix (así era el index.html hasta SEO-TECH-04).
       meta.updateTag({ name: 'description', content: 'Crea tu tienda online…' });
       meta.updateTag({ name: 'robots', content: 'index, follow' });
       meta.updateTag({ property: 'og:title', content: 'Vendix — Tu negocio, simplificado' });

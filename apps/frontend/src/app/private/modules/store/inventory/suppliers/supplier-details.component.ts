@@ -36,6 +36,7 @@ import type {
   SupplierPurchaseOrderRow,
   SupplierPayableRow,
 } from '../interfaces';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /**
  * QUI-656 — Perfil del proveedor.
@@ -246,7 +247,7 @@ export class SupplierDetailsComponent implements OnInit {
   private readonly suppliersService = inject(SuppliersService);
   private readonly currencyService = inject(CurrencyFormatService);
 
-  readonly pageSize = 10;
+  readonly pageSize = initialPageSize(10);
 
   readonly loading = signal(true);
   readonly loadError = signal(false);

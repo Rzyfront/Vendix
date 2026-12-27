@@ -1,4 +1,3 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
@@ -6,7 +5,9 @@ import {
   ToolExecutionContext,
   ToolPreview,
 } from '../interfaces/tool.interface';
-import { VendixHttpException } from '../../../common/errors';
+import { toolErrorMessage } from '../tool-error-guide';
+import { pageInfo } from '../tool-page';
+import { readBack } from './read-back';
 import { SubscriptionAccessService } from '../../../domains/store/subscriptions/services/subscription-access.service';
 import { SubscriptionBillingService } from '../../../domains/store/subscriptions/services/subscription-billing.service';
 import { SubscriptionPaymentService } from '../../../domains/store/subscriptions/services/subscription-payment.service';
@@ -97,28 +98,6 @@ function toValidatedDto<T extends object>(
   };
 }
 
-/** Traduce una excepción del dominio a texto que el modelo pueda narrar. */
-function describeReadError(error: unknown): string {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    return typeof response === 'string'
-      ? response
-      : (response?.message ?? error.message);
-  }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as { message?: unknown } | string;
-    if (typeof response === 'string') return response;
-    const raw = response?.message;
-    return Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-  }
-  if (error instanceof Error) return error.message;
-  return 'Error desconocido';
-}
-
 /** Respuesta de fallo de un handler de lectura. Nunca se lanza. */
 function readToolError(message: string, nextStep?: string): string {
   return JSON.stringify({
@@ -135,7 +114,7 @@ function requireStoreId(
     return {
       ok: false,
       response: readToolError(
-        'Sin tienda en contexto: la suscripción se resuelve siempre dentro de un tenant.',
+        'Sin tienda en contexto: la suscripción se resuelve siempre dentro de una tienda.',
         'Reintenta desde una sesión con tienda seleccionada.',
       ),
     };
@@ -163,14 +142,14 @@ function ownerRolePreviewError(target: string): ToolPreview {
     target,
     changes: [],
     message:
-      'Solo el owner o un super_admin puede hacer esto (réplica del @Roles del endpoint). Pide a un owner de la tienda que lo ejecute.',
+      'Solo el dueño de la tienda o un superadministrador puede hacer esto. Pídele al dueño de la tienda que lo ejecute.',
   };
 }
 
 function ownerRoleHandlerError(): string {
   return writeToolError(
-    'Solo el owner o un super_admin puede hacer esto (réplica del @Roles del endpoint).',
-    'Pide a un owner de la tienda que lo ejecute.',
+    'Solo el dueño de la tienda o un superadministrador puede hacer esto.',
+    'Pídele al dueño de la tienda que lo ejecute.',
   );
 }
 
@@ -220,6 +199,62 @@ function projectInvoice(invoice: Record<string, any>) {
   };
 }
 
+const PLAN_FIELDS = [
+  'id',
+  'code',
+  'name',
+  'billing_cycle',
+  'base_price',
+  'currency',
+  'is_free',
+];
+
+function pickFields(row: unknown, fields: string[]) {
+  if (!row || typeof row !== 'object') return row;
+  return Object.fromEntries(
+    Object.entries(row).filter(([key]) => fields.includes(key)),
+  );
+}
+
+/**
+ * La suscripción sin la configuración de los planes. Los metadatos internos y
+ * los códigos de canje no salen ni con detalle.
+ */
+function summarizeSnapshot(snapshot: Record<string, any>, detail: boolean) {
+  if (!snapshot?.subscription) return snapshot;
+  const { metadata, resolved_features, ...subscription } =
+    snapshot.subscription;
+  if (detail && resolved_features !== undefined) {
+    subscription.resolved_features = resolved_features;
+  }
+  for (const key of ['plan', 'paid_plan', 'pending_plan']) {
+    const plan = subscription[key];
+    if (!plan) continue;
+    if (detail) {
+      const { redemption_code, ...rest } = plan;
+      subscription[key] = rest;
+    } else {
+      subscription[key] = pickFields(plan, PLAN_FIELDS);
+    }
+  }
+  const override = subscription.partner_override;
+  if (override) {
+    if (detail) {
+      if (override.base_plan) {
+        const { redemption_code, ...basePlan } = override.base_plan;
+        subscription.partner_override = { ...override, base_plan: basePlan };
+      }
+    } else {
+      subscription.partner_override = pickFields(override, [
+        'id',
+        'custom_code',
+        'custom_name',
+      ]);
+    }
+  }
+  return { ...snapshot, subscription };
+}
+
 export function createSubscriptionTools(
   deps: SubscriptionToolDeps,
 ): RegisteredTool[] {
@@ -234,7 +269,7 @@ export function createSubscriptionTools(
 
   /**
    * Cadena habilitante de retry/pay_due (F-76/F-77): resuelve la factura
-   * pagable desde el dunning (F-72). `which: 'latest'` espeja POST
+   * pagable desde el dunning. `which: 'latest'` espeja POST
    * retry-payment (issued_at desc); `'oldest'` espeja POST pay-due (id asc).
    * La usan `preview` y `handler` por igual (re-verificación).
    */
@@ -261,8 +296,8 @@ export function createSubscriptionTools(
     } catch (error) {
       return {
         ok: false,
-        message: `No pude leer la deuda (F-72): ${describeReadError(error)}`,
-        next_step: 'Consulta el estado de dunning con get_dunning_state.',
+        message: `No pude leer la deuda: ${toolErrorMessage(error)}`,
+        next_step: 'Consulta la deuda con get_subscription_status (view=debt).',
       };
     }
     const overdue: Array<{
@@ -275,7 +310,7 @@ export function createSubscriptionTools(
         ok: false,
         message: 'La tienda no tiene facturas pendientes de pago.',
         next_step:
-          'Verifica el estado con get_subscription_status (F-71); si esperabas deuda, revisa el módulo de suscripción.',
+          'Verifica el estado con get_subscription_status; si esperabas deuda, revisa el módulo de suscripción.',
       };
     }
     if (invoiceId) {
@@ -285,7 +320,7 @@ export function createSubscriptionTools(
           ok: false,
           message: `La factura #${invoiceId} no tiene saldo pendiente.`,
           next_step:
-            'Elige una factura con saldo desde get_dunning_state (F-72) u omite invoice_id para pagar la más antigua.',
+            'Elige una factura con saldo desde get_subscription_status (view=debt) u omite invoice_id para pagar la más antigua.',
         };
       }
       return { ok: true, invoice: match, dunning };
@@ -295,6 +330,39 @@ export function createSubscriptionTools(
     return { ok: true, invoice: picked, dunning };
   };
 
+  const subscriptionNow = (storeId: number) =>
+    readBack(
+      async () =>
+        (
+          await subscriptionAccessService.getCurrentSubscriptionSnapshot(
+            storeId,
+          )
+        ).subscription,
+      (sub: any) => ({
+        estado: sub.state,
+        plan: sub.plan?.code ?? null,
+        precio:
+          sub.effective_price == null ? null : Number(sub.effective_price),
+        fin_periodo: sub.current_period_end ?? null,
+        cancelacion_programada: sub.scheduled_cancel_at ?? null,
+        renovacion_automatica: sub.auto_renew ?? null,
+      }),
+      'get_subscription_status',
+    );
+
+  const invoiceNow = (storeId: number, invoiceId: number) =>
+    readBack(
+      () => subscriptionBillingService.getStoreInvoice(storeId, invoiceId),
+      (fresh) => ({
+        invoice_id: fresh.id,
+        numero: fresh.invoice_number ?? null,
+        estado: fresh.state,
+        total: fresh.total == null ? null : Number(fresh.total),
+        pagado: fresh.amount_paid == null ? null : Number(fresh.amount_paid),
+      }),
+      'get_subscription_invoice',
+    );
+
   return [
     // ─── F-71: get_subscription_status ───────────────────────────────────
     {
@@ -303,14 +371,26 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Estado actual de la suscripción SaaS de la tienda: estado, plan, período, features resueltas, alertas de auto-renovación y factura pagable más antigua. Solo lectura, sin gate de suscripción. Habilita subscribe/cancel/retry (F-74..).',
+        'Muestra cómo está la suscripción de la tienda en Vendix: estado, plan, periodo, alertas de renovación y la factura pendiente más antigua. Úsala para «¿qué plan tengo?» o «¿hasta cuándo está pago?»; con view=debt, para «¿cuánto le debo a Vendix?» o «¿cuándo me suspenden?». No la uses para el consumo de IA (get_ai_usage), el historial de facturas (list_subscription_invoices) ni para pagar (pay_subscription_due, retry_subscription_payment). No tiene requisitos. Devuelve la suscripción y las funciones del plan, o found=false si no hay; detail=true agrega la configuración completa de los planes. Con debt devuelve fechas de gracia, suspensión y cancelación, facturas con saldo, total adeudado, funciones que se pierden o se conservan y si el medio de pago falló.',
       parameters: {
         type: 'object',
-        properties: {},
+        properties: {
+          detail: {
+            type: 'boolean',
+            description:
+              'Agrega la configuración completa de los planes (por defecto false).',
+          },
+          view: {
+            type: 'string',
+            enum: ['status', 'debt'],
+            description:
+              'status (por defecto): plan y periodo. debt: toda la deuda y qué pasa si no se paga.',
+          },
+        },
         required: [],
       },
       requiredPermissions: [SUBSCRIPTIONS_READ],
-      handler: async (_args, context: ToolExecutionContext) => {
+      handler: async (args, context: ToolExecutionContext) => {
         const store = requireStoreId(context);
         if (!store.ok) return store.response;
         try {
@@ -318,10 +398,12 @@ export function createSubscriptionTools(
             await subscriptionAccessService.getCurrentSubscriptionSnapshot(
               store.storeId,
             );
-          return JSON.stringify(snapshot);
+          return JSON.stringify(
+            summarizeSnapshot(snapshot, args?.detail === true),
+          );
         } catch (error) {
           return readToolError(
-            `No pude leer la suscripción: ${describeReadError(error)}`,
+            `No pude leer la suscripción: ${toolErrorMessage(error)}`,
             'Reintenta en unos segundos; si persiste, revisa el estado en el módulo de suscripción.',
           );
         }
@@ -334,8 +416,13 @@ export function createSubscriptionTools(
       version: '1',
       domain: 'subscriptions',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_subscription_status',
+        preset: { view: 'debt' },
+        when: (args) => args.view === 'debt',
+      },
       description:
-        'Estado de dunning (cobranza) de la tienda: estado, deadlines (gracia/suspensión/cancelación), facturas con saldo, total adeudado y features perdidas vs conservadas. Solo lectura, sin efectos secundarios. Habilita retry_subscription_payment (F-77).',
+        'Muestra la deuda de la suscripción y qué pasa si no se paga. Úsala para «¿cuánto le debo a Vendix?» o «¿cuándo me suspenden?». No la uses para el historial de facturas (list_subscription_invoices) ni para pagar (pay_subscription_due, retry_subscription_payment). No tiene requisitos. Devuelve estado, fechas de gracia, suspensión y cancelación, facturas con saldo, total adeudado, funciones que se pierden o se conservan y si el medio de pago falló.',
       parameters: {
         type: 'object',
         properties: {},
@@ -353,7 +440,7 @@ export function createSubscriptionTools(
           return JSON.stringify(state);
         } catch (error) {
           return readToolError(
-            `No pude leer el estado de dunning: ${describeReadError(error)}`,
+            `No pude leer el estado de cobranza (dunning): ${toolErrorMessage(error)}`,
             'Reintenta en unos segundos; si persiste, revisa el estado en el módulo de suscripción.',
           );
         }
@@ -367,12 +454,20 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Facturas SaaS de la suscripción de la tienda, paginadas (más recientes primero). Solo lectura. Réplica el control del endpoint: solo owner o super_admin.',
+        'Lista las facturas de la suscripción de Vendix, de la más reciente a la más antigua. Úsala para «muéstrame mis facturas de Vendix». No la uses para las facturas que la tienda emite a sus clientes (list_invoices) ni para ver solo lo que se debe (get_subscription_status). Requiere ser dueño de la tienda o superadministrador y tener una suscripción. Devuelve en data número, estado, total, pagado y fechas, con el total y has_more; detail=true agrega líneas y reparto.',
       parameters: {
         type: 'object',
         properties: {
-          page: { type: 'number', description: 'Página (base 1).' },
-          limit: { type: 'number', description: 'Registros por página.' },
+          page: { type: 'number', description: 'Página (por defecto 1).' },
+          limit: {
+            type: 'number',
+            description: 'Cuántas por página (por defecto 20).',
+          },
+          detail: {
+            type: 'boolean',
+            description:
+              'Agrega líneas y reparto de cada factura (por defecto false).',
+          },
         },
         required: [],
       },
@@ -381,8 +476,8 @@ export function createSubscriptionTools(
         const roles = context.roles ?? [];
         if (!roles.some((role) => OWNER_ROLES.includes(role))) {
           return readToolError(
-            'Solo el owner o un super_admin puede listar las facturas de la suscripción.',
-            'Pide a un owner de la tienda que consulte las facturas.',
+            'Solo el dueño de la tienda o un superadministrador puede listar las facturas de la suscripción.',
+            'Pídele al dueño de la tienda que consulte las facturas.',
           );
         }
         const store = requireStoreId(context);
@@ -402,10 +497,28 @@ export function createSubscriptionTools(
             store.storeId,
             validated.dto,
           );
-          return JSON.stringify(result);
+          const meta = result.meta;
+          const page = pageInfo({
+            shown: result.data.length,
+            total: meta.total,
+            offset: (meta.page - 1) * meta.limit,
+            next: `page=${meta.page + 1}`,
+          });
+          const data =
+            args.detail === true
+              ? result.data
+              : (result.data as Record<string, any>[]).map(
+                  ({ line_items, split_breakdown, metadata, ...row }) => row,
+                );
+          return JSON.stringify({
+            summary: `${page.total} factura(s) de la suscripción`,
+            data,
+            meta,
+            ...page,
+          });
         } catch (error) {
           return readToolError(
-            `No pude listar las facturas: ${describeReadError(error)}`,
+            `No pude listar las facturas: ${toolErrorMessage(error)}`,
             'Verifica que la tienda tenga una suscripción creada.',
           );
         }
@@ -419,7 +532,7 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Detalle de una factura SaaS de la tienda: estado, totales, período, líneas y split Vendix/partner. Solo lectura. Réplica el control del endpoint: solo owner o super_admin.',
+        'Muestra el detalle de una factura de la suscripción. Úsala para «¿qué me cobraron en la última factura de Vendix?». No la uses para listar facturas (list_subscription_invoices) ni para facturas a clientes (get_invoice_status). Requiere ser dueño o superadministrador y el id de la factura. Devuelve estado, totales, periodo, líneas, plan y reparto entre Vendix y el aliado.',
       parameters: {
         type: 'object',
         properties: {
@@ -431,8 +544,8 @@ export function createSubscriptionTools(
       handler: async (args, context: ToolExecutionContext) => {
         if (!hasOwnerRole(context)) {
           return readToolError(
-            'Solo el owner o un super_admin puede ver las facturas de la suscripción.',
-            'Pide a un owner de la tienda que consulte la factura.',
+            'Solo el dueño de la tienda o un superadministrador puede ver las facturas de la suscripción.',
+            'Pídele al dueño de la tienda que consulte la factura.',
           );
         }
         const store = requireStoreId(context);
@@ -441,7 +554,7 @@ export function createSubscriptionTools(
         if (!invoiceId) {
           return readToolError(
             'invoice_id inválido: debe ser un entero positivo.',
-            'Lista las facturas con list_subscription_invoices (F-73).',
+            'Lista las facturas con list_subscription_invoices.',
           );
         }
         try {
@@ -453,8 +566,8 @@ export function createSubscriptionTools(
           return JSON.stringify(projectInvoice(invoice));
         } catch (error) {
           return readToolError(
-            `No pude leer la factura #${invoiceId}: ${describeReadError(error)}`,
-            'Verifica el ID con list_subscription_invoices (F-73).',
+            `No pude leer la factura #${invoiceId}: ${toolErrorMessage(error)}`,
+            'Verifica el ID con list_subscription_invoices.',
           );
         }
       },
@@ -467,7 +580,7 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Previsualiza un cambio de plan SIN persistir nada: prorrata a cobrar o crédito a favor, días restantes del ciclo y factura a emitir. Solo lectura. Habilita pay_subscription_due (F-77) cuando hay cambio de plan pendiente. Réplica el control del checkout: solo owner o super_admin.',
+        'Calcula cuánto costaría cambiar de plan, sin guardar nada. Úsala para «¿cuánto pago si me paso al plan superior?». No la uses para suscribir una tienda sin plan (subscribe_plan) ni para pagar (pay_subscription_due). Requiere ser dueño o superadministrador, una suscripción existente y el id del plan destino. Devuelve lo que se cobra o queda a favor, los días que restan del periodo y la factura que se emitiría.',
       parameters: {
         type: 'object',
         properties: {
@@ -482,8 +595,8 @@ export function createSubscriptionTools(
       handler: async (args, context: ToolExecutionContext) => {
         if (!hasOwnerRole(context)) {
           return readToolError(
-            'Solo el owner o un super_admin puede previsualizar cambios de plan.',
-            'Pide a un owner de la tienda que lo consulte.',
+            'Solo el dueño de la tienda o un superadministrador puede previsualizar cambios de plan.',
+            'Pídele al dueño de la tienda que lo consulte.',
           );
         }
         const store = requireStoreId(context);
@@ -503,7 +616,7 @@ export function createSubscriptionTools(
           if (!snapshot.found || !snapshot.subscription) {
             return readToolError(
               'La tienda no tiene suscripción: no hay cambio de plan que previsualizar.',
-              'Crea la suscripción con subscribe_plan (F-78).',
+              'Crea la suscripción con subscribe_plan.',
             );
           }
           const preview =
@@ -514,8 +627,8 @@ export function createSubscriptionTools(
           return JSON.stringify(preview);
         } catch (error) {
           return readToolError(
-            `No pude previsualizar el cambio de plan: ${describeReadError(error)}`,
-            'Verifica el plan destino y que la suscripción exista (F-71).',
+            `No pude previsualizar el cambio de plan: ${toolErrorMessage(error)}`,
+            'Verifica el plan destino y que la suscripción exista.',
           );
         }
       },
@@ -527,7 +640,7 @@ export function createSubscriptionTools(
       version: '1',
       domain: 'subscriptions',
       description:
-        'Reintenta el cobro de la factura SaaS pendiente más reciente con el medio de pago guardado (Wompi recurrente). Cadena: exige get_dunning_state (F-72) con deuda. Réplica el control del endpoint: solo owner o super_admin.',
+        'Vuelve a cobrar la factura pendiente más reciente de la suscripción con el medio de pago guardado. Úsala para «ya puse saldo en la tarjeta, cóbrame otra vez». No la uses para pagar en el navegador con otro medio (pay_subscription_due) ni para pagos de clientes de la tienda (get_payment_status). Requiere ser dueño o superadministrador y que haya deuda (get_subscription_status). Devuelve el id del pago, la factura y su estado; si no hay medio cobrable, la factura sigue pendiente y la cobranza avanza.',
       parameters: {
         type: 'object',
         properties: {},
@@ -572,7 +685,7 @@ export function createSubscriptionTools(
             },
           ],
           message:
-            'Cadena verificada: F-72 (get_dunning_state) con deuda. El cobro usa el medio guardado; si no hay medio cobrable, la factura sigue pendiente y el dunning avanza.',
+            'Hay deuda pendiente verificada. El cobro usa el medio guardado; si no hay medio cobrable, la factura sigue pendiente y la cobranza avanza.',
           domain: 'subscriptions',
         };
       },
@@ -592,11 +705,12 @@ export function createSubscriptionTools(
             payment_id: (payment as any).id,
             invoice_id: gate.invoice.id,
             state: (payment as any).state,
+            ...(await invoiceNow(store.storeId, gate.invoice.id)),
           });
         } catch (error) {
           return writeToolError(
-            `No pude reintentar el cobro de la factura #${gate.invoice.id}: ${describeReadError(error)}`,
-            'Revisa el medio de pago y la deuda con get_dunning_state (F-72).',
+            `No pude reintentar el cobro de la factura #${gate.invoice.id}: ${toolErrorMessage(error)}`,
+            'Revisa el medio de pago y la deuda con get_subscription_status (view=debt).',
           );
         }
       },
@@ -608,7 +722,7 @@ export function createSubscriptionTools(
       version: '1',
       domain: 'subscriptions',
       description:
-        'Prepara el pago de la deuda SaaS: factura indicada o la más antigua con saldo, devolviendo la config del widget Wompi para pagar en el navegador (facturas en cero se resuelven solas). Cadena: exige get_dunning_state (F-72) con deuda; si hay cambio de plan pendiente, el preview incluye F-75 (preview_subscription_checkout). Réplica el control del checkout: solo owner o super_admin.',
+        'Prepara el pago en el navegador de lo que se debe de la suscripción. Úsala para «quiero pagar mi factura de Vendix». No la uses para reintentar el cobro con el medio guardado (retry_subscription_payment) ni para cambiar de plan (preview_subscription_checkout solo lo calcula). Requiere ser dueño o superadministrador y una factura con saldo (get_subscription_status); sin invoice_id toma la más antigua. Las facturas en cero se resuelven solas. Devuelve los datos del formulario de pago de Wompi y la factura; el pago lo completa la persona en el navegador.',
       parameters: {
         type: 'object',
         properties: {
@@ -619,11 +733,11 @@ export function createSubscriptionTools(
           },
           return_url: {
             type: 'string',
-            description: 'URL de retorno post-pago (opcional).',
+            description: 'Dirección a la que vuelve la persona después de pagar (opcional).',
           },
           customer_email: {
             type: 'string',
-            description: 'Email para prellenar el widget (opcional).',
+            description: 'Correo para prellenar el formulario de pago (opcional).',
           },
         },
         required: [],
@@ -688,7 +802,7 @@ export function createSubscriptionTools(
                 (snapshot.subscription as any).id,
                 pendingPlanId,
               );
-            prorationNote = ` Hay un cambio de plan pendiente (F-75): prorrata ${proration.proration_amount} (${proration.kind}).`;
+            prorationNote = ` Hay un cambio de plan pendiente: prorrata ${proration.proration_amount} (${proration.kind}).`;
           }
         } catch {
           prorationNote = '';
@@ -704,7 +818,7 @@ export function createSubscriptionTools(
               to: `widget Wompi para la factura #${gate.invoice.id}`,
             },
           ],
-          message: `Cadena verificada: F-72 (get_dunning_state) con deuda.${prorationNote} El pago se completa en el navegador con el widget devuelto.`,
+          message: `Hay deuda pendiente verificada.${prorationNote} El pago se completa en el navegador con el widget devuelto.`,
           domain: 'subscriptions',
         };
       },
@@ -741,6 +855,7 @@ export function createSubscriptionTools(
                 redirectUrl: validated.dto.returnUrl,
               },
             );
+          const saved = await invoiceNow(store.storeId, gate.invoice.id);
           return JSON.stringify({
             widget,
             invoice: {
@@ -750,11 +865,16 @@ export function createSubscriptionTools(
             },
             next_step:
               'Completa el pago en el navegador con el widget devuelto.',
+            ...saved,
+            // Aquí no se cobró nada: solo se preparó el formulario.
+            ...(!saved.verificado && {
+              nota: 'El pago quedó preparado, pero no pude volver a leer la factura. No lo repitas: si ya se pagó, compruébalo con get_subscription_invoice.',
+            }),
           });
         } catch (error) {
           return writeToolError(
-            `No pude preparar el pago de la factura #${gate.invoice.id}: ${describeReadError(error)}`,
-            'Revisa la deuda con get_dunning_state (F-72).',
+            `No pude preparar el pago de la factura #${gate.invoice.id}: ${toolErrorMessage(error)}`,
+            'Revisa la deuda con get_subscription_status (view=debt).',
           );
         }
       },
@@ -766,7 +886,7 @@ export function createSubscriptionTools(
       version: '1',
       domain: 'subscriptions',
       description:
-        'Crea la suscripción SaaS de una tienda SIN suscripción previa: valida el plan vendible, resuelve el precio efectivo (margen del partner clampado al cap) y activa en el período. Confirmación fuerte: cambia lo que el comercio paga por Vendix. Cadena: exige get_subscription_status (F-71) sin suscripción.',
+        'Suscribe a un plan una tienda que todavía no tiene ninguno, con su precio final. Úsala para «actívame el plan básico». No la uses para cambiar de plan (se hace en la pantalla de Suscripción) ni para cancelar (cancel_subscription). Requiere ser dueño o superadministrador, que no exista suscripción (get_subscription_status) y un plan a la venta. Cambia lo que el comercio paga por Vendix y lo activa en el periodo. Devuelve estado, plan, precio y periodo.',
       parameters: {
         type: 'object',
         properties: {
@@ -776,7 +896,7 @@ export function createSubscriptionTools(
           },
           partner_override_id: {
             type: 'number',
-            description: 'ID del override de partner (opcional).',
+            description: 'ID de la oferta del aliado sobre el plan (opcional).',
           },
         },
         required: ['plan_id'],
@@ -824,7 +944,7 @@ export function createSubscriptionTools(
               target: 'Suscribir plan',
               changes: [],
               message:
-                'La tienda ya tiene una suscripción: subscribe_plan es solo para tiendas sin plan. Para cambiar de plan usa el checkout (preview con F-75). Verifica con get_subscription_status (F-71).',
+                'La tienda ya tiene una suscripción: subscribe_plan es solo para tiendas sin plan. Para cambiar de plan usa el checkout (preview_subscription_checkout calcula el costo). Verifica con get_subscription_status.',
             };
           }
           const pricing =
@@ -849,7 +969,7 @@ export function createSubscriptionTools(
                 to: `${pricing.effective_price} ${pricing.plan.currency} (base ${pricing.base_price} + margen ${pricing.margin_amount} + recargo ${pricing.fixed_surcharge})`,
               },
             ],
-            message: `${SUBSCRIPTIONS_IRREVERSIBLE_PHRASE} Cadena verificada: F-71 (get_subscription_status) sin suscripción; plan vendible con precio efectivo resuelto.`,
+            message: `${SUBSCRIPTIONS_IRREVERSIBLE_PHRASE} La tienda no tiene suscripción; plan vendible con precio efectivo resuelto.`,
             domain: 'subscriptions',
           };
         } catch (error) {
@@ -857,7 +977,7 @@ export function createSubscriptionTools(
             status: 'error',
             target: 'Suscribir plan',
             changes: [],
-            message: `${describeReadError(error)} Verifica el plan y el estado con get_subscription_status (F-71).`,
+            message: `${toolErrorMessage(error)} Verifica el plan y el estado con get_subscription_status.`,
           };
         }
       },
@@ -885,7 +1005,7 @@ export function createSubscriptionTools(
           if (snapshot.found && snapshot.subscription) {
             return writeToolError(
               'La tienda ya tiene una suscripción: subscribe_plan es solo para tiendas sin plan.',
-              'Para cambiar de plan usa el checkout (preview con F-75).',
+              'El cambio de plan se hace en la pantalla de Suscripción; calcula el costo con preview_subscription_checkout.',
             );
           }
           const created =
@@ -914,11 +1034,12 @@ export function createSubscriptionTools(
               (created as any).current_period_start ?? null,
             current_period_end: (created as any).current_period_end ?? null,
             ...(cacheWarning && { cache_warning: cacheWarning }),
+            ...(await subscriptionNow(store.storeId)),
           });
         } catch (error) {
           return writeToolError(
-            `No pude crear la suscripción: ${describeReadError(error)}`,
-            'Verifica el plan y que la tienda siga sin suscripción (F-71).',
+            `No pude crear la suscripción: ${toolErrorMessage(error)}`,
+            'Verifica el plan y que la tienda siga sin suscripción.',
           );
         }
       },
@@ -930,7 +1051,7 @@ export function createSubscriptionTools(
       version: '1',
       domain: 'subscriptions',
       description:
-        'Cancela la suscripción SaaS de la tienda: inmediata (estado cancelled) o programada a fin de ciclo (scheduled_cancel_at, revierte el auto-renew). Confirmación fuerte: corta o programa el fin del servicio pago. Cadena: exige get_subscription_status (F-71) con suscripción. Solo owner o super_admin.',
+        'Cancela la suscripción de la tienda en Vendix, ya o al final del periodo pagado. Úsala para «quiero cancelar mi plan». No la uses para cambiar de plan (pantalla de Suscripción) ni para anular una venta (cancel_order). Requiere ser dueño o superadministrador y una suscripción (get_subscription_status). De inmediato corta el servicio pago; con end_of_cycle=true sigue hasta el fin del periodo y apaga la renovación automática. Devuelve el estado y, si se programó, la fecha.',
       parameters: {
         type: 'object',
         properties: {
@@ -990,7 +1111,7 @@ export function createSubscriptionTools(
               target: 'Cancelar suscripción',
               changes: [],
               message:
-                'La tienda no tiene suscripción que cancelar. Verifica con get_subscription_status (F-71).',
+                'La tienda no tiene suscripción que cancelar. Verifica con get_subscription_status.',
             };
           }
           const sub = snapshot.subscription as any;
@@ -1001,7 +1122,7 @@ export function createSubscriptionTools(
               target: 'Cancelar suscripción',
               changes: [],
               message:
-                'No hay período de facturación activo para programar la cancelación. Verifica con get_subscription_status (F-71).',
+                'No hay período de facturación activo para programar la cancelación. Verifica con get_subscription_status.',
             };
           }
           return {
@@ -1032,7 +1153,7 @@ export function createSubscriptionTools(
                     to: 'cancelled',
                   },
                 ],
-            message: `${SUBSCRIPTIONS_IRREVERSIBLE_PHRASE} Cadena verificada: F-71 (get_subscription_status) con suscripción ${sub.state}. ${scheduled ? 'El servicio pago sigue hasta fin de ciclo y luego se corta.' : 'La cancelación inmediata corta el servicio pago ahora.'}`,
+            message: `${SUBSCRIPTIONS_IRREVERSIBLE_PHRASE} La suscripción está en ${sub.state}. ${scheduled ? 'El servicio pago sigue hasta fin de ciclo y luego se corta.' : 'La cancelación inmediata corta el servicio pago ahora.'}`,
             domain: 'subscriptions',
           };
         } catch (error) {
@@ -1040,7 +1161,7 @@ export function createSubscriptionTools(
             status: 'error',
             target: 'Cancelar suscripción',
             changes: [],
-            message: `${describeReadError(error)} Verifica con get_subscription_status (F-71).`,
+            message: `${toolErrorMessage(error)} Verifica con get_subscription_status.`,
           };
         }
       },
@@ -1068,7 +1189,7 @@ export function createSubscriptionTools(
           if (!snapshot.found || !snapshot.subscription) {
             return writeToolError(
               'La tienda no tiene suscripción que cancelar.',
-              'Verifica con get_subscription_status (F-71).',
+              'Verifica con get_subscription_status.',
             );
           }
           const sub = snapshot.subscription as any;
@@ -1077,7 +1198,7 @@ export function createSubscriptionTools(
             if (!sub.current_period_end) {
               return writeToolError(
                 'No hay período de facturación activo para programar la cancelación.',
-                'Verifica con get_subscription_status (F-71).',
+                'Verifica con get_subscription_status.',
               );
             }
             const updated = await subscriptionStateService.scheduleCancel(
@@ -1094,6 +1215,7 @@ export function createSubscriptionTools(
               scheduled_cancel_at:
                 (updated as any).scheduled_cancel_at ?? null,
               auto_renew: (updated as any).auto_renew ?? null,
+              ...(await subscriptionNow(store.storeId)),
             });
           }
           const updated = await subscriptionStateService.transition(
@@ -1106,11 +1228,12 @@ export function createSubscriptionTools(
           );
           return JSON.stringify({
             state: (updated as any).state,
+            ...(await subscriptionNow(store.storeId)),
           });
         } catch (error) {
           return writeToolError(
-            `No pude cancelar la suscripción: ${describeReadError(error)}`,
-            'Verifica el estado con get_subscription_status (F-71).',
+            `No pude cancelar la suscripción: ${toolErrorMessage(error)}`,
+            'Verifica el estado con get_subscription_status.',
           );
         }
       },
@@ -1126,7 +1249,7 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Acceso efectivo de la suscripción (misma lectura que GET current/access): estado, plan, features resueltas, fin del período actual, overlay promocional y nivel del banner. Solo lectura, sin gate de suscripción. Sin requiredPermissions: espejo del HTTP, que solo exige auth.',
+        'Dice qué permite hoy la suscripción: estado, plan, funciones activas y si hay aviso. Úsala para «¿mi plan incluye esta función?». No la uses para fechas de cobro o facturas (get_subscription_status, list_subscription_invoices) ni para el consumo de IA (get_ai_usage). No tiene requisitos. Devuelve estado, código del plan, funciones, fin del periodo, promoción vigente y nivel del aviso.',
       parameters: {
         type: 'object',
         properties: {},
@@ -1168,7 +1291,7 @@ export function createSubscriptionTools(
           });
         } catch (error) {
           return readToolError(
-            `No pude leer el acceso de la suscripción: ${describeReadError(error)}`,
+            `No pude leer el acceso de la suscripción: ${toolErrorMessage(error)}`,
             'Reintenta en unos segundos; si persiste, revisa el módulo de suscripción.',
           );
         }
@@ -1185,7 +1308,7 @@ export function createSubscriptionTools(
       domain: 'subscriptions',
       readOnly: true,
       description:
-        'Uso de IA de la tienda por feature (usado vs cap del plan + período diario/mensual), leído de los contadores Redis sin incrementarlos. Solo lectura, observabilidad (no autoriza). Sin requiredPermissions: espejo del HTTP, que solo exige auth.',
+        'Muestra cuánta IA ha usado la tienda frente al límite del plan, sin gastar nada. Úsala para «¿cuánto me queda de IA este mes?». No la uses para saber qué funciones incluye el plan (get_subscription_access) ni para la deuda (get_subscription_status). No tiene requisitos. Devuelve por cada función lo usado, el límite y si el periodo es diario o mensual.',
       parameters: {
         type: 'object',
         properties: {},
@@ -1200,7 +1323,7 @@ export function createSubscriptionTools(
           return JSON.stringify(snapshot);
         } catch (error) {
           return readToolError(
-            `No pude leer el uso de IA: ${describeReadError(error)}`,
+            `No pude leer el uso de IA: ${toolErrorMessage(error)}`,
             'Reintenta en unos segundos; si persiste, revisa el módulo de suscripción.',
           );
         }

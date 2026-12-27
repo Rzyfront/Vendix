@@ -11,6 +11,8 @@ import {
 
 const TOUCH_SLOP_PX = 8;
 const VERTICAL_DOMINANCE_RATIO = 1.2;
+/** Marca de las zonas que se mueven con el dedo sin scroll propio. */
+const NO_PULL_REFRESH = 'data-no-pull-refresh';
 
 /**
  * Pull-to-refresh táctil dentro de la app.
@@ -22,6 +24,8 @@ const VERTICAL_DOMINANCE_RATIO = 1.2;
  * del recorrido táctil arrancan arriba y el dedo baja predominantemente.
  * El jitter y los gestos horizontales quedan intactos. El scroll anidado
  * desplazado conserva el gesto completo, aunque llegue arriba durante él.
+ * Lo que se mueve con el dedo sin scroll propio (un plano, un mapa) lleva
+ * `data-no-pull-refresh` y también se queda con el gesto.
  *
  * No toca signals por movimiento (manipulación DOM directa): apto para
  * zoneless sin costo de change detection.
@@ -170,26 +174,22 @@ export class PullToRefreshDirective implements OnInit, OnDestroy {
     const path = event.composedPath();
     const hostIndex = path.indexOf(host);
     if (hostIndex >= 0) {
-      return !path.slice(0, hostIndex).some((node) => this.isScrolledContainer(node));
+      return !path.slice(0, hostIndex).some((node) => this.ownsGesture(node));
     }
 
     // Fallback para eventos sin recorrido compuesto; incluye targets Text.
     let node: Node | null = event.target instanceof Node ? event.target : null;
     while (node && node !== host) {
-      if (this.isScrolledContainer(node)) return false;
+      if (this.ownsGesture(node)) return false;
       node = node.parentNode;
     }
     return node === host;
   }
 
-  private isScrolledContainer(node: EventTarget): boolean {
-    if (
-      !(node instanceof Element) ||
-      node.scrollTop <= 0 ||
-      node.scrollHeight <= node.clientHeight
-    ) {
-      return false;
-    }
+  private ownsGesture(node: EventTarget): boolean {
+    if (!(node instanceof Element)) return false;
+    if (node.hasAttribute(NO_PULL_REFRESH)) return true;
+    if (node.scrollTop <= 0 || node.scrollHeight <= node.clientHeight) return false;
     const overflowY = getComputedStyle(node).overflowY;
     return overflowY === 'auto' || overflowY === 'scroll';
   }

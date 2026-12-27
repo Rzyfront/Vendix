@@ -121,6 +121,8 @@ function mockTx(opts: MockOpts = {}) {
     },
     accounting_entry_lines: { createMany: jest.fn(async () => ({ count: 2 })) },
     bank_reconciliation_matches: { findFirst: jest.fn(async () => opts.match ?? null) },
+    // develop (QUI-1330): voidEntryWithReversal also reads approved adjustments.
+    bank_reconciliation_adjustments: { findFirst: jest.fn(async () => null) },
     tax_declaration_drafts: { findFirst: jest.fn(async () => opts.declaration ?? null) },
     fiscal_periods: {
       findFirst: jest.fn(async () =>
@@ -775,6 +777,8 @@ describe('resolveVoidPlacement with db = tx and without db', () => {
         create: jest.fn().mockResolvedValue({ id: 71, entry_number: 'AE-2027-000001' }),
       },
       accounting_entry_lines: { createMany: jest.fn() },
+      bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
+      bank_reconciliation_adjustments: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       ...reader(),
@@ -968,6 +972,7 @@ class FakeDb {
         },
       },
       bank_reconciliation_matches: { findFirst: async () => null },
+      bank_reconciliation_adjustments: { findFirst: async () => null },
       tax_declaration_drafts: { findFirst: async () => null },
       fiscal_periods: { findFirst: async () => null },
       async $executeRaw(query: { sql: string; values: unknown[] }) {

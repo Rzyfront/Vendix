@@ -18,6 +18,8 @@ import { CatalogService } from '../../services/catalog.service';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ALL_CATEGORIES_QUERY_PARAMS } from '../../utils/all-categories-view.util';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 /** Hasta aquí las tarjetas caben sin alejar los productos (dos filas en computador). */
 const MANY_CATEGORIES = 12;
@@ -36,12 +38,13 @@ const FEW_CATEGORIES = 4;
 @Component({
   selector: 'app-categories-showcase',
   standalone: true,
-  imports: [RouterModule, IconComponent, ButtonComponent],
+  imports: [AppImageDirective, RouterModule, IconComponent, ButtonComponent],
   templateUrl: './categories-showcase.component.html',
   styleUrls: ['./categories-showcase.component.scss'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class CategoriesShowcaseComponent implements OnInit {
+  protected readonly cardDisplay = IMAGE_DISPLAY.card;
   private destroyRef = inject(DestroyRef);
   readonly limit = input<number>(6);
   readonly title = input<string>('Categorías');

@@ -5,6 +5,10 @@ import {
   resolveUvt,
   type UvtDbClient,
 } from '@common/services/uvt-resolver';
+import {
+  applyOfficialWithholding,
+  civilDateForYear,
+} from '@common/services/official-fiscal-resolver';
 import { WithholdingCalculationResult } from './interfaces/withholding.interface';
 import { deriveCounterpartyType } from './withholding-classification.util';
 
@@ -67,6 +71,8 @@ export class WithholdingCalculatorService {
     organization_id: number;
     /** Año de la UVT, en la zona horaria de la tienda o el del documento. */
     year: number;
+    /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
+    on_date?: string;
   }): Promise<WithholdingCalculationResult> {
     const { amount, concept_code, organization_id, year } = params;
 
@@ -97,8 +103,11 @@ export class WithholdingCalculatorService {
       throw new VendixHttpException(ErrorCodes.WHT_CONCEPT_NOT_FOUND);
     }
 
-    const rate = Number(concept.rate);
-    const min_uvt_threshold = Number(concept.min_uvt_threshold);
+    const [{ rate, min_uvt_threshold }] = await applyOfficialWithholding(
+      this.prisma,
+      [concept],
+      params.on_date ?? civilDateForYear(year),
+    );
     const withholding_type =
       concept.withholding_type as WithholdingCalculationResult['withholding_type'];
     const account_code = concept.account_code ?? null;

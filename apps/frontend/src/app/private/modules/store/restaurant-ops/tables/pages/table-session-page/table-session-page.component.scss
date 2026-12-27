@@ -1,3 +1,15 @@
+/* `clip` y no `hidden`: `hidden` también recorta hacia abajo y cortaba el menú
+   «Opciones» en una cuenta corta (M6). */
+.session-page {
+  width: 100%;
+  overflow-x: clip;
+}
+
+/* La cabecera se desplaza con la página, como siempre en esta pantalla. */
+app-sticky-header {
+  position: relative;
+}
+
 .session-body {
   padding: 1.25rem 1rem 2rem;
   max-width: 1360px;
@@ -638,6 +650,18 @@
 /* ── Header `···` overflow menu (desktop dropdown) ──────────────────────── */
 .header-more-menu {
   display: inline-flex;
+}
+
+/* Cuenta corta o pantalla baja: la lista cabe y se desplaza dentro del menú. */
+.header-more-list {
+  max-height: max(10rem, calc(100dvh - 14rem));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+
+  /* Deja libre la barra fija de abajo. */
+  @media (max-width: 640px) {
+    max-height: max(10rem, calc(100dvh - 17rem));
+  }
 }
 
 .header-more-trigger {

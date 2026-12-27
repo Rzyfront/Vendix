@@ -7,6 +7,7 @@ import {
   inject,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -32,6 +33,7 @@ import { ToastService } from '../../../../shared/components/toast/toast.service'
 // Sub-componentes admin REUSADOS TAL CUAL (planillas de despacho). El lado
 // carrier de "Mi Ruta" comparte exactamente la misma forma de ruta/parada, así
 // que compone los modales/vistas existentes en lugar de reskinnear la página.
+import { RouteSerialsComponent } from '../../store/planillas-rutas/components/route-serials/route-serials.component';
 import { StopSettleModalComponent } from '../../store/planillas-rutas/components/stop-settle-modal/stop-settle-modal.component';
 import { StopReleaseModalComponent } from '../../store/planillas-rutas/components/stop-release-modal/stop-release-modal.component';
 import { PlanillaCloseModalComponent } from '../../store/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component';
@@ -57,7 +59,10 @@ import type {
 import type { DispatchDeliveryAddress } from '../../store/planillas-rutas/interfaces/planilla.interface';
 // Detalle completo de la remisión (Items 4+5): mismo tipo que consume el modal
 // admin, para alimentar `[note]` con cliente/dirección/total/fecha/ítems.
-import type { DispatchNote } from '../../store/dispatch-notes/interfaces/dispatch-note.interface';
+import type {
+  ConfirmDispatchNoteItemSerialsDto,
+  DispatchNote,
+} from '../../store/dispatch-notes/interfaces/dispatch-note.interface';
 import type { DispatchNoteAddressPayload } from '../../../../shared/components/dispatch-note-address-editor/dispatch-note-address-editor.service';
 import type { Observable } from 'rxjs';
 
@@ -95,6 +100,7 @@ import type { Observable } from 'rxjs';
     StopReleaseModalComponent,
     PlanillaCloseModalComponent,
     StopDetailModalComponent,
+    RouteSerialsComponent,
   ],
   template: `
     <div class="w-full min-h-screen">
@@ -472,6 +478,8 @@ import type { Observable } from 'rxjs';
         (refresh)="onStopDetailRefresh()"
       ></app-stop-detail-modal>
     }
+
+    <app-route-serials></app-route-serials>
   `,
   styles: [
     `
@@ -643,6 +651,7 @@ import type { Observable } from 'rxjs';
   ],
 })
 export class RutaActivaPageComponent {
+  private readonly serials = viewChild(RouteSerialsComponent);
   private readonly store = inject(ActiveRouteStore);
   private readonly repartosService = inject(RepartosService);
   private readonly toast = inject(ToastService);
@@ -1049,7 +1058,7 @@ export class RutaActivaPageComponent {
   }
 
   /** `draft` → inicia el recorrido (dispatch). Gateado por dirección de parada. */
-  startRoute(): void {
+  startRoute(item_serials?: ConfirmDispatchNoteItemSerialsDto[]): void {
     if (!this.ensureSelectedRouteLoaded()) return;
     const missing = this.stopsWithoutAddress();
     if (missing.length > 0) {
@@ -1060,7 +1069,7 @@ export class RutaActivaPageComponent {
     }
     this.actionLoading.set(true);
     this.repartosService
-      .dispatchRoute(this.store.selectedRouteId())
+      .dispatchRoute(this.store.selectedRouteId(), item_serials)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -1073,6 +1082,7 @@ export class RutaActivaPageComponent {
         },
         error: (e) => {
           this.actionLoading.set(false);
+          if (this.serials()?.ask(e?.original, (s) => this.startRoute(s))) return;
           this.toast.error(e?.message || 'No se pudo iniciar el recorrido');
         },
       });
@@ -1148,6 +1158,7 @@ export class RutaActivaPageComponent {
         },
         error: (e) => {
           this.actionLoading.set(false);
+          if (this.serials()?.ask(e?.original, (s) => this.onClose({ ...dto, item_serials: s }))) return;
           this.toast.error(e?.message || 'No se pudo cerrar la ruta');
         },
       });

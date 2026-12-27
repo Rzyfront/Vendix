@@ -41,7 +41,7 @@ import {
             <div class="flex justify-between text-sm">
               <span class="text-text-secondary">Proveedor</span>
               <span class="font-medium">{{
-                payableData.supplier?.name || '—'
+                payableData.supplier?.name || 'Sin proveedor registrado'
               }}</span>
             </div>
             <div class="flex justify-between text-sm">

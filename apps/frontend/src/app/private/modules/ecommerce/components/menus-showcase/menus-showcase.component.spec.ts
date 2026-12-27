@@ -386,6 +386,21 @@ describe('MenusShowcaseComponent · render con carga diferida (QUI-1291)', () =>
     expect(dishCards()).toBe(45);
   });
 
+  it('una foto horizontal pide un archivo más ancho: el marco cuadrado la recorta', async () => {
+    const menu = makeBigMenu(1, 1, 2);
+    [[1600, 900], [900, 900]].forEach(([width, height], i) =>
+      Object.assign(menu.sections[0].items[i].product!, {
+        image_url: 'data:image/gif;base64,R0lGODlhAQABAAAAACw=',
+        image_url_sizes: { base: 'https://img.invalid/img/a/', widths: [480, 800], width, height },
+      }),
+    );
+    await render([menu]);
+    const shown = [...fixture.nativeElement.querySelectorAll('.dish-image img')].map((img) =>
+      (img as HTMLElement).getAttribute('sizes'),
+    );
+    expect(shown.map((value) => value?.split(' ').pop())).toEqual(['534px', '300px']);
+  });
+
   // «Ver nuestras cartas» es sólido con el color de
   // la tienda (variante primary de app-button), nunca outline ni blanco.
   it('«Ver nuestras cartas» usa la variante sólida (primary) del botón', async () => {

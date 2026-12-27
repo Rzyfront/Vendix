@@ -20,13 +20,11 @@ import * as AuthActions from '../../../../core/store/auth/auth.actions';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { extractApiErrorMessage } from '../../../../core/utils/api-error-handler';
 import { passwordPolicyValidator } from '../../../../core/utils/password-policy';
-import {
-  ButtonComponent,
-  InputComponent,
-  CardComponent,
-  IconComponent,
-  PasswordRequirementsComponent,
-} from '../../../../shared/components';
+import { ButtonComponent } from '../../../../shared/components/button/button.component';
+import { InputComponent } from '../../../../shared/components/input/input.component';
+import { CardComponent } from '../../../../shared/components/card/card.component';
+import { IconComponent } from '../../../../shared/components/icon/icon.component';
+import { PasswordRequirementsComponent } from '../../../../shared/components/password-requirements/password-requirements.component';
 import { NavigationService } from '../../../../core/services/navigation.service';
 import { AppConfigService } from '../../../../core/services/app-config.service';
 import { ConfigFacade } from '../../../../core/store/config';

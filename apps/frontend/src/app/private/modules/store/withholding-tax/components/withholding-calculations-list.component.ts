@@ -31,6 +31,7 @@ import {
 import { ApiErrorService } from '../../../../../core/services/api-error.service';
 import { formatRatePercent } from '../utils/withholding-rate.util';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 /** Data source override so the organization screen reuses this list. */
 export type CalculationsLoader = (
@@ -78,6 +79,7 @@ const MONTH_LABELS = [
           </h2>
           <app-options-dropdown
             class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+            [adaptive]="true"
             [filters]="filterConfigs"
             [filterValues]="filterValues()"
             [isLoading]="loading()"
@@ -129,7 +131,7 @@ export class WithholdingCalculationsListComponent {
   readonly loading = signal(false);
   readonly loadError = signal<string | null>(null);
   readonly totalItems = signal(0);
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
 
   /** Empty / null value = no filter. */
   readonly filterValues = signal<FilterValues>({});

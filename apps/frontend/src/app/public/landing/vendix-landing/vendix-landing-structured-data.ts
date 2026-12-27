@@ -1,7 +1,8 @@
 import { InjectionToken } from '@angular/core';
 
-const VENDIX_ORIGIN = 'https://vendix.online';
-const ORGANIZATION_ID = `${VENDIX_ORIGIN}/#organization`;
+export const VENDIX_ORIGIN = 'https://vendix.online';
+/** Identidad de la organización: la misma en todo el sitio, sea cual sea el host. */
+export const VENDIX_ORGANIZATION_ID = `${VENDIX_ORIGIN}/#organization`;
 const WEBSITE_ID = `${VENDIX_ORIGIN}/#website`;
 const SOFTWARE_ID = `${VENDIX_ORIGIN}/#software`;
 
@@ -94,7 +95,7 @@ export function buildVendixStructuredData(
     url: `${VENDIX_ORIGIN}/`,
     description: VENDIX_DESCRIPTION,
     inLanguage: 'es-CO',
-    publisher: { '@id': ORGANIZATION_ID },
+    publisher: { '@id': VENDIX_ORGANIZATION_ID },
   };
 
   if (prices.length === 1) {
@@ -118,7 +119,7 @@ export function buildVendixStructuredData(
     '@graph': [
       {
         '@type': 'Organization',
-        '@id': ORGANIZATION_ID,
+        '@id': VENDIX_ORGANIZATION_ID,
         name: 'Vendix',
         legalName: VENDIX_LEGAL_NAME,
         description: VENDIX_ORGANIZATION_DESCRIPTION,
@@ -137,7 +138,7 @@ export function buildVendixStructuredData(
         url: `${VENDIX_ORIGIN}/`,
         name: 'Vendix',
         inLanguage: 'es-CO',
-        publisher: { '@id': ORGANIZATION_ID },
+        publisher: { '@id': VENDIX_ORGANIZATION_ID },
       },
       software,
     ],

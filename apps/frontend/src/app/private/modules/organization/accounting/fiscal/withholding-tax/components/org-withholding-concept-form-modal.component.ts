@@ -18,6 +18,7 @@ import { catchError, map, of, switchMap } from 'rxjs';
 import { startWith } from 'rxjs/operators';
 
 import {
+  AlertBannerComponent,
   ButtonComponent,
   InputComponent,
   ModalComponent,
@@ -31,6 +32,11 @@ import {
   OrgWithholdingConcept,
 } from '../interfaces/org-withholding.interface';
 import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
+import {
+  formatCivilDate,
+  formatFraction,
+  formatUvt,
+} from '../../../../../../../shared/official-fiscal/official-fiscal.model';
 import { cachedAccountMappingRead } from '../../../../../../../shared/utils/account-mapping-cache';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils/account-prefixes';
@@ -80,6 +86,7 @@ interface ConceptFormControls {
   standalone: true,
   imports: [
     ReactiveFormsModule,
+    AlertBannerComponent,
     ModalComponent,
     ButtonComponent,
     InputComponent,
@@ -98,6 +105,12 @@ interface ConceptFormControls {
     >
       <form [formGroup]="form" (ngSubmit)="onSubmit()">
         <div class="space-y-4 max-h-[70vh] overflow-y-auto px-1">
+          @if (concept()?.official; as official) {
+            <app-alert-banner variant="info" icon="landmark" heading="Sigue la tabla oficial">
+              Hoy aplica {{ officialSummary(official) }}. Los valores de abajo son los tuyos: rigen en
+              documentos anteriores al {{ officialSince() }} o si dejas de seguirla desde «Tabla oficial».
+            </app-alert-banner>
+          }
           <!-- Identification -->
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
             <app-input
@@ -330,6 +343,7 @@ export class OrgWithholdingConceptFormModalComponent {
     effect(() => {
       const concept = this.concept();
       const open = this.isOpen();
+      this.lockOfficialFields(!!concept?.official_code);
       if (concept) {
         this.patchForm(concept);
       } else if (open && !concept) {
@@ -366,6 +380,24 @@ export class OrgWithholdingConceptFormModalComponent {
       },
       { emitEvent: false },
     );
+  }
+
+  /** Lo que fija la tabla oficial no se edita aquí mientras el concepto la siga. */
+  private lockOfficialFields(locked: boolean): void {
+    for (const key of ['rate_pct', 'min_uvt_threshold', 'withholding_type', 'applies_to', 'supplier_type_filter'] as const) {
+      const control = this.form.controls[key];
+      if (locked) control.disable({ emitEvent: false });
+      else control.enable({ emitEvent: false });
+    }
+  }
+
+  officialSummary(official: NonNullable<OrgWithholdingConcept['official']>): string {
+    const base = official.min_uvt_threshold > 0 ? ` desde ${formatUvt(official.min_uvt_threshold)}` : '';
+    return `${formatFraction(official.rate)}${base} (${official.name})`;
+  }
+
+  officialSince(): string {
+    return formatCivilDate(this.concept()?.official_since);
   }
 
   getError(field: string): string {

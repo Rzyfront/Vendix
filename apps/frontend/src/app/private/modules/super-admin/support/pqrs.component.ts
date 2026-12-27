@@ -32,6 +32,7 @@ import type {
 } from '../../../../shared/components';
 import { pqrSenderOriginLabel } from './utils/pqr-origin.util';
 import { StickyHeaderTab } from '../../../../shared/components/sticky-header/sticky-header.component';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 /**
  * Super-admin global PQR list page (platform-wide compliance view).
@@ -312,7 +313,7 @@ export class SuperadminPqrsComponent {
   readonly loading = signal(false);
   readonly errorMsg = signal<string | null>(null);
   readonly page = signal(1);
-  readonly limit = 20;
+  readonly limit = initialPageSize(20);
   readonly total = signal(0);
   readonly totalPages = signal(1);
 

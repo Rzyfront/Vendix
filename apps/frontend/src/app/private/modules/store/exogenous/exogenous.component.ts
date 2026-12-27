@@ -29,6 +29,7 @@ import { downloadBlob } from '../../../../shared/utils/download-blob.util';
 import { ExogenousValidationPanelComponent } from './components/exogenous-validation-panel.component';
 import { ExogenousPreviewComponent } from './preview/exogenous-preview.component';
 import { ExogenousConfigEditorComponent } from './config/exogenous-config-editor.component';
+import { panelHour } from '../../../../shared/utils/panel-reading.util';
 
 /** C2 (Parte C): año válido de 4 dígitos o null. */
 export function parseExogenousYear(raw: string | null): number | null {
@@ -218,7 +219,7 @@ export class ExogenousComponent {
       key: 'generated_at',
       label: 'Generado',
       priority: 3,
-      transform: (val: any) => (val ? new Date(val).toLocaleString() : '-'),
+      transform: (val: any) => (val ? new Date(val).toLocaleString(undefined, panelHour()) : '-'),
     },
   ];
 
@@ -248,7 +249,7 @@ export class ExogenousComponent {
         key: 'generated_at',
         label: 'Generado',
         icon: 'calendar',
-        transform: (val: any) => (val ? new Date(val).toLocaleString() : '-'),
+        transform: (val: any) => (val ? new Date(val).toLocaleString(undefined, panelHour()) : '-'),
       },
     ],
     footerKey: 'total_amount',

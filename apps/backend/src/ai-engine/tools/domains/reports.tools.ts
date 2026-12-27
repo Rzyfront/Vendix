@@ -4,6 +4,7 @@ import { RegisteredTool } from '../interfaces/tool.interface';
 import { S3Service } from '../../../common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { internalApiBase, internalAuthHeaders } from '../bridge/internal-http';
+import { httpErrorMessage, toolErrorMessage } from '../tool-error-guide';
 
 export interface ReportToolDeps {
   s3: S3Service;
@@ -90,14 +91,14 @@ export function createReportTools({ s3 }: ReportToolDeps): RegisteredTool[] {
       domain: 'reports',
       readOnly: true,
       description:
-        'Genera un reporte en Excel y devuelve un enlace de descarga para que la persona lo abra. Es el mismo reporte del módulo de Reportes, con las mismas columnas y totales, así que no lo rearmes tú ni resumas cifras a mano cuando lo que piden es el archivo. Reportes disponibles: ventas, productos, rendimiento_productos, rentabilidad_productos, inventario, movimientos_inventario, clientes, carritos_abandonados, compras, reseñas, financiero, impuestos, cierres_caja. Si la persona pide un rango ("agosto", "el último trimestre"), traduce las fechas tú y pásalas explícitas. El enlace vence en 15 minutos: dilo al entregarlo.',
+        'Genera un reporte en Excel y devuelve un enlace de descarga, el mismo del módulo de Reportes. Úsala para «pásame el Excel de las ventas de agosto». No la uses para conversar sobre cifras (analyze_report) ni para reportes contables, de nómina u otros que no estén en la lista (export_report). Requiere la sesión activa de la persona. Devuelve el nombre del archivo, el tamaño y el enlace, que vence en 15 minutos: dilo al entregarlo, y no rearmes ni resumas sus cifras a mano. Reportes: ventas, productos, rendimiento_productos, rentabilidad_productos, inventario, movimientos_inventario, clientes, carritos_abandonados, compras, reseñas, financiero, impuestos, cierres_caja. Si pide un rango («agosto», «el último trimestre»), traduce tú las fechas. Ejemplo: report="ventas", date_from="2026-08-01", date_to="2026-08-31".',
       parameters: {
         type: 'object',
         properties: {
           report: {
             type: 'string',
             enum: Object.keys(REPORTS),
-            description: 'Qué reporte se quiere.',
+            description: 'Qué reporte quiere la persona.',
           },
           date_from: {
             type: 'string',
@@ -124,6 +125,7 @@ export function createReportTools({ s3 }: ReportToolDeps): RegisteredTool[] {
           return JSON.stringify({
             error:
               'No hay credencial del usuario en este contexto, así que no puedo generar el reporte en su nombre.',
+            next_step: 'Pide a la persona que lo descargue desde el módulo de Reportes.',
           });
         }
 
@@ -146,10 +148,12 @@ export function createReportTools({ s3 }: ReportToolDeps): RegisteredTool[] {
           });
 
           if (!response.ok) {
-            const detail = await response.text();
+            const reason = httpErrorMessage(
+              response.status,
+              await response.text(),
+            );
             return JSON.stringify({
-              error: `El reporte de ${target.label} devolvió ${response.status}.`,
-              detail: detail.slice(0, 400),
+              error: `No se pudo generar el reporte de ${target.label}: ${reason}`,
               note:
                 response.status === 403
                   ? 'La persona no tiene permiso para ver ese reporte. Explícaselo en vez de reintentar.'
@@ -199,7 +203,8 @@ export function createReportTools({ s3 }: ReportToolDeps): RegisteredTool[] {
             `get_report(${args.report}) failed: ${error?.message}`,
           );
           return JSON.stringify({
-            error: `No pude generar el reporte de ${target.label}: ${error?.message ?? 'error interno'}.`,
+            error: `No pude generar el reporte de ${target.label}: ${toolErrorMessage(error)}`,
+            next_step: 'La persona puede descargarlo desde el módulo de Reportes.',
           });
         }
       },

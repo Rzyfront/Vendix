@@ -11,7 +11,6 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ReactiveFormsModule, FormGroup, FormControl } from '@angular/forms';
 import {
-  AlertBannerComponent,
   BadgeComponent,
   ExpandableCardComponent,
   IconComponent,
@@ -52,8 +51,7 @@ const EXAMPLE_STOPS = 12;
     ReactiveFormsModule,
     InputComponent,
     SelectorComponent,
-    AlertBannerComponent,
-    BadgeComponent,
+      BadgeComponent,
     ExpandableCardComponent,
     IconComponent,
   ],

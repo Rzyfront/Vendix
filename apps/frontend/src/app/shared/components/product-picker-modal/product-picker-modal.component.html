@@ -69,7 +69,8 @@
             >
               @if (product.imageUrl && !hasImageFailed(product.id)) {
                 <img
-                  [src]="product.imageUrl"
+                  [appImage]="product.imageUrl"
+                  display="112px"
                   [alt]="product.name"
                   (error)="onImageError(product.id)"
                   class="w-full h-full object-cover"

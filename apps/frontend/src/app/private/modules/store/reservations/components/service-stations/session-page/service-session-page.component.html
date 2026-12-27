@@ -579,6 +579,7 @@
       [manualPaymentPending]="payHasPartial()"
       [remainingBalance]="payBalance()"
       [heldDeposit]="payHeldDeposit()"
+      [allowTip]="!rentalPayOrder()"
       [paidLines]="payPaidLines()"
       [isProcessing]="paying()"
       [paymentError]="payError()"

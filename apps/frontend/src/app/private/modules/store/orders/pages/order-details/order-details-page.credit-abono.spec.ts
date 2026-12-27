@@ -199,4 +199,141 @@ describe('OrderDetailsPageComponent — abono a crédito con varios métodos', (
       expect(self.discardingPaymentId()).toBeNull();
     });
   });
+
+  it('QUI-1360: dice qué se hizo con lo que el cliente pagó de más', () => {
+    const self = page(of({}));
+    const text = (done: object) => self.surplusResolutionText({ amount: 20000, at: '', ...done });
+    expect(text({ kind: 'returned', method: 'cash' })).toBe(
+      '$20000 de este pago se le devolvieron al cliente en efectivo.',
+    );
+    expect(text({ kind: 'returned', method: 'bank_transfer', reference: 'T-1' })).toBe(
+      '$20000 de este pago se le devolvieron al cliente por transferencia (ref. T-1).',
+    );
+    expect(text({ kind: 'applied', order_id: 2, order_number: 'CR-2' })).toBe(
+      '$20000 de este pago se abonaron a la venta CR-2.',
+    );
+    expect(text({ kind: 'applied', order_id: 5 })).toBe(
+      '$20000 de este pago se abonaron después a esta venta.',
+    );
+  });
+});
+
+describe('OrderDetailsPageComponent — «Registrar Pago» con un solo método', () => {
+  const pay = (response$: any, extra: Record<string, unknown> = {}) => {
+    const self = Object.create(OrderDetailsPageComponent.prototype) as any;
+    Object.assign(self, {
+      orderId: '5',
+      destroyRef: { onDestroy: () => () => undefined },
+      order: signal<any>({ id: 5 }),
+      isCreditOrder: signal(false),
+      isManualPayPending: signal(false),
+      isProcessingAction: signal(false),
+      showPayModal: signal(true),
+      payModalError: signal<unknown>(null),
+      settingsFacade: { tipPolicy: signal({ manualEnabled: false }) },
+      currencyService: { format: (n: number) => `$${n}` },
+      toastService: jasmine.createSpyObj('toast', ['success', 'error']),
+      loadData: jasmine.createSpy('loadData'),
+      maybeOfferCloseTableAfterPayment: jasmine.createSpy('cerrarMesa'),
+      ordersService: { flowPayOrder: jasmine.createSpy('flowPayOrder').and.returnValue(response$) },
+    });
+    self.onPaymentSubmitted({
+      storePaymentMethodId: 9,
+      methodType: 'cash_on_delivery',
+      mode: 'contado',
+      amount: 595,
+      ...extra,
+    });
+    return self;
+  };
+  const rejection = () =>
+    throwError(() =>
+      Object.assign(new Error('x'), {
+        errorCode: 'PAY_MULTI_TENDER_METHOD_NOT_ALLOWED',
+        cause: {
+          status: 400,
+          error: {
+            error_code: 'PAY_MULTI_TENDER_METHOD_NOT_ALLOWED',
+            message: 'Este método no sirve para registrar este cobro.',
+          },
+        },
+      }),
+    );
+
+  it('mientras un cobro está en curso no envía otro', () => {
+    const self = pay(of({}));
+    self.ordersService.flowPayOrder.calls.reset();
+    self.isProcessingAction.set(true);
+    self.onPaymentSubmitted({ storePaymentMethodId: 1, methodType: 'cash', mode: 'contado', amount: 595 });
+    expect(self.ordersService.flowPayOrder).not.toHaveBeenCalled();
+  });
+
+  it('un cobro parcial sin respuesta se reintenta con la misma clave; otro monto lleva otra', () => {
+    const self = pay(of({}));
+    self.isManualPayPending.set(true);
+    self.remainingBalance = signal(600);
+    const flow = self.ordersService.flowPayOrder;
+    flow.calls.reset();
+    flow.and.returnValue(throwError(() => new Error('sin respuesta')));
+    const partial = { storePaymentMethodId: 1, methodType: 'cash', mode: 'contado', amount: 200 };
+    self.onPaymentSubmitted(partial);
+    self.onPaymentSubmitted(partial);
+    self.onPaymentSubmitted({ ...partial, amount: 300 });
+    const keys = flow.calls.allArgs().map((args: any[]) => args[1].idempotency_key);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
+  it('si el saldo ya bajó, el mismo monto es otro cobro y lleva otra clave', () => {
+    const self = pay(of({}));
+    self.isManualPayPending.set(true);
+    self.remainingBalance = signal(400);
+    const flow = self.ordersService.flowPayOrder;
+    flow.calls.reset();
+    flow.and.returnValue(throwError(() => new Error('sin respuesta')));
+    const half = { storePaymentMethodId: 1, methodType: 'cash', mode: 'contado', amount: 200 };
+    self.onPaymentSubmitted(half);
+    self.remainingBalance.set(200);
+    self.onPaymentSubmitted(half);
+    const keys = flow.calls.allArgs().map((args: any[]) => args[1].idempotency_key);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it('la propina de «Registrar Pago» viaja aparte y dentro del monto cobrado', () => {
+    const self = pay(of({}));
+    self.isManualPayPending.set(true);
+    self.remainingBalance = signal(50000);
+    self.settingsFacade = { tipPolicy: signal({ manualEnabled: true, suggested: null }) };
+    self.onPaymentSubmitted({
+      storePaymentMethodId: 1, methodType: 'cash', mode: 'contado',
+      amount: 55000, tip: 5000, tipType: 'fixed', tipValue: 5000, amountReceived: 55000,
+    });
+    expect(self.ordersService.flowPayOrder.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ amount: 55000, tip_amount: 5000, amount_received: 55000 }),
+    );
+  });
+
+  it('contra entrega no se anuncia como plata recibida', () => {
+    const self = pay(of({ order: {}, payment: {}, payment_recorded: false }));
+    expect(self.toastService.success).toHaveBeenCalledOnceWith('Queda por cobrar al entregar');
+    expect(self.maybeOfferCloseTableAfterPayment).not.toHaveBeenCalled();
+    expect(self.showPayModal()).toBeFalse();
+    expect(self.loadData).toHaveBeenCalled();
+  });
+
+  it('un cobro real se anuncia como siempre', () => {
+    const self = pay(of({ order: {}, payment: {} }));
+    expect(self.toastService.success).toHaveBeenCalledOnceWith('Pago registrado exitosamente');
+    expect(self.maybeOfferCloseTableAfterPayment).toHaveBeenCalled();
+  });
+
+  it('el rechazo solo habla de varios métodos si se eligieron varios', () => {
+    expect(pay(rejection()).toastService.error.calls.mostRecent().args[0]).not.toMatch(/varios/i);
+    const legs = [
+      { storePaymentMethodId: 1, methodType: 'cash', amount: 95 },
+      { storePaymentMethodId: 9, methodType: 'cash_on_delivery', amount: 500 },
+    ];
+    expect(pay(rejection(), { legs }).toastService.error.calls.mostRecent().args[0]).toMatch(/varios/i);
+  });
 });

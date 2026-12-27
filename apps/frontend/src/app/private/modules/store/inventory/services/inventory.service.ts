@@ -1,10 +1,16 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, catchError, throwError } from 'rxjs';
+import { Observable, catchError, from, switchMap, throwError } from 'rxjs';
 import { tap, shareReplay } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { registerStoreSwitchReset } from '../../../../../core/utils/store-scoped-cache';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
+import { DialogService } from '../../../../../shared/components/dialog/dialog.service';
+import {
+  buildInventoryControlPrompt,
+  readInventoryControlOff,
+  withInventoryControlEnabled,
+} from '../utils/inventory-control-prompt';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import {
   InventoryLocation,
@@ -53,6 +59,7 @@ export class InventoryService {
   private readonly base_url = `${environment.apiUrl}/store/inventory`;
   private readonly CACHE_TTL = 30000; // 30 segundos
   private readonly authFacade = inject(AuthFacade);
+  private readonly dialogService = inject(DialogService);
 
   constructor(private http: HttpClient) {}
 
@@ -177,21 +184,47 @@ export class InventoryService {
   batchCreateAdjustments(
     dto: BatchCreateAdjustmentsRequest,
   ): Observable<ApiResponse<InventoryAdjustment[]>> {
-    return this.http
-      .post<
-        ApiResponse<InventoryAdjustment[]>
-      >(`${this.base_url}/adjustments/batch`, dto)
-      .pipe(catchError(this.handleError));
+    return this.postAdjustmentBatch('batch', dto);
   }
 
   batchCreateAndComplete(
     dto: BatchCreateAdjustmentsRequest,
   ): Observable<ApiResponse<InventoryAdjustment[]>> {
-    return this.http
-      .post<
-        ApiResponse<InventoryAdjustment[]>
-      >(`${this.base_url}/adjustments/batch-complete`, dto)
-      .pipe(catchError(this.handleError));
+    return this.postAdjustmentBatch('batch-complete', dto);
+  }
+
+  /**
+   * Si algún producto tiene apagado el control de inventario, el backend no
+   * aplica nada y dice cuáles son. Aquí se pregunta una sola vez y se reenvía
+   * el mismo lote encendiéndolos: así avisan igual el ajuste manual, la ficha
+   * del producto y el conteo escaneado.
+   */
+  private postAdjustmentBatch(
+    path: 'batch' | 'batch-complete',
+    dto: BatchCreateAdjustmentsRequest,
+  ): Observable<ApiResponse<InventoryAdjustment[]>> {
+    const post = (body: BatchCreateAdjustmentsRequest) =>
+      this.http.post<ApiResponse<InventoryAdjustment[]>>(
+        `${this.base_url}/adjustments/${path}`,
+        body,
+      );
+    return post(dto).pipe(
+      catchError((error: unknown) => {
+        const off = readInventoryControlOff(error);
+        if (!off.length) return this.handleError(error);
+        const prompt = buildInventoryControlPrompt(off);
+        if ('blocked' in prompt) return throwError(() => prompt.blocked);
+        return from(this.dialogService.confirm(prompt.confirm)).pipe(
+          switchMap((accepted) =>
+            accepted
+              ? post(withInventoryControlEnabled(dto, off)).pipe(
+                  catchError((retryError) => this.handleError(retryError)),
+                )
+              : throwError(() => prompt.declined),
+          ),
+        );
+      }),
+    );
   }
 
   getAdjustmentSummary(

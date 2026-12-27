@@ -203,6 +203,9 @@ export class QuickStatusModalComponent {
   /** Status the operator picked from the selector. */
   readonly selectedStatus = signal<TableStatus | null>(null);
 
+  /** Cada relectura de la cuenta trae otro objeto: la misma mesa no reinicia. */
+  private readonly tableId = computed(() => this.table()?.id ?? null);
+
   readonly currentStatus = computed<TableStatus | null>(() => {
     const t = this.table();
     if (!t) return null;
@@ -258,7 +261,7 @@ export class QuickStatusModalComponent {
     // Sync the selection whenever the modal target table or open state changes (also
     // covers open/close cycles that swap from a different table).
     effect(() => {
-      this.table();
+      this.tableId();
       this.isOpen();
       this.selectedStatus.set(null);
     });

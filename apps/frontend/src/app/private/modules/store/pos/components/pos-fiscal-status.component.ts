@@ -9,7 +9,6 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subscription } from 'rxjs';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
@@ -19,6 +18,7 @@ import {
   PosFiscalState,
   PosFiscalStatus,
 } from '../services/pos-fiscal.service';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 /**
  * Indicador fiscal del POS. **No es un modal y nunca lo será.**
@@ -38,7 +38,7 @@ import {
 @Component({
   selector: 'app-pos-fiscal-status',
   standalone: true,
-  imports: [IconComponent, DatePipe],
+  imports: [PanelDatePipe, IconComponent],
   template: `
     @if (visible()) {
       <div
@@ -82,7 +82,7 @@ import {
 
             @if (state() === 'contingency' && deadline()) {
               <p class="text-xs mt-1 leading-snug" [class]="messageClass()">
-                Transmitir antes de {{ deadline() | date: 'short' }}.
+                Transmitir antes de {{ deadline() | panelDate: 'short' }}.
               </p>
             }
 

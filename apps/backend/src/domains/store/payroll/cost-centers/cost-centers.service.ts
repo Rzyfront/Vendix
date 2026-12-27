@@ -7,6 +7,7 @@ import {
   COST_CENTER_KIND_LABELS,
   COST_CENTER_KIND_PUC,
   CostCenterKind,
+  DEFAULT_COST_CENTERS,
   ensureDefaultCostCenters,
   normalizeCostCenterCode,
 } from './cost-center.shared';
@@ -71,10 +72,25 @@ export class CostCentersService {
     };
   }
 
-  /** Centros de la tienda con su grupo PUC y empleados activos. */
-  async findAll(options: { include_inactive?: boolean } = {}): Promise<CostCenterView[]> {
+  /**
+   * Centros de la tienda con su grupo PUC y empleados activos. Una tienda sin
+   * centros recibe los tres por defecto; con `read_only` se responden igual
+   * pero sin guardarlos (`id` 0), porque una consulta no debe escribir.
+   */
+  async findAll(
+    options: { include_inactive?: boolean; read_only?: boolean } = {},
+  ): Promise<CostCenterView[]> {
     const ctx = this.context();
-    await ensureDefaultCostCenters(this.prisma as any, ctx.organization_id, ctx.store_id);
+    if (options.read_only) {
+      const any_center = await this.prisma.cost_centers.findFirst({ select: { id: true } });
+      if (!any_center) {
+        return [...DEFAULT_COST_CENTERS]
+          .sort((a, b) => a.code.localeCompare(b.code))
+          .map((c) => this.view({ id: 0, ...c, is_active: true }, 0));
+      }
+    } else {
+      await ensureDefaultCostCenters(this.prisma as any, ctx.organization_id, ctx.store_id);
+    }
     const centers = await this.prisma.cost_centers.findMany({
       where: options.include_inactive ? {} : { is_active: true },
       orderBy: [{ is_active: 'desc' }, { code: 'asc' }],

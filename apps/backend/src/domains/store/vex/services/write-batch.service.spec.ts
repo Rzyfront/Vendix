@@ -163,6 +163,30 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       ]);
     });
 
+    it('previews three steps at a time and keeps their order', async () => {
+      let active = 0;
+      let peak = 0;
+      const previewForConsent = jest.fn(async (_name: string, args: any) => {
+        peak = Math.max(peak, ++active);
+        for (let i = 0; i < 4 - (args.customer_id % 4); i++)
+          await new Promise((resolve) => setImmediate(resolve));
+        active--;
+        return {
+          preview: { status: 'ok', target: `c${args.customer_id}`, changes: [], domain: 'x' },
+        };
+      });
+      const h = build(threeTools(), { previewForConsent });
+      const steps = Array.from({ length: 8 }, (_, i) => ({
+        tool: 'tag_customer',
+        arguments: { customer_id: i },
+        label: `Etiquetar ${i}`,
+      }));
+      await run(() => h.service.propose({ conversationId: 9, goal: 'x', steps }));
+      expect(peak).toBe(3);
+      const saved = h.createMany.mock.calls[0][0].data[0].steps;
+      expect(saved.map((s: any) => s.arguments.customer_id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    });
+
     it('splits 26 steps into 25 + 1 parts sharing one group_id', async () => {
       const h = build(threeTools());
       const steps = Array.from({ length: 26 }, (_, i) => ({
@@ -214,8 +238,8 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       expect(res.explanation).toContain('paso 2: Ajustar');
       expect(h.createMany).not.toHaveBeenCalled();
       expect(h.blocks.create).not.toHaveBeenCalled();
-      // Step 1 was previewed; step 3 never was (the loop stops at the first refusal).
-      expect(h.previewForConsent).toHaveBeenCalledTimes(1);
+      // Its neighbours may be previewed beside it; the denied step never is.
+      expect(h.previewForConsent.mock.calls.map(([tool]) => tool)).not.toContain('adjust_stock');
       expect(h.previewForConsent).toHaveBeenCalledWith('update_product_price', { product_id: 1 });
     });
 
@@ -262,6 +286,64 @@ describe('WriteBatchService (T34 · propose / read)', () => {
         expect(h.createMany).not.toHaveBeenCalled();
         expect(h.previewForConsent).not.toHaveBeenCalled();
       }
+    });
+
+    it('T37.5 · impuestos de varios productos en un lote: solo con permiso de aprobarlos', async () => {
+      const edit = (id: number, body: object, path = `store/products/${id}`) => ({
+        tool: 'write_endpoint',
+        arguments: { method: 'PATCH', path, body },
+        label: `Producto ${id}`,
+      });
+      const propose = async (steps: any[], permissions: string[]) => {
+        const h = build({ write_endpoint: writeTool() });
+        const res: any = await run(
+          () => h.service.propose({ conversationId: 1, goal: 'g', steps }),
+          { roles: ['admin'], permissions },
+        );
+        return { res, saved: h.createMany.mock.calls.length };
+      };
+      const admin = ['store:products:update', 'store:products:bulk_update'];
+      const taxes = [
+        edit(1, { tax_category_ids: [4] }),
+        edit(2, { tax_category_ids: [] }, '/api/store/products/2/'),
+      ];
+
+      const denied = await propose(taxes, admin);
+      expect(denied.res).toMatchObject({ refused: true, reason: 'permission_denied', step_order: 1 });
+      expect(denied.res.explanation).toContain('Solo el dueño o el contador');
+      expect(denied.saved).toBe(0);
+      expect((await propose([edit(1, { name: 'A' }), taxes[1]], admin)).res).toMatchObject({
+        refused: true,
+        step_order: 2,
+      });
+
+      // La marca «excluido de IVA» y la categoría fiscal también son impuestos.
+      for (const body of [{ iva_excluded: true }, { fiscal_category_code: 'LAPICES' }]) {
+        const steps = [edit(1, body), edit(2, body)];
+        const flags = await propose(steps, admin);
+        expect(flags.res).toMatchObject({ refused: true, reason: 'permission_denied', step_order: 1 });
+        expect(flags.saved).toBe(0);
+        expect((await propose(steps, [...admin, 'store:products:taxes:approve'])).saved).toBe(1);
+        expect((await propose([steps[0]], admin)).saved).toBe(1);
+      }
+
+      expect((await propose(taxes, [...admin, 'store:products:taxes:approve'])).saved).toBe(1);
+
+      // Un tipo de habitación guarda el impuesto en su producto «Noche».
+      const room = (id: number, body: object) =>
+        edit(id, body, `store/hospitality/unit-types/${id}`);
+      const hotel = ['store:products:update', 'store:lodging:inventory:write'];
+      const rooms = [room(1, { tax_category_ids: [4] }), room(2, { tax_category_ids: [4] })];
+      const blocked = await propose(rooms, hotel);
+      expect(blocked.res).toMatchObject({ refused: true, reason: 'permission_denied', step_order: 1 });
+      expect(blocked.res.explanation).toContain('Solo el dueño o el contador');
+      expect(blocked.saved).toBe(0);
+      expect((await propose(rooms, [...hotel, 'store:products:taxes:approve'])).saved).toBe(1);
+      expect((await propose([rooms[0]], hotel)).saved).toBe(1);
+      expect((await propose([room(1, { name: 'A' }), room(2, { name: 'B' })], hotel)).saved).toBe(1);
+      // Un producto suelto y los lotes sin impuestos, como hoy.
+      expect((await propose([taxes[0]], admin)).saved).toBe(1);
+      expect((await propose([edit(1, { name: 'A' }), edit(2, { name: 'B' })], admin)).saved).toBe(1);
     });
 
     describe('FV0 · Q21/DT-54: fiscal or accounting writes Vex cannot undo', () => {
@@ -442,6 +524,28 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       expect(h.createMany).not.toHaveBeenCalled();
     });
 
+    it('varias listas no suman más de 100 elementos en una sola aprobación', async () => {
+      const listOf = (count: number) =>
+        jest.fn(async () => ({
+          preview: { status: 'ok', target: 'lista', changes: [], affectedRecords: count },
+        }));
+      const steps = [1, 2].map((n) => ({ tool: 't', arguments: { items: [] }, label: `Grupo ${n}` }));
+      const over = build({ t: writeTool() }, { previewForConsent: listOf(60) });
+      const refused: any = await run(() =>
+        over.service.propose({ conversationId: 1, goal: 'g', steps }),
+      );
+      expect(refused).toMatchObject({ refused: true, reason: 'too_many_records' });
+      expect(refused.explanation).toContain('suman 120');
+      expect(over.createMany).not.toHaveBeenCalled();
+
+      const fits = build({ t: writeTool() }, { previewForConsent: listOf(50) });
+      const accepted: any = await run(() =>
+        fits.service.propose({ conversationId: 1, goal: 'g', steps }),
+      );
+      expect(accepted.refused).toBeUndefined();
+      expect(fits.createMany.mock.calls[0][0].data[0].affected_records).toBe(100);
+    });
+
     it('accepts exactly 500 affected records', async () => {
       const h = build({ t: writeTool() });
       const res: any = await run(() =>
@@ -534,6 +638,9 @@ describe('WriteBatchService (T34 · propose / read)', () => {
       expect(estimateAffectedRecords({})).toBe(1);
       expect(estimateAffectedRecords({ product_ids: [1, 2, 3], ids: [1] })).toBe(3);
       expect(estimateAffectedRecords({ tags: [1, 2, 3, 4] })).toBe(1);
+      expect(
+        estimateAffectedRecords({ items: [{ product_id: 1 }, { product_id: 2 }] }),
+      ).toBe(2);
     });
   });
 

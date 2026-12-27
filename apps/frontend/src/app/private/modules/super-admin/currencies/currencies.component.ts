@@ -35,6 +35,7 @@ import {
   ReactiveFormsModule,
   FormBuilder,
   FormGroup} from '@angular/forms';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-currencies',
@@ -74,7 +75,7 @@ export class CurrenciesComponent implements OnInit {
   isSubmitting = signal<boolean>(false);
 
   // Pagination
-  pagination = { page: 1, limit: 10, total: 0, totalPages: 0 };
+  pagination = { page: 1, limit: initialPageSize(10), total: 0, totalPages: 0 };
 // Form for filters
   filterForm: FormGroup = this.fb.group({
     search: [''],

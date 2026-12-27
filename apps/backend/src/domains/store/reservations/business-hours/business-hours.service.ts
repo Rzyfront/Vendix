@@ -1,4 +1,6 @@
 import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
+import { lockStoreSettings } from '../../../../common/utils/store-settings-lock.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { UpsertBusinessHoursDto } from './dto';
 import {
@@ -220,9 +222,26 @@ export class BusinessHoursService {
 
     const nextPos = { ...pos, business_hours: hours, schedule_mode: custom ? 'custom' : (pos.schedule_mode ?? 'continuous') };
     if (row) {
-      await this.prisma.store_settings.update({
-        where: { store_id: storeId },
-        data: { settings: { ...(settings ?? {}), pos: nextPos } as any, updated_at: new Date() },
+      await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        // Only the hours change, over what the other screens have saved by now.
+        await lockStoreSettings(tx, storeId);
+        const fresh = await tx.store_settings.findUnique({
+          where: { store_id: storeId },
+          select: { settings: true },
+        });
+        const stored: unknown = fresh?.settings;
+        const current = (isRecord(stored) ? stored : {}) as Record<string, any>;
+        const { business_hours, schedule_mode } = nextPos;
+        await tx.store_settings.update({
+          where: { store_id: storeId },
+          data: {
+            settings: {
+              ...current,
+              pos: { ...(isRecord(current.pos) ? current.pos : {}), business_hours, schedule_mode },
+            } as any,
+            updated_at: new Date(),
+          },
+        });
       });
     } else {
       const defaults = getPersistableDefaultStoreSettings() as unknown as Record<string, any>;

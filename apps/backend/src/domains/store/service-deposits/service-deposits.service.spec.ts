@@ -1196,3 +1196,18 @@ describe('ServiceDepositsService · estaciones anticipos review fixes', () => {
     expect(rows.filter((r) => r.kind === 'received')).toHaveLength(2);
   });
 });
+
+it('QUI-1397: al recalcular los pagos de la orden, lo devuelto que el cliente sigue debiendo no se pierde', async () => {
+  const { service, order, tx } = build({ orderGrand: 100000, walletBalance: 400000 });
+  Object.assign(order, {
+    payments: [{ id: 1, amount: new Prisma.Decimal(100000), withheld_amount: 0, state: 'partially_refunded' }],
+    refunds: [{
+      state: 'completed', amount: 20000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0,
+      order_effect: 'owed', order_discount_amount: null, refund_items: [],
+    }],
+  });
+  await (service as any).syncOrderPaidInTx(tx, 500);
+  expect(tx.orders.update).toHaveBeenCalledWith(expect.objectContaining({
+    data: expect.objectContaining({ total_paid: 80000, remaining_balance: 20000 }),
+  }));
+});

@@ -287,6 +287,19 @@ describe('PullToRefreshDirective — scroll ownership y cancelación', () => {
     expect(refreshed).toHaveBeenCalledTimes(1);
   });
 
+  it('una zona marcada con data-no-pull-refresh se queda con el gesto; al lado sigue igual', () => {
+    const zone = child('visible');
+    zone.setAttribute('data-no-pull-refresh', '');
+    const inner = child('visible', 0, zone);
+    for (const target of [zone, inner]) {
+      expect(pull(target).defaultPrevented).toBeFalse();
+    }
+    expect(refreshed).not.toHaveBeenCalled();
+    expect(badge()).toBeNull();
+    expect(pull(child('visible')).defaultPrevented).toBeTrue();
+    expect(refreshed).toHaveBeenCalledTimes(1);
+  });
+
   it('composedPath conserva el scroller interno aunque target esté retargeteado al host', () => {
     const nested = child('auto', 250);
     touch('touchstart', host, 100, 1, [nested, document, host, window]);

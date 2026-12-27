@@ -11,6 +11,17 @@ import {
   StandardPrintItem,
 } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
+import { stripBookingMarker } from '../../../../common/utils/booking-note-marker.util';
+import { printedVariantAttributes } from '../lib/printed-variant-attributes';
+import { formatTicketLineAddOns } from './pos-sale-ticket.provider';
+import {
+  formatTicketDispatchPackage,
+  formatTicketLineQuantity,
+  formatTicketPortionQuantity,
+  hasPartialCountUnit,
+  withCurrentSaleUnit,
+  type UnitCatalog,
+} from './ticket-line-quantity.util';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -69,7 +80,22 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     const order = await this.prisma.orders.findFirst({
       where: { id, store_id: storeId },
       include: {
-        order_items: true,
+        order_items: {
+          // Lo cancelado no se entrega (contrato de `order_items.cancelled_at`).
+          where: { cancelled_at: null },
+          include: {
+            // Unidad de lo que se pesa y contenido de la caja (mismos datos que el recibo).
+            products: {
+              select: { stock_uom: { select: { code: true, dimension: true } } },
+            },
+            // Mesas y cotizaciones no copian la variante a la línea.
+            product_variants: { select: { name: true, attributes: true } },
+            order_item_options: {
+              select: { option_name: true, note: true },
+              orderBy: { id: 'asc' },
+            },
+          },
+        },
         users: true,
         addresses_orders_shipping_address_idToaddresses: true,
         stores: {
@@ -115,7 +141,24 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     const signedLogoUrl = await signStoreLogoUrl(this.s3Service, order.stores?.logo_url, this.logger);
     // B17 — fecha/hora del documento en la zona de la tienda, no la del contenedor.
     const tz = await resolveStoreTimezone(this.prisma, storeId);
-    return this.mapOrderToDispatchTicket(order, signedLogoUrl, tz);
+    const units = await this.loadUnits(order.order_items);
+    return this.mapOrderToDispatchTicket(order, signedLogoUrl, tz, units);
+  }
+
+  /** Catálogo global de unidades; solo se lee si alguna línea anotó la suya. */
+  private async loadUnits(
+    lines: ReadonlyArray<{ sale_unit_code_snapshot?: string | null }> = [],
+  ): Promise<UnitCatalog> {
+    if (!lines.some((line) => line.sale_unit_code_snapshot)) return new Map();
+    const rows = await this.prisma.units_of_measure.findMany({
+      select: { code: true, factor_to_base: true, dimension: true },
+    });
+    return new Map(
+      rows.map((unit) => [
+        unit.code.toLowerCase(),
+        { factor: Number(unit.factor_to_base), isCount: unit.dimension === 'count' },
+      ]),
+    );
   }
 
   async getSampleData(_storeId?: number): Promise<StandardPrintDataModel> {
@@ -161,6 +204,9 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           index: 1,
           product_name: 'Producto A — Camiseta Polo Azul',
           variant_sku: 'SKU-001',
+          variant_attributes: 'Talla: M',
+          addons: [{ name: 'Estampado', note: 'en la espalda' }],
+          notes: 'Empacar para regalo',
           quantity: 2,
           dispatched_qty: 0,
           unit_price: 0,
@@ -190,6 +236,31 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
           total_price: 0,
           total_price_formatted: '',
         },
+        {
+          index: 4,
+          product_name: 'Producto D — Gaseosa',
+          variant_sku: 'SKU-004',
+          package_label: '2 cajas ×6 (12 unidades)',
+          quantity: 2,
+          dispatched_qty: 2,
+          unit_price: 0,
+          unit_price_formatted: '',
+          total_price: 0,
+          total_price_formatted: '',
+        },
+        {
+          index: 5,
+          product_name: 'Producto E — Queso',
+          variant_sku: 'SKU-005',
+          quantity: 750,
+          quantity_formatted: '750 g',
+          dispatched_qty: 750,
+          dispatched_qty_formatted: '750 g',
+          unit_price: 0,
+          unit_price_formatted: '',
+          total_price: 0,
+          total_price_formatted: '',
+        },
       ],
       taxes: [],
       totals: {
@@ -212,7 +283,13 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
         // `items[].dispatched_qty` — los campos reales del StandardPrintItem
         // que el propio sample ya rellena. Mantener los mapas en paralelo era
         // dos copias de la misma verdad que se desincronizan fácil.
-        ordered_qty_by_sku: { 'SKU-001': 2, 'SKU-002': 1, 'SKU-003': 3 },
+        ordered_qty_by_sku: {
+          'SKU-001': 2,
+          'SKU-002': 1,
+          'SKU-003': 3,
+          'SKU-004': 2,
+          'SKU-005': 750,
+        },
         // QUI-1022 — transportador de ejemplo para la vista previa del editor.
         courier_name: 'Carlos Gómez',
         driver_name: 'Carlos Gómez',
@@ -231,6 +308,11 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
       { token: '{{items[].product_name}}', path: 'items[].product_name', description: 'Nombre del producto despachado', example: 'Camiseta Polo Azul', insert: '{{#each items}}{{product_name}}{{/each}}' },
       { token: '{{items[].quantity}}', path: 'items[].quantity', description: 'Cantidad pedida (de la orden)', example: '3', insert: '{{#each items}}{{quantity}}{{/each}}' },
       { token: '{{items[].dispatched_qty}}', path: 'items[].dispatched_qty', description: 'Cantidad despachada (del último despacho)', example: '2', insert: '{{#each items}}{{dispatched_qty}}{{/each}}' },
+      { token: '{{items[].quantity_formatted}}', path: 'items[].quantity_formatted', description: 'Cantidad pedida con su unidad', example: '750 g', insert: '{{#each items}}{{quantity_formatted}}{{/each}}' },
+      { token: '{{items[].dispatched_qty_formatted}}', path: 'items[].dispatched_qty_formatted', description: 'Cantidad despachada con su unidad', example: '750 g', insert: '{{#each items}}{{dispatched_qty_formatted}}{{/each}}' },
+      { token: '{{items[].package_label}}', path: 'items[].package_label', description: 'Cajas y su contenido', example: '2 cajas ×6 (12 unidades)', insert: '{{#each items}}{{package_label}}{{/each}}' },
+      { token: '{{items[].variant_attributes}}', path: 'items[].variant_attributes', description: 'Variante del producto', example: 'Talla: M', insert: '{{#each items}}{{variant_attributes}}{{/each}}' },
+      { token: '{{items[].notes}}', path: 'items[].notes', description: 'Nota de la línea', example: 'Sin cebolla', insert: '{{#each items}}{{notes}}{{/each}}' },
       { token: '{{custom_variables.courier_name}}', path: 'custom_variables.courier_name', description: 'Quien lleva el pedido: conductor de la ruta o, sin ruta, domiciliario de la entrega rápida', example: 'Juan Pérez' },
       { token: '{{custom_variables.driver_name}}', path: 'custom_variables.driver_name', description: 'Conductor de la ruta (interno o externo), igual que la remisión', example: 'Carlos Gómez' },
       { token: '{{custom_variables.route_number}}', path: 'custom_variables.route_number', description: 'Número de la ruta de despacho', example: 'RUT-0001' },
@@ -291,6 +373,7 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
     order: any,
     signedLogoUrl?: string,
     tz: string = DEFAULT_STORE_TIMEZONE,
+    units: UnitCatalog = new Map(),
   ): StandardPrintDataModel {
     const store = order.stores || {};
     const org = store.organizations || {};
@@ -327,13 +410,30 @@ export class DispatchTicketDataProvider implements IDocumentDataProvider {
         const dispatchedQty = matchingDispatchItem
           ? Number(matchingDispatchItem.dispatched_quantity || 0)
           : 0;
+        const line = withCurrentSaleUnit(it, units);
+        const inPieces = hasPartialCountUnit(line, dispatchedQty, units);
 
         return {
           index: idx + 1,
           product_name: it.product_name,
           variant_sku: it.variant_sku || undefined,
+          variant_attributes:
+            printedVariantAttributes(it.variant_attributes) ??
+            printedVariantAttributes(it.product_variants?.attributes) ??
+            (it.product_variants?.name?.trim() || undefined),
+          package_label: formatTicketDispatchPackage(it, dispatchedQty),
+          addons: formatTicketLineAddOns(it.order_item_options),
+          notes: stripBookingMarker(it.notes),
           quantity: orderedQty,
+          quantity_formatted:
+            (inPieces ? undefined : formatTicketLineQuantity(line)) ??
+            String(orderedQty),
           dispatched_qty: dispatchedQty,
+          dispatched_qty_formatted:
+            (inPieces
+              ? undefined
+              : formatTicketPortionQuantity(line, dispatchedQty)) ??
+            String(dispatchedQty),
           unit_price: 0,
           unit_price_formatted: '',
           total_price: 0,

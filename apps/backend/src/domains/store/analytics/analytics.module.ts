@@ -18,7 +18,10 @@ import { PaymentsAnalyticsService } from './services/payments-analytics.service'
 import { PaymentsAnalyticsController } from './payments-analytics.controller';
 import { SupportDocumentsReportService } from './services/support-documents-report.service';
 import { SupportDocumentsReportController } from './support-documents-report.controller';
+import { SaleReversalsAnalyticsService } from './services/sale-reversals/sale-reversals-analytics.service';
+import { SaleReversalsController } from './sale-reversals.controller';
 import { FinancialAnalyticsCacheInvalidationListener } from './listeners/financial-analytics-cache-invalidation.listener';
+import { ReportFilterLabelsService } from './services/report-filter-labels.service';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { S3Module } from '@common/services/s3.module';
 import { S3Service } from '@common/services/s3.service';
@@ -30,6 +33,7 @@ import { PrismaModule } from '../../../prisma/prisma.module';
     AnalyticsController,
     PaymentsAnalyticsController,
     SupportDocumentsReportController,
+    SaleReversalsController,
   ],
   providers: [
     SalesAnalyticsService,
@@ -46,6 +50,8 @@ import { PrismaModule } from '../../../prisma/prisma.module';
     SalesDimensionAnalyticsService,
     ReservationFeesAnalyticsService,
     KdsDeliveriesAnalyticsService,
+    ReportFilterLabelsService,
+    SaleReversalsAnalyticsService,
     FinancialAnalyticsCacheInvalidationListener,
   ],
   exports: [

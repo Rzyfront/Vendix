@@ -15,7 +15,6 @@ import { PrismaModule } from './prisma/prisma.module';
 import { WorkflowAuditModule } from './domains/store/workflows/audit/workflow-audit.module';
 import { WorkflowAuditInterceptor } from './domains/store/workflows/audit/workflow-audit.interceptor';
 import { UsersModule } from './domains/organization/users/users.module';
-import { TestModule } from './test/test.module';
 import { DomainsModule } from './domains/domains.module';
 import { ApiV1Module } from './domains/api-v1/api-v1.module';
 import { StorageModule } from './storage.module';
@@ -54,6 +53,7 @@ import { DnsModule } from './common/services/dns/dns.module';
 import { CorsModule } from './common/cors/cors.module';
 import { BlocklistModule } from './common/services/blocklist/blocklist.module';
 import { RateLimitModule } from './common/services/rate-limit/rate-limit.module';
+import { PublicImagesModule } from './common/public-images/public-images.module';
 import { AiScanJobsModule } from './common/ai-scan-jobs';
 import { PlatformIncidentsModule } from './common/incidents/platform-incidents.module';
 import { PlatformAlertsModule } from './common/platform-alerts/platform-alerts.module';
@@ -162,7 +162,6 @@ function resolveThrottleSetting(
     // Flujos P7.2: WorkflowAuditInterceptor (global) writes through it.
     WorkflowAuditModule,
     UsersModule,
-    TestModule,
     DomainsModule,
     ApiV1Module,
     PublicDomainsModule,
@@ -188,6 +187,7 @@ function resolveThrottleSetting(
     BlocklistModule,
     RateLimitModule,
     AiScanJobsModule,
+    PublicImagesModule,
     PlatformIncidentsModule,
     PlatformAlertsModule,
   ],

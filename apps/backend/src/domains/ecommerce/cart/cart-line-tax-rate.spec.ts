@@ -10,7 +10,7 @@ describe('CartService — tax_rate por línea (QUI-1227)', () => {
   function build() {
     const service = new CartService(
       {} as never,
-      { signUrl: jest.fn().mockResolvedValue(null) } as never,
+      { signUrl: jest.fn().mockResolvedValue(null), signThumbnailUrl: jest.fn().mockResolvedValue(null) } as never,
       {} as never,
       {} as never,
       new StorefrontPriceService({} as never),

@@ -180,6 +180,16 @@ export class CheckoutDto {
   @Min(1)
   shipping_rate_id?: number;
 
+  /**
+   * Envío que el comprador vio al confirmar. Solo sirve para comparar: si no es
+   * el que se va a cobrar, se rechaza con `ECOM_CHECKOUT_003`. Nunca se cobra
+   * este valor. Ausente = cliente anterior, sin comparación.
+   */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  quoted_shipping_cost?: number;
+
   @IsOptional()
   @IsInt()
   @Min(1)

@@ -21,6 +21,7 @@ import { MonitoringModule } from './monitoring/monitoring.module';
 import { BackupModule } from './backups/backups.module';
 import { PayrollDefaultsModule } from './payroll-defaults/payroll-defaults.module';
 import { OfficialUvtModule } from './official-uvt/official-uvt.module';
+import { OfficialFiscalModule } from './official-fiscal/official-fiscal.module';
 import { SuperadminSubscriptionsModule } from './subscriptions/subscriptions.module';
 import { SuperadminSettingsSyncModule } from './settings-sync/settings-sync.module';
 import { SuperadminSocialSalesModule } from './social-sales/social-sales.module';
@@ -32,6 +33,7 @@ import { SuperadminFiscalOperationsModule } from './fiscal-operations/superadmin
 import { SuperadminFiscalOnboardingModule } from './fiscal-onboarding/fiscal-onboarding.module';
 import { SuperadminInvoicingModule } from './invoicing/superadmin-invoicing.module';
 import { SuperadminTenantConfigModule } from './tenant-config/superadmin-tenant-config.module';
+import { VendixWhatsappAdminModule } from './vendix-whatsapp/vendix-whatsapp-admin.module';
 import { VideoLibraryAdminModule } from './video-library/video-library-admin.module';
 import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
 
@@ -60,9 +62,11 @@ import { WorkflowsOpsModule } from './workflows-ops/workflows-ops.module';
     BackupModule,
     PayrollDefaultsModule,
     OfficialUvtModule,
+    OfficialFiscalModule,
     SuperadminSubscriptionsModule,
     SuperadminSettingsSyncModule,
     SuperadminSocialSalesModule,
+    VendixWhatsappAdminModule,
     SuperadminMessagingPricesModule,
     NotificationSoundsModule,
     PlatformNotificationsModule,

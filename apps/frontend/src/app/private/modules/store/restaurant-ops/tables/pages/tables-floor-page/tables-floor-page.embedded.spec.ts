@@ -65,13 +65,16 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
-        { provide: AuthFacade, useValue: { user: signal({ id: 7 }) } },
+        { provide: AuthFacade, useValue: { user: signal({ id: 7 }), userPermissions: signal([]), userRoles: signal([]) } },
         { provide: ToastService, useValue: {} },
         { provide: DialogService, useValue: {} },
         {
           provide: TablesService,
           useValue: {
             floorTables,
+            isReadingFloor: () => false,
+            shownReadOfSession: () => 0,
+            lastFloorRead: () => 0,
             getFloorMap: () => {
               reads += 1;
               return of(floor).pipe(tap((list) => floorTables.set(list)));
@@ -159,6 +162,7 @@ describe('TablesFloorPageComponent incrustado (QUI-1328)', () => {
 
     beforeEach(async () => {
       localStorage.setItem('vendix:tables-floor-view/v1:7', 'occupied');
+      floor = [mesa(1, true), mesa(2, false)];
       jasmine.clock().install();
       jasmine.clock().mockDate(new Date('2026-12-20T12:00:00.000Z'));
       fixture = TestBed.createComponent(TablesFloorPageComponent);

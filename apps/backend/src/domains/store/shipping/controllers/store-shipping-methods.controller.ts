@@ -9,6 +9,7 @@ import {
   HttpCode,
   HttpStatus,
   ParseIntPipe,
+  UseGuards,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -18,6 +19,8 @@ import {
 } from '@nestjs/swagger';
 
 import { StoreShippingMethodsService } from '../services/store-shipping-methods.service';
+import { Permissions } from '../../../auth/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { ResponseService } from '../../../../common/responses/response.service';
 import {
   EnableShippingMethodDto,
@@ -33,10 +36,14 @@ import {
  * Ahora el servicio lanza VendixHttpException/HttpException y el filtro global
  * emite el status real (400/403/404) con su error_code. Los ids de ruta se
  * validan con ParseIntPipe (400 real) en vez del parseInt manual.
+ *
+ * Mismos permisos de Configuración que zonas y tarifas en las escrituras; las
+ * lecturas siguen abiertas al personal de la tienda.
  */
 @ApiTags('Store Shipping Methods')
 @Controller('store/shipping-methods')
 @ApiBearerAuth()
+@UseGuards(PermissionsGuard)
 export class StoreShippingMethodsController {
   constructor(
     private readonly storeShippingMethodsService: StoreShippingMethodsService,
@@ -44,6 +51,7 @@ export class StoreShippingMethodsController {
   ) {}
 
   @Patch(':methodId/enable')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({ summary: 'Re-enable shipping method for store' })
   @ApiResponse({
     status: 200,
@@ -137,6 +145,7 @@ export class StoreShippingMethodsController {
   }
 
   @Post('enable/:systemMethodId')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({ summary: 'Enable a system shipping method for this store' })
   @ApiResponse({
     status: 201,
@@ -159,6 +168,7 @@ export class StoreShippingMethodsController {
   }
 
   @Patch(':methodId')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({ summary: 'Update store shipping method configuration' })
   @ApiResponse({
     status: 200,
@@ -181,6 +191,7 @@ export class StoreShippingMethodsController {
   }
 
   @Patch(':methodId/disable')
+  @Permissions('store:settings:write', 'store:settings:update')
   @ApiOperation({ summary: 'Disable shipping method for store' })
   @ApiResponse({
     status: 200,
@@ -198,6 +209,7 @@ export class StoreShippingMethodsController {
   }
 
   @Delete(':methodId')
+  @Permissions('store:settings:write', 'store:settings:update')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Remove shipping method from store' })
   @ApiResponse({
@@ -213,6 +225,7 @@ export class StoreShippingMethodsController {
   }
 
   @Post('reorder')
+  @Permissions('store:settings:write', 'store:settings:update')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reorder shipping methods display' })
   @ApiResponse({

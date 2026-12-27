@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomBytes } from 'node:crypto';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { normalizeGmailForwardingLink } from '../../../received-documents/services/gmail-forwarding-code.util';
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { AuditService } from '../../../../common/audit/audit.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -332,9 +333,12 @@ export class PaymentAssistantSettingsService {
     return { address: `${localPart}@${domain}`, rotated_at: rotatedAt.toISOString() };
   }
 
-  /** Código de confirmación de reenvío de Gmail; solo mientras no venza. */
-  async gmailCode(): Promise<{ available: boolean; code: string | null; expires_at: string | null }> {
-    const empty = { available: false, code: null, expires_at: null };
+  /**
+   * Confirmación de reenvío de Gmail, solo mientras no venza: el código o, si el
+   * correo no lo traía, el enlace de Google. El enlace se valida otra vez al leerlo.
+   */
+  async gmailCode(): Promise<{ available: boolean; code: string | null; link: string | null; expires_at: string | null }> {
+    const empty = { available: false, code: null, link: null, expires_at: null };
     const storeId = this.getStoreId();
     const row = await this.prisma.payment_assistant_settings.findFirst({
       where: { store_id: storeId },
@@ -344,9 +348,11 @@ export class PaymentAssistantSettingsService {
     const expires = new Date(row.gmail_code_expires_at);
     if (expires.getTime() <= Date.now()) return empty;
     try {
-      const code = this.encryption.decrypt(row.gmail_code_encrypted);
-      if (!/^\d{6,12}$/.test(code)) return empty;
-      // Revelar un secreto de un solo uso queda auditado (nunca el código).
+      const confirmation = this.encryption.decrypt(row.gmail_code_encrypted);
+      const code = /^\d{6,12}$/.test(confirmation) ? confirmation : null;
+      const link = code ? null : normalizeGmailForwardingLink(confirmation);
+      if (!code && !link) return empty;
+      // Revelar un secreto de un solo uso queda auditado (nunca el código ni el enlace).
       await this.audit.log({
         userId: RequestContextService.getUserId(),
         storeId,
@@ -356,7 +362,7 @@ export class PaymentAssistantSettingsService {
         resourceId: row.id,
         metadata: { expires_at: expires.toISOString() },
       });
-      return { available: true, code, expires_at: expires.toISOString() };
+      return { available: true, code, link, expires_at: expires.toISOString() };
     } catch {
       return empty;
     }
