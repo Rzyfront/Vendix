@@ -147,6 +147,9 @@ describe('FixedAssetsService — activos de la organización', () => {
       const visible = (r: any) => r.store_id === null || r.store_id === 2;
       // F1 r4 P1-1: the depreciation only advances rows still `active`.
       const tx = {
+        $executeRaw: jest.fn().mockResolvedValue(1),
+        fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+        fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
         depreciation_entries: {
           create: jest.fn(({ data }: any) => Promise.resolve({ id: 500, ...data })),
         },
@@ -202,6 +205,9 @@ describe('FixedAssetsService — activos de la organización', () => {
           findMany: jest.fn().mockResolvedValue([]),
         },
         $transaction: jest.fn((fn: any) => fn(tx)),
+        withoutScope: () => ({
+          stores: { findMany: jest.fn().mockResolvedValue([{ id: 2 }, { id: 3 }]) },
+        }),
       };
       const calculator = { calculateMonthlyAmount: jest.fn(() => 100) };
       const emitter = { emit: jest.fn() };
@@ -213,7 +219,10 @@ describe('FixedAssetsService — activos de la organización', () => {
           prisma,
           calculator as any,
           emitter as any,
-          { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+          {
+            getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+            findFiscalAccountingEntityId: jest.fn(async ({ store_id }: any) => store_id * 10),
+          } as any,
         ),
       };
     };
@@ -469,6 +478,9 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     };
     const rows: any[] = [];
     const tx: any = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       depreciation_entries: {
         create: jest.fn(async ({ data }: any) => {
           const row = { id: 100 + rows.length, ...data };
@@ -508,13 +520,17 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
         ),
       },
       $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),
+      withoutScope: () => ({ stores: { findMany: jest.fn() } }),
     };
     const events = { emit: jest.fn() };
     const service = new FixedAssetsService(
       prisma,
       new DepreciationCalculatorService(),
       events as any,
-      { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+      {
+        getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+        findFiscalAccountingEntityId: jest.fn().mockResolvedValue(20),
+      } as any,
     );
     const run = (month: number) =>
       RequestContextService.run(ctx, () =>
@@ -563,6 +579,44 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     expect(Number(rows[0].accumulated_total)).toBe(2000);
     expect(asset.accumulated_depreciation).toBe(2000);
     expect(events.emit).toHaveBeenCalledTimes(1);
+  });
+
+  /** QUI-1401: the close may land after the check at the start of the run. */
+  it('a month closed while waiting for the lock of the year moves nothing and says so', async () => {
+    const { tx, asset, rows, events, run } = build();
+    tx.$executeRaw.mockImplementationOnce(async () => {
+      tx.fiscal_periods.findFirst.mockResolvedValue({ id: 1 });
+      return 1;
+    });
+
+    await expect(run(1)).rejects.toMatchObject({
+      message: expect.stringMatching(/El mes 01\/2027 está cerrado o en cierre\. No se depreció ningún activo/),
+    });
+    expect(rows).toHaveLength(0);
+    expect(asset.accumulated_depreciation).toBe(0);
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
+  it('a close in the middle of the run keeps what was done, with its entry, and stops the rest', async () => {
+    const { prisma, tx, asset, rows, events, run } = build();
+    prisma.fixed_assets.findMany.mockResolvedValueOnce([{ ...asset }, { ...asset, id: 6 }]);
+    tx.fiscal_periods.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 1 });
+
+    await expect(run(1)).rejects.toMatchObject({
+      message: expect.stringContaining('Se depreció 1 activo antes del cierre; los demás no cambiaron.'),
+    });
+    expect(rows.map((r) => r.fixed_asset_id)).toEqual([5]);
+    expect(events.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('a year with its annual close moves nothing and does not invite to reopen', async () => {
+    const { tx, rows, run } = build();
+    tx.fiscal_close_sessions.findFirst.mockResolvedValue({ id: 1, period_year: 2027 });
+
+    const error: any = await run(1).catch((e) => e);
+    expect(error.message).toContain('El año 2027 ya tiene cierre anual');
+    expect(error.message).not.toContain('Reabre');
+    expect(rows).toHaveLength(0);
   });
 
   it('repeating a month does not duplicate the row nor the entry event', async () => {

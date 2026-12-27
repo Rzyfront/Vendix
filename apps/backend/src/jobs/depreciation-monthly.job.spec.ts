@@ -375,6 +375,32 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
     expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
   });
 
+  it('un activo de la organización con varias tiendas espera cuando todas cerraron el mes', async () => {
+    const t = build({
+      periods: [
+        { entity: 20, organization_id: 1, status: 'closed' },
+        { entity: 30, organization_id: 1, status: 'closed' },
+      ],
+      assets: [{ id: 7, store_id: null }],
+    });
+    await t.job.handleMonthlyDepreciation();
+    expect(t.tx.$executeRaw).toHaveBeenCalledTimes(2);
+    expect(t.rows).toHaveLength(0);
+    expect(t.assets[0].accumulated_depreciation).toBe(0);
+    expect(t.emitter.emit).not.toHaveBeenCalled();
+    expect(t.notifications.createAndBroadcast.mock.calls.map((c) => c[0])).toEqual([2, 3]);
+  });
+
+  it('una tienda sin contabilidad no cuenta como cerrada', async () => {
+    const t = build({
+      periods: [{ entity: 20, organization_id: 1, status: 'closed' }],
+      assets: [{ id: 7, store_id: null }],
+      stores: [2, 4],
+    });
+    await t.job.handleMonthlyDepreciation();
+    expect(t.rows.map((r) => r.fixed_asset_id)).toEqual([7]);
+  });
+
   it('un activo de la organización con una sola tienda sigue el cierre de esa tienda', async () => {
     const t = build({
       periods: [{ entity: 20, organization_id: 1, status: 'closed' }],

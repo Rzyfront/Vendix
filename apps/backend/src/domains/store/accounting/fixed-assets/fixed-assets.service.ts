@@ -10,6 +10,11 @@ import {
   isOrganizationOwnedForStore,
 } from '../../../../common/helpers/store-visibility.helper';
 import { DepreciationCalculatorService } from './depreciation-calculator.service';
+import {
+  DEPRECIATION_TX_TIMEOUT_MS,
+  depreciationBooks,
+  lockAndFindClosedMonth,
+} from './depreciation-closed-month';
 import { CreateFixedAssetDto } from './dto/create-fixed-asset.dto';
 import { UpdateFixedAssetDto } from './dto/update-fixed-asset.dto';
 import { QueryFixedAssetsDto } from './dto/query-fixed-assets.dto';
@@ -415,6 +420,7 @@ export class FixedAssetsService {
       asset_number: string;
       amount: number;
     }> = [];
+    const books = new Map<number | null, number[]>();
 
     for (const asset of active_assets) {
       // Check if entry already exists for this period
@@ -451,11 +457,33 @@ export class FixedAssetsService {
         Math.round((Number(asset.acquisition_cost) - new_accumulated) * 100) /
         100;
 
+      if (!books.has(asset.store_id)) {
+        books.set(
+          asset.store_id,
+          await depreciationBooks(
+            this.prisma.withoutScope(),
+            this.fiscal_scope_service,
+            asset,
+          ),
+        );
+      }
+      const entity_ids = books.get(asset.store_id) ?? [];
+
       // Create depreciation entry and update asset in transaction.
       // F1 r4 P1-1: only an asset still `active` advances; a retirement or
       // disposal that lands after the read above stops its depreciation.
       // Same for its accumulated value: another run may have moved it.
-      const depreciation_entry = await this.prisma.$transaction(async (tx: any) => {
+      const result = await this.prisma.$transaction(async (tx: any) => {
+        // QUI-1401: the month may have been closed since the check above.
+        const closed = await lockAndFindClosedMonth(
+          tx,
+          asset.organization_id,
+          entity_ids,
+          year,
+          month,
+        );
+        if (closed) return { closed, entry: null };
+
         const update_data: any = {
           accumulated_depreciation: new Prisma.Decimal(new_accumulated),
           updated_at: new Date(),
@@ -474,9 +502,9 @@ export class FixedAssetsService {
           },
           data: update_data,
         });
-        if (moved.count === 0) return null;
+        if (moved.count === 0) return { closed: null, entry: null };
 
-        return tx.depreciation_entries.create({
+        const entry = await tx.depreciation_entries.create({
           data: {
             fixed_asset_id: asset.id,
             period_date,
@@ -486,8 +514,24 @@ export class FixedAssetsService {
             status: 'posted',
           },
         });
-      });
+        return { closed: null, entry };
+      }, { timeout: DEPRECIATION_TX_TIMEOUT_MS });
 
+      if (result.closed) {
+        const label = `${String(month).padStart(2, '0')}/${year}`;
+        const done =
+          results.length === 0
+            ? 'No se depreció ningún activo.'
+            : `${results.length === 1 ? 'Se depreció 1 activo' : `Se depreciaron ${results.length} activos`} antes del cierre; los demás no cambiaron.`;
+        throw new VendixHttpException(
+          ErrorCodes.ACC_CONFLICT_001,
+          result.closed === 'year'
+            ? `El año ${year} ya tiene cierre anual: no se puede depreciar ${label}. ${done}`
+            : `El mes ${label} está cerrado o en cierre. ${done} Reabre el mes y ejecuta la depreciación otra vez para completarla.`,
+        );
+      }
+
+      const depreciation_entry = result.entry;
       if (!depreciation_entry) {
         // Another run registered a different month meanwhile: calculate again
         // at the end of this loop, over the current value.

@@ -5,17 +5,16 @@ import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { FiscalScopeService } from '../common/services/fiscal-scope.service';
 import {
-  findLockedYear,
-  lockFiscalYear,
-} from '../domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
+  DEPRECIATION_TX_TIMEOUT_MS,
+  depreciationBooks,
+  lockAndFindClosedMonth,
+} from '../domains/store/accounting/fixed-assets/depreciation-closed-month';
 import { NotificationsService } from '../domains/store/notifications/notifications.service';
 
 /** Notice of this job: `data.alert_type`, `data.flow_variant` and flow key. */
 const PENDING_NOTICE = 'depreciation_pending_closed_month';
 /** Waits before each new attempt: the job has no second run for the month. */
 const NOTICE_RETRY_DELAYS_MS = [5_000, 30_000];
-/** Room to wait for a close that holds the lock of the year. */
-const TRANSACTION_TIMEOUT_MS = 30_000;
 
 interface PendingAsset {
   organization_id: number;
@@ -59,7 +58,7 @@ export class DepreciationMonthlyJob {
       let processed = 0;
       let skipped = 0;
       const pending: PendingAsset[] = [];
-      const books = new Map<string, number | null>();
+      const books = new Map<string, number[]>();
 
       for (const asset of active_assets) {
         try {
@@ -110,9 +109,12 @@ export class DepreciationMonthlyJob {
 
           const books_key = `${asset.organization_id}:${asset.store_id ?? 'org'}`;
           if (!books.has(books_key)) {
-            books.set(books_key, await this.booksOf(asset));
+            books.set(
+              books_key,
+              await depreciationBooks(this.prisma, this.fiscal_scope, asset),
+            );
           }
-          const entity_id = books.get(books_key) ?? null;
+          const entity_ids = books.get(books_key) ?? [];
 
           // Create entry and update asset.
           // F1 r4 P1-1: the asset advances only while it is still `active`. A
@@ -122,13 +124,10 @@ export class DepreciationMonthlyJob {
           const result = await this.prisma.$transaction(async (tx: any) => {
             // QUI-1401: a closed month receives nothing. Neither the entry nor
             // the asset moves; the accountant is told what stayed pending.
-            // Read under the lock that closing a month takes, so a close
-            // cannot land between this check and the write.
-            if (entity_id !== null) await lockFiscalYear(tx, entity_id, year);
-            const closed = await this.closedMonth(
+            const closed = await lockAndFindClosedMonth(
               tx,
               asset.organization_id,
-              entity_id,
+              entity_ids,
               year,
               month,
             );
@@ -164,7 +163,7 @@ export class DepreciationMonthlyJob {
               },
             });
             return { closed: null, entry };
-          }, { timeout: TRANSACTION_TIMEOUT_MS });
+          }, { timeout: DEPRECIATION_TX_TIMEOUT_MS });
 
           if (result.closed) {
             pending.push({
@@ -222,68 +221,6 @@ export class DepreciationMonthlyJob {
     } catch (error) {
       this.logger.error('Error in monthly depreciation job', error);
     }
-  }
-
-  /**
-   * Accounting entity whose books receive the entry of the asset, resolved like
-   * the automatic entries do (`resolveAccountingEntityForFiscal`) but without
-   * creating it. With STORE fiscal scope, an asset of the organization goes to
-   * the only active store; with several stores it has no books, so the close of
-   * one of them does not stop it.
-   */
-  private async booksOf(asset: {
-    organization_id: number;
-    store_id: number | null;
-  }): Promise<number | null> {
-    const { organization_id } = asset;
-    let store_id = asset.store_id;
-    if (
-      store_id === null &&
-      (await this.fiscal_scope.getFiscalScope(organization_id)) === 'STORE'
-    ) {
-      const stores = await this.prisma.stores.findMany({
-        where: { organization_id, is_active: true },
-        select: { id: true },
-        take: 2,
-      });
-      if (stores.length !== 1) return null;
-      store_id = stores[0].id;
-    }
-    return this.fiscal_scope.findFiscalAccountingEntityId({
-      organization_id,
-      store_id,
-    });
-  }
-
-  /**
-   * Same rule as the manual run (`FixedAssetsService.runMonthlyDepreciation`)
-   * and the automatic entries: the month is closed (or closing) in the books
-   * of the asset, or its year has the annual close.
-   */
-  private async closedMonth(
-    tx: Prisma.TransactionClient,
-    organization_id: number,
-    entity_id: number | null,
-    year: number,
-    month: number,
-  ): Promise<'month' | 'year' | null> {
-    if ((await findLockedYear(tx, entity_id, [year])) !== null) return 'year';
-
-    const day = new Date(Date.UTC(year, month - 1, 1));
-    const closed_period = await tx.fiscal_periods.findFirst({
-      where: {
-        organization_id,
-        OR: [
-          { accounting_entity_id: null },
-          ...(entity_id !== null ? [{ accounting_entity_id: entity_id }] : []),
-        ],
-        status: { in: ['closing', 'closed'] },
-        start_date: { lte: day },
-        end_date: { gte: day },
-      },
-      select: { id: true },
-    });
-    return closed_period ? 'month' : null;
   }
 
   /**
