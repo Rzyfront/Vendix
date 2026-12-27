@@ -71,6 +71,12 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - **D10 exception:** types with an internal series (`internalSeriesPrefixFor !== null`) are skipped: that numbering is ours, not DIAN's.
 - The error exposes only the requested range and the occupied ranges, never ids, names or accounts of the other party.
 
+### Rule 4a - Document type of a synced range (QUI-1429)
+
+- `GetNumberingRange` returns every range of the NIT and never its document type. `BE/dian-config/numbering-range-document-type.util.ts` is the ONLY place that deduces it: the configuration axis (`configuration_type`) plus the ClTec, which DIAN reports only for sales invoices. If they contradict each other the range is refused (`INVOICING_RESOLUTION_008`), never guessed.
+- A stored row keeps its type, except a `sales_invoice` with no ClTec on either side: syncing it from its own axis corrects the type while no number was consumed. Nothing is ever converted INTO `sales_invoice`.
+- `findNumberingRegisteredElsewhere` only warns on screen (same NIT + prefix in another account, any type); the 017 guard is what rejects.
+
 ### Rule 4b - Shared prefix, independent numbering (`INVOICING_RESOLUTION_018`, Rafael 2026-12-11)
 
 - "It does not matter that different stores share a prefix as long as numbering is independent." NEVER block by prefix alone.
@@ -85,7 +91,7 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - **D13:** the source is NOT revalidated afterwards. If the original is suspended, the inheritor is not notified; emission errors tell the user. Do not add suspension polling.
 - Audited, not silent: the target gets `enablement_inherited_from_id` (self-FK `ON DELETE SET NULL`, migration `20261022130000_dian_config_enablement_inheritance`), `enablement_evidence.inheritance` (source id, status, environment, NIT, software, `inherited_by_user_id`, `legal_notice`) and a `dian_audit_logs` row `enablement_inherited`.
 - Evidence is sanitized: only the minimal verdict is copied. Never copy `resolution_id`, CUFEs, zip keys or `raw_response` from another tenant's evidence.
-- **One source lookup:** `findEnablementSource` (`BE/dian-config/enablement-source.util.ts`). `assertTestSetNotInheritable` reuses it so `enqueueTestSet` and `executeTestSet` refuse (`DIAN_TEST_SET_ALREADY_APPROVED`) a support-document or payroll set that DIAN already approved on another configuration (QUI-1428). Sales invoice is excluded on purpose.
+- **One source lookup:** `findEnablementSource` (`BE/dian-config/enablement-source.util.ts`). `assertTestSetNotInheritable` reuses it so `enqueueTestSet` and `executeTestSet` refuse (`DIAN_TEST_SET_ALREADY_APPROVED`) a support-document or payroll set that DIAN already approved on another configuration (QUI-1428). It runs BEFORE the per-type lock of Rule 8 and before reading numbering, so an inheritable set answers "inherit", not `DIAN_TEST_SET_011`. Sales invoice is excluded on purpose.
 - Documents issued by a demo are legally valid in the name of the NIT that owns the software (D6); the `legal_notice` must stay visible to the user.
 
 ## Rule 6 - What never leaves the backend
@@ -101,6 +107,12 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - Progress is DERIVED from backend state (`fiscal-readiness`, `production-readiness`, `enablement_status`), never persisted (`private/modules/store/invoicing/components/activation-wizard/activation-step.util.ts`). One source of truth: do not add a second progress flag or a parallel flow.
 - Steps compose the shared panels in `apps/frontend/src/app/shared/components/dian/`; do not fork them.
 - Frontend work also requires `vendix-zoneless-signals`.
+
+## Rule 8 - Test set lock: one executor per configuration type (QUI-1426)
+
+- A test set never sends sales invoices for another configuration type, and never spends real numbering, even unused. `BE/dian-config/test-set/dian-test-set.registry.ts` enforces it on enqueue AND in the worker (`DIAN_TEST_SET_011` type without a set, `DIAN_TEST_SET_012` numbering not of that document or not a test range).
+- New type: add `<type>-test-set.executor.ts` in that folder, register it in `DIAN_TEST_SET_EXECUTORS` and mirror its rule in `shared/components/dian/dian-test-set-rules.ts`. Do not touch the invoice set. The executor reserves its own numbering and writes its own result; common guards already ran.
+- "Test numbering" is decided by the RANGE (`isWithinHabilitationRange`), not by the resolution number or prefix.
 
 ## Review
 

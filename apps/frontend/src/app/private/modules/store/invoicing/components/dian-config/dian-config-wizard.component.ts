@@ -78,6 +78,9 @@ import {
   INHERITANCE_CONFIGURATION_TYPES,
   defaultDocumentTypeFor,
   requirementsFor,
+  testSetBlockedReason,
+  testSetNumberingMissingMessage,
+  testSetNumberings,
   type DianConfigurationType,
 } from '../../../../../../shared/components/dian';
 
@@ -924,16 +927,20 @@ interface PersistedTestResult {
           @if (selectedConfig()) {
             <div class="space-y-4">
               <div class="space-y-3 mb-4">
-                @if (resolutionsError()) {
+                @if (testSetPassed()) {
+                  <p role="status" class="text-sm text-text-secondary">La DIAN ya aprobó el set de pruebas de esta configuración: no hay que volver a enviarlo.</p>
+                } @else if (testSetBlocked(); as reason) {
+                  <app-alert-banner variant="info" icon="lock">{{ reason }}</app-alert-banner>
+                } @else if (resolutionsError()) {
                   <div role="alert" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-error/30 bg-error-light p-3 text-sm text-error">
                     <span>{{ resolutionsError() }}</span>
                     <app-button variant="outline" size="sm" (clicked)="loadResolutions()">Reintentar</app-button>
                   </div>
                 } @else if (resolutionsLoading()) {
                   <p role="status" class="text-sm text-text-secondary">Consultando resoluciones de facturación…</p>
-                } @else if (!resolutions().length) {
+                } @else if (!testNumberings().length) {
                   <div role="status" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-[var(--color-surface-secondary)] p-3 text-sm text-text-secondary">
-                    <span>No hay resoluciones disponibles para ejecutar el set de pruebas.</span>
+                    <span>{{ missingTestNumbering() }}</span>
                     <app-button variant="outline" size="sm" (clicked)="loadResolutions()">Consultar resoluciones</app-button>
                   </div>
                 } @else {
@@ -960,7 +967,7 @@ interface PersistedTestResult {
                 <app-button
                   variant="primary"
                   (clicked)="runTestSet()"
-                  [disabled]="mutating() || !selectedResolutionId() || resolutionsLoading() || !!resolutionsError() || !resolutions().length || testSetState() === 'pending' || testSetState() === 'passed'"
+                  [disabled]="mutating() || testSetPassed() || !!testSetBlocked() || !testNumberingId() || resolutionsLoading() || !!resolutionsError() || testSetState() === 'pending' || testSetState() === 'passed'"
                   [loading]="runningTestSet()"
                 >
                   <app-icon slot="icon" name="play" [size]="14"></app-icon>
@@ -1495,13 +1502,29 @@ export class DianConfigWizardComponent {
   readonly resolutions = signal<InvoiceResolution[]>([]);
   readonly resolutionsLoading = signal(false);
   readonly resolutionsError = signal<string | null>(null);
+  /** Por qué este tipo todavía no tiene set en Vendix; `null` si lo tiene. */
+  readonly testSetBlocked = computed(() =>
+    testSetBlockedReason(this.effectiveConfigurationType()),
+  );
+  /** Solo numeraciones de pruebas del documento de esta configuración. */
+  readonly testNumberings = computed(() =>
+    testSetNumberings(this.effectiveConfigurationType(), this.resolutions()),
+  );
+  readonly missingTestNumbering = computed(() =>
+    testSetNumberingMissingMessage(this.effectiveConfigurationType()),
+  );
   readonly resolutionOptions = computed<SelectorOption[]>(() =>
-    this.resolutions().map((resolution) => ({
+    this.testNumberings().map((resolution) => ({
       value: resolution.id,
       label: `${resolution.prefix} — Resolucion ${resolution.resolution_number} (${resolution.range_from} - ${resolution.range_to})`,
     })),
   );
   readonly selectedResolutionId = signal<number | null>(null);
+  /** La elegida, solo si sigue siendo una numeración de pruebas de este tipo. */
+  readonly testNumberingId = computed(() => {
+    const id = this.selectedResolutionId();
+    return this.testNumberings().some((row) => row.id === id) ? id : null;
+  });
   readonly testSetResult = signal<DianTestResult | null>(null);
   /**
    * `last_test_result` sin mapear. `mapPersistedResult` produce el veredicto
@@ -2386,9 +2409,9 @@ export class DianConfigWizardComponent {
    * elección hecha a mano.
    */
   private reconcileSelectedResolution(): void {
-    if (this.selectedResolutionId() !== null) return;
+    if (this.testNumberingId() !== null) return;
 
-    const list = this.resolutions();
+    const list = this.testNumberings();
     if (list.length === 0) return;
 
     const remembered = this.testSetResult()?.resolution_id ?? null;
@@ -2790,8 +2813,8 @@ export class DianConfigWizardComponent {
 
   runTestSet(): void {
     const cfg = this.selectedConfig();
-    const resId = this.selectedResolutionId();
-    if (!cfg || !resId) return;
+    const resId = this.testNumberingId();
+    if (!cfg || !resId || this.testSetBlocked()) return;
     // Guard in the UI too: a pending batch must be polled, never re-sent.
     if (this.testSetResult()?.pending) {
       this.toast.warning(

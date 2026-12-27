@@ -185,6 +185,7 @@ src/domains/store/documents/templates/issued-documents.service.spec.ts
 src/domains/store/documents/templates/template-body.spec.ts
 src/domains/store/documents/templates/template-pdf.spec.ts
 src/domains/store/documents/templates/template-tokens.spec.ts
+src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts
@@ -218,6 +219,8 @@ src/domains/store/invoicing/credit-notes/manual-return-note.util.spec.ts
 src/domains/store/invoicing/credit-notes/undelivered-return.util.spec.ts
 src/domains/store/invoicing/dian-config/dian-habilitation-scanner.service.spec.ts
 src/domains/store/invoicing/dian-config/dian-test.service.inheritable.spec.ts
+src/domains/store/invoicing/dian-config/dian-numbering-range.service.cross-tenant-lock.spec.ts
+src/domains/store/invoicing/dian-config/dian-numbering-range.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
@@ -234,6 +237,7 @@ src/domains/store/invoicing/pos/pos-fiscal-emission.service.spec.ts
 src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
+src/domains/store/invoicing/utils/cross-tenant-numbering-guard.util.spec.ts
 src/domains/store/kds/sessions/kds-sessions.service.spec.ts
 src/domains/store/kitchen-fire/addon-return.spec.ts
 src/domains/store/kitchen-fire/kds-delivery.util.spec.ts

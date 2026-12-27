@@ -1,0 +1,164 @@
+import { signal } from '@angular/core';
+import { HttpClient } from '@angular/common/http';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { Subject, of, throwError } from 'rxjs';
+
+import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import {
+  DialogService,
+  TableAction,
+  ToastService,
+} from '../../../../../shared/components/index';
+import { ImageUploadService } from '../../../../../shared/services/image-upload.service';
+import { CombinedPaymentMethod } from './interfaces/payment-methods.interface';
+import { PaymentsSettingsComponent } from './payments-settings.component';
+import { PaymentMethodsService } from './services/payment-methods.service';
+
+const CASH = { id: 1, display_name: 'Efectivo', type: 'cash', provider: 'internal', is_active: true, requires_config: false, config_schema: null };
+const WOMPI = {
+  id: 2, display_name: 'Wompi', type: 'wompi', provider: 'wompi', is_active: true, requires_config: true,
+  config_schema: {
+    required: ['public_key', 'private_key'],
+    properties: { public_key: { type: 'string' }, private_key: { type: 'string' } },
+  },
+};
+const BANK = { id: 3, display_name: 'Transferencia', type: 'bank_transfer', provider: 'internal', is_active: true, requires_config: true, config_schema: { properties: {} } };
+
+/** QUI-1415: activar un método desde su fila, igual que con «+». */
+describe('PaymentsSettingsComponent · activar desde la tabla', () => {
+  let fixture: ComponentFixture<PaymentsSettingsComponent>;
+  let component: PaymentsSettingsComponent;
+  let api: jasmine.SpyObj<PaymentMethodsService>;
+  let dialog: jasmine.SpyObj<DialogService>;
+  let toast: jasmine.SpyObj<ToastService>;
+  const allowed = signal(true);
+
+  function setup(store: unknown[] = [], available: unknown[] = [CASH, WOMPI, BANK]): void {
+    allowed.set(true);
+    api = jasmine.createSpyObj<PaymentMethodsService>('PaymentMethodsService', [
+      'getStorePaymentMethods', 'getAvailablePaymentMethods', 'getPaymentMethodStats',
+      'enablePaymentMethod', 'enableStorePaymentMethod',
+    ]);
+    api.getStorePaymentMethods.and.returnValue(of(store) as never);
+    api.getAvailablePaymentMethods.and.returnValue(of(available) as never);
+    api.getPaymentMethodStats.and.returnValue(of({}) as never);
+    api.enablePaymentMethod.and.returnValue(of({}) as never);
+    dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirmChoice']);
+    dialog.confirmChoice.and.resolveTo('confirm');
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
+    TestBed.configureTestingModule({
+      imports: [PaymentsSettingsComponent],
+      providers: [
+        { provide: PaymentMethodsService, useValue: api },
+        { provide: DialogService, useValue: dialog },
+        { provide: ToastService, useValue: toast },
+        { provide: ImageUploadService, useValue: {} },
+        { provide: HttpClient, useValue: { get: () => of({ data: [] }) } },
+        { provide: AuthFacade, useValue: { isOwner: () => false, hasPermission: () => allowed() } },
+      ],
+    }).overrideComponent(PaymentsSettingsComponent, { set: { template: '', imports: [] } });
+    fixture = TestBed.createComponent(PaymentsSettingsComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+  }
+
+  const row = (name: string): CombinedPaymentMethod =>
+    component.all_methods().find((m) => m.display_name === name)!;
+
+  const visible = (item: CombinedPaymentMethod): TableAction[] =>
+    component.table_actions.filter((a) => a.show?.(item) ?? true);
+
+  const labels = (item: CombinedPaymentMethod): string[] =>
+    visible(item).map((a) => (typeof a.label === 'function' ? a.label(item) : a.label));
+
+  const activate = (item: CombinedPaymentMethod): void => visible(item)[0].action(item);
+
+  it('muestra «Activar» en las filas disponibles solo a quien puede configurar pagos', () => {
+    setup();
+    expect(labels(row('Efectivo'))).toEqual(['Activar']);
+    allowed.set(false);
+    expect(labels(row('Efectivo'))).toEqual([]);
+  });
+
+  it('los métodos ya agregados conservan sus acciones', () => {
+    setup([{ id: 10, display_name: 'Efectivo', state: 'enabled', system_payment_method_id: 1, system_payment_method: CASH }]);
+    expect(labels(row('Efectivo'))).toEqual(['Desactivar', 'Editar']);
+  });
+
+  it('activa efectivo tras confirmar y actualiza la fila sin recargar', async () => {
+    setup();
+    api.getStorePaymentMethods.and.returnValue(
+      of([{ id: 10, display_name: 'Efectivo', state: 'enabled', system_payment_method_id: 1, system_payment_method: CASH }]) as never,
+    );
+    activate(row('Efectivo'));
+    await fixture.whenStable();
+    expect(api.enablePaymentMethod).toHaveBeenCalledOnceWith(1 as never, { display_name: 'Efectivo' });
+    expect(row('Efectivo').state).toBe('enabled');
+  });
+
+  it('dos toques seguidos lo agregan una sola vez', async () => {
+    setup();
+    const pending = new Subject<never>();
+    api.enablePaymentMethod.and.returnValue(pending);
+    activate(row('Efectivo'));
+    activate(row('Efectivo'));
+    await fixture.whenStable();
+    activate(row('Efectivo'));
+    expect(dialog.confirmChoice).toHaveBeenCalledTimes(1);
+    expect(api.enablePaymentMethod).toHaveBeenCalledTimes(1);
+    expect(visible(row('Efectivo'))[0].disabled?.(row('Efectivo'))).toBeTrue();
+  });
+
+  for (const outcome of ['cancel', 'dismiss'] as const) {
+    it(`si no confirma (${outcome}), sigue disponible y se puede volver a intentar`, async () => {
+      setup();
+      dialog.confirmChoice.and.resolveTo(outcome);
+      activate(row('Efectivo'));
+      await fixture.whenStable();
+      expect(api.enablePaymentMethod).not.toHaveBeenCalled();
+      expect(row('Efectivo').state).toBe('available');
+      expect(component.enabling_method_id()).toBeNull();
+    });
+  }
+
+  it('si falla, sigue disponible y explica el motivo', async () => {
+    setup();
+    api.enablePaymentMethod.and.returnValue(throwError(() => new Error('Sin conexión')));
+    activate(row('Efectivo'));
+    await fixture.whenStable();
+    expect(toast.error).toHaveBeenCalledWith(jasmine.stringContaining('Sin conexión'));
+    expect(row('Efectivo').state).toBe('available');
+    expect(component.enabling_method_id()).toBeNull();
+  });
+
+  for (const name of ['Wompi', 'Transferencia']) {
+    it(`${name} abre su formulario y no se activa hasta guardar`, () => {
+      setup();
+      activate(row(name));
+      expect(component.show_config_modal()).toBeTrue();
+      expect(component.edit_mode()).toBeFalse();
+      expect(component.config_method?.display_name).toBe(name);
+      expect(api.enablePaymentMethod).not.toHaveBeenCalled();
+    });
+  }
+
+  it('«Config. Requerida» abre su formulario, sin los secretos enmascarados, y al guardar queda activo', async () => {
+    setup([{
+      id: 20, display_name: 'Wompi', state: 'requires_configuration', system_payment_method_id: 2,
+      system_payment_method: WOMPI, custom_config: { public_key: 'pub_test_1', private_key: '****abcd' },
+    }]);
+    expect(labels(row('Wompi'))).toEqual(['Activar', 'Editar']);
+    activate(row('Wompi'));
+    expect(component.config_form.value).toEqual({ public_key: 'pub_test_1', private_key: '' });
+
+    component.config_form.patchValue({ private_key: 'prv_test_1' });
+    component.saveConfigAndEnable();
+    component.saveConfigAndEnable();
+    await fixture.whenStable();
+    expect(api.enableStorePaymentMethod).not.toHaveBeenCalled();
+    expect(api.enablePaymentMethod).toHaveBeenCalledOnceWith(2 as never, {
+      display_name: 'Wompi',
+      custom_config: { public_key: 'pub_test_1', private_key: 'prv_test_1' },
+    });
+  });
+});

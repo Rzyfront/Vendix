@@ -2030,6 +2030,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La orden de compra tiene un documento soporte asociado y no se puede eliminar; cancélala si ya no la necesitas.',
   API_V1_XML_NOT_AVAILABLE:
     'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.',
+  DIAN_TEST_SET_011:
+    'Vendix todavía no puede enviar el set de pruebas de este tipo de documento. No se envió nada a la DIAN ni se gastó numeración.',
+  DIAN_TEST_SET_012:
+    'El set de pruebas solo usa numeración de pruebas del mismo tipo de documento. No se envió nada a la DIAN ni se gastó numeración; elige la numeración de pruebas que muestra el portal de la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
   DISPATCH_NOTE_VOID_RETURN_CREDITED:
@@ -2074,6 +2078,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Ya hay una conciliación abierta de esta cuenta en esas fechas. Continúa esa o elimínala.',
   BANK_RECONCILIATION_PERIOD_CLOSED:
     'Esas fechas ya están conciliadas en esta cuenta. Elige otras.',
+  BANK_RECONCILIATION_SETTINGS_UNREADABLE:
+    'No pudimos leer la configuración de la conciliación bancaria. Intenta de nuevo en un momento.',
   BANK_STATEMENT_PASSWORD_REQUIRED:
     'El PDF tiene clave. Escríbela para leerlo; no la guardamos.',
   BANK_STATEMENT_PASSWORD_INCORRECT:

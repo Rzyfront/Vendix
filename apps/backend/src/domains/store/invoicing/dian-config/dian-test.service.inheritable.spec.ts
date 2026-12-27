@@ -1,5 +1,6 @@
 import { DianTestService } from './dian-test.service';
 import { DianConfigService } from './dian-config.service';
+import * as registry from './test-set/dian-test-set.registry';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 
 /**
@@ -98,6 +99,7 @@ describe.each(['support_document', 'payroll'])(
           target({ configuration_type }),
           [source()],
         );
+        const lock = jest.spyOn(registry, 'resolveTestSetExecutor');
 
         const error: any = await service[method](27, 9).catch((e) => e);
 
@@ -112,24 +114,39 @@ describe.each(['support_document', 'payroll'])(
         expect(soap.sendTestSetAsync).not.toHaveBeenCalled();
         expect(soap.sendBillSync).not.toHaveBeenCalled();
         expect(prisma.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+        // Heredar va antes del candado por tipo y de mirar la numeración.
+        expect(lock).not.toHaveBeenCalled();
+        expect(prisma.invoice_resolutions.findFirst).not.toHaveBeenCalled();
       },
     );
 
-    it('sin una habilitación heredable el set sigue su curso', async () => {
-      const { service, queue } = buildTestService(
-        target({
-          configuration_type,
-          certificate_s3_key: 'certs/27.p12',
-          certificate_password_encrypted: 'enc',
-          test_set_id: '1b4e28ba-2fa1-41d2-883f-0016d3cca427',
-        }),
-        [],
-      );
-      await expect(service.enqueueTestSet(27, 9)).resolves.toEqual({
-        job_id: 'job-1',
-      });
-      expect(queue.add).toHaveBeenCalledTimes(1);
-    });
+    // Cuando el tipo tenga su propio set, este caso deja de aplicar.
+    const lockedIt =
+      configuration_type in registry.DIAN_TEST_SET_EXECUTORS ? it.skip : it;
+
+    lockedIt.each([
+      ['no hay de quién heredar', [], {}],
+      ['es la prueba de 1 documento', [source()], { smoke: true }],
+      ['es una validación', [source()], { validate_only: true }],
+    ])(
+      'si %s, sigue el candado del tipo sin gastar nada',
+      async (_case, candidates, options) => {
+        const { service, prisma, findMany, soap, queue } = buildTestService(
+          target({ configuration_type }),
+          candidates,
+        );
+        for (const method of ['enqueueTestSet', 'executeTestSet'] as const) {
+          await expect(service[method](27, 9, options)).rejects.toMatchObject({
+            errorCode: 'DIAN_TEST_SET_011',
+          });
+        }
+        expect(findMany).toHaveBeenCalledTimes(candidates.length ? 0 : 2);
+        expect(queue.add).not.toHaveBeenCalled();
+        expect(soap.sendTestSetAsync).not.toHaveBeenCalled();
+        expect(soap.sendBillSync).not.toHaveBeenCalled();
+        expect(prisma.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+      },
+    );
 
     it('hereda y registra quién lo hizo; con otro PIN no cambia nada', async () => {
       const build = (pin: string) => {

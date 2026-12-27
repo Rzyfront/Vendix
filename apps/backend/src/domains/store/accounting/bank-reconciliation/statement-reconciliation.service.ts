@@ -2204,6 +2204,21 @@ export class StatementReconciliationService {
     const { startDate, endDate } = this.localRange(reconciliation, timezone);
     const where: Prisma.expensesWhereInput = {
       state: { in: [...PAID_EXPENSE_STATES] },
+      // QUI-1423: si dice de dónde salió, solo explica la cuenta de ese banco.
+      AND: [
+        {
+          OR: [
+            { payment_source: null },
+            {
+              payment_source: 'bank',
+              OR: [
+                { bank_account_id: null },
+                { bank_account_id: reconciliation.bank_account.id },
+              ],
+            },
+          ],
+        },
+      ],
       OR: [
         { paid_at: { gte: startDate, lte: endDate } },
         {
@@ -2247,7 +2262,7 @@ export class StatementReconciliationService {
           description: expense.description ?? '',
           amount: Number(expense.amount),
           type: 'debit' as const,
-          // Un gasto no dice de qué cuenta salió: pudo pagarse en efectivo.
+          // Uno sin medio de pago no dice de qué cuenta salió: pudo ser efectivo.
           required: false,
           selectable: true,
           unassigned: true,
