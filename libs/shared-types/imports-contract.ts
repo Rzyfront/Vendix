@@ -1865,6 +1865,8 @@ export interface ImportTableTallyView extends ImportTableTally {
   label: string;
   /** Why some products were created without their stock. */
   stock_reasons: { code: string; count: number; text: string }[];
+  /** The same for the ones that were already in the store; missing = none. */
+  updated_stock_reasons?: { code: string; count: number; text: string }[];
   /** Present when the table has no count. */
   notice?: string;
 }
@@ -2316,6 +2318,8 @@ export const IMPORT_REVERT_BLOCK_REASONS = [
   'approval_required',
   /** The code, document or email it had before is of another record now. */
   'key_taken',
+  /** It would give back a tax, and who undoes may not approve it (T37.5). */
+  'tax_not_approved',
 ] as const;
 
 /** Typed reason of a blocked (or already reverted) item (§9.3). */

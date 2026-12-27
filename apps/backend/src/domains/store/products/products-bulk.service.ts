@@ -4026,6 +4026,8 @@ export class ProductsBulkService {
        * el stock de variante se ignora como siempre.
        */
       allowVariantStock?: boolean;
+      /** Lote de los cambios de impuesto: el importador usa uno para todas sus páginas. */
+      taxBatchId?: string;
     } = {},
   ): Promise<BulkUploadResultDto> {
     const { products } = bulkUploadDto;
@@ -4084,7 +4086,7 @@ export class ProductsBulkService {
       initialLoadLocationId = Number(defaultLocation.id);
     }
 
-    const taxBatchId = uuidv4();
+    const taxBatchId = options.taxBatchId ?? uuidv4();
     const canApproveTaxes = canApproveTaxesInContext();
     const results: BulkUploadItemResultDto[] = [];
     let successful = 0;

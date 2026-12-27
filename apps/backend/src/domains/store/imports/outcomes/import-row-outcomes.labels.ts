@@ -53,6 +53,7 @@ const ERROR_TEXTS: Readonly<Record<string, string>> = {
   tax_not_allowed: 'Los impuestos de la fila no se pueden usar juntos en un producto.',
   lodging_product: 'Es la noche de un tipo de habitación: su nombre y su estado se cambian desde Hotelería.',
   sale_not_allowed: 'Un insumo o un producto de uso interno no lleva precio de venta ni oferta.',
+  tax_not_approved: 'Cambiar el impuesto de un producto lo aprueba el dueño o el contador.',
   variant_not_allowed: 'A ese producto no se le pueden agregar variantes ahora.',
   variant_repeated: 'El producto ya tiene esa variante con otro SKU.',
   incomplete_address: 'A la dirección le falta la ciudad.',
