@@ -5,6 +5,7 @@ import { of } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
   PurchaseDueRuleService,
   type StorePurchaseDueRule,
@@ -32,6 +33,7 @@ describe('PurchasesEditor (QUI-1453)', () => {
         provideZonelessChangeDetection(),
         { provide: PurchaseDueRuleService, useValue: api },
         { provide: AuthFacade, useValue: { isOwner: () => true, hasAnyPermission: () => true } },
+        { provide: CurrencyFormatService, useValue: {} },
         { provide: DialogService, useValue: { confirmChoice } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
       ],

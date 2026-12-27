@@ -19,6 +19,7 @@ import type {
 } from '../dto/purchase-due-rule.dto';
 import {
   DEFAULT_DUE_DAYS,
+  type PayableDueState,
   type PurchaseDueRuleValue,
   PURCHASES_SETTINGS_KEY,
   purchaseDueColumns,
@@ -184,7 +185,7 @@ export class PurchaseDueRuleService {
           data: columns,
         });
         const payable = await findOrderPayable(tx, purchase_order_id);
-        let moved = null;
+        let moved: PayableDueState | null = null;
         if (payable) {
           await this.payables.lockPayable(tx, payable.id);
           moved = await refreshInstallmentDueDate(tx, payable.id, {
