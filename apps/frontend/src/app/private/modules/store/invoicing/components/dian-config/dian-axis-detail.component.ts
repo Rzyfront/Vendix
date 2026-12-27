@@ -336,6 +336,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
           <!-- Set de pruebas -->
           <app-dian-test-set-panel
             [configId]="id"
+            [configurationType]="configurationType() ?? 'invoicing'"
             [enablementStatus]="axis()?.enablement_status ?? null"
             [resolutions]="resolutions()"
             [lastResult]="lastTestResult()"
