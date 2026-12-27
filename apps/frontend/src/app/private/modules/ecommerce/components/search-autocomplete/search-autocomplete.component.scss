@@ -35,7 +35,7 @@
     width: 100%;
 
     &::placeholder {
-      color: #94a3b8; // Slate-400
+      color: var(--dark-ink-soft, #94a3b8); // Slate-400
     }
   }
 }
