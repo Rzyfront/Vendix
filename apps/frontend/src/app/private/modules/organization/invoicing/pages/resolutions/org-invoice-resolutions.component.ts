@@ -706,6 +706,8 @@ export class OrgInvoiceResolutionsComponent {
 
   readonly formValid = computed(() => this.formStatus() === 'VALID');
 
+  private pendingEdit: { id: number; storeId: number | null } | null = null;
+
   constructor() {
     this.loadOrgStores();
 
@@ -738,7 +740,17 @@ export class OrgInvoiceResolutionsComponent {
       .subscribe((params) => {
         const storeId = params.get('store_id');
         this.selectedStoreId.set(storeId ? Number(storeId) : null);
+        const edit = Number(params.get('edit'));
+        if (edit > 0) {
+          this.pendingEdit = {
+            id: edit,
+            storeId: Number(params.get('establishment_store_id')) || null,
+          };
+        }
         this.loadData();
+        if (edit > 0) {
+          this.updateQuery({ edit: null, establishment_store_id: null });
+        }
 
         const create = params.get('create');
         if (create) {
@@ -764,6 +776,28 @@ export class OrgInvoiceResolutionsComponent {
       this.resolutionForm.controls.store_id.setValue(storeId);
       // Treated as a manual pick: changing the type keeps it.
       this.resolutionForm.controls.store_id.markAsDirty();
+    }
+  }
+
+  /**
+   * QUI-1451 · Enlace de Establecimientos a una numeración que YA existe: abre
+   * su edición, con la tienda que la va a usar si venía sin tienda. Espera a que
+   * cargue la lista y solo se abre una vez.
+   */
+  private openPendingEdit(): void {
+    const pending = this.pendingEdit;
+    if (!pending) return;
+    this.pendingEdit = null;
+    const row = this.rows().find((candidate) => candidate.id === pending.id);
+    if (!row) {
+      this.errorMessage.set('Esa numeración ya no está disponible. Revisa la lista.');
+      return;
+    }
+    this.openEditModal(row);
+    if (pending.storeId && this.rowStoreId(row) === null) {
+      const control = this.resolutionForm.controls.store_id;
+      control.setValue(pending.storeId);
+      control.markAsDirty();
     }
   }
 
@@ -1231,6 +1265,7 @@ export class OrgInvoiceResolutionsComponent {
         next: (res) => {
           this.rows.set(res.data ?? []);
           this.loading.set(false);
+          this.openPendingEdit();
         },
         error: (err) => {
           this.errorMessage.set(

@@ -60,6 +60,16 @@ export interface PayExpenseDto {
   bank_account_id?: number;
 }
 
+/** Caja abierta que la persona puede usar, para elegirla en una lista. */
+export const cashSessionOption = (
+  session: ExpensePaymentSources['cash']['sessions'][number],
+): { value: number; label: string } => ({
+  value: session.id,
+  label: session.is_own
+    ? `${session.name} (tu caja)`
+    : `${session.name} (abierta por ${session.opened_by_name || 'otra persona'})`,
+});
+
 /** `GET store/expenses/payment-sources`. */
 export interface ExpensePaymentSources {
   cash: {

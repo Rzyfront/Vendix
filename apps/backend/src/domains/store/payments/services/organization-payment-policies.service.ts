@@ -212,6 +212,7 @@ export class OrganizationPaymentPoliciesService {
           store_id: storeId,
           state: 'enabled',
         },
+        omit: { custom_config: true },
         include: {
           system_payment_method: true,
         },
@@ -231,6 +232,7 @@ export class OrganizationPaymentPoliciesService {
             ),
           },
         },
+        omit: { custom_config: true },
         include: {
           system_payment_method: true,
         },
@@ -244,6 +246,7 @@ export class OrganizationPaymentPoliciesService {
         store_id: storeId,
         state: 'enabled',
       },
+      omit: { custom_config: true },
       include: {
         system_payment_method: true,
       },

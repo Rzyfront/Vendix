@@ -631,6 +631,23 @@ describe('Conciliación bancaria · ajustes, cierre e informe', () => {
       expect((await findOne()).can_complete).toBe(true);
     });
 
+    it.each([
+      ['la caja', { payment_source: 'cash' }, 'dice que no salió del banco'],
+      ['otro medio', { payment_source: 'other' }, 'dice que no salió del banco'],
+      ['otro banco', { payment_source: 'bank', bank_account_id: 101 }, 'otro banco'],
+    ])('un gasto que dice que salió de %s: se avisa, no se pasa a este banco', async (_, paid_from, reason) => {
+      world.reconciliation({ statement_balance: -15_000 });
+      fee(1, '2026-11-05', 15_000);
+      expense(12, '2026-11-06', 15_000);
+      Object.assign(world.tables.expenses[0], paid_from);
+      expect(await overview()).toMatchObject({
+        proposals: [],
+        causes: [
+          { kind: 'already_recorded', reason: expect.stringContaining(reason) },
+        ],
+      });
+    });
+
     it('un gasto sirve para un solo movimiento; el otro cobro igual sí se propone', async () => {
       world.reconciliation({ statement_balance: -30_000 });
       fee(1, '2026-11-05', 15_000);

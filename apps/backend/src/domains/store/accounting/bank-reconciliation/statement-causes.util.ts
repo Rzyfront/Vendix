@@ -316,6 +316,8 @@ export interface RecordedCost extends ReconciliationSupport {
     | 'pending'
     /** Dice que salió de otro banco propio. */
     | 'other_bank'
+    /** Quien lo pagó dijo que salió de la caja o de otro medio. */
+    | 'other_source'
     /** Lo registró la organización: esta tienda no puede corregirlo. */
     | 'organization'
     /** Toca este banco, después de los días que se ofrecen aquí. */
@@ -915,6 +917,8 @@ function sameValueNotice(found: RecordedCost[]): string {
     unpaid: 'márcalo como pagado en Gastos y vuelve aquí',
     pending: 'apruébalo y márcalo como pagado en Gastos antes de ajustar',
     other_bank: 'corrige primero de qué banco salió',
+    other_source:
+      'revisa primero de dónde salió: el gasto dice que no fue del banco',
     organization:
       'pide a quien lleva la contabilidad de la organización que lo pase a este banco',
     later: 'se cruza en la conciliación de esa fecha',
@@ -936,6 +940,8 @@ function recordedReason(found: RecordedCost[], near: boolean): string {
       return `${text} ya está en los libros, sin pagar. Márcalo como pagado y vuelve aquí`;
     case 'other_bank':
       return `${text} ya está en los libros y salió de otro banco. Revísalo antes de registrar otro ajuste`;
+    case 'other_source':
+      return `${text} ya está en los libros y dice que no salió del banco. Revísalo antes de registrar otro ajuste`;
     case 'organization':
       return `${text} ya está en los libros y lo registró la organización. Pide a quien lleva su contabilidad que lo pase a este banco`;
     default:
