@@ -191,6 +191,13 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           }
         </section>
 
+        @if (references(); as text) {
+          <p class="flex items-start gap-2 text-sm text-text-primary" data-testid="references">
+            <app-icon name="layers" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
+            <span class="min-w-0">{{ text }}</span>
+          </p>
+        }
+
         @if (withoutStock(); as stock) {
           <section
             class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm"
@@ -385,7 +392,7 @@ export class ApplyResultComponent {
     const view = this.view();
     const sibling = this.part()?.sibling;
     if (view?.status !== 'completed' || view.split?.part !== 1 || !sibling || this.foreign()) return null;
-    return NOT_LOADED_STATUSES.includes(sibling.status) ? sibling : null;
+    return NOT_LOADED_STATUSES.includes(sibling.status) && !sibling.waits_approval ? sibling : null;
   });
   readonly returnParams = computed(() => ({ return: this.store.returnTo() ?? undefined }));
 
@@ -586,6 +593,12 @@ export class ApplyResultComponent {
     if (received !== outcomeSum(outcomes)) return this.copy.mismatch(received, outcomeSum(outcomes));
     const byTable = counted.reduce((sum, table) => sum + table.received!, 0);
     return byTable === received ? null : this.copy.mismatch(received, byTable);
+  });
+
+  /** «También se crearon 18 categorías»: apart from the count, which is of rows. Once undone, «Deshacer» says what is left. */
+  readonly references = computed(() => {
+    const found = this.view()?.new_references;
+    return found && !this.undone() && this.kind() !== 'saved' ? this.copy.references(found.categories, found.brands) : '';
   });
 
   readonly withoutStock = computed(() => {

@@ -292,6 +292,38 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
     });
   });
 
+  it('newReferenceCells y catalogReferences: lo que se creará y lo que la tienda ya tiene, sin mirar la otra (u5-04)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      const base = await repo.maxRowNumber(tenantOf(h.a), run.id, t);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(base + 1, base + 6), ['analyzing']);
+      const set = (n: number, sql: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET ${sql} WHERE table_id = $1 AND row_number = $2`, t, base + n);
+      const says = (field: string) => JSON.stringify([{ code: 'will_create_reference', field, message: 'x', severity: 'warning' }]);
+      const data = '{"category_names":" Aseo, Bebidas ","brand_name":"Andina"}';
+      for (const n of [1, 2]) await set(n, `action = 'create', status = 'warning', data = '${data}', errors = '${says('category_names')}'`);
+      await set(3, `action = 'create', status = 'error', data = '{"category_names":"Con error"}', errors = '${says('category_names')}'`);
+      await set(4, `action = 'update', status = 'valid', matched_by = 'sku', data = '{"category_names":"Otra","brand_name":"Nueva"}', raw = '{"cells":[],"shown":{"changes":[{"field":"brand_name"}]}}'`);
+      await set(5, `action = 'update', status = 'valid', matched_by = 'sku', data = '{"brand_name":"Sin elegir"}', raw = '{"cells":[]}'`);
+      await set(6, `action = 'create', status = 'warning', excluded = true, data = '{"brand_name":"Fuera"}', errors = '${says('brand_name')}'`);
+      const cells = await repo.newReferenceCells(tenantOf(h.a), run.id, [t]);
+      expect(cells.sort((x, y) => x.kind.localeCompare(y.kind))).toEqual([
+        { kind: 'brands', value: 'Nueva' },
+        { kind: 'categories', value: 'Aseo, Bebidas' },
+      ]);
+      expect(await repo.newReferenceCells(tenantOf(h.b), run.id, [t])).toEqual([]);
+      expect(await repo.newReferenceCells(tenantOf(h.a), run.id, [])).toEqual([]);
+
+      await h.insert('categories', { store_id: h.a.store_id, name: 'Aseo', slug: 'aseo' });
+      await h.insert('categories', { store_id: h.b.store_id, name: 'Bebidas', slug: 'bebidas' });
+      await h.insert('brands', { store_id: h.a.store_id, name: 'NUEVA' });
+      const found = await repo.catalogReferences(tenantOf(h.a), { slugs: ['aseo', 'bebidas'], brands: ['nueva', 'otra'] });
+      expect([[...found.slugs], [...found.brands]]).toEqual([['aseo'], ['nueva']]);
+    });
+  });
+
   it('revertedCreations de registros de la organización busca por organización', async () => {
     await withTwoStores(async (h) => {
       const repo = new ImportStagingRepository(h.tx as any);

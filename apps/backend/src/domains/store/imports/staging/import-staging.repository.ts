@@ -12,7 +12,7 @@ import {
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
-import { STAGING_IGNORED_TABLE_STATUSES, type StagingRaw, type StagingRowUpdate } from './staging.types';
+import { IMPORT_NEW_REFERENCE, STAGING_IGNORED_TABLE_STATUSES, type StagingRaw, type StagingRowUpdate } from './staging.types';
 
 /**
  * The raw SQL of the staging (§4.3, §4.5): everything the scoped client does
@@ -491,6 +491,56 @@ export class ImportStagingRepository {
         AND s.excluded = false AND s.action = 'create' AND s.data ->> ${field}::text IS NOT NULL
       GROUP BY 1`,
     );
+  }
+
+  /**
+   * Categories and brands of Productos the load will create, as their cells
+   * bring them: the rows that announce it ({@link IMPORT_NEW_REFERENCE}) and
+   * the repeated ones the person chose to change in that field.
+   */
+  async newReferenceCells(
+    tenant: StagingTenant,
+    runId: number,
+    tableIds: bigint[],
+  ): Promise<{ kind: 'categories' | 'brands'; value: string }[]> {
+    if (tableIds.length === 0) return [];
+    return importScopedQueryRaw<{ kind: 'categories' | 'brands'; value: string }[]>(
+      this.client,
+      importScopedSql`
+      SELECT DISTINCT f.kind, btrim(s.data ->> f.field) AS value
+      FROM import_staging_rows s
+      CROSS JOIN (VALUES ('categories', 'category_names'), ('brands', 'brand_name')) AS f(kind, field)
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ANY(${tableIds}::bigint[])
+        AND s.excluded = false AND s.action IN ('create', 'update') AND s.status IN ('valid', 'warning')
+        AND coalesce(btrim(s.data ->> f.field), '') <> ''
+        AND CASE WHEN s.action = 'update' AND s.matched_by IS NOT NULL
+          THEN coalesce(s.raw #> '{shown,changes}', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('field', f.field))
+          ELSE s.errors @> jsonb_build_array(jsonb_build_object('code', ${IMPORT_NEW_REFERENCE}::text, 'field', f.field)) END`,
+    );
+  }
+
+  /** Which category slugs and brand names (lowercase) the store already has, in any state. */
+  async catalogReferences(
+    tenant: StagingTenant,
+    keys: { slugs: string[]; brands: string[] },
+  ): Promise<{ slugs: Set<string>; brands: Set<string> }> {
+    const [slugs, brands] = await Promise.all([
+      keys.slugs.length === 0
+        ? []
+        : importScopedQueryRaw<{ k: string }[]>(
+            this.client,
+            importScopedSql`SELECT c.slug AS k FROM categories c
+              WHERE ${tenantSql(storeScope(tenant), 'c')} AND c.slug = ANY(${keys.slugs}::text[])`,
+          ),
+      keys.brands.length === 0
+        ? []
+        : importScopedQueryRaw<{ k: string }[]>(
+            this.client,
+            importScopedSql`SELECT lower(b.name) AS k FROM brands b
+              WHERE ${tenantSql(storeScope(tenant), 'b')} AND lower(b.name) = ANY(${keys.brands}::text[])`,
+          ),
+    ]);
+    return { slugs: new Set(slugs.map(({ k }) => k)), brands: new Set(brands.map(({ k }) => k)) };
   }
 
   /** Distinct non-empty values of a field in a table (relation counts). */

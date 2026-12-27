@@ -10,6 +10,19 @@ import { importThousands } from './common';
 
 const plural = (n: number, one: string, many: string): string => `${importThousands(n)} ${n === 1 ? one : many}`;
 
+type StockMovement = 'initial_stock' | 'stock_count' | 'stock_adjustment';
+const STOCK_KINDS: Readonly<Record<StockMovement, string>> = {
+  initial_stock: 'Stock inicial',
+  stock_count: 'Conteo',
+  stock_adjustment: 'Ajuste de inventario',
+};
+
+/** «18 categorías y 1 marca» */
+const references = (categories: number, brands: number): string =>
+  [categories > 0 && plural(categories, 'categoría', 'categorías'), brands > 0 && plural(brands, 'marca', 'marcas')]
+    .filter(Boolean)
+    .join(' y ');
+
 export const IMPORT_CONFIRM_COPY = {
   title: (n: number): string => `Cargar ${plural(n, 'registro', 'registros')}`,
   back: 'Volver a revisar',
@@ -32,6 +45,8 @@ export const IMPORT_CONFIRM_COPY = {
     ]
       .filter(Boolean)
       .join(' · ')}`,
+  /** «Crear 18 categorías y 3 marcas» */
+  references: (categories: number, brands: number): string => `Crear ${references(categories, brands)}`,
   existing: (n: number): string => plural(n, 'ya existe y se deja como está', 'ya existen y se dejan como están'),
   possible: (n: number): string =>
     plural(n, 'posible repetido no se carga', 'posibles repetidos no se cargan'),
@@ -43,17 +58,19 @@ export const IMPORT_CONFIRM_COPY = {
   stock: 'Se cargan existencias: cambia tu inventario',
   /** «Stock inicial de 409 productos desde la columna «Cantidad», en Bodega Principal: cambia tu inventario» */
   stockColumn: (
-    movement: 'initial_stock' | 'stock_count' | 'stock_adjustment',
+    movement: StockMovement,
     from: { products: number; variants: boolean; column: string; location: string },
   ): string => {
-    const kind = { initial_stock: 'Stock inicial', stock_count: 'Conteo', stock_adjustment: 'Ajuste de inventario' }[movement];
     const products =
       from.products > 0
         ? ` de ${from.variants ? plural(from.products, 'producto o variante', 'productos o variantes') : plural(from.products, 'producto', 'productos')}`
         : '';
     const column = from.column ? ` desde la columna «${from.column}»` : ' desde una columna de Productos';
-    return `${kind}${products}${column}${from.location ? `, en ${from.location}` : ''}: cambia tu inventario`;
+    return `${STOCK_KINDS[movement]}${products}${column}${from.location ? `, en ${from.location}` : ''}: cambia tu inventario`;
   },
+  /** «Conteo de 120 filas de existencias, en Bodega Principal: cambia tu inventario» */
+  stockSheet: (movement: StockMovement, rows: number, location: string): string =>
+    `${STOCK_KINDS[movement]} de ${plural(rows, 'fila', 'filas')} de existencias${location ? `, en ${location}` : ''}: cambia tu inventario`,
   /** `n` is `null` when one file may bring several invoices: nobody has counted them yet. */
   purchaseOrders: (n: number | null): string =>
     n === null
@@ -65,7 +82,7 @@ export const IMPORT_CONFIRM_COPY = {
       : `Se crearán ${importThousands(n)} accesos a Vendix: cada persona recibirá un correo para crear su contraseña`,
   /** `date`: «31/12/2026», empty when the import does not say it. */
   openingBalances: (n: number, date: string, squares: boolean): string =>
-    `Saldos iniciales${date ? ` al ${date}` : ''}: ${plural(n, 'cuenta', 'cuentas')}${squares ? ', cuadra' : ''}`,
+    `Saldos iniciales${date ? ` al ${date}` : ''}: ${plural(n, 'cuenta', 'cuentas')}${squares ? ', cuadra' : ' y una línea de cuadre'}`,
   periods: (...names: readonly string[]): string =>
     names.length === 1
       ? `Se creará el periodo ${names[0]} (queda aunque deshagas)`
@@ -139,6 +156,7 @@ export const IMPORT_APPLY_COPY = {
       n > 0 ? `: ${plural(n, 'fila espera', 'filas esperan')} aprobación` : ''
     }`,
   approved: (done: number, total: number): string => `Aprobadas ${importThousands(done)} de ${importThousands(total)}`,
+  approvalUnchanged: 'Todavía no hay cambios en las aprobaciones',
   approvalNext: 'La carga sigue sola cuando se aprueben; puede tardar unos minutos en verse aquí',
 
   // Listo
@@ -178,6 +196,9 @@ export const IMPORT_APPLY_COPY = {
     error: 'Por corregir',
     errorHint: 'filas que no se cargaron',
   },
+  /** They come from the columns of Productos: they are not rows, so they are never added to the count. */
+  references: (categories: number, brands: number): string =>
+    `También ${categories + brands === 1 ? 'se creó' : 'se crearon'} ${references(categories, brands)}`,
   countTitle: 'Qué pasó con cada fila',
   countRows: (n: number): string => plural(n, 'fila en tu archivo', 'filas en tu archivo'),
   countTotal: 'Total',
@@ -240,6 +261,7 @@ export const IMPORT_APPLY_COPY = {
   rowsTitle: 'Filas que no se cargaron',
   rowsFilterLabel: 'Resultado de las filas',
   row: (locator: string, row: number): string => `${locator ? `${locator} · ` : ''}fila ${importThousands(row)}`,
+  rowsLoading: 'Buscando las filas',
   rowsMore: 'Ver más',
   rowsError: 'No pudimos cargar las filas; intenta de nuevo',
   rowsRetry: 'Reintentar',

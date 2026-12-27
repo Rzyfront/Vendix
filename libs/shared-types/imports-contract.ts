@@ -1977,6 +1977,8 @@ export interface ImportStockEntryView {
    * `table_id`, whatever their entries. A table that is not here writes none.
    */
   initial_lines?: Record<string, number>;
+  /** Before loading: name of the warehouse, when all the initial stock goes to one. */
+  location?: string;
   created?: number;
   /** Still to be answered by the accounting engine. */
   in_process?: number;
@@ -2091,6 +2093,8 @@ export interface ImportSplitView {
     number: number;
     part: 1 | 2;
     status: ImportRunStatus;
+    /** It is being loaded and waits for approvals: it is not a part left to start. */
+    waits_approval?: true;
   }[];
   /** «Carga primero la parte 1». */
   blocked_by_part?: 1;
@@ -2147,9 +2151,20 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
   /** `null` when the run loads no initial stock. */
   stock_entry?: ImportStockEntryView | null;
   /** Only in `needs_input(approval)`: adjustments that need an approval, and the ones that have it. */
-  approval?: { required: number; approved: number };
+  approval?: {
+    required: number;
+    approved: number;
+    /** Some page was already applied (the server's own rule): from then on it is stopped, never discarded. */
+    applied?: true;
+  };
   /** The last load stopped before writing anything and the import is `ready` again (§13.4). */
   load_interrupted?: true;
+  /**
+   * Categories and brands that come out of the columns of Productos: before
+   * loading, the ones it will create; from «Cargar» on, the ones it created.
+   * They are not rows of the file. Absent when there are none.
+   */
+  new_references?: { categories: number; brands: number };
 }
 
 export interface ImportSourceView {

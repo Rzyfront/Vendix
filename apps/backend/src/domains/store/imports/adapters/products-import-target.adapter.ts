@@ -113,6 +113,7 @@ import {
   type VariantReference,
 } from '../revert/variant-references';
 import { newProductTracks } from './import-run-stock.preview';
+import { IMPORT_NEW_REFERENCE } from '../staging/staging.types';
 import { ProductsExistingWriter, type ProductExistingUnit, type ProductsChoiceServices } from './products-existing.writer';
 import {
   BulkImportTargetAdapter,
@@ -981,7 +982,8 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
           action: inStore ? 'update' : 'create',
           issues: [
             ...this.variantIssues(validation),
-            ...(references.get(row.id) ?? []),
+            // Only the row of the product creates them (`prepareReferences`).
+            ...(references.get(row.id) ?? []).filter(({ code }) => code !== IMPORT_NEW_REFERENCE),
             ...this.rowShapeIssues(row, role.group),
             ...(inStore ? [] : this.untrackedStockIssues(row, role.group)),
             ...(variantsOfRow(role.group, row.id).some((variant) => !variant.sku) ? [VARIANT_KEY_REQUIRED] : []),
@@ -1274,7 +1276,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
         for (const name of ref.names) {
           const found = await lookup(ref.kind, name);
           if (!found) {
-            add(row.id, issue(ref.field, 'will_create_reference', `Se creará la ${ref.noun} «${name}».`, 'warning'));
+            add(row.id, issue(ref.field, IMPORT_NEW_REFERENCE, `Se creará la ${ref.noun} «${name}».`, 'warning'));
           } else if (found.state !== 'active') {
             add(
               row.id,

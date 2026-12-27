@@ -86,9 +86,15 @@ const DISCARDABLE_REASONS: readonly NeedsInputReason[] = [
   'subscription_state',
 ];
 
-/** Something of the load is already in the store: from then on it is stopped, never discarded. */
-export const importLoadWrote = (view: Pick<ImportRunView, 'completed_at'> & Partial<Pick<ImportRunView, 'counters'>>): boolean =>
-  view.completed_at !== null || (view.counters?.created ?? 0) + (view.counters?.updated ?? 0) > 0;
+type LoadPosition = Pick<ImportRunView, 'completed_at'> & Partial<Pick<ImportRunView, 'counters' | 'approval'>>;
+
+/**
+ * Some page of the load was already applied: from then on it is stopped, never
+ * discarded. The server says it (`approval.applied`): a page of rows with
+ * errors, or that only made categories, moves no counter.
+ */
+export const importLoadWrote = (view: LoadPosition): boolean =>
+  view.completed_at !== null || !!view.approval?.applied || (view.counters?.created ?? 0) + (view.counters?.updated ?? 0) > 0;
 
 /**
  * «Descartar importación» (§14.3): only the author, in every state before the
@@ -96,7 +102,7 @@ export const importLoadWrote = (view: Pick<ImportRunView, 'completed_at'> & Part
  * the approval card only offers it while no page was applied.
  */
 export function canDiscardImport(
-  view: Pick<ImportRunView, 'status' | 'needs_input_reason' | 'completed_at' | 'actor'> & Partial<Pick<ImportRunView, 'counters'>>,
+  view: Pick<ImportRunView, 'status' | 'needs_input_reason' | 'actor'> & LoadPosition,
 ): boolean {
   if (isForeignImport(view)) return false;
   switch (view.status) {

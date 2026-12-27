@@ -1795,6 +1795,13 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       const approval = { table_id: '1', required: 412, approved: 3, pending: 409, row_ids: ['1'] };
       Object.assign(row, { status: 'needs_input', needs_input_reason: 'approval', error_detail: { approval } });
       expect((await viewOf(w, run)).approval).toEqual({ required: 412, approved: 3 });
+      // Applied is what the reconciler counts: a page whose rows only had errors, or a category.
+      const table = w.db.rows('import_tables', { run_id: run.id })[0];
+      table.apply_cursor = { last_row_id: '1', pages_done: 1 };
+      expect((await viewOf(w, run)).approval).toEqual({ required: 412, approved: 3, applied: true });
+      table.apply_cursor = {};
+      w.db.insert('import_run_items', { store_id: STORE_A.store_id, organization_id: ORG, run_id: run.id, table_id: table.id, entity: 'categories', entity_id: 5, action: 'created' });
+      expect((await viewOf(w, run)).approval).toMatchObject({ applied: true });
       row.error_detail = null;
       expect((await viewOf(w, run)).approval).toBeUndefined();
       Object.assign(row, { status: 'ready', needs_input_reason: null, error_detail: { approval } });
@@ -1812,6 +1819,61 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect((await viewOf(w, run)).load_interrupted).toBe(true);
       row.status = 'partial';
       expect((await viewOf(w, run)).load_interrupted).toBeUndefined();
+    });
+
+    it('new_references: antes de cargar, las categorías y marcas que se crearán una sola vez; después, las que se crearon', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [1, 2, 3, 4, 5, 6].map((n) => productRow(n)));
+      expect(await viewOf(w, run)).not.toHaveProperty('new_references');
+      w.db.insert('categories', { store_id: STORE_A.store_id, slug: 'aseo' });
+      w.db.insert('categories', { store_id: STORE_B.store_id, slug: 'bebidas' });
+      w.db.insert('brands', { store_id: STORE_A.store_id, name: 'Postobón' });
+      const says = (...fields: string[]) => fields.map((field) => ({ field, code: 'will_create_reference', message: 'x', severity: 'warning' }));
+      const rows: Record<string, unknown>[] = [
+        // «Aseo» is already in the store; «Bebidas», only in another one.
+        { action: 'create', status: 'warning', data: { category_names: 'Aseo, Bebidas', brand_name: 'Andina' }, errors: says('category_names', 'brand_name') },
+        { action: 'create', status: 'warning', data: { category_names: 'BEBIDAS', brand_name: 'andina' }, errors: says('category_names', 'brand_name') },
+        { action: 'create', status: 'error', data: { category_names: 'Con error' }, errors: says('category_names') },
+        { action: 'create', status: 'warning', excluded: true, data: { category_names: 'Excluida' }, errors: says('category_names') },
+        // Repeated ones: only the field the person changes.
+        { action: 'update', status: 'valid', matched_by: 'sku', data: { category_names: 'Licores', brand_name: 'Otra' }, errors: [], raw: { shown: { changes: [{ field: 'category_names' }] } } },
+        // Without the notice nothing is created: a variant, or one that is already there.
+        { action: 'create', status: 'valid', data: { category_names: 'De una variante' }, errors: [] },
+      ];
+      w.db.rows('import_staging_rows', { table_id: tableId }).forEach((r: any, i: number) => Object.assign(r, { excluded: false }, rows[i]));
+      expect((await viewOf(w, run)).new_references).toEqual({ categories: 2, brands: 1 });
+      const table = w.db.rows('import_tables', { id: tableId })[0];
+      table.movement = 'price_update';
+      expect(await viewOf(w, run)).not.toHaveProperty('new_references');
+      table.movement = 'upsert';
+
+      const item = (entity: string, action: string, run_id = run.id) =>
+        w.db.insert('import_run_items', { store_id: STORE_A.store_id, organization_id: ORG, run_id, table_id: tableId, entity, entity_id: 1, action });
+      item('categories', 'created');
+      item('categories', 'updated');
+      item('categories', 'created', run.id + 999);
+      item('products', 'created');
+      Object.assign(w.db.rows('import_runs', { id: run.id })[0], { status: 'completed', confirmed_revision: 1 });
+      expect((await viewOf(w, run)).new_references).toEqual({ categories: 1, brands: 0 });
+    });
+
+    it('la otra parte de una división dice si ya se está cargando y espera aprobaciones', async () => {
+      const w = build();
+      const { run } = await analyzed(w, AUTHOR, [productRow(1)], {}, { split_group_id: 'g', split_part: 1 });
+      const other = seedRun(w, AUTHOR, { split_group_id: 'g', split_part: 2, status: 'needs_input', needs_input_reason: 'approval' });
+      expect((await viewOf(w, run)).split!.siblings).toEqual([expect.objectContaining({ public_id: other.public_id, waits_approval: true })]);
+      w.db.rows('import_runs', { id: other.id })[0].needs_input_reason = 'decisions';
+      expect((await viewOf(w, run)).split!.siblings[0]).not.toHaveProperty('waits_approval');
+    });
+
+    it('la columna que lleva el inventario dice cómo se llama en el archivo; las demás, no', async () => {
+      const w = build();
+      const column_map = PRODUCT_MAP.map((entry) => (entry.field === 'quantity' ? { ...entry, movement: 'initial_stock' } : entry));
+      const { run } = await analyzed(w, AUTHOR, [productRow(1)], { column_map });
+      const { columns } = (await viewOf(w, run)).tables[0];
+      expect(columns!.filter((column) => 'header' in column)).toEqual([
+        { column: '4', field: 'quantity', movement: 'initial_stock', header: 'Cantidad' },
+      ]);
     });
 
     it('new_accesses cuenta los empleados nuevos que piden acceso, no los excluidos ni los que dicen que no', async () => {

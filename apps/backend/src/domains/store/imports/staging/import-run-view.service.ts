@@ -1,8 +1,10 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { parseBooleanCell } from '../../products/services/product-type-cell.util';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
+import { importPagesDone, type ImportPagesDb } from '../apply/import-apply-pages';
 import { stockColumnMovement, type ImportApplyHandlerHooks } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { AiPauseService } from '../analysis/ai-pause.service';
@@ -576,24 +578,71 @@ export class ImportRunViewService {
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
-      ...this.loadStop(run, status, reason),
+      ...(await this.loadStop(run, status, reason)),
+      ...(await this.newReferences(run, tables)),
       ...(await this.outcomes?.count(run)),
     };
   }
 
   /** Why the load is not going on: it waits for approvals, or it stopped with nothing written. */
-  private loadStop(
+  private async loadStop(
     run: StagingRunRecord,
     status: ImportRunStatus,
     reason: NeedsInputReason | null,
-  ): Pick<ImportRunView, 'approval' | 'load_interrupted'> {
+  ): Promise<Pick<ImportRunView, 'approval' | 'load_interrupted'>> {
     const detail = record(run.error_detail);
     if (status === 'needs_input' && reason === 'approval') {
       const { required, approved } = record(detail.approval);
-      return typeof required === 'number' && typeof approved === 'number' ? { approval: { required, approved } } : {};
+      if (typeof required !== 'number' || typeof approved !== 'number') return {};
+      const applied = run.completed_at !== null || (await importPagesDone(this.prisma as unknown as ImportPagesDb, run.store_id, run.id)) > 0;
+      return { approval: { required, approved, ...(applied ? { applied: true as const } : {}) } };
     }
     // Only a load leaves a `code` here: an analysis writes `sources` and `row_limit`.
     return status === 'ready' && typeof detail.code === 'string' ? { load_interrupted: true } : {};
+  }
+
+  /**
+   * Categories and brands born from the columns of Productos (§14.4): the ones
+   * the load will create, found as its writer does (`resolveCategory`,
+   * `resolveBrand`), or the ones it already created.
+   */
+  private async newReferences(run: StagingRunRecord, tables: readonly StagingTableRecord[]): Promise<Pick<ImportRunView, 'new_references'>> {
+    const found = this.access.isEditable(run) ? await this.referencesToCreate(run, tables) : await this.referencesCreated(run);
+    return found.categories + found.brands > 0 ? { new_references: found } : {};
+  }
+
+  private async referencesCreated(run: StagingRunRecord): Promise<{ categories: number; brands: number }> {
+    if (run.confirmed_revision === null) return { categories: 0, brands: 0 };
+    const count = (entity: string) => this.prisma.import_run_items.count({ where: { run_id: run.id, entity, action: 'created' } });
+    return { categories: await count('categories'), brands: await count('brands') };
+  }
+
+  private async referencesToCreate(
+    run: StagingRunRecord,
+    tables: readonly StagingTableRecord[],
+  ): Promise<{ categories: number; brands: number }> {
+    const products = tables.filter((t) => t.target_key === 'products' && t.movement !== 'price_update' && this.isIncluded(t));
+    const tenant = this.access.tenantOf(run);
+    const cells = await this.repo.newReferenceCells(tenant, run.id, products.map((t) => t.id));
+    if (cells.length === 0) return { categories: 0, brands: 0 };
+    // Two sheets, or two spellings, of the same category create one.
+    const categories = new Map<string, string[]>();
+    const brands = new Set<string>();
+    for (const { kind, value } of cells) {
+      if (kind === 'brands') {
+        brands.add(value.toLowerCase());
+        continue;
+      }
+      for (const name of value.split(',').map((part) => part.trim().toLowerCase())) {
+        const slug = generateSlug(name);
+        if (slug) categories.set(slug, [...(categories.get(slug) ?? []), ...slugLookupCandidates(name)]);
+      }
+    }
+    const known = await this.repo.catalogReferences(tenant, { slugs: [...new Set([...categories.values()].flat())], brands: [...brands] });
+    return {
+      categories: [...categories.values()].filter((slugs) => !slugs.some((slug) => known.slugs.has(slug))).length,
+      brands: [...brands].filter((name) => !known.brands.has(name)).length,
+    };
   }
 
   /** New employees of the file that ask for an access: each one receives an email (§14.4 «Confirmar»). */
@@ -1459,8 +1508,8 @@ export class ImportRunViewService {
   private async splitOf(run: StagingRunRecord): Promise<ImportRunView['split']> {
     const siblings = (await this.prisma.import_runs.findMany({
       where: { split_group_id: run.split_group_id, id: { not: run.id } },
-      select: { public_id: true, number: true, split_part: true, status: true },
-    })) as { public_id: string; number: number; split_part: number | null; status: string }[];
+      select: { public_id: true, number: true, split_part: true, status: true, needs_input_reason: true },
+    })) as { public_id: string; number: number; split_part: number | null; status: string; needs_input_reason: string | null }[];
     const part = run.split_part === 2 ? 2 : 1;
     const previous = part === 2 ? siblings.find((s) => s.split_part === 1) : undefined;
     return {
@@ -1477,6 +1526,7 @@ export class ImportRunViewService {
         number: s.number,
         part: s.split_part === 2 ? 2 : 1,
         status: toImportRunStatus(s.status),
+        ...(s.status === 'needs_input' && s.needs_input_reason === 'approval' ? { waits_approval: true as const } : {}),
       })),
     };
   }

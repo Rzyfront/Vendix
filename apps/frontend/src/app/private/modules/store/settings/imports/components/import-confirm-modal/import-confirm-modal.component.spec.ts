@@ -270,6 +270,77 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       expect(text()).not.toContain('«Cantidad»');
     });
 
+    it('sin contabilidad del inventario, productos nuevos con stock y existentes que cambian: avisa las dos cosas y ningún asiento', () => {
+      const products = table({
+        counts: importCountsFixture({ total: 5, create: 3, update: 2 }),
+        columns: [{ column: '4', field: 'stock_quantity', movement: 'initial_stock', header: 'Cantidad' }],
+      });
+      const none = { entries_count: 0, total: '0.00', debit_account: null, credit_account: null };
+      const counts = { surplus: none, shrinkage: none, without_cost: 0 };
+      render(
+        importReviewFixture({
+          tables: [products],
+          stock_entry: stockEntry({ applies: false, entries_count: 0, counts, initial_lines: { '10': 3 }, location: 'Bodega Única' }),
+        }),
+      );
+      expect(line('stock:0')).toBe('Stock inicial de 3 productos desde la columna «Cantidad», en Bodega Única: cambia tu inventario');
+      expect(line('stock:1')).toBe('En los productos que ya tienes, la cantidad queda como en tu archivo');
+      expect(text()).not.toContain('asiento');
+    });
+
+    it('dice las categorías y marcas que se crean de paso, sin sumarlas a los registros; sin ellas, o sin Productos, no hay línea', () => {
+      render(importReviewFixture({ tables: [table({})], new_references: { categories: 18, brands: 1 } }));
+      expect(line('references')).toBe('Crear 18 categorías y 1 marca');
+      expect(el().querySelector('h3')!.textContent!.trim()).toBe('Cargar 12 registros');
+      const keys = fixture.componentInstance.lines().map(({ key }) => key);
+      expect(keys.indexOf('references')).toBe(keys.indexOf('products') + 1);
+      for (const { icon } of fixture.componentInstance.lines()) expect(Object.keys(ICON_REGISTRY)).toContain(icon);
+      for (const [patch, expected] of [
+        [{ new_references: { categories: 1, brands: 0 } }, 'Crear 1 categoría'],
+        [{ new_references: { categories: 0, brands: 3 } }, 'Crear 3 marcas'],
+        [{}, ''],
+        [{ tables: [table({ target: 'customers' })], new_references: { categories: 2, brands: 0 } }, ''],
+      ] as [Partial<ImportReviewView>, string][]) {
+        fixture.destroy();
+        render(importReviewFixture({ tables: [table({})], ...patch }));
+        expect(line('references')).toBe(expected);
+      }
+    });
+
+    it('una hoja de existencias dice cuántas filas, si es conteo, ajuste o stock inicial, y la bodega', () => {
+      const sheet = table({ target: 'inventory_adjustments', movement: 'stock_count', counts: importCountsFixture({ total: 121, create: 120, error: 1 }) });
+      const location = importDecisionFixture({
+        kind: 'location', table_id: '10', status: 'resolved', chosen: '7', options: [{ value: '7', label: 'Bodega Principal' }],
+      });
+      render(importReviewFixture({ tables: [sheet], decisions: [location], stock_entry: null }));
+      expect(line('stock:0')).toBe('Conteo de 120 filas de existencias, en Bodega Principal: cambia tu inventario');
+      fixture.destroy();
+      render(importReviewFixture({ tables: [{ ...sheet, movement: 'initial_stock' }], stock_entry: stockEntry() }));
+      expect(line('stock:0')).toBe('Stock inicial de 120 filas de existencias: cambia tu inventario');
+      expect(line('stock:1')).toContain('Se registrarán 367 asientos');
+    });
+
+    it('un conteo en una columna de Productos solo se anuncia si algo puede cambiar', () => {
+      const products = table({
+        counts: importCountsFixture({ total: 3, update: 3 }),
+        columns: [{ column: '4', field: 'stock_quantity', movement: 'stock_count', header: 'Cantidad' }],
+      });
+      render(importReviewFixture({ tables: [products], stock_entry: null }));
+      expect(el().querySelector('[data-line^="stock:"]')).toBeNull();
+      fixture.destroy();
+      render(importReviewFixture({ tables: [{ ...products, counts: importCountsFixture({ total: 3, create: 1, update: 2 }) }], stock_entry: null }));
+      expect(line('stock:0')).toBe('Conteo desde la columna «Cantidad»: cambia tu inventario');
+    });
+
+    it('lo que cambia el inventario o la contabilidad va en color de advertencia; lo demás, no', () => {
+      const css = (key: string) => fixture.componentInstance.lines().find((entry) => entry.key === key)!.css;
+      const accounting = ['journal_entries', 'chart_of_accounts', 'opening_balances', 'receivables_opening', 'payables_opening', 'inventory_adjustments'] as const;
+      const targets = [...accounting, 'products', 'customers'] as const;
+      render(importReviewFixture({ tables: targets.map((target, i) => table({ table_id: `${i + 1}`, target })) }));
+      for (const target of accounting) expect(css(target)).withContext(target).toBe('text-warning');
+      for (const target of ['products', 'customers']) expect(css(target)).withContext(target).toBe('text-text-secondary');
+    });
+
     it('la factura de compra es una orden en borrador, no sus líneas', () => {
       render(importReviewFixture({ tables: [table({ target: 'purchase_orders', movement: 'purchase' })] }));
       expect(line('purchase_orders')).toBe(
@@ -319,7 +390,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
       fixture.destroy();
       const plug = importDecisionFixture({ id: '3', kind: 'opening_plug', table_id: '10', status: 'resolved', chosen: 'x', options: [] });
       render(importReviewFixture({ tables, decisions: [{ ...period, details: { suggested_date: '2026-12-31', new_periods: { '2026-11-30': 'Noviembre 2026' } } }, plug] }));
-      expect(line('opening_balances')).toBe('Saldos iniciales al 31/12/2026: 38 cuentas');
+      expect(line('opening_balances')).toBe('Saldos iniciales al 31/12/2026: 38 cuentas y una línea de cuadre');
       expect(line('periods')).toBe('');
     });
 

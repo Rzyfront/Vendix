@@ -31,6 +31,9 @@ const PAGE_LIMIT = 20;
         }
       </ul>
     }
+    @if (loading() && rows().length === 0) {
+      <p class="text-xs text-text-secondary" role="status" data-testid="stock-rows-loading">{{ copy.rowsLoading }}</p>
+    }
     @if (failed()) {
       <p class="flex flex-wrap items-center gap-2 text-text-primary" role="alert">
         {{ copy.rowsError }}

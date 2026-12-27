@@ -343,9 +343,13 @@ export class ApplyLoadingComponent {
   /** «Revisar aprobaciones»: reads how they are now; with none left the load goes on by itself (§5.3.2). */
   async checkApprovals(): Promise<void> {
     if (this.checking()) return;
+    const before = this.view()?.approval?.approved;
     this.checking.set(true);
-    await this.store.refresh();
+    const read = await this.store.refresh();
     this.checking.set(false);
+    // The server looks at them every few minutes: without this the button seems to do nothing.
+    const view = this.view();
+    if (read && view?.status === 'needs_input' && view.approval?.approved === before) this.toast.info(this.copy.approvalUnchanged);
   }
 
   stop(): void {

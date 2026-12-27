@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { FieldSpec, ImportRowValidation, ImportStagingRow, MovementKind, RelationSpec } from '../../contracts/imports-contract';
 import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingInsertRow, type StagingLiveRun, type StagingRowCount, type StagingTenant } from '../import-staging.repository';
-import { STAGING_IGNORED_TABLE_STATUSES, type StagingRowUpdate } from '../staging.types';
+import { IMPORT_NEW_REFERENCE, STAGING_IGNORED_TABLE_STATUSES, type StagingRowUpdate } from '../staging.types';
 import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contract';
 
 /**
@@ -263,6 +263,7 @@ export function memoryPrisma(db: MemoryDb): any {
     import_tables: delegate(db, 'import_tables'),
     import_staging_rows: delegate(db, 'import_staging_rows'),
     import_decisions: delegate(db, 'import_decisions'),
+    import_run_items: delegate(db, 'import_run_items'),
   };
   return prisma;
 }
@@ -428,6 +429,30 @@ export class MemoryStagingRepository {
       if (value !== null && value !== undefined) out.set(String(value), (out.get(String(value)) ?? 0) + 1);
     }
     return [...out].map(([value, n]) => ({ value, n }));
+  }
+
+  async newReferenceCells(tenant: StagingTenant, runId: number, tableIds: bigint[]): Promise<{ kind: 'categories' | 'brands'; value: string }[]> {
+    const out = new Map<string, { kind: 'categories' | 'brands'; value: string }>();
+    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, excluded: false })) {
+      if (!tableIds.some((t) => same(t, r.table_id)) || !['create', 'update'].includes(r.action) || !['valid', 'warning'].includes(r.status)) continue;
+      for (const [kind, field] of [['categories', 'category_names'], ['brands', 'brand_name']] as const) {
+        const value = String(r.data?.[field] ?? '').trim();
+        const announced =
+          r.action === 'update' && r.matched_by
+            ? (r.raw?.shown?.changes ?? []).some((c: Row) => c.field === field)
+            : (r.errors ?? []).some((e: Row) => e.code === IMPORT_NEW_REFERENCE && e.field === field);
+        if (value && announced) out.set(`${kind}:${value}`, { kind, value });
+      }
+    }
+    return [...out.values()];
+  }
+
+  async catalogReferences(tenant: StagingTenant, keys: { slugs: string[]; brands: string[] }) {
+    const own = (model: string) => this.db.rows(model, { store_id: tenant.store_id });
+    return {
+      slugs: new Set<string>(own('categories').map((c) => c.slug).filter((slug) => keys.slugs.includes(slug))),
+      brands: new Set<string>(own('brands').map((b) => b.name.toLowerCase()).filter((name) => keys.brands.includes(name))),
+    };
   }
 
   async distinctValues(tenant: StagingTenant, runId: number, tableId: bigint, field: string, limit: number): Promise<string[]> {

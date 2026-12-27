@@ -844,6 +844,41 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect([await stockOf(more.id), await stockOf(less.id)]).toEqual([7, 7]);
   });
 
+  /** Como dueño que no lleva la contabilidad del inventario, quiero saber igual que cambian mis cantidades (u5-04). */
+  it('sin contabilidad del inventario: nuevos con stock y existentes que cambian, la vista previa dice las dos cosas, sin asientos', async () => {
+    const a = await createStore('A');
+    await db().store_settings.upsert({
+      where: { store_id: a.store_id },
+      create: { store_id: a.store_id, settings: { module_flows: { accounting: { enabled: true, inventory: false } } } },
+      update: { settings: { module_flows: { accounting: { enabled: true, inventory: false } } } },
+    });
+    const old = await product(a);
+    await stocked(a, old.id, 7);
+    const fresh = `NUEVO-${uid()}`;
+    const tag = uid();
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity', 'category_names', 'brand_name'], [
+      [old.sku, old.name, 1_000, 12, '', ''],
+      [fresh, 'Nuevo', 1_000, 4, `Cat ${tag} uno, Cat ${tag} dos`, `Marca ${tag}`],
+    ]);
+    await chooseAll(a, p, 'update');
+    const seen = async () => inStore(a, async () => view.view(await runOf(p)));
+    const none = { entries_count: 0, total: '0.00', debit_account: null, credit_account: null };
+    const before = await seen();
+    expect(before.stock_entry).toMatchObject({
+      applies: false,
+      entries_count: 0,
+      initial_lines: { [String(p.table_id)]: 1 },
+      location: expect.any(String),
+      counts: { surplus: none, shrinkage: none, without_cost: 0 },
+    });
+    // Las categorías y marcas que anuncia son las que crea.
+    expect(before.new_references).toEqual({ categories: 2, brands: 1 });
+    await load(a, p);
+    expect(await stockOf(old.id)).toBe(12);
+    expect((await seen()).new_references).toEqual({ categories: 2, brands: 1 });
+    expect(await db().categories.count({ where: { store_id: a.store_id, name: { contains: tag, mode: 'insensitive' } } })).toBe(2);
+  });
+
   it('precio y cantidad del mismo producto en una fila: cambian los dos, y deshacer devuelve los dos', async () => {
     const a = await createStore('A');
     const old = await product(a);

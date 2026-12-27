@@ -45,6 +45,17 @@ interface ConfirmLine {
 const STOCK_MOVEMENTS = ['initial_stock', 'stock_count', 'stock_adjustment'] as const;
 type StockMovement = (typeof STOCK_MOVEMENTS)[number];
 
+/** What changes the inventory or the accounting is told apart (§14.4). */
+const WARNED_TARGETS: ReadonlySet<ImportTargetKey> = new Set([
+  'inventory_adjustments',
+  'org_inventory_adjustments',
+  'opening_balances',
+  'journal_entries',
+  'chart_of_accounts',
+  'receivables_opening',
+  'payables_opening',
+]);
+
 /** Columns that make several rows one product with its variants. */
 const VARIANT_FIELD = /^(parent_sku|variant_|attr_value_)/;
 
@@ -215,6 +226,7 @@ export class ImportConfirmModalComponent {
     const muted = 'text-text-secondary';
     const lines: (ConfirmLine | false)[] = [
       ...this.modules(),
+      ...this.references(),
       ...this.stock(),
       ...this.collaterals(),
       sum.existing > 0 && { key: 'existing', icon: 'copy', css: muted, text: this.copy.existing(sum.existing) },
@@ -301,9 +313,16 @@ export class ImportConfirmModalComponent {
       .map(([target, sum]) => ({
         key: target,
         icon: IMPORT_TARGET_ICONS[target],
-        css: target === 'opening_balances' ? 'text-warning' : 'text-text-secondary',
+        css: WARNED_TARGETS.has(target) ? 'text-warning' : 'text-text-secondary',
         text: this.moduleText(target, sum),
       }));
+  }
+
+  /** Categories and brands born from the columns of Productos: no table of the file is about them. */
+  private references(): ConfirmLine[] {
+    const { categories, brands } = this.view().new_references ?? { categories: 0, brands: 0 };
+    if (categories + brands === 0 || !this.loading().some((table) => table.target === 'products')) return [];
+    return [{ key: 'references', icon: 'layers', css: 'text-text-secondary', text: this.copy.references(categories, brands) }];
   }
 
   private moduleText(target: ImportTargetKey, sum: { create: number; update: number; replace: number }): string {
@@ -372,15 +391,17 @@ export class ImportConfirmModalComponent {
    * Stock that comes inside Productos: its own line, whatever the table does
    * with the products. The initial one only when the server says some product
    * takes it: the column alone moves nothing (products that already exist,
-   * services, empty cells).
+   * services, empty cells). A count or an adjustment, when the table creates
+   * products or the server says it changes the ones there are.
    */
   private stockColumns(): string[] {
-    const lines = this.view().stock_entry?.initial_lines ?? {};
+    const entry = this.view().stock_entry;
+    const lines = entry?.initial_lines ?? {};
     const columns = this.loading().flatMap((table) =>
       (table.columns ?? []).flatMap(({ movement, header }) =>
         table.target !== 'inventory_adjustments' &&
         STOCK_MOVEMENTS.includes(movement as StockMovement) &&
-        (movement !== 'initial_stock' || lines[table.table_id] > 0)
+        (movement === 'initial_stock' ? lines[table.table_id] > 0 : table.counts.create > 0 || !!entry?.counts)
           ? [
               {
                 table_id: table.table_id,
@@ -393,27 +414,38 @@ export class ImportConfirmModalComponent {
       ),
     );
     return columns.map(({ table_id, movement, header, variants }) => {
-      const where = this.answers('location').find((decision) => decision.table_id === table_id);
       return this.copy.stockColumn(movement, {
         products: movement === 'initial_stock' ? lines[table_id] : 0,
         variants,
         column: header,
-        location: where?.options.find(({ value }) => value === where.chosen)?.label ?? '',
+        location: this.warehouse(table_id) || (movement === 'initial_stock' ? (entry?.location ?? '') : ''),
       });
     });
   }
 
-  private stockSheet(): boolean {
-    return this.loading().some((table) => table.target === 'inventory_adjustments' || table.target === 'org_inventory_adjustments');
+  /** The warehouse the person chose for a table that did not say it. */
+  private warehouse(tableId: string): string {
+    const where = this.answers('location').find((decision) => decision.table_id === tableId);
+    return where?.options.find(({ value }) => value === where.chosen)?.label ?? '';
+  }
+
+  /** Sheets of stock: how many rows, of what kind and where. */
+  private stockSheets(): string[] {
+    return this.loading()
+      .filter(({ target }) => target === 'inventory_adjustments' || target === 'org_inventory_adjustments')
+      .flatMap((table) => {
+        const rows = table.counts.create + table.counts.update;
+        const movement = STOCK_MOVEMENTS.find((kind) => kind === table.movement);
+        return movement && rows > 0 ? [this.copy.stockSheet(movement, rows, this.warehouse(table.table_id))] : [];
+      });
   }
 
   /** Changes to the inventory and to the accounting, told apart with their own icon. */
   private stock(): ConfirmLine[] {
     const entry = this.view().stock_entry;
-    const columns = this.stockColumns();
-    if (!entry && columns.length === 0) return [];
-    const texts: string[] = [...columns];
-    if (entry && (columns.length === 0 || this.stockSheet())) texts.push(this.copy.stock);
+    const texts = [...this.stockColumns(), ...this.stockSheets()];
+    if (!entry && texts.length === 0) return [];
+    if (texts.length === 0) texts.push(this.copy.stock);
     if (entry) texts.push(...this.stockEntries(entry));
     return texts.map((text, index) => ({
       key: `stock:${index}`,

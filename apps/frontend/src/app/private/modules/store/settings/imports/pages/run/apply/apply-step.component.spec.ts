@@ -195,6 +195,23 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(downloaded).toEqual(['importacion-123-errores.xlsx', 'productos_siigo.xlsx']);
     });
 
+    it('dice las categorías y marcas que se crearon, aparte del recuento de filas; sin ellas, guardada o deshecha, no (u5-04)', async () => {
+      await open(done({ new_references: { categories: 18, brands: 0 } }));
+      expect(part('references')).toBe('También se crearon 18 categorías');
+      expect(stats()[0]).toContain('Creados369');
+      expect(part('count')).not.toContain('no cuadra');
+      for (const [patch, expected] of [
+        [{ new_references: { categories: 1, brands: 0 } }, 'También se creó 1 categoría'],
+        [{ status: 'partial', new_references: { categories: 1, brands: 2 } }, 'También se crearon 1 categoría y 2 marcas'],
+        [{}, ''],
+        [{ confirm_mode: 'save_only', new_references: { categories: 1, brands: 0 } }, ''],
+      ] as [Partial<ImportRunView>, string][]) {
+        fixture.destroy();
+        await open(done(patch));
+        expect(part('references')).toBe(expected);
+      }
+    });
+
     it('muestra cada resultado de una fila (S26a), por tabla y en total', async () => {
       await open(
         done({
@@ -259,12 +276,14 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       fixture.detectChanges();
       await settle(2);
       expect(button('Ver más')).toBeUndefined();
+      expect(part('stock-rows-loading')).toBe('Buscando las filas');
       const request = http.expectOne((req) => req.url === `${RUN}/outcomes`);
       expect(request.request.params.toString()).toBe('outcome=created&without_stock=true&page=1&limit=20');
       request.flush({ ...ok([{ ...row(14, 'Tiene variantes.'), name: 'Bota roja' }, row(20, 'Otra operación lo usaba.')]), meta: { total: 2 } });
       await settle(2);
       fixture.detectChanges();
       expect(part('without-stock')).toContain('367 creados · 2 sin inventario');
+      expect(part('stock-rows-loading')).toBe('');
       expect(Array.from(el().querySelectorAll('[data-testid="stock-row"]')).map(clean)).toEqual([
         'Bota rojaHoja1 · fila 14Tiene variantes.',
         'Hoja1 · fila 20Otra operación lo usaba.',
@@ -476,8 +495,9 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('parte 1 lista con la 2 sin cargar: «Seguir con la parte 2» es la primaria y conserva el regreso (u5-04)', async () => {
       const navigate = spyOn(router, 'navigate').and.resolveTo(true);
-      const split = (part: 1 | 2, status: ImportRunView['status']): ImportRunView['split'] => ({
-        group_id: 'g', part, total: 2, requested: true, siblings: [{ public_id: 'imp_b', number: 124, part: part === 1 ? 2 : 1, status }],
+      const split = (part: 1 | 2, status: ImportRunView['status'], waits?: true): ImportRunView['split'] => ({
+        group_id: 'g', part, total: 2, requested: true,
+        siblings: [{ public_id: 'imp_b', number: 124, part: part === 1 ? 2 : 1, status, ...(waits ? { waits_approval: waits } : {}) }],
       });
       store.setEntry({ return: '/admin/products?status=draft' });
       await open(done({ context_hint: 'products', split: split(1, 'ready') }));
@@ -492,6 +512,8 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(navigate).toHaveBeenCalledWith(['/admin/products'], { queryParams: { status: 'draft' } });
       for (const view of [
         done({ context_hint: 'products', split: split(1, 'completed') }),
+        // Part 2 is already being loaded: it waits for approvals.
+        done({ context_hint: 'products', split: split(1, 'needs_input', true) }),
         done({ context_hint: 'products', split: split(2, 'completed') }),
       ]) {
         fixture.destroy();
@@ -716,6 +738,13 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await settle(2);
       fixture.detectChanges();
       expect(part('approved')).toBe('Aprobadas 10 de 412');
+      expect(toast.info).not.toHaveBeenCalled();
+      // The same answer: it says so, the button never seems dead.
+      button('Revisar aprobaciones')!.click();
+      http.expectOne(RUN).flush(ok(waiting(10)));
+      await settle(2);
+      fixture.detectChanges();
+      expect(toast.info).toHaveBeenCalledOnceWith('Todavía no hay cambios en las aprobaciones');
       button('Revisar aprobaciones')!.click();
       http.expectOne(RUN).flush(ok(loading()));
       await settle(2);
@@ -728,6 +757,12 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('stop')).toBe('Detener');
       expect(canDiscardImport(waiting(3, { counters: written }))).toBeFalse();
       expect(canDiscardImport(waiting(3))).toBeTrue();
+      // A page of rows with errors, or only categories, moves no counter: the server says it was applied.
+      const applied = waiting(3, { approval: { required: 412, approved: 3, applied: true } });
+      expect(canDiscardImport(applied)).toBeFalse();
+      fixture.destroy();
+      await open(applied);
+      expect(part('stop')).toBe('Detener');
     });
 
     it('deshaciendo: sin primaria (u5-04)', async () => {
