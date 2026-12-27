@@ -924,7 +924,10 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect((await openingsOf(store)).map((e) => e.id)).toEqual([live.id]);
     });
 
-    it('dos tiendas de la misma contabilidad, una reemplaza y la otra deshace a la vez: las dos completas, sin huecos ni números repetidos', async () => {
+    it.each([
+      ['a la vez', false],
+      ['mientras la primera escribe su asiento nuevo, sin esperarla', true],
+    ])('dos tiendas de la misma contabilidad, una reemplaza y la otra deshace %s: las dos completas, sin huecos ni números repetidos', async (_when, inside) => {
       const [one, two] = await sharedStores();
       const before = await load(one, [big(100)], {}, {}, SHARED);
       const { customer } = await people(two);
@@ -933,8 +936,28 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const job = await createRun(one, [big(200)]);
       expect(await respond(one, job, { opening_exists: first, opening_double_count: 'load_anyway', opening_overlap: 'load_anyway' }, SHARED)).toEqual([]);
 
-      const [, undone] = await Promise.all([execute(one, job, SHARED.permissions), undo(two, cartera)]);
-      expect(undone).toBe('reverted');
+      let undone: Promise<unknown> | undefined;
+      let waited = false;
+      if (inside) {
+        const write = entries.importEntries.bind(entries);
+        jest.spyOn(entries, 'importEntries').mockImplementationOnce(async (list, options) => {
+          const out = await write(list, options);
+          // The new balance is written and not committed: the other store has to finish meanwhile.
+          undone = undo(two, cartera);
+          let timer: NodeJS.Timeout | undefined;
+          waited = await Promise.race([
+            undone.then(() => false, () => false),
+            new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), 5_000); }),
+          ]);
+          clearTimeout(timer);
+          return out;
+        });
+      }
+      const loading = execute(one, job, SHARED.permissions);
+      if (!inside) undone = undo(two, cartera);
+      await loading;
+      expect(await undone).toBe('reverted');
+      expect(waited).toBe(false);
       expect(await errorsOf(job)).toEqual([]);
       expect([await statusOf(before), await statusOf(job), await statusOf(cartera)]).toEqual(['reverted', 'completed', 'reverted']);
       expect((await itemsOf(cartera)).map((i) => i.revert_status)).toEqual(Array(8).fill('reverted'));
