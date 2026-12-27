@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Logger } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
+import { Workbook } from 'exceljs';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -25,6 +26,7 @@ import { ImportApplyRunner } from '../apply/import-apply.runner';
 import { IMPORT_ENABLED_SCOPE, type ImportExistingChoice } from '../contracts/import-decisions';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { ImportReportsService } from '../reports/import-reports.service';
 import { PrismaImportRevertInterruptedPages } from '../revert/import-revert-interrupted';
 import { ImportRevertRunner } from '../revert/import-revert.runner';
 import {
@@ -1364,6 +1366,18 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     const undoneItems = async (p: Preview) =>
       (await db().import_run_items.findMany({ where: { run_id: p.run.id }, orderBy: { id: 'asc' } })).map((i: any) => [i.entity, i.revert_status, i.revert_reason]);
 
+    const READER = [...PERMISSIONS, 'store:products:read'];
+    /** «Descargar errores»: row, state and message of each line. */
+    async function downloaded(store: SpecStore, p: Preview): Promise<string[][]> {
+      const reports = app.get(ImportReportsService, { strict: false });
+      const { buffer } = await inStore(store, () => reports.errors(p.run.public_id), READER);
+      const book = new Workbook();
+      await book.xlsx.load(buffer as unknown as ArrayBuffer);
+      const lines: string[][] = [];
+      book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && lines.push([line.getCell(3).text, line.getCell(10).text, line.getCell(8).text]));
+      return lines;
+    }
+
     /** The two ways a file reaches a product of the store. */
     const WAYS = [
       {
@@ -1429,10 +1443,9 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
         expect((await taxOf(only.id)).taxes).toEqual([]);
         // Said once, not twice.
         expect((await stagedCodes(p)).map((found) => found.filter((c) => c === 'tax_not_approved').length)).toEqual([1, 1]);
-        // The result says how many were loaded that way, and offers the download.
-        const updated = await db().import_row_outcomes.count({ where: { run_id: p.run.id, outcome: 'updated' } });
-        expect(updated).toBeGreaterThan(0);
-        expect(await noticedIn(p)).toBe(updated);
+        // The result counts the two, also the one that only changed its tax, and the download brings them.
+        expect(await noticedIn(p)).toBe(2);
+        expect((await downloaded(a, p)).map(([ref, , message]) => [ref, message])).toEqual(p.refs.map((ref) => [ref, NOT_APPROVED]));
         expect(await audits(a)).toEqual([]);
       });
 
@@ -1497,6 +1510,131 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
         expect(await undoneItems(p)).toEqual([['products', 'blocked', 'tax_not_approved'], ['products', 'reverted', null]]);
         expect(await audits(a)).toHaveLength(1);
       });
+    });
+
+    const openChosen = WAYS[0].open;
+
+    it('solo cambia el impuesto y sin permiso: un único mensaje en Revisar, y el resultado y la descarga lo dicen (u2-14)', async () => {
+      const [a, b] = [await createStore('A'), await createStore('B')];
+      const taxes = await taxed(a);
+      const foreign = await taxed(b);
+      const [only, equal, counted] = [await product(a), await product(a), await product(a)];
+      await assign(equal.id, taxes.iva.id);
+      await stocked(a, counted.id, 7);
+      const p = (
+        await previewSheets(a, 'products', [{
+          fields: [...TAX_FIELDS, 'stock_quantity'],
+          rows: [only, equal, counted].map((r): Cells => [r.sku, r.name, 1_000, taxes.iva.name, r === counted ? 7 : '']),
+        }])
+      )[0];
+      await chooseAll(a, p, 'update');
+      const twin = await product(b);
+      const other = await openChosen(b, [[twin.sku, twin.name, 1_000, foreign.iva.name]], PERMISSIONS);
+      const said = (await rowsOf(a, p)).map((r) => codes(r).filter((c) => c === 'tax_not_approved' || c === 'nothing_to_change'));
+      // The second one has that tax already: that one does say what the store has. The third brings the count it has.
+      expect(said).toEqual([['tax_not_approved'], ['nothing_to_change'], ['tax_not_approved']]);
+
+      granted.granted = PERMISSIONS;
+      const { results, counters } = await load(a, p);
+      expect(counters).toMatchObject({ updated: 0, errors: 0 });
+      expect(results.map((r) => r.outcome)).toEqual(['unchanged', 'unchanged', 'unchanged']);
+      expect((await taxOf(only.id)).taxes).toEqual([]);
+      expect(await noticedIn(p)).toBe(2);
+      const line = (row: number) => [p.refs[row], 'Sin cambios, con aviso', NOT_APPROVED];
+      expect(await downloaded(a, p)).toEqual([line(0), line(2)]);
+      // The import of the other store is its own.
+      expect((await stagedCodes(other))[0]).toContain('tax_not_approved');
+      expect((await runOf(other)).tally).toBeNull();
+      await load(b, other);
+      expect([await noticedIn(other), (await downloaded(b, other)).map(([ref]) => ref)]).toEqual([1, other.refs]);
+      expect(await noticedIn(p)).toBe(2);
+    });
+
+    it('fila escrita a mano en Revisar: con cambios o solo con su impuesto, el número es el de la descarga (u2-14)', async () => {
+      const a = await createStore('A');
+      const { iva } = await taxed(a);
+      const [first, changes, only] = [await product(a), await product(a), await product(a)];
+      const p = await openChosen(a, [[first.sku, first.name, 1_000, iva.name]], PERMISSIONS);
+      const { revision } = await runOf(p);
+      const { row_refs } = await inStore(a, () => staging.addRows(p.run.public_id, p.table_id, { revision, count: 2 }));
+      p.refs.push(...row_refs);
+      for (const [row, record, price] of [[1, changes, '2000'], [2, only, '1000']] as const) {
+        await edit(a, p, row, { sku: record.sku, name: record.name, base_price: price, tax_category_names: iva.name });
+        await choose(a, p, row, 'update');
+      }
+      granted.granted = PERMISSIONS;
+      expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+      expect(await downloaded(a, p)).toEqual([
+        [p.refs[0], 'Sin cambios, con aviso', NOT_APPROVED],
+        [p.refs[1], 'Cargada con aviso', NOT_APPROVED],
+        [p.refs[2], 'Sin cambios, con aviso', NOT_APPROVED],
+      ]);
+      expect(await noticedIn(p)).toBe(3);
+    });
+
+    it('la fila del archivo quedó por fuera y la escrita a mano se cargó: también se cuenta (u2-14)', async () => {
+      const a = await createStore('A');
+      const { iva } = await taxed(a);
+      const [first, mine] = [await product(a), await product(a)];
+      const p = await preview(a, 'products', TAX_FIELDS, [[first.sku, first.name, 1_000, '']]);
+      const { revision } = await runOf(p);
+      p.refs.push(...(await inStore(a, () => staging.addRows(p.run.public_id, p.table_id, { revision, count: 1 }))).row_refs);
+      await edit(a, p, 1, { sku: mine.sku, name: mine.name, base_price: '2000', tax_category_names: iva.name });
+      await choose(a, p, 1, 'update');
+      granted.granted = PERMISSIONS;
+      const { results } = await load(a, p);
+      expect(results.map((r) => r.outcome)).toEqual(['existing']);
+      expect([await noticedIn(p), (await downloaded(a, p)).map(([ref]) => ref)]).toEqual([1, [p.refs[1]]]);
+    });
+
+    it('quien sí puede aprobar impuestos abre Revisar: lee qué hacer, y el impuesto no cambia en silencio (u2-14)', async () => {
+      const a = await createStore('A');
+      const { iva } = await taxed(a);
+      const old = await product(a);
+      const p = await openChosen(a, [[old.sku, old.name, 2_000, iva.name]], PERMISSIONS);
+      const read = async (permissions: string[]) =>
+        inStore(a, async () => (await view.rowsPage(await runOf(p), p.table_id, { limit: 100 } as any)).rows[0], permissions);
+      expect(messageOf(await read(PERMISSIONS), 'tax_not_approved')).toBe(NOT_APPROVED);
+      const told = messageOf(await read(TAXES), 'tax_not_approved');
+      expect(told).toContain('sube solo estas filas en una importación nueva');
+      expect(told).not.toContain('lo aprueba el dueño');
+      granted.granted = TAXES;
+      expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+      expect(await taxOf(old.id)).toMatchObject({ price: 2_000, taxes: [] });
+      expect(await audits(a)).toEqual([]);
+
+      // What it says works: a new import, reviewed with the permission, changes it.
+      const again = await openChosen(a, [[old.sku, old.name, 2_000, iva.name]], TAXES);
+      expect((await rowsOf(a, again)).flatMap(codes)).not.toContain('tax_not_approved');
+      expect((await load(a, again)).counters).toMatchObject({ updated: 1, errors: 0 });
+      expect((await taxOf(old.id)).taxes.map(([name]: any[]) => name)).toEqual([iva.name]);
+    });
+
+    it.each(WAYS)('quien dejó de ser superadministrador no cambia impuestos, y el escritor del Excel ya no lo ve como tal, $way (u2-14)', async ({ open }) => {
+      const a = await createStore('A');
+      const { iva } = await taxed(a);
+      const old = await product(a);
+      const p = await open(a, [[old.sku, old.name, 2_000, iva.name]], TAXES);
+      granted.granted = PERMISSIONS;
+      // The job was queued while the person was one.
+      const isolated = RequestContextService.runIsolated.bind(RequestContextService);
+      const writer = (registry.require('products') as any).writer;
+      const upload = writer.uploadProducts.bind(writer);
+      const seen: unknown[] = [];
+      jest.spyOn(writer, 'uploadProducts').mockImplementation((...args: any[]) => {
+        seen.push(RequestContextService.getContext()?.is_super_admin);
+        return upload(...args);
+      });
+      const execute = runner.execute.bind(runner);
+      jest.spyOn(runner, 'execute').mockImplementation((...args: any[]) =>
+        isolated({ ...RequestContextService.getContext(), is_super_admin: true } as any, () => (execute as any)(...args)),
+      );
+      expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+      expect(await taxOf(old.id)).toMatchObject({ price: 2_000, taxes: [] });
+      expect((await stagedCodes(p))[0].filter((c) => c === 'tax_not_approved')).toHaveLength(1);
+      expect(await audits(a)).toEqual([]);
+      // Chosen rows do not go through the writer of the Excel.
+      expect(seen).toEqual(open === openChosen ? [] : [false]);
     });
 
     it('deshacer sin el permiso deja también sus variantes y sus existencias', async () => {

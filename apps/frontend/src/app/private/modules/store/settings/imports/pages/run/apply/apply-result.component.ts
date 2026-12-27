@@ -456,10 +456,13 @@ export class ApplyResultComponent {
     return this.kind() === 'done' && this.nothingNew() ? [this.copy.nothingNew] : [];
   });
 
-  /** Every row was already in this store: nothing was left out, failed, is of another store or is only a possible repeat. */
+  /**
+   * Every row was already in this store: nothing was left out, failed, is of
+   * another store or is only a possible repeat, and no tax waits for its approver.
+   */
   private readonly nothingNew = computed(() => {
     const outcomes = this.view()?.tally?.total.outcomes;
-    if (!outcomes) return false;
+    if (!outcomes || this.loadedWithNotice() > 0) return false;
     // Purged after 7 days: the count stays, but not what each repeated row was.
     if (this.summaryOnly()) return false;
     const tables = (this.view()?.tables ?? []) as ImportReviewTable[];

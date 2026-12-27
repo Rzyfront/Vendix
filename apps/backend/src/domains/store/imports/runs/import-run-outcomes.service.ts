@@ -80,9 +80,13 @@ export function importNeedsReviewText(
 }
 
 /** A load that wrote nothing because its rows repeat what the store has; `null` when it was not that. */
-function nothingNewText(outcomes: Partial<ImportOutcomeCounts> | null, notSame: boolean): string | null {
+function nothingNewText(outcomes: Partial<ImportOutcomeCounts> | null, notSame: boolean, taxesKept: number): string | null {
   const known = (outcomes?.existing ?? 0) + (outcomes?.unchanged ?? 0);
-  if (known === 0 || outcomes?.error || outcomes?.pending) return null;
+  if (outcomes?.error || outcomes?.pending) return null;
+  if (taxesKept > 0) {
+    return `No se guardó ningún cambio: ${taxesKept === 1 ? 'en 1 fila' : `en ${taxesKept} filas`} el impuesto no cambió, porque lo aprueba el dueño o el contador.`;
+  }
+  if (known === 0) return null;
   if (notSame) return 'No se cargó nada: lo que trae el archivo ya existe, está en otra tienda tuya o es un posible repetido.';
   // Rows left out by the person or of a sheet that does not load yet are not in the store.
   return outcomes?.excluded || outcomes?.out_of_scope
@@ -102,6 +106,11 @@ export function importCompletedText(
   outcomes: Partial<ImportOutcomeCounts> | null = null,
   /** Some of the repeated rows are only a possible repeat, or of another store: «todo ya estaba» would not be true. */
   notSame = false,
+  /**
+   * Rows left with a notice (`tally.total.loaded_with_notice`). When nothing was
+   * written it can only be the tax: the notice of a NIT is of a supplier loaded.
+   */
+  withNotice = 0,
 ): { title: string; body: string } {
   const title = `Importación #${number} terminada`;
   const written = counters.created + counters.updated;
@@ -109,7 +118,7 @@ export function importCompletedText(
     case 'completed':
       if (saveOnly) return { title, body: 'Tu archivo quedó guardado. No había filas para cargar.' };
       if (written === 0 && counters.errors === 0) {
-        const nothingNew = nothingNewText(outcomes, notSame);
+        const nothingNew = nothingNewText(outcomes, notSame, withNotice);
         if (nothingNew) return { title, body: nothingNew };
       }
       return {
@@ -376,6 +385,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       isSaveOnly(run.context),
       outcomes,
       notSame,
+      (run.tally as ImportRunTally | null)?.total?.loaded_with_notice ?? 0,
     );
     const type: ImportNotificationType = 'import_completed';
     await this.dispatcher.notify({

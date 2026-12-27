@@ -382,7 +382,7 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
     });
   });
 
-  it('las filas cargadas que dejaron un aviso se cuentan, de las dos clases; ni lo pendiente ni lo omitido, y sigue igual tras la purga (u6-29)', async () => {
+  it('las filas que dejaron un aviso se cuentan, de las dos clases y también la que quedó igual; ni lo pendiente ni lo omitido, y sigue igual tras la purga (u6-29, u2-14)', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [productsHandler()]);
       const spec = await loadOf(h, h.a, 8);
@@ -411,9 +411,9 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       const settle = () => settleRowOutcomes(h.tx as any, { id: spec.run.id, store_id: h.a.store_id });
       await settle();
       const tally = await expectCount(h, spec.run.id, 8, { created: 4, updated: 1, pending: 1, unchanged: 1, existing: 1 });
-      expect(tally.total.loaded_with_notice).toBe(2);
+      expect(tally.total.loaded_with_notice).toBe(3);
       const { count } = await viewOf(h, h.a, spec.run.id);
-      expect(count.tally).toMatchObject({ total: { loaded_with_notice: 2 }, tables: [{ loaded_with_notice: 2 }] });
+      expect(count.tally).toMatchObject({ total: { loaded_with_notice: 3 }, tables: [{ loaded_with_notice: 3 }] });
 
       // The download brings the same rows.
       const stored = await h.tx.import_runs.findFirstOrThrow({ where: { id: spec.run.id, store_id: h.a.store_id } });
@@ -423,11 +423,11 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       await book.xlsx.load(buffer as unknown as ArrayBuffer);
       const lines: string[][] = [];
       book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && lines.push([line.getCell(3).text.split(':').pop()!, line.getCell(10).text]));
-      expect(lines).toEqual([['1', 'Cargada con aviso'], ['2', 'Cargada con aviso']]);
+      expect(lines).toEqual([['1', 'Cargada con aviso'], ['2', 'Cargada con aviso'], ['5', 'Sin cambios, con aviso']]);
 
       await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE run_id = $1`, spec.run.id);
       await settle();
-      expect((await tallyOf(h, spec.run.id)).total.loaded_with_notice).toBe(2);
+      expect((await tallyOf(h, spec.run.id)).total.loaded_with_notice).toBe(3);
     });
   });
 
@@ -709,6 +709,11 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       await setLedger(h, table, ledger(1, 4));
       expect(await env.runner.execute(job, JOB)).toBe('completed');
       await expectCount(h, run.id, 4, { created: 4 });
+
+      // It created a record and left a notice: its item is what says it was loaded (u2-14).
+      await mark(h, table, 5, 5, `errors = '[{"code":"tax_id_other_supplier","severity":"warning","stage":"apply"}]'::jsonb`);
+      await settleRowOutcomes(h.tx as any, { id: run.id, store_id: h.a.store_id });
+      expect((await expectCount(h, run.id, 4, { created: 4 })).total.loaded_with_notice).toBe(1);
     });
   });
 

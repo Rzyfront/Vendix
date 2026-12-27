@@ -287,7 +287,15 @@ export class ImportStagingRepository {
     return rows[0]?.max ?? 0;
   }
 
-  /** Writes many row updates in one statement (pages of ≤ 500). */
+  /**
+   * Writes many row updates in one statement (pages of ≤ 500), found by their
+   * key alone. While a big file is analysed Postgres still has the statistics
+   * of a small table: it takes the run for one row and reads all of it again
+   * for every page. `run_id + 0` keeps the indexes of the run out of the
+   * search (the condition is only checked), so each row of the page is found
+   * by its key. Not with `s.id = ANY(…)` as well: with it Postgres reads the
+   * rows first and goes over the whole page again for each one (500 × 500).
+   */
   async updateRows(tenant: StagingTenant, runId: number, updates: StagingRowUpdate[]): Promise<number> {
     if (updates.length === 0) return 0;
     const payload = JSON.stringify(
@@ -330,7 +338,7 @@ export class ImportStagingRepository {
            AS v(id bigint, data jsonb, raw jsonb, set_match_key boolean, match_key text, action text,
                 status text, set_existing boolean, existing_id int, set_matched boolean, matched_by text, existing_choice text, errors jsonb, excluded boolean,
                 set_confidence boolean, confidence numeric)
-      WHERE s.id = v.id AND s.run_id = ${runId} AND ${tenantSql(storeScope(tenant), 's')}`,
+      WHERE s.id = v.id AND s.run_id + 0 = ${runId}::int AND ${tenantSql(storeScope(tenant), 's')}`,
     );
   }
 

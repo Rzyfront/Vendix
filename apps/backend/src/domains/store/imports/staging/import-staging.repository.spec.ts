@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Prisma } from '@prisma/client';
 import {
   closeTwoStoreHarness,
   describeTwoStores,
@@ -249,6 +250,86 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
       expect((await none.lookup(IMPORT_LOOKUPS.chart_of_accounts, tenantOf(h.a), ['110505'])).size).toBe(0);
     });
   });
+
+  /** One page of `updateRows` as Postgres runs it, with what it reads of the staging. */
+  async function explained(h: TwoStoreHarness, store: HarnessStore, runId: number, updates: { id: bigint; status: string }[]) {
+    let sent: Prisma.Sql | undefined;
+    const client = { $executeRaw: async (sql: Prisma.Sql) => ((sent = sql), 0) };
+    await new ImportStagingRepository(client as any).updateRows(tenantOf(store), runId, updates as any);
+    const [found] = await h.tx.$queryRaw<{ 'QUERY PLAN': any[] }[]>(Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${sent as Prisma.Sql}`);
+    const scans: { index: string | null; read: number }[] = [];
+    let pageReads = 0;
+    let written = 0;
+    const walk = (node: any): void => {
+      if (node['Node Type'] === 'Function Scan') pageReads += node['Actual Loops'];
+      if (node['Node Type'] === 'ModifyTable') written = node.Plans[0]['Actual Rows'];
+      else if (node['Relation Name'] === 'import_staging_rows' || node['Node Type'] === 'Bitmap Index Scan') {
+        const read = (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops'];
+        // A bitmap heap scan reads what its own index scan, below it, finds.
+        scans.push({ index: node['Index Name'] ?? (node['Node Type'] === 'Bitmap Heap Scan' ? 'bitmap' : null), read });
+      }
+      for (const child of node.Plans ?? []) walk(child);
+    };
+    walk(found['QUERY PLAN'][0].Plan);
+    return { scans, written, pageReads };
+  }
+
+  it('una página de 500 se busca por su llave aunque Postgres todavía crea que la tabla es pequeña (u2-14)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const fill = (store: HarnessStore, run: HarnessRun, n: number) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, group_key, data, raw, action, status, errors, created_at, updated_at)
+           SELECT $1, $2, $3, $4, '1:s1:' || g, g, '1:s1:' || g, jsonb_build_object('sku', 'S' || g), jsonb_build_object('cells', ARRAY['S' || g, repeat('n', 80)]),
+             'create', 'valid', '[]'::jsonb, now(), now() FROM generate_series(1, $5::int) g`,
+          run.id, store.store_id, store.organization_id, run.table_id, n,
+        );
+      // What the statistics remember: a few small imports. Nobody analyses the table after them.
+      for (let i = 0; i < 10; i += 1) await fill(h.b, await h.createRun(h.b, { status: 'ready' }), 20);
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const other = await h.createRun(h.a, { status: 'ready' });
+      const foreign = await h.createRun(h.b, { status: 'ready' });
+      await fill(h.a, run, 50_000);
+      await fill(h.a, other, 40_000);
+      await fill(h.b, foreign, 20_000);
+      const page = async (from: HarnessRun, offset: number, limit = 500): Promise<bigint[]> =>
+        (await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 ORDER BY row_number OFFSET $2 LIMIT $3', from.table_id, offset, limit)).map((r) => BigInt(r.id));
+      const ids = await page(run, 30_000);
+
+      const { scans, written, pageReads } = await explained(h, h.a, run.id, ids.map((id) => ({ id, status: 'warning' })));
+      expect(written).toBe(500);
+      // The page itself is gone over once, not again for each of its rows.
+      expect(pageReads).toBe(1);
+      expect(scans.length).toBeGreaterThan(0);
+      for (const { index, read } of scans) {
+        expect(['import_staging_rows_pkey', 'bitmap']).toContain(index);
+        // The page, and at most the version of each row this same transaction already replaced.
+        expect(read).toBeLessThanOrEqual(1_000);
+      }
+
+      // The same rows and only them, with the same count.
+      const photo = () =>
+        h.tx.$queryRawUnsafe<{ run_id: number; status: string; n: number }[]>(
+          `SELECT run_id, status, count(*)::int AS n FROM import_staging_rows WHERE run_id = ANY($1::int[]) GROUP BY 1, 2 ORDER BY 1, 2`,
+          [run.id, other.id, foreign.id],
+        );
+      const untouched = [{ run_id: other.id, status: 'valid', n: 40_000 }, { run_id: foreign.id, status: 'valid', n: 20_000 }];
+      const mine = [{ run_id: run.id, status: 'valid', n: 49_500 }, { run_id: run.id, status: 'warning', n: 500 }];
+      const byRun = (rows: { run_id: number; status: string }[]) => [...rows].sort((x, y) => x.run_id - y.run_id || x.status.localeCompare(y.status));
+      expect(await photo()).toEqual(byRun([...mine, ...untouched]));
+      const strangers = [...(await page(other, 0, 3)), ...(await page(foreign, 0, 3))];
+      expect(await repo.updateRows(tenantOf(h.a), run.id, strangers.map((id) => ({ id, status: 'error' as const })))).toBe(0);
+      expect(await repo.updateRows(tenantOf(h.b), run.id, ids.slice(0, 5).map((id) => ({ id, status: 'error' as const })))).toBe(0);
+      expect(await photo()).toEqual(byRun([...mine, ...untouched]));
+      // The same once Postgres knows how big the table is.
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      const known = await explained(h, h.a, run.id, ids.map((id) => ({ id, status: 'warning' })));
+      expect([known.written, known.pageReads, known.scans.map((s) => s.index)]).toEqual([500, 1, ['import_staging_rows_pkey']]);
+      // Of a mixed page, only its own rows.
+      expect(await repo.updateRows(tenantOf(h.a), run.id, [...strangers, ids[0]].map((id) => ({ id, status: 'error' as const })))).toBe(1);
+    });
+  }, 120_000);
 
   it('clave compuesta con separador U+001F: updateRows (jsonb) y duplicateGroups (text) no fallan', async () => {
     await withTwoStores(async (h) => {

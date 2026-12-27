@@ -420,7 +420,7 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     expect(shown.join()).not.toContain('Cargada con aviso');
   });
 
-  it('carga parcial: solo sale con aviso la fila que sí se cargó, no la que faltó ni la que se omitió (u6-29)', async () => {
+  it('carga parcial: sale con aviso la fila que se cargó y la que quedó igual por su impuesto, no la que faltó ni la que se omitió (u6-29, u2-14)', async () => {
     const issue = { field: 'tax_category_names', code: 'tax_not_approved', message: 'El impuesto no cambió: lo aprueba el dueño o el contador', severity: 'warning' };
     const row = (n: number): Row => ({
       id: BigInt(n), run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${n}`, row_number: n, status: 'warning', excluded: false, action: 'update', data: {}, errors: [issue],
@@ -441,7 +441,11 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     });
     const { buffer } = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
     const lines = rowsOf(await sheetsOf(buffer), 'Filas con error').slice(1);
-    expect(lines.map((line) => [line[2], line[9]])).toEqual([['90:s1:31', 'Cargada con aviso'], ['90:s1:35', 'Cargada con aviso']]);
+    expect(lines.map((line) => [line[2], line[9]])).toEqual([
+      ['90:s1:31', 'Cargada con aviso'],
+      ['90:s1:33', 'Sin cambios, con aviso'],
+      ['90:s1:35', 'Cargada con aviso'],
+    ]);
   });
 
   it('«Detalle» y «Columna» nunca muestran un código ni una clave interna (u5-04a)', async () => {
@@ -457,7 +461,7 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     expect(rows.map((r) => r[6] ?? null)).toEqual([
       'El precio no es un número válido.',
       'El código de barras ya lo usa otro producto de la tienda.',
-      'Revisa este registro: la carga se interrumpió mientras se creaba',
+      'Revisa este registro: la carga se interrumpió mientras se guardaba',
       null,
     ]);
     // The only code of the file is the one of the catalog, in its own column and named as such (u2-08).

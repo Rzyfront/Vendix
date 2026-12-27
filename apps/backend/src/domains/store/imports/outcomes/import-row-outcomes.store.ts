@@ -5,7 +5,7 @@ import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSq
 import { IMPORT_CHOICE_CODES } from '../match/import-existing-choice';
 import { IMPORT_EXISTING_CODES } from '../match/import-existing.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY } from '../staging/staging.types';
-import { LOADED_NOTICES, LOADED_OUTCOMES } from './import-loaded-notices';
+import { LOADED_NOTICES, NOTICED_CHOICES, NOTICED_OUTCOMES } from './import-loaded-notices';
 import {
   IMPORT_EXCLUSION_CODES,
   IMPORT_OUTCOME_CODES,
@@ -368,29 +368,53 @@ function stockReasons(tx: Db, run: Run): Promise<{ table_id: string; outcome: 'c
   );
 }
 
-/** Loaded rows that left something to check, by table. Grouped by row for the same reason as {@link stockReasons}. */
+/**
+ * Rows the load reached that left something to check, by table: the same ones
+ * the download brings (`ImportReportsService.loadedRows`). Of a row of the file
+ * its result says it; of one written by hand, its item, or that the load went
+ * past it ({@link handwrittenReached}). Grouped by row for the same reason as
+ * {@link stockReasons}.
+ */
 function loadedNotices(tx: Db, run: Run): Promise<{ table_id: string; n: number }[]> {
   const store = { store_id: run.store_id };
-  const noticed = Prisma.join(LOADED_NOTICES.map((notice) => Prisma.sql`s."errors" @> ${JSON.stringify([notice])}::jsonb`), ' OR ');
+  const says = Prisma.join(LOADED_NOTICES.map((notice) => Prisma.sql`s."errors" @> ${JSON.stringify([notice])}::jsonb`), ' OR ');
   return importScopedQueryRaw(
     tx,
-    importScopedSql`SELECT p.table_id::text AS table_id, COUNT(*)::int AS n
-      FROM (
-        SELECT MAX(x.table_id) AS table_id
+    importScopedSql`WITH noticed AS MATERIALIZED (
+        SELECT s."id", t."id" AS table_id, t."source_id", t."table_key", s."row_number", s."row_ref",
+          (s."action" = 'update' AND NOT s."excluded" AND s."status" <> 'error' AND s."matched_by" IS NOT NULL
+            AND s."existing_choice" = ANY(${[...NOTICED_CHOICES]}::text[])
+            AND (t."status" = 'applied' OR s."id" <= COALESCE((t."apply_cursor" ->> 'last_row_id')::bigint, 0))) AS reached
+        FROM "import_staging_rows" s
+        JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
+        WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')} AND NOT ${isReplaced} AND (${says})
+      ), by_result AS (
+        SELECT MAX(x.id) AS id, MAX(x.table_id) AS table_id, MAX(x.row_ref) AS row_ref,
+          COALESCE(BOOL_OR(x.reached), false) AS reached, MAX(x.outcome) AS outcome
         FROM (
-          SELECT o."source_id", o."table_key", o."row_number", NULL::bigint AS table_id
-          FROM "import_row_outcomes" o
-          WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND o."outcome" = ANY(${[...LOADED_OUTCOMES]}::text[])
+          SELECT n."source_id", n."table_key", n."row_number", n."id", n.table_id, n."row_ref", n.reached, NULL::text AS outcome FROM noticed n
           UNION ALL
-          SELECT t."source_id", t."table_key", s."row_number", t."id"
-          FROM "import_staging_rows" s
-          JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
-          WHERE s."run_id" = ${run.id} AND ${tenantSql(store, 's')} AND NOT ${isReplaced} AND (${noticed})
+          SELECT o."source_id", o."table_key", o."row_number", NULL::bigint, NULL::bigint, NULL::text, NULL::boolean, o."outcome"
+          FROM "import_row_outcomes" o
+          WHERE o."run_id" = ${run.id} AND ${tenantSql(store, 'o')} AND EXISTS (SELECT 1 FROM noticed)
         ) x
         GROUP BY x."source_id", x."table_key", x."row_number"
-        HAVING COUNT(*) = 2
-      ) p
-      GROUP BY p.table_id`,
+        HAVING MAX(x.id) IS NOT NULL
+      ), by_item AS (
+        SELECT y.table_id, BOOL_OR(y.item) AS item, COALESCE(BOOL_OR(y.reached), false) AS reached, MAX(y.outcome) AS outcome
+        FROM (
+          SELECT r.table_id, r.row_ref, r.id, false AS item, r.reached, r.outcome FROM by_result r
+          UNION ALL
+          SELECT i."table_id", i."row_ref", NULL::bigint, true, NULL::boolean, NULL::text
+          FROM "import_run_items" i
+          WHERE i."run_id" = ${run.id} AND ${tenantSql(store, 'i')} AND i."row_ref" IS NOT NULL AND EXISTS (SELECT 1 FROM noticed)
+        ) y
+        GROUP BY y.table_id, y.row_ref
+        HAVING MAX(y.id) IS NOT NULL
+      )
+      SELECT b.table_id::text AS table_id, COUNT(*)::int AS n FROM by_item b
+      WHERE b.item OR b.outcome = ANY(${[...NOTICED_OUTCOMES]}::text[]) OR (COALESCE(b.outcome, 'discarded') = 'discarded' AND b.reached)
+      GROUP BY b.table_id`,
   );
 }
 
@@ -417,9 +441,9 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
         AND (t."row_ledger" IS NOT NULL OR NOT t."is_manual")
       ORDER BY t."id"`,
   );
-  const storedTables = async (): Promise<ImportStoredTableTally[]> => {
+  const storedTally = async (): Promise<ImportRunTally | null> => {
     const stored = await tx.import_runs.findFirst({ where: tenantWhere(store, { id: run.id }), select: { tally: true } });
-    return (stored?.tally as unknown as ImportRunTally | null)?.tables ?? [];
+    return (stored?.tally as unknown as ImportRunTally | null) ?? null;
   };
   const reasons = rows.some((row) => row.no_stock + row.kept_stock > 0) ? await stockReasons(tx, run) : [];
   const tables = new Map<string, ImportStoredTableTally>();
@@ -459,7 +483,7 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
     (t) => (t.created_without_stock > 0 && Object.keys(t.stock_reasons).length === 0) || (t.updated_without_stock && !t.updated_stock_reasons),
   );
   if (unexplained.length > 0) {
-    const kept = new Map((await storedTables()).map((t) => [t.table_id, t]));
+    const kept = new Map(((await storedTally())?.tables ?? []).map((t) => [t.table_id, t]));
     for (const table of unexplained) {
       const earlier = kept.get(table.table_id);
       if (table.created_without_stock > 0 && Object.keys(table.stock_reasons).length === 0) table.stock_reasons = { ...earlier?.stock_reasons };
@@ -468,17 +492,20 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
       }
     }
   }
-  if (LOADED_OUTCOMES.some((outcome) => total.outcomes[outcome] > 0)) {
-    const noticed = new Map((await loadedNotices(tx, run)).map((row) => [row.table_id, row.n]));
-    const earlier = new Map((await storedTables()).map((t) => [t.table_id, t.loaded_with_notice ?? 0]));
-    for (const table of tables.values()) {
-      // A loaded row never loses its notice: fewer than before means the staging was purged.
-      const count = Math.max(noticed.get(table.table_id) ?? 0, earlier.get(table.table_id) ?? 0);
-      if (count === 0) continue;
-      table.loaded_with_notice = count;
-      total.loaded_with_notice = (total.loaded_with_notice ?? 0) + count;
-    }
+  // Not only when a row of the file was loaded: one written by hand has no result.
+  const noticed = new Map((await loadedNotices(tx, run)).map((row) => [row.table_id, row.n]));
+  const earlier = await storedTally();
+  const earlierOf = new Map((earlier?.tables ?? []).map((t) => [t.table_id, t.loaded_with_notice ?? 0]));
+  // A loaded row never loses its notice: fewer than before means the staging was purged.
+  for (const table of tables.values()) {
+    const count = Math.max(noticed.get(table.table_id) ?? 0, earlierOf.get(table.table_id) ?? 0);
+    if (count > 0) table.loaded_with_notice = count;
   }
+  // The total also has the rows of a table written whole by hand, which has no count of its own.
+  const counted = [...tables.values()].reduce((sum, table) => sum + (table.loaded_with_notice ?? 0), 0);
+  const byHand = [...noticed].reduce((sum, [id, n]) => (tables.has(id) ? sum : sum + n), 0);
+  const all = Math.max(counted + byHand, earlier?.total?.loaded_with_notice ?? 0);
+  if (all > 0) total.loaded_with_notice = all;
   const list = [...tables.values()];
   return { tables: list, total, uncounted_tables: list.filter((t) => t.received === null).length };
 }

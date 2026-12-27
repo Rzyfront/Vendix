@@ -2429,7 +2429,7 @@ export class ProductsImportTargetAdapter
           all.every((id) => id !== undefined && fresh.has(id)) &&
           new Set(all).size === stored.size &&
           group.node.variants.every(variantWhole) &&
-          (await this.productWhole(group, rowById.get(group.head_row_id) as ImportStagingRow, heads.get(productId), costs.products.get(productId), ctx));
+          (await this.productWhole(group, rowById.get(group.head_row_id) as ImportStagingRow, heads.get(productId), costs.products.get(productId), ctx)).whole;
         for (const id of group.row_ids) out.set(id, complete ? (results.get(id) ?? null) : null);
         continue;
       }
@@ -2480,13 +2480,25 @@ export class ProductsImportTargetAdapter
       const stored = variantsOf(variants, productId);
       const bySku = new Map(Object.values(stored).map((variant) => [keyValue(variant.sku), variant]));
       const head = rowById.get(group.head_row_id) as ImportStagingRow;
-      const complete =
-        group.node.variants.every((sent) => savedVariant(bySku.get(keyValue(sent.sku)), sent, null)) &&
-        (group.node.store_parent_id !== undefined || (await this.productWhole(group, head, saved, null, ctx, movement, was)));
-      if (complete) {
+      const variantsWhole = group.node.variants.every((sent) => savedVariant(bySku.get(keyValue(sent.sku)), sent, null));
+      const { whole, tax_kept } =
+        variantsWhole && group.node.store_parent_id === undefined
+          ? await this.productWhole(group, head, saved, null, ctx, movement, was)
+          : { whole: variantsWhole, tax_kept: false };
+      const untouched = hashOf({ product: was, variants: variantsOf(before.variants, productId) }) === hashOf({ product: saved, variants: stored });
+      // The tax was all it changed, and «Revisar» did not say it would stay: the
+      // page was cut before writing it, and nobody can say it was for lack of a
+      // permission. No answer: the row was not loaded.
+      if (whole && tax_kept && untouched && !saysTaxNotApproved(head.issues)) continue;
+      if (whole) {
         const results = await this.groupResults(group, productId, productId, rowById, before.products, before.variants, movement, ctx);
-        answer((id) => results.get(id) ?? null);
-      } else if (hashOf({ product: was, variants: variantsOf(before.variants, productId) }) !== hashOf({ product: saved, variants: stored })) {
+        // The same notice as the page nobody cut, and only when «Revisar» had not said it.
+        const notices = tax_kept && !saysTaxNotApproved(head.issues) ? { notices: [TAX_NOT_APPROVED] } : {};
+        answer((id) => {
+          const result = results.get(id);
+          return result ? { ...result, ...(id === head.id ? notices : {}) } : null;
+        });
+      } else if (!untouched) {
         answer(() => null);
       }
     }
@@ -2500,7 +2512,8 @@ export class ProductsImportTargetAdapter
    * The product has everything the writer was given for it. It is compared
    * with the payload, never with the cells: the writer finds a category by its
    * slug and a tax without its «%», keeps each one once, takes a weight of 0 as
-   * none, and a service has neither weight nor stock.
+   * none, and a service has neither weight nor stock. `tax_kept`: the file
+   * brought another tax and the product still has its own.
    */
   private async productWhole(
     group: ProductsPreviewGroup,
@@ -2511,14 +2524,24 @@ export class ProductsImportTargetAdapter
     movement: MovementKind = 'create',
     /** The product as the page found it, when it changes one of the store. */
     existing?: Record<string, unknown>,
-  ): Promise<boolean> {
-    const { payload } = await this.payloadOf(group, head, movement, existing, ctx);
-    if (!saved || !payload) return false;
+  ): Promise<{ whole: boolean; tax_kept: boolean }> {
+    const { payload, tax_kept: kept } = await this.payloadOf(group, head, movement, existing, ctx);
+    if (!saved || !payload) return { whole: false, tax_kept: false };
     const type = parseProductTypeCell(payload.product_type);
     const service = saved.product_type === 'service';
     const sameIds = (ids: unknown, sent: unknown): boolean =>
       sent === undefined || [...(ids as number[])].sort((a, b) => a - b).join() === [...(sent as number[])].sort((a, b) => a - b).join();
-    return (
+    // Who closes the import does not know what the person could approve: the
+    // taxes of a product of the store are the ones of the file or its own, and
+    // «Excluido de IVA» goes with them. Anything else is a change of somebody.
+    const sent = (payload.tax_category_ids as number[] | undefined) ?? kept;
+    const taxes = existing && sent ? await ctx.tx.tax_categories.findMany({ where: { id: { in: sent } }, select: { id: true, tax_type: true } }) : [];
+    const own = (from: Record<string, unknown>): number[] => (from[TAX_LIST_KEY] as { tax_category_id: number }[]).map((t) => t.tax_category_id);
+    const asSent = !!sent && sameIds(own(saved), sent) && (saved.iva_excluded === true) === (existing?.iva_excluded === true && !bringsIva(taxes));
+    const asBefore = !!existing && sameIds(own(saved), own(existing)) && saved.iva_excluded === existing.iva_excluded;
+    const taxesWhole = existing ? asSent || asBefore : sent ? asSent : saved.iva_excluded !== true;
+    const whole =
+      taxesWhole &&
       savedText(saved.sku, payload.sku) &&
       savedText(saved.name, payload.name) &&
       savedText(saved.barcode, payload.barcode) &&
@@ -2531,9 +2554,8 @@ export class ProductsImportTargetAdapter
       (service || payload.track_inventory === undefined || saved.track_inventory === payload.track_inventory) &&
       (service || !payload.weight || savedNumber(saved.weight, payload.weight)) &&
       (payload.brand_id === undefined || saved.brand_id === payload.brand_id) &&
-      sameIds(saved[CATEGORY_LIST_KEY], payload.category_ids) &&
-      sameIds((saved[TAX_LIST_KEY] as { tax_category_id: number }[]).map((t) => t.tax_category_id), payload.tax_category_ids)
-    );
+      sameIds(saved[CATEGORY_LIST_KEY], payload.category_ids);
+    return { whole, tax_kept: whole && !!sent && !asSent };
   }
 
   /**
@@ -3524,7 +3546,8 @@ export class ProductsImportTargetAdapter
     if (!current) return fn();
     const permissions = (current.permissions ?? []).filter((name) => name !== TAX_APPROVE_PERMISSION);
     if (loadChangesTaxes(ctx, {})) permissions.push(TAX_APPROVE_PERMISSION);
-    return RequestContextService.runIsolated({ ...current, permissions }, fn);
+    const { granted } = (ctx as ApplyCtx & Partial<Pick<ImportApplyPageCtx, 'options'>>).options ?? {};
+    return RequestContextService.runIsolated({ ...current, is_super_admin: granted === 'all', permissions }, fn);
   }
 
   /**

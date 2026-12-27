@@ -67,6 +67,7 @@ import { isDocumentTable, printedAmount } from '../extract/document/document-ext
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { failedAiPages, fixedPages, handwrittenPages, improvablePages, rereadFailedPages, type HandwrittenTable } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
+import { taxIssueForReader } from '../adapters/products-tax-change';
 import {
   IMPORT_EXISTING_CODES,
   IMPORT_MATCHED_OTHER_STORE,
@@ -1757,7 +1758,7 @@ export class ImportRunViewService {
     const written = writtenTexts(raw, layout);
     const readings = fieldReadings(this.fieldsOf(table));
     const stored = Array.isArray(row.errors) ? (row.errors as ImportMatchIssue[]) : [];
-    const issues: ImportRowIssue[] = stored.map(({ match: _match, ...issue }) => issue);
+    const issues: ImportRowIssue[] = stored.map(({ match: _match, ...issue }) => taxIssueForReader(issue));
     const data = record(row.data);
     const derivedFields = new Set(stored.filter((i) => i.code === IMPORT_EXISTING_CODES.derived).map((i) => i.field));
     // The doubts of the reading (AI page still cut, value not recovered, a
