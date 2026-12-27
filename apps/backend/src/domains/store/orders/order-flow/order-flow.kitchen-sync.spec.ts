@@ -51,6 +51,8 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       order_items: {
+        // Se vuelve a leer con la orden bloqueada (QUI-1440).
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null, quantity: 1 }),
         update: jest.fn().mockResolvedValue({}),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         findMany: jest.fn().mockResolvedValue(

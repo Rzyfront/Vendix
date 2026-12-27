@@ -1425,6 +1425,8 @@ describe('OrderFlowService.cancelDeliveredOrderItem — item_delivery_reverted',
       kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
+        // Se vuelve a leer con la orden bloqueada (QUI-1440).
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null, quantity: 2 }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue([{ total_price: 30000, order_item_taxes: [] }]),
       },
@@ -1501,6 +1503,8 @@ describe('OrderFlowService.cancelDeliveredOrderItem — item_delivery_reverted',
       kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
+        // Se vuelve a leer con la orden bloqueada (QUI-1440).
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null, quantity: 1 }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue([{ total_price: 30000, order_item_taxes: [] }]),
       },
