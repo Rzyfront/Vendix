@@ -118,7 +118,7 @@ function todayISO(): string {
                 type="date"
                 inputId="cp-due"
                 label="Fecha de pago del saldo (opcional)"
-                helperText="Si la defines, el saldo queda con fecha en CxP. Vacío = sin fecha."
+                helperText="Si la defines, el saldo queda con fecha en CxP. Vacío = 30 días desde la recepción."
                 [min]="todayMin"
                 [formControl]="form.controls.dueDate"
                 [control]="form.controls.dueDate"

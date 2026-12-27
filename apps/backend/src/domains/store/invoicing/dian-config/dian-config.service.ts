@@ -32,7 +32,10 @@ import {
   findInheritableCertificate,
   type InheritableCertificate,
 } from './certificates/inheritance.util';
-import { isPlatformNit } from './platform-nit.util';
+import {
+  findStoreWithSameNit,
+  sameNitExplanation,
+} from './same-organization-nit.util';
 import { buildDianIdentityDocumentS3Key } from './certificates/certificate-s3-key.util';
 import {
   DIAN_IDENTITY_DOCUMENT_LABELS,
@@ -55,6 +58,8 @@ import {
 import { findEnablementSource } from './enablement-source.util';
 import { toPublicResolution } from '../resolutions/resolutions.service';
 import { isHabilitacionResolution } from '@common/interfaces/fiscal-status.interface';
+import { isHabilitationNumbering } from './habilitation-numbering.util';
+import { clearsTestSetId } from './test-set/test-set-id.guard';
 import { redactDianConfigForHttp } from './dian-config-redaction.util';
 import {
   DIAN_CONFIGURATION_TYPES,
@@ -132,29 +137,12 @@ export class DianConfigService {
     store_id: number,
     nit: string | null | undefined,
   ): Promise<void> {
-    const digits = this.onlyDigits(nit);
-    if (!digits) return;
-    const rows = await this.prisma.withoutScope().dian_configurations.findMany({
-      where: {
-        organization_id,
-        store_id: { not: null },
-        NOT: { store_id },
-      },
-      select: { nit: true, store_id: true },
-    });
-    const clash = rows.find((r) => this.onlyDigits(r.nit) === digits);
+    const clash = await findStoreWithSameNit(this.prisma, organization_id, store_id, nit);
     if (!clash) return;
-    if (await isPlatformNit(this.prisma, digits)) return;
-    const store = await this.prisma.withoutScope().stores.findUnique({
-      where: { id: Number(clash.store_id) },
-      select: { name: true },
-    });
     throw new VendixHttpException(
       ErrorCodes.FISCAL_NIT_DUPLICATE,
-      `El NIT ${digits} ya está configurado en ${
-        store?.name ? `la tienda «${store.name}»` : 'otra tienda de tu organización'
-      }. Para manejar varias tiendas con un NIT, usa el modo fiscal de la organización.`,
-      { nit: digits, store_name: store?.name ?? null },
+      sameNitExplanation(clash.store_name),
+      { nit: this.onlyDigits(nit), store_name: clash.store_name },
     );
   }
 
@@ -787,6 +775,9 @@ export class DianConfigService {
     }
     // F5-R5: empty means "not yet", like `software_id` — never a silent wipe.
     if (dto.test_set_id) update_data.test_set_id = dto.test_set_id;
+    else if (clearsTestSetId(config, dto.test_set_id)) {
+      update_data.test_set_id = null;
+    }
     // Empty string means "go back to in-process custody", so it must reach the
     // column as NULL rather than as `''`. An empty-string ARN would make KMS
     // reject every signature with no way to withdraw it from the panel.
@@ -1132,8 +1123,13 @@ export class DianConfigService {
         }),
     });
 
+    // Pasar a producción exige numeración del MISMO documento.
+    const is_support = config.configuration_type === 'support_document';
     const resolutions = await this.prisma.invoice_resolutions.findMany({
-      where: { is_active: true, document_type: 'sales_invoice' },
+      where: {
+        is_active: true,
+        document_type: is_support ? 'support_document' : 'sales_invoice',
+      },
       select: {
         id: true,
         prefix: true,
@@ -1149,22 +1145,30 @@ export class DianConfigService {
     });
 
     const now = new Date();
+    // Documento soporte no tiene prefijo de pruebas fijo: también cuentan la
+    // resolución y el rango que la DIAN reserva para pruebas.
+    const is_test_range = (r: (typeof resolutions)[number]) =>
+      isHabilitacionResolution(r.prefix) ||
+      (is_support && isHabilitationNumbering(r));
     // The habilitación range (SETP 990000000-995000000) is DIAN's sandbox
     // numbering: it is NOT billable. Production needs an "Autorización de
     // Numeración de Facturación" obtained through Muisca, with its own prefix
     // and technical key — so a tenant whose only resolution is SETP is not ready
     // even when every credential check passes.
     const production_resolutions = resolutions
-      .filter((r) => !isHabilitacionResolution(r.prefix))
+      .filter((r) => !is_test_range(r))
       .filter((r) => r.valid_from <= now && r.valid_to >= now)
       .filter((r) => r.current_number < r.range_to);
 
     const resolution_check: ProductionReadinessCheck = {
       key: 'production_resolution',
-      label: 'Resolución de numeración de producción vigente',
+      label: is_support
+        ? 'Numeración real de documento soporte vigente'
+        : 'Resolución de numeración de producción vigente',
       satisfied: production_resolutions.length > 0,
-      action:
-        'Solicita la Autorización de Numeración de Facturación en Muisca y registra su prefijo, rango y clave técnica. El rango SETP de habilitación no sirve para facturar. Se sincroniza en el paso 5 · Resoluciones de producción.',
+      action: is_support
+        ? 'Solicita en Muisca la numeración de documento soporte y regístrala con su resolución, prefijo, rango y fechas. La de pruebas no sirve para documentos reales.'
+        : 'Solicita la Autorización de Numeración de Facturación en Muisca y registra su prefijo, rango y clave técnica. El rango SETP de habilitación no sirve para facturar. Se sincroniza en el paso 5 · Resoluciones de producción.',
       owner: 'tenant',
     };
 
@@ -1180,11 +1184,16 @@ export class DianConfigService {
           )[0]
       : null;
 
-    const checks = [
-      ...report.checks,
-      resolution_check,
-      ...(range_warning ? [range_warning] : []),
-    ];
+    // The DIAN authorizes no numbering for payroll (same rule as the emission
+    // gate, `resolveOwnSoftwareConfig`): asking for one would block it forever.
+    const checks =
+      config.configuration_type === 'payroll'
+        ? report.checks
+        : [
+            ...report.checks,
+            resolution_check,
+            ...(range_warning ? [range_warning] : []),
+          ];
     const unsatisfied = checks.filter((c) => !c.satisfied);
     const missing = unsatisfied.filter(isBlockingCheck).map((c) => c.key);
     const warnings = unsatisfied.filter((c) => !isBlockingCheck(c));
@@ -1206,7 +1215,7 @@ export class DianConfigService {
       // la sustituye por `technical_key_set` y `technical_key_length`.
       resolutions: resolutions.map((r) => ({
         ...toPublicResolution(r),
-        is_habilitacion_range: isHabilitacionResolution(r.prefix),
+        is_habilitacion_range: is_test_range(r),
         is_expired: r.valid_to < now,
         is_exhausted: r.current_number >= r.range_to,
       })),
@@ -1402,6 +1411,7 @@ export class DianConfigService {
           valid_from: true,
           valid_to: true,
           is_active: true,
+          is_test_numbering: true,
           technical_key: true,
         },
         orderBy: [{ document_type: 'asc' }, { id: 'desc' }],

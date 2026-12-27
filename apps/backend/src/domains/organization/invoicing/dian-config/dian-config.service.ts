@@ -21,6 +21,7 @@ import { CertificateValidationResult } from '../../../store/invoicing/dian-confi
 import { certificateNitMatches,
   certificateOtherNitMessage } from '../../../store/invoicing/dian-config/certificates/nit-match.util';
 import { findInheritableCertificate } from '../../../store/invoicing/dian-config/certificates/inheritance.util';
+import { clearsTestSetId } from '../../../store/invoicing/dian-config/test-set/test-set-id.guard';
 import { redactDianConfigForHttp } from '../../../store/invoicing/dian-config/dian-config-redaction.util';
 
 /**
@@ -450,6 +451,9 @@ export class OrgDianConfigService {
     if (dto.environment !== undefined) update_data.environment = dto.environment;
     // Same as `software_id`: empty means "not yet", never a silent wipe.
     if (dto.test_set_id) update_data.test_set_id = dto.test_set_id;
+    else if (clearsTestSetId(config, dto.test_set_id)) {
+      update_data.test_set_id = null;
+    }
     // Same contract as the store-level service: '' withdraws the key and returns
     // the configuration to in-process custody. With `fiscal_scope=ORGANIZATION`
     // this is the ONLY path that can register the ARN, since store-level creation

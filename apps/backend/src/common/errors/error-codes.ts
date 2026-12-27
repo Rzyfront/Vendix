@@ -2,8 +2,8 @@ export interface ErrorCodeEntry {
   code: string;
   httpStatus: number;
   devMessage: string;
-  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. */
-  suggested_action?: { label: string; route: string };
+  /** Acción sugerida al usuario; viaja en `details.suggested_action`. `route` es una ruta del frontend, nunca una URL con ids. `environment` va solo si la ruta es de OTRO panel: hay que cambiar de ambiente antes de abrirla. */
+  suggested_action?: { label: string; route: string; environment?: 'ORG_ADMIN' };
   /** Campo del formulario al que apunta el error; viaja en `details.field`. */
   field?: string;
 }
@@ -778,6 +778,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esa impresión ya cambió de estado. Actualiza y vuelve a intentar.',
   },
+  VENDIX_PRINT_SHEET_INVALID_001: {
+    code: 'VENDIX_PRINT_SHEET_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',
@@ -815,6 +820,32 @@ export const ErrorCodes = {
     code: 'PAY_METHOD_DISABLED_001',
     httpStatus: 400,
     devMessage: 'Payment method disabled',
+  },
+  // QUI-1405: gateways of Conectores › Pagos.
+  PAY_GATEWAY_NOT_FOUND_001: {
+    code: 'PAY_GATEWAY_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'Esta pasarela de pago no está disponible.',
+  },
+  PAY_GATEWAY_NOT_CONNECTED_001: {
+    code: 'PAY_GATEWAY_NOT_CONNECTED_001',
+    httpStatus: 400,
+    devMessage: 'Conecta la pasarela en Conectores antes de activarla.',
+  },
+  PAY_GATEWAY_KEYS_001: {
+    code: 'PAY_GATEWAY_KEYS_001',
+    httpStatus: 400,
+    devMessage: 'Revisa las llaves de la pasarela.',
+  },
+  PAY_GATEWAY_UNREACHABLE_001: {
+    code: 'PAY_GATEWAY_UNREACHABLE_001',
+    httpStatus: 503,
+    devMessage: 'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
+  },
+  PAY_GATEWAY_CHARGE_IN_PROGRESS_001: {
+    code: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage: 'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
   },
   PAY_PROCESSOR_001: {
     code: 'PAY_PROCESSOR_001',
@@ -6167,6 +6198,43 @@ export const ErrorCodes = {
     devMessage:
       'The numbering resolution is not a test range of the document type this test set sends',
   },
+  /** Set de pruebas del documento soporte (QUI-1426). */
+  DIAN_SUPPORT_SET_001: {
+    code: 'DIAN_SUPPORT_SET_001',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test set quantities',
+  },
+  DIAN_SUPPORT_SET_002: {
+    code: 'DIAN_SUPPORT_SET_002',
+    httpStatus: 422,
+    devMessage:
+      'The support-document test set has no single-document diagnostic lane',
+  },
+  DIAN_SUPPORT_SET_003: {
+    code: 'DIAN_SUPPORT_SET_003',
+    httpStatus: 409,
+    devMessage:
+      'Held adjustment notes cannot be sent until DIAN accepts their support documents',
+  },
+  DIAN_SUPPORT_SET_004: {
+    code: 'DIAN_SUPPORT_SET_004',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test numbering',
+  },
+  DIAN_SUPPORT_SET_005: {
+    code: 'DIAN_SUPPORT_SET_005',
+    httpStatus: 422,
+    devMessage:
+      'The test set id belongs to another electronic document of the company',
+  },
+  DIAN_SUPPORT_SET_006: {
+    code: 'DIAN_SUPPORT_SET_006',
+    httpStatus: 409,
+    devMessage:
+      'Test numbering can never be activated or used for real documents',
+  },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
     httpStatus: 422,
@@ -8304,6 +8372,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'The service duration must be a multiple of the station booking block',
   },
+  // QUI-1413 — the service a station keeps for its bookings is edited only from the station.
+  STATION_PRODUCT_LOCKED_001: {
+    code: 'STATION_PRODUCT_LOCKED_001',
+    httpStatus: 409,
+    devMessage: 'The service belongs to a station and is managed from it',
+  },
   STATION_018: {
     code: 'STATION_018',
     httpStatus: 409,
@@ -8823,8 +8897,10 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'This NIT is already configured for another store of the organization',
     suggested_action: {
-      label: 'Configurar el modo fiscal de la organización',
-      route: '/admin/fiscal/wizard',
+      label: 'Mis tiendas usan el mismo NIT',
+      // En la tienda, `/admin/fiscal/wizard` es el asistente que acaba de fallar.
+      route: '/admin/settings/fiscal-scope',
+      environment: 'ORG_ADMIN',
     },
   },
 

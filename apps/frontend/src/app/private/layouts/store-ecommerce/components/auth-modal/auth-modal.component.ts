@@ -45,11 +45,13 @@ import {
   PendingDocument,
 } from '../../../../../public/ecommerce/services/legal.service';
 import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/components/legal-preview-modal/legal-preview-modal.component';
+import { VendixWebpPipe } from '../../../../../shared/pipes/vendix-webp.pipe';
 
 @Component({
   selector: 'app-auth-modal',
   standalone: true,
   imports: [
+    VendixWebpPipe,
     AppImageDirective,
     ReactiveFormsModule,
     ModalComponent,
@@ -78,14 +80,17 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
         <!-- Store Logo -->
         <div class="mb-4">
           @if (storeLogo()) {
-            <img
-              [appImage]="storeLogo()"
-              [imageSizes]="storeLogoSizes()"
-              [fixedWidth]="logoWidth"
-              [eager]="true"
-              [alt]="storeName()"
-              class="h-12 w-auto object-contain"
-            />
+            <picture class="contents">
+              <source type="image/webp" [attr.srcset]="storeLogo() | vendixWebp" />
+              <img
+                [appImage]="storeLogo()"
+                [imageSizes]="storeLogoSizes()"
+                [fixedWidth]="logoWidth"
+                [eager]="true"
+                [alt]="storeName()"
+                class="h-12 w-auto object-contain"
+              />
+            </picture>
           } @else {
             <div class="flex items-center gap-2 text-[var(--color-primary)]">
               <app-icon name="shopping-bag" [size]="32"></app-icon>

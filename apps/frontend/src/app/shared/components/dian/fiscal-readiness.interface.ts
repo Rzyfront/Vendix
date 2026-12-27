@@ -133,6 +133,8 @@ export interface FiscalReadinessResolution {
   valid_from: string;
   valid_to: string;
   is_active: boolean;
+  /** Numeración de pruebas: nunca se activa ni numera documentos reales. */
+  is_test_numbering?: boolean;
   /** ¿Hay ClTec guardada? El valor NUNCA viaja. */
   technical_key_set: boolean;
   /** Rótulo del acto administrativo, cuando el eje lo tiene. */

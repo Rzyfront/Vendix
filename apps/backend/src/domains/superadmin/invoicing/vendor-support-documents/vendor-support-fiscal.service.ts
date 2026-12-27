@@ -225,16 +225,20 @@ export class VendorSupportFiscalService {
 
     // Keep environment + enablement status in sync with the toggle.
     if (configId) {
+      const test_set = await this.readTestSetState(configId);
       await this.prisma.withoutScope().dian_configurations.update({
         where: { id: configId },
         data: {
           environment: dto.environment,
           enablement_status:
-            dto.is_enabled && dto.environment === 'test'
-              ? 'testing'
-              : dto.is_enabled
-                ? 'enabled'
-                : 'not_started',
+            dto.is_enabled && dto.environment === 'production'
+              ? 'enabled'
+              : test_set.passed
+                ? 'test_set_passed'
+                : dto.is_enabled ||
+                    (dto.environment === 'test' && test_set.awaiting)
+                  ? 'testing'
+                  : 'not_started',
           updated_at: new Date(),
         },
       });
@@ -668,10 +672,70 @@ export class VendorSupportFiscalService {
         certificate_uploaded_at: salesInvoiceConfig.certificate_uploaded_at,
         environment: salesInvoiceConfig.environment,
         enablement_status: 'testing',
-        test_set_id: salesInvoiceConfig.test_set_id,
+        // El set de facturas no sirve aquí: el del documento soporte se escribe
+        // en su propia pantalla.
+        test_set_id: null,
       },
     });
     return cloned.id;
+  }
+
+  /**
+   * Deja lista la configuración para el set de pruebas SIN activar la emisión.
+   * Con la emisión real encendida se niega: pasarla a pruebas la apagaría.
+   */
+  async prepareTestSet(test_set_id: string): Promise<{ id: number }> {
+    const platform = await this.platformOrgService.requirePlatformContext();
+    const settings = await this.getSettings();
+    if (settings.is_enabled && settings.environment === 'production') {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_TEST_SET_006,
+        'El documento soporte ya emite en producción. El set de pruebas solo se envía antes de activarlo.',
+      );
+    }
+    const id =
+      settings.dian_configuration_id ??
+      (await this.cloneOrFindSupportDocumentConfig(platform));
+    await this.prisma.withoutScope().dian_configurations.update({
+      where: { id },
+      data: { test_set_id, environment: 'test', updated_at: new Date() },
+    });
+    if (settings.dian_configuration_id !== id) {
+      await this.saveSettings({ ...settings, dian_configuration_id: id });
+    }
+    return { id };
+  }
+
+  /**
+   * La aprobación de la DIAN no se pierde al apagar o cambiar de ambiente. Y con
+   * un envío en validación sigue «en pruebas»: solo así se consulta solo.
+   */
+  private async readTestSetState(
+    id: number,
+  ): Promise<{ passed: boolean; awaiting: boolean }> {
+    const config = await this.prisma
+      .withoutScope()
+      .dian_configurations.findUnique({
+        where: { id },
+        select: {
+          enablement_status: true,
+          enablement_evidence: true,
+          last_test_result: true,
+        },
+      });
+    const evidence = config?.enablement_evidence as {
+      dian_response?: { success?: boolean };
+    } | null;
+    const last = config?.last_test_result as {
+      pending?: boolean;
+      abandoned?: boolean;
+    } | null;
+    return {
+      passed:
+        config?.enablement_status === 'test_set_passed' ||
+        evidence?.dian_response?.success === true,
+      awaiting: last?.pending === true && last.abandoned !== true,
+    };
   }
 
   async getActiveConfig(settings: VendorSupportFiscalSettings) {

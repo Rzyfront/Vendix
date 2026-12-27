@@ -37,11 +37,13 @@ export interface ParsedBankNotice {
   destination_account_last4: string | null;
   payer_name: string | null;
   reference: string | null;
+  /** Bank the money came from, only for banks that print it (Nequi). */
+  payer_bank?: string | null;
   /** Why the reading is not complete; empty when every key field was read safely. */
   issues: NoticeReadIssue[];
 }
 
-const MAX_TEXT = 64 * 1024;
+export const MAX_TEXT = 64 * 1024;
 const MAX_AMOUNT = 1_000_000_000_000;
 const BOGOTA_UTC_OFFSET_HOURS = 5;
 
@@ -100,7 +102,7 @@ export function htmlToText(html: string | null | undefined): string {
 }
 
 /** Single-line text: no-break and zero-width spaces folded, runs of blanks collapsed. */
-function flatten(text: string): string {
+export function flatten(text: string): string {
   return text
     .replace(/[   ]/g, ' ')
     .replace(/[​-‍﻿]/g, '')
@@ -117,7 +119,7 @@ const MONEY_PATTERNS: RegExp[] = [
 ];
 
 /** Distinct amounts of the text, or `null` when any money-looking token is unreadable. */
-function uniqueAmounts(text: string): number[] | null {
+export function uniqueAmounts(text: string): number[] | null {
   // «150 mil», «1,5 millones»: a word amount cannot be read safely.
   if (/\d\s*(?:mil|millones?|mill\.?|mm)\b/i.test(text)) return null;
   const values = new Set<number>();
@@ -192,7 +194,7 @@ function findTimes(text: string): Set<number> | null {
   return found;
 }
 
-function parseWhen(text: string): Date | null {
+export function parseWhen(text: string): Date | null {
   const dates = findDates(text);
   const times = findTimes(text);
   // Exactly one date and one time: a second one (footer, balance date) makes it ambiguous.
@@ -241,7 +243,7 @@ function parseReference(text: string): string | null {
 
 const RECEIVED_WORDING =
   /transferencia\s+recibida|recibiste\s+(?:una\s+transferencia|un\s+pago|dinero|una\s+consignaci[oó]n|un\s+abono|\$|cop\b)|has\s+recibido|te\s+(?:transfirieron|enviaron|consignaron)|recepci[oó]n\s+de\s+(?:una\s+)?transferencia|abono\s+(?:a|en)\s+(?:tu|su)\s+(?:cuenta|producto)|consignaci[oó]n\s+recibida|pago\s+recibido/i;
-const OUTGOING_WORDING = /\b(?:enviaste|transferiste|pagaste|retiraste|compraste|realizaste\s+(?:una?\s+)?(?:pago|retiro|compra|transferencia))\b/i;
+export const OUTGOING_WORDING = /\b(?:enviaste|transferiste|pagaste|retiraste|compraste|realizaste\s+(?:una?\s+)?(?:pago|retiro|compra|transferencia))\b/i;
 
 /**
  * Does the mail at least look like a money-movement notice (an amount next to
@@ -260,7 +262,7 @@ export function looksLikeTransferNotice(text: string): boolean {
 }
 
 /** Amounts and dates in the subject, if any, must be the body's. */
-function subjectAgrees(subject: string, amount: number, occurredAt: Date): boolean {
+export function subjectAgrees(subject: string, amount: number, occurredAt: Date): boolean {
   const amounts = uniqueAmounts(subject);
   if (!amounts || amounts.some((value) => value !== amount)) return false;
   const dates = findDates(subject);
@@ -314,6 +316,17 @@ function bodyCarriesNotice(body: string): boolean {
   return RECEIVED_WORDING.test(flat) || MONEY_PATTERNS.some((re) => new RegExp(re.source, 'i').test(flat)) || /\d\s*(?:mil|millones?)\b/i.test(flat);
 }
 
+/** Bancolombia mail, read with the shared rule of `readMailBodies`. */
+export function readBancolombiaNotice(mail: NoticeMail): ParsedBankNotice | null {
+  return readMailBodies(mail, parseBancolombiaNotice, bodyCarriesNotice);
+}
+
+export interface NoticeMail {
+  subject?: string | null;
+  text?: string | null;
+  html?: string | null;
+}
+
 /**
  * Reads a whole mail: the text part and the HTML part are read on their own.
  * When both read, they must agree on amount, instant and account; otherwise
@@ -322,15 +335,15 @@ function bodyCarriesNotice(body: string): boolean {
  * part has no notice content at all (a «ver en el navegador» stub) does the
  * single reading count.
  */
-export function readBancolombiaNotice(mail: {
-  subject?: string | null;
-  text?: string | null;
-  html?: string | null;
-}): ParsedBankNotice | null {
+export function readMailBodies(
+  mail: NoticeMail,
+  parse: (body: string, options: { subject?: string | null }) => ParsedBankNotice | null,
+  carriesNotice: (body: string) => boolean,
+): ParsedBankNotice | null {
   const bodies = [...new Set([mail.text ?? '', htmlToText(mail.html)].map((b) => b.trim()).filter(Boolean))];
   const readings: ParsedBankNotice[] = [];
   for (const body of bodies) {
-    const reading = parseBancolombiaNotice(body, { subject: mail.subject });
+    const reading = parse(body, { subject: mail.subject });
     if (reading) {
       readings.push(reading);
       continue;
@@ -339,7 +352,7 @@ export function readBancolombiaNotice(mail: {
     // and still does not read is ambiguous: the whole mail goes to manual
     // review. Only a body without any notice content (a «ver en el navegador»
     // stub) may be ignored in favour of the other part (review round 3, P1-1).
-    if (bodyCarriesNotice(body)) return null;
+    if (carriesNotice(body)) return null;
   }
   if (!readings.length) return null;
   const [first, ...rest] = readings;

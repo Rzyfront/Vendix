@@ -73,6 +73,7 @@ export class SlowRequestsComponent {
         endpoint: `${r.method} ${r.path}${r.aborted ? ' (abandonada)' : ''}`,
         time: new Date(r.timestamp).toLocaleTimeString('es-CO', panelHour()),
         cause: slowRequestCause(r),
+        slowest: r.slowestQuery ? `${r.slowestQueryMs} ms · ${r.slowestQuery}` : '—',
       })),
   );
 
@@ -95,6 +96,7 @@ export class SlowRequestsComponent {
     { key: 'gcMs', label: 'Memoria', align: 'right', priority: 3, transform: ms },
     { key: 'queries', label: 'Consultas', align: 'right', priority: 3 },
     { key: 'newConnections', label: 'Conexiones nuevas', align: 'right', priority: 3 },
+    { key: 'slowest', label: 'Consulta más lenta', priority: 2, grow: true },
   ];
 
   readonly cardConfig: ItemListCardConfig = {
@@ -106,6 +108,7 @@ export class SlowRequestsComponent {
       { key: 'dbMs', label: 'Base de datos', transform: ms },
       { key: 'loopMs', label: 'Servidor ocupado', transform: ms },
       { key: 'queries', label: 'Consultas' },
+      { key: 'slowest', label: 'Consulta más lenta' },
     ],
     footerKey: 'totalMs',
     footerLabel: 'Total',

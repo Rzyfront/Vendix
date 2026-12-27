@@ -30,6 +30,7 @@ import { readStartMenu } from '../../../core/utils/start-menu.util';
 import { StartMenuService } from '../../../core/services/start-menu.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
+import { VexPreferencesService } from '../../../core/services/vex-preferences.service';
 import {
   normalizeUiScale,
   stepUiScale,
@@ -250,6 +251,7 @@ export class UserDropdownComponent implements OnInit {
   private userUiService = inject(UserUiService);
   private uiScaleService = inject(UiScaleService);
   private readingPreferences = inject(ReadingPreferencesService);
+  private vexPreferences = inject(VexPreferencesService);
   private startMenu = inject(StartMenuService);
 
   /** Nivel visible (el guardado o el que está por guardarse). */
@@ -313,6 +315,7 @@ export class UserDropdownComponent implements OnInit {
     // Refresh default_panel_ui from API to detect new modules accurately
     // This ensures badges work even if localStorage has stale defaults
     const syncReading = this.readingPreferences.beginSync();
+    const syncVex = this.vexPreferences.beginSync();
     this.authService
       .getSettings()
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -326,6 +329,7 @@ export class UserDropdownComponent implements OnInit {
           if (settings.config) {
             void this.startMenu.accountLoaded(readStartMenu(settings.config));
             syncReading(settings.config.reading);
+            syncVex(settings.config.vex);
           }
         },
       });

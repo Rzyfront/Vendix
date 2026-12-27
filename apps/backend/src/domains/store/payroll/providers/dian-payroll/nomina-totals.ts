@@ -67,6 +67,7 @@ export function sumNominaDeductions(deductions: NominaDeduccionesData): number {
   if (deductions.subsistence_fund_amount)
     total += deductions.subsistence_fund_amount;
   if (deductions.retention) total += deductions.retention;
+  if (deductions.advances) total += deductions.advances;
 
   if (deductions.other_deductions) {
     for (const d of deductions.other_deductions) {

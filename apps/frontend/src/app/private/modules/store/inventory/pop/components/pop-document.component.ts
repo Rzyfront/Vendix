@@ -8,6 +8,7 @@ import { InputComponent } from '../../../../../../shared/components/input/input.
 import { QuantityControlComponent } from '../../../../../../shared/components/quantity-control/quantity-control.component';
 import { ToggleComponent } from '../../../../../../shared/components/toggle/toggle.component';
 import { TooltipComponent } from '../../../../../../shared/components/tooltip/tooltip.component';
+import { VexFabClearDirective } from '../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { CurrencyInputDirective } from '../../../../../../shared/directives/currency-input.directive';
 import { listenLineCellKeys } from '../../../../../../shared/utils/line-cell-keys.util';
 import { restoreNgModel } from '../../../../../../shared/utils/restore-ng-model.util';
@@ -43,6 +44,7 @@ import { PopCartComponent } from './pop-cart.component';
     QuantityControlComponent,
     ToggleComponent,
     TooltipComponent,
+    VexFabClearDirective,
   ],
   providers: [
     { provide: PopCartComponent, useExisting: forwardRef(() => PopDocumentComponent) },
@@ -192,10 +194,10 @@ ${POP_CART_HEADER_NOTICES}
             <span><kbd>F9</kbd> Crear + Recibir</span>
           </p>
         </div>
-        <div class="doc__totals-box">
+        <div class="doc__totals-box" appVexFabClear>
 ${POP_CART_TOTALS}
         </div>
-        <div class="doc__actions">
+        <div class="doc__actions" appVexFabClear>
 ${POP_CART_ACTIONS}
         </div>
       </footer>

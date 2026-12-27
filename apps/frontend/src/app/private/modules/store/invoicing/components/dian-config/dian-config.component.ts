@@ -440,6 +440,12 @@ export class DianConfigComponent {
       return;
     }
 
+    // Nómina: su guía propia, que no pide resolución ni usa el set de facturas.
+    if (this.hasAxisDetailRoute && axis.configuration_type === 'payroll') {
+      this.onViewDetail(axis);
+      return;
+    }
+
     this.wizardConfigurationType.set(axis.configuration_type);
 
     if (axis.config_id === null) {

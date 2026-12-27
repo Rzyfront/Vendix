@@ -4,12 +4,13 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
-import { map } from 'rxjs';
+import { Subscription, map } from 'rxjs';
 
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -21,6 +22,7 @@ import {
   updateResolutionSuccess,
 } from '../../state/actions/invoicing.actions';
 
+import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
 import {
   BadgeComponent,
   type BadgeVariant,
@@ -40,13 +42,13 @@ import {
   DianCertificatePanelComponent,
   DianEnablementInheritancePanelComponent,
   DianNumberingRangePanelComponent,
-  DianResolutionFormComponent,
+  DianPayrollEnablementComponent,
+  DianSupportTestSetPanelComponent,
   DianTestSetPanelComponent,
   findNoteSeriesConflicts,
   isNoteSeriesType,
   noteSeriesActivationMessage,
   requirementsFor,
-  resolutionDocumentTypesFor,
   summarizeReadiness,
   warningDetail,
   type DianConfigurationType,
@@ -87,27 +89,26 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
  *
  * ## Nómina electrónica
  *
- * El eje `payroll` se ve como los demás —tiene certificado, set de pruebas y
- * estado propios— pero NO ofrece «Nueva resolución»: el DSPNE numera con su
- * propio consecutivo `NumNE` y la DIAN no emite Autorización de Numeración para
- * él. Exigirle un rango bloquearía su habilitación de forma permanente. En su
- * lugar se monta el formulario compartido, que detecta el caso y explica por
- * qué no hay nada que registrar.
+ * El eje `payroll` monta su propia guía (`app-dian-payroll-enablement`): el
+ * DSPNE numera con su consecutivo y la DIAN no emite Autorización de Numeración
+ * para él, así que nada de resoluciones ni del set de facturas le aplica.
  */
 @Component({
   selector: 'vendix-dian-axis-detail',
   standalone: true,
   imports: [
+    AlertBannerComponent,
     BadgeComponent,
     ButtonComponent,
     CardComponent,
     ConfirmationModalComponent,
     IconComponent,
     DianCertificatePanelComponent,
+    DianSupportTestSetPanelComponent,
     DianTestSetPanelComponent,
     DianEnablementInheritancePanelComponent,
     DianNumberingRangePanelComponent,
-    DianResolutionFormComponent,
+    DianPayrollEnablementComponent,
     DianSetupGuideComponent,
     ResolutionCreateComponent,
   ],
@@ -133,6 +134,24 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
             Esa habilitación no existe. Vuelve a la lista de habilitaciones DIAN.
           </p>
         </app-card>
+      } @else if (configurationType() === 'payroll') {
+        <!-- La nómina no usa resolución ni el set de las facturas: tiene su
+             propia guía de tres pasos. -->
+        <h1
+          class="text-base sm:text-lg font-semibold text-[var(--color-text-primary)] leading-tight"
+        >
+          {{ axisLabel() }}
+        </h1>
+        @if (fiscalScope() === 'ORGANIZATION') {
+          <app-alert-banner variant="info" icon="info">
+            El NIT de esta tienda lo lleva la organización. La nómina electrónica
+            se activa desde el panel de la organización, en Facturación, DIAN.
+          </app-alert-banner>
+        } @else {
+          <app-dian-payroll-enablement
+            [offersInheritance]="offersInheritance()"
+          ></app-dian-payroll-enablement>
+        }
       } @else if (loading()) {
         <div class="py-10 text-center text-sm text-[var(--color-text-secondary)]">
           Cargando la habilitación…
@@ -341,19 +360,27 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
           @if (offersInheritance()) {
             <app-dian-enablement-inheritance-panel
               [configId]="id"
-              (inherited)="reload()"
+              (inherited)="onInherited()"
             ></app-dian-enablement-inheritance-panel>
           }
 
           <!-- Set de pruebas -->
-          <app-dian-test-set-panel
-            [configId]="id"
-            [configurationType]="configurationType() ?? 'invoicing'"
-            [enablementStatus]="axis()?.enablement_status ?? null"
-            [resolutions]="resolutions()"
-            [lastResult]="lastTestResult()"
-            (changed)="reload()"
-          ></app-dian-test-set-panel>
+          @if (configurationType() === 'support_document') {
+            <app-dian-support-test-set-panel [configId]="id" (changed)="reload()">
+              <app-button nextStep size="sm" variant="outline" (clicked)="openCreate()">
+                Registrar numeración real
+              </app-button>
+            </app-dian-support-test-set-panel>
+          } @else {
+            <app-dian-test-set-panel
+              [configId]="id"
+              [configurationType]="configurationType() ?? 'invoicing'"
+              [enablementStatus]="axis()?.enablement_status ?? null"
+              [resolutions]="resolutions()"
+              [lastResult]="lastTestResult()"
+              (changed)="reload()"
+            ></app-dian-test-set-panel>
+          }
 
           <!--
             Numeración registrada en la DIAN.
@@ -404,7 +431,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
               <h2 class="text-sm font-semibold text-[var(--color-text-primary)]">
                 Numeración
               </h2>
-              @if (acceptsResolutions() && configId()) {
+              @if (configId()) {
                 <app-button
                   size="sm"
                   variant="outline"
@@ -417,14 +444,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
               }
             </div>
 
-            @if (!acceptsResolutions()) {
-              <!-- El formulario compartido detecta el caso y explica por qué la
-                   nómina no lleva resolución. Se monta él y no un texto local
-                   para que la explicación tenga UN solo dueño. -->
-              <app-dian-resolution-form
-                [configurationType]="'payroll'"
-              ></app-dian-resolution-form>
-            } @else if (!resolutions().length) {
+            @if (!resolutions().length) {
               <p class="text-xs text-[var(--color-text-secondary)]">
                 Esta habilitación todavía no tiene ningún rango registrado. Sin
                 rango no se puede numerar ni enviar el set de pruebas.
@@ -444,12 +464,16 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                             resolution.range_to
                           }}
                         </span>
-                        <app-badge
-                          [variant]="resolution.is_active ? 'success' : 'neutral'"
-                          size="xs"
-                        >
-                          {{ resolution.is_active ? 'Activa' : 'Inactiva' }}
-                        </app-badge>
+                        @if (resolution.is_test_numbering) {
+                          <app-badge variant="warning" size="xs">Pruebas</app-badge>
+                        } @else {
+                          <app-badge
+                            [variant]="resolution.is_active ? 'success' : 'neutral'"
+                            size="xs"
+                          >
+                            {{ resolution.is_active ? 'Activa' : 'Inactiva' }}
+                          </app-badge>
+                        }
                         <app-badge variant="neutral" badgeStyle="outline" size="xs">
                           {{ documentLabel(resolution) }}
                         </app-badge>
@@ -479,19 +503,21 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                         <app-icon slot="icon" name="edit" [size]="14"></app-icon>
                         Editar
                       </app-button>
-                      <app-button
-                        size="sm"
-                        [variant]="resolution.is_active ? 'outline-danger' : 'outline'"
-                        customClasses="w-full sm:w-auto"
-                        (clicked)="pendingToggle.set(resolution)"
-                      >
-                        <app-icon
-                          slot="icon"
-                          [name]="resolution.is_active ? 'toggle-left' : 'toggle-right'"
-                          [size]="14"
-                        ></app-icon>
-                        {{ resolution.is_active ? 'Desactivar' : 'Activar' }}
-                      </app-button>
+                      @if (!resolution.is_test_numbering) {
+                        <app-button
+                          size="sm"
+                          [variant]="resolution.is_active ? 'outline-danger' : 'outline'"
+                          customClasses="w-full sm:w-auto"
+                          (clicked)="pendingToggle.set(resolution)"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="resolution.is_active ? 'toggle-left' : 'toggle-right'"
+                            [size]="14"
+                          ></app-icon>
+                          {{ resolution.is_active ? 'Desactivar' : 'Activar' }}
+                        </app-button>
+                      }
                     </div>
                   </div>
                 }
@@ -551,6 +577,7 @@ export class DianAxisDetailComponent {
   private readonly actions$ = inject(Actions);
   private readonly store = inject(Store);
   private readonly auth = inject(AuthFacade);
+  private readonly supportSetPanel = viewChild(DianSupportTestSetPanelComponent);
 
   /**
    * El eje viene del path. Se lee por `paramMap` y no del snapshot para que
@@ -567,11 +594,13 @@ export class DianAxisDetailComponent {
     return CONFIGURATION_TYPES.find((type) => type === raw) ?? null;
   });
 
+  private readinessSubscription: Subscription | null = null;
+
   readonly loading = signal(true);
   readonly loadError = signal<string | null>(null);
   readonly axis = signal<FiscalReadinessAxis | null>(null);
   readonly config = signal<DianConfig | null>(null);
-  private readonly fiscalScope = signal<string | null>(null);
+  readonly fiscalScope = signal<string | null>(null);
   readonly lastTestResult = signal<DianTechnicalResponseData | null>(null);
   readonly promoting = signal(false);
   readonly promoteConfirmVisible = signal(false);
@@ -597,6 +626,8 @@ export class DianAxisDetailComponent {
     () =>
       INHERITANCE_CONFIGURATION_TYPES.includes(this.configurationType() ?? 'invoicing') &&
       this.fiscalScope() !== 'ORGANIZATION' &&
+      // La guía de nómina se ve antes de saber de quién es la habilitación.
+      (this.configurationType() !== 'payroll' || this.fiscalScope() !== null) &&
       this.auth.hasPermission('invoicing:write'),
   );
 
@@ -616,16 +647,6 @@ export class DianAxisDetailComponent {
   readonly resolutions = computed<FiscalReadinessResolution[]>(
     () => this.axis()?.resolutions ?? [],
   );
-
-  /**
-   * ¿Este eje registra resoluciones? La nómina electrónica no: su consecutivo
-   * `NumNE` lo lleva el propio DSPNE.
-   */
-  readonly acceptsResolutions = computed(() => {
-    const type = this.configurationType();
-    if (!type) return false;
-    return resolutionDocumentTypesFor(type).length > 0;
-  });
 
   readonly statusLabel = computed(() => dianAxisStatusLabel(this.axis()));
 
@@ -684,15 +705,42 @@ export class DianAxisDetailComponent {
     // creyendo que falló dos veces.
   }
 
+  /** El panel del set guarda su propio estado: sin esto seguiría ofreciendo enviarlo. */
+  onInherited(): void {
+    this.reload();
+    this.supportSetPanel()?.reload();
+  }
+
   reload(): void {
     const type = this.configurationType();
+    this.readinessSubscription?.unsubscribe();
     if (!type) {
       this.loading.set(false);
       return;
     }
+    // La nómina se carga sola en su guía; aquí solo falta saber de quién es la
+    // habilitación. Si no se puede leer, no se ofrece heredar.
+    if (type === 'payroll') {
+      this.loading.set(false);
+      this.readinessSubscription = this.api
+        .getFiscalReadiness()
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: (response: any) =>
+            this.fiscalScope.set(
+              (response?.data ?? response)?.fiscal_scope ?? null,
+            ),
+          error: () => this.fiscalScope.set(null),
+        });
+      return;
+    }
 
-    this.loading.set(true);
-    this.api
+    // Con la habilitación ya en pantalla se recarga en silencio: quitarla
+    // destruye los paneles, y con ellos el motivo de un envío que falló y lo que
+    // la persona lleva escrito.
+    const silent = this.axis()?.configuration_type === type;
+    if (!silent) this.loading.set(true);
+    this.readinessSubscription = this.api
       .getFiscalReadiness()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -718,11 +766,15 @@ export class DianAxisDetailComponent {
           this.loadTestResults(configId);
         },
         error: (err: any) => {
-          this.axis.set(null);
-          this.loadError.set(
+          const message =
             extractApiErrorMessage(err) ||
-              'No se pudo leer el estado de esta habilitación.',
-          );
+            'No se pudo leer el estado de esta habilitación.';
+          if (silent) {
+            this.toast.error(message);
+            return;
+          }
+          this.axis.set(null);
+          this.loadError.set(message);
           this.loading.set(false);
         },
       });

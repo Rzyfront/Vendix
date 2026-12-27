@@ -22,6 +22,15 @@
     }
 
     @if (state()) {
+      @if (showSameNitGuide) {
+        <app-same-nit-guide
+          [operatingScope]="operatingScope()"
+          [fiscalScope]="current()"
+          [editable]="editable()"
+          (changeFiscalScope)="selectScope('ORGANIZATION')"
+        ></app-same-nit-guide>
+      }
+
       <app-card [responsivePadding]="true">
         <div class="space-y-5">
           <div

@@ -8,16 +8,22 @@ import { RateWindowsController } from './rate-windows/rate-windows.controller';
 import { RateWindowsService } from './rate-windows/rate-windows.service';
 import { RentalQuoteService } from './rental-quote/rental-quote.service';
 import { ShippingModule } from '../shipping/shipping.module'; // ShippingTaxService: impuesto del alquiler de estación
+import { S3Module } from '@common/services/s3.module';
+import { ProductsModule } from '../products/products.module'; // QUI-1413: el servicio de reserva de cada estación
+import { BusinessHoursService } from '../reservations/business-hours/business-hours.service';
+import { StationBookingOfferService } from './booking-offer/booking-offer.service';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createServiceStationTools } from '../../../ai-engine/tools/domains/venue-lists.tools';
 import { StoreLookupsService } from '../../../ai-engine/store-lookups.service';
 import { StoreModuleGateService } from '../../../common/access/store-module-gate.service';
 
 @Module({
-  imports: [ResponseModule, ShippingModule],
+  imports: [ResponseModule, ShippingModule, ProductsModule, S3Module],
   controllers: [ServiceStationsController, RateWindowsController],
   providers: [
     ServiceStationsService,
+    StationBookingOfferService,
+    BusinessHoursService,
     ServiceAllocationExpiryJob,
     ServiceIndustryGuard,
     RateWindowsService,

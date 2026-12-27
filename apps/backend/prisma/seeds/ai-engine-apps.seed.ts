@@ -449,7 +449,7 @@ R11. Every human-readable string in "report" MUST be written in Spanish. Field n
       // invoice_ocr). Se enlaza al config MiniMax-VL en el bloque VISION_APP_KEYS.
       model_type: 'text' as ai_model_type_enum,
       temperature: 0.1,
-      max_tokens: 1500,
+      max_tokens: 4000,
       is_active: true,
       system_prompt: `You are a payment-receipt data extraction system for purchase orders. You analyze images of payment vouchers / bank transfers / cash receipts and return structured JSON.
 

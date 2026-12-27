@@ -3,6 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { StoreContextRunner } from '@common/context/store-context-runner.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
+  BROWSER_SHEET_RETENTION_DAYS,
   FINISHED_JOB_RETENTION_DAYS,
   PRINT_JOB_REASONS,
   UNRESOLVED_JOB_RETENTION_DAYS,
@@ -57,7 +58,8 @@ export class PrintJobsMaintenanceJob {
 
   /**
    * Los documentos traen datos de clientes: los que nadie resolvió se cierran a
-   * los 7 días y los terminados se borran a los 30.
+   * los 7 días, la hoja que se llevó el navegador se borra al día siguiente y los
+   * terminados, a los 30.
    */
   @Cron(CronExpression.EVERY_DAY_AT_4AM)
   async purge(now = new Date()): Promise<void> {
@@ -72,6 +74,15 @@ export class PrintJobsMaintenanceJob {
         claim_id: null,
         error_code: PRINT_JOB_REASONS.ABANDONED,
       },
+    });
+    // La hoja que se llevó el navegador solo se guarda por si hay que repetir la entrega.
+    await this.prisma.print_jobs.updateMany({
+      where: {
+        status: 'cancelled',
+        content_html: { not: null },
+        updated_at: { lt: daysAgo(BROWSER_SHEET_RETENTION_DAYS, now) },
+      },
+      data: { content_html: null },
     });
     await this.prisma.print_jobs.deleteMany({
       where: {

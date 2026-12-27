@@ -51,6 +51,14 @@ describe('PrintLogoPanelComponent (QUI-1200 P3)', () => {
     expect(range.max).toBe('80');
   });
 
+  it('QUI-1442: un ticket sin tamaño muestra 28 mm, sin aviso, y al moverlo guarda el lado más largo', async () => {
+    await setup(definition(undefined, { format: 'thermal_80', is_roll: true }));
+    expect(byTestId('logo-size-value')!.textContent!.trim()).toBe('28 mm');
+    expect(byTestId('logo-legacy-sizing-note')).toBeNull();
+    fixture.componentInstance.updateSize(40);
+    expect(emitted.at(-1)!.logo).toEqual({ size_mm: 40, sizing: 'fit' });
+  });
+
   it('sin sizing avisa que el logo usa el tamaño anterior', async () => {
     await setup(definition({ size_mm: 30 }));
     const note = byTestId('logo-legacy-sizing-note');
