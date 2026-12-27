@@ -152,6 +152,14 @@ export const IMPORT_APPLY_COPY = {
     n === 1
       ? 'El producto se creó, pero su inventario no se cargó. Cárgalo en Inventario → Ajustes'
       : 'Los productos se crearon, pero su inventario no se cargó. Cárgalo en Inventario → Ajustes',
+  updatedWithoutStock: (n: number): string =>
+    n === 1
+      ? '1 producto que ya tenías quedó con el inventario de antes'
+      : `${importThousands(n)} productos que ya tenías quedaron con el inventario de antes`,
+  updatedWithoutStockText: (n: number): string =>
+    n === 1
+      ? 'Su cantidad del archivo no se cargó. Cárgala en Inventario → Ajustes'
+      : 'Sus cantidades del archivo no se cargaron. Cárgalas en Inventario → Ajustes',
   withoutStockReason: (n: number, text: string): string => `${importThousands(n)}: ${text}`,
   stockOfExisting: (n: number): string =>
     n === 1

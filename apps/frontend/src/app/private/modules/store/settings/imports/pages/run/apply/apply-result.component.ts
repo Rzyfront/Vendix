@@ -190,6 +190,25 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
             </div>
           </section>
         }
+        @if (updatedWithoutStock(); as stock) {
+          <section
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm"
+            data-testid="updated-without-stock"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <div class="flex min-w-0 flex-col gap-1">
+              <p class="font-medium text-text-primary">{{ stock.title }}</p>
+              <p class="text-text-primary">{{ stock.text }}</p>
+              @if (stock.reasons.length > 0) {
+                <ul class="text-text-secondary">
+                  @for (reason of stock.reasons; track reason) {
+                    <li>{{ reason }}</li>
+                  }
+                </ul>
+              }
+            </div>
+          </section>
+        }
         @if (stockOfExisting() > 0) {
           <p class="flex items-start gap-2 text-sm text-text-primary" data-testid="stock-of-existing">
             <app-icon name="info" [size]="16" class="mt-0.5 shrink-0 text-text-secondary" aria-hidden="true" />
@@ -498,16 +517,30 @@ export class ApplyResultComponent {
     const tally = this.view()?.tally;
     const count = tally?.total.created_without_stock ?? 0;
     if (!tally || count === 0) return null;
-    const reasons = new Map<string, number>();
-    for (const { text, count: n } of tally.tables.flatMap((table) => table.stock_reasons)) {
-      reasons.set(text, (reasons.get(text) ?? 0) + n);
-    }
     return {
       title: this.copy.withoutStock(tally.total.outcomes.created, count),
       text: this.copy.withoutStockText(count),
-      reasons: [...reasons].map(([text, n]) => this.copy.withoutStockReason(n, text)),
+      reasons: this.reasonLines(tally.tables.flatMap((table) => table.stock_reasons)),
     };
   });
+
+  /** Products the store already had whose quantity did not go in: another case, never mixed with the created ones. */
+  readonly updatedWithoutStock = computed(() => {
+    const tally = this.view()?.tally;
+    const count = tally?.total.updated_without_stock ?? 0;
+    if (!tally || count === 0) return null;
+    return {
+      title: this.copy.updatedWithoutStock(count),
+      text: this.copy.updatedWithoutStockText(count),
+      reasons: this.reasonLines(tally.tables.flatMap((table) => table.updated_stock_reasons ?? [])),
+    };
+  });
+
+  private reasonLines(list: readonly { text: string; count: number }[]): string[] {
+    const reasons = new Map<string, number>();
+    for (const { text, count } of list) reasons.set(text, (reasons.get(text) ?? 0) + count);
+    return [...reasons].map(([text, n]) => this.copy.withoutStockReason(n, text));
+  }
 
   /** Quantities of a stock sheet whose product was already there (also the ones the original import of a retry created). */
   readonly stockOfExisting = computed(() => {
@@ -572,7 +605,10 @@ export class ApplyResultComponent {
   readonly canDownloadErrors = computed(() => {
     const view = this.view();
     const total = view?.tally?.total;
-    const failed = (total?.outcomes.error ?? view?.counters.errors ?? 0) + (total?.created_without_stock ?? 0);
+    const failed =
+      (total?.outcomes.error ?? view?.counters.errors ?? 0) +
+      (total?.created_without_stock ?? 0) +
+      (total?.updated_without_stock ?? 0);
     return failed > 0 && !this.summaryOnly();
   });
   readonly canDownloadImported = computed(() => {

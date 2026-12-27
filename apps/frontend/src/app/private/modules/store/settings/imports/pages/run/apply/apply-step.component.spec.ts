@@ -67,6 +67,7 @@ const tallyOf = (...tables: ImportTableTallyView[]): ImportRunTallyView => {
       received: tables.reduce((sum, t) => sum + (t.received ?? 0), 0),
       outcomes: total,
       created_without_stock: tables.reduce((sum, t) => sum + t.created_without_stock, 0),
+      updated_without_stock: tables.reduce((sum, t) => sum + (t.updated_without_stock ?? 0), 0),
     },
     uncounted_tables: tables.filter((t) => t.received === null).length,
   };
@@ -242,6 +243,37 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(stats()[0]).toContain('Creados367');
       expect(text()).not.toContain('variants_without_quantity');
       expect(button('Descargar errores')).toBeDefined();
+    });
+
+    it('actualizados sin inventario: aparte de los creados, con su motivo y cómo cargarlo; no se suman', async () => {
+      const reason = 'Otra operación tenía ocupado el inventario del producto.';
+      await open(
+        done({
+          tally: tallyOf(
+            tableTally(12, { created: 7, updated: 5 }, {
+              created_without_stock: 1,
+              stock_reasons: [{ code: 'variants_without_quantity', count: 1, text: 'Tiene variantes.' }],
+              updated_without_stock: 2,
+              updated_stock_reasons: [{ code: 'stock_busy', count: 2, text: reason }],
+            }),
+          ),
+        }),
+      );
+      const updated = part('updated-without-stock');
+      expect(updated).toContain('2 productos que ya tenías quedaron con el inventario de antes');
+      expect(updated).toContain(`2: ${reason}`);
+      expect(updated).not.toContain('Tiene variantes.');
+      expect(part('without-stock')).toContain('7 creados · 1 sin inventario');
+      expect(part('without-stock')).not.toContain(reason);
+      expect(text()).not.toContain('stock_busy');
+      expect(stats()[2]).toContain('Actualizados5');
+      expect(button('Descargar errores')).toBeDefined();
+    });
+
+    it('actualizados sin inventario en una respuesta de antes, sin motivos: se dice cuántos son', async () => {
+      await open(done({ tally: tallyOf(tableTally(3, { updated: 3 }, { updated_without_stock: 1 })) }));
+      expect(part('updated-without-stock')).toContain('1 producto que ya tenías quedó con el inventario de antes');
+      expect(part('without-stock')).toBe('');
     });
 
     it('todo repetido: «no había nada nuevo»; con filas excluidas no lo dice', async () => {
@@ -544,13 +576,13 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       el().remove();
     });
 
-    it('«Detener» pide confirmación, no promete deshacer y dice que está terminando', async () => {
+    it('«Detener» pide confirmación, dice qué se puede después y que está terminando', async () => {
       await open(loading());
       button('Detener')!.click();
       fixture.detectChanges();
       const modal = el().querySelector('app-confirmation-modal')!;
       expect(clean(modal)).toContain('¿Detener la carga?');
-      expect(clean(modal)).toContain('Lo ya cargado se queda; podrás continuar después');
+      expect(clean(modal)).toContain('Lo ya cargado se queda: podrás deshacerlo o continuar después');
       expect(clean(modal)).toContain('Seguir cargando');
       button('Detener', modal)!.click();
       http.expectOne(`${RUN}/cancel`).flush(ok(loading()));
@@ -600,7 +632,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       scope.undo = true;
       permissions.push(...ofProducts, 'store:imports:revert');
     });
-    afterEach(() => void (scope.undo = false));
+    afterEach(() => void (scope.undo = true));
 
     const counters = (patch: Partial<ImportRunView['counters']>): ImportRunView['counters'] => ({
       ...importRunViewFixture().counters,
@@ -1021,7 +1053,9 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
   // ─── Textos ───────────────────────────────────────────────────────────────
 
-  it('ningún texto de B1 dice que se puede deshacer, y todos los iconos existen', () => {
+  it('sin el deshacer encendido ningún texto dice que se puede, y todos los iconos existen', () => {
+    const scope = IMPORT_ENABLED_SCOPE as { undo: boolean };
+    scope.undo = false;
     const texts = (value: unknown): string[] =>
       typeof value === 'string'
         ? [value]
@@ -1031,6 +1065,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
             ? Object.values(value).flatMap(texts)
             : [];
     const all = [IMPORT_APPLY_COPY, IMPORT_CONFIRM_COPY, IMPORT_ORIGINAL_COPY].flatMap(texts);
+    scope.undo = true;
     expect(all.length).toBeGreaterThan(50);
     for (const sentence of all) {
       expect(sentence).not.toMatch(/(puedes|podr[áa]s|se puede|quieres) (deshacer|anular)/i);
