@@ -1,3 +1,4 @@
+import { linePackStockUnits } from '../products/services/packaging.util';
 import { resolvePriceUnits } from '../products/services/price-unit.util';
 import {
   applyGrossDiscountRetax,
@@ -107,9 +108,7 @@ export function persistedLineToPromotionQuoteItem(
     unit_price: unitGross,
     quantity: Number(item.quantity || 0),
     applied_price_tier_id: item.applied_price_tier_id ?? null,
-    // Línea de PESO: `stock_units_consumed` es la pesada, no paquetes.
-    stock_units_consumed:
-      weight > 0 ? null : (item.stock_units_consumed ?? null),
+    stock_units_consumed: linePackStockUnits(item),
     ...(weight > 0 ? { weight } : {}),
   };
 }

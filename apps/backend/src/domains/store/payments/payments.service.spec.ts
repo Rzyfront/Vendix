@@ -52,6 +52,7 @@ import { AuditService } from '@common/audit/audit.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { mockRequestContext } from 'src/testing/prisma-mock';
 import { buildOrder } from 'src/testing/money-fixtures';
+import { PROMOTION_LINE_CASES } from '@common/money-kernel/promotion-line-cases.fixture';
 import * as tipUtil from '../../../common/utils/tip.util';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
@@ -2616,6 +2617,120 @@ describe('PaymentsService', () => {
         expect(await createdOrder(built(), { items, coupon_code: 'DIEZ' })).toMatchObject({
           grand_total: couponTotal, coupon_id: 9, coupon_code: 'DIEZ',
         });
+      });
+
+      describe.each(PROMOTION_LINE_CASES)('una sola regla de unidades (mismos casos que el motor y la caja): $name', (line) => {
+        const flat = {
+          id: 5, store_id: 1, name: 'Diez', code: 'DIEZ', type: 'percentage', value: 10, scope: 'order',
+          rule_type: 'flat', usage_count: 0, start_date: new Date('2020-01-01T00:00:00Z'),
+          end_date: null, state: 'active', is_auto_apply: true, priority: 0,
+          promotion_products: [], promotion_categories: [], promotion_quantity_tiers: [],
+        };
+        const tiered = (min_quantity: number) => ({
+          ...flat, rule_type: 'quantity_tiered', quantity_grouping: 'cart_total',
+          promotion_quantity_tiers: [{
+            id: 1, promotion_id: 5, min_quantity, max_quantity: null, value: 10, type: 'percentage', sort_order: 0,
+          }],
+        });
+
+        /** Cobra una venta nueva con el motor REAL y devuelve el total guardado. */
+        const charge = async (promotion: any, sale: Record<string, unknown> = {}) => {
+          const engine = new PromotionEngineService({
+            promotions: {
+              findMany: jest.fn(async ({ where }: any) =>
+                promotion && (promotion.is_auto_apply || JSON.stringify(where).includes('"in":[5]')) ? [promotion] : []),
+              findFirst: jest.fn().mockResolvedValue(promotion),
+            },
+            products: { findMany: jest.fn().mockResolvedValue([{ id: 10, price_unit_quantity: line.scale }]) },
+            product_categories: { findMany: jest.fn().mockResolvedValue([]) },
+            order_promotions: {
+              count: jest.fn().mockResolvedValue(0),
+              findMany: jest.fn().mockResolvedValue([]),
+              groupBy: jest.fn().mockResolvedValue([]),
+            },
+          } as any);
+          (promotionEngine.quoteDiscounts as jest.Mock).mockImplementation((input) => engine.quoteDiscounts(input));
+          (promotionEngine.quoteWithPromotionCode as jest.Mock).mockImplementation((input, id) =>
+            engine.quoteWithPromotionCode(input, id));
+          (couponsService.validate as jest.Mock).mockImplementation(async ({ code, cart_subtotal }: any) => ({
+            coupon_id: 9, code, discount_amount: Math.round(cart_subtotal * 10) / 100,
+          }));
+          jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 1, is_owner: true } as any);
+
+          const client: any = tx(null);
+          client.price_tiers = {
+            findMany: jest.fn().mockResolvedValue([{
+              id: line.tier_id, name: 'Lista', is_active: true, is_package_unit: !!line.pack,
+              units_per_package: line.pack, discount_percentage: 0, adjustment_type: 'percent_discount',
+              adjustment_value: null, amount_scope: 'per_unit',
+            }]),
+          };
+          client.product_price_tier_assignments = {
+            findMany: jest.fn().mockResolvedValue([{ product_id: 10, price_tier_id: line.tier_id, barcode: null }]),
+          };
+          client.product_price_tier_overrides = { findMany: jest.fn().mockResolvedValue([]) };
+          client.orders.create.mockResolvedValue({
+            ...order, id: 42, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+          });
+          jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-42');
+          jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+          // La línea como la arma el servidor: el empaque sale de la lista, no de la pantalla.
+          jest.spyOn(service as any, 'buildPosOrderItem').mockImplementation(async (...args: any[]) => ({
+            product_id: 10, product_name: 'Producto', quantity: line.quantity, unit_price: line.unit_price,
+            final_unit_price: line.unit_price, total_price: line.line_total, tax_amount_item: 0,
+            applied_price_tier_id: line.tier_id,
+            price_unit_quantity: line.scale > 1 && !line.pack ? line.scale : null,
+            stock_units_consumed: args[4]?.stock_units_consumed ?? null,
+            ...(line.weight ? { weight: line.weight } : {}),
+          }));
+
+          await (service as any).createOrUpdateOrderFromPos(client, dto({
+            order_id: undefined, is_draft: true, requires_payment: false,
+            // Sin `stock_units_consumed`, como la app móvil.
+            items: [{
+              product_id: 10, product_name: 'Producto', quantity: line.quantity, unit_price: line.unit_price,
+              total_price: line.line_total,
+              ...(line.tier_id ? { applied_price_tier_id: line.tier_id } : {}),
+              ...(line.weight ? { weight: line.weight, weight_unit: 'kg' } : {}),
+            }],
+            ...sale,
+          }), user);
+          return client.orders.create.mock.calls[0][0].data.grand_total;
+        };
+
+        it('promoción automática', async () => {
+          expect(await charge(flat)).toBe(line.discounted_total);
+        });
+
+        it('código de promoción', async () => {
+          (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 5 });
+          expect(await charge({ ...flat, is_auto_apply: false }, { coupon_code: 'DIEZ' })).toBe(line.discounted_total);
+        });
+
+        it('cupón', async () => {
+          expect(await charge(null, { coupon_code: 'CUPON' })).toBe(line.discounted_total);
+        });
+
+        it('promoción por tramos', async () => {
+          expect(await charge(tiered(line.tier_quantity))).toBe(line.discounted_total);
+          expect(await charge(tiered(line.tier_quantity + 1))).toBe(line.line_total);
+        });
+      });
+
+      it('al cobrar una orden guardada, un código de promoción reemplaza al cupón que tenía', async () => {
+        const client: any = tx({ ...order, coupon_id: 9, coupon_code: 'DIEZ' });
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+          product_name: 'Artículo', quantity: 1, total_price: 1000, tax_amount_item: 0,
+        });
+        jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+          total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+        });
+        (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 800 });
+
+        await (service as any).createOrUpdateOrderFromPos(client, dto({ coupon_code: 'MARTES10' }), user);
+
+        expect(client.orders.update.mock.calls[0][0].data).toMatchObject({ coupon_id: null, coupon_code: 'MARTES10' });
       });
 
       it('un código de promoción guarda la orden sin cupón, aunque la caja mande el id 0', async () => {

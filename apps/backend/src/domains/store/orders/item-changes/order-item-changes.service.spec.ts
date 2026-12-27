@@ -1201,6 +1201,17 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(cp.cart_subtotal).toBe(10000);
   });
 
+  it('QUI-1435) la promoción recibe las unidades de una caja, y ninguna de una lista de cliente', async () => {
+    const box = mkLine(1, { quantity: 2, applied_price_tier_id: 5, stock_units_consumed: 24, discount_amount: 5 });
+    const list = mkLine(2, { quantity: 2000, applied_price_tier_id: 6, price_unit_quantity: 1000, discount_amount: 5 });
+    const ctx = build([box, list, mkLine(3)], { discount_amount: 10 });
+    await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 3 }] });
+    expect(ctx.promotionEngine.quoteDiscounts.mock.calls[0][0].items).toEqual([
+      expect.objectContaining({ product_id: 11, applied_price_tier_id: 5, stock_units_consumed: 24 }),
+      expect.objectContaining({ product_id: 12, applied_price_tier_id: 6, stock_units_consumed: null }),
+    ]);
+  });
+
   it('R3-3) se re-cotiza a la fecha de la orden (as_of / asOf = created_at)', async () => {
     const ctx = build([mkLine(1, { discount_amount: 5 }), mkLine(2, { discount_amount: 5 })], { discount_amount: 10, coupon_code: 'C', coupon_id: 1 });
     await ctx.service.preview(ORDER_ID, { remove: [{ order_item_id: 1 }] });

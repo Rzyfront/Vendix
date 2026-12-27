@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { PromotionEngineService } from './promotion-engine.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { PROMOTION_LINE_CASES } from '@common/money-kernel/promotion-line-cases.fixture';
 
 /**
  * Helper to build a promotion row matching the shape PromotionEngineService
@@ -2719,6 +2720,73 @@ describe('PromotionEngineService - auditoría y días de la semana', () => {
       });
       expect(preview.discount_amount).toBe(600);
       expect(prisma.product_categories.findMany.mock.calls[0][0].where).toEqual({ product_id: { in: [1] } });
+    });
+  });
+
+  describe('QUI-1435: una sola regla de unidades (mismos casos que el cobro y la caja)', () => {
+    describe.each(PROMOTION_LINE_CASES)('$name', (row) => {
+      // Como la manda el cobro: el empaque solo viaja si la línea es una caja.
+      const item = {
+        line_id: 0, product_id: 1, unit_price: row.unit_price, quantity: row.quantity,
+        applied_price_tier_id: row.tier_id,
+        stock_units_consumed: row.pack && !row.weight ? row.quantity * row.pack : null,
+        ...(row.weight ? { weight: row.weight } : {}),
+      };
+      const discount = row.line_total - row.discounted_total;
+      beforeEach(() => {
+        prisma.products.findMany.mockResolvedValue([{ id: 1, price_unit_quantity: row.scale }]);
+      });
+
+      it('promoción automática', async () => {
+        prisma.promotions.findMany.mockResolvedValue([buildPromotion()]);
+        const quote = await service.quoteDiscounts({ items: [item], now: TUESDAY_10AM_BOGOTA });
+        expect(quote).toMatchObject({ subtotal: row.line_total, total_discount: discount });
+      });
+
+      it('código de promoción', async () => {
+        prisma.promotions.findMany.mockImplementation(async ({ where }: any) =>
+          JSON.stringify(where).includes('"in":[800]')
+            ? [buildPromotion({ id: 800, code: 'DIEZ', is_auto_apply: false })]
+            : [],
+        );
+        const preview = await service.previewPromotionCode(800, {
+          items: [{
+            product_id: 1, line_total: row.line_total, quantity: row.quantity, unit_price: row.unit_price,
+            applied_price_tier_id: item.applied_price_tier_id ?? undefined,
+            stock_units_consumed: item.stock_units_consumed ?? undefined,
+            weight: row.weight ?? undefined,
+          }],
+        });
+        expect(preview.discount_amount).toBe(discount);
+      });
+
+      it.each(['cart_total', 'per_product'])('promoción por tramos (%s)', async (quantity_grouping) => {
+        const quoteFrom = async (min_quantity: number) => {
+          prisma.promotions.findMany.mockResolvedValue([
+            buildPromotion({
+              rule_type: 'quantity_tiered', quantity_grouping,
+              promotion_quantity_tiers: [buildTier({ min_quantity })],
+            }),
+          ]);
+          return (await service.quoteDiscounts({ items: [item], now: TUESDAY_10AM_BOGOTA })).total_discount;
+        };
+        expect(await quoteFrom(row.tier_quantity)).toBe(discount);
+        expect(await quoteFrom(row.tier_quantity + 1)).toBe(0);
+      });
+
+      it('la escalera del carrito marca el mismo tramo', async () => {
+        const ladderFrom = async (min_quantity: number) => {
+          prisma.promotions.findMany.mockResolvedValue([
+            buildPromotion({
+              promotion_products: [{ product_id: 1 }],
+              promotion_quantity_tiers: [buildTier({ min_quantity })],
+            }),
+          ]);
+          return (await service.getTierLaddersForQuote([1], [item]))[0].current_tier_index;
+        };
+        expect(await ladderFrom(row.tier_quantity)).toBe(0);
+        expect(await ladderFrom(row.tier_quantity + 1)).toBeNull();
+      });
     });
   });
 

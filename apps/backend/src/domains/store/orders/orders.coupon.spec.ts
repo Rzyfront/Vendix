@@ -310,6 +310,26 @@ describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
     expect(prisma.orders.update).not.toHaveBeenCalled();
   });
 
+  it('QUI-1435: la promoción recibe las unidades de una caja, y ninguna de una lista de cliente', async () => {
+    const [saved] = baseOrder().order_items;
+    prisma.orders.findFirst.mockResolvedValue(baseOrder({
+      state: 'draft',
+      order_promotions: [{ promotion_id: 5, discount_amount: 100 }],
+      order_items: [
+        { ...saved, quantity: 2, applied_price_tier_id: 5, stock_units_consumed: 24 },
+        { ...saved, id: 102, quantity: 2000, price_unit_quantity: 1000, applied_price_tier_id: 6, stock_units_consumed: null },
+      ],
+    }));
+    promotionEngine.quoteDiscounts.mockResolvedValue({
+      total_discount: 0, applied_promotions: [], items: [], order_promotions_snapshot: [],
+    });
+    await executeApplyOrderCoupon(deps, ORDER_ID, { coupon_code: null });
+    expect(promotionEngine.quoteDiscounts.mock.calls[0][0].items).toEqual([
+      expect.objectContaining({ applied_price_tier_id: 5, stock_units_consumed: 24 }),
+      expect.objectContaining({ applied_price_tier_id: 6, stock_units_consumed: null }),
+    ]);
+  });
+
   describe('draft orders (quota deferred to payment)', () => {
     it('applies 10% coupon on draft, recalculates base discount/VAT/total, without burning quota', async () => {
       prisma.orders.findFirst.mockResolvedValue(baseOrder({ state: 'draft' }));

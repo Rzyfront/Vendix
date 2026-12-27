@@ -11,12 +11,7 @@
  */
 import { resolveLineTotals } from '@money-kernel/tax-inclusive-math';
 import type { CartDiscount, CartItem, CartSummary, PromotionLineScope } from '../models/cart.model';
-import {
-  isLegacyWeightLine,
-  resolveLineUnits,
-  resolvePriceUnitQuantity,
-  resolveStockUnitsConsumed,
-} from './line-units.util';
+import { isLegacyWeightLine, resolveLineUnits } from './line-units.util';
 
 interface DiscountLine {
   /** Base sin impuesto antes del descuento (`order_items.total_price`). */
@@ -111,13 +106,7 @@ function toDiscountLine(item: CartItem): DiscountLine {
  * el servidor.
  */
 function promotionLineWeight(item: CartItem): number {
-  const price = promotionUnitPrice(item);
-  if (isLegacyWeightLine(item)) return Math.max(0, price * chargedUnits(item));
-  const quantity = Number(item.quantity) || 0;
-  const byPresentation =
-    item.applied_price_tier_id != null || resolveStockUnitsConsumed(item) != null;
-  const scale = byPresentation ? 1 : resolvePriceUnitQuantity(item.price_unit_quantity);
-  return Math.max(0, price * (quantity / scale));
+  return Math.max(0, promotionUnitPrice(item) * chargedUnits(item));
 }
 
 function itemCategoryIds(item: CartItem): number[] {

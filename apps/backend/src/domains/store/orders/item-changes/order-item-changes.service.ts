@@ -57,6 +57,7 @@ import {
   PriceResolverService,
   servicePricingFieldsOf,
 } from '../../products/services/price-resolver.service';
+import { linePackStockUnits } from '../../products/services/packaging.util';
 import { resolveTierSnapshotsForItems } from '../../products/services/tier-snapshot.util';
 import { TaxFiscalType } from '../../taxes/dto';
 import { OrderItemChangesDto } from './dto/order-item-changes.dto';
@@ -1973,6 +1974,12 @@ export class OrderItemChangesService {
           unit_price: Number(r.line.final_unit_price ?? r.line.unit_price ?? 0),
           quantity: r.quantity,
           tier: r.line.applied_price_tier_id ?? null,
+          pack_units: linePackStockUnits({
+            ...r.line,
+            quantity: r.quantity,
+            stock_units_consumed:
+              r.update?.new_stock_units ?? r.line.stock_units_consumed,
+          }),
           weight: r.line.weight == null ? null : Number(r.line.weight),
         })),
         ...adds.map((a) => ({
@@ -1981,6 +1988,7 @@ export class OrderItemChangesService {
           unit_price: a.resolution.finalUnitPrice,
           quantity: a.quantity,
           tier: null,
+          pack_units: null,
           weight: null,
         })),
       ]
@@ -2036,7 +2044,7 @@ export class OrderItemChangesService {
             unit_price: it.unit_price,
             quantity: Number(it.quantity || 0),
             applied_price_tier_id: it.tier,
-            stock_units_consumed: null,
+            stock_units_consumed: it.pack_units,
             weight: it.weight,
           })),
         } as any);

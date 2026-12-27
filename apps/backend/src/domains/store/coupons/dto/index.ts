@@ -182,13 +182,13 @@ export class ValidateCouponItemDto {
   @Type(() => Number)
   unit_price?: number;
 
-  /** Lista de precios de la línea: el motor la usa para saber si es una caja. */
+  /** Lista de precios de la línea. Por sí sola no dice que sea una caja. */
   @IsOptional()
   @IsInt()
   @Type(() => Number)
   applied_price_tier_id?: number;
 
-  /** Unidades de inventario que gasta la caja, igual que las manda el cobro. */
+  /** Unidades de inventario que gasta una caja (cajas × empaque); sin caja no viaja. */
   @IsOptional()
   @IsNumber()
   @Min(0)

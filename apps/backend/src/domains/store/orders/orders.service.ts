@@ -6347,7 +6347,9 @@ export class OrdersService {
             unit_price: Number(item.final_unit_price ?? item.unit_price ?? 0),
             quantity: Number(item.quantity || 0),
             applied_price_tier_id: item.applied_price_tier_id ?? null,
-            stock_units_consumed: null,
+            // Con empaque lo escribe el servidor; una lista de cliente va en `null`.
+            stock_units_consumed:
+              tierSnapshots[index]?.stock_units_consumed ?? null,
             weight: item.weight ?? null,
           })),
       };

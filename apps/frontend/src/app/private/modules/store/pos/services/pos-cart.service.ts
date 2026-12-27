@@ -3679,8 +3679,7 @@ export class PosCartService {
 
   /**
    * Cantidad con la que un item acumula tramos de promoción: la misma que
-   * cuenta el backend (ver `resolvePromotionTierQuantity`). Una línea con
-   * unidad de venta ya trae `quantity` en unidad mínima: no se multiplica.
+   * cuenta el backend (ver `resolvePromotionTierQuantity`).
    */
   private getEffectiveItemQuantity(item: CartItem): number {
     return item ? resolvePromotionTierQuantity(item) : 0;

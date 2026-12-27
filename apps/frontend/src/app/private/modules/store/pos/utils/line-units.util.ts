@@ -439,16 +439,19 @@ export function resolveStockUnitsConsumed(item: LineUnitsInput): number | null {
 }
 
 /**
- * Cantidad con la que la línea acumula tramos de promoción, la misma que
- * cuenta el backend (`payments.service.ts`, cotizador): paquetes × empaque en
- * una presentación; `quantity` en el resto. Una línea con unidad de venta ya
- * trae `quantity` en unidad mínima (no se vuelve a multiplicar) y una pesada
- * cuenta 1 (el cotizador no recibe sus unidades de stock).
+ * Cantidad con la que la línea acumula tramos de promoción, la misma que cuenta
+ * el servidor (`promotion-engine.service.ts`, `toSaleUnits`): paquetes × empaque
+ * en una caja; 1 en una pesada; y en el resto, unidades de PRECIO enteras: 3.000
+ * mm de un cable por metro son 3 y 2,5 metros son 2. Menos de una se cuenta tal
+ * cual. Una lista de precios de cliente no cambia nada.
  */
 export function resolvePromotionTierQuantity(item: LineUnitsInput): number {
   const quantity = Number(item.quantity ?? 0) || 0;
+  if (isLegacyWeightLine(item)) return quantity;
   const packSize = resolveLinePackSize(item);
-  return packSize > 1 ? quantity * packSize : quantity;
+  if (packSize > 1) return quantity * packSize;
+  const units = quantity / resolvePriceUnitQuantity(item.price_unit_quantity);
+  return units >= 1 ? Math.floor(units) : units;
 }
 
 /**
@@ -465,7 +468,10 @@ export function countSummaryQuantity(
 ): number {
   return (items ?? []).reduce(
     (sum, item) =>
-      sum + (isMeasurableLine(item) ? 1 : resolvePromotionTierQuantity(item)),
+      sum +
+      (isMeasurableLine(item)
+        ? 1
+        : (Number(item.quantity ?? 0) || 0) * resolveLinePackSize(item)),
     0,
   );
 }

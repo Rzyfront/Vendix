@@ -1,4 +1,4 @@
-import { orderDiscountRows } from './order-discount-rows.util';
+import { isPromotionCodeOrder, orderDiscountRows } from './order-discount-rows.util';
 
 const total = (rows: ReturnType<typeof orderDiscountRows>) =>
   [...rows.promotions, ...rows.coupons, rows.other].reduce((a, b) => a + b, 0);
@@ -47,5 +47,18 @@ describe('orderDiscountRows — un solo descuento que cuadra con el total (V16)'
   it('sin promociones ni cupones el descuento sigue en su fila', () => {
     expect(orderDiscountRows(order, [], [])).toEqual({ promotions: [], coupons: [], other: 20000 });
     expect(orderDiscountRows({ ...order, discount: 0 }, [], []).other).toBe(0);
+  });
+});
+
+describe('isPromotionCodeOrder — el código de una promoción no es un cupón (QUI-1435)', () => {
+  const order = { coupon_id: null, coupon_code: 'MARTES10', coupon_uses: [], order_promotions: [{ promotions: { code: 'martes10 ' } }] };
+
+  it('es de promoción solo si una promoción de la orden tiene ese código y no hay cupón', () => {
+    expect(isPromotionCodeOrder(order)).toBeTrue();
+    expect(isPromotionCodeOrder({ ...order, coupon_id: 9 })).toBeFalse();
+    expect(isPromotionCodeOrder({ ...order, coupon_uses: [{}] })).toBeFalse();
+    expect(isPromotionCodeOrder({ ...order, order_promotions: [{ promotions: { code: null } }] })).toBeFalse();
+    expect(isPromotionCodeOrder({ ...order, coupon_code: null })).toBeFalse();
+    expect(isPromotionCodeOrder({ coupon_code: 'DIEZ' })).toBeFalse();
   });
 });

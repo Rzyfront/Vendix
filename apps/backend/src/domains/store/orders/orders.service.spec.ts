@@ -4744,6 +4744,9 @@ describe('OrdersService', () => {
         ];
         expect(rows).toHaveLength(1);
         expect(rows.map((row: any) => [Number(row.final_unit_price), Number(row.total_price), Number(row.stock_units_consumed)])).toEqual([[30000, 30000, 6]]);
+        // QUI-1435 — la promoción recibe la caja con sus unidades.
+        const quotes = mockPromotionEngine.quoteDiscounts.mock.calls as any[][];
+        expect(quotes[quotes.length - 1][0].items[0]).toMatchObject({ applied_price_tier_id: 5, stock_units_consumed: 6 });
       } finally {
         contextSpy.mockRestore();
         for (const table of tables) delete (mockPrismaService as any)[table];

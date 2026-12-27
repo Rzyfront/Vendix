@@ -13,6 +13,29 @@ export interface OrderDiscountRows {
   other: number;
 }
 
+/** Lo que dice si el código escrito en la orden es de un cupón o de una promoción. */
+export interface OrderCodeSource {
+  coupon_id?: number | null;
+  coupon_code?: string | null;
+  coupon_uses?: ReadonlyArray<unknown> | null;
+  order_promotions?: ReadonlyArray<{ promotions?: { code?: string | null } | null }> | null;
+}
+
+/**
+ * `true` si el código de la orden es el de una de sus promociones: ya sale en la
+ * fila de la promoción y no es un cupón.
+ */
+export function isPromotionCodeOrder(order: OrderCodeSource): boolean {
+  const normalized = (code?: string | null) => (code ?? '').trim().toUpperCase();
+  const code = normalized(order.coupon_code);
+  return (
+    !!code &&
+    order.coupon_id == null &&
+    !order.coupon_uses?.length &&
+    (order.order_promotions ?? []).some((row) => normalized(row.promotions?.code) === code)
+  );
+}
+
 const round2 = (value: number): number => Math.round((value + Number.EPSILON) * 100) / 100;
 const sum = (values: ReadonlyArray<number>): number => values.reduce((a, b) => a + b, 0);
 

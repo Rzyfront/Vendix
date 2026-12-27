@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveTimezoneCascade } from 'src/common/utils/store-timezone.util';
+import { resolveLinePackSize } from '../../products/services/packaging.util';
 import { resolvePriceUnits } from '../../products/services/price-unit.util';
 import { loadCategoryIdsByProduct } from '../open-order-promotion.util';
 import {
@@ -571,22 +572,18 @@ export class PromotionEngineService {
   }
 
   /**
-   * Una línea vendida por PRESENTACIÓN ya viene en su propia escala:
+   * Una línea vendida por PRESENTACIÓN (caja) ya viene en su propia escala:
    * `unit_price` es el precio del paquete completo y `quantity` cuenta
-   * paquetes, no unidades de stock. Volver a dividir por `price_unit_quantity`
-   * contaría de menos y —peor— cobraría de menos.
+   * paquetes. Volver a dividir por `price_unit_quantity` cobraría de menos.
    *
-   * Predicado ÚNICO a propósito: lo comparten la CANTIDAD (`toSaleUnits`) y el
-   * DINERO (`toPriceUnits`), para que las dos lecturas de una misma línea no
-   * puedan divergir nunca. `applied_price_tier_id` viaja junto a
-   * `stock_units_consumed` en todos los caminos que hoy persisten una
-   * presentación; se lee también por si alguna superficie llega con el
-   * snapshot a medias.
+   * QUI-1435 — la señal es el EMPAQUE, no que la línea traiga lista de precios:
+   * una lista de cliente cambia el precio, no la escala. Con la lista como señal,
+   * 2 m de cable a $4.500 valían $9.000.000 y el 10 % dejaba la venta en $0.
+   *
+   * La comparten la CANTIDAD (`toSaleUnits`) y el DINERO (`toPriceUnits`).
    */
   private isSoldByPresentation(item: ScalableLine): boolean {
-    return (
-      item.stock_units_consumed != null || item.applied_price_tier_id != null
-    );
+    return resolveLinePackSize(item) > 1;
   }
 
   /**
@@ -602,10 +599,9 @@ export class PromotionEngineService {
    * Cantidad de una línea expresada en unidades de VENTA — el contador de
    * TRAMOS ("lleva 3").
    *
-   * Una línea con presentación aplicada ya cuenta paquetes —2 bultos son 2— y
-   * queda intacta. Una línea de un producto con escala se divide: 3.000 mm de
-   * un cable vendido por metro son 3. El piso es 1 cuando la cantidad vendida
-   * es menor que la escala (medio metro sigue siendo una compra, no cero).
+   * Una caja cuenta las unidades que trae: 2 cajas de 12 son 24. Una línea de
+   * un producto con escala se divide: 3.000 mm de un cable por metro son 3.
+   * Menos de una unidad se cuenta tal cual (medio metro es 0,5, no cero).
    */
   private toSaleUnits(
     item: ScalableLine,
@@ -613,13 +609,7 @@ export class PromotionEngineService {
   ): number {
     const quantity = Number(item.quantity) || 0;
     if (this.weighedUnits(item) > 0) return quantity;
-    if (this.isSoldByPresentation(item)) {
-      const stockUnits = Number(item.stock_units_consumed);
-      if (Number.isFinite(stockUnits) && stockUnits > 0) {
-        return stockUnits;
-      }
-      return quantity;
-    }
+    if (this.isSoldByPresentation(item)) return Number(item.stock_units_consumed);
     const scale = scaleByProduct.get(Number(item.product_id));
     if (!scale || scale <= 1) return quantity;
     const converted = resolvePriceUnits(quantity, scale);
@@ -1555,17 +1545,16 @@ export class PromotionEngineService {
         }
       }
     } else {
+      const scaleByProduct = await this.resolveSaleUnitScales(cartItems ?? []);
       for (const item of cartItems ?? []) {
         const pid = Number(item?.product_id);
         const qty = Number(item?.quantity) || 0;
         if (!Number.isFinite(pid)) continue;
         if (qty <= 0) continue;
-        const stockUnits = Number(item?.stock_units_consumed);
-        const effectiveUnits =
-          Number.isFinite(stockUnits) && stockUnits > 0 ? stockUnits : qty;
         quantityByProduct.set(
           pid,
-          (quantityByProduct.get(pid) ?? 0) + effectiveUnits,
+          (quantityByProduct.get(pid) ?? 0) +
+            this.toSaleUnits(item, scaleByProduct),
         );
       }
     }

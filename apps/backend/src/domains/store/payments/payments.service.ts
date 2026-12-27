@@ -82,7 +82,10 @@ import {
   resolvePriceUnitScale,
   resolvePriceUnits,
 } from '../products/services/price-unit.util';
-import { resolvePackSize } from '../products/services/packaging.util';
+import {
+  resolveLinePackSize,
+  resolvePackSize,
+} from '../products/services/packaging.util';
 import {
   resolveCommittedStockUnits,
   resolveWeightLinesStockUnits,
@@ -4855,8 +4858,8 @@ export class PaymentsService {
     },
     /**
      * QUI-1435 — la línea que se cobra por cada una de `dto.items`, ya resuelta
-     * por el servidor: de ella salen el precio con impuesto y el peso. Sin
-     * ubicar, cae a lo declarado.
+     * por el servidor: de ella salen el precio con impuesto, el peso y el
+     * empaque. Sin ubicar, cae a lo declarado.
      */
     chargedRows: ReadonlyArray<any> = [],
   ): Promise<PromotionQuoteResult> {
@@ -4878,8 +4881,11 @@ export class PaymentsService {
         item,
         index,
         weight: Number(chargedRows[index]?.weight ?? item.weight ?? 0),
+        // El empaque de la línea que se cobra, no el que declara la pantalla (la
+        // app móvil no lo manda).
+        pack: resolveLinePackSize(chargedRows[index] ?? item),
       }))
-      .map(({ item, index, weight }) => ({
+      .map(({ item, index, weight, pack }) => ({
         line_id: persisted.lineOffset + index,
         product_id: item.product_id as number,
         variant_id: item.product_variant_id ?? null,
@@ -4895,13 +4901,10 @@ export class PaymentsService {
         ),
         quantity: Number(item.quantity || 0),
         applied_price_tier_id: item.applied_price_tier_id ?? null,
-        // El motor lee `stock_units_consumed` como "vendido por
-        // presentación" y lo usa como contador de tramos. En una línea de
-        // PESO es la pesada en unidades de stock (180 g), no paquetes: se
-        // omite para que la línea siga contando 1, como siempre. El dinero sí
+        // Solo una caja lo lleva. En una línea de PESO cuenta 1 y el dinero
         // sale del peso: precio del kilo × pesada.
         stock_units_consumed:
-          weight > 0 ? null : (item.stock_units_consumed ?? null),
+          pack > 1 && !(weight > 0) ? Number(item.quantity || 0) * pack : null,
         ...(weight > 0 ? { weight } : {}),
       }));
     const input: PromotionQuoteInput = {
@@ -8673,7 +8676,16 @@ export class PaymentsService {
             : orderItems[index],
         );
         const promotionQuote = await this.calculatePosPromotionQuote(
-          dto,
+          {
+            ...dto,
+            // El empaque que resolvió el servidor, también para una línea que no
+            // se pudo ubicar en la orden guardada.
+            items: items.map((item, index) => ({
+              ...item,
+              stock_units_consumed:
+                tierSnapshots[index]?.stock_units_consumed ?? undefined,
+            })),
+          },
           existingOrder?.id ?? null,
           undefined,
           chargedRows,
@@ -8917,11 +8929,15 @@ export class PaymentsService {
         delete adoptedOrderData.created_by_user_id;
         delete adoptedOrderData.store_id;
         delete adoptedOrderData.channel;
-        // QUI-1435 — la caja declaró que la orden ya no lleva código: tampoco lo
-        // conserva escrito, o el detalle mostraría uno que no descontó nada.
-        if (dto.coupon_code === null && couponInfo.coupon_id == null) {
+        // QUI-1435 — la caja declaró que la orden ya no lleva cupón (sin código,
+        // o con uno de promoción): el cupón anterior no se conserva. Sin código
+        // tampoco queda escrito uno que no descontó nada.
+        if (
+          couponInfo.coupon_id == null &&
+          (dto.coupon_code === null || dto.coupon_code?.trim())
+        ) {
           adoptedOrderData.coupon_id = null;
-          adoptedOrderData.coupon_code = null;
+          if (dto.coupon_code === null) adoptedOrderData.coupon_code = null;
         }
         if (existingOrder?.service_session_id) {
           adoptedOrderData.service_version = { increment: 1 };

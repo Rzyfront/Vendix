@@ -28,21 +28,15 @@ export interface PromotionQuoteItemInput {
   unit_price: number;
   quantity: number;
   /**
-   * Presentación de venta aplicada a la línea (`price_tiers.id`). Su sola
-   * presencia le dice al motor que `unit_price` YA es el precio del paquete
-   * completo y `quantity` YA cuenta paquetes.
-   *
-   * Sin este dato, un producto que además declara escala (`price_unit_quantity
-   * > 1`) recibe el precio del paquete y lo vuelve a dividir por la escala:
-   * cobra de menos. El motor tiene el predicado desde siempre
-   * (`isSoldByPresentation`); lo que faltaba era que los callers lo alimentaran.
+   * Lista de precios de la línea (`price_tiers.id`). NO dice si es una caja:
+   * solo la usa `exclude_tier_priced_lines`.
    */
   applied_price_tier_id?: number | null;
   /**
-   * Unidades de stock que consume la línea (`quantity × pack_size`). Viaja
-   * junto a `applied_price_tier_id` y cumple el mismo papel de señal: el motor
-   * acepta cualquiera de los dos por si una superficie llega con el snapshot a
-   * medias.
+   * Unidades de stock de una CAJA (`quantity × empaque`); `null` si la línea no
+   * tiene empaque, aunque traiga lista de precios. Es la única señal de caja: si
+   * falta, el motor divide el precio de la caja por la escala del producto. Para
+   * una línea guardada, usar `linePackStockUnits` (`packaging.util`).
    */
   stock_units_consumed?: number | null;
   /**

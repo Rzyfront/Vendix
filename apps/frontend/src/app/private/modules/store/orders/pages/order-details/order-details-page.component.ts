@@ -359,7 +359,7 @@ import {
   OrderPaymentModalComponent,
   type OrderPendingPaymentPreset,
 } from '../../components/order-payment-modal/order-payment-modal.component';
-import { orderDiscountRows } from '../../utils/order-discount-rows.util';
+import { isPromotionCodeOrder, orderDiscountRows } from '../../utils/order-discount-rows.util';
 import { OrderCouponSectionComponent } from '../../components/order-coupon-section/order-coupon-section.component';
 import {
   CreditInvoiceModalComponent,
@@ -1814,6 +1814,7 @@ export class OrderDetailsPageComponent {
     }
     const pendingCode = (order.coupon?.code ?? order.coupon_code ?? '').trim();
     if (!pendingCode && order.coupon_id == null) return [];
+    if (isPromotionCodeOrder(order)) return [];
     const promoSum = (order.order_promotions ?? []).reduce(
       (sum, op) => sum + Number(op.discount_amount || 0),
       0,

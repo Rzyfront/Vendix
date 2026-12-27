@@ -24,6 +24,7 @@ import {
   resolveSaleUnitSnapshot,
 } from '../utils/line-units.util';
 import { grossBeforeDiscount } from '../utils/pos-discount-tax.util';
+import { PROMOTION_LINE_CASES } from '@money-kernel/promotion-line-cases.fixture';
 import { PriceResolverService } from '../../../../../shared/services/pricing';
 import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cache.service';
 import { WithholdingTaxService } from '../../withholding-tax/services/withholding-tax.service';
@@ -4299,6 +4300,62 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
       applyTen();
       expect(lastRequest().items[0]).toEqual(jasmine.objectContaining({ quantity: 1, unit_price: 20000, weight }));
       expect(summary().total).toBe(withCoupon);
+    });
+  }
+
+  for (const row of PROMOTION_LINE_CASES) {
+    describe(`una sola regla de unidades (mismos casos que el motor y el cobro): ${row.name}`, () => {
+      const promo = {
+        id: 5, name: 'Diez', priority: 0, is_auto_apply: true, state: 'active', rule_type: 'flat',
+        type: 'percentage', value: 10, scope: 'order',
+      };
+      const tiered = (min_quantity: number) => ({
+        ...promo, rule_type: 'quantity_tiered',
+        promotion_quantity_tiers: [{ id: 1, min_quantity, max_quantity: null, type: 'percentage', value: 10 }],
+      });
+      beforeEach(() => setItems([line(1, row.unit_price, {
+        quantity: row.quantity, totalPrice: row.line_total,
+        ...(row.scale > 1 ? { price_unit_quantity: row.scale } : {}),
+        ...(row.tier_id ? { applied_price_tier_id: row.tier_id } : {}),
+        ...(row.pack ? { units_per_package: row.pack, is_package_unit: true } : {}),
+        ...(row.weight ? { is_weight_product: true, weight: row.weight, weight_unit: 'kg' } : {}),
+      })]));
+
+      it('promoción automática', () => {
+        service.applyPromotions([promo]).subscribe();
+        expect(summary().total).toBe(row.discounted_total);
+      });
+
+      it('código de promoción: pide el descuento con el empaque solo si es una caja', () => {
+        validateCoupon.and.callFake((request: any) => of({ data: {
+          valid: true, kind: 'promotion', promotion_id: 5, coupon_id: null, code: request.code,
+          discount_type: 'PERCENTAGE', discount_value: 10,
+          discount_amount: row.line_total - row.discounted_total,
+        } }));
+        service.setActivePromotions([{ ...promo, is_auto_apply: false }]);
+        applyTen();
+        expect(summary().total).toBe(row.discounted_total);
+        const sent = lastRequest().items[0];
+        expect(sent).toEqual(jasmine.objectContaining({
+          quantity: row.quantity, unit_price: row.unit_price, line_total: row.line_total,
+        }));
+        if (!row.weight) {
+          expect(sent.stock_units_consumed).toBe(row.pack ? row.quantity * row.pack : undefined);
+        }
+      });
+
+      it('cupón', () => {
+        applyTen();
+        expect(lastRequest().cart_subtotal).toBe(row.line_total);
+        expect(summary().total).toBe(row.discounted_total);
+      });
+
+      it('promoción por tramos', () => {
+        service.applyPromotions([tiered(row.tier_quantity)]).subscribe();
+        expect(summary().total).toBe(row.discounted_total);
+        service.applyPromotions([tiered(row.tier_quantity + 1)]).subscribe();
+        expect(summary().total).toBe(row.line_total);
+      });
     });
   }
 

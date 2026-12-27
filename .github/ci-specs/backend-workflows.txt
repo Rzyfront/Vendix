@@ -402,6 +402,7 @@ src/domains/store/product-options/product-options.service.spec.ts
 src/domains/store/products/products-bulk-edit.controller.spec.ts
 src/domains/store/products/products-bulk.service.spec.ts
 src/domains/store/products/products.service.spec.ts
+src/domains/store/products/services/packaging.util.spec.ts
 src/domains/store/products/services/product-variant.service.spec.ts
 src/domains/store/products/services/scanned-presentation.util.spec.ts
 src/domains/store/products/tax-review/product-tax-excel.service.spec.ts

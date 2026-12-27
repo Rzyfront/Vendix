@@ -1,4 +1,6 @@
 import {
+  linePackStockUnits,
+  resolveLinePackSize,
   resolveLineStockUnits,
   resolvePackSize,
   resolveRefundStockUnits,
@@ -16,6 +18,21 @@ import {
  * sacaron 50.
  */
 describe('packaging.util', () => {
+  describe('QUI-1435: caja o lista de cliente, desde la línea guardada', () => {
+    it.each([
+      ['caja: 2 × 12', { quantity: 2, stock_units_consumed: 24 }, 12, 24],
+      ['caja con los decimales como los devuelve la base', { quantity: 2, stock_units_consumed: '24.000' }, 12, 24],
+      ['lista de cliente (sin empaque)', { quantity: 2000, stock_units_consumed: null }, 1, null],
+      ['pesada: guarda sus gramos, no cajas', { quantity: 1, stock_units_consumed: 500, weight: '0.500' }, 1, null],
+      ['precio por metro', { quantity: 2, stock_units_consumed: 2000, price_unit_quantity: 1000 }, 1, null],
+      ['pieza que gasta lo mismo que vende', { quantity: 3, stock_units_consumed: 3 }, 1, null],
+      ['sin cantidad', { quantity: 0, stock_units_consumed: 12 }, 1, null],
+    ])('%s', (_name, line, pack, units) => {
+      expect(resolveLinePackSize(line)).toBe(pack);
+      expect(linePackStockUnits(line)).toBe(units);
+    });
+  });
+
   describe('resolvePackSize', () => {
     it('el override del producto gana sobre la tarifa', () => {
       expect(resolvePackSize(12, 6)).toBe(6);

@@ -14,6 +14,7 @@ import {
 } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes';
 import type { Order } from '../../interfaces/order.interface';
+import { isPromotionCodeOrder } from '../../utils/order-discount-rows.util';
 
 export interface OrderAppliedCouponView {
   code: string;
@@ -208,6 +209,7 @@ export class OrderCouponSectionComponent {
 
     const code = (order.coupon?.code ?? order.coupon_code ?? '').trim();
     if (!code && order.coupon_id == null) return null;
+    if (isPromotionCodeOrder(order)) return null;
 
     const promoDiscount = (order.order_promotions ?? []).reduce(
       (sum, p) => sum + Number(p.discount_amount || 0),
