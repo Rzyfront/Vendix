@@ -19,4 +19,7 @@ export type {
   DianNumberingRangeLocalOnly,
   DianNumberingRangeStatus,
   DianNumberingRangesResponse,
+  PayrollTestSetDocument,
+  PayrollTestSetSettings,
+  PayrollTestSetView,
 } from './dian-config-api.service';

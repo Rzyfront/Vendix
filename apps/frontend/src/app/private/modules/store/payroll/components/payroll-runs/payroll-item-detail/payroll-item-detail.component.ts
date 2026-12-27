@@ -161,8 +161,8 @@ const EMPTY_DERIVED: DerivedEntries = {
               <p class="text-[11px] text-[var(--color-text-secondary)] mt-1">Ajuste: {{ adjMsg }}</p>
             }
 
-            <!-- Accion: Nota de ajuste (tipo 103) para items rechazados -->
-            @if (itemRejected() && runId() != null) {
+            <!-- Accion: Nota de ajuste (tipo 103) -->
+            @if (canAdjust()) {
               @if (!showAdjustForm()) {
                 <div class="mt-2">
                   <app-button variant="outline" size="sm" (clicked)="openAdjustForm()" [loading]="adjustmentLoading()">
@@ -180,7 +180,7 @@ const EMPTY_DERIVED: DerivedEntries = {
                            class="w-full px-2 py-1.5 text-xs rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-primary)]" />
                   </div>
                   <div>
-                    <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">Documento predecesor</label>
+                    <label class="text-[10px] uppercase tracking-wide text-[var(--color-text-secondary)] block mb-1">Número de la nómina original</label>
                     <input type="text"
                            [value]="adjPredecessorDoc()"
                            (input)="adjPredecessorDoc.set($any($event.target).value)"
@@ -531,8 +531,8 @@ export class PayrollItemDetailComponent {
   readonly dianItemResult = computed<DianItemResult | null>(() => {
     const doc = this.item()?.employee?.document_number;
     const results = this.dianSendResult()?.dian_summary?.item_results;
-    if (!doc || !results) return null;
-    return results.find((r) => r.employee_document === doc) ?? null;
+    const sent = doc ? results?.find((r) => r.employee_document === doc) : null;
+    return sent ?? this.item()?.provider_response ?? null;
   });
 
   readonly adjustmentResult = computed(() => {
@@ -556,6 +556,11 @@ export class PayrollItemDetailComponent {
     const r = this.dianItemResult();
     return !!r && !r.success;
   });
+
+  /** Una nómina aceptada se corrige con una nota; una rechazada ya la ofrecía. */
+  readonly canAdjust = computed(
+    () => this.runId() != null && (this.itemRejected() || !!this.dianItemResult()?.cune),
+  );
 
   readonly hasDianInfo = computed(
     () => this.dianItemResult() !== null || this.adjustmentResult() !== null,
@@ -601,8 +606,10 @@ export class PayrollItemDetailComponent {
 
   openAdjustForm(): void {
     this.adjPredecessorCune.set(this.dianItemResult()?.cune ?? '');
-    this.adjPredecessorDoc.set(this.item()?.employee?.document_number ?? '');
-    this.adjPredecessorDate.set(toUTCDateString(new Date()));
+    this.adjPredecessorDoc.set(this.dianItemResult()?.document_number ?? '');
+    this.adjPredecessorDate.set(
+      this.dianItemResult()?.generation_date ?? toUTCDateString(new Date()),
+    );
     this.showAdjustForm.set(true);
   }
 

@@ -150,6 +150,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       expect(text()).toContain('Marcar Pagada');
       expect(text()).not.toContain('Enviada');
       expect(text()).toContain('no tiene activa la habilitación de nómina electrónica');
+      expect(text()).not.toContain('Enviar a la DIAN');
+      expect(text()).toContain('Activar nómina electrónica');
       expect(text()).not.toContain('Tu plan no incluye la nómina electrónica');
       fixture.componentInstance.onNextStep();
       expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
@@ -167,6 +169,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
     it('plan completo y habilitación activa (can_transmit=true): envía a la DIAN', async () => {
       await setup('approved', true, true);
       expect(text()).not.toContain(LITERAL);
+      expect(text()).toContain('Enviar a la DIAN');
+      expect(text()).not.toContain('Activar nómina electrónica');
       fixture.componentInstance.onNextStep();
       expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
     });

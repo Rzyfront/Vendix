@@ -37,13 +37,12 @@ import {
   DIAN_ENVIRONMENT_LABELS,
   DianCertificatePanelComponent,
   DianNumberingRangePanelComponent,
-  DianResolutionFormComponent,
+  DianPayrollEnablementComponent,
   DianTestSetPanelComponent,
   findNoteSeriesConflicts,
   isNoteSeriesType,
   noteSeriesActivationMessage,
   requirementsFor,
-  resolutionDocumentTypesFor,
   summarizeReadiness,
   warningDetail,
   type DianConfigurationType,
@@ -84,12 +83,9 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
  *
  * ## Nómina electrónica
  *
- * El eje `payroll` se ve como los demás —tiene certificado, set de pruebas y
- * estado propios— pero NO ofrece «Nueva resolución»: el DSPNE numera con su
- * propio consecutivo `NumNE` y la DIAN no emite Autorización de Numeración para
- * él. Exigirle un rango bloquearía su habilitación de forma permanente. En su
- * lugar se monta el formulario compartido, que detecta el caso y explica por
- * qué no hay nada que registrar.
+ * El eje `payroll` monta su propia guía (`app-dian-payroll-enablement`): el
+ * DSPNE numera con su consecutivo y la DIAN no emite Autorización de Numeración
+ * para él, así que nada de resoluciones ni del set de facturas le aplica.
  */
 @Component({
   selector: 'vendix-dian-axis-detail',
@@ -103,7 +99,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     DianCertificatePanelComponent,
     DianTestSetPanelComponent,
     DianNumberingRangePanelComponent,
-    DianResolutionFormComponent,
+    DianPayrollEnablementComponent,
     DianSetupGuideComponent,
     ResolutionCreateComponent,
   ],
@@ -129,6 +125,15 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
             Esa habilitación no existe. Vuelve a la lista de habilitaciones DIAN.
           </p>
         </app-card>
+      } @else if (configurationType() === 'payroll') {
+        <!-- La nómina no usa resolución ni el set de las facturas: tiene su
+             propia guía de tres pasos. -->
+        <h1
+          class="text-base sm:text-lg font-semibold text-[var(--color-text-primary)] leading-tight"
+        >
+          {{ axisLabel() }}
+        </h1>
+        <app-dian-payroll-enablement></app-dian-payroll-enablement>
       } @else if (loading()) {
         <div class="py-10 text-center text-sm text-[var(--color-text-secondary)]">
           Cargando la habilitación…
@@ -391,7 +396,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
               <h2 class="text-sm font-semibold text-[var(--color-text-primary)]">
                 Numeración
               </h2>
-              @if (acceptsResolutions() && configId()) {
+              @if (configId()) {
                 <app-button
                   size="sm"
                   variant="outline"
@@ -404,14 +409,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
               }
             </div>
 
-            @if (!acceptsResolutions()) {
-              <!-- El formulario compartido detecta el caso y explica por qué la
-                   nómina no lleva resolución. Se monta él y no un texto local
-                   para que la explicación tenga UN solo dueño. -->
-              <app-dian-resolution-form
-                [configurationType]="'payroll'"
-              ></app-dian-resolution-form>
-            } @else if (!resolutions().length) {
+            @if (!resolutions().length) {
               <p class="text-xs text-[var(--color-text-secondary)]">
                 Esta habilitación todavía no tiene ningún rango registrado. Sin
                 rango no se puede numerar ni enviar el set de pruebas.
@@ -590,16 +588,6 @@ export class DianAxisDetailComponent {
     () => this.axis()?.resolutions ?? [],
   );
 
-  /**
-   * ¿Este eje registra resoluciones? La nómina electrónica no: su consecutivo
-   * `NumNE` lo lleva el propio DSPNE.
-   */
-  readonly acceptsResolutions = computed(() => {
-    const type = this.configurationType();
-    if (!type) return false;
-    return resolutionDocumentTypesFor(type).length > 0;
-  });
-
   readonly statusLabel = computed(() => {
     const status = this.axis()?.enablement_status ?? 'not_started';
     return DIAN_ENABLEMENT_STATUS_LABELS[status] ?? status;
@@ -662,7 +650,8 @@ export class DianAxisDetailComponent {
 
   reload(): void {
     const type = this.configurationType();
-    if (!type) {
+    // La nómina se carga sola en su guía.
+    if (!type || type === 'payroll') {
       this.loading.set(false);
       return;
     }

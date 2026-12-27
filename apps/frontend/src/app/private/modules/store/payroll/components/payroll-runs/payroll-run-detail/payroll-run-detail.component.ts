@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { WorkflowEntityLinkComponent } from '../../../../workflows/components/workflow-entity-link/workflow-entity-link.component';
 import { Actions, ofType } from '@ngrx/effects';
@@ -223,9 +224,16 @@ export const PAYROLL_PLAN_NOTICE =
                     }
                     {{ planNotice }}.
                   </p>
+                  @if (!planBlocksPayroll()) {
+                    <div class="mt-2">
+                      <app-button variant="outline" size="sm" data-testid="payroll-dian-activate" (clicked)="goToDianActivation()">
+                        Activar nómina electrónica
+                      </app-button>
+                    </div>
+                  }
                 }
 
-                @if (!dianAccepted()) {
+                @if (canTransmit() && !dianAccepted()) {
                   <div class="mt-2">
                     <app-button variant="primary" size="sm" (clicked)="onSendDian()" [loading]="dianLoading()">
                       <app-icon slot="icon" name="send" [size]="14" class="mr-1"></app-icon>
@@ -621,6 +629,7 @@ export class PayrollRunDetailComponent {
     return !this.planBlocksPayroll();
   });
   private store = inject(Store);
+  private router = inject(Router);
   private actions$ = inject(Actions);
   private destroyRef = inject(DestroyRef);
 private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation token para fast-track pipeline
@@ -1274,6 +1283,11 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
       accepted: { success: payPayrollRunSuccess, failure: payPayrollRunFailure },
     };
     return map[status] || null;
+  }
+
+  goToDianActivation(): void {
+    this.onClose();
+    void this.router.navigate(['/admin/invoicing/dian-config/payroll']);
   }
 
   onClose(): void {

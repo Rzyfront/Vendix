@@ -112,6 +112,8 @@ export interface PayrollItem {
   total_deductions: number;
   total_employer_costs: number;
   net_pay: number;
+  /** Última respuesta de la DIAN para este empleado. */
+  provider_response?: DianItemResult | null;
 }
 
 export interface OvertimeEarningDetail {
@@ -560,6 +562,9 @@ export interface DianItemResult {
   success: boolean;
   cune?: string;
   message?: string;
+  /** Número y fecha con los que salió: los que cita su nota de ajuste. */
+  document_number?: string;
+  generation_date?: string;
 }
 
 /** Envelope returned by POST runs/:id/send-dian. */

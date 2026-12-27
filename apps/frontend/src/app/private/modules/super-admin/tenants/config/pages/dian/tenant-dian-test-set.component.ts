@@ -17,6 +17,7 @@ import {
   type DianTechnicalResponseData,
 } from '../../../../../../../shared/components';
 import {
+  DianPayrollEnablementComponent,
   DianTestSetPanelComponent,
   summarizeReadiness,
   warningDetail,
@@ -55,6 +56,7 @@ import { TenantDianConsoleStore } from './tenant-dian-console.store';
     BadgeComponent,
     CardComponent,
     IconComponent,
+    DianPayrollEnablementComponent,
     DianTestSetPanelComponent,
     TenantDianAxisPickerComponent,
   ],
@@ -66,7 +68,12 @@ import { TenantDianConsoleStore } from './tenant-dian-console.store';
       </app-card>
 
       @if (store.selectedAxis(); as axis) {
-        @if (axis.config_id !== null) {
+        @if (axis.configuration_type === 'payroll') {
+          <!-- La nómina tiene su propia guía: su set no usa resolución. -->
+          <app-dian-payroll-enablement
+            (changed)="onPanelChanged()"
+          ></app-dian-payroll-enablement>
+        } @else if (axis.config_id !== null) {
           <!-- Checklist en sus tres registros -->
           <app-card [responsive]="true">
             <div class="space-y-3">

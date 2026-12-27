@@ -323,6 +323,7 @@
 **/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
+**/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
 **/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts
@@ -589,6 +590,7 @@
 **/shared/components/date-range-filter/date-range-filter.component.spec.ts
 **/shared/components/date-range-picker/date-range-picker.component.spec.ts
 **/shared/components/dialog/dialog.service.confirm-choice.spec.ts
+**/shared/components/dian/dian-payroll-enablement/dian-payroll-enablement.component.spec.ts
 **/shared/components/dropdown/dropdown.component.spec.ts
 **/shared/components/forms/account-mappings-form/account-mappings-form.component.spec.ts
 **/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts
