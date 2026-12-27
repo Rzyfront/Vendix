@@ -10148,13 +10148,12 @@ export class AutoEntryService {
     }
     const waiting = (debit: boolean): AdvanceDeliveryAccount | undefined => {
       const line = lines.find((l) => l && Number(l.debit_amount) > 0 === debit);
-      return (
-        line && {
-          account_code: line.account_code,
-          mapping: line.mapping,
-          unresolved: line.unresolved,
-        }
-      );
+      if (!line) return undefined;
+      return {
+        account_code: line.account_code,
+        mapping: line.mapping,
+        unresolved: line.unresolved,
+      };
     };
     return {
       store_id: pending.store_id ?? undefined,
