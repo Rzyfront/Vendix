@@ -6906,7 +6906,9 @@ export class OrderFlowService {
     orderId: number,
     orderItemId: number,
     // QUI-1396: la mesa arma su propia vista; con `false` no se carga la orden.
-    { returnOrder = true }: { returnOrder?: boolean } = {},
+    // QUI-1458: `automatic` = la hizo «Entregas automáticas»; queda en el
+    // historial y en el KDS, y quien la pide avisa una sola vez al final.
+    { returnOrder = true, automatic = false }: { returnOrder?: boolean; automatic?: boolean } = {},
   ) {
     // 1. Orden debe existir en la tienda del contexto: 404 si no se encuentra
     //    o no pertenece al scope. Solo lo que usan las compuertas de abajo.
@@ -7106,6 +7108,7 @@ export class OrderFlowService {
           type: 'item_delivered',
           orderItemId,
           actorUserId: userId,
+          ...(automatic ? { payload: { automatic: true } } : {}),
         });
         stamped = true;
       });
@@ -7135,6 +7138,7 @@ export class OrderFlowService {
       orderId,
       orderItemId,
       (order as any)?.store_id ?? null,
+      automatic ? { automatic } : {},
     );
 
     // 5b. Regla única orden↔ítems: si con esta entrega quedaron entregados
@@ -7149,7 +7153,7 @@ export class OrderFlowService {
     const ticketAnnounces = ['pending', 'in_preparation', 'ready'].includes(
       item.kitchen_ticket_items[0]?.status ?? '',
     );
-    if (stamped && !ticketAnnounces) {
+    if (stamped && !ticketAnnounces && !automatic) {
       this.eventEmitter?.emit?.(ORDER_ITEMS_CHANGED_EVENT, {
         store_id: order.store_id,
         order_id: orderId,
@@ -7197,8 +7201,13 @@ export class OrderFlowService {
     orderId: number,
     orderItemId: number,
     storeId: number | null,
-    options: { fromDispatch?: boolean } = {},
+    options: { fromDispatch?: boolean; automatic?: boolean } = {},
   ): Promise<void> {
+    // QUI-1458: el tablero muestra «Entregado automáticamente» en esa tarjeta.
+    const announce = (ticketId: number) =>
+      options.automatic
+        ? this.kitchenFireService?.emitTicketUpdatedEvent(ticketId, { auto_delivered: true })
+        : this.kitchenFireService?.emitTicketUpdatedEvent(ticketId);
     try {
       // La última fila manda (los re-disparos crean filas nuevas con mayor id).
       const latest = await this.prisma.kitchen_ticket_items.findFirst({
@@ -7266,9 +7275,7 @@ export class OrderFlowService {
           (r) => r.status === 'delivered' || r.status === 'cancelled',
         );
       if (!allTerminal) {
-        await this.kitchenFireService?.emitTicketUpdatedEvent(
-          latest.kitchen_ticket_id,
-        );
+        await announce(latest.kitchen_ticket_id);
         return;
       }
 
@@ -7281,9 +7288,7 @@ export class OrderFlowService {
           updated_at: new Date(),
         },
       });
-      await this.kitchenFireService?.emitTicketUpdatedEvent(
-        latest.kitchen_ticket_id,
-      );
+      await announce(latest.kitchen_ticket_id);
       // El estado de la orden NO se toca aquí: `deliverOrderItem` aplica la
       // regla única `syncOrderDeliveryFromItems` tras este sync, y en despacho
       // (`fromDispatch`) lo gobierna `reconcileOrderFromDispatch`.

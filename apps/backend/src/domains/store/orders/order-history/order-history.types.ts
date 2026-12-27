@@ -58,7 +58,15 @@ export type OrderEventType =
    * KDS; desde aquí lo puede entregar el mesero (`item_delivered`). Payload:
    * `ticket_id`, `kds_id`, `station_name`, `product_name`. */
   | 'item_ready'
+  /** Payload opcional `automatic: true` (QUI-1458): se entregó solo, por la
+   * opción «Entregas automáticas»; el actor es quien lo agregó o le dio «Listo». */
   | 'item_delivered'
+  /** QUI-1458: la entrega automática no se pudo hacer (p. ej. sin existencias) y
+   * la línea quedó pendiente. Payload: `product_name`, `reason`. */
+  | 'item_auto_delivery_failed'
+  /** QUI-1458: el comensal lo pidió por QR; se entregará solo cuando el pedido se
+   * envíe o se cobre. Payload: `product_name`. */
+  | 'item_awaiting_confirmation'
   | 'item_cancelled'
   | 'item_delivery_reverted'
   /** QUI-1378: alguien aclaró, desde el cierre de caja, qué se hizo con un

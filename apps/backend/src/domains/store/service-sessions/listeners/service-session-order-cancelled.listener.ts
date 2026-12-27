@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ORDER_ITEM_CANCELLED_EVENT } from '../../orders/order-flow/order-item-cancelled.event';
+import { ORDER_ITEM_AUTO_DELIVERED_EVENT } from '../../kitchen-fire/auto-delivery.util';
 import { ServiceSessionsService } from '../service-sessions.service';
 
 /**
@@ -29,6 +30,15 @@ export class ServiceSessionOrderCancelledListener {
     if (!event?.order_id || !event.store_id || !event.order_item_id) return;
     await this.inStore(event.store_id, `la cancelación del ítem ${event.order_item_id} de la orden ${event.order_id} en su atención`, () =>
       this.sessions.announceItemCancelledFromOrder(event.order_id!, event.order_item_id!, event.units_cancelled),
+    );
+  }
+
+  /** QUI-1458: «Entregas automáticas» delivered a line; the open attention shows it live. */
+  @OnEvent(ORDER_ITEM_AUTO_DELIVERED_EVENT, { async: true })
+  async handleAutoDelivered(event: { store_id?: number; order_id?: number; order_item_id?: number }) {
+    if (!event?.order_id || !event.store_id || !event.order_item_id) return;
+    await this.inStore(event.store_id, `la entrega del ítem ${event.order_item_id} de la orden ${event.order_id} en su atención`, () =>
+      this.sessions.announceItemAutoDelivered(event.order_id!, event.order_item_id!),
     );
   }
 

@@ -35,6 +35,7 @@ import {
 import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../cash-registers/movements/movements.service';
+import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import {
@@ -1087,6 +1088,7 @@ export class TableSessionsService {
     const stockWarnings: InsufficientStockItem[] = [];
     // QUI-1278 — tickets «Por entregar» creados al agregar a la cuenta.
     let kdsDeliveryTicketIds: number[] = [];
+    const createdItemIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       // SplitOrderService locks this same source row before freezing account
       // allocations. Take that lock BEFORE inserting any line, then re-check
@@ -1401,6 +1403,8 @@ export class TableSessionsService {
           }
         }
 
+        createdItemIds.push(createdItem.id);
+
         // QUI-655 — LA INTENCION, no el consumo. Se registra lo que el cliente
         // pidio sin, para que el KDS lo muestre tachado y el cocinero no tenga que
         // deducirlo de una nota. El consumo real se decide al confirmar en cocina y
@@ -1537,6 +1541,16 @@ export class TableSessionsService {
       storeId,
       kdsDeliveryTicketIds,
     );
+
+    // QUI-1458: en segundo plano. Lo que pidió el comensal por QR espera a que
+    // el pedido se envíe.
+    requestAutoDelivery(this.eventEmitter, {
+      store_id: storeId,
+      order_id: session.order_id,
+      order_item_ids: createdItemIds,
+      trigger: 'added',
+      ...(options.channel === 'ecommerce' ? { awaits_confirmation: true } : {}),
+    });
 
     // QUI-995: appended production lines need their production order.
     await requestProductionSaleSync(

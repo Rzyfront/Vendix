@@ -1201,6 +1201,14 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
         actorUserId: null,
       }),
     );
+    expect(orderHistoryService.record.mock.calls[0][1]).not.toHaveProperty('payload');
+
+    // QUI-1458 — «Entregas automáticas»: la misma entrega, y el historial lo dice.
+    await service.deliverOrderItem(ORDER_ID, ITEM_ID, { returnOrder: false, automatic: true });
+    expect(orderHistoryService.record).toHaveBeenLastCalledWith(
+      prismaMock,
+      expect.objectContaining({ type: 'item_delivered', payload: { automatic: true } }),
+    );
   });
 });
 

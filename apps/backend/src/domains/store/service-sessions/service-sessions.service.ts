@@ -54,6 +54,7 @@ import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay
 import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
 import { buildPaymentReceivedEvents } from '../payments/utils/payment-received-event.util';
@@ -2957,6 +2958,15 @@ export class ServiceSessionsService {
       await requestProductionSaleSync(this.eventEmitter, this.logger, { order_id: result.order_id });
     }
     this.emit(storeId, sessionId, 'item_added', { order_id: result.order_id, grand_total: result.grand_total, items_count: result.items.length });
+    // QUI-1458: in the background; what is not prepared is delivered once added.
+    if (result.order_id) {
+      requestAutoDelivery(this.eventEmitter, {
+        store_id: storeId,
+        order_id: result.order_id,
+        order_item_ids: result.items.map((item) => item.id),
+        trigger: 'added',
+      });
+    }
     return result;
   }
 
@@ -3267,25 +3277,51 @@ export class ServiceSessionsService {
       throw new VendixHttpException(ErrorCodes.STATION_006, `${item.product_name} fue cancelado; no se puede entregar.`);
     }
     await this.orderFlow.deliverOrderItem(session.order_id!, itemId);
+    await this.logItemDelivered(storeId, userId ?? null, sessionId, session.order_id!, item);
+    return this.findOne(sessionId);
+  }
+
+  /** QUI-1458: a line delivered by «Entregas automáticas» shows on the attention like one delivered by hand. */
+  async announceItemAutoDelivered(orderId: number, orderItemId: number): Promise<void> {
+    const { storeId, userId } = this.requireContext();
+    const session = await this.prisma.service_sessions.findFirst({
+      where: { store_id: storeId, order_id: orderId, status: { in: ACTIVE_SESSION_STATUSES } },
+      select: { id: true },
+    });
+    if (!session) return;
+    const item = await this.prisma.order_items.findFirst({
+      where: { id: orderItemId, order_id: orderId, delivered_at: { not: null } },
+      select: { id: true, product_name: true, quantity: true },
+    });
+    if (item) await this.logItemDelivered(storeId, userId ?? null, session.id, orderId, item);
+  }
+
+  private async logItemDelivered(
+    storeId: number,
+    userId: number | null,
+    sessionId: number,
+    orderId: number,
+    item: { id: number; product_name: string; quantity: unknown },
+  ): Promise<void> {
+    const itemId = item.id;
     // One timeline entry per delivered line: decided under the order lock from the events already written, so two
     // simultaneous «Entregar» never log twice and a retry after a failed entry still logs it. Best-effort: the
     // delivery already happened, a failed log never turns it into an error for the operator.
     try {
       const logged = await this.prisma.$transaction(async (tx) => {
-        await lockOrderLifecycle(tx, session.order_id!, storeId);
+        await lockOrderLifecycle(tx, orderId, storeId);
         const existingEvent = await tx.service_progress_events.findFirst({
           where: { store_id: storeId, session_id: sessionId, event_type: 'item_delivered', metadata: { path: ['order_item_id'], equals: itemId } },
           select: { id: true },
         });
         if (existingEvent) return false;
-        await this.writeProgress(tx, storeId, sessionId, 'item_delivered', userId ?? null, `Se entregó ${Number(item.quantity)}x ${item.product_name}`, { order_item_id: itemId });
+        await this.writeProgress(tx, storeId, sessionId, 'item_delivered', userId, `Se entregó ${Number(item.quantity)}x ${item.product_name}`, { order_item_id: itemId });
         return true;
       });
-      if (logged) this.emit(storeId, sessionId, 'item_delivered', { order_id: session.order_id, item_id: itemId });
+      if (logged) this.emit(storeId, sessionId, 'item_delivered', { order_id: orderId, item_id: itemId });
     } catch (error) {
       this.logger.error(`Item ${itemId} of session ${sessionId} was delivered but its timeline entry failed: ${(error as Error).message}`);
     }
-    return this.findOne(sessionId);
   }
 
   async publicProgress(id: number) {

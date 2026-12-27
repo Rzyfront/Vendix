@@ -1,0 +1,257 @@
+import { VendixHttpException } from '@common/errors';
+import { ErrorCodes } from '@common/errors/error-codes';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ORDER_ITEMS_CHANGED_EVENT } from '../../services/order-sse.service';
+import { AutoDeliveryListener } from './auto-delivery.listener';
+
+jest.mock('../order-flow.service', () => ({ OrderFlowService: class OrderFlowService {} }));
+
+/** QUI-1458 — quién entrega solo, cuándo, y qué pasa si no se puede. */
+describe('AutoDeliveryListener', () => {
+  const STORE = 5;
+  const ORDER = 80;
+
+  interface Line {
+    id: number;
+    product_name: string;
+    type: 'physical' | 'prepared';
+    kitchen?: string;
+    ticket?: number;
+    delivered_at?: Date | null;
+  }
+
+  /** La cuenta en memoria; `deliverOrderItem` marca la línea como la real. */
+  function build(
+    lines: Line[],
+    {
+      restaurant = {},
+      order = {},
+      waiting = [],
+    }: { restaurant?: object; order?: object; waiting?: number[] } = {},
+  ) {
+    const prisma = {
+      store_settings: {
+        findFirst: jest.fn().mockResolvedValue({
+          settings: { restaurant: { auto_delivery: true, kitchen_mode: 'virtual', ...restaurant } },
+        }),
+      },
+      stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: ORDER,
+          state: 'processing',
+          channel: 'pos',
+          delivery_type: 'direct_delivery',
+          service_session_id: null,
+          fulfillment_schedule: null,
+          table_sessions: [{ id: 1 }],
+          ...order,
+        }),
+      },
+      order_items: {
+        findMany: jest.fn(async ({ where }: { where: { id?: { in: number[] } } }) =>
+          lines
+            .filter((line) => !where.id || where.id.in.includes(line.id))
+            .map((line) => ({
+              id: line.id,
+              product_name: line.product_name,
+              item_type: line.type,
+              cancelled_at: null,
+              delivered_at: line.delivered_at ?? null,
+              products: { product_type: line.type, kds_delivery: null },
+              kitchen_ticket_items: line.kitchen ? [{ status: line.kitchen }] : [],
+            })),
+        ),
+        findFirst: jest.fn(async ({ where }: { where: { id: number } }) => {
+          const line = lines.find((l) => l.id === where.id);
+          return line ? { cancelled_at: null, delivered_at: line.delivered_at ?? null } : null;
+        }),
+      },
+      kitchen_ticket_items: {
+        findMany: jest.fn(
+          async ({ where }: { where: { kitchen_ticket_id: { in: number[] } } }) =>
+            lines
+              .filter((l) => l.ticket != null && where.kitchen_ticket_id.in.includes(l.ticket))
+              .map((l) => ({ order_item_id: l.id })),
+        ),
+      },
+      order_events: {
+        findMany: jest.fn().mockResolvedValue(waiting.map((order_item_id) => ({ order_item_id }))),
+      },
+    };
+    const deliverOrderItem = jest.fn(async (_order: number, id: number): Promise<unknown> => {
+      const line = lines.find((l) => l.id === id)!;
+      line.delivered_at = new Date();
+      if (line.kitchen) line.kitchen = 'delivered';
+      return null;
+    });
+    const history = {
+      record: jest.fn().mockResolvedValue(null),
+      recordMany: jest.fn().mockResolvedValue(undefined),
+    };
+    const sse = { pushOrderEvent: jest.fn() };
+    const emitter = { emit: jest.fn() };
+    const runner = { runInStoreContext: jest.fn((_id: number, fn: () => Promise<void>) => fn()) };
+    const listener = new AutoDeliveryListener(
+      prisma as never,
+      { deliverOrderItem } as never,
+      history as never,
+      sse as never,
+      runner as never,
+      emitter as never,
+    );
+    return {
+      listener,
+      prisma,
+      deliverOrderItem,
+      history,
+      sse,
+      runner,
+      delivered: () => deliverOrderItem.mock.calls.map(([, id]) => id),
+      changes: () => emitter.emit.mock.calls.filter(([name]) => name === ORDER_ITEMS_CHANGED_EVENT),
+    };
+  }
+
+  const water = (id: number, over: Partial<Line> = {}): Line => ({
+    id,
+    product_name: `Agua ${id}`,
+    type: 'physical',
+    ...over,
+  });
+  const dish = (id: number, kitchen: string, ticket = 40): Line => ({
+    id,
+    product_name: `Plato ${id}`,
+    type: 'prepared',
+    kitchen,
+    ticket,
+  });
+  const added = (ids: number[], over: object = {}) => ({
+    store_id: STORE,
+    order_id: ORDER,
+    trigger: 'added' as const,
+    order_item_ids: ids,
+    ...over,
+  });
+
+  beforeEach(() => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: STORE, user_id: 9, is_super_admin: false, is_owner: false });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('apagado: no lee la cuenta ni entrega nada', async () => {
+    const t = build([water(1)], { restaurant: { auto_delivery: false } });
+    await t.listener.handleRequest(added([1]));
+    expect(t.prisma.orders.findFirst).not.toHaveBeenCalled();
+    expect(t.deliverOrderItem).not.toHaveBeenCalled();
+  });
+
+  it('20 productos: solo los recién agregados, por la entrega de siempre y con un solo aviso', async () => {
+    const lines = Array.from({ length: 20 }, (_, i) => water(i + 1));
+    const t = build([...lines, water(99)]);
+    await t.listener.handleRequest(added(lines.map((l) => l.id)));
+
+    expect(t.delivered()).toEqual(lines.map((l) => l.id));
+    expect(t.deliverOrderItem).toHaveBeenCalledWith(ORDER, 1, {
+      returnOrder: false,
+      automatic: true,
+    });
+    expect(t.changes()).toHaveLength(1);
+  });
+
+  it('sin existencias: queda pendiente, dice por qué y las demás sí se entregan', async () => {
+    const t = build([water(1), water(2)]);
+    t.deliverOrderItem.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.INV_STOCK_002));
+    await t.listener.handleRequest(added([1, 2]));
+
+    expect(t.delivered()).toEqual([1, 2]);
+    const reason = 'No hay existencias suficientes.';
+    expect(t.history.record).toHaveBeenCalledWith(
+      t.prisma,
+      expect.objectContaining({
+        type: 'item_auto_delivery_failed',
+        orderItemId: 1,
+        payload: { product_name: 'Agua 1', reason },
+      }),
+    );
+    expect(t.sse.pushOrderEvent).toHaveBeenCalledWith(STORE, ORDER, 'order.list_updated', {
+      reason: 'items',
+      auto_delivery_failed: [{ order_item_id: 1, product_name: 'Agua 1', reason }],
+    });
+  });
+
+  it('doble «Listo»: el segundo no entrega otra vez', async () => {
+    const t = build([dish(1, 'ready'), dish(2, 'in_preparation')]);
+    const ready = { store_id: STORE, order_id: ORDER, ticket_id: 40 };
+    await t.listener.handleTicketReady(ready);
+    await t.listener.handleTicketReady(ready);
+    expect(t.delivered()).toEqual([1]);
+  });
+
+  it('si otra persona la entregó o canceló mientras tanto, no se reporta como falla', async () => {
+    const line = water(1);
+    const t = build([line]);
+    t.deliverOrderItem.mockImplementationOnce(async () => {
+      line.delivered_at = new Date();
+      throw new Error('race');
+    });
+    await t.listener.handleRequest(added([1]));
+    expect(t.history.record).not.toHaveBeenCalled();
+    expect(t.sse.pushOrderEvent).not.toHaveBeenCalled();
+  });
+
+  it('una falla de la base nunca llega a quien agregó o dio «Listo»', async () => {
+    const t = build([water(1)]);
+    t.prisma.orders.findFirst.mockRejectedValue(new Error('db'));
+    await expect(t.listener.handleRequest(added([1]))).resolves.toBeUndefined();
+  });
+
+  it('cocina en papel: el plato se entrega al enviarlo', async () => {
+    const t = build([dish(1, 'pending'), dish(2, 'pending', 41)], {
+      restaurant: { kitchen_mode: 'physical' },
+    });
+    await t.listener.handleFired({ store_id: STORE, order_id: ORDER, kitchen_ticket_id: 40 });
+    expect(t.delivered()).toEqual([1]);
+  });
+
+  it('QR sin envío automático: espera, y se entrega cuando el pedido se envía', async () => {
+    const t = build([water(1)]);
+    await t.listener.handleRequest(added([1], { awaits_confirmation: true }));
+    expect(t.deliverOrderItem).not.toHaveBeenCalled();
+    expect(t.history.recordMany).toHaveBeenCalledWith(t.prisma, [
+      expect.objectContaining({ type: 'item_awaiting_confirmation', orderItemId: 1 }),
+    ]);
+
+    const sent = build([water(1)], { waiting: [1] });
+    await sent.listener.handleFired({ store_id: STORE, order_id: ORDER, kitchen_ticket_id: 40 });
+    expect(sent.delivered()).toEqual([1]);
+  });
+
+  it('venta de caja completa: entrega todo; en una mesa, lo pendiente de antes sigue a mano', async () => {
+    const sale = { store_id: STORE, order_id: ORDER, trigger: 'added' as const, whole_order: true };
+    const pos = build([water(1), water(2)], { order: { table_sessions: [] } });
+    await pos.listener.handleRequest(sale);
+    expect(pos.delivered()).toEqual([1, 2]);
+
+    const table = build([water(1), water(2)]);
+    await table.listener.handleRequest(sale);
+    expect(table.deliverOrderItem).not.toHaveBeenCalled();
+  });
+
+  it('un domicilio nunca queda entregado al cliente', async () => {
+    const t = build([water(1)], {
+      order: { delivery_type: 'home_delivery', table_sessions: [] },
+    });
+    await t.listener.handleRequest(added([1], { whole_order: true }));
+    expect(t.deliverOrderItem).not.toHaveBeenCalled();
+  });
+
+  it('fuera de una petición corre con la tienda del aviso', async () => {
+    jest.spyOn(RequestContextService, 'getContext').mockReturnValue(undefined);
+    const t = build([water(1)]);
+    await t.listener.handleRequest(added([1]));
+    expect(t.runner.runInStoreContext).toHaveBeenCalledWith(STORE, expect.any(Function));
+    expect(t.delivered()).toEqual([1]);
+  });
+});

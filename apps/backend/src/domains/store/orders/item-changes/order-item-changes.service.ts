@@ -38,6 +38,7 @@ import {
   repriceLineForQuantity,
   retaxedTaxAmountItem,
 } from '../utils/line-quantity-reprice.util';
+import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import {
   PARTIAL_DISPOSITION_ACTION,
@@ -732,6 +733,15 @@ export class OrderItemChangesService {
           `emitKitchenFiredAfterCommit failed order=${orderId}: ${(err as Error).message}`,
         );
       }
+    }
+    // QUI-1458 — en segundo plano, solo las líneas que se acaban de agregar.
+    if (newItemIds.length > 0) {
+      requestAutoDelivery(this.eventEmitter, {
+        store_id: storeId,
+        order_id: orderId,
+        order_item_ids: newItemIds,
+        trigger: 'added',
+      });
     }
     const stockWarnings: InsufficientStockItem[] = [
       ...(fireResult?.stockWarnings ?? []),

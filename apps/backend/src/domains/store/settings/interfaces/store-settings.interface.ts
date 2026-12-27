@@ -1469,6 +1469,12 @@ export interface RestaurantSettings {
    * la vista del modal: el mesero ve la selección igual que hoy.
    */
   table_search_by_categories?: boolean;
+  /**
+   * QUI-1458 — «Entregas automáticas» (absent/null => off). Lo que no se
+   * prepara queda entregado al agregarlo; lo de cocina y barra, apenas le dan
+   * «Listo». Read only via `kitchen-fire/auto-delivery.util.ts`.
+   */
+  auto_delivery?: boolean;
 }
 
 export type KdsDeliveryMode = 'off' | 'selected' | 'all';

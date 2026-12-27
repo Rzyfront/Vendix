@@ -129,6 +129,7 @@ import { WithholdingFlowService } from '../withholding-tax/withholding-flow.serv
 import type { WithholdingResolution } from '../withholding-tax/withholding-flow.service';
 import type { WithholdingLine } from '@common/interfaces/withholding-breakdown.interface';
 import { buildWithholdingAccountRole } from '@common/interfaces/withholding-breakdown.interface';
+import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { findLinesAwaitingKitchenDelivery } from '../kitchen-fire/kitchen-superseded-rows.util';
 import { TableSessionsService } from '../tables/table-sessions.service';
@@ -3934,6 +3935,17 @@ export class PaymentsService {
           ctxStoreId,
           result.kds_delivery_ticket_ids,
         );
+      }
+
+      // QUI-1458 — en segundo plano: lo que no se prepara queda entregado con la
+      // venta. En mesas y estaciones solo lo que esperaba confirmación (QR).
+      if (result.success && result.order?.id) {
+        requestAutoDelivery(this.eventEmitter, {
+          store_id: ctxStoreId,
+          order_id: result.order.id,
+          trigger: 'added',
+          whole_order: true,
+        });
       }
 
       // Restaurant Suite (Obj 4): if the POS payment closed out a table

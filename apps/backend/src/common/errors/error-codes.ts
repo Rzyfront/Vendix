@@ -10694,6 +10694,13 @@ export const ErrorCodes = {
     devMessage:
       'El plato preparado debe estar listo en cocina antes de marcarse entregado',
   },
+  // QUI-1458 — «Deshacer» al agregar, con «Entregas automáticas».
+  ORDER_ITEM_UNDO_UNAVAILABLE: {
+    code: 'ORDER_ITEM_UNDO_UNAVAILABLE',
+    httpStatus: 409,
+    devMessage:
+      'Ya no se puede deshacer. Si fue un error, cancela el producto desde la cuenta.',
+  },
   // 1060 paso 1 — un ítem con `delivered_at` es un hecho de servicio
   // consumado: la cancelación normal lo rechaza (409, sin mutar nada) y
   // solo la reversa explícita (`cancel-delivered`, con motivo + destino)
