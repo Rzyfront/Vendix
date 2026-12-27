@@ -267,7 +267,8 @@ function lightInkOnLightPaper(css) {
   };
   const problems = [];
   postcss.parse(withoutComments(css)).walkDecls('color', (ink) => {
-    if (!/var\(--dark-ink/.test(ink.value)) return;
+    // `--dark-ink-tint` solo existe en Monocromo, que también oscurece esos fondos.
+    if (!/var\(--dark-ink(?!-tint)/.test(ink.value)) return;
     for (let rule = ink.parent; rule?.type === 'rule'; rule = rule.parent) {
       const fill = rule.nodes.findLast((node) => node.type === 'decl' && /^background(-color)?$/.test(node.prop));
       if (!fill) continue;
@@ -285,6 +286,8 @@ test('una letra que se aclara en oscuro no queda sobre un fondo claro fijo', () 
   assert.equal(past('#fff').length, 1);
   assert.equal(past('var(--dark-paper-soft, rgba(241, 245, 249, 0.85))').length, 0);
   assert.equal(past('rgba(245, 158, 11, 0.1)').length, 0);
+
+  assert.equal(lightInkOnLightPaper('.a { background: var(--color-orange-200, #fed7aa); color: var(--dark-ink-tint, #9a3412); }').length, 0);
 
   let inks = 0;
   const problems = walk(APP).flatMap((file) => {
