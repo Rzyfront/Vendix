@@ -13,6 +13,7 @@ import {
   PrintRouteScopes,
   PrintSummary,
   SavePrintRoute,
+  SendLocalPrint,
   SendPrint,
   SentPrint,
 } from './vendix-print.models';
@@ -90,6 +91,20 @@ export class VendixPrintApiService {
 
   send(print: SendPrint): Observable<SentPrint> {
     return this.http.post<{ data: SentPrint }>(`${this.baseUrl}/jobs`, print).pipe(data());
+  }
+
+  /** `null` = sin impresora: la hoja se imprime desde el navegador. */
+  sendLocal(print: SendLocalPrint): Observable<PrintJob | null> {
+    return this.http
+      .post<{ data: { job: PrintJob | null } }>(`${this.baseUrl}/documents`, print)
+      .pipe(map((response) => response.data.job));
+  }
+
+  /** La saca de la cola y devuelve la hoja para el navegador. */
+  takeForBrowser(id: number): Observable<{ html: string; copies: number }> {
+    return this.http
+      .post<{ data: { html: string; copies: number } }>(`${this.baseUrl}/jobs/${id}/browser`, {})
+      .pipe(data());
   }
 
   /** «Reintentar» o, con `printerId`, «Usar otra impresora». */

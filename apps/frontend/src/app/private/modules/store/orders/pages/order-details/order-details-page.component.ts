@@ -6625,6 +6625,15 @@ export class OrderDetailsPageComponent {
       await this.documentPrintService.printGatewayHtml(
         ticket.html,
         ticket.copies ?? 1,
+        {
+          direct: {
+            document: 'refund_ticket',
+            documentId: refund.id,
+            orderId: refund.order_id,
+            title: `Reembolso #${refund.id}`,
+            geometry: ticket.geometry,
+          },
+        },
       );
     } catch (err) {
       console.error('Error printing refund ticket:', err);

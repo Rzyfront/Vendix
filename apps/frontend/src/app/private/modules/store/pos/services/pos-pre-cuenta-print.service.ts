@@ -111,6 +111,7 @@ export class PosPreCuentaPrintService {
       body: this.buildDocBody(doc),
       title: 'Pre-cuenta',
       styles: PRE_CUENTA_PRINT_STYLES,
+      direct: { document: 'pre_bill', documentId: 'service' },
     });
   }
 

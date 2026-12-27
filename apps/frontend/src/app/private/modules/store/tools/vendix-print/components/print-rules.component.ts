@@ -23,6 +23,8 @@ const NONE = 0;
 /** El ticket y la factura de una caja quedaron en impresoras distintas. */
 const MIXED = -1;
 
+const ROLL_ONLY_HINT = 'En papel de rollo salen directo; en hoja carta, desde el navegador.';
+
 type ScopeField = 'kds_id' | 'cash_register_id';
 
 interface RuleRow {
@@ -52,7 +54,7 @@ const COPIES = [
 ];
 
 /**
- * «Qué imprime cada una»: comandas por área y tickets y facturas por caja. Cada
+ * «Qué imprime cada una»: comandas por área, tickets y cierres por caja, y despacho. Cada
  * cambio se guarda solo. Lo que no tiene impresora sigue saliendo con el cuadro
  * del navegador.
  */
@@ -82,7 +84,7 @@ const COPIES = [
                   [options]="row.options"
                   [value]="row.printerId"
                   [disabled]="!canManage() || saving()"
-                  [attr.aria-label]="'Impresora de ' + row.label"
+                  [attr.aria-label]="'Impresora de ' + row.label + ', ' + group.title"
                   (valueChange)="save(group, row, +$event!, row.copies)"
                 />
                 @if (row.printerId > 0) {
@@ -90,7 +92,7 @@ const COPIES = [
                     [options]="copies"
                     [value]="row.copies"
                     [disabled]="!canManage() || saving()"
-                    [attr.aria-label]="'Copias de ' + row.label"
+                    [attr.aria-label]="'Copias de ' + row.label + ', ' + group.title"
                     (valueChange)="save(group, row, row.printerId, +$event!)"
                   />
                 }
@@ -141,12 +143,34 @@ export class PrintRulesComponent {
         {
           title: 'Tickets y facturas del punto de venta',
           icon: 'receipt',
-          hint: 'Salen en la impresora de la caja que cobra.',
+          hint: 'Salen en la impresora de la caja que cobra. También pre-cuentas, cuentas divididas, reembolsos, plan separé y reservas en papel de rollo.',
           field: 'cash_register_id',
           formats: ['pos_sale_ticket', 'pos_electronic_invoice'],
         },
         'Todas las cajas',
         cash_registers,
+      ),
+      this.group(
+        {
+          title: 'Cierre de caja',
+          icon: 'calculator',
+          hint: ROLL_ONLY_HINT,
+          field: 'cash_register_id',
+          formats: ['cash_session_close'],
+        },
+        'Todas las cajas',
+        cash_registers,
+      ),
+      this.group(
+        {
+          title: 'Despacho',
+          icon: 'truck',
+          hint: ROLL_ONLY_HINT,
+          field: 'cash_register_id',
+          formats: ['dispatch_ticket', 'dispatch_note'],
+        },
+        'Remisiones y tiquetes de despacho',
+        [],
       ),
     );
     return groups;
@@ -217,7 +241,7 @@ export class PrintRulesComponent {
       options.push({ value: MIXED, label: 'Quedó a medias: elige una impresora', disabled: true });
     }
     return {
-      key: `${field}-${scopeId ?? 'all'}-${this.attempt()}`,
+      key: `${formats[0]}-${scopeId ?? 'all'}-${this.attempt()}`,
       label,
       scopeId,
       routes,

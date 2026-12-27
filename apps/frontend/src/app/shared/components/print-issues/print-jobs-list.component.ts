@@ -3,6 +3,7 @@ import { firstValueFrom, Observable } from 'rxjs';
 
 import { extractApiErrorMessage } from '../../../core/utils/api-error-handler';
 import { STORE_TIMEZONE } from '../../services/store-timezone.token';
+import { DocumentPrintService } from '../../services/print/document-print.service';
 import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
 import { PrintJob } from '../../services/vendix-print/vendix-print.models';
@@ -92,6 +93,15 @@ const STATUS: Record<PrintJob['status'], [string, BadgeVariant]> = {
               }
               <app-button
                 size="sm"
+                variant="outline"
+                [disabled]="busy() !== null"
+                (clicked)="printInBrowser(row.job)"
+                >{{
+                  row.unconfirmed ? 'No salió, imprimir desde el navegador' : 'Imprimir desde el navegador'
+                }}</app-button
+              >
+              <app-button
+                size="sm"
                 variant="ghost"
                 [disabled]="busy() !== null"
                 (clicked)="discard(row.job)"
@@ -116,6 +126,7 @@ const STATUS: Record<PrintJob['status'], [string, BadgeVariant]> = {
 export class PrintJobsListComponent {
   private readonly api = inject(VendixPrintApiService);
   private readonly live = inject(VendixPrintLiveService);
+  private readonly documentPrint = inject(DocumentPrintService);
   private readonly toast = inject(ToastService);
   private readonly dialog = inject(DialogService);
   private readonly timezone = inject(STORE_TIMEZONE);
@@ -165,6 +176,17 @@ export class PrintJobsListComponent {
     return this.run(job, this.api.retry(job.id, Number(printerId) || undefined), (sent) =>
       this.live.announceSent(sent),
     );
+  }
+
+  /** Sale de la cola antes de abrir el cuadro: nunca por los dos lados. */
+  protected printInBrowser(job: PrintJob): Promise<void> {
+    return this.run(job, this.api.takeForBrowser(job.id), async ({ html, copies }) => {
+      void this.live.refresh();
+      await this.documentPrint.printGatewayHtml(html, copies, {
+        sandbox: true,
+        detectDialog: false,
+      });
+    });
   }
 
   protected confirmPrinted(job: PrintJob): Promise<void> {

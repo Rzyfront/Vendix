@@ -136,7 +136,15 @@ export function describeBulkPrintOutcome(
   }
 
   const jobsNote = printJobsNote(outcome);
-  const sent = `${outcome.rendered} de ${requested} órdenes enviadas al diálogo de impresión`;
+  const direct = outcome.direct ?? 0;
+  // Con Vendix Print no hay cuadro: van directo a la impresora.
+  const where =
+    direct === 0
+      ? 'al diálogo de impresión'
+      : direct === outcome.rendered
+        ? 'a la impresora'
+        : 'a imprimir';
+  const sent = `${outcome.rendered} de ${requested} órdenes enviadas ${where}`;
   const skippedCount = outcome.skipped.length;
   const failedCount =
     outcome.failedIds.length + (outcome.failedWithoutIdCount ?? 0);
@@ -353,6 +361,7 @@ export class OrdersBulkPrintService {
         : {}),
       printJobs: result.groups,
       printJobLabels: labels,
+      ...(result.direct && { direct: result.direct }),
     };
   }
 

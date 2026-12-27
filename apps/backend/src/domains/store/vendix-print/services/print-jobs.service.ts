@@ -9,14 +9,20 @@ import {
   DirectPrintFormat,
   JOB_IMAGES_FRESH_MS,
   JOB_TTL_MS,
+  LOCAL_DOCUMENT_FORMAT,
   PRINT_JOB_REASONS,
   PrintNotice,
+  ROLL_ONLY_FORMATS,
 } from '../vendix-print.constants';
-import { CreatePrintJobDto, ListPrintJobsQueryDto } from '../dto/vendix-print.dto';
+import {
+  CreateLocalPrintJobDto,
+  CreatePrintJobDto,
+  ListPrintJobsQueryDto,
+} from '../dto/vendix-print.dto';
 import { PrintAgentHubService } from './print-agent-hub.service';
 import { PrintDestination, PrintDestinationsService, PrintTarget } from './print-destinations.service';
 import { assertCanPrint, visibleJobs } from '../utils/print-access.util';
-import { finishSheet, noticesFor } from '../utils/print-sheet.util';
+import { finishSheet, isSafeLocalSheet, noticesFor } from '../utils/print-sheet.util';
 import { USABLE_PRINTER } from './print-routes.service';
 
 /** Nunca incluye el documento ni la reserva: el panel no los necesita. */
@@ -83,6 +89,7 @@ export class PrintJobsService {
     const known = new Set(existing.map((job) => job.dedupe_key));
 
     // Se arma todo antes de guardar: si una hoja falla no queda media comanda.
+    const rollOnly = (ROLL_ONLY_FORMATS as readonly string[]).includes(dto.format_type);
     const rows: Prisma.print_jobsCreateManyInput[] = [];
     for (const sheet of routed) {
       const dedupe_key = keyOf(sheet);
@@ -94,6 +101,10 @@ export class PrintJobsService {
         paper_width_mm,
         dto.notices,
       );
+      if (rollOnly && !content.content_meta.is_roll) {
+        // Plantilla en hoja carta: se imprime como hoy.
+        return { jobs: [], browser_documents: [dto.document_id] };
+      }
       rows.push({
         store_id: storeId,
         ...printer,
@@ -119,6 +130,46 @@ export class PrintJobsService {
         select: JOB_VIEW,
       }),
       browser_documents: sheets.filter((s) => !s.target).map((s) => s.document_id),
+    };
+  }
+
+  /**
+   * Manda una hoja de rollo que armó la pantalla (la pre-cuenta de un carrito no
+   * existe en el servidor). `job: null` = sin impresora: la imprime el navegador.
+   */
+  async enqueueLocal(dto: CreateLocalPrintJobDto): Promise<{ job: PrintJobView | null }> {
+    const storeId = this.requireStoreId();
+    assertCanPrint(LOCAL_DOCUMENT_FORMAT);
+    if (!isSafeLocalSheet(dto.html)) return { job: null };
+    const { target, cash_register_id } = await this.destinations.resolveLocal(dto.order_id ?? null);
+    if (!target) return { job: null };
+    const { paper_width_mm: _, copies, ...printer } = target;
+    const dedupe_key = `manual|${dto.document}|${dto.document_id}|${dto.request_id}`;
+    await this.insert([
+      {
+        store_id: storeId,
+        ...printer,
+        copies: copies ?? dto.copies,
+        format_type: LOCAL_DOCUMENT_FORMAT,
+        document_id: `${dto.document}:${dto.document_id}`,
+        cash_register_id,
+        title: dto.title,
+        dedupe_key,
+        content_html: dto.html,
+        content_meta: {
+          width_mm: dto.width_mm,
+          printable_width_mm: dto.printable_width_mm,
+          content_width_mm: dto.content_width_mm,
+          is_roll: true,
+          // No hay de dónde volver a armarla: un reintento imprime lo guardado.
+          local: true,
+        },
+        expires_at: new Date(Date.now() + JOB_TTL_MS),
+        created_by: RequestContextService.getUserId() ?? null,
+      },
+    ]);
+    return {
+      job: await this.prisma.print_jobs.findFirst({ where: { dedupe_key }, select: JOB_VIEW }),
     };
   }
 
@@ -302,7 +353,9 @@ export class PrintJobsService {
       width_mm?: number;
       items_key?: string;
       notices?: PrintNotice[];
+      local?: boolean;
     } | null;
+    if (saved?.local) return {};
     const builtFor = saved?.width_mm ?? 0;
     const isStale = Date.now() - job.created_at.getTime() > JOB_IMAGES_FRESH_MS;
     if (builtFor <= paperWidthMm && !isStale) return {};
@@ -328,6 +381,20 @@ export class PrintJobsService {
     await this.ownJob(id);
     await this.decide(id, { status: 'cancelled', claim_id: null, content_html: null });
     return this.publish(id);
+  }
+
+  /**
+   * «Imprimir desde el navegador»: primero se saca de la cola y después se entrega
+   * la hoja. Si la app ya la reclamó, no: saldría dos veces.
+   */
+  async takeForBrowser(id: number): Promise<{ html: string; copies: number }> {
+    const { content_html, copies } = await this.ownJob(id);
+    if (content_html === null) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_JOB_STATE_001);
+    }
+    await this.decide(id, { status: 'cancelled', claim_id: null, content_html: null });
+    await this.publish(id);
+    return { html: content_html, copies };
   }
 
   /** «Sí salió»: respuesta a un trabajo por verificar. */
@@ -356,6 +423,7 @@ export class PrintJobsService {
         format_type: true,
         document_id: true,
         printer_id: true,
+        copies: true,
         content_html: true,
         content_meta: true,
         created_at: true,

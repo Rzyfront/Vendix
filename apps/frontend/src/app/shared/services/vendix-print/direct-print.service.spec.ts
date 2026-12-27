@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { NEVER, defer, of, throwError } from 'rxjs';
 
-import { DirectPrintService } from './direct-print.service';
+import { DirectPrintService, LocalPrintRequest, PrintUnansweredError } from './direct-print.service';
 import { VendixPrintApiService } from './vendix-print-api.service';
 import { VendixPrintLiveService } from './vendix-print-live.service';
 import { PrintJob } from './vendix-print.models';
@@ -15,7 +15,7 @@ describe('DirectPrintService', () => {
   const job = { id: 1, copies: 1, printer: { id: 7, name: 'Cocina', agent_id: 1 } } as PrintJob;
   const TICKET = { formatType: 'pos_sale_ticket', documentId: 81, automatic: false };
   const COMANDA = { formatType: 'kitchen_ticket', documentId: 10, automatic: true };
-  let api: { send: jasmine.Spy };
+  let api: { send: jasmine.Spy; sendLocal: jasmine.Spy };
   let live: Record<'printsDirect' | 'announceSent' | 'announceMissingPrinter', jasmine.Spy>;
   let direct: DirectPrintService;
 
@@ -28,7 +28,10 @@ describe('DirectPrintService', () => {
   beforeEach(() => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date('2026-12-24T15:00:00Z'));
-    api = { send: jasmine.createSpy('send').and.returnValue(of({ jobs: [job], browser_documents: [] })) };
+    api = {
+      send: jasmine.createSpy('send').and.returnValue(of({ jobs: [job], browser_documents: [] })),
+      sendLocal: jasmine.createSpy('sendLocal').and.returnValue(of(job)),
+    };
     live = {
       printsDirect: jasmine.createSpy('printsDirect').and.resolveTo(true),
       announceSent: jasmine.createSpy('announceSent').and.resolveTo(true),
@@ -75,11 +78,80 @@ describe('DirectPrintService', () => {
     expect(live.announceSent).toHaveBeenCalledOnceWith([job], null);
   });
 
-  it('dos toques seguidos son dos copias: cada uno con su identificador', async () => {
+  it('dos toques seguidos son una sola hoja; volver a imprimir después es otra', async () => {
     await direct.send(TICKET);
     await direct.send(TICKET);
-    const [first, second] = requestIds();
-    expect(first).not.toBe(second);
+    jasmine.clock().tick(4_000);
+    await direct.send(TICKET);
+    const [first, second, later] = requestIds();
+    expect(second).toBe(first);
+    expect(later).not.toBe(first);
+  });
+
+  it('el mismo tiquete con otro rótulo es otra hoja', async () => {
+    await direct.send({ ...TICKET, notices: ['pre_bill'] });
+    await direct.send(TICKET);
+    const [preBill, paid] = requestIds();
+    expect(paid).not.toBe(preBill);
+  });
+
+  it('despacho y cierre de caja también salen directo; un formato de hoja no', async () => {
+    for (const formatType of ['dispatch_ticket', 'dispatch_note', 'cash_session_close']) {
+      expect(await direct.send({ ...TICKET, formatType })).not.toBeNull();
+    }
+    expect(await direct.send({ ...TICKET, formatType: 'quotation' })).toBeNull();
+  });
+
+  describe('hojas que arma la pantalla', () => {
+    const SHEET: LocalPrintRequest = {
+      document: 'pre_bill',
+      documentId: 'cart',
+      title: 'Ticket',
+      html: '<html><body>1 café · 10:15:02</body></html>',
+      copies: 2,
+      widthMm: 80,
+      printableWidthMm: 72,
+      contentWidthMm: 72,
+    };
+    const ids = () => api.sendLocal.calls.allArgs().map(([body]) => body.request_id);
+
+    it('va a la impresora de tickets con su papel y sus copias', async () => {
+      expect((await direct.sendLocal({ ...SHEET, orderId: 50 }))?.jobs).toEqual([job]);
+      expect(live.printsDirect).toHaveBeenCalledOnceWith('pos_sale_ticket');
+      expect(api.sendLocal).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({
+          document: 'pre_bill',
+          document_id: 'cart',
+          copies: 2,
+          width_mm: 80,
+          content_width_mm: 72,
+          order_id: 50,
+        }),
+      );
+    });
+
+    it('doble toque: una hoja aunque cambie la hora; si cambia el carrito, otra', async () => {
+      await direct.sendLocal(SHEET);
+      await direct.sendLocal({ ...SHEET, html: SHEET.html.replace('10:15:02', '10:15:03') });
+      await direct.sendLocal({ ...SHEET, html: SHEET.html.replace('1 café', '2 café') });
+      const [first, second, changed] = ids();
+      expect(second).toBe(first);
+      expect(changed).not.toBe(first);
+    });
+
+    it('sin impresora o rechazada, el navegador; sin respuesta, ninguno', async () => {
+      api.sendLocal.and.returnValue(of(null));
+      expect(await direct.sendLocal(SHEET)).toBeNull();
+      api.sendLocal.and.returnValue(http(413));
+      expect(await direct.sendLocal(SHEET)).toBeNull();
+
+      api.sendLocal.and.returnValue(http(0));
+      const sent = direct.sendLocal(SHEET);
+      const failed = expectAsync(sent).toBeRejectedWithError(PrintUnansweredError);
+      await settle();
+      jasmine.clock().tick(1_000);
+      await failed;
+    });
   });
 
   it('sin impresora para ese documento vuelve al navegador', async () => {
@@ -130,6 +202,7 @@ describe('DirectPrintService', () => {
 
     api.send.and.returnValue(of({ jobs: [job], browser_documents: [] }));
     await direct.send(TICKET);
+    jasmine.clock().tick(4_000);
     await direct.send(TICKET);
     const [first, again, later] = requestIds();
     expect(again).toBe(first);

@@ -1,0 +1,66 @@
+{
+  "private/modules/ecommerce/services/guest-order-print.service.ts": {
+    "veces": 1,
+    "motivo": "El cliente imprime su pedido en su propio equipo."
+  },
+  "private/modules/store/manufacturing/orders/components/batch-document-viewer/batch-document-viewer.component.ts": {
+    "veces": 1,
+    "motivo": "Documento de lote en hoja carta."
+  },
+  "private/modules/store/pos/components/pos-customer-modal.component.ts": {
+    "veces": 1,
+    "motivo": "Cartel con el QR de la fila."
+  },
+  "private/modules/store/pos/services/cash-session-report-print.service.ts": {
+    "veces": 1,
+    "motivo": "Respaldo si el servidor no pudo armar el cierre; el camino normal es printViaGateway."
+  },
+  "private/modules/store/pos/services/pos-ticket.service.ts": {
+    "veces": 1,
+    "motivo": "Impresión masiva: aquí solo llegan las órdenes que no tienen impresora."
+  },
+  "private/modules/store/reservations/components/service-stations/service-stations-page.component.ts": {
+    "veces": 1,
+    "motivo": "Cartel con el QR de la estación."
+  },
+  "private/modules/store/restaurant-ops/production/components/production-day-supplies/production-day-supplies.component.ts": {
+    "veces": 1,
+    "motivo": "Lista de insumos del día en hoja carta."
+  },
+  "private/modules/store/restaurant-ops/tables/components/table-qr-modal/table-qr-modal.component.ts": {
+    "veces": 1,
+    "motivo": "Cartel con el QR de la mesa."
+  },
+  "private/modules/store/restaurant-ops/tables/pages/tables-manage-page/tables-manage-page.component.ts": {
+    "veces": 1,
+    "motivo": "Carteles con los QR de las mesas."
+  },
+  "private/modules/store/restaurant-ops/tables/services/table-qr-print.service.ts": {
+    "veces": 1,
+    "motivo": "Carteles con los QR de las mesas."
+  },
+  "private/modules/store/scheduled-orders/pages/production-list-page/production-list-page.component.ts": {
+    "veces": 1,
+    "motivo": "Lista de producción en hoja carta."
+  },
+  "private/modules/store/settings/print-formats/components/print-properties-panel/paper-panel.component.ts": {
+    "veces": 1,
+    "motivo": "Prueba de papel del editor de plantillas."
+  },
+  "private/modules/store/settings/templates/print/print-template-editor.page.ts": {
+    "veces": 1,
+    "motivo": "Prueba y «Guardar como PDF» del editor de plantillas."
+  },
+  "private/modules/store/withholding-tax/services/withholding-certificate-print.service.ts": {
+    "veces": 1,
+    "motivo": "Certificado en hoja carta."
+  },
+  "shared/components/print-issues/print-jobs-list.component.ts": {
+    "veces": 1,
+    "motivo": "Es el botón «Imprimir desde el navegador»."
+  },
+  "shared/services/print/document-print.service.ts": {
+    "veces": 1,
+    "motivo": "El motor: el único punto que abre el cuadro del navegador."
+  }
+}

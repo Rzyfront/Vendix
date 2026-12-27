@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
+import { CASH_REGISTER_FORMATS, DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
 import { SavePrintRouteDto } from '../dto/vendix-print.dto';
 import { PrintRouteScope } from '../utils/print-routing.util';
 
@@ -123,10 +123,11 @@ export class PrintRoutesService {
     return { id };
   }
 
-  /** Estación solo en comandas, caja solo en ticket y factura, y de esta tienda. */
+  /** Estación solo en comandas, caja solo en lo que sale de una caja, y de esta tienda. */
   private async assertScope(dto: SavePrintRouteDto) {
-    const isKitchen = dto.format_type === KITCHEN_FORMAT;
-    const wrongScope = isKitchen ? dto.cash_register_id : dto.kds_id;
+    const wrongScope =
+      (dto.kds_id && dto.format_type !== KITCHEN_FORMAT) ||
+      (dto.cash_register_id && !CASH_REGISTER_FORMATS.includes(dto.format_type));
     const found = dto.kds_id
       ? await this.prisma.kds.findFirst({ where: { id: dto.kds_id }, select: { id: true } })
       : dto.cash_register_id

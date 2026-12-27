@@ -150,7 +150,11 @@ export class VendixPrintLiveService {
         offline.size === 1
           ? `${names} está desconectado. Saldrá solo si vuelve a conectarse en los próximos 30 minutos.`
           : `${names} están desconectados. Saldrá solo si vuelven a conectarse en los próximos 30 minutos.`,
-        'Equipo desconectado',
+        {
+          title: 'Equipo desconectado',
+          duration: 8000,
+          action: { label: 'Ver opciones', onClick: () => this.issuesOpen.set(true) },
+        },
       );
       return true;
     }
@@ -173,7 +177,7 @@ export class VendixPrintLiveService {
     this.toast.show({
       variant: 'warning',
       title: 'Una impresión no salió',
-      description: 'Puedes reintentar o usar otra impresora.',
+      description: 'Puedes reintentar, usar otra impresora o imprimir desde el navegador.',
       duration: 8000,
       action: { label: 'Resolver', onClick: () => this.issuesOpen.set(true) },
     });

@@ -6,6 +6,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsNumber,
   IsOptional,
   IsString,
   IsUUID,
@@ -20,6 +21,9 @@ import { print_job_status_enum } from '@prisma/client';
 import {
   DIRECT_PRINT_FORMATS,
   DirectPrintFormat,
+  LOCAL_DOCUMENT_MAX_CHARS,
+  LOCAL_PRINT_DOCUMENTS,
+  LocalPrintDocument,
   PRINT_NOTICES,
   PrintNotice,
 } from '../vendix-print.constants';
@@ -65,7 +69,7 @@ export class SavePrintRouteDto {
   @Min(1)
   kds_id?: number;
 
-  /** Caja (solo ticket y factura POS). */
+  /** Caja (ticket, factura POS y cierre de caja). */
   @IsOptional()
   @IsInt()
   @Min(1)
@@ -122,6 +126,58 @@ export class CreatePrintJobDto {
   @ArrayUnique()
   @IsIn(PRINT_NOTICES, { each: true })
   notices?: PrintNotice[];
+}
+
+/** Una hoja de rollo ya armada por la pantalla, con las medidas de su papel. */
+export class CreateLocalPrintJobDto {
+  @IsIn(LOCAL_PRINT_DOCUMENTS)
+  document!: LocalPrintDocument;
+
+  /** Qué se imprime dentro de ese tipo: solo identifica, no se busca. */
+  @IsString()
+  @MaxLength(60)
+  @Matches(/^[\w:.-]+$/)
+  document_id!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(160)
+  title!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(LOCAL_DOCUMENT_MAX_CHARS)
+  html!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(10)
+  copies!: number;
+
+  @IsNumber()
+  @Min(40)
+  @Max(120)
+  width_mm!: number;
+
+  @IsNumber()
+  @Min(30)
+  @Max(120)
+  printable_width_mm!: number;
+
+  @IsNumber()
+  @Min(30)
+  @Max(120)
+  content_width_mm!: number;
+
+  /** Uno por pulsación: un reenvío no la repite. */
+  @IsUUID()
+  request_id!: string;
+
+  /** Orden de la que sale, para deducir la caja que la cobró. */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  order_id?: number;
 }
 
 export class RetryPrintJobDto {

@@ -1,6 +1,7 @@
 import { Injectable, inject } from '@angular/core';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { DocumentPrintService } from '../../../../../shared/services/print';
+import { PrintUnansweredError } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
 import { formatStoreDateTime } from '../../../../../shared/utils/date.util';
@@ -60,7 +61,7 @@ export class CashSessionReportPrintService {
   /**
    * Imprime por el Print Gateway (formato configurable `cash_session_close`).
    * Si el gateway no está disponible o falla (resuelve null), cae al render
-   * local. Si ambos fallan, el error del render local se propaga y el caller
+   * local. Si Vendix Print no contestó no: el papel pudo salir y saldría dos veces. Si ambos fallan, el error del render local se propaga y el caller
    * muestra el toast.
    */
   async print(report: CashSessionCloseReport): Promise<void> {
@@ -84,9 +85,11 @@ export class CashSessionReportPrintService {
         documentId: sessionId,
         title: `Cierre de caja #${sessionId}`,
         trigger: 'explicit',
+        throwIfUnanswered: true,
       });
       return result !== null;
-    } catch {
+    } catch (error) {
+      if (error instanceof PrintUnansweredError) throw error;
       return false;
     }
   }

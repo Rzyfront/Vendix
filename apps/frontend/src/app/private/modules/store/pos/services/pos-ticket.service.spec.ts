@@ -168,6 +168,9 @@ describe('PosTicketService — gateway batch copies', () => {
       printGatewayHtml: jasmine.createSpy('printGatewayHtml').and.returnValue(Promise.resolve()),
       print: jasmine.createSpy('print').and.returnValue(Promise.resolve({ copies: 1 })),
       resolveAndPrint: jasmine.createSpy('resolveAndPrint'),
+      // Una tienda sin Vendix Print: todo va al diálogo.
+      sendOneOfBatch: jasmine.createSpy('sendOneOfBatch').and.resolveTo(null),
+      announceDirect: jasmine.createSpy('announceDirect').and.resolveTo(false),
     };
     const gatewayClient = {
       resolveDocument: jasmine.createSpy('resolveDocument').and.callFake(
@@ -220,6 +223,28 @@ describe('PosTicketService — gateway batch copies', () => {
     expect(Array.from(assembled.matchAll(/<p>([AB])<\/p>/g), (match) => match[1]))
       .toEqual(['A', 'A', 'B', 'B', 'B']);
     expect(documentPrint.print).not.toHaveBeenCalled();
+  });
+
+  it('con Vendix Print cada orden va directo y solo el resto abre el diálogo', async () => {
+    const { service, documentPrint, gatewayClient } = createBatchService({
+      11: {}, 22: { format_type: 'pos_electronic_invoice' }, 33: {},
+    });
+    documentPrint.sendOneOfBatch.and.callFake((format: string, id: number) =>
+      Promise.resolve(
+        format === 'pos_sale_ticket'
+          ? { jobs: [{ id, copies: 2 }], browserDocuments: [], announced: false }
+          : null,
+      ),
+    );
+    const result = await service.printTicketsBatch(
+      [11, 22, 33].map((id) => ({ id: `${id}`, orderId: id }) as TicketData),
+    );
+    expect(result).toEqual(jasmine.objectContaining({
+      rendered: 3, direct: 2, pages: 5, groups: 1, failedOrderIds: [],
+    }));
+    expect(gatewayClient.renderDocument).toHaveBeenCalledTimes(1);
+    expect(documentPrint.printGatewayHtml).toHaveBeenCalledTimes(1);
+    expect(documentPrint.announceDirect).toHaveBeenCalledTimes(1);
   });
 
   it('normalizes missing/zero copy metadata to one copy', async () => {

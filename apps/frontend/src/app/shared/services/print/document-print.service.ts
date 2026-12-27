@@ -16,9 +16,11 @@ import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
 import {
   DirectPrintRequest,
+  DirectPrintResult,
   DirectPrintService,
+  LocalPrintRequest,
 } from '../vendix-print/direct-print.service';
-import { PrintJob, PrintNotice } from '../vendix-print/vendix-print.models';
+import { LocalPrintDocument, PrintJob, PrintNotice } from '../vendix-print/vendix-print.models';
 import {
   PrintGeometryMargins,
   resolvePrintGeometry,
@@ -188,6 +190,19 @@ export interface PrintRequest {
    * iframe they always had (QUI-1199 r9 H7).
    */
   sandbox?: boolean;
+  /**
+   * Vendix Print: which sheet this is. On roll paper it goes to the store's ticket
+   * printer when there is one. Without it the job always opens the browser dialog,
+   * and `apps/frontend/scripts/print-buttons.test.cjs` asks why.
+   */
+  direct?: DirectSheet;
+}
+
+/** Identifies a locally composed sheet for Vendix Print. */
+export interface DirectSheet {
+  document: LocalPrintDocument;
+  documentId: number | string;
+  orderId?: number;
 }
 
 export interface PrintResult {
@@ -509,6 +524,22 @@ export class DocumentPrintService {
       return { documents: 0, pages: 0, copies: 0, format: config.format };
     }
 
+    if (request.direct && config.isRoll) {
+      const sent = await this.sendSheet({
+        ...request.direct,
+        title: request.title || 'Documento',
+        html: this.buildDocumentHtml(config, this.composeBlocks(bodies, 1), {
+          title: request.title,
+          styles: request.styles,
+        }),
+        copies,
+        widthMm: config.paperWidthMm,
+        printableWidthMm: config.printableWidthMm,
+        contentWidthMm: config.contentWidthMm,
+      });
+      if (sent) return { ...sent, documents: bodies.length, format: config.format };
+    }
+
     const documentHtml = this.buildDocumentHtml(
       config,
       this.composeBlocks(bodies, copies),
@@ -542,6 +573,11 @@ export class DocumentPrintService {
     timeoutMs?: number;
     /** Vendix Print: no confirmation notice when everything goes well. */
     quiet?: boolean;
+    /**
+     * Rejects with `PrintUnansweredError` instead of returning `null` when Vendix
+     * Print did not answer. For callers that print another way on `null`.
+     */
+    throwIfUnanswered?: boolean;
   }): Promise<PrintResult | null> {
     if (
       params.trigger === 'automatic' &&
@@ -569,12 +605,14 @@ export class DocumentPrintService {
           formatType: params.formatType,
           documentIds: direct.browserDocuments,
           timeoutMs: params.timeoutMs,
+          browserOnly: true,
         });
         return rest && !rest.failedIds.length ? direct.result : null;
       }
     } catch (err) {
       // Nobody answered: the sheet may be queued already, so the browser must
       // not print it too. The caller reports it as a failed print.
+      if (params.throwIfUnanswered) throw err;
       console.error(`[DocumentPrintService] Vendix Print sin respuesta (${params.formatType}):`, err);
       return null;
     }
@@ -625,7 +663,8 @@ export class DocumentPrintService {
   }
 
   /**
-   * Prints several documents of ONE gateway format in a single print dialog.
+   * Prints several documents of ONE gateway format: in order through Vendix Print
+   * when that format has a printer; whatever does not, in a single print dialog.
    *
    * Each document is rendered by the Print Gateway with the merchant's
    * configured format (same `/render` call as `printViaGateway`), in series.
@@ -642,13 +681,19 @@ export class DocumentPrintService {
     documentIds: readonly (number | string)[];
     title?: string;
     timeoutMs?: number;
+    /** Skips Vendix Print: it already said these have no printer. */
+    browserOnly?: boolean;
   }): Promise<{ printedIds: (number | string)[]; failedIds: (number | string)[] } | null> {
-    const printedIds: (number | string)[] = [];
-    const failedIds: (number | string)[] = [];
+    const direct = params.browserOnly
+      ? { printedIds: [], failedIds: [], rest: params.documentIds }
+      : await this.sendBatchDirect(params.formatType, params.documentIds);
+    const printedIds: (number | string)[] = [...direct.printedIds];
+    const failedIds: (number | string)[] = [...direct.failedIds];
+    if (!direct.rest.length) return { printedIds, failedIds };
     const blocks: string[] = [];
     let shell: string | null = null;
 
-    for (const documentId of params.documentIds) {
+    for (const documentId of direct.rest) {
       try {
         const response = await firstValueFrom(
           this.gatewayClient
@@ -666,7 +711,7 @@ export class DocumentPrintService {
         for (let copy = 0; copy < copies; copy++) blocks.push(parts.content);
         printedIds.push(documentId);
       } catch (err) {
-        if (this.isForbiddenError(err)) return null;
+        if (this.isForbiddenError(err) && !direct.printedIds.length) return null;
         console.warn(
           `[DocumentPrintService] Print Gateway no renderizó ${params.formatType} #${documentId}:`,
           err,
@@ -676,7 +721,7 @@ export class DocumentPrintService {
     }
 
     if (!shell || blocks.length === 0) {
-      return { printedIds: [], failedIds };
+      return { printedIds: direct.printedIds, failedIds };
     }
 
     const parts = this.splitGatewayBody(shell)!;
@@ -690,6 +735,47 @@ export class DocumentPrintService {
       detectDialog: false,
     });
     return { printedIds, failedIds };
+  }
+
+  /**
+   * Sends a batch to Vendix Print one by one, in the requested order, and says it
+   * once at the end. The first document without a printer sends the rest to the
+   * browser: they share format and template.
+   */
+  private async sendBatchDirect(
+    formatType: PrintFormatType,
+    documentIds: readonly (number | string)[],
+  ): Promise<{
+    printedIds: (number | string)[];
+    failedIds: (number | string)[];
+    rest: (number | string)[];
+  }> {
+    const printedIds: (number | string)[] = [];
+    const failedIds: (number | string)[] = [];
+    const jobs: PrintJob[] = [];
+    let rest: (number | string)[] = [];
+    for (const [index, documentId] of documentIds.entries()) {
+      try {
+        const sent = await this.directPrint.send({
+          formatType,
+          documentId,
+          automatic: false,
+          silent: true,
+        });
+        if (!sent) {
+          rest = documentIds.slice(index);
+          break;
+        }
+        jobs.push(...sent.jobs);
+        printedIds.push(documentId);
+      } catch (err) {
+        // Nobody answered: it may be queued already, so the browser must not print it.
+        console.error(`[DocumentPrintService] Vendix Print sin respuesta (${formatType}):`, err);
+        failedIds.push(documentId);
+      }
+    }
+    if (jobs.length) await this.directPrint.announce(jobs, null);
+    return { printedIds, failedIds, rest };
   }
 
   /** Splits a gateway HTML document into its `<body>` tag pair and content. */
@@ -856,6 +942,31 @@ export class DocumentPrintService {
     };
   }
 
+  /** Vendix Print, for a sheet composed by the screen. `null` = browser. */
+  private async sendSheet(request: LocalPrintRequest): Promise<Omit<PrintResult, 'format'> | null> {
+    const copies = this.normalizeGatewayCopies(request.copies);
+    const sent = await this.directPrint.sendLocal({ ...request, copies });
+    if (!sent) return null;
+    const [job] = sent.jobs;
+    return { documents: 1, pages: job.copies, copies: job.copies, announced: sent.announced };
+  }
+
+  /**
+   * One document of a batch the caller assembles itself (bulk orders): silent, the
+   * caller announces the whole batch with `announceDirect`. `null` = browser.
+   */
+  sendOneOfBatch(
+    formatType: PrintFormatType,
+    documentId: number | string,
+  ): Promise<DirectPrintResult | null> {
+    return this.directPrint.send({ formatType, documentId, automatic: false, silent: true });
+  }
+
+  /** Warns if a computer of the batch is offline; silent when everything is fine. */
+  announceDirect(jobs: PrintJob[]): Promise<boolean> {
+    return this.directPrint.announce(jobs, null);
+  }
+
   private isForbiddenError(error: unknown): boolean {
     if (!error || typeof error !== 'object') return false;
     const candidate = error as { status?: unknown; error?: { status?: unknown } };
@@ -887,9 +998,34 @@ export class DocumentPrintService {
   async printGatewayHtml(
     documentHtml: string,
     copies = 1,
-    options: { detectDialog?: boolean; sandbox?: boolean } = {},
+    options: {
+      detectDialog?: boolean;
+      sandbox?: boolean;
+      /** Vendix Print: which sheet this is and the paper the server composed it for. */
+      direct?: DirectSheet & {
+        title: string;
+        geometry?: {
+          paper_width_mm: number;
+          printable_width_mm: number;
+          content_width_mm: number;
+          is_roll: boolean;
+        };
+      };
+    } = {},
   ): Promise<void> {
     const normalizedCopies = this.normalizeGatewayCopies(copies);
+    if (options.direct?.geometry?.is_roll) {
+      const { geometry, ...sheet } = options.direct;
+      const sent = await this.sendSheet({
+        ...sheet,
+        html: this.withGatewayPrintGuard(documentHtml),
+        copies: normalizedCopies,
+        widthMm: geometry.paper_width_mm,
+        printableWidthMm: geometry.printable_width_mm,
+        contentWidthMm: geometry.content_width_mm,
+      });
+      if (sent) return;
+    }
     const prepared = this.prepareGatewayHtml(documentHtml, normalizedCopies);
     // `detectDialog: false`: a print launched from the template
     // editor (test print, «Guardar como PDF») is not a cashier's reading of how

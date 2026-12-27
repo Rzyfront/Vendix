@@ -247,6 +247,7 @@ export class DispatchTicketPrintService {
           title: `Despacho #${data.orderNumber}`,
           trigger,
           fallbackRequest,
+          throwIfUnanswered: true,
         });
 
         this.logPrintOutcome(data, trigger, result);

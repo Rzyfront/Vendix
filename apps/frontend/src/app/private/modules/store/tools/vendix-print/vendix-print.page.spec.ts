@@ -53,6 +53,8 @@ const route = (over: Partial<PrintRoute>): PrintRoute => ({
   ...over,
 });
 
+
+const DESPACHO = 'Remisiones y tiquetes de despacho';
 describe('VendixPrintPage', () => {
   let fixture: ComponentFixture<VendixPrintPage>;
   let api: jasmine.SpyObj<VendixPrintApiService>;
@@ -283,9 +285,9 @@ describe('VendixPrintPage', () => {
     expect(api.jobs).not.toHaveBeenCalled();
   });
 
-  it('una tienda de una caja y sin cocina ve una sola regla', async () => {
+  it('una tienda de una caja y sin cocina ve una regla por documento', async () => {
     await openRules({ stations: [], cash_registers: [{ id: 3, name: 'Caja 1' }] });
-    expect(rows().map((r) => r.label)).toEqual(['Todas las cajas']);
+    expect(rows().map((r) => r.label)).toEqual(['Todas las cajas', 'Todas las cajas', DESPACHO]);
     expect(row('Todas las cajas').selectors.length).toBe(1);
   });
 
@@ -322,6 +324,8 @@ describe('VendixPrintPage', () => {
       'Parrilla',
       'Barra',
       'Todas las cajas',
+      'Todas las cajas',
+      DESPACHO,
     ]);
     row('Barra').selectors[1].valueChange.emit(2);
     await settle();
@@ -331,6 +335,26 @@ describe('VendixPrintPage', () => {
       kds_id: 2,
       copies: 2,
     });
+  });
+
+  it('el despacho se asigna una vez y guarda el tiquete y la remisión', async () => {
+    await openRules({ stations: [], cash_registers: [] });
+    row(DESPACHO).selectors[0].valueChange.emit(7);
+    await settle();
+    expect(api.saveRoute.calls.allArgs().map(([r]) => r)).toEqual([
+      { format_type: 'dispatch_ticket', printer_id: 7 },
+      { format_type: 'dispatch_note', printer_id: 7 },
+    ]);
+  });
+
+  it('con todas las comandas en una impresora, el área sin asignar dice que usa esa', async () => {
+    await openRules(
+      { stations: [{ id: 1, name: 'Parrilla' }, { id: 2, name: 'Barra' }], cash_registers: [] },
+      [route({ id: 9, format_type: 'kitchen_ticket', kds_id: 2, kds_name: 'Barra' })],
+    );
+    const none = (label: string) => row(label).selectors[0].options()[0].label;
+    expect(none('Parrilla')).toBe('La misma de las demás áreas');
+    expect(none('Barra')).toContain('Sin impresora');
   });
 
   it('quitar la impresora borra las dos reglas y vuelve a como hoy', async () => {

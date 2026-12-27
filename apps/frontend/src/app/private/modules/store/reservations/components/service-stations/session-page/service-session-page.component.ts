@@ -1426,15 +1426,17 @@ export class ServiceSessionPageComponent {
       this.toast.info('La atención aún no tiene consumos para la precuenta.');
       return;
     }
-    void this.preCuentaPrint.printPreCuentaDoc(
-      buildSessionPreBill({
-        order,
-        rental: current.rental,
-        charge: current.charge,
-        customerName: this.customerName(),
-        fallbackDue: this.accountDue(),
-      }),
-    );
+    this.preCuentaPrint
+      .printPreCuentaDoc(
+        buildSessionPreBill({
+          order,
+          rental: current.rental,
+          charge: current.charge,
+          customerName: this.customerName(),
+          fallbackDue: this.accountDue(),
+        }),
+      )
+      .catch(() => this.toast.error('No se pudo imprimir la precuenta.'));
   }
 
   onPaymentSubmitted(submit: PaymentSubmit): void {

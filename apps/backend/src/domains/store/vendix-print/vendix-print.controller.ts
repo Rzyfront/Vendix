@@ -19,6 +19,7 @@ import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
 import {
+  CreateLocalPrintJobDto,
   CreatePrintJobDto,
   ListPrintJobsQueryDto,
   PrintTestDto,
@@ -31,7 +32,7 @@ import { PrintAgentHubService } from './services/print-agent-hub.service';
 import { PrintAgentsService } from './services/print-agents.service';
 import { PrintJobsService } from './services/print-jobs.service';
 import { PrintRoutesService } from './services/print-routes.service';
-import { canPrintPosDocuments, isPosFormat } from './utils/print-access.util';
+import { canPrintPosDocuments, needsPosAccess } from './utils/print-access.util';
 import { VENDIX_PRINT_PERMISSIONS } from './vendix-print.constants';
 
 /**
@@ -154,7 +155,7 @@ export class VendixPrintController {
     return this.hub.panelStream(
       storeId,
       (event) =>
-        event.type !== 'print_job.updated' || seesPos || !isPosFormat(event.data.format_type),
+        event.type !== 'print_job.updated' || seesPos || !needsPosAccess(event.data.format_type),
     );
   }
 
@@ -170,6 +171,22 @@ export class VendixPrintController {
   @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
   async createJob(@Body() dto: CreatePrintJobDto) {
     return this.responseService.success(await this.jobs.enqueue(dto));
+  }
+
+  /** Hojas que arma la pantalla: pre-cuenta del carrito, cuenta dividida, plan separé… */
+  @Post('documents')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async createLocalJob(@Body() dto: CreateLocalPrintJobDto) {
+    return this.responseService.success(await this.jobs.enqueueLocal(dto));
+  }
+
+  /** «Imprimir desde el navegador»: la saca de la cola y devuelve la hoja. */
+  @Post('jobs/:id/browser')
+  @HttpCode(200)
+  @Permissions(VENDIX_PRINT_PERMISSIONS.PRINT)
+  async printInBrowser(@Param('id', ParseIntPipe) id: number) {
+    return this.responseService.success(await this.jobs.takeForBrowser(id));
   }
 
   @Post('jobs/:id/retry')

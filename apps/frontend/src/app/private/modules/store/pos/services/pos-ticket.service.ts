@@ -17,6 +17,7 @@ import {
 } from '../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
+import type { PrintJob } from '../../../../../shared/services/vendix-print/vendix-print.models';
 import { normalizeFiscalResponsibilityCode } from '../../../../../shared/constants/fiscal-responsibilities.constants';
 import { POS_DATE_TIME_FORMAT } from '../utils/pos-date-time.util';
 
@@ -102,6 +103,8 @@ export interface TicketBatchPrintResult {
    * NO garantiza papel: solo que el documento se le presentó.
    */
   rendered: number;
+  /** De `rendered`, cuántos salieron directo por Vendix Print, sin diálogo. */
+  direct?: number;
   /** Hojas resultantes (suma de copias de los documentos enviados al diálogo). */
   pages: number;
   /** Documentos (diálogos) abiertos. */
@@ -569,7 +572,7 @@ export class PosTicketService {
       printer,
       this.resolveSessionStore(),
     );
-    await this.printHTML(body, printer.copies);
+    await this.printPreBillHtml(body, printer.copies);
   }
 
   /**
@@ -1262,6 +1265,9 @@ export class PosTicketService {
    * sequentially. Usually 1 group; 2 when the selection mixes electronic
    * invoices and POS tickets.
    *
+   * Vendix Print: each order whose format has a printer goes straight to it, in
+   * the requested order (`direct` in the result); only the rest is grouped here.
+   *
    * A group that fails to print does not abort the rest: its orders go to
    * `failedOrderIds`. Only when nothing at all reaches the printer does this
    * reject, with a {@link TicketBatchPrintError}.
@@ -1346,6 +1352,8 @@ export class PosTicketService {
       error?: string;
     }> = [];
 
+    const directJobs: PrintJob[] = [];
+    let direct = 0;
     let done = 0;
     for (const ticket of tickets) {
       throwIfCancelled();
@@ -1371,6 +1379,18 @@ export class PosTicketService {
         const resolved = await firstValueFrom(
           this.gatewayClient.resolveDocument('pos_order', candidateDocId, 'html'),
         );
+        throwIfCancelled();
+        const sent = await this.documentPrint.sendOneOfBatch(
+          resolved.format_type,
+          resolved.document_id,
+        );
+        if (sent) {
+          directJobs.push(...sent.jobs);
+          direct++;
+          done++;
+          reportProgress(done, total);
+          continue;
+        }
         const rendered = await firstValueFrom(
           this.gatewayClient.renderDocument(
             resolved.format_type,
@@ -1399,6 +1419,7 @@ export class PosTicketService {
           body: shell.body,
         });
       } catch (err) {
+        if (err instanceof TicketBatchPrintCancelledError) throw err;
         results.push({
           orderId: candidateDocId,
           html: null,
@@ -1415,6 +1436,8 @@ export class PosTicketService {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
     }
+
+    if (directJobs.length) await this.documentPrint.announceDirect(directJobs);
 
     // Type guard explícito para conservar un HTML completo y metadatos válidos.
     type ResultWithHtml = (typeof results)[number] & {
@@ -1434,7 +1457,7 @@ export class PosTicketService {
       (f) => `doc ${f.orderId ?? '?'}: ${f.error}`,
     );
 
-    if (succeeded.length === 0) {
+    if (succeeded.length === 0 && direct === 0) {
       // Ninguno resolvió: nada que imprimir. El mensaje es para el operador; el
       // detalle técnico (errores HTTP, HTML incompleto…) queda en `detail`.
       throw new TicketBatchPrintError(
@@ -1459,8 +1482,8 @@ export class PosTicketService {
     }
 
     const separator = '<div style="break-after: page; page-break-after: always;"></div>';
-    let rendered = 0;
-    let pages = 0;
+    let rendered = direct;
+    let pages = directJobs.reduce((sum, job) => sum + job.copies, 0);
     const groupFormats: PrintFormatType[] = [];
     let groupFailures = 0;
 
@@ -1503,7 +1526,7 @@ export class PosTicketService {
 
     if (failureDetails.length > 0) {
       console.warn(
-        `printTicketsBatch: ${failed.length + (succeeded.length - rendered)} tiquete(s) no se imprimieron — ${failureDetails.join('; ')}`,
+        `printTicketsBatch: ${failed.length + (succeeded.length + direct - rendered)} tiquete(s) no se imprimieron — ${failureDetails.join('; ')}`,
       );
     }
 
@@ -1541,6 +1564,7 @@ export class PosTicketService {
       groupFormats,
       failedOrderIds,
       failedWithoutIdCount,
+      ...(direct > 0 && { direct }),
       ...(failureParts.length ? { failureMessage: failureParts.join(' ') } : {}),
     };
   }
@@ -1555,13 +1579,14 @@ export class PosTicketService {
     return { head, body };
   }
 
-  private async printHTML(html: string, copies?: number): Promise<void> {
+  private async printPreBillHtml(html: string, copies?: number): Promise<void> {
     await this.documentPrint.print({
       document: 'pos_ticket',
       body: html,
       title: 'Ticket',
       styles: TICKET_PRINT_STYLES,
       overrides: { copies },
+      direct: { document: 'pre_bill', documentId: 'cart' },
     });
   }
 

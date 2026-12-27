@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 
 import { STORE_TIMEZONE } from '../../services/store-timezone.token';
+import { DocumentPrintService } from '../../services/print/document-print.service';
 import { VendixPrintApiService } from '../../services/vendix-print/vendix-print-api.service';
 import { VendixPrintLiveService } from '../../services/vendix-print/vendix-print-live.service';
 import { PrintJob, PrintSummary } from '../../services/vendix-print/vendix-print.models';
@@ -38,6 +39,7 @@ describe('Avisos de falla de Vendix Print', () => {
   let api: jasmine.SpyObj<VendixPrintApiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let announceSent: jasmine.Spy;
+  let printGatewayHtml: jasmine.Spy;
 
   /** Las consultas van en promesas que la estabilidad de Angular no espera. */
   const settle = async () => {
@@ -72,7 +74,10 @@ describe('Avisos de falla de Vendix Print', () => {
       'retry',
       'cancel',
       'confirmPrinted',
+      'takeForBrowser',
     ]);
+    api.takeForBrowser.and.returnValue(of({ html: '<html></html>', copies: 2 }));
+    printGatewayHtml = jasmine.createSpy().and.resolveTo();
     api.retry.and.returnValue(of(job({ status: 'pending' })));
     api.cancel.and.returnValue(of(job({ status: 'cancelled' })));
     api.confirmPrinted.and.returnValue(of(job({ status: 'printed' })));
@@ -97,6 +102,7 @@ describe('Avisos de falla de Vendix Print', () => {
             announceSent,
           },
         },
+        { provide: DocumentPrintService, useValue: { printGatewayHtml } },
         { provide: ToastService, useValue: toast },
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
         { provide: STORE_TIMEZONE, useValue: () => 'America/Bogota' },
@@ -126,6 +132,26 @@ describe('Avisos de falla de Vendix Print', () => {
     await settle();
     expect(api.retry).toHaveBeenCalledOnceWith(1, undefined);
     expect(announceSent).toHaveBeenCalled();
+  });
+
+  it('«Imprimir desde el navegador» la saca de la cola y la imprime aquí', async () => {
+    await show([job({})]);
+    button('Imprimir desde el navegador')!.click();
+    await settle();
+    expect(api.takeForBrowser).toHaveBeenCalledOnceWith(1);
+    expect(printGatewayHtml).toHaveBeenCalledOnceWith('<html></html>', 2, {
+      sandbox: true,
+      detectDialog: false,
+    });
+  });
+
+  it('si ya empezó a salir por la impresora, el navegador no la imprime', async () => {
+    await show([job({})]);
+    api.takeForBrowser.and.returnValue(throwError(() => new Error('409')));
+    button('Imprimir desde el navegador')!.click();
+    await settle();
+    expect(printGatewayHtml).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalled();
   });
 
   it('una impresión sin confirmar pide mirar la impresora antes de repetir', async () => {

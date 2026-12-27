@@ -283,6 +283,101 @@ describe('Vendix Print — reglas de destino', () => {
     });
   });
 
+  describe('despacho y cierre de caja', () => {
+    const request_id = '7b1f3c1e-6a53-4c0e-9a51-0f4d1a3f6f10';
+    const print = (format_type: string, document_id: string) =>
+      send({ format_type, document_id, trigger: 'manual', request_id });
+
+    it('el tiquete de despacho y la remisión salen por la impresora de despacho', async () => {
+      t.route(STORE, 'dispatch_ticket', barra);
+      t.route(STORE, 'dispatch_note', barra);
+      t.db.add('dispatch_notes', { id: 80, store_id: STORE, dispatch_number: 'REM-8' });
+      await print('dispatch_ticket', '50');
+      await print('dispatch_note', '80');
+      expect(sent()).toEqual([['50', 'Barra'], ['80', 'Barra']]);
+      expect(t.db.rows('print_jobs').map((j) => j.title)).toEqual(['Despacho ORD-50', 'Remisión REM-8']);
+    });
+
+    it('el cierre sale en la impresora de su propia caja', async () => {
+      t.route(STORE, 'cash_session_close', caja, { cash_register_id: 31 });
+      t.route(STORE, 'cash_session_close', barra, { cash_register_id: 32 });
+      t.db.add('cash_register_sessions', { id: 90, store_id: STORE, cash_register_id: 32, status: 'closed' });
+      await print('cash_session_close', '90');
+      expect(sent()).toEqual([['90', 'Barra']]);
+    });
+
+    it('con la plantilla en hoja carta sigue en el navegador', async () => {
+      const real = t.render.getMockImplementation()!;
+      t.render.mockImplementation(async (...args) => ({ ...(await real(...args)), is_roll: false }));
+      t.route(STORE, 'dispatch_ticket', barra);
+      expect(await print('dispatch_ticket', '50')).toEqual(TODAY('50'));
+      expect(t.db.rows('print_jobs')).toEqual([]);
+    });
+  });
+
+  describe('hojas que arma la pantalla', () => {
+    const local = (over: any = {}, userId?: number) =>
+      inStore(
+        STORE,
+        () =>
+          t.jobs.enqueueLocal({
+            document: 'pre_bill', document_id: 'cart', title: 'Pre-cuenta', html: '<html><body>1 café</body></html>',
+            copies: 2, width_mm: 80, printable_width_mm: 72, content_width_mm: 72,
+            request_id: '7b1f3c1e-6a53-4c0e-9a51-0f4d1a3f6f10', ...over,
+          }),
+        userId,
+      );
+
+    it('sin impresora de tickets la imprime el navegador, como hoy', async () => {
+      t.route(STORE, 'kitchen_ticket', cocina);
+      expect(await local()).toEqual({ job: null });
+      expect(t.db.rows('print_jobs')).toEqual([]);
+    });
+
+    it('sale una sola vez por la impresora de tickets, con sus copias y su papel', async () => {
+      t.route(STORE, 'pos_sale_ticket', caja);
+      const [first, again] = [await local(), await local()];
+      expect(again.job!.id).toBe(first.job!.id);
+      expect(first.job).toMatchObject({ copies: 2, title: 'Pre-cuenta' });
+      expect(t.db.rows('print_jobs')).toHaveLength(1);
+      expect(t.db.rows('print_jobs')[0].content_meta).toMatchObject({ width_mm: 80, is_roll: true });
+    });
+
+    it('una cuenta dividida sale en la caja que cobró la orden', async () => {
+      t.route(STORE, 'pos_sale_ticket', caja, { cash_register_id: 31 });
+      t.route(STORE, 'pos_sale_ticket', barra, { cash_register_id: 32 });
+      t.db.add('cash_register_movements', {
+        store_id: STORE, order_id: 50, type: 'sale', session: { cash_register_id: 32 },
+      });
+      await local({ document: 'split_ticket', document_id: '4', order_id: 50 });
+      expect(sent()).toEqual([['split_ticket:4', 'Barra']]);
+    });
+
+    it('no guarda una hoja con código', async () => {
+      t.route(STORE, 'pos_sale_ticket', caja);
+      expect(await local({ html: '<body><script>1</script></body>' })).toEqual({ job: null });
+      expect((await local({ html: '<body>Profile: Ana</body>' })).job).not.toBeNull();
+    });
+
+    it('«Imprimir desde el navegador» la saca de la cola y nunca sale dos veces', async () => {
+      t.route(STORE, 'pos_sale_ticket', caja);
+      const { job } = await local();
+      const take = () => inStore(STORE, () => t.jobs.takeForBrowser(job!.id));
+      expect(await take()).toEqual({ html: '<html><body>1 café</body></html>', copies: 2 });
+      expect(await inStore(STORE, () => t.agentJobs.claim(caja.agent_id))).toEqual([]);
+      await expect(take()).rejects.toMatchObject({ errorCode: 'VENDIX_PRINT_JOB_STATE_001' });
+    });
+
+    it('si la app ya la está imprimiendo, no se entrega al navegador', async () => {
+      t.route(STORE, 'pos_sale_ticket', caja);
+      const { job } = await local();
+      await inStore(STORE, () => t.agentJobs.claim(caja.agent_id));
+      await expect(inStore(STORE, () => t.jobs.takeForBrowser(job!.id))).rejects.toMatchObject({
+        errorCode: 'VENDIX_PRINT_JOB_STATE_001',
+      });
+    });
+  });
+
   describe('guardar reglas', () => {
     const save = (dto: any) => inStore(STORE, () => t.routes.save(dto));
     const invalid = { errorCode: 'VENDIX_PRINT_ROUTE_INVALID_001' };
