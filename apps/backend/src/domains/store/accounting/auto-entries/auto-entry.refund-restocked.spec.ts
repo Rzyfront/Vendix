@@ -14,11 +14,15 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
     restocked_at: new Date('2026-12-01T02:00:00.000Z'),
   };
 
-  function build(books: { entry?: object | null; pending?: object | null; plan?: boolean } = {}) {
+  function build(
+    books: { entry?: object | null; pending?: object | null; plan?: boolean; replacements?: object[] } = {},
+  ) {
     const service = Object.create(AutoEntryService.prototype);
     const db = {
       dispatch_notes: { findMany: jest.fn().mockResolvedValue([{ id: 70 }]) },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      refund_items: { findMany: jest.fn().mockResolvedValue([{ order_item_id: 801 }]) },
+      order_return_decisions: { findMany: jest.fn().mockResolvedValue(books.replacements ?? []) },
       accounting_entries: {
         findFirst: jest.fn().mockResolvedValue(books.entry === undefined ? { id: 1 } : books.entry),
       },
@@ -105,6 +109,60 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
     expect(service.entry_failure_service.recordSkip).toHaveBeenCalledWith(
       expect.objectContaining({ cause: 'SKIPPED_SALE_COST_NOT_BOOKED', source_id: 31 }),
     );
+  });
+
+  describe('la venta no tiene asiento de costo, pero su reposición sí', () => {
+    /** En los libros, o en la bandeja, solo está la reposición 55. */
+    const onlyReplacement = (table: 'accounting_entries' | 'accounting_entry_failures') => {
+      const built = build({ entry: null, replacements: [{ id: 55, replacement_cost: '3000.0000' }] });
+      built.db[table].findFirst.mockImplementation(async ({ where }: any) =>
+        where.OR.some((s: any) => s.source_type === 'return_decision.delivered' && s.source_id === 55)
+          ? { id: 9 }
+          : null,
+      );
+      return built;
+    };
+
+    it.each(['accounting_entries', 'accounting_entry_failures'] as const)(
+      'devuelve el costo de la reposición (%s)',
+      async (table) => {
+        const { service, db } = onlyReplacement(table);
+        expect(await service.onRefundRestocked(EVENT)).toMatchObject({
+          source_type: 'refund.restocked',
+          lines: [{ debit: 3000, credit: 0 }, { debit: 0, credit: 3000 }],
+        });
+        expect(service.entry_failure_service.recordSkip).not.toHaveBeenCalled();
+        // Solo cuentan las reposiciones de las líneas que volvieron a la bodega.
+        expect(db.refund_items.findMany.mock.calls[0][0].where).toEqual({
+          refund_id: 31, inventory_action: 'restock',
+        });
+        expect(db.order_return_decisions.findMany.mock.calls[0][0].where).toMatchObject({
+          order_id: 8, order_item_id: { in: [801] }, replacement_status: 'delivered',
+        });
+      },
+    );
+
+    it('nunca devuelve más de lo que cargó la reposición', async () => {
+      const { service } = onlyReplacement('accounting_entries');
+      expect(await service.onRefundRestocked({ ...EVENT, total_cost: 6000 })).toMatchObject({
+        lines: [{ debit: 3000, credit: 0 }, { debit: 0, credit: 3000 }],
+      });
+    });
+
+    it('al reversar la entrega mira la reposición de esa línea', async () => {
+      const { refund_id: _refund, ...cost } = EVENT;
+      const { service, db } = onlyReplacement('accounting_entries');
+      expect(await service.onOrderItemRestocked({ ...cost, order_item_id: 801 })).toMatchObject({
+        source_type: 'order_item.restocked', source_id: 801,
+      });
+      expect(db.refund_items.findMany).not.toHaveBeenCalled();
+    });
+
+    it('si la reposición tampoco se contabilizó, no hay costo que devolver', async () => {
+      const { service } = build({ entry: null, replacements: [{ id: 55, replacement_cost: 3000 }] });
+      expect(await service.onRefundRestocked(EVENT)).toBeNull();
+      expect(service.entry_failure_service.recordSkip).toHaveBeenCalled();
+    });
   });
 
   it('si el costo de la venta espera en la bandeja, sí lo devuelve', async () => {

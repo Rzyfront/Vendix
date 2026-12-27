@@ -1,5 +1,9 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
+import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
+import { FiscalGateService } from '@common/services/fiscal-gate.service';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { FiscalStatusResolverService } from '@common/services/fiscal-status-resolver.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { GlobalPrismaService } from '../../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -7,6 +11,9 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../../testing/destructive-e2e.guard';
+import { AccountMappingService } from '../../../accounting/account-mappings/account-mapping.service';
+import { AccountingEntryFailureService } from '../../../accounting/auto-entries/accounting-entry-failure.service';
+import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
 import { FinancialAnalyticsService } from '../../../analytics/services/financial-analytics.service';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
@@ -24,6 +31,10 @@ import {
   RETURN_DECISION_COST_EVENT,
   type ReturnDecisionCostEvent,
 } from '../../shared/return-decision-cost.event';
+import {
+  REFUND_RESTOCK_COST_EVENT,
+  type RefundRestockCostEvent,
+} from '../../shared/refund-restock-cost.event';
 import type { CreateReturnDecisionDto, ReturnDecisionLineDto } from '../dto/return-decision.dto';
 import { assertReturnNoteFits } from '../utils/return-decision-limits.util';
 import { RefundCalculationService } from './refund-calculation.service';
@@ -31,6 +42,10 @@ import { RefundFlowService } from './refund-flow.service';
 import { RefundMethodsService } from './refund-methods.service';
 import { ReturnDecisionService } from './return-decision.service';
 import { ReturnedMoneyService } from './returned-money.service';
+
+jest.mock('../../../../../email/email.service', () => ({
+  EmailService: class EmailService {},
+}));
 
 /**
  * QUI-1402 — como cajero, quiero decidir qué se hace con cada producto devuelto
@@ -415,6 +430,65 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
         await codeOf(decide(sale, [line(sale.items[0], 'replace', 'write_off')])),
       ).toMatch(/RET_DECISION_QUANTITY_001|REF_VALIDATE_001/);
       expect(await onHand(shop, product)).toBe(9);
+    });
+
+    /**
+     * Como contador, quiero que devolver en dinero lo que antes se repuso regrese su costo,
+     * aunque la venta no lo hubiera cargado, para que inventario y existencias coincidan.
+     */
+    it('QUI-1419: entregado solo, repuesto y devuelto en dinero: los libros quedan en cero', async () => {
+      const shop = await openShop();
+      await db.stores.update({ where: { id: shop.storeId }, data: { tax_id: `${run}${sequence}` } });
+      const fiscal = new FiscalScopeService(prisma);
+      await new DefaultChartOfAccountsSeederService(globalPrisma, fiscal).seed({
+        organization_id: organizationId, store_id: shop.storeId,
+      });
+      const books = new AutoEntryService(
+        prisma,
+        new AccountMappingService(
+          prisma,
+          { get: async () => undefined, set: async () => undefined, del: async () => undefined } as any,
+          { keys: async () => [], del: async () => 0 } as any,
+          fiscal,
+        ),
+        fiscal,
+        new FiscalGateService(new FiscalStatusResolverService(globalPrisma, fiscal), globalPrisma),
+        new AccountingEntryFailureService(prisma, { add: async () => undefined } as any),
+      );
+      const restocked: RefundRestockCostEvent[] = [];
+      const listen = (event: RefundRestockCostEvent) => restocked.push(event);
+      events.on(REFUND_RESTOCK_COST_EVENT, listen);
+
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product }], { note: ITEM_DELIVERY_NOTE });
+      await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      expect(costs).toMatchObject([{ movement: 'delivered', total_cost: 600 }]);
+      await as(shop, () => books.onReturnDecisionCost(costs[0]));
+
+      await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+      events.off(REFUND_RESTOCK_COST_EVENT, listen);
+      expect(await onHand(shop, product)).toBe(9);
+      expect(restocked).toMatchObject([{ order_id: sale.id, total_cost: 600 }]);
+      await as(shop, () => books.onRefundRestocked(restocked[0]));
+
+      const entries = await db.accounting_entries.findMany({
+        where: { store_id: shop.storeId },
+        orderBy: { id: 'asc' },
+        include: { accounting_entry_lines: { include: { account: { select: { code: true } } } } },
+      });
+      expect(entries.map((entry) => [entry.source_type, Number(entry.total_debit)])).toEqual([
+        ['return_decision.delivered', 600], ['refund.restocked', 600],
+      ]);
+      const balance: Record<string, number> = {};
+      for (const row of entries.flatMap((entry) => entry.accounting_entry_lines)) {
+        balance[row.account.code] =
+          (balance[row.account.code] ?? 0) + Number(row.debit_amount) - Number(row.credit_amount);
+      }
+      expect(Object.keys(balance)).toHaveLength(2);
+      expect(Object.values(balance)).toEqual([0, 0]);
+      expect(
+        await db.accounting_entry_failures.count({ where: { store_id: shop.storeId } }),
+      ).toBe(0);
     });
 
     it('sin existencias lo dice, no mueve nada y deja elegir otra opción', async () => {

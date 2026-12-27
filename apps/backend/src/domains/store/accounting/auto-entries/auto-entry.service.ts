@@ -2274,7 +2274,13 @@ export class AutoEntryService {
     const returned = by_refund
       ? await db.refunds.findFirst(query)
       : await db.order_items.findFirst(query);
-    if (returned && (await this.saleCostIsBooked(event.organization_id, returned.order_id))) {
+    if (
+      returned &&
+      (await this.returnableCost(event.organization_id, returned.order_id, {
+        source_type: event.source_type!,
+        source_id: event.source_id,
+      })) > 0
+    ) {
       return null;
     }
     return 'SKIPPED_SALE_COST_NOT_BOOKED: La venta no tiene asiento de costo: no hay costo que devolver.';
@@ -11037,8 +11043,13 @@ export class AutoEntryService {
     source_type: 'refund.restocked' | 'order_item.restocked',
     source_id: number,
   ) {
-    const total = Number(data.total_cost || 0);
-    if (total <= 0) return null;
+    const returned = Number(data.total_cost || 0);
+    if (returned <= 0) return null;
+    const limit = await this.returnableCost(data.organization_id, data.order_id, {
+      source_type,
+      source_id,
+    });
+    const total = limit > 0 ? Math.min(returned, limit) : returned;
     const text = `Producto devuelto — pedido ${data.order_number}`;
     const event_data: AutoEntryEventData = {
       source_type,
@@ -11057,10 +11068,7 @@ export class AutoEntryService {
       entry_date: await this.instantEntryDate(data.restocked_at, data.store_id),
       user_id: data.user_id,
     };
-    if (
-      (await this.autoAccountingAllowed(event_data)) &&
-      !(await this.saleCostIsBooked(data.organization_id, data.order_id))
-    ) {
+    if (limit <= 0 && (await this.autoAccountingAllowed(event_data))) {
       await this.entry_failure_service.recordSkip({
         organization_id: data.organization_id,
         store_id: data.store_id,
@@ -11073,6 +11081,44 @@ export class AutoEntryService {
       return null;
     }
     return this.createAutoEntry(event_data);
+  }
+
+  /**
+   * Hasta cuánto costo puede devolver lo que volvió a la bodega. Con el costo de la venta
+   * en los libros no hay tope. Sin él, solo el de las reposiciones de esas mismas líneas:
+   * llevan su propio asiento (`return_decision.delivered`) aunque la venta no lo tenga.
+   */
+  private async returnableCost(
+    organization_id: number,
+    order_id: number,
+    source: { source_type: string; source_id: number },
+  ): Promise<number> {
+    if (await this.saleCostIsBooked(organization_id, order_id)) return Infinity;
+    const db = this.prisma.withoutScope();
+    const line_ids =
+      source.source_type === 'refund.restocked'
+        ? (
+            await db.refund_items.findMany({
+              where: { refund_id: source.source_id, inventory_action: 'restock' },
+              select: { order_item_id: true },
+            })
+          ).map((line) => line.order_item_id)
+        : [source.source_id];
+    const replacements = await db.order_return_decisions.findMany({
+      where: {
+        order_id,
+        order_item_id: { in: line_ids },
+        replacement_status: 'delivered',
+        stores: { organization_id },
+      },
+      select: { id: true, replacement_cost: true },
+    });
+    let cost = 0;
+    for (const { id, replacement_cost } of replacements) {
+      const entry = { source_type: 'return_decision.delivered', source_id: id };
+      if (await this.costEntryExists(organization_id, [entry])) cost += Number(replacement_cost);
+    }
+    return Math.round(cost * 100) / 100;
   }
 
   /**
@@ -11092,11 +11138,19 @@ export class AutoEntryService {
         select: { id: true },
       }),
     ]);
-    const sources = [
+    return this.costEntryExists(organization_id, [
       { source_type: 'order.completed', source_id: order_id },
       { source_type: 'dispatch_note.delivered', source_id: { in: notes.map((n) => n.id) } },
       { source_type: 'production.sale_cogs', source_id: { in: productions.map((p) => p.id) } },
-    ];
+    ]);
+  }
+
+  /** ¿Alguno de estos asientos está en los libros, o en la bandeja por entrar? */
+  private async costEntryExists(
+    organization_id: number,
+    sources: Array<{ source_type: string; source_id: number | { in: number[] } }>,
+  ): Promise<boolean> {
+    const db = this.prisma.withoutScope();
     const booked = await db.accounting_entries.findFirst({
       where: { organization_id, status: { not: 'voided' }, OR: sources },
       select: { id: true },

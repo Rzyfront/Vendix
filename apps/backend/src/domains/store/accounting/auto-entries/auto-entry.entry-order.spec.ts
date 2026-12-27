@@ -67,6 +67,8 @@ describe('orden de los asientos de un mismo documento', () => {
       payroll_runs: table([payroll]),
       refunds: table([{ id: 31, order_id: 8 }]),
       order_items: table([{ id: 31, order_id: 8 }]),
+      refund_items: table([{ id: 1, refund_id: 31, order_item_id: 31, inventory_action: 'restock' }]),
+      order_return_decisions: table([]),
       dispatch_notes: table([]),
       production_orders: table([]),
     };
