@@ -15,6 +15,7 @@ import threading
 import time
 
 from impresora_falsa import CUT, RASTER, draw
+from rollo_falso import set_roll
 from vendix_falso import STORE, TOKEN, Vendix
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -24,6 +25,7 @@ SAMPLES = ROOT.parent / "backend/src/domains/store/print-formats/services/__test
 API, PAPER = 8099, 9101
 NET = f"127.0.0.1:{PAPER}"
 RAW, DRIVER, STUCK = "Prueba rapida", "Prueba diseno", "Prueba atascada"
+EXPLORE = [(f"{n} {k}", d) for k, d in (("gen", "Generic / Text Only"), ("pdf", "Microsoft Print To PDF")) for n in ("EPSON TM-T88V", "TM-T88V mano", "Tirilla")]
 log = []
 
 
@@ -102,7 +104,7 @@ def main():
     data.mkdir(parents=True)
     settings = {
         "network": [f"red:{NET}"],
-        "choices": {f"win:{RAW}": {"direct": True}},
+        "choices": {f"win:{RAW}": {"direct": True}, "win:TM-T88V mano gen": {"driver": True}, "win:TM-T88V mano pdf": {"driver": True}},
         "server": f"http://127.0.0.1:{API}/api",
     }
     (data / "ajustes.json").write_text(json.dumps(settings), "utf-8")
@@ -111,6 +113,13 @@ def main():
         "Add-PrinterPort -Name muerta -PrinterHostAddress 127.0.0.1 -PortNumber 9199;"
         f"Add-Printer -Name '{STUCK}' -DriverName 'Microsoft Print To PDF' -PortName muerta"
     )
+    for name, driver in EXPLORE:
+        file = OUT / f"{name}.bin"
+        powershell(f"Add-PrinterPort -Name '{file}'; Add-Printer -Name '{name}' -DriverName '{driver}' -PortName '{file}'")
+        try:
+            set_roll(name, 80, 297)
+        except Exception as e:
+            print("ROLLO", name, repr(e), flush=True)
     vendix, printer = Vendix(API), Printer()
 
     def start():
@@ -263,6 +272,20 @@ def main():
         assert (OUT / "windows-rapida.bin").read_bytes().endswith(CUT)
         say("Imprime en las de Windows, con su controlador y directo")
 
+        for name, _ in EXPLORE:
+            for k, html in (("corto", simple(1)), ("medio", kitchen), ("largo", simple(90))):
+                file = OUT / f"{name}.bin"
+                file.unlink(missing_ok=True)
+                try:
+                    finished(vendix.send(html, name), "printed", 60)
+                    until(lambda: file.exists() and file.stat().st_size, 10, f"no salió {file}")
+                    time.sleep(1)
+                    shutil.copy(file, OUT / f"x-{name}-{k}.{'pdf' if 'pdf' in name else 'bin'}")
+                    print("EXPLORA", name, k, file.stat().st_size, file.read_bytes()[:60], flush=True)
+                except Exception as e:
+                    print("EXPLORA", name, k, repr(e), flush=True)
+            file.unlink(missing_ok=True)
+
         slow_job = vendix.send(kitchen, STUCK)
         until(lambda: slow_job["started"], 20, "no empezó")
         time.sleep(3)
@@ -325,7 +348,7 @@ def main():
         time.sleep(1)
         shutil.rmtree(home, ignore_errors=True)
         (OUT / "resumen.txt").write_text("\n".join(log), "utf-8")
-    draw(OUT)
+    # draw(OUT)
 
 
 if __name__ == "__main__":

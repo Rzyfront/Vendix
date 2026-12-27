@@ -40,7 +40,7 @@ En «Resultados de las pruebas», marca **Salió bien** o **Con problemas** y es
 
 Si en **Rápida** las tildes salen cambiadas, prueba con otra opción de **Letras**.
 Si tienes rollos de los dos anchos, cambia el papel, cambia **Rollo de la prueba** y repite.
-Si en **Diseño de Vendix** no corta o saca papel de más, prueba **Cómo imprime → Directo, sin controlador**.
+El tiquete debe empezar arriba y cortar después del último renglón. Si no, prueba **Cómo imprime → Directo, sin controlador** y guarda el reporte: dice qué vía usó y qué papel aceptó el controlador.
 
 ## 4. Probar una falla
 
