@@ -12,6 +12,7 @@ import {
   type TwoStoreHarness,
 } from '../../../../../test/imports/two-store.harness';
 import { SavepointTransactions } from '../apply/import-apply.fakes-spec';
+import { importRowsArchiveKey } from '../archive/import-rows-archive';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { importLoadRowLimit, importRowLimit, IMPORT_ROW_LIMIT_OPTIONS } from '../extract/tabular/tabular-limits';
@@ -659,6 +660,61 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
           details: { run_id: run.id, source_id: gone.id, archive_key },
         }),
       );
+    });
+  });
+
+  describe('las filas leídas que guardó una confirmación que no prosperó (u6-23)', () => {
+    /** A photo whose original and rows were kept before the copy of the other file failed. */
+    const withRows = () => {
+      const w = build();
+      const run = seedRun(w, { status: 'ready' });
+      const stays = seedSource(w, run, SHA.small);
+      const gone = seedSource(w, run, SHA.big, { format_class: 'image' });
+      const keys = { archive_key: importSourceArchiveKey(run as any, gone.id), archive_rows_key: importRowsArchiveKey(run as any, gone.id) };
+      Object.assign(w.db.rows('import_sources', { id: gone.id })[0], keys);
+      for (const key of Object.values(keys)) {
+        w.bucket.seed(key, Buffer.from('primer intento'));
+        w.bucket.seed(key, Buffer.from('segundo intento'));
+      }
+      return { w, run, stays, gone, ...keys };
+    };
+
+    it('se van con el original, con todas sus versiones; las de otro archivo quedan', async () => {
+      const { w, run, stays, gone, archive_key, archive_rows_key } = withRows();
+      const other = importRowsArchiveKey(run as any, stays.id);
+      w.bucket.seed(other, Buffer.from('las del otro archivo'));
+      await remove(w, run, gone.id);
+      expect([w.bucket.versionsOf(archive_key), w.bucket.versionsOf(archive_rows_key)]).toEqual([[], []]);
+      expect(w.bucket.versionsOf(other)).toHaveLength(1);
+      expect(w.alerts.capture).not.toHaveBeenCalled();
+    });
+
+    it('otra parte de «Dividir» comparte el original, no estas filas: se van igual', async () => {
+      const { w, run, gone, archive_key, archive_rows_key } = withRows();
+      seedSource(w, seedRun(w), SHA.big, { archive_key });
+      await remove(w, run, gone.id);
+      expect(w.bucket.versionsOf(archive_key)).toHaveLength(2);
+      expect(w.bucket.versionsOf(archive_rows_key)).toEqual([]);
+    });
+
+    it('las que un reintento tiene de su importación de origen no se tocan', async () => {
+      const w = build();
+      const parent = seedRun(w);
+      const run = seedRun(w, { status: 'ready', parent_run_id: parent.id });
+      seedSource(w, run, SHA.small);
+      const archive_rows_key = importRowsArchiveKey(parent as any, 77);
+      w.bucket.seed(archive_rows_key, Buffer.from('las de la importación de origen'));
+      const gone = seedSource(w, run, SHA.big, { archive_rows_key });
+      await remove(w, run, gone.id);
+      expect(w.bucket.versionsOf(archive_rows_key)).toHaveLength(1);
+    });
+
+    it('S3 caído: el archivo sigue quitado y hay una alerta con cada clave que quedó', async () => {
+      const { w, run, stays, gone, archive_key, archive_rows_key } = withRows();
+      jest.spyOn(w.s3, 'listObjectVersions').mockRejectedValue(new Error('S3 down'));
+      await remove(w, run, gone.id);
+      expect(sourceIds(w, run)).toEqual([stays.id]);
+      expect(w.alerts.capture.mock.calls.map(([alert]: any[]) => alert.details.archive_key)).toEqual([archive_rows_key, archive_key]);
     });
   });
 

@@ -213,7 +213,7 @@ export class ImportDocumentLinesService {
   /**
    * «Llevar al asistente» is the primary only when every table that would
    * load goes to an assistant (§14.4): closing a run with other tables would
-   * drop them without loading. A page nobody could read holds it too: its
+   * drop them without loading. A page nobody could read, or read by half, holds it too: its
    * lines would stay out and the run would already be closed.
    */
   private async assertNothingLeftBehind(run: StagingRunRecord): Promise<void> {
@@ -232,7 +232,7 @@ export class ImportDocumentLinesService {
           is_manual: true,
         },
       }) as Promise<(HandwrittenTable & { target_key: string | null; decided_by: unknown })[]>,
-      db.import_sources.findMany({ where, select: { id: true, pages_failed_ai: true } }),
+      db.import_sources.findMany({ where, select: { id: true, pages_failed_ai: true, pages_pending: true, ai_batches: true } }),
     ]);
     const tables = allTables.filter((t) => !isStagingTableReplaced(t));
     const other = tables.some(
@@ -247,7 +247,7 @@ export class ImportDocumentLinesService {
         'Esta importación tiene otras tablas por cargar; cárgalas desde el Importador.',
       );
     }
-    if (sources.some((source) => openFailedPages(source, tables).length > 0)) {
+    if (sources.some((source) => openFailedPages(source, tables, true).length > 0)) {
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         'Hay páginas que no se pudieron leer. Vuelve a intentarlas, escríbelas a mano o exclúyelas en el Importador antes de llevar las líneas.',

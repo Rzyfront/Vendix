@@ -9,6 +9,7 @@ import type { CascadeFormatOp, CascadeRunResult, CascadeTableInput, CascadeTable
 import type { MovementKind } from '../../contracts/imports-contract';
 import { columnsByHeader, movedRef } from '../../staging/staging-layout';
 import { STOCK_HISTORY_KEY } from '../../staging/staging.types';
+import { RECEIVED_DOCUMENT_KEY } from '../../extract/xml-ubl-derive/received-xml-delivery';
 
 /**
  * Writes the cascade outcome of one analysis (§4.3 «el análisis es
@@ -40,7 +41,7 @@ import { STOCK_HISTORY_KEY } from '../../staging/staging.types';
  *
  * JSON shapes (read by u2-04 / u5-03):
  * - `column_map`: `{ column_index, header, field, confidence, decided_by, split_of? }[]`.
- * - `decided_by`: `{ target, movement, notices, stock_history?, ignored_reason?, cache_hit?, deferred?, classifier_payload_sha256? }`.
+ * - `decided_by`: `{ target, movement, notices, stock_history?, ignored_reason?, cache_hit?, deferred?, classifier_payload_sha256?, received_document? }`.
  * - `row_ledger`: `ImportRowLedger`, row numbers and reasons, never a value.
  * - `import_decisions.suggested`: `{ value, column_index, split_of?, target_key,
  *   confidence, details }` (`value: null` and `suggested_by: null` = «Elige
@@ -183,6 +184,13 @@ function decider(decidedBy: unknown, part: 'target' | 'movement'): { key?: unkno
   return isRecord(value) ? value : {};
 }
 
+/** A corrected file is another XML: what was registered was the one it replaces. */
+function withoutDelivery(decidedBy: unknown): unknown {
+  if (!isRecord(decidedBy)) return decidedBy;
+  const { [RECEIVED_DOCUMENT_KEY]: _delivery, ...rest } = decidedBy;
+  return rest;
+}
+
 /** The person answered «No importar» for the whole table. */
 function leftOutByPerson(previous: PreviousTable | null): boolean {
   if (previous?.status !== 'skipped') return false;
@@ -308,7 +316,7 @@ export class ImportCascadePersistenceService {
           target_key: old.target_key,
           movement: old.movement,
           column_map: json(columns),
-          decided_by: old.decided_by === null ? Prisma.DbNull : json(old.decided_by),
+          decided_by: old.decided_by === null ? Prisma.DbNull : json(withoutDelivery(old.decided_by)),
           layout_ops: layout.length ? json(layout) : Prisma.DbNull,
         };
         if (mine) {
@@ -683,6 +691,10 @@ export class ImportCascadePersistenceService {
       ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, ...(table.deferred.route ? { route: table.deferred.route } : {}) } } : {}),
       ...(table.classifier_payload_sha256
         ? { classifier_payload_sha256: table.classifier_payload_sha256 }
+        : {}),
+      // «Registrar en Documentos recibidos» already answered for this XML: reading it again changes nothing.
+      ...(isRecord(previous?.decided_by) && previous!.decided_by[RECEIVED_DOCUMENT_KEY]
+        ? { [RECEIVED_DOCUMENT_KEY]: previous!.decided_by[RECEIVED_DOCUMENT_KEY] }
         : {}),
     };
   }

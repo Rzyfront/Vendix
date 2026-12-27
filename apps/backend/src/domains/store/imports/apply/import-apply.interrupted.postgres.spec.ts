@@ -1134,6 +1134,12 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       const parts = [await runOf(job), await rowsOf(job), await itemsOf(job), await markOf(job), await outcomesOf(job)];
       return JSON.stringify(parts, (_key, value) => (typeof value === 'bigint' ? String(value) : value));
     };
+    /** The same with one close that failed: only its count is new (the alert of the third one, u6-23). */
+    const oneFailure = (before: string): string => {
+      const [run, ...rest] = JSON.parse(before);
+      expect(run.context).toBeNull();
+      return JSON.stringify([{ ...run, context: { auto_close_failures: { job: run.apply_job_id, count: 1 } } }, ...rest]);
+    };
     const CLOSED = { status: 'completed', close_reason: 'auto_closed' };
 
     it('the count ends equal to the catalogue, and nothing is written in the store', async () => {
@@ -1203,7 +1209,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       });
 
       expect(failuresOf(await sweep(), job)).toEqual([`close run=${job.public_id}: sin conexión`]);
-      expect(await kept(job)).toBe(before);
+      expect(await kept(job)).toBe(oneFailure(before));
       expect((await runOf(job)).status).toBe('partial');
       expect(await rowsOf(job)).toHaveLength(3);
       expect(await runOf(next)).toMatchObject({ ...CLOSED, counters: { created: 2 } });
@@ -1247,7 +1253,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
 
       expect(failuresOf(await sweep(), job)).toEqual([`close run=${job.public_id}: sin conexión`]);
       expect(spy).toHaveBeenCalled();
-      expect(await kept(job)).toBe(before);
+      expect(await kept(job)).toBe(oneFailure(before));
       expect((await runOf(job)).status).toBe('partial');
       expect(await rowsOf(job)).toHaveLength(4);
 

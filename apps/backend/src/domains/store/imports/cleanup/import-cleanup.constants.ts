@@ -284,3 +284,6 @@ export function importChatAttachmentKeptText(linkedEntityType: string | null | u
 export function importChatAttachmentDeletedText(runNumber: number): string {
   return `Archivo eliminado tras importar (#${runNumber})`;
 }
+
+/** Closes of the same partial import that fail in a row (one per hour) before the platform team is told. */
+export const IMPORT_AUTO_CLOSE_ALERT_FAILURES = 3;

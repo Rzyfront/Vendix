@@ -43,6 +43,7 @@ import {
   salvageTruncatedJson,
   type GenericExtractResult,
 } from './generic-document.extractor';
+import { importReadBatchKey } from '../../archive/import-rows-archive';
 import { contiguousPageRanges } from './page-range.preparer';
 import { rereadFailedPages } from './reread-pages';
 
@@ -329,12 +330,12 @@ function previewOf(h: ReturnType<typeof setup>) {
   ) as unknown as {
     actionsOf: (...a: unknown[]) => string[];
     rowView: (...a: unknown[]) => { issues: { code: string; message: string; severity: string }[] };
-    sourceView: (...a: unknown[]) => { status: string; error?: { code: string } };
+    sourceView: (...a: unknown[]) => { status: string; error?: { code: string }; pages_unread: number[]; pages_failed_ai: { page: number; code: string }[] };
   };
   const run = { ...h.run(), status: 'ready', context: {} };
   return {
     actions: (sourceIds: number[]) => view.actionsOf(run, sourceIds.map((id) => h.source(id)), true, null),
-    source: (id: number) => view.sourceView(h.source(id), sourceFailuresOf(h.run().error_detail)),
+    source: (id: number, ended = true) => view.sourceView(h.source(id), sourceFailuresOf(h.run().error_detail), false, undefined, undefined, [], ended),
     issues: (row: Record<string, unknown>) =>
       view.rowView(row, { layout_ops: null }, [], { labels: new Map(), before: new Map(), existing: new Map() }).issues,
   };
@@ -849,6 +850,38 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.batches(13).map((b) => b.status)).toEqual(['saved']);
     });
 
+    it.each<[string, () => Error]>([
+      ['por configuración (AI_APP_003)', () => new VendixHttpException(ErrorCodes.AI_APP_003)],
+      ['por un error inesperado', () => new TypeError('fetch failed')],
+    ])('foto en dos partes y la segunda falla %s: la página queda por resolver, y volver a leerla la deja entera (u6-23)', async (_why, failure) => {
+      const cut = new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: await photo(100, 1600) }], [
+        async () => { throw cut; },
+        ok(),
+        async () => { throw failure(); },
+        ok(150, () => ({ document_kind: 'list', tables: [{ page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1'], ['Sal', '2'], ['Panela', '3']] }] })),
+      ]);
+      expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'read' });
+      // The part that was read, and paid, is still there for a later reading.
+      expect(h.rows(31)).toHaveLength(1);
+      expect(h.batches(31).filter((b) => b.status === 'saved')).toHaveLength(1);
+      expect(previewOf(h).source(31)).toMatchObject({ status: 'failed', pages_unread: [], pages_failed_ai: [{ page: 1, code: 'skipped' }] });
+      expect(previewOf(h).actions([31])).toEqual(expect.arrayContaining(['exclude_pages', 'manual_entry', 'retry_pages']));
+      // While the reading can go on, it is only waiting.
+      expect(previewOf(h).source(31, false)).toMatchObject({ pages_unread: [1], pages_failed_ai: [] });
+
+      const accepted_at = '2026-12-20T09:00:00.000Z';
+      h.source(31).ai_batches = [
+        ...h.batches(31),
+        { pages: [1], mode: 'reread', estimate: 4_500, tokens_in: 0, tokens_out: 0, calls: 0, dedup_id: `import:${PUBLIC_ID}:s31:1:9`, status: 'in_flight', accepted_by: 5, accepted_at },
+      ];
+      await h.reader.read({ ...h.ctx(), consent: null, reread: { accepted_at } });
+      expect(h.rows(31).map((r) => r.raw.cells[0])).toEqual(['Arroz', 'Sal', 'Panela']);
+      expect(previewOf(h).source(31)).toMatchObject({ pages_unread: [], pages_failed_ai: [] });
+      expect(previewOf(h).source(31).status).not.toBe('failed');
+      expect(previewOf(h).actions([31])).not.toContain('retry_pages');
+    });
+
     it('una excepción desconocida deja la fuente failed + import_ai_config_error (fila por defecto del ODD) y el run sigue', async () => {
       const h = setup(
         [
@@ -1107,6 +1140,38 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.rows(31)).toHaveLength(2);
       expect(h.source(31).pages_pending).toEqual([]);
       expect(h.run().ai_usage.llm_tokens).toBe(800);
+    });
+
+    it('foto en dos partes, la segunda muere escribiendo: al reanudar se pide solo esa y no queda nada de la mitad (u6-23)', async () => {
+      const img = await photo(100, 1600);
+      const cut = new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      const answer = (tables: GenericExtractResult['tables']): Extract => ok(100, () => ({ document_kind: 'list', tables }));
+      const lines = { page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1'], ['Sal', '2']] };
+      const taxes = { page: 1, headers: ['Impuesto'], rows: [['IVA']] };
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: img }], [
+        async () => { throw cut; },
+        answer([lines]),
+        answer([{ ...lines, rows: [['Panela', '3']] }, taxes]),
+        answer([{ ...lines, rows: [['Panela', '3']] }]),
+      ]);
+      const insert = h.repo.insertChunk.bind(h.repo);
+      let writes = 0;
+      jest.spyOn(h.repo, 'insertChunk').mockImplementation(async (...args: Parameters<typeof insert>) => {
+        if (++writes === 3) throw new Error('worker killed');
+        return insert(...args);
+      });
+      await expect(h.reader.read(h.ctx())).rejects.toThrow('worker killed');
+      expect(h.tables().map((t) => t.table_key)).toEqual(['ai-p1', 'ai-p1-t2']);
+      expect(h.batches(31).at(-1)).toMatchObject({
+        status: 'in_flight',
+        staged_from: [{ table_key: 'ai-p1', after: 2, opened: false }, { table_key: 'ai-p1-t2', after: 0, opened: true }],
+      });
+
+      await h.reader.read(h.ctx());
+      expect(h.calls).toHaveLength(4);
+      expect(h.tables().map((t) => t.table_key)).toEqual(['ai-p1']);
+      expect(h.rows(31).map((r) => r.raw.cells[0])).toEqual(['Arroz', 'Sal', 'Panela']);
+      expect(h.tables()[0].row_ledger).toMatchObject({ received: 3, last_row: 3 });
     });
 
     it('texto libre con la app sin modelo enlazado: no sale a ningún proveedor y la fuente queda failed', async () => {
@@ -1416,6 +1481,79 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     });
   });
 
+  describe('las filas quedan guardadas como se leyeron (u6-23)', () => {
+    const kept = (h: ReturnType<typeof setup>, batch: ImportAiBatch) =>
+      ((h.s3.putObjectEncrypted.mock.calls.find(([key]) => key === importReadBatchKey({ organization_id: ORG, store_id: STORE }, batch.dedup_id))?.[1] as Buffer) ?? Buffer.from(''))
+        .toString('utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+
+    it('cada lote deja las suyas con tabla, número, página y encabezados, antes de llegar a Revisar, y el recuento dice las leídas', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 4) }], ok());
+      const insert = h.repo.insertChunk.bind(h.repo);
+      const keptBefore: number[] = [];
+      jest.spyOn(h.repo, 'insertChunk').mockImplementation(async (...args: Parameters<typeof insert>) => {
+        keptBefore.push(h.written.filter((k) => k.endsWith('.rows.ndjson')).length);
+        return insert(...args);
+      });
+      await h.reader.read(h.ctx());
+
+      expect(keptBefore).toEqual([1, 1, 2, 2]);
+      const [first, second] = h.batches(11);
+      expect(kept(h, first)).toEqual([1, 2].map((page) => ({
+        table_key: `ai-p${page}`, row_number: 1, page, headers: ['Producto', 'Precio'], cells: [`Producto pág ${page}`, '12.500'],
+      })));
+      expect(kept(h, second).map((r) => r.page)).toEqual([3, 4]);
+      for (const table of h.tables()) expect(table.row_ledger).toEqual({ received: 1, first_row: 1, last_row: 1, discarded: [] });
+      expect(h.written.every((k) => k.startsWith(PAGES_PREFIX))).toBe(true);
+    });
+
+    it('un texto leído por partes numera seguido y guarda las columnas en el orden de la tabla', async () => {
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from(`${'línea de texto\n'.repeat(3000)}`) }], [
+        ok(100, () => ({ document_kind: 'list', tables: [{ page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1'], ['Sal', '2']] }] })),
+        ok(100, () => ({ document_kind: 'list', tables: [{ page: 1, headers: ['Precio', 'Producto'], rows: [['3', 'Panela']] }] })),
+        // The text is cut in as many parts as it needs: the rest of them bring nothing.
+        ...Array.from({ length: 10 }, () => ok(100, () => ({ document_kind: 'list', tables: [] }))),
+      ]);
+      await h.reader.read(h.ctx());
+      const all = h.batches(21).flatMap((b) => kept(h, b));
+      expect(all.map((r) => [r.row_number, ...r.cells])).toEqual([[1, 'Arroz', '1'], [2, 'Sal', '2'], [3, 'Panela', '3']]);
+      expect(h.tables()[0].row_ledger).toMatchObject({ received: 3, last_row: 3 });
+    });
+
+    it('si no se pudieron guardar, el lote no se da por leído', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok());
+      const put = h.s3.putObjectEncrypted.getMockImplementation()!;
+      h.s3.putObjectEncrypted.mockImplementation(async (key: string, body: Buffer) => {
+        if (key.endsWith('.rows.ndjson')) throw new Error('S3 down');
+        return put(key, body);
+      });
+      await expect(h.reader.read(h.ctx())).rejects.toThrow('S3 down');
+      expect(h.rows(11)).toEqual([]);
+      expect(h.batches(11).map((b) => b.status)).toEqual(['in_flight']);
+    });
+
+    it('un documento de un tipo sin módulo no se lee entero: quedan las filas de su único lote, contadas y sin cargarse', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 40) }], [
+        ok(300, () => ({
+          document_kind: 'bank_statement',
+          tables: [
+            { page: 1, headers: ['Fecha', 'Valor'], rows: [['01/12', '1.000'], ['02/12', '2.000']] },
+            { page: 2, headers: ['Fecha', 'Valor'], rows: [['03/12', '3.000']] },
+          ],
+        })),
+      ]);
+      await h.reader.read(h.ctx());
+      expect(h.calls).toHaveLength(1);
+      expect(kept(h, h.batches(11)[0]).map((r) => [r.table_key, r.row_number, r.cells[1]])).toEqual([
+        ['ai-p1', 1, '1.000'], ['ai-p1', 2, '2.000'], ['ai-p2', 1, '3.000'],
+      ]);
+      expect(h.tables().map((t) => [t.table_key, t.status, t.row_ledger.received])).toEqual([['ai-p1', 'deferred', 2], ['ai-p2', 'deferred', 1]]);
+      expect(h.rows(11)).toEqual([]);
+    });
+  });
+
   describe('control de lo leído (u4-03)', () => {
     it('guarda qué celdas no vio bien el modelo, no solo la fila', async () => {
       const unsure = (): GenericExtractResult => ({
@@ -1652,7 +1790,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       tokens_in: 0,
       tokens_out: 0,
       calls: 0,
-      dedup_id: `import:${PUBLIC_ID}:11:${pagesOf[0]}:2`,
+      dedup_id: `import:${PUBLIC_ID}:s11:${pagesOf[0]}:2`,
       status: 'in_flight',
       accepted_by: 5,
       accepted_at: AT,
@@ -1832,14 +1970,35 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect([waiting.status, plain.status]).toEqual(['pending_ai', 'pending']);
     });
 
+    it('un tipo sin módulo con dos tablas: antes de escribirlas quedan anotadas las dos, para que el rescate las encuentre (u6-23)', async () => {
+      const { h, read } = rereading(
+        [batch([1, 2])],
+        ok(150, () => ({
+          document_kind: 'bank_statement',
+          tables: [1, 2].map((page) => ({ page, headers: ['Fecha', 'Valor'], rows: [['01/12', '1.000']] })),
+        })),
+      );
+      const noted: string[][] = [];
+      const ensure = h.repo.ensureTable.bind(h.repo);
+      jest.spyOn(h.repo, 'ensureTable').mockImplementation((...args: Parameters<typeof ensure>) => {
+        noted.push(h.batches(11).flatMap((b) => ((b as { staged_from?: { table_key: string }[] }).staged_from ?? []).map((s) => s.table_key)));
+        return ensure(...args);
+      });
+      await read();
+      expect(noted).toEqual([['ai-p1', 'ai-p2'], ['ai-p1', 'ai-p2']]);
+      expect(h.tables().map((t) => [t.table_key, t.status])).toEqual([['ai-p1', 'deferred'], ['ai-p2', 'deferred']]);
+    });
+
     it('tabla de varias páginas: solo pierde las filas de la página releída y se valida otra vez', async () => {
       const { h, table, read } = rereading([batch([2])], ok());
-      const shared = table('p1', 1, [['Arroz', '1.000']]);
+      const shared = table('p1', 1, [['Arroz', '1.000']], { row_ledger: { received: 2, first_row: 1, last_row: 2, discarded: [] } });
       h.db.insert('import_staging_rows', { run_id: RUN_ID, store_id: STORE, organization_id: ORG, table_id: shared.id, row_number: 2, row_ref: '11:p2:f1', raw: { cells: ['x', 'y'] } });
       await read();
 
       expect(h.db.rows('import_staging_rows', { table_id: shared.id }).map((r) => r.row_ref)).toEqual(['11:p1:f1']);
       expect(shared.status).toBe('pending');
+      // The row that left is counted in the new table, only there.
+      expect(shared.row_ledger).toEqual({ received: 1, first_row: 1, last_row: 2, discarded: [], other_part: [{ from: 2, to: 2 }] });
       expect(h.revalidateTable.mock.calls.map((c: unknown[]) => String(c[1]))).toEqual(
         expect.arrayContaining([String(shared.id), String(h.tables().find((t) => t.table_key === 'ai-p2')!.id)]),
       );

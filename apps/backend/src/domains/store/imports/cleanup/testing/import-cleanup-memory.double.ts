@@ -63,6 +63,7 @@ export class MemoryImportDb {
     import_decisions: [],
     import_staging_rows: [],
     import_run_items: [],
+    import_row_outcomes: [],
     ai_attachments: [],
     audit_logs: [],
   };

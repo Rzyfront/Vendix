@@ -16,6 +16,10 @@ export const IMPORT_OUTCOME_CODES = {
   stockOfExisting: 'stock_of_existing',
   /** The person chose not to import the sheet. */
   tableSkipped: 'table_skipped',
+  /** The person left the page of the document out. */
+  pageExcluded: 'page_excluded',
+  /** A received XML already in Documentos recibidos: «Cargar» does not write it. */
+  registered: 'received_document_registered',
   /** The module gave no answer for the row: it was not written. */
   notWritten: 'not_written',
 } as const;
