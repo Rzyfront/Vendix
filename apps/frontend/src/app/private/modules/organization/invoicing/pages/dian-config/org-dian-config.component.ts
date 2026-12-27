@@ -27,6 +27,7 @@ import { describeApiFailure } from '../../../../store/invoicing/utils/invoicing-
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { OrgFiscalScopeSelectorComponent } from '../../../shared/components/org-fiscal-scope-selector.component';
+import { OrgSupportDocumentSetupComponent } from './org-support-document-setup.component';
 import { ReceivedDocumentsConfigurationComponent } from '../../../../store/invoicing/received-documents/received-documents-configuration.component';
 import {
   OrgDianConfigRow,
@@ -68,6 +69,7 @@ function nitDigits(value: unknown): string {
     ResponsiveDataViewComponent,
     StatsComponent,
     OrgFiscalScopeSelectorComponent,
+    OrgSupportDocumentSetupComponent,
     ReceivedDocumentsConfigurationComponent,
   ],
   template: `
@@ -167,6 +169,9 @@ function nitDigits(value: unknown): string {
             <app-icon slot="icon" name="zap" [size]="16" />
             {{ activationLabel() }}
           </app-button>
+          @if (!requiresStoreSelector() && !readOnly()) {
+            <app-org-support-document-setup class="shrink-0" (closed)="loadData()" />
+          }
         </app-list-search-bar>
 
         <div class="px-2 pb-2 pt-3 md:p-4">

@@ -487,7 +487,9 @@ export class ResolutionsPageComponent {
         },
       },
       transform: (_val: any, item?: InvoiceResolution) =>
-        this.getStatusLabel(this.getResolutionStatus(item)),
+        item?.is_test_numbering && !item.archived_at
+          ? 'Pruebas'
+          : this.getStatusLabel(this.getResolutionStatus(item)),
       cellClass: (_val: any, item?: InvoiceResolution) => {
         const s = this.getResolutionStatus(item);
         return s || '';
@@ -511,7 +513,7 @@ export class ResolutionsPageComponent {
       icon: (row: InvoiceResolution) =>
         row.is_active ? 'toggle-left' : 'toggle-right',
       variant: (row: InvoiceResolution) => (row.is_active ? 'warning' : 'success'),
-      show: (row: InvoiceResolution) => !row.archived_at,
+      show: (row: InvoiceResolution) => !row.archived_at && !row.is_test_numbering,
       action: (row: InvoiceResolution) => this.askToggle(row),
     },
     {

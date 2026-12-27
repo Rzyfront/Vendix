@@ -39,6 +39,10 @@ import type { CertificateValidationResult } from '../../store/invoicing/dian-con
 import { ManualCertificateIssuerAdapter } from '../../store/invoicing/dian-config/certificates/manual-certificate-issuer.adapter';
 import { DianConfigService } from '../../store/invoicing/dian-config/dian-config.service';
 import {
+  CreateSupportTestNumberingDto,
+  RunSupportTestSetDto,
+} from '../../store/invoicing/dian-config/dto/support-test-set.dto';
+import {
   buildTestSetCompositionView,
   resolveTestSetComposition,
   testSetSize,
@@ -655,6 +659,58 @@ export class TenantDianConfigController {
           ? 'Prueba de humo encolada: 1 documento, 1 consecutivo'
           : 'Set de pruebas encolado',
     );
+  }
+
+  @Post('dian-config/:configId/support-test-set')
+  @Permissions('superadmin:tenants:dian:write')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: 'Encolar el set de pruebas de documento soporte' })
+  async runSupportTestSet(
+    @Req() req: RequestWithUser,
+    @Param('scope') scope: TenantScopeSegment,
+    @Param('tenantId', ParseIntPipe) tenantId: number,
+    @Param('configId', ParseIntPipe) configId: number,
+    @Body() dto: RunSupportTestSetDto,
+  ) {
+    const { resolution_id, ...support_composition } = dto;
+    const result = await this.runAs(req, scope, tenantId, () =>
+      this.dianTest.enqueueTestSet(configId, resolution_id, {
+        support_composition,
+      }),
+    );
+    return this.response.success(result, 'Set de pruebas encolado');
+  }
+
+  @Post('dian-config/:configId/support-test-set/numbering')
+  @Permissions('superadmin:tenants:dian:write')
+  @ApiOperation({ summary: 'Registrar la numeración de pruebas del portal' })
+  async createSupportTestNumbering(
+    @Req() req: RequestWithUser,
+    @Param('scope') scope: TenantScopeSegment,
+    @Param('tenantId', ParseIntPipe) tenantId: number,
+    @Param('configId', ParseIntPipe) configId: number,
+    @Body() dto: CreateSupportTestNumberingDto,
+  ) {
+    const result = await this.runAs(req, scope, tenantId, () =>
+      this.dianTest.createTestNumbering(configId, dto),
+    );
+    return this.response.success(result, 'Numeración de pruebas registrada');
+  }
+
+  @Post('dian-config/:configId/transmit-deferred-notes')
+  @Permissions('superadmin:tenants:dian:write')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Enviar las notas del set que quedaron en espera' })
+  async transmitDeferredNotes(
+    @Req() req: RequestWithUser,
+    @Param('scope') scope: TenantScopeSegment,
+    @Param('tenantId', ParseIntPipe) tenantId: number,
+    @Param('configId', ParseIntPipe) configId: number,
+  ) {
+    const result = await this.runAs(req, scope, tenantId, () =>
+      this.dianTest.transmitDeferredNotes(configId),
+    );
+    return this.response.success(result, result.message);
   }
 
   @Post('dian-config/:configId/abandon-test-set')

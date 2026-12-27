@@ -136,6 +136,7 @@
 **/data-collection/utils/template-editor.util.spec.ts
 **/data-collection/utils/template-json-import.util.spec.ts
 **/data-collection/utils/template-json.contract.spec.ts
+**/dian-config/dian-axis-detail.component.spec.ts
 **/dian-config/dian-axis-detail.component.inheritance.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
 **/dian-config/dian-config-wizard.component.inheritance.spec.ts
