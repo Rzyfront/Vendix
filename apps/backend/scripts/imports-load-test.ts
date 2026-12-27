@@ -753,7 +753,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     if (partes.length < 2 || partes.some((x: any) => x.status === 'failed')) throw new Error(`No quedó dividida: ${JSON.stringify(partes)}`);
     guardarCadena({ tienda: t, partes: partes.map((x: any) => ({ id: x.public_id, filas: x.filas, tramos_s: [] })), deshacer_s: 0 });
     await tramoDeCadena();
-    if (ESCALA < 1) await tramoDeCadena();
+    // En el ensayo: la parte 1, «Continuar» esa misma parte y la parte 2.
+    if (ESCALA < 1) for (let i = 0; i < 2; i++) await tramoDeCadena();
   });
 
   // «Importar» de la parte 2 con 50.000 filas: vuelve a revisarlas dentro de la petición (§12.1). Le basta
@@ -794,10 +795,11 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       await imp.ver();
       const res = await imp.pedir('POST', '/analyze', { revision: imp.vista.revision });
       veces.push({ http: [res.status, res.body?.error_code], peticion_s: seg(res.ms) });
-      if (res.status < 300) break;
+      if (res.status >= 300) continue;
+      await imp.asentar(HORA);
+      break;
     }
     anotar('conteo', { filas: n(100_000), archivo_mb: +(archivo.contenido.length / MIB).toFixed(1), subir_s: seg(imp.tiempos.subir), veces, limite_proxy_s: 60 });
-    await imp.asentar(HORA);
   });
 
   // La carga y el deshacer completos van por tramos (`U515_TRAMO_MIN`), cada uno en su corrida: se corta
@@ -832,7 +834,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     };
     let i = 0;
     let parte = await abrirParte(0);
-    if (parte.vista.status === 'completed' || (ESCALA < 1 && c.partes[0].tramos_s.length)) parte = await abrirParte((i = 1));
+    if (parte.vista.status === 'completed' || (ESCALA < 1 && c.partes[0].tramos_s.length > 1)) parte = await abrirParte((i = 1));
     const m = w.marcar();
     const antes = atascados.length;
     const nuevas = await base.productos();
@@ -842,9 +844,6 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       anotar(`parte-${i + 1}-confirmar`, { filas: c.partes[i].filas, tarjetas_s, http: res.status, confirmar_s: seg(res.ms), limite_proxy_s: 60, error: res.status === 200 ? undefined : JSON.stringify(res.body).slice(0, 400) });
       if (res.status !== 200) throw new Error('La parte no se pudo confirmar');
     } else {
-      // Defecto encontrado aquí: «Continuar» no borra la marca de «Cancelar» y la carga se para sola en
-      // la primera revisión. Se borra a mano para poder medir por tramos.
-      await e.sql.query('UPDATE import_runs SET cancel_requested_at = NULL WHERE public_id = $1', [parte.id]);
       await parte.exigir('POST', '/continue', { revision: parte.vista.revision });
     }
     const inicio = performance.now();
@@ -856,6 +855,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     c.partes[i].tramos_s.push(seg(performance.now() - inicio));
     guardarCadena(c);
     const creados = await base.productos();
+    if (creados === nuevas) throw new Error(`El tramo no cargó nada: ${parte.vista.status}`);
     anotar(`parte-${i + 1}-carga`, {
       filas: c.partes[i].filas, tramo: c.partes[i].tramos_s.length, tramos_s: c.partes[i].tramos_s, productos_del_tramo: creados - nuevas, productos_cada_5_min: avance,
       productos: creados, existencias: await base.existencias(), asientos: await base.asentados(creados, 120_000), ...(recuento(parte) as object), atascados: atascados.slice(antes), ...m(),
@@ -926,7 +926,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       const m = w.marcar();
       const analisis_s = await analizar(imp).finally(() => (sigue = false));
       await cuidar;
-      anotar('clientes-estadisticas', { filas: n(50_000), estadisticas_al_dia: al_dia, tabla_antes: tabla, analisis_s, limite_s: 180, ...m() });
+      anotar('clientes-estadisticas', { filas: n(50_000), estadisticas_al_dia: al_dia, tabla_antes: tabla, analisis_s, estado: imp.vista.status, motivo: imp.vista.failure_code, limite_s: 180, ...m() });
     }
   });
 
