@@ -264,6 +264,7 @@ describe('FixedAssetsService — activos de la organización', () => {
       expect(tx.fixed_assets.updateMany.mock.calls[0][0].where).toEqual({
         id: 10,
         status: 'active',
+        accumulated_depreciation: 0,
       });
       expect(emitter.emit).toHaveBeenCalledWith(
         'depreciation.posted',
@@ -321,7 +322,7 @@ describe('FixedAssetsService — activos de la organización', () => {
           service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
         );
         expect(tx.fixed_assets.updateMany.mock.calls.map((c: any) => c[0].where)).toEqual([
-          { id: 20, status: 'active' },
+          { id: 20, status: 'active', accumulated_depreciation: 0 },
         ]);
       });
 
@@ -363,7 +364,7 @@ describe('FixedAssetsService — activos de la organización', () => {
         );
         expect(
           fromOrg.tx.fixed_assets.updateMany.mock.calls.map((c: any) => c[0].where),
-        ).toContainEqual({ id: 21, status: 'active' });
+        ).toContainEqual({ id: 21, status: 'active', accumulated_depreciation: 0 });
         expect(fromOrg.emitter.emit).toHaveBeenCalledWith(
           'depreciation.posted',
           expect.objectContaining({ asset_id: 21, store_id: null }),
@@ -427,7 +428,7 @@ describe('FixedAssetsService — activos de la organización', () => {
           service.runMonthlyDepreciation({ year: 2026, month: 7 } as any),
         );
         expect(tx.fixed_assets.updateMany).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: 21, status: 'active' } }),
+          expect.objectContaining({ where: { id: 21, status: 'active', accumulated_depreciation: 0 } }),
         );
         expect(tx.depreciation_entries.create).not.toHaveBeenCalled();
         expect(emitter.emit).not.toHaveBeenCalled();
@@ -476,15 +477,27 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
         }),
       },
       fixed_assets: {
-        updateMany: jest.fn(async ({ data }: any) => {
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          if (
+            asset.status !== where.status ||
+            asset.accumulated_depreciation !== where.accumulated_depreciation
+          ) {
+            return { count: 0 };
+          }
           asset.accumulated_depreciation = Number(data.accumulated_depreciation);
+          if (data.status) asset.status = data.status;
           return { count: 1 };
         }),
       },
     };
     const prisma: any = {
       fiscal_periods: { findFirst: jest.fn().mockResolvedValue(closed_period) },
-      fixed_assets: { findMany: jest.fn(async () => [{ ...asset }]) },
+      fixed_assets: {
+        findMany: jest.fn(async () =>
+          asset.status === 'active' ? [{ ...asset }] : [],
+        ),
+        findFirst: jest.fn(async () => ({ ...asset })),
+      },
       depreciation_entries: {
         findFirst: jest.fn(async ({ where }: any) =>
           rows.find(
@@ -507,7 +520,7 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
       RequestContextService.run(ctx, () =>
         service.runMonthlyDepreciation({ year: 2027, month } as any),
       );
-    return { service, prisma, events, rows, tx, run };
+    return { service, prisma, asset, events, rows, tx, run };
   };
 
   it('three months → three depreciation rows and three events, each with its own key', async () => {
@@ -521,6 +534,35 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     const emitted = events.emit.mock.calls.filter(([name]) => name === 'depreciation.posted');
     expect(emitted.map(([, payload]) => payload.depreciation_entry_id)).toEqual([100, 101, 102]);
     expect(emitted.map(([, payload]) => payload.amount)).toEqual([1000, 1000, 1000]);
+  });
+
+  /** QUI-1401: the cents left by the rounding are not a whole installment. */
+  it('the last installment is only what is left, and the asset ends at its salvage value', async () => {
+    const { asset, events, rows, run } = build();
+    Object.assign(asset, { acquisition_cost: 1000, useful_life_months: 3 });
+
+    for (const month of [1, 2, 3, 4, 5]) await run(month);
+
+    const emitted = events.emit.mock.calls.filter(([name]) => name === 'depreciation.posted');
+    expect(emitted.map(([, payload]) => payload.amount)).toEqual([333.33, 333.33, 333.33, 0.01]);
+    expect(Number(rows[3].book_value)).toBe(0);
+    expect(asset).toMatchObject({ accumulated_depreciation: 1000, status: 'fully_depreciated' });
+  });
+
+  it('another run that registers a different month meanwhile is not overwritten', async () => {
+    const { prisma, asset, events, rows, run } = build();
+    prisma.depreciation_entries.findFirst.mockImplementationOnce(async () => {
+      asset.accumulated_depreciation = 1000;
+      return null;
+    });
+
+    const result = await run(2);
+
+    expect(result.assets_processed).toBe(1);
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0].accumulated_total)).toBe(2000);
+    expect(asset.accumulated_depreciation).toBe(2000);
+    expect(events.emit).toHaveBeenCalledTimes(1);
   });
 
   it('repeating a month does not duplicate the row nor the entry event', async () => {

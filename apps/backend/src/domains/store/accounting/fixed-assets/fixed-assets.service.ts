@@ -444,12 +444,17 @@ export class FixedAssetsService {
       if (monthly_amount <= 0) continue;
 
       const new_accumulated =
-        Number(asset.accumulated_depreciation) + monthly_amount;
-      const new_book_value = Number(asset.acquisition_cost) - new_accumulated;
+        Math.round(
+          (Number(asset.accumulated_depreciation) + monthly_amount) * 100,
+        ) / 100;
+      const new_book_value =
+        Math.round((Number(asset.acquisition_cost) - new_accumulated) * 100) /
+        100;
 
       // Create depreciation entry and update asset in transaction.
       // F1 r4 P1-1: only an asset still `active` advances; a retirement or
       // disposal that lands after the read above stops its depreciation.
+      // Same for its accumulated value: another run may have moved it.
       const depreciation_entry = await this.prisma.$transaction(async (tx: any) => {
         const update_data: any = {
           accumulated_depreciation: new Prisma.Decimal(new_accumulated),
@@ -462,7 +467,11 @@ export class FixedAssetsService {
         }
 
         const moved = await tx.fixed_assets.updateMany({
-          where: { id: asset.id, status: 'active' },
+          where: {
+            id: asset.id,
+            status: 'active',
+            accumulated_depreciation: asset.accumulated_depreciation,
+          },
           data: update_data,
         });
         if (moved.count === 0) return null;
@@ -479,7 +488,21 @@ export class FixedAssetsService {
         });
       });
 
-      if (!depreciation_entry) continue;
+      if (!depreciation_entry) {
+        // Another run registered a different month meanwhile: calculate again
+        // at the end of this loop, over the current value.
+        const current = await this.prisma.fixed_assets.findFirst({
+          where: { id: asset.id, status: 'active' },
+        });
+        if (
+          current &&
+          Number(current.accumulated_depreciation) !==
+            Number(asset.accumulated_depreciation)
+        ) {
+          active_assets.push(current);
+        }
+        continue;
+      }
 
       // Emit event for auto accounting entry. `depreciation_entry_id` is the
       // per-asset-and-month idempotency key of the entry (C-09).

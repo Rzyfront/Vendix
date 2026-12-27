@@ -59,7 +59,7 @@ describe('DepreciationMonthlyJob — activos sin tienda', () => {
       'store_id',
     );
     expect(tx.fixed_assets.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 21, status: 'active' } }),
+      expect.objectContaining({ where: { id: 21, status: 'active', accumulated_depreciation: 0 } }),
     );
     expect(emitter.emit).toHaveBeenCalledWith(
       'depreciation.posted',
@@ -111,7 +111,10 @@ describe('DepreciationMonthlyJob — activos sin tienda', () => {
     };
     const prisma: any = {
       ...openBooks(),
-      fixed_assets: { findMany: jest.fn().mockResolvedValue([asset]) },
+      fixed_assets: {
+        findMany: jest.fn().mockResolvedValue([asset]),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       depreciation_entries: { findFirst: jest.fn().mockResolvedValue(null) },
       $transaction: jest.fn((fn: any) => fn(tx)),
     };
@@ -125,7 +128,7 @@ describe('DepreciationMonthlyJob — activos sin tienda', () => {
     ).handleMonthlyDepreciation();
 
     expect(tx.fixed_assets.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { id: 22, status: 'active' } }),
+      expect.objectContaining({ where: { id: 22, status: 'active', accumulated_depreciation: 0 } }),
     );
     expect(tx.depreciation_entries.create).not.toHaveBeenCalled();
     expect(emitter.emit).not.toHaveBeenCalled();
@@ -185,6 +188,9 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
       fixed_assets: {
         updateMany: jest.fn(async ({ where, data }: any) => {
           const asset = assets.find((a) => a.id === where.id)!;
+          if (asset.accumulated_depreciation !== where.accumulated_depreciation) {
+            return { count: 0 };
+          }
           asset.accumulated_depreciation = Number(data.accumulated_depreciation);
           return { count: 1 };
         }),
@@ -198,7 +204,13 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
       },
     };
     const prisma: any = {
-      fixed_assets: { findMany: jest.fn(async () => assets.map((a) => ({ ...a }))) },
+      fixed_assets: {
+        findMany: jest.fn(async () => assets.map((a) => ({ ...a }))),
+        findFirst: jest.fn(async ({ where }: any) => {
+          const asset = assets.find((a) => a.id === where.id);
+          return asset ? { ...asset } : null;
+        }),
+      },
       depreciation_entries: {
         findFirst: jest.fn(
           async ({ where }: any) =>
@@ -390,6 +402,20 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
     expect(t.assets[0].accumulated_depreciation).toBe(0);
     expect(t.emitter.emit).not.toHaveBeenCalled();
     expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+  });
+
+  it('si una corrida manual registra otro mes a la vez, el activo suma los dos', async () => {
+    const t = build({});
+    // After the job read the asset, the accountant registers July.
+    t.prisma.depreciation_entries.findFirst.mockImplementationOnce(async () => {
+      t.assets[0].accumulated_depreciation = 100;
+      return null;
+    });
+    await t.job.handleMonthlyDepreciation();
+    expect(t.rows).toHaveLength(1);
+    expect(Number(t.rows[0].accumulated_total)).toBe(200);
+    expect(t.assets[0].accumulated_depreciation).toBe(200);
+    expect(t.emitter.emit).toHaveBeenCalledTimes(1);
   });
 
   it('año con cierre anual: no registra y no invita a reabrir el mes', async () => {

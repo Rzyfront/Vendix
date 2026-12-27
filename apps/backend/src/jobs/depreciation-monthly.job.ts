@@ -120,6 +120,7 @@ export class DepreciationMonthlyJob {
           // F1 r4 P1-1: the asset advances only while it is still `active`. A
           // retirement or disposal that lands after the snapshot above stops
           // the depreciation (no entry, no event) instead of being overwritten.
+          // Same for its accumulated value: a manual run may have moved it.
           const result = await this.prisma.$transaction(async (tx: any) => {
             // QUI-1401: a closed month receives nothing. Neither the entry nor
             // the asset moves; the accountant is told what stayed pending.
@@ -145,7 +146,11 @@ export class DepreciationMonthlyJob {
             }
 
             const moved = await tx.fixed_assets.updateMany({
-              where: { id: asset.id, status: 'active' },
+              where: {
+                id: asset.id,
+                status: 'active',
+                accumulated_depreciation: asset.accumulated_depreciation,
+              },
               data: update_data,
             });
             if (moved.count === 0) return { closed: null, entry: null };
@@ -175,6 +180,18 @@ export class DepreciationMonthlyJob {
 
           const depreciation_entry = result.entry;
           if (!depreciation_entry) {
+            // A manual run registered another month meanwhile: calculate again
+            // at the end of this loop, over the current value.
+            const current = await this.prisma.fixed_assets.findFirst({
+              where: { id: asset.id, status: 'active' },
+            });
+            if (
+              current &&
+              Number(current.accumulated_depreciation) !== accumulated
+            ) {
+              active_assets.push(current);
+              continue;
+            }
             skipped++;
             continue;
           }
@@ -349,6 +366,7 @@ export class DepreciationMonthlyJob {
       body,
       {
         alert_type: PENDING_NOTICE,
+        // Literal on purpose: the flow catalog guard looks for this text.
         flow_variant: 'depreciation_pending_closed_month',
         period,
         total_assets: assets.length,
