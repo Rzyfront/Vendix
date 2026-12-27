@@ -8,6 +8,7 @@ import { StoreSettingsFacade } from '../../../../../core/store/store-settings/st
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { DocumentPrintService } from '../../../../../shared/services/print';
+import { PrintUnansweredError } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { CashSessionReportPrintService } from '../services/cash-session-report-print.service';
 import {
   CASH_SESSION_OPEN_PARAM,
@@ -383,16 +384,27 @@ describe('Tiquete local del cierre: canceladas y devueltas (QUI-1378)', () => {
       ...(reversals ? { reversals } : {}),
     }) as unknown as CashSessionCloseReport;
   let service: CashSessionReportPrintService;
+  let documentPrint: { print: jasmine.Spy; printViaGateway: jasmine.Spy };
 
   beforeEach(() => {
+    documentPrint = {
+      print: jasmine.createSpy('print').and.resolveTo(),
+      printViaGateway: jasmine.createSpy('printViaGateway'),
+    };
     TestBed.configureTestingModule({
       providers: [
         ...providers,
-        { provide: DocumentPrintService, useValue: {} },
+        { provide: DocumentPrintService, useValue: documentPrint },
         { provide: AuthFacade, useValue: { user: () => null } },
       ],
     });
     service = TestBed.inject(CashSessionReportPrintService);
+  });
+
+  it('si nadie contestó no imprime el cierre por otro lado: saldría dos veces', async () => {
+    documentPrint.printViaGateway.and.rejectWith(new PrintUnansweredError());
+    await expectAsync(service.print(report(TOTALS))).toBeRejectedWithError(PrintUnansweredError);
+    expect(documentPrint.print).not.toHaveBeenCalled();
   });
 
   it('trae totales, impuesto, listado corto, «y N más» y lo que falta explicar', () => {

@@ -31,7 +31,10 @@ describe('BookingRemindersJob · reservas sin hora (QUI-1090)', () => {
       stores: {
         findMany: jest.fn().mockResolvedValue([{ id: 7, store_settings: null }]),
       },
-      bookings: { findMany: jest.fn().mockResolvedValue([booking]) },
+      bookings: {
+        findMany: jest.fn().mockResolvedValue([booking]),
+        groupBy: jest.fn().mockResolvedValue([{ store_id: 7 }]),
+      },
       booking_reminder_logs: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({}),
@@ -61,6 +64,25 @@ describe('BookingRemindersJob · reservas sin hora (QUI-1090)', () => {
     });
     await job.handleBookingReminders();
     expect(emitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('sin reservas cerca no lee los ajustes de ninguna tienda (QUI-1439)', async () => {
+    const { job, prisma } = build({});
+    prisma.bookings.groupBy.mockResolvedValue([]);
+    await job.handleBookingReminders();
+    expect(prisma.stores.findMany).not.toHaveBeenCalled();
+  });
+
+  it('el primer filtro cubre los días que busca cada regla (QUI-1439)', async () => {
+    const { job, prisma } = build({ id: 5, start_time: '10:00', product: HOURLY_PRODUCT });
+    prisma.bookings.findMany.mockResolvedValue([]);
+    await job.handleBookingReminders();
+    const { date } = prisma.bookings.groupBy.mock.calls[0][0].where;
+    expect(prisma.bookings.findMany).toHaveBeenCalled();
+    for (const [args] of prisma.bookings.findMany.mock.calls) {
+      expect(args.where.date.gte.getTime()).toBeGreaterThanOrEqual(date.gte.getTime());
+      expect(args.where.date.lte.getTime()).toBeLessThanOrEqual(date.lte.getTime());
+    }
   });
 
   it('el de 24 h sí sale y dice «sin hora» en vez de 00:00', async () => {

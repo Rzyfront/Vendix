@@ -949,6 +949,8 @@ export class DianPayrollProvider implements PayrollProviderAdapter {
         }),
       },
       orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+      // QUI-1439: registros completos del set de pruebas; aquí no se usan.
+      omit: { enablement_evidence: true, last_test_result: true },
     });
 
     if (!config) {

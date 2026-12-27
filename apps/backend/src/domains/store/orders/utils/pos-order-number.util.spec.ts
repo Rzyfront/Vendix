@@ -24,8 +24,11 @@ describe('nextPosOrderNumber', () => {
     const client = tx(5);
     await nextPosOrderNumber(client, 7, now);
     const [strings, ...values] = client.$queryRaw.mock.calls[0];
-    expect((strings as TemplateStringsArray).join('?')).toContain('split_part(order_number');
-    expect(values).toEqual([7, '^POS-2026-[0-9]+$']);
+    const sql = (strings as TemplateStringsArray).join('?');
+    expect(values).toEqual([7, '2026']);
+    // Literales iguales a los de `orders_store_pos_sequence_idx` (QUI-1439).
+    expect(sql).toContain("split_part(order_number, '-', 2) = ?");
+    expect(sql).toContain("order_number ~ '^POS-[0-9]{4}-[0-9]+$'");
   });
 
   it('serializes the store numbering inside the transaction before reading', async () => {

@@ -52,6 +52,7 @@ import {
   shouldAutoPrintDispatchTicket,
   type ShouldAutoPrintDispatchTicketContext,
 } from '../../../../../shared/services/print/dispatch-ticket-autoprint';
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
 import type { PrintOptions } from '../models/ticket.model';
 import { DispatchTicketData } from '../../dispatch-ticket/models/dispatch-ticket-data.model';
@@ -1965,7 +1966,7 @@ private authFacade = inject(AuthFacade);
       error: (error: any) => {
         this.finishPrinting();
         console.error('Error al imprimir ticket:', error);
-        this.toastService.error('Error al imprimir ticket');
+        this.toastService.error(printFailureMessage(error, 'Error al imprimir ticket'));
         // Misma lógica en el path de error — no perdemos el intento.
         if (this.autoPrintedOrderId !== this.orderId) {
           void this.printDispatchTicketIfNeeded(trigger);
