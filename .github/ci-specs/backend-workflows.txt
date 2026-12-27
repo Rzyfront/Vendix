@@ -106,6 +106,8 @@ src/domains/received-documents/services/document-email-sqs-consumer.service.spec
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.ar-payment.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.credit-initial-payment.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
