@@ -2483,6 +2483,11 @@ export class ProductsImportTargetAdapter
         variantsWhole && group.node.store_parent_id === undefined
           ? await this.productWhole(group, head, saved, null, ctx, movement, was)
           : { whole: variantsWhole, tax_kept: false };
+      const untouched = hashOf({ product: was, variants: variantsOf(before.variants, productId) }) === hashOf({ product: saved, variants: stored });
+      // The tax was all it changed, and «Revisar» did not say it would stay: the
+      // page was cut before writing it, and nobody can say it was for lack of a
+      // permission. No answer: the row was not loaded.
+      if (whole && tax_kept && untouched && !saysTaxNotApproved(head.issues)) continue;
       if (whole) {
         const results = await this.groupResults(group, productId, productId, rowById, before.products, before.variants, movement, ctx);
         // The same notice as the page nobody cut, and only when «Revisar» had not said it.
@@ -2491,7 +2496,7 @@ export class ProductsImportTargetAdapter
           const result = results.get(id);
           return result ? { ...result, ...(id === head.id ? notices : {}) } : null;
         });
-      } else if (hashOf({ product: was, variants: variantsOf(before.variants, productId) }) !== hashOf({ product: saved, variants: stored })) {
+      } else if (!untouched) {
         answer(() => null);
       }
     }

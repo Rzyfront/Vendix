@@ -39,7 +39,7 @@ export const IVA_EXCLUDED_LABEL = 'Excluido de IVA';
  * without that permission: the load never changes that tax on its own.
  */
 export const TAX_REVIEWED_WITHOUT_APPROVER =
-  'El impuesto no cambió: esta fila se revisó sin permiso para aprobarlo. Tú sí puedes: sube solo estas filas en una importación nueva y el impuesto cambiará';
+  'El impuesto no cambió: quien revisó o cargó esta fila no tenía permiso para aprobarlo. Tú sí puedes: sube solo estas filas en una importación nueva y el impuesto cambiará';
 
 /** An issue of the row as the person who opens «Revisar» reads it. */
 export const taxIssueForReader = <T extends { code: string; message: string }>(issue: T): T =>

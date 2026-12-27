@@ -1863,7 +1863,7 @@ export interface ImportTableTally {
   created_without_stock: number;
   /** The same for the rows that changed or brought back a product the store had; missing = 0. */
   updated_without_stock?: number;
-  /** Loaded, and with something left to check (a tax not approved, a NIT of another supplier); missing = 0. */
+  /** Loaded, or left as it was, and with something left to check (a tax not approved, a NIT of another supplier); missing = 0. */
   loaded_with_notice?: number;
   /** Only the rows a retry took from its parent. */
   retry?: true;

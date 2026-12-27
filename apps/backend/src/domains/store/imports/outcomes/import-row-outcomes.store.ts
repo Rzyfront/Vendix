@@ -502,7 +502,9 @@ async function readTally(tx: Db, run: Run): Promise<ImportRunTally> {
     if (count > 0) table.loaded_with_notice = count;
   }
   // The total also has the rows of a table written whole by hand, which has no count of its own.
-  const all = Math.max([...noticed.values()].reduce((sum, n) => sum + n, 0), earlier?.total?.loaded_with_notice ?? 0);
+  const counted = [...tables.values()].reduce((sum, table) => sum + (table.loaded_with_notice ?? 0), 0);
+  const byHand = [...noticed].reduce((sum, [id, n]) => (tables.has(id) ? sum : sum + n), 0);
+  const all = Math.max(counted + byHand, earlier?.total?.loaded_with_notice ?? 0);
   if (all > 0) total.loaded_with_notice = all;
   const list = [...tables.values()];
   return { tables: list, total, uncounted_tables: list.filter((t) => t.received === null).length };

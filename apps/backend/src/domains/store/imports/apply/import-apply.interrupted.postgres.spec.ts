@@ -1466,8 +1466,8 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
             });
           return { inc: await make('INC', 'inc', 0.08), iva: await make('IVA', 'iva', 0.19) };
         }
-        /** Products with INC, excluded of IVA, and a sheet that gives each a new price and the IVA; cut after the writer. */
-        async function cutTaxes(store: SpecStore, n: number, permissions: typeof granted) {
+        /** Products with INC, excluded of IVA, and a sheet that gives each a new price (or the one it has) and the IVA; cut after the writer. */
+        async function cutTaxes(store: SpecStore, n: number, permissions: typeof granted, { price = 2_000, cut = 'writer' as Cut } = {}) {
           const { inc, iva } = await taxed(store);
           const tag = uid();
           const old: any[] = [];
@@ -1481,11 +1481,11 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
               }),
             );
           }
-          const job = await createRun(store, [{ target: 'products', rows: old.map((p) => ({ name: p.name, sku: p.sku, base_price: 2_000, tax_category_names: iva.name })) }]);
+          const job = await createRun(store, [{ target: 'products', rows: old.map((p) => ({ name: p.name, sku: p.sku, base_price: price, tax_category_names: iva.name })) }]);
           await db().import_tables.updateMany({ where: { run_id: job.run_id }, data: { movement: 'upsert', row_ledger: { received: n, first_row: 1, last_row: n, discarded: [] } } });
           for (const [i, row] of (await rowsOf(job)).entries()) await db().import_staging_rows.update({ where: { id: row.id }, data: { action: 'update', existing_id: old[i].id } });
           granted = permissions;
-          await kill(store, job, 'products', 'writer');
+          await kill(store, job, 'products', cut);
           expect(await reconcile(store, job)).toBe('partial');
           return { job, old, inc, iva };
         }
@@ -1524,6 +1524,18 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
           expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['updated']);
           expect(await taxOf(old[0].id)).toEqual([2_000, false, [iva.id]]);
           expect([said(), await noticed(job)]).toEqual([[], 0]);
+        });
+
+        it('only the tax changed and the page was cut before writing: not loaded, and never «lo aprueba el dueño» to who approves it', async () => {
+          const { job, old, inc } = await cutTaxes(a, 2, 'all', { price: 1_000, cut: 'mark' });
+          // «Revisar» had told the second one that its tax would stay: that one is known.
+          const [, second] = await rowsOf(job);
+          await db().import_staging_rows.update({ where: { id: second.id }, data: { errors: [{ code: TAX, severity: 'warning', message: 'ya' }] } });
+          const said = watchNotices();
+          expect(await close(a, job)).toBe(true);
+          expect((await outcomesOf(job)).map(([, outcome]) => outcome)).toEqual(['pending', 'updated']);
+          expect(await Promise.all(old.map((p) => taxOf(p.id)))).toEqual(old.map(() => [1_000, true, [inc.id]]));
+          expect([said(), await noticed(job)]).toEqual([[], 1]);
         });
 
         it('somebody changed «Excluido de IVA» after the cut: that product is left to check, never adopted', async () => {

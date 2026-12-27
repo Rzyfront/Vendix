@@ -1529,7 +1529,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
       expect((await taxOf(old.id)).taxes.map(([name]: any[]) => name)).toEqual([iva.name]);
     });
 
-    it.each(WAYS)('quien dejó de ser superadministrador no cambia impuestos, $way (u2-14)', async ({ open }) => {
+    it.each(WAYS)('quien dejó de ser superadministrador no cambia impuestos, y el escritor del Excel ya no lo ve como tal, $way (u2-14)', async ({ open }) => {
       const a = await createStore('A');
       const { iva } = await taxed(a);
       const old = await product(a);

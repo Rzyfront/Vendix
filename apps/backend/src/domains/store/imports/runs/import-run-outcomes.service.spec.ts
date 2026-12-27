@@ -300,6 +300,18 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(sent.body).toBe('No había nada nuevo: todo ya estaba en tu tienda.');
   });
 
+  it.each([
+    [1, { unchanged: 40, existing: 0 }, 'en 1 fila'],
+    [12, { unchanged: 12, existing: 28 }, 'en 12 filas'],
+    // Written by hand in «Revisar»: it has no result of its own.
+    [2, { unchanged: 0, existing: 0 }, 'en 2 filas'],
+  ])('solo cambiaba el impuesto y no se aprobó (%i con aviso): la campana lo dice y no que todo ya estaba (u2-14)', async (loaded_with_notice, outcomes, rows) => {
+    const { service, dispatcher } = build({ counters: { created: 0, updated: 0, skipped: 40, errors: 0 }, tally: { total: { received: 40, outcomes, loaded_with_notice } } });
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' }, sets_completion: true }));
+    const [sent] = dispatcher.notify.mock.calls[0] as any[];
+    expect(sent.body).toBe(`No se guardó ningún cambio: ${rows} el impuesto no cambió, porque lo aprueba el dueño o el contador.`);
+  });
+
   it.each(['possible_duplicate', 'exists_other_store'])('con filas %s no dice que todo ya estaba en la tienda (u5-04a)', async (code) => {
     const tally = { total: { received: 40, outcomes: { existing: 40 } } };
     const { service, dispatcher } = build({ counters: { created: 0, updated: 0, skipped: 40, errors: 0 }, tally }, ['already_exists', code]);
