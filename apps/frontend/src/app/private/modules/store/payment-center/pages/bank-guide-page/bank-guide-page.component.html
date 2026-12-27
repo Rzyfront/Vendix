@@ -1,0 +1,518 @@
+<ng-template #instructions let-list>
+  <ol class="space-y-5">
+    @for (item of list; track item.text; let i = $index) {
+      <li class="flex gap-3">
+        <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-bold text-primary">{{ i + 1 }}</span>
+        <div class="min-w-0 flex-1 space-y-3">
+          <p class="text-sm leading-relaxed text-text-primary">
+            @for (part of boldParts(item.text); track $index; let odd = $odd) {
+              @if (odd) {<strong>{{ part }}</strong>} @else {{{ part }}}
+            }
+          </p>
+          @if (item.link; as link) {
+            <a
+              [href]="link.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold text-primary hover:underline"
+            >
+              <app-icon name="external-link" [size]="16" />
+              {{ link.label }}
+            </a>
+          }
+          @if (item.copy) {
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <code class="min-w-0 flex-1 break-all rounded-lg border border-border bg-background px-3 py-2 font-mono text-sm">{{
+                item.copy === 'address' ? address() : bank()?.sender
+              }}</code>
+              <app-button
+                variant="outline"
+                size="sm"
+                (clicked)="copy(item.copy === 'address' ? address() : (bank()?.sender ?? null), item.copy === 'address' ? 'Dirección copiada' : 'Texto copiado')"
+              >
+                <app-icon slot="icon" name="copy" [size]="14" />
+                Copiar
+              </app-button>
+            </div>
+          }
+          @if (item.gmailCode) {
+            <div class="rounded-xl border border-border bg-background p-3" aria-live="polite" data-testid="gmail-code">
+              @if (visibleCode(); as code) {
+                @if (code.code) {
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-mono text-2xl font-bold tracking-widest text-primary">{{ code.code }}</span>
+                    <app-button variant="outline" size="sm" (clicked)="copy(code.code, 'Código copiado')">
+                      <app-icon slot="icon" name="copy" [size]="14" />
+                      Copiar
+                    </app-button>
+                  </div>
+                } @else {
+                  <p class="text-sm text-text-secondary">
+                    Gmail envió un enlace en lugar de un código. Ábrelo solo si fuiste tú quien agregó la dirección de Vendix.
+                  </p>
+                  <a
+                    [href]="code.link"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="mt-2 inline-flex min-h-[44px] items-center gap-2 text-sm font-semibold text-primary hover:underline"
+                  >
+                    <app-icon name="external-link" [size]="16" />
+                    Confirmar en Google
+                  </a>
+                }
+                @if (code.expires_at) {
+                  <p class="mt-1 text-xs text-text-secondary">Vigente hasta {{ formatDate(code.expires_at) }}.</p>
+                }
+              } @else if (listening()) {
+                <p class="flex items-center gap-2 text-sm text-text-secondary">
+                  <app-spinner size="sm" /> Esperando el código de Gmail. Aparece aquí solo.
+                </p>
+              } @else {
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="text-sm text-text-secondary">Todavía no llega el código.</p>
+                  @if (canEdit()) {
+                    <app-button variant="outline" size="sm" (clicked)="listenAgain()">Buscar de nuevo</app-button>
+                  }
+                </div>
+              }
+            </div>
+          }
+          @if (item.image) {
+            <app-bank-guide-image [slug]="item.image" [images]="images()" />
+          }
+        </div>
+      </li>
+    }
+  </ol>
+</ng-template>
+
+<div class="w-full">
+  <app-sticky-header
+    title="Conectar mi banco"
+    subtitle="Los avisos de tu banco llegan solos a Vendix"
+    icon="landmark"
+    variant="glass"
+    [showBackButton]="true"
+    backRoute="/admin/payments/list"
+    [badgeText]="overview()?.label ?? ''"
+    [badgeVariant]="overview()?.variant ?? null"
+    [badgeOnMobile]="true"
+  />
+
+  <div class="mx-auto max-w-[1100px] px-4 pb-24 pt-5 md:pb-8">
+    @if (loading() && !settings()) {
+      <div class="flex items-center justify-center py-16"><app-spinner size="lg" /></div>
+    } @else if (error(); as message) {
+      <app-card [responsive]="true">
+        <app-empty-state
+          mode="error"
+          icon="alert-triangle"
+          title="No pudimos abrir el paso a paso"
+          [description]="message"
+          actionButtonText="Reintentar"
+          (actionClick)="load()"
+        />
+      </app-card>
+    } @else if (settings(); as s) {
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+        <!-- Steps: a bar on the phone, a list on the computer -->
+        <nav aria-label="Pasos para conectar tu banco">
+          <p class="mb-2 text-sm font-semibold text-text-primary lg:hidden">Paso {{ step() }} de {{ steps.length }}</p>
+          <ol class="flex gap-1 lg:flex-col">
+            @for (item of steps; track item.id) {
+              <li class="flex-1">
+                <button
+                  type="button"
+                  class="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-2 text-sm lg:justify-start"
+                  [class]="item.id === step() ? 'bg-primary/10 font-semibold text-primary' : 'text-text-secondary hover:bg-background'"
+                  [attr.aria-current]="item.id === step() ? 'step' : null"
+                  [attr.aria-label]="item.label + (done()[item.id] ? ', listo' : ', pendiente')"
+                  (click)="goTo(item.id)"
+                >
+                  @if (done()[item.id]) {
+                    <app-icon name="check-circle" [size]="18" class="text-success" />
+                  } @else {
+                    <span class="flex h-[18px] w-[18px] items-center justify-center rounded-full border border-current text-[10px]">{{ item.id }}</span>
+                  }
+                  <span class="hidden lg:inline">{{ item.label }}</span>
+                </button>
+              </li>
+            }
+          </ol>
+        </nav>
+
+        <div class="min-w-0 space-y-4">
+          @if (!canEdit()) {
+            <app-alert-banner variant="info" icon="lock">
+              Solo quien puede validar pagos conecta el banco. Aquí puedes ver los pasos y cómo va la conexión.
+            </app-alert-banner>
+          }
+          @if (overview()?.state === 'unavailable') {
+            <app-alert-banner variant="warning" icon="alert-triangle">
+              La recepción de correos no está disponible por ahora. Lo que ya configuraste queda guardado.
+            </app-alert-banner>
+          }
+          @if (problem(); as p) {
+            <app-alert-banner variant="warning" icon="alert-triangle" [heading]="p.title" data-testid="notice-problem">
+              {{ p.fix }}
+              @if (p.step && p.step !== step()) {
+                <app-button bannerActions class="mt-2" variant="outline" size="sm" (clicked)="goTo(p.step)">Arreglarlo</app-button>
+              }
+            </app-alert-banner>
+          }
+
+          <app-card [responsive]="true">
+            <h2 class="text-lg font-semibold text-text-primary">{{ current().title }}</h2>
+
+            <div class="mt-4">
+              @switch (step()) {
+                @case (STEP.bank) {
+                  <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    @for (option of activeBanks(); track option.key) {
+                      <button
+                        type="button"
+                        class="flex min-h-[56px] items-center gap-3 rounded-xl border px-4 text-left text-sm font-semibold text-text-primary"
+                        [class]="guide().bank === option.key ? 'border-primary bg-primary/5' : 'border-border hover:border-primary'"
+                        [attr.aria-pressed]="guide().bank === option.key"
+                        [disabled]="!canEdit() || saving()"
+                        (click)="chooseBank(option.key)"
+                      >
+                        <app-icon name="landmark" [size]="18" class="text-primary" />
+                        <span class="flex-1">{{ option.name }}</span>
+                        <app-icon name="chevron-right" [size]="16" class="text-text-secondary" />
+                      </button>
+                    }
+                  </div>
+
+                  <h3 class="mt-6 text-sm font-semibold text-text-primary">¿Tu banco no está?</h3>
+                  <p class="mt-1 text-sm text-text-secondary">
+                    Todavía no leemos sus avisos. Mientras tanto puedes validar esos pagos a mano. Pide que te avisemos y lo
+                    verás aquí, en Pagos, cuando se pueda conectar.
+                  </p>
+                  <ul class="mt-3 space-y-2">
+                    @for (option of comingBanks(); track option.key) {
+                      <li class="flex min-h-[44px] items-center justify-between gap-2 rounded-xl border border-border px-4 py-1 text-sm">
+                        {{ option.name }}
+                        @if (guide().requested_banks.includes(option.name)) {
+                          <span class="flex items-center gap-1 text-xs text-text-secondary"><app-icon name="check" [size]="14" /> Te avisaremos</span>
+                        } @else if (canEdit()) {
+                          <app-button variant="ghost" size="sm" (clicked)="requestBank(option.name)">Avísame</app-button>
+                        }
+                      </li>
+                    }
+                    @for (name of otherRequested(); track name) {
+                      <li class="flex min-h-[44px] items-center justify-between gap-2 rounded-xl border border-border px-4 py-1 text-sm">
+                        {{ name }}
+                        <span class="flex items-center gap-1 text-xs text-text-secondary"><app-icon name="check" [size]="14" /> Te avisaremos</span>
+                      </li>
+                    }
+                  </ul>
+                  @if (canEdit()) {
+                    <div class="mt-3 flex items-end gap-2">
+                      <app-input class="flex-1" label="Otro banco" placeholder="Nombre del banco" [formControl]="otherBankCtrl" [control]="otherBankCtrl" />
+                      <app-button variant="outline" (clicked)="requestOtherBank()">Avísame</app-button>
+                    </div>
+                  }
+                }
+
+                @case (STEP.account) {
+                  <p class="text-sm text-text-secondary">
+                    Elige la cuenta donde te llegan las transferencias. Vendix solo compara avisos de las cuentas elegidas.
+                  </p>
+                  <div class="mt-3 space-y-2">
+                    @for (account of closedAccounts(); track account.id) {
+                      <div data-testid="closed-account" class="flex min-h-[56px] items-center gap-3 rounded-xl border border-border px-4 text-sm">
+                        <app-icon name="landmark" [size]="18" class="text-text-secondary" />
+                        <span class="min-w-0 flex-1 py-2">
+                          <span class="block truncate font-semibold text-text-secondary">{{ account.name }}</span>
+                          <span class="block text-xs text-text-secondary">
+                            Cerrada o ya no disponible. Se quita al elegir otra cuenta.
+                          </span>
+                        </span>
+                        @if (canEdit()) {
+                          <app-button variant="ghost" size="sm" [disabled]="saving()" (clicked)="toggleAccount(account.id)">Quitar</app-button>
+                        }
+                      </div>
+                    }
+                    @for (account of accounts(); track account.id) {
+                      <button
+                        type="button"
+                        role="checkbox"
+                        class="flex min-h-[56px] w-full items-center gap-3 rounded-xl border px-4 text-left text-sm"
+                        [class]="isChosen(account.id) ? 'border-primary bg-primary/5' : 'border-border hover:border-primary'"
+                        [attr.aria-checked]="isChosen(account.id)"
+                        [disabled]="!canEdit() || saving()"
+                        (click)="toggleAccount(account.id)"
+                      >
+                        <app-icon [name]="isChosen(account.id) ? 'check-circle' : 'landmark'" [size]="18" class="text-primary" />
+                        <span class="min-w-0 flex-1">
+                          <span class="block truncate font-semibold text-text-primary">{{ account.name }}</span>
+                          <span class="block text-xs text-text-secondary">
+                            {{ account.bank_name }}@if (account.last4) { · termina en <span class="font-mono">{{ account.last4 }}</span>}
+                          </span>
+                        </span>
+                      </button>
+                    } @empty {
+                      <p class="text-sm text-text-secondary">Aún no tienes cuentas activas en Vendix.@if (canCreateAccount()) { Crea la primera aquí.}</p>
+                    }
+                  </div>
+
+                  @if (canEdit() && !canCreateAccount()) {
+                    <p class="mt-3 text-sm text-text-secondary">
+                      ¿Falta una cuenta? Pídele que la cree a quien maneja la configuración o los métodos de pago de la tienda.
+                    </p>
+                  } @else if (canEdit()) {
+                    @if ((addingAccount() || !accounts().length) && !chosenBankName()) {
+                      <div class="mt-4"><ng-container [ngTemplateOutlet]="needsBank" /></div>
+                    } @else if (addingAccount() || !accounts().length) {
+                      <form [formGroup]="accountForm" (ngSubmit)="createAccount()" class="mt-4 space-y-3 rounded-xl border border-border p-4">
+                        <p class="text-sm font-semibold text-text-primary">Cuenta nueva de {{ bankName() }}</p>
+                        <app-input
+                          [label]="bank()?.accountLabel ?? 'Número de cuenta'"
+                          helperText="Los últimos 4 dígitos deben ser los que muestra el aviso del banco."
+                          formControlName="account_number"
+                          [control]="accountForm.controls.account_number"
+                        />
+                        <app-input
+                          label="Nombre para reconocerla (opcional)"
+                          [placeholder]="bankName()"
+                          formControlName="name"
+                          [control]="accountForm.controls.name"
+                        />
+                        <app-button type="submit" variant="outline" [loading]="saving()">Crear y elegir</app-button>
+                      </form>
+                    } @else {
+                      <app-button class="mt-3" variant="ghost" size="sm" (clicked)="addingAccount.set(true)">
+                        <app-icon slot="icon" name="plus" [size]="14" />
+                        Crear otra cuenta
+                      </app-button>
+                    }
+                  }
+                }
+
+                @case (STEP.alerts) {
+                  @if (bank(); as b) {
+                    @if (b.note) {
+                      <app-alert-banner class="mb-4" variant="info" icon="info">{{ b.note }}</app-alert-banner>
+                    }
+                    <ng-container [ngTemplateOutlet]="instructions" [ngTemplateOutletContext]="{ $implicit: b.alerts }" />
+                  } @else {
+                    <ng-container [ngTemplateOutlet]="needsBank" />
+                  }
+                }
+
+                @case (STEP.mail) {
+                  <p class="text-sm text-text-secondary">
+                    Escribe el correo donde te llegan los avisos de {{ bankName() }}. Queda guardado como el único autorizado para
+                    enviarlos a Vendix.
+                  </p>
+                  @if (canEdit()) {
+                    <app-input
+                      class="mt-3 block"
+                      label="Correo donde llegan los avisos"
+                      type="email"
+                      placeholder="pagos@tunegocio.com"
+                      [formControl]="emailCtrl"
+                      [control]="emailCtrl"
+                      (inputBlur)="onEmailInput()"
+                    />
+                    @if (replacedEmail(); as current) {
+                      <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle" data-testid="replaced-email">
+                        Vendix recibe los avisos de un solo correo. Si lo cambias, dejan de llegar los que hoy salen de
+                        <strong class="break-all">{{ current }}</strong>. Si usas varios bancos, haz que todos te escriban al mismo correo.
+                      </app-alert-banner>
+                    }
+                  } @else {
+                    <p class="mt-3 text-sm font-semibold">{{ s.authorized_forwarder_email ?? 'Sin escribir' }}</p>
+                  }
+                  <p class="mt-4 text-sm font-semibold text-text-primary">¿Con qué lo abres?</p>
+                  <div class="mt-2 grid grid-cols-3 gap-2">
+                    @for (option of mailProviders; track option.id) {
+                      <button
+                        type="button"
+                        class="min-h-[44px] rounded-xl border px-2 text-sm font-medium text-text-primary"
+                        [class]="provider() === option.id ? 'border-primary bg-primary/5' : 'border-border hover:border-primary'"
+                        [attr.aria-pressed]="provider() === option.id"
+                        [disabled]="!canEdit()"
+                        (click)="chooseProvider(option.id)"
+                      >
+                        {{ option.label }}
+                      </button>
+                    }
+                  </div>
+                  <p class="mt-4 text-xs text-text-secondary">
+                    Al guardar se encienden el asistente de validación y el correo de avisos. Vendix solo lee avisos de los bancos
+                    admitidos; una persona sigue validando cada pago.
+                  </p>
+                }
+
+                @case (STEP.forwarding) {
+                  @if (!bank()) {
+                    <ng-container [ngTemplateOutlet]="needsBank" />
+                  } @else if (!mailOn() || !address()) {
+                    <p class="text-sm text-text-secondary">Primero guarda el correo donde te llegan los avisos.</p>
+                    <app-button class="mt-3" variant="outline" size="sm" (clicked)="goTo(STEP.mail)">Ir a ese paso</app-button>
+                  } @else {
+                    <app-alert-banner class="mb-4 lg:hidden" variant="info" icon="monitor">
+                      Este paso se hace en un computador. Tu avance queda guardado: abre Pagos allá o envía los pasos a quien
+                      maneja el correo.
+                    </app-alert-banner>
+                    <ng-container [ngTemplateOutlet]="instructions" [ngTemplateOutletContext]="{ $implicit: mailSteps() }" />
+                  }
+                }
+
+                @case (STEP.test) {
+                  @if (!mailOn() || !address()) {
+                    <p class="text-sm text-text-secondary">Primero guarda el correo donde te llegan los avisos.</p>
+                    <app-button class="mt-3" variant="outline" size="sm" (clicked)="goTo(STEP.mail)">Ir a ese paso</app-button>
+                  } @else if (testNotice(); as notice) {
+                    <div class="rounded-xl border border-border bg-background p-4 text-center" aria-live="polite" data-testid="test-notice">
+                      <app-icon name="check-circle" [size]="32" class="mx-auto text-success" />
+                      <p class="mt-2 text-sm font-semibold text-text-primary">{{ overview()?.state === 'quiet' ? 'Último aviso que llegó' : 'Llegó el aviso' }}</p>
+                      <p class="font-mono text-2xl font-black text-text-primary">{{ money(notice.amount) }}</p>
+                      <p class="text-sm text-text-secondary">
+                        {{ notice.payer_name ? 'De ' + notice.payer_name : 'El aviso no dice quién pagó' }}
+                      </p>
+                      <p class="text-xs text-text-secondary">{{ formatDate(notice.received_at) }}</p>
+                      @if (canEdit()) {
+                        <app-button variant="ghost" size="sm" (clicked)="listenAgain()">Probar otra vez</app-button>
+                      }
+                    </div>
+                    @if (otherAccount(); as last4) {
+                      <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle">
+                        El dinero llegó a la cuenta que termina en {{ last4 }}, y no está entre las elegidas.
+                        <app-button bannerActions class="mt-2" variant="outline" size="sm" (clicked)="goTo(STEP.account)">Elegir la cuenta</app-button>
+                      </app-alert-banner>
+                    }
+                  } @else {
+                    <p class="text-sm leading-relaxed text-text-primary">
+                      Pide que te hagan <strong>una transferencia pequeña</strong>, por ejemplo de $ 1.000, a la cuenta que elegiste.
+                      Tiene que ser nueva: un correo viejo reenviado a mano no sirve.
+                    </p>
+                    @if (canEdit()) {
+                      <div class="mt-4 rounded-xl border border-border bg-background p-4" aria-live="polite">
+                        @if (listening()) {
+                          <p class="flex items-center gap-2 text-sm text-text-secondary">
+                            <app-spinner size="sm" /> Esperando el aviso. Esta pantalla te muestra el valor y quién pagó apenas llegue.
+                          </p>
+                        } @else {
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="text-sm text-text-secondary">
+                              No llegó ningún aviso en 10 minutos. Revisa que el banco te haya escrito y que el filtro o la regla estén
+                              guardados.
+                            </p>
+                            <app-button variant="outline" size="sm" (clicked)="listenAgain()">Esperar de nuevo</app-button>
+                          </div>
+                        }
+                      </div>
+                    }
+                  }
+                }
+
+                @case (STEP.done) {
+                  <dl class="divide-y divide-border rounded-xl border border-border text-sm">
+                    <div class="flex min-h-[52px] items-center gap-3 px-4 py-2">
+                      <dt class="w-24 shrink-0 text-text-secondary">Banco</dt>
+                      <dd class="min-w-0 flex-1 font-medium">{{ guide().bank ? bankName() : 'Sin elegir' }}</dd>
+                      @if (canEdit()) { <app-button variant="ghost" size="sm" (clicked)="goTo(STEP.bank)">{{ guide().bank ? 'Cambiar' : 'Elegir' }}</app-button> }
+                    </div>
+                    <div class="flex min-h-[52px] items-center gap-3 px-4 py-2">
+                      <dt class="w-24 shrink-0 text-text-secondary">Cuentas</dt>
+                      <dd class="min-w-0 flex-1 font-medium">
+                        @for (account of selectedAccounts(); track account.id) {
+                          <span class="block">{{ account.name }}@if (account.last4) { · termina en {{ account.last4 }}}@if (account.available === false) { · cerrada o ya no disponible}</span>
+                        } @empty { Falta la cuenta }
+                      </dd>
+                      @if (canEdit()) { <app-button variant="ghost" size="sm" (clicked)="goTo(STEP.account)">{{ hasUsableAccount() ? 'Cambiar' : 'Completar' }}</app-button> }
+                    </div>
+                    <div class="flex min-h-[52px] items-center gap-3 px-4 py-2">
+                      <dt class="w-24 shrink-0 text-text-secondary">Correo</dt>
+                      <dd class="min-w-0 flex-1 break-all font-medium">{{ s.authorized_forwarder_email ?? 'Falta el correo' }}</dd>
+                      @if (canEdit()) { <app-button variant="ghost" size="sm" (clicked)="goTo(STEP.mail)">{{ mailOn() ? 'Cambiar' : 'Completar' }}</app-button> }
+                    </div>
+                    <div class="flex min-h-[52px] items-center gap-3 px-4 py-2">
+                      <dt class="w-24 shrink-0 text-text-secondary">Reenvío</dt>
+                      <dd class="min-w-0 flex-1 font-medium">{{ done()[STEP.forwarding] ? 'Listo' : 'Falta confirmarlo' }}</dd>
+                      @if (canEdit()) { <app-button variant="ghost" size="sm" (clicked)="goTo(STEP.forwarding)">{{ done()[STEP.forwarding] ? 'Ver pasos' : 'Completar' }}</app-button> }
+                    </div>
+                    <div class="flex min-h-[52px] items-center gap-3 px-4 py-2">
+                      <dt class="w-24 shrink-0 text-text-secondary">Último aviso</dt>
+                      <dd class="min-w-0 flex-1 font-medium">{{ receivedAt() ? formatDate(receivedAt()) : refused() ? 'El último no se aceptó' : 'Aún no llega ninguno' }}</dd>
+                      @if (canEdit()) { <app-button variant="ghost" size="sm" (clicked)="goTo(STEP.test)">Probar</app-button> }
+                    </div>
+                  </dl>
+
+                  <h3 class="mt-5 text-sm font-semibold text-text-primary">Qué verás desde ahora</h3>
+                  <ul class="mt-2 list-disc space-y-1 pl-5 text-sm text-text-secondary">
+                    <li>Cada aviso del banco aparece en Pagos, en la Bandeja de avisos.</li>
+                    <li>En los pagos por validar verás si coincide con un aviso y por qué.</li>
+                    <li>Una persona de tu equipo sigue confirmando cada pago.</li>
+                  </ul>
+                }
+              }
+            </div>
+
+            <!-- Next step -->
+            <div class="mt-6 flex flex-col-reverse gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
+              @if (step() > STEP.bank) {
+                <app-button variant="ghost" (clicked)="goTo(step() - 1)">
+                  <app-icon slot="icon" name="arrow-left" [size]="16" />
+                  Atrás
+                </app-button>
+              } @else { <span></span> }
+
+              @if (canEdit()) {
+                @switch (step()) {
+                  @case (STEP.account) {
+                    <app-button variant="primary" [disabled]="!hasUsableAccount() || saving()" (clicked)="goTo(STEP.alerts)">Continuar</app-button>
+                  }
+                  @case (STEP.alerts) {
+                    <app-button variant="primary" [disabled]="!bank()" [loading]="saving()" (clicked)="confirmAlerts()">Ya las activé</app-button>
+                  }
+                  @case (STEP.mail) {
+                    <app-button variant="primary" [loading]="saving()" (clicked)="saveEmail()">Guardar y continuar</app-button>
+                  }
+                  @case (STEP.forwarding) {
+                    <app-button variant="primary" [disabled]="!mailOn() || !address() || !bank()" [loading]="saving()" (clicked)="confirmForwarding()">
+                      {{ provider() === 'gmail' ? 'Ya creé el filtro' : 'Ya creé la regla' }}
+                    </app-button>
+                  }
+                  @case (STEP.test) {
+                    <app-button [variant]="testNotice() ? 'primary' : 'ghost'" (clicked)="goTo(STEP.done)">
+                      {{ testNotice() ? 'Ver el resumen' : 'Hacerla después' }}
+                    </app-button>
+                  }
+                  @case (STEP.done) {
+                    <app-button variant="outline" (clicked)="goTo(STEP.bank)">Conectar otro banco</app-button>
+                  }
+                }
+              }
+            </div>
+          </app-card>
+
+          <!-- Help, always in view -->
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+            <span class="text-text-secondary">Puedes salir y seguir después desde aquí.</span>
+            @if (whatsappUrl(); as url) {
+              <a [href]="url" target="_blank" rel="noopener noreferrer" class="inline-flex min-h-[44px] items-center gap-1 font-semibold text-primary hover:underline">
+                <app-icon name="message-circle" [size]="16" />
+                Enviar los pasos por WhatsApp
+              </a>
+            }
+            @if (canAskVex()) {
+              <button type="button" class="inline-flex min-h-[44px] items-center gap-1 font-semibold text-primary hover:underline" (click)="askVex()">
+                <app-icon name="sparkles" [size]="16" />
+                Pedirle ayuda a Vex
+              </button>
+            }
+          </div>
+        </div>
+      </div>
+    }
+  </div>
+</div>
+
+<ng-template #needsBank>
+  <p class="text-sm text-text-secondary">Primero elige tu banco para mostrarte los pasos correctos.</p>
+  <app-button class="mt-3" variant="outline" size="sm" (clicked)="goTo(STEP.bank)">Elegir banco</app-button>
+</ng-template>

@@ -650,6 +650,24 @@ jobs:
           mapfile -t specs < "$RUNNER_TEMP/specs.txt"
           npx ng test --watch=false --browsers=ChromeHeadlessNoSandbox --progress=false "${specs[@]/#/--include=}"
 
+  # QUI-1414: mide la letra contra su fondo en toda la app con los cuatro estilos
+  # oscuros. Va aparte porque Frontend ya usa 18 de sus 20 minutos.
+  frontend-dark-theme:
+    name: Frontend Dark Theme
+    runs-on: ubuntu-latest
+    needs: audits
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.frontend == 'true'
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
+      - name: Letra y campos con colores del tema
+        run: node --test apps/frontend/scripts/dark-fields.test.cjs
+
   mobile:
     name: Mobile
     runs-on: ubuntu-latest

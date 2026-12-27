@@ -1,5 +1,5 @@
 :host {
-  --soft-text: color-mix(in srgb, var(--color-text-primary) 68%, var(--color-surface));
+  --soft-text: var(--dark-ink-soft, color-mix(in srgb, var(--color-text-primary) 68%, var(--color-surface)));
   --track: color-mix(in srgb, var(--color-text-primary) 7%, var(--color-surface));
 
   display: flex;

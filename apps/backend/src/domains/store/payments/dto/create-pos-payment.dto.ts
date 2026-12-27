@@ -546,11 +546,14 @@ export class CreatePosPaymentDto {
    * frontend-sent `discount_amount` is ignored. If the code is missing,
    * invalid, or fails business rules, the sale proceeds with zero coupon
    * discount.
+   *
+   * With `order_id`, `null` states the order no longer has a code, so a
+   * promotion it got from one is dropped. Omitted, the order keeps it.
    */
   @IsOptional()
   @IsString()
   @MaxLength(50)
-  coupon_code?: string;
+  coupon_code?: string | null;
 
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0)
@@ -568,6 +571,18 @@ export class CreatePosPaymentDto {
   @Min(0)
   @Type(() => Number)
   expected_amount_due?: number;
+
+  /**
+   * QUI-1435 — lo que valen los productos en la pantalla, con descuentos e
+   * impuestos, sin envío ni propina; en una venta nueva y al cobrar una orden
+   * guardada. Si el servidor va a registrar otro total, se rechaza con 409. Sin
+   * el campo (app móvil) se registra como siempre.
+   */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Type(() => Number)
+  expected_total?: number;
 
   @IsOptional()
   @IsString()

@@ -492,12 +492,12 @@ import type { Observable } from 'rxjs';
         border-radius: 1rem;
         padding: 1.15rem 1.15rem 1.25rem;
         color: #ffffff;
-        background: linear-gradient(
+        background: var(--dark-hero, linear-gradient(
           135deg,
           rgb(var(--vx-neon, 46, 204, 113)) 0%,
           rgb(var(--color-secondary-rgb, 47, 111, 78)) 60%,
           color-mix(in srgb, rgb(var(--color-secondary-rgb, 47, 111, 78)) 68%, black) 100%
-        );
+        ));
         border: 1px solid rgba(var(--vx-mint, 161, 244, 217), 0.28);
         box-shadow:
           0 16px 34px -14px rgba(var(--color-secondary-rgb, 47, 111, 78), 0.6),
@@ -584,7 +584,7 @@ import type { Observable } from 'rxjs';
         font-weight: 600;
         letter-spacing: 0.04em;
         text-transform: uppercase;
-        color: rgba(255, 255, 255, 0.8);
+        color: var(--dark-on-strong, rgba(255, 255, 255, 0.8));
       }
       .route-hero-chip-value {
         font-size: 18px;

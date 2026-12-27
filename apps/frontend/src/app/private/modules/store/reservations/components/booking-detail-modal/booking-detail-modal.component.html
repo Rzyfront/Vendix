@@ -145,7 +145,7 @@
               <span class="font-semibold text-sm" style="color: var(--color-text)">Datos de Preconsulta</span>
               <app-tooltip size="sm" position="top">Formularios de recolección de datos asociados</app-tooltip>
               @if (submission()?.ai_prediagnosis) {
-                <span class="text-xs px-2 py-0.5 rounded-full" style="background: var(--color-purple-100, #f3e8ff); color: #7c3aed">IA</span>
+                <span class="text-xs px-2 py-0.5 rounded-full" style="background: var(--color-purple-100, #f3e8ff); color: var(--dark-ink-tint, #7c3aed)">IA</span>
               }
             </div>
             <span class="text-xs" style="color: var(--color-text-muted)">
@@ -156,8 +156,8 @@
           @if (submission()?.ai_prediagnosis) {
             <div class="mb-3 p-3 rounded-lg" style="background: var(--color-surface-secondary)">
               <div class="flex items-center gap-1.5 mb-2">
-                <app-icon name="brain" [size]="14" color="#7c3aed"></app-icon>
-                <span class="text-xs font-semibold" style="color: #7c3aed">Prediagnóstico IA</span>
+                <app-icon name="brain" [size]="14" class="text-violet-600"></app-icon>
+                <span class="text-xs font-semibold text-violet-600">Prediagnóstico IA</span>
               </div>
               <div class="prose prose-sm text-sm" style="color: var(--color-text)" [innerHTML]="prediagnosisHtml()"></div>
             </div>

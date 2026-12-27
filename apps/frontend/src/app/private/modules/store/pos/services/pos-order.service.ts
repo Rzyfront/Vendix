@@ -1163,7 +1163,8 @@ export class PosOrderService {
   }
 
   private extractCouponId(cartState: CartState): number | undefined {
-    return cartState.appliedCoupon?.id;
+    // Un código de promoción no tiene cupón (id 0): viaja solo el código.
+    return cartState.appliedCoupon?.id || undefined;
   }
 
   private extractCouponCode(cartState: CartState): string | undefined {

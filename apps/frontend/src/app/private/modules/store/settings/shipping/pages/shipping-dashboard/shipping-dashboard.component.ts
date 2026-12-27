@@ -209,10 +209,10 @@ import {
                     class="w-10 h-10 md:w-11 md:h-11 rounded-[10px] flex items-center justify-center shrink-0"
                     [style.background]="getMethodIconBg(method.type)"
                   >
-                    <app-icon
+                    <app-icon class="vx-ink"
                       [name]="getMethodIcon(method.type)"
                       [size]="20"
-                      [style.color]="getMethodIconColor(method.type)"
+                      [style.--vx-ink]="getMethodIconColor(method.type)"
                     />
                   </div>
                   <div class="flex flex-col gap-0.5 min-w-0">
@@ -800,12 +800,12 @@ export class ShippingDashboardComponent implements OnInit {
 
   getMethodIconBg(type: string): string {
     const bg_map: Record<string, string> = {
-      custom: '#F1F5F9',
-      pickup: '#ECFDF5',
+      custom: 'var(--dark-paper-soft, #F1F5F9)',
+      pickup: 'var(--dark-tint-success, #ECFDF5)',
       own_fleet: 'var(--color-info-50, #EFF6FF)',
-      carrier: 'var(--color-orange-50, #FFF7ED)',
-      third_party_provider: 'var(--color-violet-50, #F5F3FF)'};
-    return bg_map[type] || '#F1F5F9';
+      carrier: 'var(--dark-tint-warning, var(--color-orange-50, #FFF7ED))',
+      third_party_provider: 'var(--dark-tint-violet, var(--color-violet-50, #F5F3FF))'};
+    return bg_map[type] || 'var(--dark-paper-soft, #F1F5F9)';
   }
 
   getMethodIconColor(type: string): string {

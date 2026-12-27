@@ -1108,6 +1108,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
       bell_sound: false,
     },
   ),
+  // QUI-1401: starts on. Without it nobody learns that the month was skipped.
+  admin(
+    'depreciation_pending_closed_month',
+    'accounting',
+    'Depreciación pendiente por mes cerrado',
+    'Cuando la depreciación automática no se registra porque el mes está cerrado, con los activos que quedaron pendientes.',
+    {
+      keywords: ['contabilidad', 'depreciación', 'activos fijos', 'mes cerrado', 'cierre', 'pendiente'],
+      match: [{ type: 'weekly_report', variant: 'depreciation_pending_closed_month' }],
+    },
+  ),
 
   // ── Nómina ────────────────────────────────────────────────────────────────
   admin('payroll_rules_update', 'payroll', 'Actualización de reglas de nómina', 'Cuando Vendix publica nuevos valores legales de nómina (salario mínimo, aportes, retenciones).', {

@@ -19,7 +19,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
   template: `
     <section class="contact-header-section max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 sm:pt-16 pb-6 text-center">
       <div class="contact-badge inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-semibold mb-3">
-        <app-icon name="mail" [size]="13" [color]="'var(--crm-primary, #2563eb)'" />
+        <app-icon name="mail" [size]="13" [color]="'color-mix(in srgb, var(--crm-primary, #2563eb) var(--dark-ink-share, 100%), var(--color-text-primary))'" />
         <span>Estamos para ayudarte</span>
       </div>
 
@@ -38,7 +38,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
     `
       .contact-badge {
         background: rgba(37, 99, 235, 0.08);
-        color: var(--crm-primary, #2563eb);
+      color: color-mix(in srgb, var(--crm-primary, #2563eb) var(--dark-ink-share, 100%), var(--color-text-primary));
       }
     `,
   ],

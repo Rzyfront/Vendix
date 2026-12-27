@@ -729,6 +729,9 @@ export class SettingsService {
         // el guardado, aunque haya cambiado desde que se leyó `merged`.
         if (stored.panel_order) settings.panel_order = stored.panel_order;
         else delete settings.panel_order;
+        // QUI-1453: igual la regla de vencimiento de compras.
+        if (stored.purchases) settings.purchases = stored.purchases;
+        else delete settings.purchases;
         if (change) {
           await assertStoreSlugAvailable(tx.stores, {
             organization_id: change.organization_id,

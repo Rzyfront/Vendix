@@ -2,8 +2,9 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 
-import { Observable, Subject } from 'rxjs';
+import { Observable, Subject, of } from 'rxjs';
 
+import { WithholdingTaxService } from '../../../../withholding-tax/services/withholding-tax.service';
 import { PoPaymentModalComponent } from './po-payment-modal.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -64,6 +65,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
   let fixture: ComponentFixture<PoPaymentModalComponent>;
   let component: PoPaymentModalComponent;
   let http: HttpTestingController;
+  let getPurchaseNotice: jasmine.Spy;
 
   const ORDER = {
     id: 1,
@@ -83,9 +85,13 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     );
     aiScanJobsStub.resume.calls.reset();
     aiScanJobsStub.resume.and.returnValue(null);
+    getPurchaseNotice = jasmine
+      .createSpy('getPurchaseNotice')
+      .and.returnValue(of({ status: 'none', amount: 0, paid_on_document: 0, paid_on_order: 0, purchase_balance: 0, payment_deductions: [], has_adjustments: false, only_withholding_left: false }));
     TestBed.configureTestingModule({
       imports: [PoPaymentModalComponent],
       providers: [
+        { provide: WithholdingTaxService, useValue: { getPurchaseNotice } },
         { provide: AiScanJobService, useValue: aiScanJobsStub },
         provideHttpClient(),
         provideHttpClientTesting(),
@@ -151,6 +157,57 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     component.form.controls.dueDate.setValue('2099-01-20');
     fixture.detectChanges();
     expect(component.isPlanValid()).toBeTrue();
+  });
+
+  it('QUI-1422: avisa la retención y no cambia el monto propuesto', () => {
+    const notice = () =>
+      fixture.nativeElement.querySelector('[data-testid="purchase-withholding-notice"]')
+        ?.textContent ?? '';
+    // En el plan solo el abono saca dinero.
+    expect(notice()).toBe('');
+    expect(getPurchaseNotice).not.toHaveBeenCalled();
+    getPurchaseNotice.and.returnValue(
+      of({ status: 'practiced', amount: 107, paid_on_document: 0, paid_on_order: 0, purchase_balance: 1000, payment_deductions: [], has_adjustments: false, only_withholding_left: false }),
+    );
+    setMode('partial');
+    fixture.detectChanges();
+    expect(notice()).toContain('$107.00');
+
+    component.setView('pay');
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(getPurchaseNotice).toHaveBeenCalledWith('purchase_order', 1);
+    expect(notice()).toContain('págale $893.00');
+    expect(component.amountValue()).toBe(1000);
+    expect(component.isPayValid()).toBeTrue();
+
+    fixture.componentRef.setInput('isOpen', false);
+    fixture.detectChanges();
+    expect(notice()).toBe('');
+  });
+
+  it('QUI-1422: el abono del plan no promete descontar; el pago sí', () => {
+    getPurchaseNotice.and.returnValue(
+      of({ status: 'late', amount: 107, paid_on_document: 0, paid_on_order: 0, purchase_balance: 1000, payment_deductions: [{ amount: 50, own: false }, { amount: 107, own: true }], has_adjustments: false, only_withholding_left: false }),
+    );
+    const notice = () =>
+      fixture.nativeElement.querySelector('[data-testid="purchase-withholding-notice"]')
+        ?.textContent ?? '';
+    setMode('partial');
+    fixture.detectChanges();
+    expect(notice()).toContain('Este abono no la descuenta');
+    expect(notice()).toContain('Este abono no las descuenta');
+    expect(notice()).not.toContain('se descuentan');
+
+    component.setView('pay');
+    fixture.detectChanges();
+    expect(notice()).toContain('se descuentan $157.00 en total y salen $843.00');
+
+    // Con la cuenta castigada y mercancía por llegar no se puede pagar.
+    fixture.componentRef.setInput('order', { ...ORDER, payable_written_off: true });
+    fixture.detectChanges();
+    expect(component.awaitingReception()).toBeTrue();
+    expect(notice()).toBe('');
   });
 
   function setMode(
@@ -740,6 +797,13 @@ describe('PoPaymentModalComponent — pago por cuota (QUI-714)', () => {
     TestBed.configureTestingModule({
       imports: [PoPaymentModalComponent],
       providers: [
+        {
+          provide: WithholdingTaxService,
+          useValue: {
+            getPurchaseNotice: () =>
+              of({ status: 'late', amount: 200, paid_on_document: 0, paid_on_order: 0, purchase_balance: 0, payment_deductions: [{ amount: 50, own: false }, { amount: 200, own: true }], has_adjustments: false, only_withholding_left: false }),
+          },
+        },
         { provide: AiScanJobService, useValue: aiScanJobsStub },
         provideHttpClient(),
         provideHttpClientTesting(),
@@ -794,6 +858,16 @@ describe('PoPaymentModalComponent — pago por cuota (QUI-714)', () => {
     expect(submitAndCaptureBody().allocations).toEqual([
       { payment_schedule_id: 12, amount: 150 },
     ]);
+  });
+
+  it('QUI-1422: el aviso de retención calcula con la cuota, no con todo el saldo', () => {
+    open({ presetScheduleId: 12, presetAmount: 150, presetDate: '2026-10-20' });
+    fixture.detectChanges();
+
+    const notice = text('[data-testid="purchase-withholding-notice"]');
+    expect(notice).toContain('si registras $150.00, se descuentan $50.00 en total y salen $100.00');
+    expect(notice).not.toContain('se descuenta sola');
+    expect(component.amountValue()).toBe(150);
   });
 
   it('abono parcial: un monto menor al saldo abona la cuota sin darla por pagada', () => {

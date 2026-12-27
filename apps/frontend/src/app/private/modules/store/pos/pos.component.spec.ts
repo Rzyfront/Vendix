@@ -280,7 +280,7 @@ describe('POS Guardar al modificar un borrador', () => {
       cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
       isEditMode: signal(true),
       loading: signal(false),
-      cartService: { loading: signal(false), applyingTier: signal(false) },
+      cartService: { loading: signal(false), applyingTier: signal(false), couponChecking: signal(false) },
       showCartModal: signal(true),
       showCheckoutModal: signal(false),
       mode: signal<'create-draft' | 'edit' | 'create-payment'>('edit'),
@@ -352,6 +352,20 @@ describe('POS Guardar al modificar un borrador', () => {
     expect(payload.customer_alias).toBe('Casa azul');
     expect(payload.shipping_cost).toBeUndefined();
     expect(payload.delivery_type).toBeUndefined();
+    expect('weight' in payload.items[0]).toBeFalse();
+  });
+
+  it('guarda el peso de un producto de balanza (QUI-1435)', () => {
+    const component = editor();
+    Object.assign(component, { editingOrder: signal({ customer_id: 1 }), cartBookingsFromChild: null });
+    const payload = (component as any).buildEditorRequest({
+      items: [{ product: { id: '1', name: 'Queso' }, quantity: 1, unitPrice: 20000, finalPrice: 20000,
+        taxAmount: 0, is_weight_product: true, weight: 0.5, weight_unit: 'kg' }],
+      customer: null, appliedDiscounts: [],
+    });
+    expect(payload.items[0]).toEqual(jasmine.objectContaining({
+      quantity: 1, weight: 0.5, weight_unit: 'kg', total_price: 10000,
+    }));
   });
 });
 
@@ -363,6 +377,9 @@ describe('POS con tarjetas — el precio de la caja recién leída', () => {
       loading: signal(false),
       applyingTier: signal(true),
       rejected: 0,
+      couponChecking: signal(false),
+      couponBlocksCharge: () => cartService.couponChecking(),
+      getCurrentState: () => ({ linkedOrderId: null }),
       rejectedSaveCount: () => cartService.rejected,
     };
     Object.assign(component, {
@@ -422,6 +439,28 @@ describe('POS con tarjetas — el precio de la caja recién leída', () => {
     expect(component.showCheckoutModal()).toBeTrue();
   });
 
+  it('V12: mientras se recalcula el cupón el cobro espera, y abre con el descuento nuevo', async () => {
+    const { component, cartService } = card();
+    cartService.applyingTier.set(false);
+    cartService.couponChecking.set(true);
+    component.onCheckout();
+    await wait();
+    expect(component.showCheckoutModal()).toBeFalse();
+    cartService.couponChecking.set(false);
+    await wait();
+    expect(component.showCheckoutModal()).toBeTrue();
+  });
+
+  it('QUI-1435: al editar tampoco abre con el descuento viejo', () => {
+    const { component, cartService } = card();
+    cartService.applyingTier.set(false);
+    cartService.couponBlocksCharge = () => true;
+    component.isEditMode.set(true);
+    component.onCheckout();
+    component.onCharge();
+    expect(component.showCheckoutModal()).toBeFalse();
+  });
+
   it('sin precios en camino el cobro abre de inmediato', () => {
     const { component, cartService } = card();
     cartService.applyingTier.set(false);
@@ -442,7 +481,7 @@ describe('POS cotizar: ubicación del cliente', () => {
       cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
       editingQuotationId: signal(null),
       loading: signal(false),
-      cartService: { loading: signal(false), applyingTier: signal(false) },
+      cartService: { loading: signal(false), applyingTier: signal(false), couponChecking: signal(false) },
       showQuoteLocationModal: signal(false),
       quoteLocations: signal([]),
       quoteLocationId: signal(null),
@@ -482,6 +521,7 @@ describe('POS editar cotización', () => {
         getCurrentState: () => line(7000),
         loading: signal(false),
         applyingTier: signal(false),
+        couponChecking: signal(false),
       },
       quotationsService: { updateQuotation },
       editingQuotationId: signal('5'),
