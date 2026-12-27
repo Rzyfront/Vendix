@@ -137,8 +137,8 @@
 **/data-collection/utils/template-editor.util.spec.ts
 **/data-collection/utils/template-json-import.util.spec.ts
 **/data-collection/utils/template-json.contract.spec.ts
-**/dian-config/dian-axis-detail.component.spec.ts
 **/dian-config/dian-axis-detail.component.inheritance.spec.ts
+**/dian-config/dian-axis-detail.component.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
 **/dian-config/dian-config-wizard.component.inheritance.spec.ts
 **/dian-test-set-panel/dian-test-set-panel.component.spec.ts
@@ -608,7 +608,6 @@
 **/settings/templates/print/print-paper-preview.component.spec.ts
 **/settings/templates/print/print-template-editor.page.spec.ts
 **/settings/templates/print/ticket-logo-size.component.spec.ts
-**/settings/templates/print/print-template-editor.page.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
