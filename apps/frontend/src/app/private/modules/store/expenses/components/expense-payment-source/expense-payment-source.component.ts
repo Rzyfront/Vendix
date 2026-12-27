@@ -21,6 +21,7 @@ import {
   ExpensePaymentSource,
   ExpensePaymentSources,
   PayExpenseDto,
+  cashSessionOption,
 } from '../../interfaces/expense.interface';
 import { ExpensesService } from '../../services/expenses.service';
 import { describeExpenseError } from '../../utils/expense-feedback.util';
@@ -139,12 +140,7 @@ export class ExpensePaymentSourceComponent implements OnInit {
   private readonly sources = signal<ExpensePaymentSources | null>(null);
 
   readonly sessionOptions = computed<SelectorOption[]>(() =>
-    (this.sources()?.cash.sessions ?? []).map((session) => ({
-      value: session.id,
-      label: session.is_own
-        ? `${session.name} (tu caja)`
-        : `${session.name} (abierta por ${session.opened_by_name || 'otra persona'})`,
-    })),
+    (this.sources()?.cash.sessions ?? []).map(cashSessionOption),
   );
   readonly bankOptions = computed<SelectorOption[]>(() =>
     (this.sources()?.bank_accounts ?? []).map((account) => ({

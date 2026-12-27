@@ -365,6 +365,7 @@ src/domains/store/payments/payments.service.table-promo.spec.ts
 src/domains/store/payments/processors/wompi/wompi-accounts.spec.ts
 src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
+src/domains/store/payments/services/organization-payment-policies.service.spec.ts
 src/domains/store/payments/services/payment-gateway-pos-reserved.spec.ts
 src/domains/store/payments/services/payment-gateway.bank-account.spec.ts
 src/domains/store/payments/services/payment-gateway.history.spec.ts
