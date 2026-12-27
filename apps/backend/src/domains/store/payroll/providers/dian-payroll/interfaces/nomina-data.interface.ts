@@ -120,6 +120,8 @@ export interface NominaDeduccionesData {
   subsistence_fund_pct?: number;
   subsistence_fund_amount?: number;
   retention?: number;
+  /** Payroll advances discounted in this payment (`Anticipos`). */
+  advances?: number;
   /** Other deductions */
   other_deductions?: Array<{
     description: string;
@@ -166,4 +168,6 @@ export interface NominaDocumentData {
   net_amount: number;
   /** Payroll period type: 1=Semanal, 2=Decenal, 3=Catorcenal, 4=Quincenal, 5=Mensual */
   payroll_period: string;
+  /** Free text of `Notas` (NIE031). */
+  notes?: string;
 }

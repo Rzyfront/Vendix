@@ -76,6 +76,16 @@ export const orgInvoicingRoutes: Routes = [
           ),
       },
       {
+        // La habilitación de nómina de la ORGANIZACIÓN (con fiscal por tienda,
+        // cada tienda tiene la suya en su propio panel).
+        path: 'dian-config/payroll',
+        providers: [...provideOrgDianApi()],
+        loadComponent: () =>
+          import('./pages/payroll-activation/org-payroll-activation.component').then(
+            (c) => c.OrgPayrollActivationComponent,
+          ),
+      },
+      {
         path: 'dian-config',
         loadComponent: () =>
           import('./pages/dian-config/org-dian-config.component').then(
