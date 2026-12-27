@@ -1991,6 +1991,18 @@ export interface ImportStockEntryView {
   counts?: { surplus: ImportStockCountEntries; shrinkage: ImportStockCountEntries; without_cost: number };
 }
 
+/**
+ * Inventory against its account once the opening balances are loaded (§6.4):
+ * what the stock is worth and what accounting says. Decimal strings.
+ */
+export interface ImportInventoryReconciliationView {
+  inventory: string;
+  /** Group of the inventory account of the store, as «1435». */
+  account_code: string;
+  balance: string;
+  matches: boolean;
+}
+
 /** A non-blocking notice of a table: copy key and its parameters (§14.9). */
 export interface ImportTableNotice {
   key: string;
@@ -2141,6 +2153,8 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
   relations: ImportRelationView[];
   /** `null` when the run loads no initial stock. */
   stock_entry?: ImportStockEntryView | null;
+  /** Only for its author, in the result of a run with opening balances. */
+  inventory_reconciliation?: ImportInventoryReconciliationView | null;
 }
 
 export interface ImportSourceView {

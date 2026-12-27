@@ -11,7 +11,8 @@ import { ImportTableError } from '../../apply/import-apply.types';
 import { importScopedQueryRaw, importScopedSql, tenantSql, type ImportScopedSql } from '../../common/import-tenant-sql';
 import type { ImportJobSnapshot } from '../../contracts/import-target-handler.types';
 import type { ImportStagingRow, ImportTargetKey } from '../../contracts/imports-contract';
-import { STAGING_IGNORED_TABLE_STATUSES } from '../../staging/staging.types';
+import { decisionColumn } from '../../staging/import-staging-decisions.service';
+import { STAGING_IGNORED_TABLE_STATUSES, importDecisionKey } from '../../staging/staging.types';
 import { chosenValue, type ChartOfAccountsImportTarget, type ComingAccount } from './chart-of-accounts.import-target';
 import type { OpeningAccount as PlanAccount, OpeningCutoffInput } from './opening-balances.plan';
 
@@ -129,12 +130,13 @@ export class AccountingTableReader {
     };
   }
 
-  async tableRows(db: Db, store_id: number, table_id: string): Promise<ImportStagingRow[]> {
+  /** `excluded`: only the rows the person left out, which may still tell something of the others. */
+  async tableRows(db: Db, store_id: number, table_id: string, { excluded = false } = {}): Promise<ImportStagingRow[]> {
     const found = await query<{ id: bigint; row_number: number; data: Record<string, unknown> | null; status: string; row_ref: string }>(
       db,
       importScopedSql`SELECT s."id", s."row_number", s."data", s."status", s."row_ref" FROM "import_staging_rows" s
         WHERE s."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 's')}
-          AND s."excluded" = false AND s."status" <> 'excluded'
+          AND (s."excluded" = false AND s."status" <> 'excluded') = ${!excluded}::boolean
         ORDER BY s."row_number", s."id"`,
     );
     return found.map((r) => ({
@@ -161,13 +163,13 @@ export class AccountingTableReader {
 
   /** Answers of a table, as the staging keeps them. */
   async answersOf(db: Db, store_id: number, run_id: number, table_id: string): Promise<Partial<Record<string, string>>> {
-    const found = await query<{ kind: string; chosen: unknown }>(
+    const found = await query<{ kind: string; chosen: unknown; suggested: unknown }>(
       db,
-      importScopedSql`SELECT d."kind", d."chosen" FROM "import_decisions" d
+      importScopedSql`SELECT d."kind", d."chosen", d."suggested" FROM "import_decisions" d
         WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')} AND d."status" = 'resolved'
         ORDER BY d."id"`,
     );
-    return Object.fromEntries(found.flatMap(({ kind, chosen }) => { const value = chosenValue(chosen); return value === null ? [] : [[kind, value]]; }));
+    return Object.fromEntries(found.flatMap(({ kind, chosen, suggested }) => { const value = chosenValue(chosen); return value === null ? [] : [[importDecisionKey(kind, decisionColumn(suggested)), value]]; }));
   }
 
   async planAccounts(db: Db, organization_id: number, entity_id: number | null): Promise<Map<string, PlanAccount>> {

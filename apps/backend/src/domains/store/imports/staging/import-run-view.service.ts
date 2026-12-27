@@ -570,6 +570,9 @@ export class ImportRunViewService {
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
+      ...(isAuthor && (await this.comparesInventory(run, tables, stockEntry))
+        ? { inventory_reconciliation: await this.stockEntry!.reconciliation(run) }
+        : {}),
       ...(await this.outcomes?.count(run)),
     };
   }
@@ -584,6 +587,16 @@ export class ImportRunViewService {
       return loadsStock ? this.stockEntry.preview(run) : null;
     }
     return run.confirmed_revision === null ? null : this.stockEntry.result(run);
+  }
+
+  /** §6.4: only the result of a load of opening balances, once its stock entries are made. */
+  private async comparesInventory(run: StagingRunRecord, tables: StagingTableRecord[], stock: ImportStockEntryView | null): Promise<boolean> {
+    if (!this.stockEntry || (run.status !== 'completed' && run.status !== 'partial')) return false;
+    if ((stock?.in_process ?? 0) > 0) return false;
+    const openings = tables.filter((t) => t.target_key === 'opening_balances' && t.status !== 'failed' && this.isIncluded(t));
+    if (openings.length === 0) return false;
+    const unwritten = await this.unwrittenTables(run.id, openings);
+    return openings.some((t) => !unwritten.has(t.id));
   }
 
   /** What a partial load needs to go on with its stock (§18.4.2). */

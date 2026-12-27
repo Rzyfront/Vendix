@@ -340,6 +340,26 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(text()).not.toContain('Motivo A');
     });
 
+    it('con saldos iniciales: el inventario valorizado contra su saldo en contabilidad, cuadre o no (§6.4)', async () => {
+      const compared = { inventory: '120000000.00', account_code: '1435', balance: '120000000.00', matches: true };
+      const icon = () => el().querySelector('[data-testid="inventory-reconciliation"] svg')?.getAttribute('class') ?? '';
+      await open(done({ inventory_reconciliation: compared }));
+      expect(part('inventory-reconciliation')).toMatch(/^Inventario valorizado \D*120\.?000\.?000.* · Saldo 1435 en contabilidad \D*120\.?000\.?000/);
+      expect(icon()).toContain('text-success');
+    });
+
+    it('sin nada que conciliar no se muestra la línea', async () => {
+      await open(done());
+      expect(el().querySelector('[data-testid="inventory-reconciliation"]')).toBeNull();
+    });
+
+    it('si el inventario y contabilidad no coinciden, se avisa con los dos valores', async () => {
+      await open(done({ inventory_reconciliation: { inventory: '100.00', account_code: '1435', balance: '90.00', matches: false } }));
+      const line = el().querySelector('[data-testid="inventory-reconciliation"]');
+      expect(line?.querySelector('svg')?.getAttribute('class')).toContain('text-warning');
+      expect(clean(line)).toContain('Saldo 1435 en contabilidad');
+    });
+
     describe('asientos del inventario', () => {
       const entries = async (patch: Partial<ImportStockEntryView>) => {
         await open(done({ stock_entry: stockEntry(patch) }));

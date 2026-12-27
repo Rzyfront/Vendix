@@ -524,6 +524,21 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect((await see(a, run)).stock_entry).toMatchObject({ created: 0, missing: 0, in_process: 0 });
   });
 
+  it('conciliación del resultado (§6.4): el inventario valorizado contra el saldo de su cuenta; si algo la mueve, no coincide', async () => {
+    const a = await createStore('A');
+    const check = app.get(ImportStockEntryCheck, { strict: false });
+    const compare = () => inStore(a, () => check.reconciliation({ ...a, public_id: 'x' } as never));
+    expect(await compare()).toBeNull();
+    const run = await review(a, [productsSheet([item(1_000, 5), item(250, 4)])]);
+    await load(a, run);
+    expect(await compare()).toEqual({ inventory: '6000.00', account_code: '1435', balance: '6000.00', matches: true });
+    // Only the result of an import with opening balances shows it.
+    expect(await see(a, run)).not.toHaveProperty('inventory_reconciliation');
+    const [entry] = await entriesOf(a);
+    await db().accounting_entry_lines.updateMany({ where: { entry_id: entry.id, debit_amount: { gt: 0 } }, data: { debit_amount: 1 } });
+    expect(await compare()).toMatchObject({ inventory: '6000.00', matches: false });
+  });
+
   it('un fallo pasajero al leer las cuentas no deja cargar, no culpa al mapeo y la importación se abre', async () => {
     const a = await createStore('A');
     const run = await review(a, [productsSheet([item(1_000, 5)])]);

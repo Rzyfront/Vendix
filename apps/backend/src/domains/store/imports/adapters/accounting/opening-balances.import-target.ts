@@ -1,6 +1,7 @@
+import { Prisma } from '@prisma/client';
 import { ConflictException, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
-import { DEFAULT_STORE_TIMEZONE, localDateString } from '../../../../../common/utils/store-timezone.util';
+import { localDateString, resolveStoreTimezoneOrDefault } from '../../../../../common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { ErrorCodes } from '../../../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../../../common/errors/vendix-http.exception';
@@ -16,9 +17,10 @@ import {
   isEntryNumberConflict,
   openingLockKey,
 } from '../../../accounting/journal-entries/journal-entries.service';
+import { readEntryChains } from '../../accounting/entry-reversal-chain';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { VOID_ENTRIES, mayInBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
-import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult } from '../../apply/import-apply.types';
+import { ImportTableError, stockColumnMovement, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type {
   ApplyCtx,
@@ -32,6 +34,7 @@ import { IMPORT_ENABLED_SCOPE, importUndoWindowOpen } from '../../contracts/impo
 import {
   IMPORT_TARGET_PERMISSIONS,
   IMPORT_UNDOABLE_STATUSES,
+  type ImportDecisionOption,
   type ImportReplacedBy,
   type ImportRowIssue,
   type ImportRowValidation,
@@ -70,7 +73,9 @@ import {
 import {
   CHART_DECISION_VALUES,
   ChartOfAccountsImportTarget,
+  normalizeChartCode,
 } from './chart-of-accounts.import-target';
+import { isBelow, type RecordedAmount } from './double-count.rule';
 import {
   OPENING_BALANCES_IMPORT_FIELDS,
   OPENING_DECISION_KINDS,
@@ -116,7 +121,11 @@ import {
 
 type Decisions = Partial<Record<string, string>>;
 
-const OPENING_EQUITY_KEY = 'opening_balance.equity';
+export const OPENING_EQUITY_KEY = 'opening_balance.equity';
+export const RECEIVABLES_KEY = 'payment.received.accounts_receivable';
+export const PAYABLES_KEY = 'ap.payment.accounts_payable';
+/** What a balance may already include (D17). */
+const SUBLEDGER_KEYS = ['inventory.adjusted.inventory', RECEIVABLES_KEY, PAYABLES_KEY] as const;
 export { provisionalPrefix };
 
 /** The date of the document: written by the person, else read from it. */
@@ -133,6 +142,114 @@ export function openingHeaderDate(stored: unknown): { assigned: string | null; d
     assigned: read(choice.value ?? linked),
     detected: read(pairs.find((p) => p.key === 'date')?.value),
   };
+}
+
+type MappingReader = Pick<AccountMappingService, 'configuredMapping' | 'decideManyInPlan'>;
+
+/**
+ * The account a mapping key reaches in the plan of the store, or `null` when
+ * it does not reach a postable leaf. The preview also sees the accounts the
+ * chart of this import creates.
+ */
+export async function mappedAccount(
+  mappings: MappingReader,
+  tenant: Tenant,
+  entity_id: number | null,
+  mapping_key: string,
+  accounts: ReadonlyMap<string, OpeningAccount>,
+): Promise<{ account: { code: string; name: string } | null; configured_code: string | null }> {
+  const configured = await mappings.configuredMapping(tenant.organization_id, mapping_key, tenant.store_id);
+  if (!configured) return { account: null, configured_code: null };
+  const item = { mapping_key, code: configured.account_code, origin: configured.origin };
+  const { decisions } = await mappings.decideManyInPlan(tenant.organization_id, entity_id, [item]);
+  let found: { code: string; name: string } | null = decisions[0]?.account ?? null;
+  if (!found) {
+    const coming = accounts.get(item.code);
+    if (coming && coming.id === null) found = decideMappingAccount({ ...item, account: coming }).account ?? null;
+  }
+  // The chart of this import may give it subaccounts.
+  if (found && accounts.get(found.code)?.accepts_entries === false) found = null;
+  return { account: found ? { code: found.code, name: found.name } : null, configured_code: item.code };
+}
+
+/** The cut-off date of a table: its document, else the answer of the person, else a suggested one. */
+export async function openingCutoff(
+  db: Db,
+  reader: AccountingTableReader,
+  tenant: Tenant,
+  entity_id: number | null,
+  dates: { assigned: string | null; detected: string | null },
+  chosen: string | null,
+  may_create: boolean,
+): Promise<OpeningCutoff> {
+  // Today is the day of the store: at night the server is already in tomorrow.
+  const today = localDateString(new Date(), await resolveStoreTimezoneOrDefault(db as unknown as StorePrismaService, tenant.store_id));
+  const calendar = entity_id === null
+    ? { periods: [], locked_years: new Set<number>(), declarations: [] }
+    : await reader.calendar(db, tenant.organization_id, entity_id);
+  return decideOpeningCutoff({ ...dates, chosen, today, may_create, ...calendar });
+}
+
+/** Two openings of one entity, or its portfolio, wait for each other from here (§6.1). */
+export async function lockOpenings(tx: Db, organization_id: number, entity_id: number): Promise<void> {
+  await importScopedExecuteRaw(
+    tx,
+    importScopedSql`SELECT pg_advisory_xact_lock(hashtext(${openingLockKey(entity_id)}::text)) FROM "accounting_entities"
+      WHERE "id" = ${entity_id} AND ${tenantSql({ organization_id })}`,
+  );
+}
+
+/**
+ * The balance this run loads: the first of its included sheets, unless the
+ * person chose to keep what the books already have.
+ */
+export async function balanceOfRun(
+  db: Db,
+  reader: AccountingTableReader,
+  store_id: number,
+  run_id: number,
+): Promise<{ table_id: string; document_header: unknown; answers: Decisions } | null> {
+  const [table] = await query<{ id: string; document_header: unknown }>(
+    db,
+    importScopedSql`SELECT t."id"::text AS id, t."document_header" FROM "import_tables" t
+      WHERE t."run_id" = ${run_id} AND ${tenantSql({ store_id }, 't')} AND t."target_key" = 'opening_balances'
+        AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[])
+        AND (t."decided_by" -> 'replaced_by') IS NULL
+      ORDER BY t."id" LIMIT 1`,
+  );
+  if (!table) return null;
+  const answers: Decisions = await reader.answersOf(db, store_id, run_id, table.id);
+  if ([answers.opening_exists, answers.opening_overlap].includes(OPENING_VALUES.skip)) return null;
+  return { table_id: table.id, document_header: table.document_header, answers };
+}
+
+/** What accounting lacks to post on that date; the preview leaves out what this import brings (§6.1). */
+export async function missingToPost(
+  readiness: Pick<FiscalProcessReadinessService, 'isProcessReady'>,
+  tenant: Tenant,
+  cutoff: OpeningCutoff,
+  info: Pick<TableInfo, 'chart_tables' | 'puc_seed'>,
+  loading: boolean,
+) {
+  const { missing } = await readiness.isProcessReady('manual_journal_entry', {
+    ...tenant,
+    date: new Date(`${cutoff.date}T00:00:00Z`),
+  });
+  const brings_chart = !loading && (info.chart_tables.length > 0 || info.puc_seed === CHART_DECISION_VALUES.puc_seed.seed);
+  return missing.filter((m) => {
+    if (m.code === 'CHART_OF_ACCOUNTS') return !brings_chart;
+    // The date says why by itself: its card, or the error of its period.
+    if (m.code === 'FISCAL_PERIOD') return !cutoff.error && (loading || !cutoff.create);
+    return true;
+  });
+}
+
+/** D17 as the staging saves it: one card for the whole run. */
+export interface SubledgersCard {
+  options: ImportDecisionOption[];
+  suggested: 'yes' | 'no';
+  subject: string;
+  details: { message: string };
 }
 
 interface Evaluation {
@@ -195,38 +312,6 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
 
   // ── Reads (every one with its tenant) ──────────────────────────────────────
 
-  private async cutoffOf(
-    db: Db,
-    organization_id: number,
-    entity_id: number | null,
-    header: unknown,
-    chosen: string | null,
-    may_create: boolean,
-  ): Promise<OpeningCutoff> {
-    const { assigned, detected } = openingHeaderDate(header);
-    const today = localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
-    if (entity_id === null) {
-      return decideOpeningCutoff({ assigned, detected, chosen, today, may_create, periods: [], locked_years: new Set(), declarations: [] });
-    }
-    return decideOpeningCutoff({ assigned, detected, chosen, today, may_create, ...(await this.reader.calendar(db, organization_id, entity_id)) });
-  }
-
-  /** The balancing account of the store's plan, or `null` when the key does not reach a postable leaf. */
-  private async equityOf(tenant: Tenant, entity_id: number | null, accounts: ReadonlyMap<string, OpeningAccount>) {
-    const configured = await this.mappings.configuredMapping(tenant.organization_id, OPENING_EQUITY_KEY, tenant.store_id);
-    if (!configured) return { account: null, configured_code: null };
-    const item = { mapping_key: OPENING_EQUITY_KEY, code: configured.account_code, origin: configured.origin };
-    const { decisions } = await this.mappings.decideManyInPlan(tenant.organization_id, entity_id, [item]);
-    let found: { code: string; name: string } | null = decisions[0]?.account ?? null;
-    if (!found) {
-      const coming = accounts.get(item.code);
-      if (coming && coming.id === null) found = decideMappingAccount({ ...item, account: coming }).account ?? null;
-    }
-    // The chart of this import may give it subaccounts.
-    if (found && accounts.get(found.code)?.accepts_entries === false) found = null;
-    return { account: found ? { code: found.code, name: found.name } : null, configured_code: item.code };
-  }
-
   /** Undoing the other import needs its own permissions (§6.3). */
   private mayReplace(granted: Granted, shared: number | null): boolean {
     return mayInBooks(granted, VOID_ENTRIES, shared) && (granted === 'all' || granted.includes('store:imports:revert'));
@@ -262,12 +347,12 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   }
 
   /**
-   * Other posted entries up to the cut-off date. The openings have their own
-   * card and the receivables/payables ones never double this entry by
+   * Other posted entries up to the cut-off date. The openings and the entries
+   * of the initial stock (`known`) have their own card and the receivables/payables ones never double this entry by
    * themselves (§6.4). The load only counts what was there when it was
    * confirmed: what the same import posts meanwhile is not a surprise.
    */
-  private async overlapOf(db: Db, tenant: Tenant, entity_id: number | null, until: string, openings: readonly OpeningFound[], run_id: number, loading: boolean): Promise<number> {
+  private async overlapOf(db: Db, tenant: Tenant, entity_id: number | null, until: string, known: readonly number[], run_id: number, loading: boolean): Promise<number> {
     if (entity_id === null) return 0;
     const [found] = await query<{ n: number }>(
       db,
@@ -275,12 +360,128 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')} AND e."accounting_entity_id" = ${entity_id}
           AND e."status" = 'posted' AND e."entry_date" < (${until}::date + 1)
           AND COALESCE(e."source_type", '') NOT IN ('reversal', 'import_opening_receivable', 'import_opening_payable')
-          AND e."id" <> ALL(${openings.map((o) => o.entry_id)}::int[])
+          AND e."id" <> ALL(${known}::int[])
           AND (NOT ${loading}::boolean OR e."created_at" <= COALESCE(
             (SELECT r."confirmed_at" AT TIME ZONE 'UTC' FROM "import_runs" r WHERE r."id" = ${run_id} AND r."store_id" = ${tenant.store_id}),
             e."created_at"))`,
     );
     return Number(found?.n ?? 0);
+  }
+
+  /**
+   * What the entries of the initial stock and of the opening portfolio left in
+   * the books before this run (§6.4). Whether one still counts is told by its
+   * chain of reversals: a load taken out and brought back counts once. The
+   * ones of this same run are D17, never this.
+   */
+  private async recordedOf(db: Db, tenant: Tenant, entity_id: number | null, run_id: number): Promise<{ entry_ids: number[]; amounts: RecordedAmount[] }> {
+    if (entity_id === null) return { entry_ids: [], amounts: [] };
+    const scope = { organization_id: tenant.organization_id, accounting_entity_id: entity_id };
+    const org = tenantSql({ organization_id: tenant.organization_id }, 'e');
+    const found = await query<{ id: number }>(
+      db,
+      importScopedSql`SELECT e."id" FROM "accounting_entries" e
+        WHERE ${org} AND e."accounting_entity_id" = ${entity_id} AND e."status"::text IN ('posted', 'voided')
+          AND (e."source_type" IN ('import_opening_receivable', 'import_opening_payable')
+            OR (e."source_type" = 'inventory.adjusted' AND EXISTS (SELECT 1 FROM "inventory_adjustments" a
+              WHERE a."id" = e."source_id" AND a."organization_id" = e."organization_id" AND a."adjustment_type"::text = 'initial_load')))
+          AND NOT EXISTS (SELECT 1 FROM "import_run_effects" f
+            WHERE f."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'f')}
+              AND ((f."kind" = 'accounting_entry' AND f."ref_id" = e."id")
+                OR (f."kind" = 'inventory_adjustment' AND f."ref_id" = e."source_id" AND e."source_type" = 'inventory.adjusted')))`,
+    );
+    if (found.length === 0) return { entry_ids: [], amounts: [] };
+    const chains = await readEntryChains(db, scope, found.map((e) => Number(e.id)));
+    const entry_ids = [...chains.values()].filter((c) => c.kind === 'live').map((c) => c.original_id);
+    if (entry_ids.length === 0) return { entry_ids, amounts: [] };
+    const lines = await query<{ account_code: string; account_name: string; stock: boolean; tax_id: string | null; name: string | null; net: unknown }>(
+      db,
+      importScopedSql`SELECT c."code" AS account_code, c."name" AS account_name, e."source_type" = 'inventory.adjusted' AS stock,
+          l."third_party_tax_id" AS tax_id, MAX(l."third_party_name") AS name, SUM(l."debit_amount" - l."credit_amount")::text AS net
+        FROM "accounting_entries" e
+        JOIN "accounting_entry_lines" l ON l."entry_id" = e."id"
+        JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+        WHERE ${org} AND e."id" = ANY(${entry_ids}::int[])
+        GROUP BY c."code", c."name", stock, l."third_party_tax_id"
+        ORDER BY c."code", l."third_party_tax_id"`,
+    );
+    return {
+      entry_ids,
+      amounts: lines.map((l) => ({
+        account_code: l.account_code,
+        account_name: l.account_name,
+        source: l.stock ? 'stock' : 'portfolio',
+        third_party_tax_id: l.tax_id,
+        third_party_name: l.name,
+        net: new Prisma.Decimal(l.net as string),
+      })),
+    };
+  }
+
+  /**
+   * D17 (§6.4): stock or portfolio in the run and a balance that may already
+   * include them, in the run or live in the books. `null`: nothing to ask,
+   * they post their entries.
+   */
+  async subledgersCard(tenant: Tenant, run_id: number): Promise<SubledgersCard | null> {
+    const db = this.base();
+    const store = { store_id: tenant.store_id };
+    const tables = await query<{ id: string; target_key: string | null; movement: string | null; column_map: unknown }>(
+      db,
+      importScopedSql`SELECT t."id"::text AS id, t."target_key", t."movement", t."column_map" FROM "import_tables" t
+        WHERE t."run_id" = ${run_id} AND ${tenantSql(store, 't')} AND t."target_key" IS NOT NULL
+          AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
+        ORDER BY t."id"`,
+    );
+    const portfolio = tables.filter((t) => t.target_key === 'receivables_opening' || t.target_key === 'payables_opening');
+    const stock = tables.filter((t) =>
+      t.target_key === 'products'
+        ? stockColumnMovement(t.column_map) === 'initial_stock'
+        : (t.target_key === 'inventory_adjustments' || t.target_key === 'org_inventory_adjustments') && t.movement === 'initial_stock');
+    if (portfolio.length + stock.length === 0) return null;
+    const { chart_tables, puc_seed } = await this.reader.tableInfo(db, tenant, (portfolio[0] ?? stock[0]).id);
+    const excluded = chart_tables.length > 0 && puc_seed === CHART_DECISION_VALUES.puc_seed.exclude;
+    // The portfolio does not load either: only the stock is left to ask about.
+    if (excluded && stock.length === 0) return null;
+
+    const entity_id = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
+    const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
+    let codes: string[] | null = null;
+    let subject = 'run';
+    const balance = excluded ? null : await balanceOfRun(db, this.reader, tenant.store_id, run_id);
+    if (balance) {
+      const rows = await this.reader.tableRows(db, tenant.store_id, balance.table_id);
+      codes = rows.flatMap((r) => normalizeChartCode(r.data?.account_code) ?? []);
+    }
+    if (codes === null) {
+      const live = entity_id === null ? [] : (await findExistingOpenings(db, { organization_id: tenant.organization_id, accounting_entity_id: entity_id })).filter((o) => o.status === 'posted');
+      if (live.length === 0) return null;
+      const ids = live.map((o) => o.entry_id).sort((a, b) => a - b);
+      subject = `live:${ids.join(',')}`;
+      const found = await query<{ code: string }>(
+        db,
+        importScopedSql`SELECT DISTINCT c."code" FROM "accounting_entries" e
+          JOIN "accounting_entry_lines" l ON l."entry_id" = e."id" JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+          WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')} AND e."id" = ANY(${ids}::int[])`,
+      );
+      codes = found.map((c) => c.code);
+    }
+    const tops: string[] = [];
+    for (const key of SUBLEDGER_KEYS) {
+      const { account, configured_code } = await mappedAccount(this.mappings, tenant, entity_id, key, accounts);
+      const top = account?.code ?? configured_code;
+      if (top) tops.push(top);
+    }
+    const includes = codes.some((code) => tops.some((top) => code === top || isBelow(code, top, (c) => accounts.get(c)?.parent_code)));
+    return {
+      options: [
+        { value: 'yes', label: 'Sí: cargar stock y cartera sin asiento', description: 'El inventario y los documentos se crean, y contabilidad queda con lo que trae el balance.' },
+        { value: 'no', label: 'No: generar sus asientos', description: 'Cada carga suma su asiento a los saldos del balance.' },
+      ],
+      suggested: includes ? 'yes' : 'no',
+      subject,
+      details: { message: '¿Tus saldos contables ya incluyen el inventario y la cartera?' },
+    };
   }
 
   /** Whether the run or the store has what the notices about other modules look for. */
@@ -302,21 +503,6 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     };
   }
 
-  /** What accounting lacks; the preview leaves out what this import brings (§6.1). */
-  private async missingOf(tenant: Tenant, cutoff: OpeningCutoff, info: TableInfo, loading: boolean) {
-    const { missing } = await this.readiness.isProcessReady('manual_journal_entry', {
-      ...tenant,
-      date: new Date(`${cutoff.date}T00:00:00Z`),
-    });
-    const brings_chart = !loading && (info.chart_tables.length > 0 || info.puc_seed === CHART_DECISION_VALUES.puc_seed.seed);
-    return missing.filter((m) => {
-      if (m.code === 'CHART_OF_ACCOUNTS') return !brings_chart;
-      // The date says why by itself: its card, or the error of its period.
-      if (m.code === 'FISCAL_PERIOD') return !cutoff.error && (loading || !cutoff.create);
-      return true;
-    });
-  }
-
   /** The table against the books of the entity. The preview and the load share it. */
   private async evaluate(
     db: Db,
@@ -332,19 +518,22 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
     if (!loading) await this.reader.addComingAccounts(db, tenant, entity_id, info, accounts);
     const shared = await storesSharingBooks(db, this.fiscalScope, tenant.organization_id);
-    const cutoff = await this.cutoffOf(db, tenant.organization_id, entity_id, info.document_header, decisions.period ?? null, mayCreatePeriod(person.granted, shared));
+    const cutoff = await openingCutoff(db, this.reader, tenant, entity_id, openingHeaderDate(info.document_header), decisions.period ?? null, mayCreatePeriod(person.granted, shared));
     const openings = await this.openingsOf(db, tenant, entity_id, person, loading, shared);
+    const recorded = await this.recordedOf(db, tenant, entity_id, info.run_id);
     const plan = planOpeningBalance({
       rows,
+      excluded_rows: await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
+      recorded: recorded.amounts,
       accounts,
       decisions,
       cutoff,
-      equity: await this.equityOf(tenant, entity_id, accounts),
+      equity: await mappedAccount(this.mappings, tenant, entity_id, OPENING_EQUITY_KEY, accounts),
       openings,
-      overlap_count: await this.overlapOf(db, tenant, entity_id, cutoff.date, openings, info.run_id, loading),
+      overlap_count: await this.overlapOf(db, tenant, entity_id, cutoff.date, [...openings.map((o) => o.entry_id), ...recorded.entry_ids], info.run_id, loading),
       repeated_table: info.repeated,
       accounting_excluded: info.chart_tables.length > 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude,
-      not_ready: await this.missingOf(tenant, cutoff, info, loading),
+      not_ready: await missingToPost(this.readiness, tenant, cutoff, info, loading),
       has: await this.modulesOf(db, tenant, info.targets),
     });
     if (plan.lines.length > 0) plan.notices.unshift(...sharedBooksNotice(shared));
@@ -484,18 +673,15 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const table_id = String(rows[0].table_id);
     const { id: entity_id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ ...tenant, tx });
     // Two openings of one entity wait for each other from here (§6.1).
-    await importScopedExecuteRaw(
-      tx,
-      importScopedSql`SELECT pg_advisory_xact_lock(hashtext(${openingLockKey(entity_id)}::text)) FROM "accounting_entities"
-        WHERE "id" = ${entity_id} AND ${tenantSql({ organization_id: tenant.organization_id })}`,
-    );
+    await lockOpenings(tx, tenant.organization_id, entity_id);
     const all = await this.reader.tableRows(tx, tenant.store_id, table_id);
     const { plan, cutoff, openings, shared } = await this.evaluate(tx, tenant, entity_id, table_id, all, decisions, person, true);
 
     const waiting = plan.pending;
     if (waiting?.kind === 'fiscal_not_ready') throw new ImportTableError('IMPORT_FISCAL_NOT_READY', waiting.message);
     if (plan.table_errors.length > 0) throw new ImportTableError('IMPORT_ROW_INVALID', plan.table_errors.join('. '));
-    if (cutoff.period_id === null) {
+    // What only skips rows («no cargar las tablas contables») needs no period.
+    if (cutoff.period_id === null && [...plan.rows.values()].some((o) => o.action !== 'skip')) {
       throw new ImportTableError('IMPORT_ROW_INVALID', `Ningún periodo abierto cubre el ${formatDay(cutoff.date)}: créalo en Contabilidad → Periodos y vuelve a cargar`);
     }
     if (waiting) {
@@ -527,7 +713,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         {
           reference: `Saldos iniciales al ${day}`,
           entry_date: cutoff.date,
-          fiscal_period_id: cutoff.period_id,
+          fiscal_period_id: cutoff.period_id as number,
           description: `Saldos iniciales al ${day}`,
           lines: plan.lines.map((line) => ({
             account_id: line.account_id as number,

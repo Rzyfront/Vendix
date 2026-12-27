@@ -27,7 +27,8 @@ import { clearRowOutcomes, settleRowOutcomes, writeOutcomesOutsideTheLoad } from
 import { derivedIssues } from '../match/import-existing.core';
 import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportExistingVerdict, ImportMatchRow } from '../match/import-existing.types';
-import { isStagingTableReplaced } from '../staging/staging.types';
+import { decisionColumn } from '../staging/import-staging-decisions.service';
+import { importDecisionKey, isStagingTableReplaced } from '../staging/staging.types';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
 import { importDraftExpiry } from '../runs/import-run-draft-life';
 import { IMPORT_STOCK_NOT_LOADED, STOCK_QUANTITY_FIELD } from './import-apply.types';
@@ -623,14 +624,14 @@ export class ImportApplyRepository {
         status: 'resolved',
         OR: [{ table_id: tableId }, { table_id: null }],
       }),
-      select: { kind: true, chosen: true, table_id: true },
+      select: { kind: true, chosen: true, table_id: true, suggested: true },
       orderBy: { id: 'asc' },
     });
     const out: Partial<Record<string, string>> = {};
     // Run-wide first, the table's own decision wins.
     for (const row of [...rows].sort((a, b) => Number(a.table_id !== null) - Number(b.table_id !== null))) {
       const value = chosenValue(row.chosen);
-      if (value !== null) out[row.kind] = value;
+      if (value !== null) out[importDecisionKey(row.kind, decisionColumn(row.suggested))] = value;
     }
     return out;
   }
