@@ -22,6 +22,7 @@ import {
 } from '../contracts/imports-contract';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { downloadSource } from '../analysis/import-analysis-pipeline';
+import { BankStatementImportTarget } from '../adapters/bank-statements/bank-statement.import-target';
 import { expenseTableMayBeDocument, MAX_DOCUMENT_LINES } from '../adapters/expenses/expenses.import-target';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import {
@@ -434,21 +435,28 @@ export class ImportSplitService implements ImportSplitStage {
     const inCut = this.ordered(tables);
     for (const table of inCut) await this.fixGroups(run, table);
 
-    const groups = await importScopedQueryRaw<{ table_id: bigint; g: string; n: number }[]>(
+    const groups = await importScopedQueryRaw<{ table_id: bigint; g: string; n: number; lines: number }[]>(
       this.prisma.withoutScope(),
-      importScopedSql`SELECT c."table_id", c.g, COUNT(*)::int AS n FROM (
-          SELECT s."table_id", s."row_number", ${CUT_KEY} AS g FROM "import_staging_rows" s
+      importScopedSql`SELECT c."table_id", c.g, COUNT(*)::int AS n, (COUNT(*) FILTER (WHERE c.line))::int AS lines FROM (
+          SELECT s."table_id", s."row_number", ${CUT_KEY} AS g,
+            s."excluded" = false AND s."action" IS DISTINCT FROM 'skip' AS line
+          FROM "import_staging_rows" s
           WHERE s."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 's')}
             AND s."table_id" = ANY(${inCut.map((t) => t.id)}::bigint[])) c
         GROUP BY 1, 2
         ORDER BY 1, MIN(c."row_number")`,
     );
-    const byTable = new Map<string, { key: string; rows: number }[]>();
+    const twins = new Map<string, Map<string, string>>();
+    for (const table of inCut) twins.set(String(table.id), await this.twinsOf(run, table));
+    const byTable = new Map<string, { key: string; rows: number; twin?: string }[]>();
+    /** Rows of each table that are lines of a document: neither excluded nor `skip`. */
+    const lines = new Map<string, number>();
     for (const g of groups) {
       const key = String(g.table_id);
       const list = byTable.get(key) ?? [];
-      list.push({ key: g.g, rows: Number(g.n) });
+      list.push({ key: g.g, rows: Number(g.n), twin: twins.get(key)?.get(g.g) });
       byTable.set(key, list);
+      lines.set(key, (lines.get(key) ?? 0) + Number(g.lines));
     }
     const cutTables: ImportSplitTable[] = inCut.map((t) => ({
       id: t.id,
@@ -456,7 +464,7 @@ export class ImportSplitService implements ImportSplitStage {
       target_key: t.target_key,
       atomicity: this.atomicityOf(t),
       ai: t.table_key.startsWith('ai-'),
-      document: this.documentOf(t, (byTable.get(String(t.id)) ?? []).reduce((sum, g) => sum + g.rows, 0)),
+      document: this.documentOf(t, lines.get(String(t.id)) ?? 0),
       groups: byTable.get(String(t.id)) ?? [],
     }));
     const plan = planImportSplit(cutTables, this.parentsOf(inCut, cutTables));
@@ -478,7 +486,7 @@ export class ImportSplitService implements ImportSplitStage {
       return { kind: 'row_limit', row_limit: limit };
     }
 
-    const sibling = await this.cut(run, inCut, plan, staged);
+    const sibling = await this.cut(run, inCut, plan, staged, await this.omittedTwins(run, plan, twins));
     if (!sibling) return { kind: 'not_requested' };
     this.logger.log(
       `[ImportSplit] run=${run.public_id} split: part1=${plan.part1_rows} part2=${plan.part2_rows} rows → ${sibling.public_id}`,
@@ -508,6 +516,62 @@ export class ImportSplitService implements ImportSplitStage {
     }
   }
 
+  /**
+   * Twin of each row of a bank statement, by its cut key. Movements the bank
+   * gives no id are told apart by their order among the identical ones of the
+   * file: together, a part counts them alone, also when the other one no
+   * longer has its rows. Excluded rows count in that order too.
+   */
+  private async twinsOf(run: SplitRun, table: CutTable): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const handler = table.target_key === 'bank_statement' ? this.registry.get('bank_statement') : undefined;
+    if (!(handler instanceof BankStatementImportTarget)) return out;
+    for (let after = 0n; ; ) {
+      const rows = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: run.id, store_id: run.store_id, table_id: table.id, id: { gt: after } },
+        select: { id: true, row_ref: true, group_key: true, data: true },
+        orderBy: { id: 'asc' },
+        take: IMPORT_LIMITS.validatePageSize,
+      })) as { id: bigint; row_ref: string; group_key: string | null; data: unknown }[];
+      for (const row of rows) {
+        const twin = handler.twinKey(record(row.data));
+        if (twin !== null) out.set(row.group_key ?? row.row_ref, `${table.source_id}:${twin}`);
+      }
+      if (rows.length < IMPORT_LIMITS.validatePageSize) return out;
+      after = rows[rows.length - 1].id;
+    }
+  }
+
+  /**
+   * Rows of the sheets left out («No importar esta hoja») that are identical to
+   * a movement going to part 2: they do not load, but they count in its order
+   * among the identical ones of the file, so they go along.
+   */
+  private async omittedTwins(
+    run: SplitRun,
+    plan: Extract<ImportSplitPlan, { ok: true }>,
+    twins: ReadonlyMap<string, ReadonlyMap<string, string>>,
+  ): Promise<{ table: CutTable; groups: string[] }[]> {
+    const moved = new Set<string>();
+    for (const m of plan.moves) {
+      const own = twins.get(String(m.table_id));
+      if (!own?.size) continue;
+      for (const g of m.groups) if (own.has(g)) moved.add(own.get(g) as string);
+    }
+    if (!moved.size) return [];
+    const omitted = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: 'bank_statement', status: { in: [...STAGING_IGNORED_TABLE_STATUSES] } },
+      select: { id: true, source_id: true, table_key: true, locator: true, target_key: true, atomicity: true, status: true },
+      orderBy: { id: 'asc' },
+    })) as CutTable[];
+    const out: { table: CutTable; groups: string[] }[] = [];
+    for (const table of omitted) {
+      const groups = [...(await this.twinsOf(run, table))].filter(([, twin]) => moved.has(twin)).map(([group]) => group);
+      if (groups.length) out.push({ table, groups });
+    }
+    return out;
+  }
+
   // ─── POST …/confirm guard ──────────────────────────────────────────────
 
   /**
@@ -530,8 +594,8 @@ export class ImportSplitService implements ImportSplitStage {
     if (!run.split_group_id || (run.split_part ?? 1) <= 1) return;
     const previous = (await this.prisma.import_runs.findFirst({
       where: { store_id: run.store_id, split_group_id: run.split_group_id, split_part: (run.split_part as number) - 1 },
-      select: { id: true, public_id: true, number: true, status: true, completed_at: true },
-    })) as { id: number; public_id: string; number: number; status: string; completed_at: Date | null } | null;
+      select: { id: true, public_id: true, number: true, status: true, completed_at: true, apply_job_id: true },
+    })) as { id: number; public_id: string; number: number; status: string; completed_at: Date | null; apply_job_id: string | null } | null;
     if (previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_SPLIT_ORDER, IMPORT_SPLIT_ORDER_MESSAGE, {
         blocked_by_part: (run.split_part as number) - 1,
@@ -542,10 +606,11 @@ export class ImportSplitService implements ImportSplitStage {
     if (revision !== undefined && revision !== run.revision) return; // confirm answers 409 revision conflict directly
     this.access.assertNoEditInFlight(run);
     // Once per end of part 1, and per undo of it: a second click does not
-    // resolve 50.000 rows again.
+    // resolve 50.000 rows again. «Continuar» may end in the same status with
+    // the same `completed_at`; its job is another.
     const context = record(run.context);
     const undone = previous ? await this.lastUndo(run.store_id, previous.id) : null;
-    const resolved = `${previous?.status ?? 'gone'}:${previous?.completed_at?.toISOString() ?? ''}${undone === null ? '' : `:r${undone}`}`;
+    const resolved = `${previous?.status ?? 'gone'}:${previous?.completed_at?.toISOString() ?? ''}${previous?.apply_job_id ? `:${previous.apply_job_id}` : ''}${undone === null ? '' : `:r${undone}`}`;
     if (context[RELATIONS_KEY] === resolved) return;
 
     return this.access.edit(run, run.revision, async (bumped) => {
@@ -750,21 +815,21 @@ export class ImportSplitService implements ImportSplitStage {
 
   /**
    * The document a table is the lines of, or `null` when each row stands
-   * alone. An expense with «Datos del documento» is one table; a purchase may
-   * take several tables of its file, so the file goes together.
+   * alone. A purchase or a receipt may take several tables of its file (one
+   * per page), so the ones of the file go together.
    *
    * The cut runs before anybody reviews: expenses without a date column may be
    * a receipt whose date and total are still to be written, and in two parts
    * each would get the whole total. Past the lines a receipt admits it is a
-   * list, and is shared out.
+   * list, and is shared out. `lines`: the rows its load would count.
    */
-  private documentOf(t: CutTable, rows: number): string | null {
+  private documentOf(t: CutTable, lines: number): string | null {
     if (t.target_key === 'purchase_orders') return `source:${t.source_id}`;
     if (t.target_key === 'document_lines') return `table:${t.id}`;
     if (t.target_key !== 'expenses') return null;
     const handler = this.registry.get('expenses');
     const covered = handler?.headerCoveredFields?.({ document_header: t.document_header, column_map: t.column_map });
-    return covered?.length || (rows <= MAX_DOCUMENT_LINES && expenseTableMayBeDocument(t)) ? `table:${t.id}` : null;
+    return covered?.length || (lines <= MAX_DOCUMENT_LINES && expenseTableMayBeDocument(t)) ? `expenses:${t.source_id}` : null;
   }
 
   /** Parent tables (§12.1 rule 1): another table of the run, of another target, uses them. */
@@ -819,6 +884,7 @@ export class ImportSplitService implements ImportSplitStage {
     tables: CutTable[],
     plan: Extract<ImportSplitPlan, { ok: true }>,
     staged: number,
+    omitted: readonly { table: CutTable; groups: string[] }[] = [],
   ): Promise<{ public_id: string; number: number } | null> {
     const scope: ImportTenantScope = { store_id: run.store_id };
     const storeId = run.store_id;
@@ -839,7 +905,11 @@ export class ImportSplitService implements ImportSplitStage {
         if (already) return already;
 
         const byId = new Map(tables.map((t) => [String(t.id), t]));
-        const moving = plan.moves.map((m) => ({ ...m, table: byId.get(String(m.table_id)) as CutTable }));
+        const moving = [
+          ...plan.moves.map((m) => ({ ...m, table: byId.get(String(m.table_id)) as CutTable, omitted: false })),
+          // Left out in both parts: outside every count of what loads.
+          ...omitted.map((o) => ({ table_id: o.table.id, whole: false, groups: o.groups, rows: 0, table: o.table, omitted: true })),
+        ];
 
         // Decisions copied: the run's and those of every mirrored table.
         const decisions = (await tx.import_decisions.findMany({
@@ -1031,13 +1101,15 @@ export class ImportSplitService implements ImportSplitStage {
           }
           for (let i = 0; i < m.groups.length; i += IMPORT_SPLIT_GROUP_CHUNK) {
             const keys = m.groups.slice(i, i + IMPORT_SPLIT_GROUP_CHUNK);
-            moved += await importScopedExecuteRaw(
+            const rows = await importScopedExecuteRaw(
               tx,
               importScopedSql`UPDATE "import_staging_rows" AS s
                 SET "run_id" = ${sibling.id}, "table_id" = ${mirror}, "updated_at" = now()
                 WHERE s."run_id" = ${run.id} AND ${tenantSql(scope, 's')} AND s."table_id" = ${m.table_id}
                   AND ${CUT_KEY} = ANY(${keys}::text[])`,
             );
+            if (m.omitted) m.rows += rows;
+            else moved += rows;
           }
         }
         if (moved !== plan.part2_rows) {
@@ -1077,7 +1149,7 @@ export class ImportSplitService implements ImportSplitStage {
           await tx.import_tables.updateMany({ where: { id: mirror, run_id: sibling.id, store_id: storeId }, data: { row_count: m.rows } });
           await tx.import_tables.updateMany({
             where: { id: m.table_id, run_id: run.id, store_id: storeId },
-            data: { row_count: left, ...(left === 0 ? { status: 'skipped' } : {}) },
+            data: { row_count: left, ...(left === 0 && !m.omitted ? { status: 'skipped' } : {}) },
           });
           if (left === 0) {
             await tx.import_decisions.updateMany({
@@ -1098,7 +1170,7 @@ export class ImportSplitService implements ImportSplitStage {
         const number = await nextImportRunNumber(tx, storeId);
         await tx.import_runs.updateMany({
           where: { id: sibling.id, store_id: storeId },
-          data: { number, row_count: moved, table_count: mirrorOf.size },
+          data: { number, row_count: moved, table_count: plan.moves.length },
         });
         return { public_id: sibling.public_id, number };
       },
