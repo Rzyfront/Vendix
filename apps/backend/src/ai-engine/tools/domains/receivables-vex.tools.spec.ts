@@ -760,6 +760,7 @@ describe('create_payment_agreement · cuotas antes de confirmar', () => {
   it('el servicio guarda exactamente el calendario de la vista previa', async () => {
     const created: any[] = [];
     const tx = {
+      accounts_receivable: { updateMany: jest.fn(async () => ({ count: 1 })) },
       payment_agreements: {
         create: jest.fn(async ({ data }: any) => {
           created.push(data);
