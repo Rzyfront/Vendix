@@ -1973,6 +1973,7 @@ export class OrderItemChangesService {
           unit_price: Number(r.line.final_unit_price ?? r.line.unit_price ?? 0),
           quantity: r.quantity,
           tier: r.line.applied_price_tier_id ?? null,
+          weight: r.line.weight == null ? null : Number(r.line.weight),
         })),
         ...adds.map((a) => ({
           product_id: a.product.id as number | null,
@@ -1980,6 +1981,7 @@ export class OrderItemChangesService {
           unit_price: a.resolution.finalUnitPrice,
           quantity: a.quantity,
           tier: null,
+          weight: null,
         })),
       ]
         // `index` = posición en `plannedLines` (antes del filtro): el reparto
@@ -2035,6 +2037,7 @@ export class OrderItemChangesService {
             quantity: Number(it.quantity || 0),
             applied_price_tier_id: it.tier,
             stock_units_consumed: null,
+            weight: it.weight,
           })),
         } as any);
         promotionDiscount = Number(quote?.total_discount ?? 0);

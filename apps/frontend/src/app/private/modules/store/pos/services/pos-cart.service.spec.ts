@@ -4280,6 +4280,28 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     }));
   });
 
+  for (const [weight, withPromotion, withCoupon] of [[0.5, 9000, 8100], [2, 36000, 32400]]) {
+    it(`${weight} kg a $20.000/kg con promoción y cupón del 10 %: los mismos totales que registra el servidor`, () => {
+      const cheese = line(1, 20000, { is_weight_product: true, weight, weight_unit: 'kg', totalPrice: 20000 * weight });
+      const promo = {
+        id: 5, name: 'Queso', priority: 0, is_auto_apply: true, state: 'active', rule_type: 'flat',
+        type: 'percentage', value: 10, scope: 'product', promotion_products: [{ product_id: 1 }],
+      };
+      setItems([cheese]);
+      service.applyPromotions([promo]).subscribe();
+      expect(summary().total).toBe(withPromotion);
+      // La escala también descuenta sobre lo que pesó, no sobre un kilo.
+      service.applyPromotions([{
+        ...promo, rule_type: 'quantity_tiered',
+        promotion_quantity_tiers: [{ id: 1, min_quantity: 1, max_quantity: null, type: 'percentage', value: 10 }],
+      }]).subscribe();
+      expect(summary().total).toBe(withPromotion);
+      applyTen();
+      expect(lastRequest().items[0]).toEqual(jasmine.objectContaining({ quantity: 1, unit_price: 20000, weight }));
+      expect(summary().total).toBe(withCoupon);
+    });
+  }
+
   it('sin permiso para calcular cupones, el aviso dice la causa y no culpa a la conexión', () => {
     setItems([line(1, 6000)]);
     applyTen();

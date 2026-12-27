@@ -779,7 +779,8 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      coupon_id: cartState.appliedCoupon?.id,
+      // Un código de promoción no tiene cupón: viaja solo el código.
+      coupon_id: cartState.appliedCoupon?.id || undefined,
       coupon_code: cartState.appliedCoupon?.code,
       booking_ids: this.savedBookingIds(cartState),
       // Bug 1 / Obj 4 (Fase K): when the cashier opened/selected a
@@ -978,7 +979,8 @@ export class PosPaymentService {
       // B7 — canal que SÍ sobrevive al ticket de despacho (`order.notes`).
       notes: buildShippingNotes(cartState.notes, shippingData.deliveryNotes) || undefined,
       update_inventory: true,
-      coupon_id: cartState.appliedCoupon?.id,
+      // Un código de promoción no tiene cupón: viaja solo el código.
+      coupon_id: cartState.appliedCoupon?.id || undefined,
       coupon_code: cartState.appliedCoupon?.code,
       booking_ids: this.savedBookingIds(cartState),
     };
@@ -1141,7 +1143,8 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      coupon_id: cartState.appliedCoupon?.id,
+      // Un código de promoción no tiene cupón: viaja solo el código.
+      coupon_id: cartState.appliedCoupon?.id || undefined,
       coupon_code: cartState.appliedCoupon?.code,
       booking_ids: this.savedBookingIds(cartState),
     };
@@ -1237,7 +1240,8 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      coupon_id: cartState.appliedCoupon?.id,
+      // Un código de promoción no tiene cupón: viaja solo el código.
+      coupon_id: cartState.appliedCoupon?.id || undefined,
       coupon_code: cartState.appliedCoupon?.code,
       booking_ids: this.savedBookingIds(cartState),
       installment_terms: {
@@ -1310,7 +1314,7 @@ export class PosPaymentService {
       // QUI-audit-round-1: el backend recalcula el descuento a partir de
       // `promotion_ids` + `coupon_code` y es la fuente de verdad; sin esto, el cupn
       // se perdía al guardar el borrador y reaparecía como `coupon_code = null`.
-      coupon_id: cartState.appliedCoupon?.id ?? null,
+      coupon_id: cartState.appliedCoupon?.id || null,
       coupon_code: cartState.appliedCoupon?.code ?? null,
       total_amount: Number(
         (cartState.summary.total + (shipping?.shippingCost ?? 0)).toFixed(2),

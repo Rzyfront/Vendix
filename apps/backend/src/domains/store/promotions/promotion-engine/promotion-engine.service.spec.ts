@@ -2251,6 +2251,7 @@ describe('PromotionEngineService - auditoría y días de la semana', () => {
         groupBy: jest.fn().mockResolvedValue([]),
         findMany: jest.fn().mockResolvedValue([]),
       },
+      product_categories: { findMany: jest.fn().mockResolvedValue([]) },
       products: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const module: TestingModule = await Test.createTestingModule({
@@ -2683,6 +2684,71 @@ describe('PromotionEngineService - auditoría y días de la semana', () => {
         }],
       });
       expect(preview.discount_amount).toBe(6000);
+    });
+
+    it.each([[0.5, 1000], [2, 4000]])(
+      'QUI-1435: código del 10 %% sobre %s kg a $20.000/kg descuenta $%s',
+      async (weight, expected) => {
+        prisma.promotions.findMany.mockImplementation(async ({ where }: any) =>
+          JSON.stringify(where).includes('"in":[800]')
+            ? [buildPromotion({ id: 800, code: 'KILO', is_auto_apply: false, value: 10 })]
+            : [],
+        );
+        const preview = await service.previewPromotionCode(800, {
+          items: [{ product_id: 1, line_total: 20000 * weight, quantity: 1, unit_price: 20000, weight }],
+        });
+        expect(preview.discount_amount).toBe(expected);
+      },
+    );
+
+    it('QUI-1435: código de categoría sobre una orden guardada, que llega sin categorías', async () => {
+      prisma.promotions.findMany.mockImplementation(async ({ where }: any) =>
+        JSON.stringify(where).includes('"in":[800]')
+          ? [buildPromotion({
+              id: 800, code: 'ASEO', is_auto_apply: false, value: 10, scope: 'category',
+              promotion_categories: [{ category_id: 9 }],
+            })]
+          : [],
+      );
+      prisma.product_categories.findMany.mockResolvedValue([{ product_id: 1, category_id: 9 }]);
+      const preview = await service.previewPromotionCode(800, {
+        items: [
+          { product_id: 1, category_ids: [], line_total: 6000, quantity: 1, unit_price: 6000 },
+          { product_id: 2, category_ids: [4], line_total: 11900, quantity: 1, unit_price: 11900 },
+        ],
+      });
+      expect(preview.discount_amount).toBe(600);
+      expect(prisma.product_categories.findMany.mock.calls[0][0].where).toEqual({ product_id: { in: [1] } });
+    });
+  });
+
+  describe('QUI-1435: producto de balanza (precio por kilo × peso)', () => {
+    const weighed = (weight: number) => ({ line_id: 0, product_id: 1, unit_price: 20000, quantity: 1, weight });
+
+    it.each([[0.5, 10000, 1000], [2, 40000, 4000]])(
+      '%s kg valen $%s y el 10 %% descuenta $%s',
+      async (weight, subtotal, discount) => {
+        prisma.promotions.findMany.mockResolvedValue([buildPromotion({ value: 10 })]);
+        const quote = await service.quoteDiscounts({ items: [weighed(weight)], now: TUESDAY_10AM_BOGOTA });
+        expect(quote.subtotal).toBe(subtotal);
+        expect(quote.total_discount).toBe(discount);
+        expect(quote.items[0].promotion_discount).toBe(discount);
+      },
+    );
+
+    it('los tramos cuentan cada pesada como 1, y el descuento sale del peso', async () => {
+      prisma.promotions.findMany.mockResolvedValue([
+        buildPromotion({
+          rule_type: 'quantity_tiered',
+          promotion_quantity_tiers: [buildTier({ min_quantity: 2, value: 10 })],
+        }),
+      ]);
+      const one = await service.quoteDiscounts({ items: [weighed(3)], now: TUESDAY_10AM_BOGOTA });
+      expect(one.total_discount).toBe(0);
+      const two = await service.quoteDiscounts({
+        items: [weighed(0.5), { ...weighed(2), line_id: 1 }], now: TUESDAY_10AM_BOGOTA,
+      });
+      expect(two.items.map((item) => item.promotion_discount)).toEqual([1000, 4000]);
     });
   });
 

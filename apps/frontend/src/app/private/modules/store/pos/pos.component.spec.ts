@@ -423,6 +423,15 @@ describe('POS con tarjetas — el precio de la caja recién leída', () => {
     expect(component.showCheckoutModal()).toBeTrue();
   });
 
+  it('QUI-1435: al editar tampoco abre con el descuento viejo', () => {
+    const { component, cartService } = card();
+    cartService.applyingTier.set(false);
+    cartService.couponBlocksCharge = () => true;
+    component.isEditMode.set(true);
+    component.onCheckout();
+    expect(component.showCheckoutModal()).toBeFalse();
+  });
+
   it('sin precios en camino el cobro abre de inmediato', () => {
     const { component, cartService } = card();
     cartService.applyingTier.set(false);

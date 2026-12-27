@@ -62,6 +62,9 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
     ['producto por peso',
       [line(4, 20000, 19047.62, [0.05], 1.235, { quantity: 1, weight: 1.235, is_weight_product: true }), soap()],
       [promo(1500, { product_ids: [4] })], [53523.81, 1428.57, 6804.76]],
+    ['medio kilo y un producto con IVA: cada uno baja su 10 %',
+      [line(4, 20000, 20000, [], 0.5, { quantity: 1, weight: 0.5, is_weight_product: true }), line(1, 11900, 10000, [0.19])],
+      [promo(2190, { product_ids: [1, 4] })], [20000, 2000, 1710]],
     ['por metro, con adiciones y con precio editado',
       [
         line(5, 5950, 5000, [0.19], 2.5, { quantity: 2500, price_unit_quantity: 1000 }),

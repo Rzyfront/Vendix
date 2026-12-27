@@ -77,6 +77,7 @@ import { PriceTierCacheService } from '../../price-tiers/services/price-tier-cac
 import { PosSaleUnitService } from './pos-sale-unit.service';
 import { DiscountCodeRequest, PosApiService } from './pos-api.service';
 import {
+  isLegacyWeightLine,
   isPresentationLine,
   scannedBarcodeOf,
   resolveLineUnits,
@@ -639,6 +640,7 @@ export class PosCartService {
             ? { applied_price_tier_id: Number(item.applied_price_tier_id) }
             : {}),
           ...(stockUnits != null ? { stock_units_consumed: Number(stockUnits) } : {}),
+          ...(isLegacyWeightLine(item) ? { weight: Number(item.weight) } : {}),
         };
       });
     const customerId = Number(state.customer?.id) || undefined;
@@ -3315,7 +3317,8 @@ export class PosCartService {
                   sum +
                   this.computeTierDiscountForResolvedTier(
                     Number(item.finalPrice),
-                    Number(item.quantity),
+                    // Lo que cobra la línea: kilos o metros, no `quantity`.
+                    resolveLineUnits(item),
                     group.tier,
                   ),
                 0,

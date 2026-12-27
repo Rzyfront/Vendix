@@ -85,10 +85,14 @@ function clearUnit(finalPrice: number, rates: ReadonlyArray<number>): { base: nu
   return { base, taxes: taxes.map((tax) => tax.amount) };
 }
 
+/** Unidades que cobra la línea. El servidor guarda el peso con 3 decimales y multiplica por ese. */
+function chargedUnits(item: CartItem): number {
+  const units = resolveLineUnits(item);
+  return isLegacyWeightLine(item) ? Math.round(units * 1000) / 1000 : units;
+}
+
 function toDiscountLine(item: CartItem): DiscountLine {
-  // El servidor guarda el peso con 3 decimales y multiplica por ese.
-  const rawUnits = resolveLineUnits(item);
-  const units = isLegacyWeightLine(item) ? Math.round(rawUnits * 1000) / 1000 : rawUnits;
+  const units = chargedUnits(item);
   const rates = lineRates(item);
   if (rates.length > 0) {
     const unit = clearUnit(item.finalPrice, rates);
@@ -108,10 +112,10 @@ function toDiscountLine(item: CartItem): DiscountLine {
  */
 function promotionLineWeight(item: CartItem): number {
   const price = promotionUnitPrice(item);
+  if (isLegacyWeightLine(item)) return Math.max(0, price * chargedUnits(item));
   const quantity = Number(item.quantity) || 0;
   const byPresentation =
-    item.applied_price_tier_id != null ||
-    (!isLegacyWeightLine(item) && resolveStockUnitsConsumed(item) != null);
+    item.applied_price_tier_id != null || resolveStockUnitsConsumed(item) != null;
   const scale = byPresentation ? 1 : resolvePriceUnitQuantity(item.price_unit_quantity);
   return Math.max(0, price * (quantity / scale));
 }

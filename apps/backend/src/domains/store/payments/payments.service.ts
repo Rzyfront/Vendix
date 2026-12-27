@@ -4802,7 +4802,7 @@ export class PaymentsService {
    * Promotions are quoted on the tax-inclusive unit price, the same one the
    * cashier sees and the order editor and the table check use. POS only sends
    * `final_unit_price` when the cashier edited it, so the caller passes the
-   * price the server resolved for each line (`lineUnitGross`).
+   * line the server resolved for each item (`chargedRows`).
    */
   private async calculatePosPromotionQuote(
     dto: CreatePosPaymentDto,
@@ -4825,33 +4825,42 @@ export class PaymentsService {
       lineOffset: 0,
     },
     /**
-     * QUI-1435 — precio unitario con impuesto de cada línea de `dto.items`, ya
-     * resuelto por el servidor. `null` = sin ubicar: cae al precio declarado.
+     * QUI-1435 — la línea que se cobra por cada una de `dto.items`, ya resuelta
+     * por el servidor: de ella salen el precio con impuesto y el peso. Sin
+     * ubicar, cae a lo declarado.
      */
-    lineUnitGross: ReadonlyArray<number | null> = [],
+    chargedRows: ReadonlyArray<any> = [],
   ): Promise<PromotionQuoteResult> {
     const dtoItems: PromotionQuoteItemInput[] = (dto.items || [])
       .map((item, index) => ({ item, index }))
       .filter(({ item }) => item.product_id)
       .map(({ item, index }) => ({
+        item,
+        index,
+        weight: Number(chargedRows[index]?.weight ?? item.weight ?? 0),
+      }))
+      .map(({ item, index, weight }) => ({
         line_id: persisted.lineOffset + index,
         product_id: item.product_id as number,
         variant_id: item.product_variant_id ?? null,
         category_id: item.category_id ?? null,
         category_ids: item.category_ids ?? null,
         unit_price: Number(
-          lineUnitGross[index] ?? item.final_unit_price ?? item.unit_price ?? 0,
+          this.posLineUnitGross(chargedRows[index]) ??
+            item.final_unit_price ??
+            item.unit_price ??
+            0,
         ),
         quantity: Number(item.quantity || 0),
         applied_price_tier_id: item.applied_price_tier_id ?? null,
         // El motor lee `stock_units_consumed` como "vendido por
         // presentación" y lo usa como contador de tramos. En una línea de
         // PESO es la pesada en unidades de stock (180 g), no paquetes: se
-        // omite para que la línea siga contando 1, como siempre.
+        // omite para que la línea siga contando 1, como siempre. El dinero sí
+        // sale del peso: precio del kilo × pesada.
         stock_units_consumed:
-          Number(item.weight || 0) > 0
-            ? null
-            : (item.stock_units_consumed ?? null),
+          weight > 0 ? null : (item.stock_units_consumed ?? null),
+        ...(weight > 0 ? { weight } : {}),
       }));
     const input: PromotionQuoteInput = {
       customer_id: dto.customer_id ?? null,
@@ -7196,7 +7205,7 @@ export class PaymentsService {
         : dto,
       session.order_id ?? null,
       { items: persistedQuoteItems, lineOffset: existingItems.length },
-      newItems.map((item) => this.posLineUnitGross(item)),
+      newItems,
     );
     const couponInfo = await this.calculatePosCouponDiscount(
       dto,
@@ -8621,7 +8630,7 @@ export class PaymentsService {
           dto,
           existingOrder?.id ?? null,
           undefined,
-          chargedRows.map((row) => this.posLineUnitGross(row)),
+          chargedRows,
         );
         const couponInfo = await this.calculatePosCouponDiscount(
           dto,
@@ -8764,7 +8773,9 @@ export class PaymentsService {
           discount_amount: totalDiscount,
           grand_total: grandTotal,
           currency: dto.currency,
-          coupon_id: couponInfo.coupon_id ?? dto.coupon_id ?? undefined,
+          // Solo el id que resolvió el servidor: un código de promoción no tiene
+          // cupón y el del cliente (0) rompía la llave foránea.
+          coupon_id: couponInfo.coupon_id ?? undefined,
           coupon_code: couponInfo.coupon_code ?? dto.coupon_code ?? undefined,
           billing_address_id: dto.billing_address_id,
           shipping_address_id: dto.shipping_address_id,

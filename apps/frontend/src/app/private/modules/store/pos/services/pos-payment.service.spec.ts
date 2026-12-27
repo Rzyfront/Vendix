@@ -93,6 +93,27 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect((await send({})).some((b) => 'seller_code' in b)).toBeFalse();
   });
 
+  it('QUI-1435: un código de promoción viaja sin id de cupón; un cupón conserva el suyo', async () => {
+    const send = async (id: number) => {
+      const state = { ...cart(null), appliedCoupon: { id, code: 'MARTES20' } } as unknown as CartState;
+      const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
+      const bodies: any[] = [];
+      for (const request of [
+        service.processShippingSale(state, shipping, null, 'current_user'),
+        service.processCreditSale(state, 'current_user'),
+        service.processCreditSaleWithTerms(state, credit, 'current_user'),
+        service.saveDraft(state, 'current_user'),
+      ]) {
+        await firstValueFrom(request as any);
+        bodies.push(post.calls.mostRecent().args[1]);
+      }
+      expect(bodies.every((body) => body.coupon_code === 'MARTES20')).toBeTrue();
+      return bodies.map((body) => body.coupon_id ?? null);
+    };
+    expect(await send(0)).toEqual([null, null, null, null]);
+    expect(await send(9)).toEqual([9, 9, 9, 9]);
+  });
+
   it('omits order_id for a fresh cart', async () => {
     await firstValueFrom(service.processShippingSale(cart(null), shipping, null, 'current_user'));
     expect(Object.prototype.hasOwnProperty.call(post.calls.mostRecent().args[1], 'order_id')).toBeFalse();

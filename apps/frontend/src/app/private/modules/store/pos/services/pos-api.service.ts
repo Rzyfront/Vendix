@@ -21,6 +21,8 @@ export interface DiscountCodeRequest {
     unit_price: number;
     applied_price_tier_id?: number;
     stock_units_consumed?: number;
+    /** Línea de balanza: el precio es por kilo y esto es lo que pesó. */
+    weight?: number;
   }>;
 }
 

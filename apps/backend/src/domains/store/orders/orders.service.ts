@@ -6339,6 +6339,7 @@ export class OrdersService {
             quantity: Number(item.quantity || 0),
             applied_price_tier_id: item.applied_price_tier_id ?? null,
             stock_units_consumed: null,
+            weight: item.weight ?? null,
           })),
       };
       // Las promociones que la orden ya tenía (p. ej. una aplicada por código

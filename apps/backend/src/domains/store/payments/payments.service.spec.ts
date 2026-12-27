@@ -2501,6 +2501,73 @@ describe('PaymentsService', () => {
         }));
       });
 
+      /** Guarda una venta nueva y devuelve los datos con los que se crea la orden. */
+      const createdOrder = async (built: any, sale: any) => {
+        const client: any = tx(null);
+        client.orders.create.mockResolvedValue({
+          ...order, id: 42, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+        });
+        jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-42');
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue(built);
+        await (service as any).createOrUpdateOrderFromPos(
+          client, dto({ order_id: undefined, is_draft: true, requires_payment: false, ...sale }), user,
+        );
+        return client.orders.create.mock.calls[0][0].data;
+      };
+
+      it.each([
+        [0.5, 9000, 8100],
+        [2, 36000, 32400],
+      ])('%s kg a $20.000/kg con promoción del 10 %%: $%s, y con cupón del 10 %% encima $%s', async (weight, promoTotal, couponTotal) => {
+        const price = 20000 * weight;
+        const built = () => ({
+          product_id: 10, product_name: 'Queso', quantity: 1, weight, unit_price: 20000,
+          final_unit_price: 20000, total_price: price, tax_amount_item: 0,
+        });
+        // Motor: 10 % de precio × peso, como el real (ver su propia prueba).
+        (promotionEngine.quoteDiscounts as jest.Mock).mockImplementation(async ({ items }: any) => {
+          const amount = Math.round(items[0].unit_price * items[0].weight * 10) / 100;
+          return {
+            total_discount: amount, applied_promotions: [],
+            items: [{ line_id: items[0].line_id, product_id: 10, promotion_discount: amount }],
+            order_promotions_snapshot: [{ promotion_id: 5, discount_amount: amount }],
+          };
+        });
+        (couponsService.validate as jest.Mock).mockImplementation(async ({ code, cart_subtotal }: any) => ({
+          coupon_id: 9, code, discount_amount: Math.round(cart_subtotal * 10) / 100,
+        }));
+        const items = [{
+          product_id: 10, product_name: 'Queso', quantity: 1, weight, weight_unit: 'kg',
+          unit_price: 20000, total_price: price, stock_units_consumed: weight * 1000,
+        }];
+
+        expect((await createdOrder(built(), { items })).grand_total).toBe(promoTotal);
+        const quoted = (promotionEngine.quoteDiscounts as jest.Mock).mock.calls.at(-1)[0].items[0];
+        expect(quoted).toMatchObject({ unit_price: 20000, quantity: 1, weight, stock_units_consumed: null });
+        expect(await createdOrder(built(), { items, coupon_code: 'DIEZ' })).toMatchObject({
+          grand_total: couponTotal, coupon_id: 9, coupon_code: 'DIEZ',
+        });
+      });
+
+      it('un código de promoción guarda la orden sin cupón, aunque la caja mande el id 0', async () => {
+        (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 800 });
+        (promotionEngine.quoteWithPromotionCode as jest.Mock).mockResolvedValue({
+          code_discount: 1190,
+          quote: {
+            total_discount: 1190, applied_promotions: [],
+            items: [{ line_id: 0, product_id: 10, promotion_discount: 1190 }],
+            order_promotions_snapshot: [{ promotion_id: 800, discount_amount: 1190 }],
+          },
+        });
+        const data = await createdOrder(
+          { ...row(), order_item_taxes: { create: [tax] } },
+          { items: [sold], coupon_id: 0, coupon_code: 'MARTES10' },
+        );
+        expect(data.coupon_id).toBeUndefined();
+        expect(data).toMatchObject({ coupon_code: 'MARTES10', grand_total: 10710 });
+      });
+
       it('orden guardada: al cobrarla usa el precio de su línea y queda en $10.710', async () => {
         const client: any = tx({ ...order, subtotal_amount: 10000, tax_amount: 1900 });
         client.order_items.findMany.mockResolvedValue([

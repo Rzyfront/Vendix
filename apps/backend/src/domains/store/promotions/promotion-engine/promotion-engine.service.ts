@@ -3,6 +3,7 @@ import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveTimezoneCascade } from 'src/common/utils/store-timezone.util';
 import { resolvePriceUnits } from '../../products/services/price-unit.util';
+import { loadCategoryIdsByProduct } from '../open-order-promotion.util';
 import {
   PromotionClock,
   buildPromotionClock,
@@ -40,6 +41,7 @@ type ScalableLine = {
   quantity?: unknown;
   stock_units_consumed?: unknown;
   applied_price_tier_id?: unknown;
+  weight?: unknown;
 };
 
 /** Tier row resolved from DB; `type` and `value` mirror a flattened promotion. */
@@ -434,24 +436,40 @@ export class PromotionEngineService {
         unit_price?: number;
         applied_price_tier_id?: number;
         stock_units_consumed?: number;
+        weight?: number;
       }>;
     },
   ) {
-    const items = (dto.items ?? [])
-      .filter((item) => Number(item.product_id) > 0)
+    const lines = (dto.items ?? []).filter(
+      (item) => Number(item.product_id) > 0,
+    );
+    // Las líneas de una orden guardada llegan sin categorías: sin completarlas,
+    // un código de categoría se rechazaría sobre una venta que sí cumple.
+    const categoryIds = await loadCategoryIdsByProduct(
+      this.prisma,
+      lines
+        .filter((item) => this.getItemCategoryIds(item).length === 0)
+        .map((item) => Number(item.product_id)),
+    );
+    const items = lines
       .map((item, index) => {
         const quantity = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
+        const weight = Number(item.weight) > 0 ? Number(item.weight) : null;
         const unitPrice =
           item.unit_price != null
             ? Number(item.unit_price)
-            : Number(item.line_total || 0) / quantity;
+            : Number(item.line_total || 0) / (weight ?? quantity);
         return {
           line_id: index,
           product_id: Number(item.product_id),
           category_id: item.category_id ?? null,
-          category_ids: item.category_ids ?? null,
+          category_ids:
+            categoryIds.get(Number(item.product_id)) ??
+            item.category_ids ??
+            null,
           unit_price: unitPrice,
           quantity,
+          weight,
           applied_price_tier_id: item.applied_price_tier_id ?? null,
           stock_units_consumed: item.stock_units_consumed ?? null,
         };
@@ -572,6 +590,15 @@ export class PromotionEngineService {
   }
 
   /**
+   * Peso de una línea de balanza, o 0. Con 3 decimales, como lo guarda la
+   * orden: es el mismo multiplicador con el que se cobra la línea.
+   */
+  private weighedUnits(item: ScalableLine): number {
+    const weight = Number(item.weight) || 0;
+    return weight > 0 ? Math.round(weight * 1000) / 1000 : 0;
+  }
+
+  /**
    * Cantidad de una línea expresada en unidades de VENTA — el contador de
    * TRAMOS ("lleva 3").
    *
@@ -585,6 +612,7 @@ export class PromotionEngineService {
     scaleByProduct: ReadonlyMap<number, number>,
   ): number {
     const quantity = Number(item.quantity) || 0;
+    if (this.weighedUnits(item) > 0) return quantity;
     if (this.isSoldByPresentation(item)) {
       const stockUnits = Number(item.stock_units_consumed);
       if (Number.isFinite(stockUnits) && stockUnits > 0) {
@@ -627,6 +655,8 @@ export class PromotionEngineService {
     item: ScalableLine,
     scaleByProduct: ReadonlyMap<number, number>,
   ): number {
+    const weight = this.weighedUnits(item);
+    if (weight > 0) return weight;
     const quantity = Number(item.quantity) || 0;
     if (this.isSoldByPresentation(item)) return quantity;
     return resolvePriceUnits(

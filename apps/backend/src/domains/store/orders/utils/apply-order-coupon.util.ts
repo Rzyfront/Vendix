@@ -285,6 +285,7 @@ export async function executeApplyOrderCoupon(
           quantity: Number(item.quantity || 0),
           applied_price_tier_id: item.applied_price_tier_id ?? null,
           stock_units_consumed: null,
+          weight: item.weight == null ? null : Number(item.weight),
         })),
     };
     try {

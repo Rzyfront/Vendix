@@ -45,6 +45,11 @@ export interface PromotionQuoteItemInput {
    * medias.
    */
   stock_units_consumed?: number | null;
+  /**
+   * Línea de balanza: `unit_price` es el precio por kilo y este peso es lo que
+   * se cobra. Los tramos siguen contando `quantity` (una pesada es 1).
+   */
+  weight?: number | null;
 }
 
 export interface PromotionQuoteInput {

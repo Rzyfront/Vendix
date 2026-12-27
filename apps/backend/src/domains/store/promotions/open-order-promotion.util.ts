@@ -86,7 +86,8 @@ export function persistedLineToPromotionQuoteItem(
     ? item.order_item_taxes
     : [];
   const snapshotGross = Number(item.final_unit_price || 0);
-  const multiplier = lineMultiplier(item);
+  const weight = Number(item.weight || 0);
+  const multiplier = weight > 0 ? weight : lineMultiplier(item);
   const unitGross =
     snapshotGross > 0
       ? snapshotGross
@@ -108,7 +109,8 @@ export function persistedLineToPromotionQuoteItem(
     applied_price_tier_id: item.applied_price_tier_id ?? null,
     // Línea de PESO: `stock_units_consumed` es la pesada, no paquetes.
     stock_units_consumed:
-      Number(item.weight || 0) > 0 ? null : (item.stock_units_consumed ?? null),
+      weight > 0 ? null : (item.stock_units_consumed ?? null),
+    ...(weight > 0 ? { weight } : {}),
   };
 }
 

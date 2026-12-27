@@ -194,6 +194,13 @@ export class ValidateCouponItemDto {
   @Min(0)
   @Type(() => Number)
   stock_units_consumed?: number;
+
+  /** Peso de una línea de balanza: `unit_price` es el precio por kilo. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Type(() => Number)
+  weight?: number;
 }
 
 export class ValidateCouponDto {

@@ -3254,6 +3254,7 @@ export class PosComponent {
     // Cobrar from the same modal without leaving the POS. Guardar uses
     // the direct editor path without reopening this wizard.
     if (this.isEditMode()) {
+      if (this.cartService.couponBlocksCharge()) return;
       this.mode.set('edit');
       this.initialEntrega.set(this.entregaChoiceForEditingOrder());
       this.showCheckoutModal.set(true);
