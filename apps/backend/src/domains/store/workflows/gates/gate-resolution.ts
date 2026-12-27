@@ -95,6 +95,10 @@ export interface GateRequestCanceller {
   cancel(input: { instanceId: number; reason: string }): Promise<unknown>;
 }
 
+/** `request.withdrawn`: the requester left it by their own hand, so they are not told it was cancelled. */
+export const isWithdrawnGate = (gate: { status: string; request: unknown }): boolean =>
+  gate.status === 'cancelled' && (gate.request as { withdrawn?: unknown } | null)?.withdrawn === true;
+
 /** The request closed or moved while it was being cancelled: read it again. */
 const GATE_MOVED_CODES = new Set(['WORKFLOW_INSTANCE_CLOSED', 'WORKFLOW_STALE']);
 const GATE_WITHDRAW_ATTEMPTS = 3;
@@ -105,6 +109,10 @@ const GATE_WITHDRAW_ATTEMPTS = 3;
  * stay), or the gate alone when the request has not started. Run it in the
  * context of the store of the gate. `false`: somebody answered it first, and
  * that answer stands.
+ *
+ * `engine.cancel` does not ask for the permission of its route
+ * (`store:workflows:manage`): call this only for gates the person of the
+ * context requested.
  */
 export async function withdrawGate(
   db: Db & { $transaction<T>(fn: (tx: Db) => Promise<T>): Promise<T> },
@@ -118,6 +126,8 @@ export async function withdrawGate(
       select: { status: true, instance_id: true },
     });
     if (now?.status !== 'pending') return false;
+    await db.$executeRaw`UPDATE "workflow_approval_gates" SET "request" = "request" || '{"withdrawn":true}'::jsonb
+      WHERE "id" = ${gate.id} AND "store_id" = ${gate.store_id} AND "status" = 'pending'`;
     if (now.instance_id === null) {
       // Lost only against the worker that is starting its request: read again.
       if (await db.$transaction((tx) => cancelUnstartedGate(tx, gate, reason))) return true;

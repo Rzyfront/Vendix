@@ -1,6 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Queue } from 'bullmq';
+import { randomUUID } from 'crypto';
 import type Redis from 'ioredis';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
@@ -328,7 +329,8 @@ export class ImportRunControlService {
         tables: tables.map((t) => ({ table_id: String(t.table_id), rows: t.rows })),
       },
     });
-    // Not launched (Redis down): the reconciler launches what stays `queued`.
+    // Not queued (Redis down): it goes back to `ready` or `partial` with the
+    // adjustments already left out, and answers `IMPORT_RUN_ENQUEUE_FAILED`.
     await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.confirmed_revision }, 'continue');
     return { excluded };
   }
@@ -365,9 +367,10 @@ export class ImportRunControlService {
     if (!this.waitsForApproval(run)) return 'resumed';
     const key = importApprovalCheckKey(run.public_id);
     // Without Redis it asks anyway: asking twice opens no second request.
-    const first = await this.redis.set(key, '1', 'EX', APPROVAL_CHECK_TTL_SECONDS, 'NX').catch(() => 'OK');
+    const token = randomUUID();
+    const first = await this.redis.set(key, token, 'EX', APPROVAL_CHECK_TTL_SECONDS, 'NX').catch(() => 'OK');
     if (first !== 'OK') return 'checking';
-    const asked = this.reconciler.reviewApprovals(run).finally(() => this.redis.del(key).catch(() => 0));
+    const asked = this.reconciler.reviewApprovals(run).finally(() => this.endCheck(key, token));
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<'late'>((resolve) => {
       timer = setTimeout(() => resolve('late'), IMPORT_APPROVAL_CHECK_REPLY_MS);
@@ -382,6 +385,15 @@ export class ImportRunControlService {
     if (outcome) return 'resumed';
     const current = await this.load(run.store_id, run.public_id);
     return current && this.waitsForApproval(current) ? 'waiting' : 'resumed';
+  }
+
+  /** Only its own key: a check longer than the key must not free the one of the next. */
+  private async endCheck(key: string, token: string): Promise<void> {
+    try {
+      if ((await this.redis.get(key)) === token) await this.redis.del(key);
+    } catch {
+      // Redis down: the key expires by itself.
+    }
   }
 
   private waitsForApproval(run: LoadRun): boolean {

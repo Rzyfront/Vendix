@@ -204,11 +204,12 @@ export interface ImportApplyHandlerHooks {
     rows: ImportStagingRow[],
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
   ): Promise<unknown>;
-  /** Closes what {@link requestApprovals} asked for rows that will not load and nobody answered (idempotent). */
-  withdrawApprovals?(
-    rows: ImportStagingRow[],
-    scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
-  ): Promise<{ closed: number; failed: number }>;
+  /**
+   * Closes what {@link requestApprovals} asked for a table that will not load
+   * it and nobody answered (idempotent), from the request after `after`;
+   * `next` continues, `null` = the end.
+   */
+  withdrawApprovals?(tableId: string, after: number): Promise<{ closed: number; failed: number; next: number | null }>;
   /**
    * The records `rows` change, as they are before the writer runs, by entity
    * and id. Only for a writer that commits on its own; by default,

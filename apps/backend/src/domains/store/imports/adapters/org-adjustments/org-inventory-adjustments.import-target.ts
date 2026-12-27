@@ -714,21 +714,6 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return this.askEachStore(groups, (group) => super.requestApprovals(group, scope));
   }
 
-  /** Each request lives in the store of its location. */
-  override async withdrawApprovals(
-    rows: ImportStagingRow[],
-    scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
-  ): Promise<{ closed: number; failed: number }> {
-    const total = { closed: 0, failed: 0 };
-    const groups = await this.rowsByStore(this.prisma.withoutScope() as unknown as Db, rows);
-    for (const [store, group] of groups) {
-      const { closed, failed } = await this.inStoreTenant(store, () => super.withdrawApprovals(group, scope));
-      total.closed += closed;
-      total.failed += failed;
-    }
-    return total;
-  }
-
   override async requestRevertApprovals(items: ImportRunItem[]): Promise<InventoryApprovalCounts> {
     const db = this.prisma.withoutScope() as unknown as Db;
     const runStore = Number(RequestContextService.getStoreId());

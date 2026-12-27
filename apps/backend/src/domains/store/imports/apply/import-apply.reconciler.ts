@@ -549,13 +549,7 @@ export class ImportApplyReconciler {
   ): Promise<void> {
     const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
     const withdraw = importApprovalWithdrawal(this.registry, handler, table, decisions);
-    let after = table.cursor.last_row_id;
-    while (withdraw) {
-      const rows = await this.repo.pageRows(db, run.store_id, run.id, table.id, after, IMPORT_LIMITS.validatePageSize);
-      if (rows.length > 0) await withdraw(rows);
-      if (rows.length < IMPORT_LIMITS.validatePageSize) return;
-      after = String(rows[rows.length - 1].id);
-    }
+    for (let after: number | null = 0; withdraw && after !== null; ) after = (await withdraw(after)).next;
   }
 
   private async stillWaits(db: ReturnType<ImportApplyTransactions['base']>, run: ImportApprovalRun, tableId: string): Promise<boolean> {

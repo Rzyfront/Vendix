@@ -18,6 +18,7 @@ import {
   type GateRow,
 } from '../../workflows/gates/approval-gate';
 import { withdrawGate, type GateRequestCanceller } from '../../workflows/gates/gate-resolution';
+import { IMPORT_WITHDRAW_BATCH, importRequestsToWithdraw, markImportRequests } from './import-approval-marks';
 import {
   ImportEntryReversalAdapter,
   withEntryReversalRetry,
@@ -391,8 +392,6 @@ const CHOSEN_COUNT = Prisma.sql`(r."excluded" = false AND r."action" = 'update' 
 
 const COUNT_EXCLUDED = IMPORT_COUNT_EXCLUDED.reason;
 
-const COUNT_DESCRIPTION = 'Conteo (importación)';
-const ADJUSTMENT_DESCRIPTION = 'Ajuste (importación)';
 /** Reason left on the requests of the rows the person decided not to load. */
 const REQUEST_WITHDRAWN = 'La persona que importaba siguió sin estos ajustes: ya no se van a cargar.';
 
@@ -517,16 +516,6 @@ const positionKey = (at: { product_id: number | null; variant_id: number | null;
   `${at.product_id}:${at.variant_id ?? 0}:${at.location_id}`;
 
 const revertDescription = (runNumber: number): string => `Reversión de importación #${runNumber}`;
-
-const COUNT_TYPE = 'count_variance';
-
-/** What a request of the importer asks for; an adjustment of an undo has its own `reason_code`. */
-function requestKey(dto: Partial<CreateAdjustmentDto> | undefined): string {
-  const { product_id, product_variant_id, location_id, type, quantity_after, description, reason_code } = dto ?? {};
-  return JSON.stringify([
-    product_id, product_variant_id ?? null, location_id, type, type === COUNT_TYPE ? Number(quantity_after) : null, description, reason_code ?? null,
-  ]);
-}
 
 /** Closing a started request without the approvals module is a failure, never a silent success. */
 const NO_REQUESTS: GateRequestCanceller = {
@@ -1059,9 +1048,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       return {
         dto: {
           ...base,
-          type: COUNT_TYPE,
+          type: 'count_variance',
           quantity_after: parsed.quantity,
-          description: description(COUNT_DESCRIPTION),
+          description: description('Conteo (importación)'),
         } as CreateAdjustmentDto,
         movement: 'stock_count',
       };
@@ -1078,7 +1067,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         ...base,
         type: parsed.adjustment_type ?? 'manual_correction',
         quantity_after: after,
-        description: description(ADJUSTMENT_DESCRIPTION),
+        description: description('Ajuste (importación)'),
       } as CreateAdjustmentDto,
       movement: 'stock_adjustment',
     };
@@ -1673,79 +1662,38 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   ): Promise<InventoryApprovalCounts> {
     const db = this.prisma.withoutScope() as unknown as Db;
     const storeId = Number(RequestContextService.getStoreId());
-    return this.requestGate(await this.plannedDtos(stagingRows, scope, db), db, storeId);
+    const tables = [...new Set(stagingRows.map((row) => String(row.table_id)))];
+    return this.requestGate(await this.plannedDtos(stagingRows, scope, db), db, storeId, tables);
   }
 
   /**
-   * «Excluir ajustes y seguir»: closes the requests of `stagingRows` that
-   * nobody answered, as «Cancelar solicitud» does, so their history stays.
-   * Idempotent. An approved one is left as it is: only this person repeating
-   * the same adjustment could use it.
+   * «Excluir ajustes y seguir»: closes the requests nobody answered that the
+   * table `tableId` opened, as «Cancelar solicitud» does, so their history
+   * stays. Also the ones a change of stock left behind while it waited. One
+   * that another import still waits for is not touched, and an approved one is
+   * left as it is: only this person repeating the same adjustment could use it.
    *
-   * A request does not say which import opened it, so it is found by what it
-   * asks for: the same requester and adjustment. The final quantity of an
-   * «Ajuste» depends on the stock of that moment and is not compared.
+   * Idempotent, by stretches: `next` goes in the next call, `null` = the end.
    */
-  async withdrawApprovals(
-    stagingRows: ImportStagingRow[],
-    scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
-  ): Promise<{ closed: number; failed: number }> {
-    const out = { closed: 0, failed: 0 };
-    const movement = stockMovement(scope.movement);
-    const storeId = RequestContextService.getStoreId();
-    const userId = RequestContextService.getUserId();
-    if (!movement || !storeId || !userId || !this.mayNeedApproval(movement)) return out;
+  async withdrawApprovals(tableId: string, after = 0): Promise<{ closed: number; failed: number; next: number | null }> {
     const db = this.prisma.withoutScope() as unknown as Parameters<typeof withdrawGate>[0];
-    const parsed = stagingRows
-      .map((row) => this.parse(row.data, movement).parsed)
-      .filter((p): p is ParsedRow => !!p);
-    const catalog = await this.loadCatalog(db, storeId, parsed.map((p) => p.sku), null);
-    /** Adjustments left out, by what their request says; several rows may ask for the same one. */
-    const left = new Map<string, number>();
-    const products = new Set<number>();
-    for (const p of parsed) {
-      const place = await this.resolvePlace(db, catalog, p, scope.decisions?.location);
-      if ('issue' in place) continue;
-      const { product, location } = place;
-      const change = movement === 'stock_adjustment';
-      const key = requestKey({
-        product_id: product.product_id,
-        product_variant_id: product.variant_id ?? undefined,
-        location_id: location.id,
-        type: change ? (p.adjustment_type ?? 'manual_correction') : COUNT_TYPE,
-        quantity_after: p.quantity,
-        description: p.description ?? (change ? ADJUSTMENT_DESCRIPTION : COUNT_DESCRIPTION),
-      });
-      left.set(key, (left.get(key) ?? 0) + 1);
-      products.add(product.product_id);
-    }
-    if (products.size === 0) return out;
-    const pending = (await db.workflow_approval_gates.findMany({
-      where: {
-        store_id: storeId,
-        operation: ADJUSTMENT_OPERATION,
-        status: 'pending',
-        requested_by_user_id: userId,
-        entity_id: { in: [...products] },
-      },
-      select: { id: true, store_id: true, request: true },
-      orderBy: { id: 'asc' },
-    })) as { id: number; store_id: number; request: unknown }[];
-    const engine = this.requests();
-    for (const gate of pending) {
-      const request = gate.request as { method?: unknown; args?: unknown[] } | null;
-      if (request?.method !== GATE_RETRY_BY_REQUESTER) continue;
-      const key = requestKey(request.args?.[0] as Partial<CreateAdjustmentDto> | undefined);
-      const rows = left.get(key) ?? 0;
-      if (rows === 0) continue;
-      left.set(key, rows - 1);
+    const user_id = RequestContextService.getUserId();
+    const organization_id = Number(RequestContextService.getOrganizationId());
+    const out = { closed: 0, failed: 0, next: null as number | null };
+    if (!user_id) return out;
+    const found = await importRequestsToWithdraw(db, { organization_id }, { user_id, table_id: tableId, after });
+    const engine = this.requests() ?? NO_REQUESTS;
+    for (const gate of found) {
+      if (gate.needed) continue;
       try {
-        if (await withdrawGate(db, engine ?? NO_REQUESTS, gate, REQUEST_WITHDRAWN)) out.closed += 1;
+        // Each request lives in the store of its location.
+        if (await this.inStoreTenant(gate.store_id, () => withdrawGate(db, engine, gate, REQUEST_WITHDRAWN))) out.closed += 1;
       } catch (error) {
         out.failed += 1;
         this.logger.warn(`Approval request ${gate.id} not closed: ${(error as Error)?.message ?? error}`);
       }
     }
+    if (found.length === IMPORT_WITHDRAW_BATCH) out.next = found[found.length - 1].id;
     return out;
   }
 
@@ -2021,6 +1969,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     dtos: CreateAdjustmentDto[],
     db: Db,
     storeId: number,
+    /** Import tables the rows are of: each open request keeps who needs it. */
+    tables: readonly string[] = [],
   ): Promise<InventoryApprovalCounts> {
     const empty = { required: 0, approved: 0, rejected: 0, pending: 0 };
     if (dtos.length === 0 || !(await this.storeIsGoverned())) return empty;
@@ -2052,6 +2002,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     }
     const counts = { ...empty, required: governed.length };
     let gateId: number | null = null;
+    const open: GateRow[] = [];
     for (const dto of governed) {
       const state = await this.approvalOf(dto, db, storeId);
       if (state.state === 'approved') counts.approved += 1;
@@ -2060,9 +2011,14 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         // `missing` right after asking = a request the gate did not open
         // (stock moved under it): it waits like a pending one.
         counts.pending += 1;
-        if ('gate' in state && gateId === null) gateId = state.gate.id;
+        if ('gate' in state) {
+          gateId ??= state.gate.id;
+          open.push(state.gate);
+        }
       }
     }
+    const organization_id = Number(RequestContextService.getOrganizationId());
+    for (const table of tables) await markImportRequests(db, { organization_id }, open, table);
     if (counts.pending > 0) {
       throw new ImportApprovalRequiredError('pending', counts.required, counts.approved, gateId);
     }

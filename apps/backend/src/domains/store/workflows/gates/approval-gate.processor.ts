@@ -30,7 +30,7 @@ import {
   GateDeferredRequest,
   GateRow,
 } from './approval-gate';
-import { cancelUnstartedGate } from './gate-resolution';
+import { cancelUnstartedGate, isWithdrawnGate } from './gate-resolution';
 
 export interface GateOutboxRow {
   id: number;
@@ -168,7 +168,7 @@ export class ApprovalGateProcessor {
       await save();
     }
     if (progress.notified !== true) {
-      await this.notifyRequester(gate, progress.effect as GateEffect | undefined);
+      if (!isWithdrawnGate(gate)) await this.notifyRequester(gate, progress.effect as GateEffect | undefined);
       progress.notified = true;
       await save();
     }

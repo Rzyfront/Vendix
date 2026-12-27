@@ -1086,36 +1086,34 @@ export class ImportApplyRunner {
   }
 
   /**
-   * «Excluir ajustes y seguir»: the table that waited is not going to load its
-   * adjustments, so their requests nobody answered are closed. Idempotent: a
-   * load cut here does it again. One that could not be closed never stops the
-   * load: with the adjustments left out, approving it writes nothing.
+   * «Excluir ajustes y seguir»: the table is not going to load its
+   * adjustments, so the requests it opened and nobody answered are closed.
+   * Idempotent: a load cut here does it again. One that could not be closed
+   * never stops the load: with the adjustments left out, approving it writes
+   * nothing.
    */
   private async withdrawApprovals(
     plan: ImportApplyTablePlan,
     decisions: Partial<Record<string, string>>,
     state: LoadState,
   ): Promise<LoopStop | null> {
-    if (state.approvalTableId !== String(plan.table.id)) return null;
     const withdraw = importApprovalWithdrawal(this.registry, plan.handler, plan.table, decisions);
     if (!withdraw) return null;
     const { run } = state;
-    let after = plan.table.cursor.last_row_id;
     let left = 0;
-    for (;;) {
-      const rows = await this.repo.pageRows(this.tx.base(), run.store_id, run.id, plan.table.id, after, IMPORT_LIMITS.validatePageSize);
-      if (rows.length === 0) break;
+    for (let after: number | null = 0; after !== null; ) {
+      const from: number = after;
       try {
-        let { failed } = await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => withdraw(rows));
-        if (failed > 0) ({ failed } = await withdraw(rows));
-        left += failed;
+        let part = await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () => withdraw(from));
+        if (part.failed > 0) part = await withdraw(from);
+        left += part.failed;
+        after = part.next;
       } catch (error) {
         this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} approval requests: ${(error as Error)?.message}`, (error as Error)?.stack);
+        return null;
       }
-      after = String(rows[rows.length - 1].id);
       const stop = (await this.renewAfterCommit(state)) ?? (await this.yieldPoint(state));
       if (stop) return stop;
-      if (rows.length < IMPORT_LIMITS.validatePageSize) break;
     }
     if (left > 0) this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id}: ${left} approval request(s) stay open`);
     return null;
@@ -2430,9 +2428,7 @@ export class ImportApplyRunner {
       outcome = moved ? 'needs_input' : 'skipped';
     } else {
       const first: ImportRunStatus = stop.kind === 'cancel' ? 'cancelled' : 'ready';
-      // The table that waited stays written: what this load did not finish closing, the next one does.
-      const waited = run.error_detail?.approval;
-      const detail = stop.kind === 'infra' ? { ...(waited ? { approval: waited } : {}), code: stop.code } : undefined;
+      const detail = stop.kind === 'infra' ? { code: stop.code } : undefined;
       if (await this.repo.moveRun(db, run, from, { status: first, error_detail: detail }, now)) {
         outcome = first as ImportApplyOutcome;
       } else if (await this.repo.moveRun(db, run, from, { status: 'partial', error_detail: detail }, now)) {

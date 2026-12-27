@@ -87,21 +87,17 @@ export function importApprovalRequest(
 }
 
 /**
- * What closes the requests of `table` once the person leaves its adjustments
- * out; `null` = nothing to close.
+ * What closes, by stretches, the requests of `table` once the person leaves
+ * its adjustments out; `null` = nothing to close.
  */
 export function importApprovalWithdrawal(
   registry: Pick<ImportTargetRegistry, 'has' | 'get'>,
   handler: ImportApplyHandler | null | undefined,
-  table: ApprovalTable,
+  table: ApprovalTable & Pick<ImportApplyTableRow, 'id'>,
   decisions: Partial<Record<string, string>>,
-): ((rows: ImportMatchRow[]) => Promise<{ closed: number; failed: number }>) | null {
-  const own = importAdjustmentsExcluded(decisions) ? approvalsOf(registry, handler, table) : null;
-  if (!own?.stock.withdrawApprovals) return null;
-  return async (rows) => {
-    const left = own.rowsOf(rows);
-    return left.length > 0 ? own.stock.withdrawApprovals!(left, { movement: own.movement, decisions }) : { closed: 0, failed: 0 };
-  };
+): ((after: number) => Promise<{ closed: number; failed: number; next: number | null }>) | null {
+  const stock = importAdjustmentsExcluded(decisions) ? approvalsOf(registry, handler, table)?.stock : null;
+  return stock?.withdrawApprovals ? (after) => stock.withdrawApprovals!(String(table.id), after) : null;
 }
 
 /** A table whose adjustments «Excluir ajustes y seguir» leaves out, with how many rows still to load. */

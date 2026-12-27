@@ -11,6 +11,7 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { WorkflowEngineService } from '../../workflows/engine/workflow-engine.service';
+import { ApprovalGateProcessor } from '../../workflows/gates/approval-gate.processor';
 import { WorkflowsModule } from '../../workflows/workflows.module';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportsController } from '../imports.controller';
@@ -86,6 +87,7 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
   let validation: ImportStagingValidationService;
   let registry: ImportTargetRegistry;
   let launched: jest.SpyInstance;
+  const signals = new ManualSignals();
 
   const db = () => prisma.withoutScope() as any;
   const as = <T>(who: SpecStore, fn: () => Promise<T>, permissions = PERMISSIONS): Promise<T> =>
@@ -254,6 +256,7 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
   const newRow = () => [`NEW-${uid()}`, `Nuevo ${uid()}`, 2_000, 5];
 
   const PRODUCTS: Omit<Sheet, 'rows'> = { target: 'products', movement: 'create', fields: ['sku', 'name', 'base_price', 'stock_quantity'] };
+  const ADJUSTMENTS: Omit<Sheet, 'rows'> = { target: 'inventory_adjustments', movement: 'stock_adjustment', fields: ['sku', 'quantity'] };
   const COUNTS: Omit<Sheet, 'rows'> = { target: 'inventory_adjustments', movement: 'stock_count', fields: ['sku', 'quantity'] };
 
   beforeAll(async () => {
@@ -274,7 +277,7 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
       registry,
       new PrismaImportApplyTransactions(prisma),
       new FixedPermissions('all'),
-      new ManualSignals(),
+      signals,
       new SystemImportApplyClock(),
     );
   });
@@ -391,6 +394,131 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
     expect((await work(owner, run)).status).toBe('completed');
     expect(launchesOf(run)).toBe(1);
     expect([await stockOf(old.id), await written(owner), (await outcomesOf(run))[0][2]]).toEqual([7, 0, 'excluded']);
+  });
+
+  it('páginas ya aplicadas de la misma hoja: siguen iguales, no se repiten y no entran en el número', async () => {
+    const { owner, boss } = await createStore();
+    const old = [await product(owner), await product(owner)];
+    const run = await preview(owner, [{ ...COUNTS, rows: old.map((p, i) => [p.sku, 20 + i]) }]);
+    const target = registry.get('inventory_adjustments') as any;
+    target.maxRowsPerPage = 1;
+    try {
+      await work(owner, run, 'confirm');
+      const gates = await gatesOf(owner);
+      await start(owner, gates);
+      for (const gate of gates) await answer(boss, gate);
+      expect(await check(owner, run)).toBe('resumed');
+      // Stopped after its first page, and the other request was taken back meanwhile.
+      const real = target.applyPage.bind(target);
+      const page = jest.spyOn(target, 'applyPage').mockImplementation(async (...args: unknown[]) => {
+        signals.cancelled.add(run.public_id);
+        return real(...args);
+      });
+      expect((await work(owner, run)).status).toBe('partial');
+      page.mockRestore();
+      signals.cancelled.clear();
+      await db().workflow_approval_gates.update({ where: { id: gates[1].id }, data: { status: 'cancelled' } });
+      await db().import_runs.update({ where: { id: run.id }, data: { status: 'queued' } });
+      expect((await work(owner, run)).status).toBe('needs_input');
+      const items = () => db().import_run_items.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } });
+      const before = await items();
+      expect(before).toHaveLength(1);
+      expect((await viewOf(owner, run)).approval).toMatchObject({ adjustments: 1 });
+
+      expect(await exclude(owner, run)).toMatchObject({ data: { excluded: 1 } });
+      expect((await work(owner, run)).status).toBe('completed');
+      expect(await items()).toEqual(before);
+      expect([await stockOf(old[0].id), await stockOf(old[1].id), await written(owner)]).toEqual([20, 7, 1]);
+      expect((await outcomesOf(run)).map((o) => o[2])).toEqual([expect.not.stringMatching('excluded'), 'excluded']);
+      expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['approved', 'cancelled', 'cancelled']);
+    } finally {
+      delete target.maxRowsPerPage;
+      signals.cancelled.clear();
+    }
+  });
+
+  // ─── Solo las solicitudes de esta importación ───────────────────────────
+
+  it('«Ajuste» con el stock movido durante la espera: se cierran la solicitud vigente y la que quedó vieja', async () => {
+    const { owner } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...ADJUSTMENTS, rows: [[old.sku, 5]] }]);
+    expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
+    await db().stock_levels.updateMany({ where: { product_id: old.id }, data: { quantity_on_hand: 6, quantity_available: 6 } });
+    expect(await check(owner, run)).toBe('waiting');
+    const gates = await gatesOf(owner);
+    expect(gates.map((g) => [g.status, g.context.quantity_after])).toEqual([['pending', 12], ['pending', 11]]);
+    await start(owner, gates);
+    await exclude(owner, run);
+    expect((await work(owner, run)).status).toBe('completed');
+    expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['cancelled', 'cancelled']);
+    expect(await db().workflow_tasks.count({ where: { store_id: owner.store_id, status: 'open' } })).toBe(0);
+    expect([await stockOf(old.id), await written(owner)]).toEqual([6, 0]);
+  });
+
+  it('dos importaciones de la misma persona con ajustes del mismo producto: excluir en una no toca la solicitud de la otra', async () => {
+    const { owner, boss } = await createStore();
+    const old = await product(owner);
+    const [a, b] = [
+      await preview(owner, [{ ...ADJUSTMENTS, rows: [[old.sku, 5]] }]),
+      await preview(owner, [{ ...ADJUSTMENTS, rows: [[old.sku, 10]] }]),
+    ];
+    for (const run of [a, b]) expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
+    await start(owner, await gatesOf(owner));
+    await exclude(owner, b);
+    expect((await work(owner, b)).status).toBe('completed');
+    const gates = await gatesOf(owner);
+    expect(gates.map((g) => [g.status, g.context.quantity_after])).toEqual([['pending', 12], ['cancelled', 17]]);
+    // The other one goes on with the answer to its own request.
+    await answer(boss, gates[0]);
+    expect(await check(owner, a)).toBe('resumed');
+    expect((await work(owner, a)).status).toBe('completed');
+    expect(await stockOf(old.id)).toBe(12);
+    expect(await gatesOf(owner)).toHaveLength(2);
+  });
+
+  it('dos importaciones que comparten la misma solicitud: se cierra cuando ya ninguna la espera', async () => {
+    const { owner } = await createStore();
+    for (const leave of ['exclude', 'cancel'] as const) {
+      const old = await product(owner);
+      const [a, b] = [
+        await preview(owner, [{ ...ADJUSTMENTS, rows: [[old.sku, 5]] }]),
+        await preview(owner, [{ ...ADJUSTMENTS, rows: [[old.sku, 5]] }]),
+      ];
+      for (const run of [a, b]) expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
+      const shared = async () => (await gatesOf(owner)).filter((g) => g.entity_id === old.id).map((g) => g.status);
+      expect(await shared()).toEqual(['pending']);
+      if (leave === 'exclude') {
+        await exclude(owner, a);
+        expect((await work(owner, a)).status).toBe('completed');
+        expect(await shared()).toEqual(['pending']);
+      } else await db().import_runs.update({ where: { id: a.id }, data: { status: 'cancelled', needs_input_reason: null } });
+      await exclude(owner, b);
+      expect((await work(owner, b)).status).toBe('completed');
+      expect(await shared()).toEqual(['cancelled']);
+      expect(await stockOf(old.id)).toBe(7);
+    }
+  });
+
+  it('quien excluye no recibe un aviso por cada solicitud que él mismo retiró; si la cancelan por otra vía, sí', async () => {
+    const { owner } = await createStore();
+    const old = [await product(owner), await product(owner), await product(owner)];
+    const run = await preview(owner, [{ ...COUNTS, rows: old.slice(0, 2).map((p) => [p.sku, 30]) }]);
+    const other = await preview(owner, [{ ...COUNTS, rows: [[old[2].sku, 30]] }]);
+    for (const each of [run, other]) await work(owner, each, 'confirm');
+    const gates = await gatesOf(owner);
+    await start(owner, [gates[0], gates[2]]);
+    await exclude(owner, run);
+    await work(owner, run);
+    const { instance_id } = await db().workflow_approval_gates.findUniqueOrThrow({ where: { id: gates[2].id } });
+    await as(owner, () => engine.cancel({ instanceId: instance_id, reason: 'Ya no hace falta' }));
+    const processor = app.get(ApprovalGateProcessor, { strict: false }) as any;
+    const sent = jest.spyOn(processor.notifications, 'sendToUser').mockResolvedValue(undefined);
+    const resolved = await db().workflow_outbox.findMany({ where: { store_id: owner.store_id, kind: 'gate_resolved' }, orderBy: { id: 'asc' } });
+    expect(resolved).toHaveLength(3);
+    for (const row of resolved) await as(owner, () => processor.resolved(row));
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][4]).toContain('Ya no hace falta');
   });
 
   // ─── Una sola vez ───────────────────────────────────────────────────────
