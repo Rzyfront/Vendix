@@ -1,3 +1,4 @@
+import { LEGAL_VALUES_2026 } from '../../src/domains/store/payroll/calculation/payroll-legal-values';
 import { getPrismaClient, disconnectPrisma } from './shared/client';
 
 export interface SeedPayrollSystemDefaultsResult {
@@ -7,10 +8,10 @@ export interface SeedPayrollSystemDefaultsResult {
 
 const PAYROLL_2026 = {
   year: 2026,
-  decree_ref: 'Decreto 2292 de 2024',
-  notes: 'Parámetros oficiales de nómina Colombia 2026. SMLMV: $1,423,500. Aux. transporte: $200,000.',
+  decree_ref: LEGAL_VALUES_2026.source,
+  notes: 'Parámetros oficiales de nómina Colombia 2026. SMLMV: $1.750.905. Aux. transporte: $249.095.',
   is_published: true,
-  published_at: new Date('2024-12-24T00:00:00.000Z'),
+  published_at: new Date('2025-12-30T00:00:00.000Z'),
   rules: {
     // Employee deductions
     health_employee_rate: 0.04,
@@ -29,8 +30,8 @@ const PAYROLL_2026 = {
     icbf_rate: 0.03,
     compensation_fund_rate: 0.04,
     // Annual values
-    minimum_wage: 1423500,
-    transport_subsidy: 200000,
+    minimum_wage: LEGAL_VALUES_2026.minimum_wage,
+    transport_subsidy: LEGAL_VALUES_2026.transport_subsidy,
     // Thresholds
     transport_subsidy_threshold: 2,
     retention_exempt_threshold: 4,

@@ -394,6 +394,40 @@ describe('PayrollFlowService fiscal accounting gate', () => {
     });
   });
 
+  it('$13: una nómina que empieza el 1 de enero de 2026 usa las reglas de 2026', async () => {
+    const period_start = new Date('2026-01-01T00:00:00Z');
+    // Reloj de un servidor en hora de Colombia: allí todavía es 31 de diciembre.
+    jest.spyOn(period_start, 'getFullYear').mockReturnValue(2025);
+    const { service } = createService(
+      runFixture({ status: 'draft', period_start }),
+    );
+    const getRulesForYear = jest.fn().mockResolvedValue({});
+    Object.assign(service, {
+      payroll_rules_service: { getRulesForYear },
+      calculation_service: { calculateForRun: jest.fn().mockResolvedValue([]) },
+    });
+
+    await service.calculate(50);
+
+    expect(getRulesForYear).toHaveBeenCalledWith(2026, 2);
+  });
+
+  it('QUI-1416: avisa los valores del año del período sin calcular ni escribir', async () => {
+    const { service, prisma } = createService(
+      runFixture({ status: 'draft', period_start: new Date('2027-01-01T00:00:00Z') }),
+    );
+    const getRulesForYear = jest
+      .fn()
+      .mockResolvedValue({ minimum_wage: 1_750_905, transport_subsidy: 249_095 });
+    Object.assign(service, { payroll_rules_service: { getRulesForYear } });
+
+    const { notice } = await service.getLegalValuesNotice(50);
+
+    expect(getRulesForYear).toHaveBeenCalledWith(2027, 2);
+    expect(notice).toContain('de 2027');
+    expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+  });
+
   it('does not create fiscal accounting entries when payroll is only approved internally', async () => {
     const run = runFixture({ status: 'calculated' });
     const { service, eventEmitter } = createService(run);

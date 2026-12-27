@@ -9,6 +9,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { resolveUvt } from '@common/services/uvt-resolver';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { PayrollCalculationService } from '../calculation/payroll-calculation.service';
+import { describeLegalValuesGap } from '../calculation/payroll-legal-values';
 import { PayrollRulesService } from '../calculation/payroll-rules.service';
 import { NoveltiesService } from '../novelties/novelties.service';
 import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
@@ -976,7 +977,7 @@ export class PayrollFlowService {
     );
     if (items.length === 0) return null;
 
-    const year = new Date(run.period_start).getFullYear();
+    const year = new Date(run.period_start).getUTCFullYear();
 
     // Labor concept: prefer the entity-specific concept, fall back to the
     // organization-level default (accounting_entity_id=null, seeded).
@@ -1063,6 +1064,17 @@ export class PayrollFlowService {
     return booked_ids;
   }
 
+  /** Read-only check shown before «Calcular»: figures of the period's year. */
+  async getLegalValuesNotice(id: number): Promise<{ notice: string | null }> {
+    const run = await this.getPayrollRun(id);
+    const year = run.period_start.getUTCFullYear();
+    const rules = await this.payroll_rules_service.getRulesForYear(
+      year,
+      run.store_id,
+    );
+    return { notice: describeLegalValuesGap(year, rules) };
+  }
+
   /**
    * Calculate all employee payroll items for a run.
    * Transitions: draft -> calculated
@@ -1072,7 +1084,8 @@ export class PayrollFlowService {
     this.validateTransition(run.status, 'calculated');
 
     // Resolve rules for the period year from DB (with defaults fallback)
-    const year = run.period_start.getFullYear();
+    // The period is date-only (UTC midnight): January 1 must not read as the previous year.
+    const year = run.period_start.getUTCFullYear();
     const rules = await this.payroll_rules_service.getRulesForYear(
       year,
       run.store_id,
