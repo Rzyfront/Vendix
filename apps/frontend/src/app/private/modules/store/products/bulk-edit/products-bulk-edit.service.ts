@@ -36,7 +36,7 @@ import { catchError, defaultIfEmpty, tap } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import type { Product, ProductQueryDto, ProductState } from '../interfaces';
-import type { BulkSelectionFilters } from './bulk-selection-panel.component';
+import type { BulkSelectionFilters } from './bulk-catalog-filters.util';
 import {
   MAX_BULK_EDIT_IDS,
   type BulkArchivePreviewItem,
@@ -74,6 +74,21 @@ export type BulkEditProductQuery = ProductQueryDto & {
   without_category?: boolean;
   /** Solo productos sin marca. Se envía únicamente si es `true`. */
   without_brand?: boolean;
+  // QUI-1410 — dentro de un filtro los valores se unen; entre filtros se combinan.
+  brand_ids?: number[];
+  product_types?: string[];
+  channels?: string[];
+  tax_category_ids?: number[];
+  without_tax?: boolean;
+  price_tier_ids?: number[];
+  without_price_tier?: boolean;
+  kds_ids?: number[];
+  without_kds?: boolean;
+  kds_delivery_modes?: string[];
+  uses?: string[];
+  has_stock?: boolean;
+  is_on_sale?: boolean;
+  has_image?: boolean;
 };
 
 /**
@@ -96,18 +111,58 @@ export function buildBulkSelectionQuery(
   if (filters.state) {
     query.state = filters.state as ProductState;
   }
-  if (filters.product_type) {
-    query.product_type =
-      filters.product_type as ProductQueryDto['product_type'];
+  const target = query as Record<string, unknown>;
+  for (const key of LIST_FILTER_KEYS) {
+    if (filters[key].length) target[key] = filters[key];
   }
-  if (filters.category_ids.length) {
-    query.category_ids = filters.category_ids;
+  for (const key of WITHOUT_FILTER_KEYS) {
+    if (filters[key]) target[key] = true;
   }
-  if (filters.without_category) {
-    query.without_category = true;
+  for (const key of YES_NO_FILTER_KEYS) {
+    if (filters[key] !== null) target[key] = filters[key];
   }
   return query;
 }
+
+const LIST_FILTER_KEYS = [
+  'product_types',
+  'category_ids',
+  'brand_ids',
+  'channels',
+  'tax_category_ids',
+  'price_tier_ids',
+  'kds_ids',
+  'kds_delivery_modes',
+  'uses',
+] as const satisfies readonly (keyof BulkSelectionFilters)[];
+
+const WITHOUT_FILTER_KEYS = [
+  'without_category',
+  'without_brand',
+  'without_tax',
+  'without_price_tier',
+  'without_kds',
+] as const satisfies readonly (keyof BulkSelectionFilters)[];
+
+const YES_NO_FILTER_KEYS = [
+  'has_stock',
+  'is_on_sale',
+  'has_image',
+] as const satisfies readonly (keyof BulkSelectionFilters)[];
+
+type AssertNever<T extends never> = T;
+
+/** Falla la compilación si un filtro nuevo no se traduce a la consulta. */
+export type _NoUntranslatedBulkFilters = AssertNever<
+  Exclude<
+    keyof BulkSelectionFilters,
+    | 'search'
+    | 'state'
+    | (typeof LIST_FILTER_KEYS)[number]
+    | (typeof WITHOUT_FILTER_KEYS)[number]
+    | (typeof YES_NO_FILTER_KEYS)[number]
+  >
+>;
 
 /** Respuesta de `GET /store/products/ids`. */
 export interface ProductIdsResult {

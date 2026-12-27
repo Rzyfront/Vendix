@@ -39,6 +39,14 @@ const PRODUCT_TAX_FIELDS = [
   'fiscal_category_code',
 ];
 
+/** Edición masiva: ¿el lote toca el impuesto de los productos? */
+export function changesTaxes(changes: object | null | undefined): boolean {
+  const bag = (changes ?? {}) as Record<string, unknown>;
+  return ['tax_category_action', ...PRODUCT_TAX_FIELDS].some(
+    (field) => bag[field] !== undefined,
+  );
+}
+
 /**
  * Rutas que guardan el impuesto de UN producto: la suya y la del tipo de
  * habitación, que lo escribe en su producto «Noche».

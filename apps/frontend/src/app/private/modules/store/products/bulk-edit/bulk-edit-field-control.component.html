@@ -4,6 +4,7 @@
   [class.bg-surface]="!active()"
   [class.border-primary]="active()"
   [class.bg-primary-50]="active()"
+  [class.opacity-60]="!!field().lockedReason"
 >
   <!-- Cabecera: casilla de activación + etiqueta del registro -->
   <label
@@ -23,7 +24,7 @@
       <span class="flex flex-wrap items-center gap-1.5">
         <span class="text-xs font-semibold text-text-primary">{{ field().label }}</span>
 
-        @if (industryRequirement()) {
+        @if (industryRequirement() && !field().lockedReason) {
           <span
             class="inline-flex items-center gap-1 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700"
           >
@@ -44,9 +45,9 @@
           class="mt-1 flex items-start gap-1 text-[10px] leading-tight text-amber-600"
         >
           <app-icon name="alert-triangle" [size]="11" class="mt-px shrink-0" />
-          Depende de <b>{{ dependsOnKey() }}</b
-          >, que no está en esta edición. Se enviará igual: el backend lo evalúa
-          contra el valor actual de cada producto.
+          Depende de <b>{{ dependsOnLabel() }}</b
+          >, que no está en esta edición. Se guarda igual, según el
+          valor que ya tenga cada producto.
         </span>
       }
     </span>
@@ -65,6 +66,13 @@
               [options]="priceOpOptions()"
             />
           </div>
+
+          @if (field().key === 'cost_price' && costUnitHelp() && !priceOpIsPercent()) {
+            <p class="flex items-start gap-1.5 text-[11px] leading-relaxed text-text-secondary">
+              <app-icon name="info" [size]="13" class="mt-0.5 shrink-0 text-primary" />
+              {{ costUnitHelp() }}
+            </p>
+          }
 
           @if (priceOp() === 'set') {
             @if (field().control === 'currency') {
@@ -166,7 +174,23 @@
             [options]="options()"
             placeholder="Selecciona un valor"
             size="sm"
+            [searchable]="options().length > 8"
           />
+          @if (field().key === 'stock_uom_id') {
+            <p class="mt-2 text-[11px] leading-relaxed text-text-secondary">
+              Entre unidades del mismo tipo (kilos y gramos) el precio no cambia:
+              sigue valiendo por la misma cantidad. La vista previa lo dice en
+              cada producto. Si también cambias el costo, escríbelo por la unidad
+              en que vendes (por kilo si se vende por peso), no por la de
+              inventario.
+            </p>
+            <app-setting-toggle
+              class="mt-3 block"
+              formControlName="stock_uom_conversion"
+              label="Convertir existencias"
+              [description]="conversionHelp"
+            />
+          }
         }
 
         @case ('input-buttons') {
@@ -226,6 +250,43 @@
               [options]="durationUnitOptions"
               size="sm"
             />
+          </div>
+        }
+
+        @case ('time') {
+          <app-input [formControlName]="field().key" type="time" size="sm" />
+        }
+
+        @case ('sale-units') {
+          <div class="space-y-3">
+            @if (uomCatalog().length) {
+              <app-sale-unit-section
+                [(state)]="saleUnitState"
+                [touched]="true"
+                [catalog]="uomCatalog()"
+                [unset]="saleUnitUnset()"
+                [keepsPurchase]="true"
+                principalHelp="El precio se expresa en esta unidad."
+                (committed)="onSaleUnitCommitted($event)"
+              />
+              <p class="flex items-start gap-1.5 text-[11px] leading-relaxed text-amber-700">
+                <app-icon name="alert-triangle" [size]="13" class="mt-0.5 shrink-0" />
+                <span>
+                  El precio y las tarifas fijas no se recalculan: el mismo número
+                  pasa a ser por la unidad que elijas. El costo sí se ajusta. Si
+                  también cambias precio o costo, escríbelos por esa unidad.
+                </span>
+              </p>
+              <app-setting-toggle
+                formControlName="stock_uom_conversion"
+                label="Convertir existencias"
+                [description]="conversionHelp"
+              />
+            } @else {
+              <p class="text-[11px] text-text-secondary" role="status">
+                No se pudieron cargar las unidades de medida. Vuelve a abrir esta pantalla.
+              </p>
+            }
           </div>
         }
 

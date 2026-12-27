@@ -94,6 +94,20 @@ describe('ProductsBulkEditController — refuerzo de permisos', () => {
       expect(bulkEditService.apply).not.toHaveBeenCalled();
     });
 
+    // QUI-1410: excluir de IVA y la categoría fiscal también son impuestos.
+    it.each([{ iva_excluded: false }, { fiscal_category_code: null }])(
+      'pide aprobar impuestos para %p',
+      async (changes) => {
+        await expect(
+          controller.apply(
+            { ids: [1], changes } as any,
+            requestWith([BULK], ['manager']),
+          ),
+        ).rejects.toMatchObject({ errorCode: 'PROD_TAX_APPROVE_001' });
+        expect(bulkEditService.apply).not.toHaveBeenCalled();
+      },
+    );
+
     it('deja pasar a quien también aprueba impuestos', async () => {
       await controller.apply(
         dto,

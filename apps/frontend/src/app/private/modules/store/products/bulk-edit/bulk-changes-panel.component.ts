@@ -85,6 +85,7 @@ import {
   type SelectorOption,
 } from '../../../../../shared/components/index';
 import { BulkEditFieldControlComponent } from './bulk-edit-field-control.component';
+import type { UnitOfMeasure } from '../../inventory/services/uom.service';
 import type { TaxCategory } from '../interfaces';
 import type {
   BulkEditFieldOption,
@@ -110,9 +111,10 @@ function normalize(value: string): string {
     .trim();
 }
 
-/** ¿Alguno de los textos contiene el término ya normalizado? */
+/** ¿Los textos contienen, entre todos, cada palabra del término normalizado? */
 function matches(term: string, ...texts: (string | undefined)[]): boolean {
-  return texts.some((text) => !!text && normalize(text).includes(term));
+  const haystack = normalize(texts.filter(Boolean).join(' '));
+  return term.split(/\s+/).every((word) => haystack.includes(word));
 }
 
 @Component({
@@ -141,6 +143,16 @@ export class BulkChangesPanelComponent {
   readonly typeOptions = input<readonly BulkEditFieldOption[]>([]);
   /** Catálogo de unidades de medida (`optionsRef: 'uom-*'`). */
   readonly uomOptions = input<readonly SelectorOption[]>([]);
+  /** Catálogo completo de unidades, para «Unidad de venta». */
+  readonly uomCatalog = input<readonly UnitOfMeasure[]>([]);
+  /** Por qué unidad se escribe el costo de lo seleccionado. */
+  readonly costUnitHelp = input<string>('');
+  /** Tabla oficial (`optionsRef: 'fiscal-categories'`). */
+  readonly fiscalCategoryOptions = input<readonly SelectorOption[]>([]);
+  /** Cocina / Planta (`optionsRef: 'production-sites'`). */
+  readonly productionSiteOptions = input<readonly SelectorOption[]>([]);
+  /** Plantas de la tienda (`optionsRef: 'production-plants'`). */
+  readonly plantOptions = input<readonly SelectorOption[]>([]);
   /** Estaciones KDS (`optionsRef: 'kds-stations'`). */
   readonly kdsOptions = input<readonly SelectorOption[]>([]);
   /** Catálogo de plantillas de consulta (`optionsRef: 'document-templates'`). */
@@ -203,7 +215,7 @@ export class BulkChangesPanelComponent {
     let count = active.has(TYPE_FIELD_KEY) ? 1 : 0;
     for (const group of this.groups()) {
       for (const field of group.fields) {
-        if (active.has(field.key)) {
+        if (active.has(field.key) && !field.lockedReason) {
           count += 1;
         }
       }
@@ -264,7 +276,13 @@ export class BulkChangesPanelComponent {
         continue;
       }
       const fields = group.fields.filter((field) =>
-        matches(term, field.label, field.description, field.key),
+        matches(
+          term,
+          field.label,
+          field.description,
+          field.key,
+          ...(field.keywords ?? []),
+        ),
       );
       if (fields.length > 0) {
         matched.push({ ...group, fields });
@@ -318,6 +336,12 @@ export class BulkChangesPanelComponent {
         return this.brandOptions();
       case 'kds-stations':
         return this.kdsOptions();
+      case 'fiscal-categories':
+        return this.fiscalCategoryOptions();
+      case 'production-sites':
+        return this.productionSiteOptions();
+      case 'production-plants':
+        return this.plantOptions();
       default:
         return [];
     }
@@ -355,6 +379,9 @@ export class BulkChangesPanelComponent {
   private resetControl(key: BulkEditableFieldKey): void {
     if (key === TYPE_FIELD_KEY) {
       return;
+    }
+    if (key === 'sale_uoms' || key === 'stock_uom_id') {
+      this.form().get('stock_uom_conversion')?.reset(false);
     }
     // QUI-754 — un precio desactivado vuelve también a «Fijar».
     this.form()
