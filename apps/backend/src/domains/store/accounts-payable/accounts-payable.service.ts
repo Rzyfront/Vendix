@@ -752,39 +752,7 @@ export class AccountsPayableService {
         // pagos marquen ambas (D3). Una fila por cuota (no createMany) porque
         // el enlace necesita el id creado; un plan tiene pocas cuotas.
         if (data.source_id) {
-          const planned = await tx.purchase_order_payment_schedules.findMany({
-            where: {
-              purchase_order_id: data.source_id,
-              status: { in: ['planned', 'partial'] },
-              ap_payment_schedule_id: null,
-            },
-            orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
-          });
-          for (const p of planned as Array<{
-            id: number;
-            scheduled_date: Date;
-            amount: unknown;
-            paid_amount: unknown;
-            status: string;
-          }>) {
-            const apSchedule = await tx.ap_payment_schedules.create({
-              data: {
-                accounts_payable_id: result_ap.id,
-                scheduled_date: p.scheduled_date,
-                amount: p.amount as never,
-                paid_amount: (p.paid_amount ?? 0) as never,
-                status: 'scheduled',
-              },
-            });
-            await tx.purchase_order_payment_schedules.update({
-              where: { id: p.id },
-              data: {
-                ap_payment_schedule_id: apSchedule.id,
-                materialized_at: new Date(),
-                ...(p.status === 'planned' ? { status: 'materialized' } : {}),
-              },
-            });
-          }
+          await this.materializePoSchedules(data.source_id, result_ap.id, tx);
         }
 
         // FASE 3 — Backfill anticipos: si la OC ya tenía pagos del modal PO
@@ -853,6 +821,105 @@ export class AccountsPayableService {
       });
 
       return result_ap;
+    });
+  }
+
+  /** Copia a la cuenta por pagar las cuotas de la compra que aún no están en ella. */
+  private async materializePoSchedules(
+    purchase_order_id: number,
+    accounts_payable_id: number,
+    tx: any,
+  ): Promise<void> {
+    const planned = await tx.purchase_order_payment_schedules.findMany({
+      where: {
+        purchase_order_id,
+        status: { in: ['planned', 'partial'] },
+        ap_payment_schedule_id: null,
+      },
+      orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
+    });
+    for (const p of planned as Array<{
+      id: number;
+      scheduled_date: Date;
+      amount: unknown;
+      paid_amount: unknown;
+      status: string;
+    }>) {
+      const apSchedule = await tx.ap_payment_schedules.create({
+        data: {
+          accounts_payable_id,
+          scheduled_date: p.scheduled_date,
+          amount: p.amount as never,
+          paid_amount: (p.paid_amount ?? 0) as never,
+          status: 'scheduled',
+        },
+      });
+      await tx.purchase_order_payment_schedules.update({
+        where: { id: p.id },
+        data: {
+          ap_payment_schedule_id: apSchedule.id,
+          materialized_at: new Date(),
+          ...(p.status === 'planned' ? { status: 'materialized' } : {}),
+        },
+      });
+    }
+  }
+
+  /**
+   * QUI-1421 — cancela en Cartera las cuotas que vinieron del plan anterior de
+   * la compra. Las que alguien programó a mano en la cuenta no se tocan.
+   */
+  async cancelPoSchedulesInAp(purchase_order_id: number, tx: any): Promise<void> {
+    await tx.ap_payment_schedules.updateMany({
+      where: { status: 'scheduled', purchase_order_schedule: { purchase_order_id } },
+      data: { status: 'cancelled' },
+    });
+  }
+
+  /**
+   * QUI-1421 — lleva a una cuenta que ya existe el plan que se acaba de
+   * configurar en la compra: sus cuotas y su vencimiento. Corre en la
+   * transacción de `configurePaymentPlan`, con la orden bloqueada.
+   */
+  async applyPoPlanToAp(
+    params: {
+      accounts_payable_id: number;
+      purchase_order_id: number;
+      /** Fecha escogida en el plan nuevo, a medianoche UTC. */
+      due_date: Date | null;
+      /** El plan anterior tenía fecha escogida. */
+      had_due_date: boolean;
+      /** Hoy en la tienda, a medianoche UTC. */
+      today: Date;
+    },
+    tx: any,
+  ): Promise<void> {
+    await this.materializePoSchedules(
+      params.purchase_order_id,
+      params.accounts_payable_id,
+      tx,
+    );
+    // Sin fecha antes ni ahora, el vencimiento no cambia.
+    if (!params.due_date && !params.had_due_date) return;
+    const ap = await tx.accounts_payable.findUnique({
+      where: { id: params.accounts_payable_id },
+      select: { issue_date: true, status: true, paid_amount: true },
+    });
+    // Se quitó la fecha escogida: vuelve a los 30 días de siempre.
+    const due_date =
+      params.due_date ??
+      new Date(ap.issue_date.getTime() + 30 * 24 * 60 * 60 * 1000);
+    await tx.accounts_payable.update({
+      where: { id: params.accounts_payable_id },
+      data: {
+        due_date,
+        ...(ap.status === 'overdue' && due_date >= params.today
+          ? {
+              status: Number(ap.paid_amount) > 0 ? 'partial' : 'open',
+              days_overdue: 0,
+            }
+          : {}),
+      },
     });
   }
 

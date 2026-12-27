@@ -1,6 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  dateOnlyString,
+  daysBetweenDateStrings,
+  localDateString,
+} from '../common/utils/store-timezone.util';
 
 @Injectable()
 export class ApAgingUpdateJob {
@@ -14,11 +20,15 @@ export class ApAgingUpdateJob {
 
     try {
       const now = new Date();
+      // `due_date` no tiene hora: lo que vence hoy sigue al día hasta que el día
+      // termina en Colombia. A la 1 a. m. UTC allá todavía es el día anterior.
+      const today = localDateString(now, DEFAULT_STORE_TIMEZONE);
+      const start_of_today = new Date(`${today}T00:00:00.000Z`);
 
       const overdue_records = await this.prisma.accounts_payable.findMany({
         where: {
           status: { in: ['open', 'partial'] },
-          due_date: { lt: now },
+          due_date: { lt: start_of_today },
         },
         select: { id: true, due_date: true },
       });
@@ -30,9 +40,9 @@ export class ApAgingUpdateJob {
 
       let updated = 0;
       for (const record of overdue_records) {
-        const days_overdue = Math.floor(
-          (now.getTime() - new Date(record.due_date).getTime()) /
-            (1000 * 60 * 60 * 24),
+        const days_overdue = daysBetweenDateStrings(
+          dateOnlyString(record.due_date),
+          today,
         );
 
         await this.prisma.accounts_payable.update({
@@ -49,7 +59,7 @@ export class ApAgingUpdateJob {
       await this.prisma.accounts_payable.updateMany({
         where: {
           status: { in: ['open', 'partial'] },
-          due_date: { gte: now },
+          due_date: { gte: start_of_today },
           days_overdue: { gt: 0 },
         },
         data: { days_overdue: 0, updated_at: now },

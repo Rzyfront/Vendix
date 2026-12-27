@@ -8214,16 +8214,20 @@ export class PurchaseOrdersService {
    * El abono es un ANTICIPO (is_advance=true): la OC no tiene recepciones al
    * momento de crearse, y el asiento DR 133005 / CR 1110 lo postea el handler
    * de `purchase_order.payment` que se emite DESPUÉS del commit — ver
-   * emitPurchaseOrderPaymentEvent. Aquí no se hace el puente PO→AP (el espejo
-   * de registerPayment) a propósito: la CxP no puede existir todavía porque
-   * nace con la recepción.
+   * emitPurchaseOrderPaymentEvent. Aquí no se hace el puente PO→AP: al crear la
+   * OC la CxP no existe todavía (nace con la recepción). `configurePaymentPlan`
+   * sí puede encontrarla en una OC recibida en parte, y lo hace él mismo.
    */
   private async registerAdvancePaymentInTx(
     tx: any,
     purchaseOrderId: number,
     amount: number,
     userId: number | undefined,
-  ): Promise<{ id: number; paymentStatus: 'unpaid' | 'partial' | 'paid' }> {
+  ): Promise<{
+    id: number;
+    paymentDate: Date;
+    paymentStatus: 'unpaid' | 'partial' | 'paid';
+  }> {
     const payment = await tx.purchase_order_payments.create({
       data: {
         purchase_order_id: purchaseOrderId,
@@ -8241,7 +8245,11 @@ export class PurchaseOrdersService {
       data: { payment_status: status as any },
     });
 
-    return { id: payment.id, paymentStatus: status };
+    return {
+      id: payment.id,
+      paymentDate: payment.payment_date,
+      paymentStatus: status,
+    };
   }
 
   /**
@@ -8353,6 +8361,74 @@ export class PurchaseOrdersService {
     }
   }
 
+  /** La cuenta por pagar de la compra, si ya nació (con la primera recepción). */
+  private findOrderPayableInTx(
+    tx: any,
+    purchaseOrderId: number,
+  ): Promise<{ id: number } | null> {
+    return tx.accounts_payable.findFirst({
+      where: { source_type: 'purchase_order', source_id: purchaseOrderId },
+      select: { id: true },
+    });
+  }
+
+  /**
+   * Copia un pago de la compra a su cuenta por pagar y baja el saldo, en la
+   * misma transacción del pago y con la orden bloqueada. No emite
+   * `ap.payment_registered`: la caja la contabiliza el pago de la compra.
+   */
+  private async mirrorPaymentToPayableInTx(
+    tx: any,
+    payableId: number,
+    payment: {
+      payment_id: number;
+      amount: number;
+      payment_date: Date;
+      payment_method: string;
+      reference?: string;
+      notes?: string;
+      user_id?: number;
+    },
+  ): Promise<void> {
+    const { payment_id, ...copy } = payment;
+    await this.accountsPayableService.mirrorPoPaymentToAp(
+      {
+        purchase_order_payment_id: payment_id,
+        accounts_payable_id: payableId,
+        ...copy,
+      },
+      tx,
+    );
+    const apRow = await tx.accounts_payable.findUnique({
+      where: { id: payableId },
+      select: {
+        original_amount: true,
+        paid_amount: true,
+        balance: true,
+        status: true,
+      },
+    });
+    if (!apRow) return;
+    // Al centavo: un residuo de coma flotante dejaba la cuenta abierta con
+    // saldo $0.
+    const newPaid =
+      Math.round((Number(apRow.paid_amount) + payment.amount) * 100) / 100;
+    const newBalance = Math.max(
+      Math.round((Number(apRow.original_amount) - newPaid) * 100) / 100,
+      0,
+    );
+    const newStatus =
+      newBalance <= 0
+        ? 'paid'
+        : Number(apRow.balance) <= 0
+          ? 'partial'
+          : apRow.status;
+    await tx.accounts_payable.update({
+      where: { id: payableId },
+      data: { paid_amount: newPaid, balance: newBalance, status: newStatus },
+    });
+  }
+
   async registerPayment(purchaseOrderId: number, dto: RegisterPaymentDto) {
     const po = await this.prisma.purchase_orders.findUnique({
       where: { id: purchaseOrderId },
@@ -8460,69 +8536,21 @@ export class PurchaseOrdersService {
         // Esta llamada requiere el AccountsPayableService — se hace vía tx
         // compartido para no romper la atomicidad. La búsqueda de la CxP y
         // el espejo se ejecutan dentro del mismo $transaction.
-        const ap = await tx.accounts_payable.findFirst({
-          where: {
-            source_type: 'purchase_order',
-            source_id: purchaseOrderId,
-          },
-          select: { id: true },
-        });
+        const ap = await this.findOrderPayableInTx(tx, purchaseOrderId);
         if (ap && touchedSchedules.length > 0) {
           // QUI-714 (D3) — la cuota de CxP dice lo mismo que la de la OC.
           await syncApSchedulesFromPoInTx(tx, ap.id, touchedSchedules);
         }
         if (ap) {
-          const mirror = await this.accountsPayableService.mirrorPoPaymentToAp(
-            {
-              purchase_order_payment_id: created.id,
-              accounts_payable_id: ap.id,
-              amount: Number(dto.amount),
-              payment_date: created.payment_date,
-              payment_method: dto.payment_method,
-              reference: dto.reference,
-              notes: dto.notes,
-              user_id: userId ?? undefined,
-            },
-            tx,
-          );
-          // Bajar balance / paid_amount de la CxP (in-line; evita invocar
-          // applyPoPaymentToApBalance para no armar dos $transactions).
-          const apRow = await tx.accounts_payable.findUnique({
-            where: { id: ap.id },
-            select: {
-              original_amount: true,
-              paid_amount: true,
-              balance: true,
-              status: true,
-            },
+          await this.mirrorPaymentToPayableInTx(tx, ap.id, {
+            payment_id: created.id,
+            amount: Number(dto.amount),
+            payment_date: created.payment_date,
+            payment_method: dto.payment_method,
+            reference: dto.reference,
+            notes: dto.notes,
+            user_id: userId ?? undefined,
           });
-          if (apRow) {
-            // Al centavo: un residuo de coma flotante dejaba la cuenta abierta
-            // con saldo $0.
-            const newPaid =
-              Math.round(
-                (Number(apRow.paid_amount) + Number(dto.amount)) * 100,
-              ) / 100;
-            const newBalance = Math.max(
-              Math.round((Number(apRow.original_amount) - newPaid) * 100) / 100,
-              0,
-            );
-            const newStatus =
-              newBalance <= 0
-                ? 'paid'
-                : Number(apRow.balance) <= 0
-                  ? 'partial'
-                  : apRow.status;
-            await tx.accounts_payable.update({
-              where: { id: ap.id },
-              data: {
-                paid_amount: newPaid,
-                balance: newBalance,
-                status: newStatus,
-              },
-            });
-          }
-          void mirror; // referenced; carries ap_payment_id if needed
         }
 
         const status = await this.recalculatePaymentStatus(purchaseOrderId, tx);
@@ -9488,7 +9516,9 @@ export class PurchaseOrdersService {
    * QUI-647 — Configura el plan de pago de una OC ya creada (PATCH payment-plan).
    *
    * Reglas:
-   *  - Solo OCs en status draft/approved (NO recibidas/cerradas/anuladas).
+   *  - NO aplica a OCs recibidas completas, cerradas o anuladas. Una recibida
+   *    en parte sí: su cuenta por pagar ya existe, así que el abono, la fecha y
+   *    las cuotas se llevan a ella en la misma transacción (QUI-1421).
    *  - NO permite el cambio si ya existen pagos reales registrados contra la
    *    OC. Devuelve 409 en ese caso.
    *  - Aplica la matriz anti-doble-registro reusando registerAdvancePaymentInTx
@@ -9526,26 +9556,25 @@ export class PurchaseOrdersService {
       );
     }
 
-    const blockedStatuses = ['received', 'cancelled', 'closed'];
-    if (blockedStatuses.includes(order.status)) {
-      throw new VendixHttpException(
-        ErrorCodes.PO_PAYMENT_006,
-        `No se puede reconfigurar el plan de pago: la orden está ${order.status}.`,
-      );
-    }
-
-    const existingPayments = await this.prisma.purchase_order_payments.findMany(
-      {
+    const assertConfigurable = async (status: string, db: any) => {
+      if (['received', 'cancelled', 'closed'].includes(status)) {
+        throw new VendixHttpException(
+          ErrorCodes.PO_PAYMENT_006,
+          `No se puede reconfigurar el plan de pago: la orden está ${status}.`,
+        );
+      }
+      const existingPayments = await db.purchase_order_payments.findMany({
         where: { purchase_order_id: id },
         select: { id: true },
-      },
-    );
-    if (existingPayments.length > 0) {
-      throw new VendixHttpException(
-        ErrorCodes.PO_PAYMENT_006,
-        'La orden ya tiene pagos registrados; no se puede reconfigurar el plan.',
-      );
-    }
+      });
+      if (existingPayments.length > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.PO_PAYMENT_006,
+          'La orden ya tiene pagos registrados; no se puede reconfigurar el plan.',
+        );
+      }
+    };
+    await assertConfigurable(order.status, this.prisma);
 
     const totalAmount = Number(order.total_amount);
     const plan = dto.payment_plan;
@@ -9629,10 +9658,31 @@ export class PurchaseOrdersService {
     const orderId = order.id;
     const advanceRegistered = await this.prisma.$transaction(async (tx) => {
       await consumeApproval(tx, gate);
+      // Se vuelve a revisar con la orden bloqueada: otra persona o pestaña pudo
+      // configurar el plan, pagar o editar el total después de la primera lectura.
+      await lockPurchaseOrderRow(tx as unknown as Prisma.TransactionClient, orderId);
+      const locked = await tx.purchase_orders.findUniqueOrThrow({
+        where: { id: orderId },
+        select: { status: true, total_amount: true, payment_due_date: true },
+      });
+      await assertConfigurable(locked.status, tx);
+      if (Number(locked.total_amount) !== totalAmount) {
+        throw new VendixHttpException(
+          ErrorCodes.PO_PAYMENT_006,
+          'El total de la orden cambió. Actualiza la orden y vuelve a configurar el plan.',
+        );
+      }
+      const payable = await this.findOrderPayableInTx(tx, orderId);
       let advance: { paymentId: number; amount: number } | null = null;
 
+      if (payable) {
+        await this.accountsPayableService.cancelPoSchedulesInAp(orderId, tx);
+      }
       await tx.purchase_order_payment_schedules.deleteMany({
-        where: { purchase_order_id: orderId, status: 'planned' },
+        where: {
+          purchase_order_id: orderId,
+          status: { in: payable ? ['planned', 'materialized'] : ['planned'] },
+        },
       });
 
       const newDown = plan === 'partial' ? down : null;
@@ -9661,6 +9711,15 @@ export class PurchaseOrdersService {
           userId,
         );
         advance = { paymentId: registered.id, amount: down };
+        if (payable) {
+          await this.mirrorPaymentToPayableInTx(tx, payable.id, {
+            payment_id: registered.id,
+            amount: down,
+            payment_date: registered.paymentDate,
+            payment_method: PO_ADVANCE_PAYMENT_METHOD,
+            user_id: userId,
+          });
+        }
         if (dueDate) {
           await tx.purchase_order_payment_schedules.create({
             data: {
@@ -9684,6 +9743,19 @@ export class PurchaseOrdersService {
             },
           });
         }
+      }
+
+      if (payable) {
+        await this.accountsPayableService.applyPoPlanToAp(
+          {
+            accounts_payable_id: payable.id,
+            purchase_order_id: orderId,
+            due_date: newDueDate ? new Date(newDueDate) : null,
+            had_due_date: locked.payment_due_date != null,
+            today: new Date(todayLocal),
+          },
+          tx,
+        );
       }
 
       // registerAdvancePaymentInTx ya recalculó Y escribió payment_status en el
