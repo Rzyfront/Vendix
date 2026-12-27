@@ -72,6 +72,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
       depositJustConfirmed: false,
       depositModalOpen: signal(false),
       depositModalAmount: signal(0),
+      depositModalTitle: signal(''),
       depositModalSubtitle: signal<string | null>(null),
       depositModalLineId: null,
       depositModalMinimum: 0,
