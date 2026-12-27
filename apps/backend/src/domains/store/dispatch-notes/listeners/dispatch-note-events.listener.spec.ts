@@ -1312,6 +1312,7 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       products: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: { findMany: jest.fn().mockResolvedValue([]) },
       order_items: { findMany: jest.fn().mockResolvedValue([]) },
+      refund_items: { findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn(async (cb: any) => cb(prismaMock)),
     };
     stockLevelManagerMock = {
@@ -1394,6 +1395,40 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
     expect(stockLevelManagerMock.updateStock.mock.calls[0][0]).toMatchObject({
       movement_unit_cost: 3000, restores_cost: true, quantity_change: 1,
     });
+  });
+
+  it.each([
+    ['la sacó su remisión', 'Despacho remisión #900', [3000]],
+    ['se entregó sola, sin asiento de costo', 'Entrega de item de orden', []],
+  ])('QUI-1419: si %s, el costo de ventas baja solo lo que se cargó', async (_, notes, booked) => {
+    const events = { emitAsync: jest.fn().mockResolvedValue([]) };
+    listener = new DispatchNoteEventsListener(
+      prismaMock as unknown as StorePrismaService,
+      stockLevelManagerMock as unknown as StockLevelManager,
+      {} as unknown as OrderStockCommitService,
+      undefined,
+      events as any,
+    );
+    prismaMock.stores.findUnique = jest.fn().mockResolvedValue({ organization_id: 1 });
+    const note = buildReturnNote([item({ sales_order_item_id: 1 })], { related_dispatch_id: 900 });
+    prismaMock.dispatch_notes.findFirst
+      .mockResolvedValueOnce(note)
+      .mockResolvedValue({ order_id: 3000 });
+    prismaMock.order_items.findMany.mockResolvedValue([
+      { id: 1, product_id: 71, product_variant_id: null, quantity: 1, stock_units_consumed: null, addons_consumed_at: null },
+    ]);
+    const out = {
+      notes, product_id: 71, product_variant_id: null, order_item_id: 1,
+      quantity_change: -1, total_cost: 3000,
+    };
+    prismaMock.inventory_transactions.findMany.mockImplementation(async ({ where }: any) =>
+      where.OR && where.OR[0].notes !== notes ? [] : [out],
+    );
+
+    await listener.handleReceived(event(note));
+
+    expect(stockLevelManagerMock.updateStock).toHaveBeenCalledTimes(1);
+    expect(events.emitAsync.mock.calls.map(([, payload]: any[]) => payload.total_cost)).toEqual(booked);
   });
 
   it('QUI-1376: un combo devuelto repone sus componentes, no el combo', async () => {

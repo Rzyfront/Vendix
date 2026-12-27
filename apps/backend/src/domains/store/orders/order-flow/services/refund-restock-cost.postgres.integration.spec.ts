@@ -7,6 +7,7 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../../../../testing/destructive-e2e.guard';
+import { DispatchNoteEventsListener } from '../../../dispatch-notes/listeners/dispatch-note-events.listener';
 import { InventorySerialNumbersService } from '../../../inventory/serial-numbers/inventory-serial-numbers.service';
 import { SerialNumberEnforcementService } from '../../../inventory/serial-numbers/serial-number-enforcement.service';
 import { CostingMethodResolverService } from '../../../inventory/shared/services/costing-method-resolver.service';
@@ -226,6 +227,27 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
       } as any),
     );
 
+  /** Compra de una unidad a `unit_cost`: mueve el costo promedio. */
+  const buyOne = (shop: Shop, item: Item, unit_cost: number) =>
+    as(shop, () =>
+      prisma.$transaction(async (tx) => {
+        const received = await costing.calculateCostOnReceipt(
+          {
+            product_id: item.product_id, location_id: shop.locationId, quantity_received: 1,
+            unit_cost, costing_method: 'weighted_average',
+          } as any,
+          tx,
+        );
+        await stock.updateStock(
+          {
+            product_id: item.product_id, location_id: shop.locationId, quantity_change: 1,
+            movement_type: 'stock_in', unit_cost: received.new_cost_per_unit, movement_unit_cost: unit_cost,
+          },
+          tx as any,
+        );
+      }),
+    );
+
   /** Las tres cifras que el contador compara. */
   async function books(shop: Shop, item: Item) {
     const where = {
@@ -325,25 +347,8 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
     const shop = await openShop();
     const coffee = await addProduct(shop, 2, 3000);
     const sale = await sell(shop, coffee, 1);
-    // Compra de 1 unidad a 5.000: el promedio queda en 4.000.
-    await as(shop, () =>
-      prisma.$transaction(async (tx) => {
-        const received = await costing.calculateCostOnReceipt(
-          {
-            product_id: coffee.product_id, location_id: shop.locationId, quantity_received: 1,
-            unit_cost: 5000, costing_method: 'weighted_average',
-          } as any,
-          tx,
-        );
-        await stock.updateStock(
-          {
-            product_id: coffee.product_id, location_id: shop.locationId, quantity_change: 1,
-            movement_type: 'stock_in', unit_cost: received.new_cost_per_unit, movement_unit_cost: 5000,
-          },
-          tx as any,
-        );
-      }),
-    );
+    // El promedio queda en 4.000.
+    await buyOne(shop, coffee, 5000);
     await giveBack(shop, sale, 1);
     expect(restocked.map((event) => event.total_cost)).toEqual([3000]);
     // 3.000 + 5.000 + 3.000: lo mismo que dicen los asientos.
@@ -447,5 +452,128 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
     await giveBack(shop, sale, 2);
     expect(await books(shop, coffee)).toMatchObject({ units: 4, units_with_cost: 4, layers_value: 12000 });
     expect(restocked.map((event) => event.total_cost)).toEqual([6000]);
+  });
+
+  describe('por remisión', () => {
+    const notes = new DispatchNoteEventsListener(prisma, stock, commit, undefined, events);
+    let booked: Array<[string, number]> = [];
+    for (const name of ['cogs', 'received', 'void']) {
+      events.on(`dispatch_note.accounting.${name}`, (event: { total_cost: number }) =>
+        booked.push([name, Math.round(event.total_cost)]),
+      );
+    }
+    beforeEach(() => {
+      booked = [];
+    });
+
+    /** Pedido de una unidad de cada producto; los de `alone` se entregan solos antes. */
+    async function orderOf(shop: Shop, items: Item[], alone: Item[] = []) {
+      const total = items.length * 5000;
+      const order = await db.orders.create({
+        data: {
+          store_id: shop.storeId, order_number: `R-${run}-${++sequence}`, state: 'processing',
+          channel: 'pos', subtotal_amount: total, grand_total: total, total_paid: total, remaining_balance: 0,
+          order_items: {
+            create: items.map((item) => ({
+              ...item, product_name: 'Café', quantity: 1, unit_price: 5000, total_price: 5000,
+            })),
+          },
+        } as any,
+        include: { order_items: { orderBy: { id: 'asc' } } },
+      });
+      const lines = order.order_items
+        .filter((line) => alone.some((item) => item.product_id === line.product_id))
+        .map((line) => line.id);
+      if (lines.length > 0) {
+        await as(shop, () =>
+          commit.commitOrderLines(order.id, lines, {
+            blockOnInsufficient: true, reason: ITEM_DELIVERY_NOTE,
+          }),
+        );
+      }
+      return order;
+    }
+    type Order = Awaited<ReturnType<typeof orderOf>>;
+
+    async function note(shop: Shop, order: Order, related_dispatch_id?: number) {
+      const inbound = related_dispatch_id != null;
+      const created = await db.dispatch_notes.create({
+        data: {
+          store_id: shop.storeId, dispatch_number: `N-${run}-${++sequence}`, status: 'confirmed',
+          direction: inbound ? 'inbound' : 'outbound',
+          subtype: inbound ? 'customer_return' : 'customer_delivery',
+          customer_name: 'Cliente', confirmed_at: new Date(),
+          ...(inbound
+            ? { related_dispatch_id, to_location_id: shop.locationId }
+            : { order_id: order.id }),
+          dispatch_location_id: shop.locationId,
+          dispatch_note_items: {
+            create: order.order_items.map((line) => ({
+              product_id: line.product_id!, location_id: shop.locationId, ordered_quantity: 1,
+              dispatched_quantity: 1, unit_price: 5000, total_price: 5000, sales_order_item_id: line.id,
+            })),
+          },
+        } as any,
+      });
+      const event: any = {
+        dispatch_note_id: created.id, dispatch_number: created.dispatch_number,
+        store_id: shop.storeId, order_id: created.order_id, void_reason: 'prueba',
+      };
+      await as<unknown>(shop, () =>
+        inbound ? notes.handleReceived(event) : notes.handleDelivered(event),
+      );
+      await db.dispatch_notes.update({
+        where: { id: created.id },
+        data: { status: inbound ? 'received' : 'delivered', delivered_at: new Date() },
+      });
+      return { id: created.id, void: () => as(shop, () => notes.handleVoided(event)) };
+    }
+
+    it('devolver lo que salió con la remisión regresa el costo que ella cargó', async () => {
+      const shop = await openShop();
+      const coffee = await addProduct(shop, 5, 6000);
+      const order = await orderOf(shop, [coffee]);
+      const delivery = await note(shop, order);
+      await note(shop, order, delivery.id);
+      expect(booked).toEqual([['cogs', 6000], ['received', 6000]]);
+      expect(await books(shop, coffee)).toMatchObject({ units: 5, units_with_cost: 5, value: 30000 });
+    });
+
+    it('devolver algo que se entregó solo no resta un costo que no se cargó, ni al anularla', async () => {
+      const shop = await openShop();
+      const [alone, rest] = [await addProduct(shop, 5, 6000), await addProduct(shop, 5, 4000)];
+      const order = await orderOf(shop, [alone, rest], [alone]);
+      const delivery = await note(shop, order);
+      const back = await note(shop, order, delivery.id);
+      expect(booked).toEqual([['cogs', 4000], ['received', 4000]]);
+      expect(await books(shop, alone)).toMatchObject({ units: 5, units_with_cost: 5, value: 30000 });
+
+      await back.void();
+      expect(booked.slice(2)).toEqual([['void', 4000]]);
+      expect(await books(shop, alone)).toMatchObject({ units: 4, value: 24000 });
+    });
+
+    it('anular la remisión regresa el costo con el que salió, no el de hoy', async () => {
+      const shop = await openShop();
+      const coffee = await addProduct(shop, 2, 6000);
+      const delivery = await note(shop, await orderOf(shop, [coffee]));
+      // El promedio queda en 8.000.
+      await buyOne(shop, coffee, 10000);
+      await delivery.void();
+      expect(booked).toEqual([['cogs', 6000], ['void', 6000]]);
+      expect(await books(shop, coffee)).toEqual({
+        units: 3, units_with_cost: 3, value: 22000, layers_value: 22000,
+      });
+    });
+
+    it('anular una remisión con algo que se entregó solo reversa solo lo que ella cargó', async () => {
+      const shop = await openShop();
+      const [alone, rest] = [await addProduct(shop, 5, 6000), await addProduct(shop, 5, 4000)];
+      const delivery = await note(shop, await orderOf(shop, [alone, rest], [alone]));
+      await delivery.void();
+      expect(booked).toEqual([['cogs', 4000], ['void', 4000]]);
+      expect(await books(shop, alone)).toMatchObject({ units: 5, value: 30000 });
+      expect(await books(shop, rest)).toMatchObject({ units: 5, value: 20000 });
+    });
   });
 });
