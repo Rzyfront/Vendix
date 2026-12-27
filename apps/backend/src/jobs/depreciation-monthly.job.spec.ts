@@ -2,6 +2,10 @@ import { DepreciationMonthlyJob } from './depreciation-monthly.job';
 
 /** Books open: STORE fiscal scope, no closed period nor annual close. */
 const openBooks = () => ({
+  stores: { findMany: jest.fn().mockResolvedValue([{ id: 2 }, { id: 3 }]) },
+});
+const openBooksTx = () => ({
+  $executeRaw: jest.fn().mockResolvedValue(1),
   fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
   fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
 });
@@ -32,6 +36,7 @@ describe('DepreciationMonthlyJob — activos sin tienda', () => {
       depreciation_method: 'straight_line',
     };
     const tx = {
+      ...openBooksTx(),
       depreciation_entries: { create: jest.fn().mockResolvedValue({ id: 77 }) },
       fixed_assets: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     };
@@ -100,6 +105,7 @@ describe('DepreciationMonthlyJob — activos sin tienda', () => {
     };
     // En la base ya está `disposed`: el update condicionado no encuentra fila.
     const tx = {
+      ...openBooksTx(),
       depreciation_entries: { create: jest.fn() },
       fixed_assets: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     };
@@ -142,6 +148,7 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
     annual_close?: { entity: number }[];
     scope?: 'STORE' | 'ORGANIZATION';
     assets?: { id: number; store_id: number | null }[];
+    stores?: number[];
   }) => {
     const periods = options.periods ?? [];
     const assets = (options.assets ?? [{ id: 5, store_id: 2 }]).map((a) => ({
@@ -163,6 +170,18 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
       where.status.in.includes(p.status) &&
       (!where.OR || where.OR.some((o: any) => o.accounting_entity_id === p.entity));
     const tx = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      fiscal_periods: {
+        findFirst: jest.fn(async ({ where }: any) => periods.find((p) => matches(where, p)) ?? null),
+      },
+      fiscal_close_sessions: {
+        findFirst: jest.fn(
+          async ({ where }: any) =>
+            (options.annual_close ?? []).find(
+              (c) => where.accounting_entity_id === c.entity && where.period_year === 2026,
+            ) ?? null,
+        ),
+      },
       fixed_assets: {
         updateMany: jest.fn(async ({ where, data }: any) => {
           const asset = assets.find((a) => a.id === where.id)!;
@@ -190,23 +209,10 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
             ) ?? null,
         ),
       },
-      fiscal_periods: {
-        findFirst: jest.fn(async ({ where }: any) => periods.find((p) => matches(where, p)) ?? null),
-      },
-      fiscal_close_sessions: {
-        findFirst: jest.fn(
-          async ({ where }: any) =>
-            (options.annual_close ?? []).find(
-              (c) =>
-                where.accounting_entity_id === undefined || where.accounting_entity_id === c.entity,
-            ) ?? null,
-        ),
-      },
       stores: {
-        findMany: jest.fn().mockResolvedValue([
-          { id: 2, organization_id: 1 },
-          { id: 3, organization_id: 1 },
-        ]),
+        findMany: jest
+          .fn()
+          .mockResolvedValue((options.stores ?? [2, 3]).map((id) => ({ id, organization_id: 1 }))),
       },
       notifications: {
         findFirst: jest.fn(
@@ -235,7 +241,8 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
       fiscal as any,
       notifications as any,
     );
-    return { job, prisma, periods, assets, rows, tx, emitter, notifications };
+    const wait = jest.spyOn(job as any, 'wait').mockResolvedValue(undefined);
+    return { job, wait, prisma, periods, assets, rows, tx, emitter, notifications };
   };
 
   it.each(['closed', 'closing'])(
@@ -244,7 +251,8 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
       const t = build({ periods: [{ entity: 20, organization_id: 1, status }] });
       await t.job.handleMonthlyDepreciation();
 
-      expect(t.prisma.$transaction).not.toHaveBeenCalled();
+      expect(t.tx.fixed_assets.updateMany).not.toHaveBeenCalled();
+      expect(t.rows).toHaveLength(0);
       expect(t.assets[0].accumulated_depreciation).toBe(0);
       expect(t.emitter.emit).not.toHaveBeenCalled();
 
@@ -255,13 +263,14 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
       expect(title).toBe('Depreciación de agosto de 2026 pendiente');
       expect(body).toContain('FA-5 Horno 5');
       expect(body).toContain('agosto de 2026');
+      expect(body).toContain('antes de depreciar septiembre, que se registra solo el 1 de octubre');
       expect(data).toMatchObject({
         flow_variant: 'depreciation_pending_closed_month',
         period: '2026-08',
         route: '/admin/accounting/fixed-assets',
       });
       // The rule is read on the first UTC day of the month.
-      expect(t.prisma.fiscal_periods.findFirst.mock.calls[0][0].where).toMatchObject({
+      expect((t.tx.fiscal_periods.findFirst as jest.Mock).mock.calls[0][0].where).toMatchObject({
         start_date: { lte: new Date('2026-08-01T00:00:00.000Z') },
         end_date: { gte: new Date('2026-08-01T00:00:00.000Z') },
       });
@@ -331,9 +340,34 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
     expect(t.notifications.createAndBroadcast.mock.calls.map((c) => c[0])).toEqual([2, 3]);
   });
 
-  it('un activo de la organización espera si una tienda cerró el mes, y se avisa a las tiendas', async () => {
+  it('un activo de la organización con varias tiendas no se frena porque una cierre el mes', async () => {
+    const t = build({
+      // Store 2 closed, and so did the former consolidated accounting (10).
+      periods: [
+        { entity: 20, organization_id: 1, status: 'closed' },
+        { entity: 10, organization_id: 1, status: 'closed' },
+      ],
+      assets: [{ id: 7, store_id: null }],
+    });
+    await t.job.handleMonthlyDepreciation();
+    expect(t.rows.map((r) => r.fixed_asset_id)).toEqual([7]);
+    expect(t.notifications.createAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it('un activo de la organización con una sola tienda sigue el cierre de esa tienda', async () => {
     const t = build({
       periods: [{ entity: 20, organization_id: 1, status: 'closed' }],
+      assets: [{ id: 7, store_id: null }],
+      stores: [2],
+    });
+    await t.job.handleMonthlyDepreciation();
+    expect(t.rows).toHaveLength(0);
+  });
+
+  it('contabilidad de la organización: su activo espera el mes cerrado y se avisa a las tiendas', async () => {
+    const t = build({
+      scope: 'ORGANIZATION',
+      periods: [{ entity: 10, organization_id: 1, status: 'closed' }],
       assets: [{ id: 7, store_id: null }],
     });
     await t.job.handleMonthlyDepreciation();
@@ -342,6 +376,20 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
     expect(calls.map((c) => c[0])).toEqual([2, 3]);
     expect(calls[0][3]).toContain('FA-7 Horno 7 (de la organización)');
     expect(calls[0][3]).not.toContain('Si reabres el mes');
+  });
+
+  it('si el mes se cierra mientras espera el bloqueo del año, no escribe nada', async () => {
+    const t = build({});
+    t.tx.$executeRaw.mockImplementationOnce(async () => {
+      t.periods.push({ entity: 20, organization_id: 1, status: 'closed' });
+      return 1;
+    });
+    await t.job.handleMonthlyDepreciation();
+    expect(t.tx.$executeRaw).toHaveBeenCalledTimes(1);
+    expect(t.rows).toHaveLength(0);
+    expect(t.assets[0].accumulated_depreciation).toBe(0);
+    expect(t.emitter.emit).not.toHaveBeenCalled();
+    expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
 
   it('año con cierre anual: no registra y no invita a reabrir el mes', async () => {
@@ -353,7 +401,18 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
     expect(body).not.toContain('Si reabres el mes');
   });
 
-  it('si falla el aviso de una tienda, las demás lo reciben', async () => {
+  it('si el aviso falla al guardarse, se reintenta y sale una sola vez', async () => {
+    const t = build({ periods: [{ entity: 20, organization_id: 1, status: 'closed' }] });
+    t.notifications.createAndBroadcast.mockRejectedValueOnce(new Error('db'));
+    await t.job.handleMonthlyDepreciation();
+    const calls = t.notifications.createAndBroadcast.mock.calls as any[];
+    expect(calls).toHaveLength(2);
+    // Without `rethrow` the service hides the failure and nothing is retried.
+    expect(calls[0][5]).toMatchObject({ rethrow: true });
+    expect(t.wait).toHaveBeenCalledTimes(1);
+  });
+
+  it('si el aviso de una tienda falla siempre, las demás lo reciben', async () => {
     const t = build({
       scope: 'ORGANIZATION',
       periods: [{ entity: 10, organization_id: 1, status: 'closed' }],
@@ -362,7 +421,10 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
         { id: 6, store_id: 3 },
       ],
     });
-    t.prisma.notifications.findFirst.mockRejectedValueOnce(new Error('db'));
+    t.prisma.notifications.findFirst.mockImplementation(async ({ where }: any) => {
+      if (where.store_id === 2) throw new Error('db');
+      return null;
+    });
     await t.job.handleMonthlyDepreciation();
     expect(t.notifications.createAndBroadcast.mock.calls.map((c) => c[0])).toEqual([3]);
   });

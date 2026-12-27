@@ -4,12 +4,20 @@ import { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../prisma/services/global-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { FiscalScopeService } from '../common/services/fiscal-scope.service';
+import {
+  findLockedYear,
+  lockFiscalYear,
+} from '../domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { NotificationsService } from '../domains/store/notifications/notifications.service';
 
 /** Notice of this job: `data.alert_type`, `data.flow_variant` and flow key. */
 const PENDING_NOTICE = 'depreciation_pending_closed_month';
 /** Assets named one by one in the notice; the rest are counted. */
 const MAX_ASSETS_IN_NOTICE = 30;
+/** Waits before each new attempt: the job has no second run for the month. */
+const NOTICE_RETRY_DELAYS_MS = [5_000, 30_000];
+/** Room to wait for a close that holds the lock of the year. */
+const TRANSACTION_TIMEOUT_MS = 30_000;
 
 interface PendingAsset {
   organization_id: number;
@@ -53,6 +61,7 @@ export class DepreciationMonthlyJob {
       let processed = 0;
       let skipped = 0;
       const pending: PendingAsset[] = [];
+      const books = new Map<string, number | null>();
 
       for (const asset of active_assets) {
         try {
@@ -101,24 +110,31 @@ export class DepreciationMonthlyJob {
           const new_book_value =
             Math.round((cost - new_accumulated) * 100) / 100;
 
-          // QUI-1401: a closed month receives nothing. Neither the entry nor
-          // the asset moves; the accountant is told what stayed pending.
-          const closed = await this.closedMonth(asset, year, month);
-          if (closed) {
-            pending.push({
-              organization_id: asset.organization_id,
-              store_id: asset.store_id,
-              label: `${asset.asset_number} ${asset.name}`,
-              year_locked: closed === 'year',
-            });
-            continue;
+          const books_key = `${asset.organization_id}:${asset.store_id ?? 'org'}`;
+          if (!books.has(books_key)) {
+            books.set(books_key, await this.booksOf(asset));
           }
+          const entity_id = books.get(books_key) ?? null;
 
           // Create entry and update asset.
           // F1 r4 P1-1: the asset advances only while it is still `active`. A
           // retirement or disposal that lands after the snapshot above stops
           // the depreciation (no entry, no event) instead of being overwritten.
-          const depreciation_entry = await this.prisma.$transaction(async (tx: any) => {
+          const result = await this.prisma.$transaction(async (tx: any) => {
+            // QUI-1401: a closed month receives nothing. Neither the entry nor
+            // the asset moves; the accountant is told what stayed pending.
+            // Read under the lock that closing a month takes, so a close
+            // cannot land between this check and the write.
+            if (entity_id !== null) await lockFiscalYear(tx, entity_id, year);
+            const closed = await this.closedMonth(
+              tx,
+              asset.organization_id,
+              entity_id,
+              year,
+              month,
+            );
+            if (closed) return { closed, entry: null };
+
             const update_data: any = {
               accumulated_depreciation: new Prisma.Decimal(new_accumulated),
               updated_at: new Date(),
@@ -132,9 +148,9 @@ export class DepreciationMonthlyJob {
               where: { id: asset.id, status: 'active' },
               data: update_data,
             });
-            if (moved.count === 0) return null;
+            if (moved.count === 0) return { closed: null, entry: null };
 
-            return tx.depreciation_entries.create({
+            const entry = await tx.depreciation_entries.create({
               data: {
                 fixed_asset_id: asset.id,
                 period_date,
@@ -144,8 +160,20 @@ export class DepreciationMonthlyJob {
                 status: 'posted',
               },
             });
-          });
+            return { closed: null, entry };
+          }, { timeout: TRANSACTION_TIMEOUT_MS });
 
+          if (result.closed) {
+            pending.push({
+              organization_id: asset.organization_id,
+              store_id: asset.store_id,
+              label: `${asset.asset_number} ${asset.name}`,
+              year_locked: result.closed === 'year',
+            });
+            continue;
+          }
+
+          const depreciation_entry = result.entry;
           if (!depreciation_entry) {
             skipped++;
             continue;
@@ -182,53 +210,58 @@ export class DepreciationMonthlyJob {
   }
 
   /**
+   * Accounting entity whose books receive the entry of the asset, resolved like
+   * the automatic entries do (`resolveAccountingEntityForFiscal`) but without
+   * creating it. With STORE fiscal scope, an asset of the organization goes to
+   * the only active store; with several stores it has no books, so the close of
+   * one of them does not stop it.
+   */
+  private async booksOf(asset: {
+    organization_id: number;
+    store_id: number | null;
+  }): Promise<number | null> {
+    const { organization_id } = asset;
+    let store_id = asset.store_id;
+    if (
+      store_id === null &&
+      (await this.fiscal_scope.getFiscalScope(organization_id)) === 'STORE'
+    ) {
+      const stores = await this.prisma.stores.findMany({
+        where: { organization_id, is_active: true },
+        select: { id: true },
+        take: 2,
+      });
+      if (stores.length !== 1) return null;
+      store_id = stores[0].id;
+    }
+    return this.fiscal_scope.findFiscalAccountingEntityId({
+      organization_id,
+      store_id,
+    });
+  }
+
+  /**
    * Same rule as the manual run (`FixedAssetsService.runMonthlyDepreciation`)
    * and the automatic entries: the month is closed (or closing) in the books
-   * of the asset, or its year has the annual close. An asset of the
-   * organization with STORE fiscal scope has no books of its own: it waits
-   * while any store of the organization has the month closed.
+   * of the asset, or its year has the annual close.
    */
   private async closedMonth(
-    asset: { organization_id: number; store_id: number | null },
+    tx: Prisma.TransactionClient,
+    organization_id: number,
+    entity_id: number | null,
     year: number,
     month: number,
   ): Promise<'month' | 'year' | null> {
-    const { organization_id, store_id } = asset;
-    const any_books =
-      store_id === null &&
-      (await this.fiscal_scope.getFiscalScope(organization_id)) === 'STORE';
-    // Read-only lookup: a store that never used accounting has no entity.
-    const entity_id = any_books
-      ? null
-      : await this.fiscal_scope.findFiscalAccountingEntityId({
-          organization_id,
-          store_id,
-        });
-
-    if (any_books || entity_id !== null) {
-      const annual_close = await this.prisma.fiscal_close_sessions.findFirst({
-        where: {
-          organization_id,
-          ...(entity_id !== null && { accounting_entity_id: entity_id }),
-          close_type: 'annual',
-          status: 'closed',
-          period_year: year,
-        },
-        select: { id: true },
-      });
-      if (annual_close) return 'year';
-    }
+    if ((await findLockedYear(tx, entity_id, [year])) !== null) return 'year';
 
     const day = new Date(Date.UTC(year, month - 1, 1));
-    const closed_period = await this.prisma.fiscal_periods.findFirst({
+    const closed_period = await tx.fiscal_periods.findFirst({
       where: {
         organization_id,
-        ...(!any_books && {
-          OR: [
-            { accounting_entity_id: null },
-            ...(entity_id !== null ? [{ accounting_entity_id: entity_id }] : []),
-          ],
-        }),
+        OR: [
+          { accounting_entity_id: null },
+          ...(entity_id !== null ? [{ accounting_entity_id: entity_id }] : []),
+        ],
         status: { in: ['closing', 'closed'] },
         start_date: { lte: day },
         end_date: { gte: day },
@@ -273,52 +306,83 @@ export class DepreciationMonthlyJob {
     const period = `${year}-${String(month).padStart(2, '0')}`;
     for (const [store_id, assets] of by_store) {
       try {
-        // Running the job again for the same month does not repeat the notice.
-        const announced = await this.prisma.notifications.findFirst({
-          where: {
-            store_id,
-            type: 'weekly_report',
-            AND: [
-              { data: { path: ['alert_type'], equals: PENDING_NOTICE } },
-              { data: { path: ['period'], equals: period } },
-            ],
-          },
-          select: { id: true },
-        });
-        if (announced) continue;
-
-        const { title, body } = this.pendingNotice(assets, year, month);
-        await this.notifications.createAndBroadcast(
-          store_id,
-          // Same carrier type as `accounting_entry_failures`: the variant
-          // selects its own flow, without a new enum value.
-          'weekly_report',
-          title,
-          body,
-          {
-            alert_type: PENDING_NOTICE,
-            flow_variant: 'depreciation_pending_closed_month',
-            period,
-            total_assets: assets.length,
-            route: '/admin/accounting/fixed-assets',
-          },
-          { dedupe_key: `${PENDING_NOTICE}:${store_id}:${period}` },
+        await this.withRetry(() =>
+          this.notifyStore(store_id, assets, period, year, month),
         );
       } catch (error) {
         this.logger.error(
-          `Pending depreciation notice failed for store ${store_id}: ${error.message}`,
+          `Pending depreciation notice failed for store ${store_id} (${period}): ${error.message}`,
           error.stack,
         );
       }
     }
   }
 
+  private async notifyStore(
+    store_id: number,
+    assets: PendingAsset[],
+    period: string,
+    year: number,
+    month: number,
+  ): Promise<void> {
+    // Running the job again for the same month does not repeat the notice.
+    const announced = await this.prisma.notifications.findFirst({
+      where: {
+        store_id,
+        type: 'weekly_report',
+        AND: [
+          { data: { path: ['alert_type'], equals: PENDING_NOTICE } },
+          { data: { path: ['period'], equals: period } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (announced) return;
+
+    const { title, body } = this.pendingNotice(assets, year, month);
+    await this.notifications.createAndBroadcast(
+      store_id,
+      // Same carrier type as `accounting_entry_failures`: the variant
+      // selects its own flow, without a new enum value.
+      'weekly_report',
+      title,
+      body,
+      {
+        alert_type: PENDING_NOTICE,
+        flow_variant: 'depreciation_pending_closed_month',
+        period,
+        total_assets: assets.length,
+        route: '/admin/accounting/fixed-assets',
+      },
+      // Without `rethrow` a failed write returns null and cannot be retried.
+      { dedupe_key: `${PENDING_NOTICE}:${store_id}:${period}`, rethrow: true },
+    );
+  }
+
+  private async withRetry(send: () => Promise<void>): Promise<void> {
+    for (const delay of NOTICE_RETRY_DELAYS_MS) {
+      try {
+        return await send();
+      } catch (error) {
+        this.logger.warn(`Pending depreciation notice, retrying: ${error.message}`);
+        await this.wait(delay);
+      }
+    }
+    return send();
+  }
+
+  private wait(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   private pendingNotice(assets: PendingAsset[], year: number, month: number) {
     const month_name = new Intl.DateTimeFormat('es-CO', {
       month: 'long',
       timeZone: 'UTC',
-    }).format(new Date(Date.UTC(year, month - 1, 1)));
-    const label = `${month_name} de ${year}`;
+    });
+    const label = `${month_name.format(new Date(Date.UTC(year, month - 1, 1)))} de ${year}`;
+    const next_month = month_name.format(new Date(Date.UTC(year, month, 1)));
+    const next_run = month_name.format(new Date(Date.UTC(year, month + 1, 1)));
 
     const names = assets
       .slice(0, MAX_ASSETS_IN_NOTICE)
@@ -334,6 +398,9 @@ export class DepreciationMonthlyJob {
     if (assets.some((a) => a.store_id !== null && !a.year_locked)) {
       sentences.push(
         `Si reabres el mes, ejecuta la depreciación de ${label} en Contabilidad > Activos fijos.`,
+        // Declining balance reads the current value: out of order, each month
+        // would take the amount of the other.
+        `Hazlo antes de depreciar ${next_month}, que se registra solo el 1 de ${next_run}: así cada mes queda con su valor.`,
       );
     }
     if (assets.some((a) => a.year_locked)) {
