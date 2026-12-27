@@ -38,12 +38,19 @@ import {
   UNTYPED,
   centsOfParts,
   closingSale,
+  minus,
   partsOf,
   plus,
   readReturnedCharge,
   slice,
+  splitSigned,
   total as totalOf,
 } from '../../payments/utils/returned-charge-parts.util';
+import {
+  BOOKED_SALE_CORRECTED,
+  type BookedSaleCorrectedEvent,
+  readSaleCorrections,
+} from '../../payments/utils/booked-sale-correction.util';
 import {
   COMPLETED_REFUNDS_NET_SELECT,
   refundedOnCancelledLines,
@@ -4907,6 +4914,7 @@ export class AutoEntryService {
       'credit_note.accepted': 'auto_return',
       'support_document.accepted': 'auto_purchase',
       'payment.received': 'auto_payment',
+      [BOOKED_SALE_CORRECTED]: 'auto_payment',
       'platform_invoice.payment_received': 'auto_payment',
       'financial_account.payment_revenue': 'auto_payment',
       'financial_account.payment_receivable': 'auto_payment',
@@ -8227,6 +8235,8 @@ export class AutoEntryService {
       },
       select: {
         id: true,
+        source_type: true,
+        description: true,
         accounting_entity_id: true,
         accounting_entry_lines: {
           select: {
@@ -8301,6 +8311,11 @@ export class AutoEntryService {
           }
         : undefined,
     }));
+    // QUI-1440: lo que se corrigió después de este cobro también se deshace.
+    const corrected = AutoEntryService.recognizesSale(original)
+      ? await this.bookedCorrectionsOf(data.payment_id, data.organization_id)
+      : {};
+    const undo_lines = await this.saleChangeLines(data, minus({}, corrected), description);
 
     return this.createAutoEntry({
       source_type: 'payment.voided',
@@ -8309,9 +8324,110 @@ export class AutoEntryService {
       store_id: data.store_id,
       accounting_entity_id: original.accounting_entity_id ?? undefined,
       description,
+      lines: [...lines, ...undo_lines],
+      user_id: data.user_id,
+    });
+  }
+
+  /**
+   * QUI-1440 — payment.sale_corrected: a delivered product was cancelled and its account had
+   * partial payments, each booked with its share of the old account. Moves the difference
+   * between the sale and its taxes; no money moves. Only the payments that booked the sale
+   * count: the ones that settled an invoice («Recaudo factura»), or have no entry, did not.
+   */
+  async onBookedSaleCorrected(data: BookedSaleCorrectedEvent) {
+    const { organization_id, store_id, order_id, event_id } = data;
+    const entries = await this.documentEntries(
+      organization_id,
+      [{ source_type: 'payment.received', ids: data.payments.map((row) => row.payment_id) }],
+      this.prisma.withoutScope(),
+    );
+    const sold = new Set(
+      entries
+        .filter((entry) => AutoEntryService.recognizesSale(entry))
+        .map((entry) => entry.source_id),
+    );
+    const change = data.payments
+      .filter((row) => sold.has(row.payment_id))
+      .reduce<Cents>((sum, row) => plus(sum, row.change), {});
+    const description = `Producto cancelado con abonos - Orden ${data.order_number ?? `#${order_id}`}`;
+    const lines = await this.saleChangeLines(data, change, description);
+    if (!lines.length) return null;
+    return this.createAutoEntry({
+      source_type: BOOKED_SALE_CORRECTED,
+      source_id: event_id,
+      source_document: { type: 'order', id: order_id },
+      organization_id,
+      store_id,
+      description,
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /** Corrections of a payment that reached the books, posted or waiting in the tray. */
+  private async bookedCorrectionsOf(payment_id: number, organization_id: number): Promise<Cents> {
+    const db = this.prisma.withoutScope();
+    const payment = await db.payments?.findFirst({
+      where: { id: payment_id },
+      select: { gateway_response: true },
+    });
+    const corrections = readSaleCorrections(payment?.gateway_response);
+    if (!corrections.length) return {};
+    const entries = await this.documentEntries(
+      organization_id,
+      [{ source_type: BOOKED_SALE_CORRECTED, ids: corrections.map((row) => row.event_id) }],
+      db,
+    );
+    const booked = new Set(entries.map((entry) => entry.source_id));
+    return corrections
+      .filter((row) => booked.has(row.event_id))
+      .reduce<Cents>((sum, row) => plus(sum, row.change), {});
+  }
+
+  /** CR what the sale recognizes now and DR what it no longer does, in the accounts of a charge. */
+  private async saleChangeLines(
+    { organization_id, store_id }: { organization_id: number; store_id?: number },
+    change: Cents,
+    label: string,
+  ): Promise<(AutoEntryLine | null)[]> {
+    const { back: more, correction: less } = splitSigned(change);
+    const lines: (AutoEntryLine | null)[] = [];
+    for (const side of ['debit', 'credit'] as const) {
+      const part = partsOf(side === 'debit' ? less : more);
+      for (const [key, amount] of [
+        ['payment.received.revenue', part.subtotal],
+        ['payment.received.shipping_income', part.shipping],
+        ['payment.received.tip_payable', part.tip_amount],
+      ] as const) {
+        if (amount <= 0) continue;
+        lines.push(
+          await this.resolveAccountLine(
+            organization_id,
+            key,
+            label,
+            side === 'debit' ? amount : 0,
+            side === 'credit' ? amount : 0,
+            store_id,
+          ),
+        );
+      }
+      if (part.tax_amount <= 0) continue;
+      lines.push(
+        ...(await this.resolveTaxLines({
+          organization_id,
+          store_id,
+          prefix: 'payment.received',
+          suffix: 'payable',
+          side,
+          total: part.tax_amount,
+          breakdown: part.tax_breakdown,
+          legacyKey: 'payment.received.vat_payable',
+          label,
+        })),
+      );
+    }
+    return lines;
   }
 
   /**

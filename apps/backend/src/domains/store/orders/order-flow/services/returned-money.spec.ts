@@ -316,6 +316,8 @@ function build(sold: Sale = SALE) {
     emit: jest.fn((name: string, event: any) => {
       if (name === 'refund.completed') heard.push(listener.handleRefundCompleted(event));
       if (name === 'payment.received') heard.push(listener.handlePaymentReceived(event));
+      if (name === 'payment.sale_corrected') heard.push(listener.handleBookedSaleCorrected(event));
+      if (name === 'payment.voided') heard.push(listener.handlePaymentVoided(event));
       return true;
     }),
   };
@@ -334,7 +336,13 @@ function build(sold: Sale = SALE) {
   const gateway = new PaymentGatewayService(prisma, {} as any, {} as any, undefined, undefined, emitter);
   gateway.registerProcessor('stripe', processor as any);
   gateway.registerProcessor('wompi', processor as any);
-  const history = { record: jest.fn(async (_tx: unknown, event: any) => { list('order_events').push(event); }) };
+  const history = {
+    record: jest.fn(async (_tx: unknown, event: any) => {
+      const row = { id: 700 + list('order_events').length, ...event };
+      list('order_events').push(row);
+      return { id: row.id };
+    }),
+  };
   const wallet = { creditForRefund: jest.fn(async () => undefined) };
   const sessions = { assertSessionForSales: jest.fn(async () => undefined) };
   const flow = new RefundFlowService(
@@ -1782,13 +1790,14 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
 describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
   const ITEM = 12;
   /** Consumo de 80.000: se cancela el producto de 20.000. */
-  const account = async (state: string, ...paid: number[]) => {
+  const account = (state: string, ...paid: number[]) => accountOf({ state }, ...paid);
+  const accountOf = async (sale: Partial<Sale>, ...paid: number[]) => {
     const s = build({
-      state,
       items: [
         { base: 60000, tax: 0, type: 'iva', rate: 0, untaxed: true },
         { base: 20000, tax: 0, type: 'iva', rate: 0, untaxed: true },
       ],
+      ...sale,
     });
     for (const row of s.rows('order_items')) {
       Object.assign(row, {
@@ -1908,5 +1917,119 @@ describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
     await s.cancelDelivered(ITEM);
     expect(s.order()).toMatchObject({ total_paid: 50000, remaining_balance: 10000 });
     expect(Number(s.rows('payments').find((row) => row.state === 'pending')!.amount)).toBe(10000);
+  });
+
+  describe('impuestos distintos en la misma cuenta: los libros quedan con el impuesto de la orden', () => {
+    const exempt = { base: 60000, tax: 0, type: 'iva' as const, rate: 0, untaxed: true };
+    /** 20.000 con IVA incluido. */
+    const taxed = { base: 16806.72, tax: 3193.28, type: 'iva' as const, rate: 0.19 };
+    const corrections = (s: Awaited<ReturnType<typeof account>>) =>
+      s.rows('accounting_entries').filter((row) => row.source_type === 'payment.sale_corrected');
+    /** Pide otro producto con IVA de 20.000. */
+    const orderMore = (s: Awaited<ReturnType<typeof account>>) => {
+      s.rows('order_items').push({
+        ...line(s), id: 19, cancelled_at: null, unit_price: taxed.base, total_price: taxed.base,
+        tax_amount_item: taxed.tax,
+      });
+      s.rows('order_item_taxes').push({ ...s.rows('order_item_taxes')[0], id: 39, order_item_id: 19 });
+      const row = s.order();
+      for (const [key, value] of [['subtotal_amount', taxed.base], ['tax_amount', taxed.tax], ['grand_total', 20000]] as const) {
+        row[key] = (cents(row[key]) + cents(value)) / 100;
+      }
+    };
+
+    it.each(['draft', 'processing'])('%s: abona 50.000, cancela el gravado y paga el resto', async (state) => {
+      const s = await accountOf({ state, items: [exempt, taxed] }, 50000);
+      expect(s.balance().iva).toBe(-1995.8);
+      await s.cancelDelivered(ITEM);
+      expect(s.balance()).toEqual({ dinero: 50000, venta: -50000 });
+      expect(corrections(s)).toHaveLength(1);
+      await s.pay({ amount: 10000 });
+      expect(s.balance()).toEqual({ dinero: 60000, venta: -60000 });
+      booksMatchOrder(s);
+    });
+
+    it('paga 70.000, cancela el gravado y se le devuelven 10.000', async () => {
+      const s = await accountOf({ state: 'draft', items: [exempt, taxed] }, 70000);
+      expect(s.balance().iva).toBe(-2794.12);
+      await s.cancelDelivered(ITEM, cash);
+      expect(s.balance()).toEqual({ dinero: 60000, venta: -60000 });
+      booksMatchOrder(s);
+      // La cuenta sigue abierta: lo que pida después asienta su impuesto completo.
+      orderMore(s);
+      await s.pay({ amount: 20000 });
+      expect(s.balance()).toEqual({ dinero: 80000, venta: -76806.72, iva: -3193.28 });
+      booksMatchOrder(s);
+    });
+
+    it('cancela el exento: lo que queda reconoce todo su IVA', async () => {
+      const s = await accountOf({ state: 'draft', items: [taxed, exempt] }, 50000);
+      await s.cancelDelivered(ITEM, { method: 'cash', amount: 30000 });
+      expect(s.balance()).toEqual({ dinero: 20000, venta: -16806.72, iva: -3193.28 });
+      booksMatchOrder(s);
+    });
+
+    it('varios abonos, IVA con INC, envío y propina', async () => {
+      const s = await accountOf(
+        {
+          state: 'processing', shipping: 11900, shipping_tax: 1900, tip: 5000,
+          items: [
+            { base: 40000, tax: 7600, type: 'iva', rate: 0.19 },
+            { base: 20000, tax: 1600, type: 'inc', rate: 0.08 },
+            { base: 10000, tax: 0, type: 'iva', rate: 0 },
+          ],
+        },
+        30000, 25000,
+      );
+      await s.cancelDelivered(ITEM);
+      expect(s.balance().inc ?? 0).toBe(0);
+      await s.pay({ amount: Number(s.order().remaining_balance) });
+      expect(s.balance()).toMatchObject({ iva: -9500, envio: -10000, propina: -5000 });
+      booksMatchOrder(s);
+    });
+
+    it('la misma tarifa en toda la cuenta también cuadra', async () => {
+      const s = await accountOf(
+        { state: 'draft', items: [{ base: 50420.17, tax: 9579.83, type: 'iva', rate: 0.19 }, taxed] }, 50000,
+      );
+      await s.cancelDelivered(ITEM);
+      expect(corrections(s)).toHaveLength(0);
+      await s.pay({ amount: 10000 });
+      booksMatchOrder(s);
+    });
+
+    it('un anticipo sin consumir todavía no es venta: no se corrige', async () => {
+      const s = await accountOf({ state: 'draft', items: [exempt, taxed] });
+      s.rows('payments').push({
+        id: 150, order_id: ORDER, state: 'succeeded', amount: 50000, withheld_amount: 0,
+        transaction_id: 'SVC-9-ADVANCE-1', gateway_response: null, method: 'cash', created_at: new Date(), paid_at: new Date(),
+      });
+      await s.cancelDelivered(ITEM);
+      expect(corrections(s)).toHaveLength(0);
+      expect(s.rows('payments')[0].gateway_response).toBeNull();
+    });
+
+    it('anular después el abono corregido deshace también su corrección', async () => {
+      const s = await accountOf({ state: 'processing', items: [exempt, taxed] }, 50000);
+      await s.cancelDelivered(ITEM);
+      const [payment] = s.rows('payments');
+      payment.state = 'cancelled';
+      s.emitter.emit('payment.voided', { payment_id: payment.id, organization_id: ORG, store_id: STORE, order_id: ORDER });
+      await s.settled();
+      expect(s.balance()).toEqual({});
+      await s.pay({ amount: 60000 });
+      booksMatchOrder(s);
+    });
+
+    it('con la factura emitida entre medio, no cancela', async () => {
+      const s = await accountOf({ state: 'processing', items: [exempt, taxed] }, 50000);
+      const work = s.prisma.$transaction.getMockImplementation()!;
+      s.prisma.$transaction.mockImplementationOnce(async (run: any) => {
+        s.invoice();
+        return work(run);
+      });
+      await expect(s.cancelDelivered(ITEM)).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
+      expect(line(s).cancelled_at).toBeNull();
+    });
   });
 });

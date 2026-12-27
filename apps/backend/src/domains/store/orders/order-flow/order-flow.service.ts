@@ -305,6 +305,13 @@ import {
   withRecognizedSale,
   type PaymentReceivedSaleFields,
 } from '../../payments/utils/payment-sale-share.util';
+import {
+  BOOKED_SALE_CORRECTED,
+  type BookedSale,
+  type BookedSaleCorrectedEvent,
+  correctBookedSale,
+  readBookedSale,
+} from '../../payments/utils/booked-sale-correction.util';
 import { resolveDispatchPaymentSale } from './utils/dispatch-payment-sale.util';
 import {
   routeUndeliveredAmount,
@@ -9598,6 +9605,7 @@ export class OrderFlowService {
     let alreadyCancelledInTx = false;
     let staleInTx = false;
     let creditReduced = false;
+    let saleCorrected: BookedSaleCorrectedEvent | null = null;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
 
     const cancelLine = () => this.prisma.$transaction(async (tx) => {
@@ -9619,12 +9627,15 @@ export class OrderFlowService {
         },
         select: { id: true },
       });
-      if (settledPayment && (await this.readOrdinaryCharge(tx, orderId)).charged_in_full) {
+      const charge = settledPayment ? await this.readOrdinaryCharge(tx, orderId) : null;
+      if (charge?.charged_in_full) {
         throw new VendixHttpException(
           ErrorCodes.ORD_ITEM_CANCEL_PAID_001,
           'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
         );
       }
+      // Otra vez con la orden bloqueada: pudo facturarse mientras se devolvía el sobrante.
+      await assertOrderNotInvoiceLocked(tx as unknown as StorePrismaService, orderId);
       // QUI-1402 — lo que ya volvió o está pendiente por reponer no se reversa otra vez.
       const decided = await tx.order_return_decisions?.findFirst({
         where: {
@@ -9785,14 +9796,21 @@ export class OrderFlowService {
           reason: `reversa de entrega: ${trimmedReason}`,
           source_module: 'order_item_cancel_delivered',
           user_id: userId,
+          afterCommit: preparedStockAfterCommit,
         });
       }
+
+      // Lo que los abonos ya asentaron, antes de que cambie la cuenta.
+      const booked =
+        charge && order.payment_form !== '2'
+          ? await readBookedSale(tx, orderId, charge.live_advance_ids)
+          : null;
 
       if (partial) {
         // La línea sigue entregada con lo que el cliente conserva; el historial y
         // los reportes toman las unidades de este evento, como toda parcial.
         await this.writeReducedLineInTx(tx, orderItemId, partial.split);
-        await this.orderHistoryService?.record(tx, {
+        const event = await this.orderHistoryService?.record(tx, {
           orderId,
           storeId: order.store_id,
           organizationId: order.stores?.organization_id,
@@ -9818,6 +9836,7 @@ export class OrderFlowService {
           partialTax: partial.cancelledMoney.tax_cancelled,
         });
         await this.settleAccountAfterDeliveredCancelInTx(tx, order, settledPayment != null);
+        if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
         return;
       }
 
@@ -9839,7 +9858,7 @@ export class OrderFlowService {
         },
       });
 
-      await this.orderHistoryService?.record(tx, {
+      const event = await this.orderHistoryService?.record(tx, {
         orderId,
         storeId: order.store_id,
         organizationId: order.stores?.organization_id,
@@ -9855,6 +9874,7 @@ export class OrderFlowService {
         orderItemIds: [orderItemId],
       });
       await this.settleAccountAfterDeliveredCancelInTx(tx, order, settledPayment != null);
+      if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
       // Presupuesto explícito (convención del repo): el default de 5 s vencía
       // en hora pico, cuando la reversa de un plato con receta tarda 7-11 s.
     }, { timeout: 20_000, maxWait: 5_000 });
@@ -9885,6 +9905,7 @@ export class OrderFlowService {
       return { ...(await this.getOrder(orderId)), item_cancel_stale: true as const, ...returned };
     }
     if (creditReduced) this.announceCreditSaleReduced(order);
+    if (saleCorrected) this.eventEmitter?.emit?.(BOOKED_SALE_CORRECTED, saleCorrected);
     for (const publish of preparedStockAfterCommit) publish();
     if (preparedDish) {
       await this.postPreparedDispositionAfterCommit(
@@ -9978,6 +9999,48 @@ export class OrderFlowService {
       ...ordinaryCharge(order ?? {}, live),
       total: Number(order?.grand_total ?? 0),
       has_live_advance: live.length > 0,
+      live_advance_ids: live,
+    };
+  }
+
+  /**
+   * QUI-1440 — los abonos ya asentaron su parte del impuesto de la cuenta anterior. Con el
+   * producto fuera, guarda lo que cada uno reconoce ahora y devuelve la diferencia para su
+   * asiento. `null`: no hay nada que corregir.
+   */
+  private async correctBookedSaleInTx(
+    tx: Prisma.TransactionClient,
+    order: {
+      id: number;
+      store_id: number;
+      order_number?: string | null;
+      payment_form?: string | null;
+      stores?: { organization_id: number } | null;
+    },
+    booked: BookedSale | null,
+    event_id: number | undefined,
+  ): Promise<BookedSaleCorrectedEvent | null> {
+    if (order.payment_form === '2') return null;
+    const organization_id = order.stores?.organization_id;
+    const payments =
+      booked && event_id != null && organization_id != null
+        ? await correctBookedSale(tx, order.id, event_id, booked)
+        : null;
+    if (!payments) {
+      this.logger.warn(
+        `Order #${order.id}: the sale its payments booked could not be compared after cancelling a delivered item; review its taxes in accounting.`,
+      );
+      return null;
+    }
+    if (!payments.length) return null;
+    return {
+      event_id: event_id!,
+      order_id: order.id,
+      order_number: order.order_number,
+      organization_id: organization_id!,
+      store_id: order.store_id,
+      user_id: RequestContextService.getUserId(),
+      payments,
     };
   }
 
@@ -10036,7 +10099,7 @@ export class OrderFlowService {
       });
     if (found.hasLiveAdvance) {
       throw blocked(
-        'Lo pagado supera el nuevo total y esta cuenta tiene un anticipo sin usar. Decide primero qué pasa con el anticipo desde la estación o la reserva, y vuelve a cancelar el producto.',
+        'Lo pagado supera el nuevo total y esta cuenta tiene un anticipo sin usar. En Estaciones, abre la atención y usa «Liquidar anticipo»; cuando la cuenta quede pagada, corrige este producto con Reembolso.',
       );
     }
     if (!this.moduleRef) throw blocked(ErrorCodes.ORD_ITEM_CANCEL_SURPLUS_001.devMessage);
