@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { Actions, createEffect, ofType } from '@ngrx/effects';
-import { Store } from '@ngrx/store';
+import { Action, Store } from '@ngrx/store';
 import { of, timer, merge } from 'rxjs';
 import {
   map,
@@ -719,10 +719,36 @@ export class PayrollEffects {
           '[Payroll] Send Adjustment Success': 'Nota de ajuste enviada a la DIAN',
           '[Payroll] Export ACH Success': 'Archivo bancario (ACH) generado',
         };
+        const warning = this.dianWarning(action);
+        if (warning) {
+          this.toastService.warning(warning);
+          return;
+        }
         this.toastService.success(messages[action.type] || 'Operación exitosa');
       }),
     ), { dispatch: false }
   );
+
+  /** Lo que la DIAN no aceptó todavía no se anuncia como enviado. */
+  private dianWarning(action: Action): string | null {
+    if (action.type === PayrollActions.sendToDianSuccess.type) {
+      const { dian_summary } = (
+        action as ReturnType<typeof PayrollActions.sendToDianSuccess>
+      ).result;
+      return dian_summary.all_success
+        ? null
+        : `La DIAN aceptó ${dian_summary.sent} de ${dian_summary.total_items} documentos. Revisa el detalle de cada empleado.`;
+    }
+    if (action.type === PayrollActions.sendAdjustmentSuccess.type) {
+      const { adjustment_result } = (
+        action as ReturnType<typeof PayrollActions.sendAdjustmentSuccess>
+      ).result;
+      return adjustment_result.success
+        ? null
+        : adjustment_result.message || 'La DIAN no aceptó la nota de ajuste.';
+    }
+    return null;
+  }
 
   dianFailureToast$ = createEffect(() =>
     this.actions$.pipe(

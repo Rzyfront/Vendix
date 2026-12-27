@@ -1,4 +1,5 @@
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { ImageContext } from '@common/config/image-presets';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { RequestContextService } from '@common/context/request-context.service';
 import { UploadController } from './upload.controller';
@@ -28,6 +29,16 @@ describe('UploadController', () => {
     const result = await controller.uploadFile(file, { entityType: UploadEntityType.PRODUCTS, isMainImage: 'true' });
     expect(result.key).toMatch(/^organizations\/acme-1\/stores\/centro-94\/products\/\d+-mi_foto\.webp$/);
     expect(s3.uploadImage.mock.calls[0][2]).toMatchObject({ generateThumbnail: true, unsaved: true });
+  });
+
+  it('QUI-1442 · el logo de la tienda conserva los píxeles que piden los tickets; las marcas siguen igual', async () => {
+    const { controller, s3 } = setup();
+    await controller.uploadFile(file, { entityType: UploadEntityType.STORE_LOGOS });
+    await controller.uploadFile(file, { entityType: UploadEntityType.BRANDS });
+    expect(s3.uploadImage.mock.calls.map(([, , options]) => options)).toEqual([
+      expect.objectContaining({ context: ImageContext.STORE_LOGO }),
+      expect.objectContaining({ context: ImageContext.LOGO }),
+    ]);
   });
 
   it('una foto que no se puede leer llega con su propio mensaje', async () => {

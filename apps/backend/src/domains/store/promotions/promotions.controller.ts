@@ -18,7 +18,11 @@ import { PromotionsService } from './promotions.service';
 import { PromotionEngineService } from './promotion-engine/promotion-engine.service';
 import { ResponseService } from '../../../common/responses/response.service';
 import { CouponsService } from '../coupons/coupons.service';
-import { ValidateCouponDto } from '../coupons/dto';
+import {
+  QuoteAutomaticPromotionsDto,
+  ValidateCouponDto,
+  ValidateDiscountCodeDto,
+} from '../coupons/dto';
 import {
   CreatePromotionDto,
   UpdatePromotionDto,
@@ -48,21 +52,6 @@ export class PromotionsController {
   @Permissions('store:promotions:read')
   async getActive() {
     const result = await this.promotions_service.getActive();
-    return this.response_service.success(result);
-  }
-
-  /** Ids de las promociones que el cliente ya agotó (`per_customer_limit`). */
-  @Get('customer-exhausted')
-  @Permissions('store:promotions:read')
-  async getExhaustedForCustomer(
-    @Query('customer_id', ParseIntPipe) customerId: number,
-    @Query('exclude_order_id', new ParseIntPipe({ optional: true }))
-    excludeOrderId?: number,
-  ) {
-    const result = await this.promotions_service.getExhaustedForCustomer(
-      customerId,
-      excludeOrderId,
-    );
     return this.response_service.success(result);
   }
 
@@ -114,23 +103,27 @@ export class PromotionsController {
     });
   }
 
+  /** Promociones automáticas de una venta nueva, como las aplicará el cobro. */
+  @Post('quote-automatic')
+  @Permissions('store:promotions:read')
+  @HttpCode(HttpStatus.OK)
+  async quoteAutomatic(@Body() dto: QuoteAutomaticPromotionsDto) {
+    const result =
+      await this.promotion_engine_service.previewAutomaticPromotions(dto);
+    return this.response_service.success(result);
+  }
+
   /**
    * Casilla única de código del POS: el mismo cuerpo de la validación de
    * cupones. Primero busca un cupón (comportamiento idéntico al de
    * `/store/coupons/validate`, incluido `CPN_FIND_001` si no existe ningún
    * código); si no hay cupón con ese código, valida la promoción que lo tenga
-   * (fechas, días, hora de la tienda, límites y alcance). `exclude_order_id`:
-   * orden abierta en la caja, cuyo propio uso no cuenta. Es solo la vista
-   * previa: guardar y cobrar vuelven a validar contra la orden real.
+   * (fechas, días, hora de la tienda, límites y alcance).
    */
   @Post('discount-code/validate')
   @Permissions('store:coupons:validate')
   @HttpCode(HttpStatus.OK)
-  async validateDiscountCode(
-    @Body() dto: ValidateCouponDto,
-    @Query('exclude_order_id', new ParseIntPipe({ optional: true }))
-    excludeOrderId?: number,
-  ) {
+  async validateDiscountCode(@Body() dto: ValidateDiscountCodeDto) {
     const target = await this.promotion_engine_service.resolveDiscountCode(
       dto.code,
     );
@@ -138,14 +131,13 @@ export class PromotionsController {
       const result = await this.promotion_engine_service.previewPromotionCode(
         target.promotion_id,
         dto,
-        excludeOrderId,
       );
       return this.response_service.success(result, 'Promoción aplicada');
     }
-    const coupon =
-      excludeOrderId != null
-        ? await this.coupons_service.validateForOrder(dto, excludeOrderId)
-        : await this.coupons_service.validate(dto);
+    const coupon = await this.coupons_service.validateForOrder(
+      dto,
+      dto.order_id,
+    );
     return this.response_service.success(
       { ...coupon, kind: 'coupon', coupon_code: coupon.code },
       'Cupón validado exitosamente',

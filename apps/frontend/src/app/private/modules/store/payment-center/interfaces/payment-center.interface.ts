@@ -7,6 +7,8 @@ import type { BadgeVariant } from '../../../../../shared/components/badge/badge.
 
 export const PAYMENTS_VIEW_PERMISSION = 'store:payments:view';
 export const PAYMENTS_VALIDATE_PERMISSION = 'store:payments:validate';
+/** Any of them creates bank accounts (`POST store/payments/bank-accounts`). */
+export const BANK_ACCOUNT_CREATE_PERMISSIONS = ['store:settings:write', 'store:payment_methods:manage'] as const;
 
 export type PaymentListSource = 'order_payment' | 'payment_request' | 'layaway_payment' | 'lodging_payment';
 export type PaymentValidationState = 'not_required' | 'pending' | 'validated' | 'rejected';
@@ -128,6 +130,7 @@ export interface PaymentCenterDetail extends PaymentCenterItem {
     currency: string | null;
     occurred_at: string | null;
     payer_name: string | null;
+    payer_bank?: string | null;
     destination_account_last4: string | null;
     reference: string | null;
     used_at: string | null;
@@ -155,6 +158,8 @@ export interface BankNotice {
   occurred_at?: string | null;
   destination_account_last4?: string | null;
   payer_name?: string | null;
+  /** Bank the money came from, when the notice says it (Nequi). */
+  payer_bank?: string | null;
   reference?: string | null;
   parse_status?: string;
   suggestion_only?: boolean;
@@ -366,6 +371,8 @@ export const HISTORY_LABELS: Record<string, string> = {
 /** Motivo legible de un aviso no confiable o descartado (`status_reason`). */
 export const NOTICE_REASON_LABELS: Record<string, string> = {
   not_bank_sender: 'No viene de un banco admitido',
+  manual_forward: 'Reenviado a mano: tiene que ser automático',
+  bank_not_supported: 'De un banco que todavía no se admite',
   not_payment_notice: 'No es un aviso de transferencia',
   unsigned: 'Sin firma del banco',
   forwarder_not_authorized: 'Reenviado desde un correo no autorizado',

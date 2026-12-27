@@ -126,35 +126,6 @@ describe('PromotionsService', () => {
     });
   });
 
-  // QUI-1404 — la caja saca las que el cliente ya no puede usar.
-  describe('getExhaustedForCustomer', () => {
-    it('devuelve solo las que llegaron al límite del cliente, sin contar la orden abierta', async () => {
-      prisma.promotions.findMany.mockResolvedValue([
-        { id: 5, per_customer_limit: 1 },
-        { id: 6, per_customer_limit: 2 },
-        { id: 7, per_customer_limit: 1 },
-      ]);
-      prisma.order_promotions.groupBy = jest.fn().mockResolvedValue([
-        { promotion_id: 5, _count: { _all: 1 } },
-        { promotion_id: 6, _count: { _all: 1 } },
-      ]);
-      await expect(service.getExhaustedForCustomer(99, 700)).resolves.toEqual([5]);
-      expect(prisma.order_promotions.groupBy.mock.calls[0][0].where).toEqual({
-        promotion_id: { in: [5, 6, 7] },
-        customer_id: 99,
-        discount_amount: { gt: 0 },
-        orders: { state: { notIn: ['cancelled', 'refunded'] } },
-        order_id: { not: 700 },
-      });
-    });
-
-    it('sin promociones con límite por cliente no cuenta usos', async () => {
-      prisma.order_promotions.groupBy = jest.fn();
-      await expect(service.getExhaustedForCustomer(99)).resolves.toEqual([]);
-      expect(prisma.order_promotions.groupBy).not.toHaveBeenCalled();
-    });
-  });
-
   describe('activate', () => {
     it('no reactiva una promoción cancelada', async () => {
       prisma.promotions.findFirst.mockResolvedValue(promo({ state: 'cancelled' }));

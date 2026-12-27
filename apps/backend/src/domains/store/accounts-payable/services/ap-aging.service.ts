@@ -1,10 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import {
-  arAgingBucketKey,
-  arAgingDaysOverdue,
-} from '../../accounts-receivable/services/ar-aging.service';
+import { arAgingBucketKey } from '../../accounts-receivable/services/ar-aging.service';
 import { buildAgingBreakdown } from '../../accounts-receivable/utils/aging-breakdown.util';
+import { apDaysOverdue, apDueWindow } from '../utils/ap-due-window.util';
 
 @Injectable()
 export class ApAgingService {
@@ -14,7 +12,8 @@ export class ApAgingService {
 
   // ─── AGING REPORT ──────────────────────────────────────────
   async getAgingReport() {
-    const now = new Date();
+    // El día de la tienda: lo que vence hoy sigue al día hasta que termina.
+    const { gte: today } = await apDueWindow(this.prisma, 0);
 
     const all = await this.prisma.accounts_payable.findMany({
       where: { status: { in: ['open', 'partial', 'overdue'] } },
@@ -42,10 +41,7 @@ export class ApAgingService {
     > = {};
 
     for (const ap of all) {
-      const days_overdue = Math.floor(
-        (now.getTime() - new Date(ap.due_date).getTime()) /
-          (1000 * 60 * 60 * 24),
-      );
+      const days_overdue = apDaysOverdue(ap.due_date, today);
       const amount = Number(ap.balance);
 
       if (days_overdue <= 0) {
@@ -88,7 +84,7 @@ export class ApAgingService {
           id: ap.supplier_id,
           name: ap.supplier?.name?.trim() || null,
           amount: Number(ap.balance),
-          bucket: arAgingBucketKey(arAgingDaysOverdue(ap.due_date, now)),
+          bucket: arAgingBucketKey(apDaysOverdue(ap.due_date, today)),
         })),
       ),
     };
@@ -115,15 +111,17 @@ export class ApAgingService {
           (1000 * 60 * 60 * 24),
       );
 
-      await this.prisma.accounts_payable.update({
-        where: { id: ap.id },
+      // Se repite la condición: entretanto alguien pudo pagarla o castigarla, y
+      // no se debe reabrir.
+      const { count } = await this.prisma.accounts_payable.updateMany({
+        where: { id: ap.id, status: { in: ['open', 'partial'] } },
         data: {
           status: 'overdue',
           days_overdue,
         },
       });
 
-      updated_count++;
+      updated_count += count;
     }
 
     this.logger.log(

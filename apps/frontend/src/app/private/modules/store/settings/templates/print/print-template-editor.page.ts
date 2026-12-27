@@ -37,7 +37,7 @@ import type {
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
 import { definitionToRegions } from './lib/canvas-region';
 import { applyAnnexAutoFix } from '../../print-formats/services/annex-auto-fix';
-import { sortSectionsByOrder } from '../../print-formats/services/section-field-catalog';
+import { sortSectionsByOrder, usesKitchenSheet } from '../../print-formats/services/section-field-catalog';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
 import { PrintColumnsEditorComponent } from '../../print-formats/components/print-columns-editor/print-columns-editor.component';
 import { PrintPropertiesPanelComponent } from '../../print-formats/components/print-properties-panel/print-properties-panel.component';
@@ -70,7 +70,10 @@ import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-change
 import { TemplateVexProposalBarComponent } from '../shared/template-vex-proposal-bar.component';
 import { TemplateVexSession, saveAppliedVexProposal } from '../shared/template-vex-session';
 import { TemplateVexHostComponent } from '../shared/template-vex-host.component';
+import type { TicketLogoSizeChoice } from '../../../../../../core/lib/print-logo-size';
+import { ConfirmationModalComponent } from '../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { PrintPaperPreviewComponent } from './print-paper-preview.component';
+import { TicketLogoSizeComponent, offersTicketLogoSize } from './ticket-logo-size.component';
 import {
   PRINT_TEMPLATE_DESIGN_CHAT_COPY,
   PrintTemplateDesignChatService,
@@ -128,6 +131,7 @@ const NOT_EDITABLE_HERE_NOTE =
   standalone: true,
   imports: [
     ButtonComponent,
+    ConfirmationModalComponent,
     IconComponent,
     TemplateEditTabsComponent,
     PrintAnnexModalComponent,
@@ -142,6 +146,7 @@ const NOT_EDITABLE_HERE_NOTE =
     TemplateVariablesPanelComponent,
     TemplateVexProposalBarComponent,
     TemplateVexHostComponent,
+    TicketLogoSizeComponent,
   ],
   providers: [TemplateVariableTargetRegistry],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -206,6 +211,27 @@ const NOT_EDITABLE_HERE_NOTE =
           </div>
         }
 
+        @if (offersNewKitchenDesign()) {
+          <div
+            class="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
+            role="note"
+            data-testid="print-editor-new-kitchen-design"
+          >
+            <app-icon name="sparkles" [size]="16" class="shrink-0 text-primary" />
+            <p class="min-w-0 flex-1">
+              Hay una comanda nueva, con la mesa y los platos más grandes. La tuya sigue igual hasta que la cambies.
+            </p>
+            <app-button
+              size="sm"
+              variant="outline"
+              [disabled]="unsavedChanges() || vex.previewing() || facade.isSaving()"
+              (clicked)="useNewKitchenDesign()"
+            >
+              Usar la nueva comanda
+            </app-button>
+          </div>
+        }
+
         @if (directPrint()) {
           <div
             class="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
@@ -236,15 +262,26 @@ const NOT_EDITABLE_HERE_NOTE =
           </div>
         }
 
+        @if (canEdit() && offersLogoSize() && facade.draftDefinition(); as draft) {
+          <app-ticket-logo-size
+            [definition]="draft"
+            [previewLogo]="facade.previewLogo()"
+            [canApplyToAll]="isFormat()"
+            [busy]="facade.isSaving() || vex.previewing()"
+            (definitionChanged)="onDefinitionChanged($event)"
+            (applyToAll)="logoSizeToApply.set($event)"
+          />
+        }
+
         <app-template-edit-tabs
           panelClass="p-3 md:p-4"
           testIdPrefix="print-editor-tab-"
-          [tabs]="editTabs"
-          [active]="editTab()"
+          [tabs]="editTabs()"
+          [active]="activeEditTab()"
           (selected)="editTab.set($event)"
         >
           @if (facade.draftDefinition(); as draft) {
-            @switch (editTab()) {
+            @switch (activeEditTab()) {
               @case ('blocks') {
                 <app-print-sections-editor [readOnly]="!canEdit()" (propertiesRequested)="onBlockSelected()" />
               }
@@ -381,6 +418,15 @@ const NOT_EDITABLE_HERE_NOTE =
       <app-print-library-modal [(isOpen)]="libraryOpen" (applied)="onLibraryApplied()" />
     }
 
+    <app-confirmation-modal
+      [isOpen]="!!logoSizeToApply()"
+      (isOpenChange)="onApplyLogoOpenChange($event)"
+      title="Aplicar a todos mis tickets"
+      [message]="applyLogoMessage()"
+      confirmText="Aplicar a todos"
+      (confirm)="confirmApplyLogo()"
+    />
+
     <app-print-annex-modal
       [(isOpen)]="annexOpen"
       [summary]="annex()"
@@ -402,7 +448,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly vexCopy = PRINT_TEMPLATE_DESIGN_CHAT_COPY;
 
   protected readonly backRoute = BACK_ROUTE;
-  protected readonly editTabs = EDIT_TABS;
+  /** QUI-1443: the new kitchen ticket has no table, so «Columnas» would change nothing. */
+  protected readonly editTabs = computed(() =>
+    usesKitchenSheet(this.facade.draftDefinition()) ? EDIT_TABS.filter((tab) => tab.id !== 'columns') : EDIT_TABS,
+  );
   /**
    * Structured blocks have no text to click: a variable only goes in
    * a «Texto personalizado» block or in the «Plantilla personalizada».
@@ -413,6 +462,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly canManage = injectCanManageTemplates('print');
 
   protected readonly editTab = signal<EditTab>('blocks');
+  /** The chosen tab, or «Bloques» when this template does not have it. */
+  protected readonly activeEditTab = computed<EditTab>(() =>
+    this.editTabs().some((tab) => tab.id === this.editTab()) ? this.editTab() : 'blocks',
+  );
   protected readonly sidePanel = signal<string | null>(null);
   protected readonly mobileView = signal<TemplateEditorMobileView>('edit');
   protected readonly historyOpen = signal(false);
@@ -531,6 +584,11 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     }
     return '';
   });
+
+  /** QUI-1443: the store customized its kitchen ticket before the new design existed. */
+  protected readonly offersNewKitchenDesign = computed(
+    () => this.canEdit() && this.facade.selectedFormatDetail()?.new_design_available === true,
+  );
 
   protected readonly validation = injectTemplateVariableValidation(() => {
     const formatType = this.facade.editorFormatType();
@@ -679,7 +737,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   private readonly regions = computed<CanvasRegion[]>(() => {
     const draft = this.facade.draftDefinition();
-    return draft ? definitionToRegions(draft) : [];
+    return draft ? definitionToRegions(draft, this.facade.editorFormatType()) : [];
   });
 
   protected readonly selectedRegion = computed<CanvasRegion | null>(() => {
@@ -757,10 +815,46 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     return this.unsavedChanges();
   }
 
+  protected readonly offersLogoSize = computed(() =>
+    offersTicketLogoSize(this.facade.editorFormatType(), this.facade.draftDefinition()),
+  );
+
+  /** QUI-1442: the logo size waiting for the person to confirm it for every ticket. */
+  protected readonly logoSizeToApply = signal<TicketLogoSizeChoice | null>(null);
+
+  protected readonly applyLogoMessage = computed(() => {
+    const message =
+      'Todos los tickets que se editan en Plantillas imprimirán el logo a este tamaño, también los que tenían otro. El resto de su diseño no cambia y puedes volver atrás desde el historial de cada uno. No cambian los de texto libre, la comanda ni los comprobantes de plan separé y de reserva.';
+    return this.unsavedChanges() ? `${message} También se guardan los cambios de esta plantilla.` : message;
+  });
+
+  protected onApplyLogoOpenChange(open: boolean): void {
+    if (!open) this.logoSizeToApply.set(null);
+  }
+
+  protected async confirmApplyLogo(): Promise<void> {
+    const choice = this.logoSizeToApply();
+    this.logoSizeToApply.set(null);
+    if (!choice || !this.canEdit()) return;
+    // The editor reopens what is saved: keep what the person changed here first.
+    if (this.unsavedChanges()) {
+      await this.save();
+      if (this.unsavedChanges()) return;
+    }
+    const target = this.target();
+    if ((await this.facade.applyTicketLogoSize(choice)) && target === this.target()) await this.open(target);
+  }
+
   /** «Usar otra plantilla» replaced the draft: a Vex proposal made on the old one is stale. */
   protected onLibraryApplied(): void {
     this.vex.reset();
     this.vexRejection.set('');
+  }
+
+  protected async useNewKitchenDesign(): Promise<void> {
+    // Unsaved changes would be lost without a warning: save or discard them first.
+    if (this.unsavedChanges() || this.vex.previewing()) return;
+    if (await this.facade.useNewKitchenDesign()) this.onLibraryApplied();
   }
 
   protected async open(target: EditorTarget): Promise<void> {

@@ -74,8 +74,8 @@ interface RegistrationError {
               <div
                 class="w-8 h-8 sm:w-10 sm:h-10 bg-[var(--color-primary)] rounded-xl flex items-center justify-center"
               >
-                <app-icon name="cart" [size]="20" class="sm:hidden" color="white"></app-icon>
-                <app-icon name="cart" [size]="24" class="hidden sm:block" color="white"></app-icon>
+                <app-icon name="cart" [size]="20" class="sm:hidden" color="var(--dark-on-primary, white)"></app-icon>
+                <app-icon name="cart" [size]="24" class="hidden sm:block" color="var(--dark-on-primary, white)"></app-icon>
               </div>
             }
             <h1 class="text-lg sm:text-xl font-semibold text-[var(--color-text-primary)]">

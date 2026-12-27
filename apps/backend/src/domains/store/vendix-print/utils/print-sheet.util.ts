@@ -44,3 +44,11 @@ export function finishSheet(html: string, notices: readonly PrintNotice[]): stri
     ? marked.replace(/<\/head\s*>/i, (head) => `${GUARD_STYLE}${head}`)
     : marked;
 }
+
+/**
+ * Una hoja armada por la pantalla solo lleva texto, estilos e imágenes. La app y
+ * el navegador la abren sin permiso de ejecutar código; esto además evita guardar
+ * algo que lo intente o que lea archivos del equipo.
+ */
+export const isSafeLocalSheet = (html: string): boolean =>
+  !/<\s*(script|iframe|frame|object|embed|link|base|form)\b|http-equiv\s*=|["'(=]\s*(javascript|file):/i.test(html);

@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {
   asIntegerRatio,
   toStockUnitsByFactor,
@@ -14,8 +15,8 @@ import {
 } from '../utils/plan-pax.util';
 import { Component, input, output, inject, DestroyRef, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Observable, of, timer } from 'rxjs';
-import { map, distinctUntilChanged, skip, switchMap, catchError } from 'rxjs/operators';
+import { Observable, Subject, Subscription, merge, of, timer } from 'rxjs';
+import { map, distinctUntilChanged, skip, switchMap, catchError, finalize } from 'rxjs/operators';
 import { toSignal, toObservable, takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import {
   PosCartService,
@@ -512,7 +513,7 @@ ${POS_CART_LINE_EXTRAS}                    <!-- Line 2: Base price, discount & b
                     <div class="flex items-center justify-between gap-1 mt-1 text-xs">
                       <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                         <span
-                          class="text-[11px] text-[#5C6672]"
+                          class="text-[11px] text-[color:var(--dark-ink-soft,#5C6672)]"
                           [class]="getOversellDetail(item) ? 'max-w-full truncate leading-tight' : 'leading-none'"
                           data-testid="cart-base-price"
                         >
@@ -763,7 +764,6 @@ export class PosCartComponent {
   protected readonly needsSchedule = posProductNeedsSchedule;
   protected destroyRef = inject(DestroyRef);
   private static readonly PROMOTIONS_REFRESH_MS = 15 * 60 * 1000;
-  private static readonly COUPON_REFRESH_DELAY_MS = 300;
 protected cartService = inject(PosCartService);
   /** PSVERSION0001 paso 4 — solo lectura de activeSession() para la tira. */
   readonly cashRegisterService = inject(PosCashRegisterService);
@@ -867,33 +867,18 @@ protected cartService = inject(PosCartService);
    * the existing loosely-typed promotions payload.
    */
   readonly activePromotions = signal<any[]>([]);
+  private readonly promotionsReload = new Subject<void>();
 
-  /**
-   * De quién se miran las promociones agotadas. Cambia con el cliente, la orden
-   * o la lista de promociones; el contador vuelve a consultar cuando se elige
-   * al mismo cliente para otra venta.
-   */
-  private readonly promotionCustomer = computed(
-    () => {
-      const { customer, linkedOrderId } = this.cartService.cartState();
-      return {
-        promotions: this.activePromotions(),
-        customerId: Number(customer?.id) || null,
-        orderId: linkedOrderId ?? null,
-        selection: this.cartService.customerSelectionCount(),
-      };
-    },
-    {
-      equal: (a, b) =>
-        a.promotions === b.promotions &&
-        a.customerId === b.customerId &&
-        a.orderId === b.orderId &&
-        a.selection === b.selection,
-    },
-  );
-  private readonly purchaseKey = computed(() => this.cartService.purchaseKey());
-  couponCode = '';
-  couponLoading = false;
+  /** Vuelve a leer las promociones vigentes sin esperar los 15 minutos. */
+  reloadPromotions(): void {
+    this.promotionsReload.next();
+  }
+
+  readonly couponCode = signal('');
+  readonly couponLoading = signal(false);
+  readonly couponChecking = this.cartService.couponChecking;
+  readonly couponOutdated = this.cartService.couponOutdated;
+  private couponRequest?: Subscription;
 
   /**
    * Best-effort "faltan N und para el siguiente tramo" hints for auto-apply
@@ -1060,7 +1045,10 @@ protected cartService = inject(PosCartService);
     // only returns what applies TODAY (store timezone, weekday, usage left), so
     // a POS left open across midnight or past an end date must not keep
     // previewing promotions the backend will no longer charge.
-    timer(0, PosCartComponent.PROMOTIONS_REFRESH_MS)
+    merge(
+      timer(0, PosCartComponent.PROMOTIONS_REFRESH_MS),
+      this.promotionsReload.pipe(map(() => 1)),
+    )
       .pipe(
         switchMap((tick) =>
           this.posApiService.getActivePromotions().pipe(
@@ -1082,40 +1070,6 @@ protected cartService = inject(PosCartService);
             .pipe(takeUntilDestroyed(this.destroyRef))
             .subscribe();
         }
-      });
-
-    // Las que el cliente ya agotó no se cobran: se consultan al elegirlo y se
-    // vuelve a calcular si cambian lo que se muestra.
-    toObservable(this.promotionCustomer)
-      .pipe(
-        switchMap(({ promotions, customerId, orderId }) =>
-          this.cartService.loadExhaustedPromotions(promotions, customerId, orderId),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((changed) => {
-        if (!changed || this.cartService.cartState().items.length === 0) return;
-        this.cartService
-          .applyPromotions(this.activePromotions())
-          .pipe(takeUntilDestroyed(this.destroyRef))
-          .subscribe();
-      });
-
-    // El cupón se calcula sobre la compra que dejan las promociones: si cambia,
-    // se valida otra vez, cuando el cajero deja de tocarla. Aplicarlo no la
-    // cambia, así que no hay ciclo.
-    toObservable(this.purchaseKey)
-      .pipe(
-        skip(1),
-        switchMap(() =>
-          timer(PosCartComponent.COUPON_REFRESH_DELAY_MS).pipe(
-            switchMap(() => this.cartService.refreshDiscountCode()),
-          ),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((warning) => {
-        if (warning) this.toastService.warning(warning);
       });
 
     // Re-apply promotions when a line changes. Solo mira datos que
@@ -2022,12 +1976,14 @@ protected cartService = inject(PosCartService);
       return;
     }
     if (this.ticketPrinting()) return;
+    // El papel no puede salir con el descuento de antes.
+    if (this.cartService.couponBlocksCharge()) return;
     this.ticketPrinting.set(true);
     try {
       await this.ticketPrint.printTicket(currentState);
     } catch (error) {
       console.error('Error al imprimir el ticket:', error);
-      this.toastService.error('No se pudo imprimir el ticket');
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el ticket'));
     } finally {
       this.ticketPrinting.set(false);
     }
@@ -2160,43 +2116,24 @@ protected cartService = inject(PosCartService);
   }
 
   applyCoupon(): void {
-    const code = this.couponCode?.trim().toUpperCase();
-    if (!code) return;
+    const code = this.couponCode().trim().toUpperCase();
+    if (!code || this.couponLoading()) return;
 
-    this.couponLoading = true;
-    this.cartService
-      .validateDiscountCode(code)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+    this.couponLoading.set(true);
+    this.couponRequest = this.cartService
+      .applyCode(code)
+      .pipe(
+        finalize(() => this.couponLoading.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: (validation) => {
-          if (validation?.valid) {
-            this.cartService
-              .applyCouponDiscount(validation)
-              .pipe(takeUntilDestroyed(this.destroyRef))
-              .subscribe({
-                next: () => {
-                  this.toastService.success(`Código "${code}" aplicado`);
-                  this.couponCode = '';
-                  this.couponLoading = false;
-                  this.closeCouponModal();
-                },
-                error: (error) => {
-                  this.toastService.error(
-                    error.message || 'Error al aplicar cupón',
-                  );
-                  this.couponLoading = false;
-                } });
-          } else {
-            this.toastService.error(validation?.message || 'Cupón no válido');
-            this.couponLoading = false;
-          }
+        next: () => {
+          this.toastService.success(`Código "${code}" aplicado`);
+          this.couponCode.set('');
+          this.closeCouponModal();
         },
-        error: (error) => {
-          this.toastService.error(
-            error?.error?.message || 'Cupón no válido o expirado',
-          );
-          this.couponLoading = false;
-        } });
+        error: (error: Error) => this.toastService.error(error.message),
+      });
   }
 
   removeCoupon(): void {
@@ -2214,11 +2151,13 @@ protected cartService = inject(PosCartService);
   }
 
   openCouponModal(): void {
-    this.couponCode = '';
+    this.couponCode.set('');
     this.isCouponModalOpen.set(true);
   }
 
+  /** Cerrar mientras se valida cancela: el código no se pone después. */
   closeCouponModal(): void {
+    this.couponRequest?.unsubscribe();
     this.isCouponModalOpen.set(false);
   }
 

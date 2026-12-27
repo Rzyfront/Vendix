@@ -238,8 +238,8 @@ export interface CartDiscount {
   badge_label?: string;
   /**
    * Backend-defined promotion priority that determined this promo as the
-   * winner (lower wins). Also decides which whole-order promotion applies when
-   * the store stacks promotions.
+   * winner. With the winner-takes-all engine, the cart has at most one
+   * applied discount. Surfaced for the operator audit trail.
    */
   priority?: number;
   /**
@@ -254,8 +254,8 @@ export interface CartDiscount {
   /** Ausente = promoción de toda la orden: el descuento se reparte entre todas las líneas. */
   line_scope?: PromotionLineScope;
   /**
-   * Lo que la promoción descuenta por sí sola. `amount` es lo que AGREGA la
-   * puesta con un código, o lo que le queda a una automática al acumularse.
+   * Promoción puesta con un código: lo que descuenta por sí sola. `amount` es
+   * lo que AGREGA a la automática, que puede ser menos.
    */
   full_amount?: number;
 }
@@ -445,12 +445,6 @@ export interface CartState {
    * «Imprimir ticket» imprime la pre-cuenta del carrito y no la orden guardada.
    */
   hasUnsavedChanges?: boolean;
-  /**
-   * QUI-1404 — la orden se abrió para editarla: antes de cobrar se guarda con
-   * `PUT /editor`, que vuelve a calcular las promociones. En las demás órdenes
-   * enlazadas la pantalla conserva el total guardado mientras no cambien.
-   */
-  repricedBeforeCharge?: boolean;
   /**
    * Fulfillment snapshot de la orden en edición. Lo escribe
    * `PosCartService.loadFromOrder`; lo consumen el shell (PUT /editor) y

@@ -76,32 +76,71 @@ export async function syncOrderPromotionUsage(
   }
 }
 
+/** Promoción registrada en una orden, con lo que dice si se puso con un código. */
+export interface OrderPromotionRow {
+  promotion_id: number;
+  promotions?: { code?: string | null; is_auto_apply?: boolean | null } | null;
+}
+
+/** `select` que necesita `keptOrderPromotionIds`. */
+export const ORDER_PROMOTION_CODE_SELECT = {
+  promotion_id: true,
+  promotions: { select: { code: true, is_auto_apply: true } },
+} as const;
+
 /**
- * Usos de cada promoción por un cliente, como los cuenta `per_customer_limit`:
- * solo órdenes con descuento y ni canceladas ni reembolsadas. La orden que se
- * está cobrando o editando no cuenta contra sí misma.
+ * QUI-1435 — promociones de una orden guardada que se conservan al volver a
+ * cotizarla. Sale la que se puso con un código que el cajero ya quitó o cambió:
+ * sin esto la pantalla cobraba $11.900 y la orden seguía en $10.710.
+ *
+ * Solo decide cuando el pedido DECLARA su código (`null` o vacío = sin código).
+ * Si no lo menciona (app móvil, cierre de mesa) se conservan todas, igual que
+ * las pedidas en `promotion_ids`, las automáticas y las que no tienen código.
  */
-export async function countCustomerPromotionUsage(
-  prisma: PromotionUsageTx,
-  promotionIds: number[],
-  customerId: number,
-  excludeOrderId?: number | null,
-): Promise<Map<number, number>> {
-  if (promotionIds.length === 0) return new Map();
-  const rows: Array<{ promotion_id: number; _count: { _all: number } }> =
-    await prisma.order_promotions.groupBy({
-      by: ['promotion_id'],
-      where: {
-        promotion_id: { in: promotionIds },
-        customer_id: customerId,
-        discount_amount: { gt: 0 },
-        // Una orden cancelada o reembolsada no consume el límite por cliente.
-        orders: { state: { notIn: ['cancelled', 'refunded'] } },
-        ...(excludeOrderId != null ? { order_id: { not: excludeOrderId } } : {}),
-      },
-      _count: { _all: true },
-    });
-  return new Map(
-    rows.map((row) => [Number(row.promotion_id), Number(row._count._all)]),
-  );
+export function keptOrderPromotionIds(
+  rows: ReadonlyArray<OrderPromotionRow>,
+  request: { coupon_code?: string | null; promotion_ids?: number[] | null },
+): number[] {
+  const all = rows.map((row) => Number(row.promotion_id));
+  if (request.coupon_code === undefined) return all;
+  const normalize = (code?: string | null) => (code ?? '').trim().toUpperCase();
+  const typed = normalize(request.coupon_code);
+  const asked = new Set((request.promotion_ids ?? []).map(Number));
+  return rows
+    .filter((row) => {
+      const code = normalize(row.promotions?.code);
+      return (
+        !code ||
+        row.promotions?.is_auto_apply !== false ||
+        code === typed ||
+        asked.has(Number(row.promotion_id))
+      );
+    })
+    .map((row) => Number(row.promotion_id));
+}
+
+/**
+ * Borra de la orden la promoción cuyo código se quitó antes de cobrarla y
+ * devuelve su uso. El editor no la necesita: él reescribe todas las filas.
+ */
+export async function releaseRemovedCodePromotions(
+  tx: PromotionUsageTx,
+  orderId: number,
+  request: { coupon_code?: string | null; promotion_ids?: number[] | null },
+): Promise<number[]> {
+  if (request.coupon_code === undefined) return [];
+  const rows: OrderPromotionRow[] = await tx.order_promotions.findMany({
+    where: { order_id: orderId, discount_amount: { gt: 0 } },
+    select: ORDER_PROMOTION_CODE_SELECT,
+  });
+  const kept = new Set(keptOrderPromotionIds(rows, request));
+  const removed = rows
+    .map((row) => Number(row.promotion_id))
+    .filter((id) => !kept.has(id));
+  if (removed.length === 0) return [];
+  await tx.order_promotions.deleteMany({
+    where: { order_id: orderId, promotion_id: { in: removed } },
+  });
+  await syncOrderPromotionUsage(tx, removed, []);
+  return removed;
 }

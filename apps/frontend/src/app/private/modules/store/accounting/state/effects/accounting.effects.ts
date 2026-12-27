@@ -7,6 +7,7 @@ import { map, switchMap, exhaustMap, catchError, withLatestFrom, tap } from 'rxj
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { AccountingService } from '../../services/accounting.service';
 import * as AccountingActions from '../actions/accounting.actions';
+import { entryErrorMessage } from './entry-error-message.util';
 import { selectAccountingState } from '../selectors/accounting.selectors';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
@@ -196,7 +197,7 @@ export class AccountingEffects {
           ),
           catchError((error) =>
             of(AccountingActions.createEntryFailure({
-              error: error.error?.message || 'No se pudo crear el asiento. Intenta de nuevo.',
+              error: entryErrorMessage(error),
             })),
           ),
         ),
@@ -293,12 +294,11 @@ export class AccountingEffects {
         ofType(
           AccountingActions.saveAccountMappingsFailure,
           AccountingActions.resetAccountMappingsFailure,
-          // Same for the PUC (e.g. code locked by movements) and new entries
-          // (e.g. «Nota de contabilidad» without concept): never fail silently.
+          // Same for the PUC (e.g. code locked by movements): never fail silently.
+          // A new entry shows its error inside its own window.
           AccountingActions.createAccountFailure,
           AccountingActions.updateAccountFailure,
           AccountingActions.deleteAccountFailure,
-          AccountingActions.createEntryFailure,
         ),
         // class-validator errors arrive as an array of messages.
         tap(({ error }) =>

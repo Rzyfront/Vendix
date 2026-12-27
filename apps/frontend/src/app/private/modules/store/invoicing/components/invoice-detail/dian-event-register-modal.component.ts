@@ -147,7 +147,7 @@ import {
           del texto de ayuda se lee como relleno legal y nadie lo mira.
         -->
         <div
-          class="flex items-start gap-2.5 p-3 rounded-lg border border-amber-300/40 bg-amber-50/60 dark:bg-amber-500/10"
+          class="flex items-start gap-2.5 p-3 rounded-lg border border-amber-300/40 bg-amber-50/60"
         >
           <app-icon
             name="zap"
@@ -155,7 +155,7 @@ import {
             class="text-amber-600 shrink-0 mt-0.5"
           />
           <div class="min-w-0">
-            <p class="text-xs font-semibold text-amber-700 dark:text-amber-400">
+            <p class="text-xs font-semibold text-amber-700">
               El envío es inmediato y no se deshace
             </p>
             <p class="text-xs text-text-secondary mt-0.5">

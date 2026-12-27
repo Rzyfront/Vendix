@@ -8,10 +8,12 @@ import {
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { resolvePrintGeometry } from '../../../../../../../core/lib/print-geometry';
 import {
-  PRINT_LOGO_DEFAULT_SIZE_MM,
   PRINT_LOGO_LEGACY_MAX_MM,
   PRINT_LOGO_MAX_SIZE_MM,
   PRINT_LOGO_MIN_SIZE_MM,
+  defaultLogoSizeMm,
+  hasChosenLogoSize,
+  isTicketLogo,
 } from '../../../../../../../core/lib/print-logo-size';
 
 @Component({
@@ -98,7 +100,7 @@ import {
         />
         <div class="flex justify-between font-mono text-xs text-text-tertiary">
           <span>{{ minSize }} mm</span>
-          <span>{{ defaultSize }} mm (predeterminado)</span>
+          <span>{{ defaultSize() }} mm (predeterminado)</span>
           <span>{{ maxSize }} mm</span>
         </div>
         @if (isFullWidth() && isLegacySizing()) {
@@ -176,6 +178,7 @@ import {
 })
 export class PrintLogoPanelComponent {
   readonly definition = input.required<PrintFormatDefinition>();
+  readonly formatType = input<string | null>(null);
   readonly definitionChanged = output<PrintFormatDefinition>();
 
   readonly positions: Array<{ value: 'left' | 'center' | 'right' | 'full'; label: string; ariaLabel: string; icon: string }> = [
@@ -195,27 +198,36 @@ export class PrintLogoPanelComponent {
 
   readonly minSize = PRINT_LOGO_MIN_SIZE_MM;
   readonly maxSize = PRINT_LOGO_MAX_SIZE_MM;
-  readonly defaultSize = PRINT_LOGO_DEFAULT_SIZE_MM;
   readonly legacyMaxMm = PRINT_LOGO_LEGACY_MAX_MM;
 
   readonly logo = computed<PrintLogoBlock>(() => {
     return this.definition().logo ?? {};
   });
 
+  /** QUI-1442: en un ticket el logo tiene su propio defecto y tope de alto. */
+  private readonly isTicket = computed(() => isTicketLogo(this.formatType(), this.definition().paper));
+
+  readonly defaultSize = computed(() => defaultLogoSizeMm(this.formatType(), this.definition().paper));
+
   /**
-   * Valor efectivo: el mismo con el que imprime el compositor (`size_mm ?? 14`,
-   * y en tamaño exacto acotado a 5..80 mm aunque lo guardado diga hasta 100).
+   * Valor efectivo: el mismo con el que imprime el compositor (el defecto del
+   * papel si no se eligió, y en tamaño exacto acotado a 5..80 mm aunque lo guardado diga hasta 100).
    */
   readonly sizeMm = computed(() => {
     const size = this.logo().size_mm;
-    if (typeof size !== 'number') return PRINT_LOGO_DEFAULT_SIZE_MM;
-    return this.logo().sizing === 'exact' ? Math.max(this.minSize, Math.min(this.maxSize, size)) : size;
+    if (typeof size !== 'number') return this.defaultSize();
+    return this.logo().sizing ? Math.max(this.minSize, Math.min(this.maxSize, size)) : size;
   });
 
   readonly isFullWidth = computed(() => this.logo().position === 'full');
 
-  /** Sin `sizing: 'exact'` el logo imprime en el modo anterior (QUI-1200 D1). */
-  readonly isLegacySizing = computed(() => this.logo().sizing !== 'exact');
+  /**
+   * Sin `sizing` el logo imprime en el modo anterior (QUI-1200 D1), salvo en un
+   * ticket sin tamaño elegido, que imprime el defecto de los tickets.
+   */
+  readonly isLegacySizing = computed(
+    () => !this.logo().sizing && !(this.isTicket() && !hasChosenLogoSize(this.logo())),
+  );
 
   /** Ancho de contenido del papel: el compositor nunca imprime el logo más ancho. */
   readonly paperMaxMm = computed(() =>
@@ -244,13 +256,14 @@ export class PrintLogoPanelComponent {
     this.withLogo(position === 'full' ? { position, sizing: 'exact' } : { position });
   }
 
-  /** Mover el control pasa el logo al tamaño exacto (QUI-1200 D1). */
+  /** Mover el control pasa el logo a su medida real (QUI-1200 D1). */
   updateSize(value: number): void {
     const size_mm = Math.max(
       PRINT_LOGO_MIN_SIZE_MM,
-      Math.min(PRINT_LOGO_MAX_SIZE_MM, Math.round(Number(value) || PRINT_LOGO_DEFAULT_SIZE_MM)),
+      Math.min(PRINT_LOGO_MAX_SIZE_MM, Math.round(Number(value) || this.defaultSize())),
     );
-    this.withLogo({ size_mm, sizing: 'exact' });
+    const sizing = this.isTicket() && this.logo().sizing !== 'exact' ? 'fit' : 'exact';
+    this.withLogo({ size_mm, sizing });
   }
 
   updateOpacity(value: number): void {

@@ -59,6 +59,7 @@ import { UnpostedDocumentsNoticeComponent } from '../shared/unposted-documents-n
             <div class="flex flex-col md:flex-row items-stretch md:items-center gap-2 w-full md:w-auto">
               <app-selector
                 [options]="periodOptions()"
+                [value]="selectedPeriodId()"
                 placeholder="Seleccionar periodo..."
                 (valueChange)="onPeriodChange($event)"
                 class="flex-1 md:w-48"
@@ -74,6 +75,7 @@ import { UnpostedDocumentsNoticeComponent } from '../shared/unposted-documents-n
               <app-button variant="outline" size="sm" (clicked)="loadReport()">
                 <app-icon name="refresh-cw" [size]="14" slot="icon"></app-icon>
               </app-button>
+              <ng-content select="[reportActions]"></ng-content>
             </div>
           </div>
         </div>

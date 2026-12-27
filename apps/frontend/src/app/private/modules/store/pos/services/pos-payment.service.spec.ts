@@ -1,4 +1,4 @@
-import { firstValueFrom, of, throwError } from 'rxjs';
+import { firstValueFrom, Observable, of, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { PosPaymentService } from './pos-payment.service';
 import { CartState } from '../models/cart.model';
@@ -37,7 +37,7 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
       { isEnabled: false, getRegisterId: () => null } as any,
       {} as any,
       {} as any,
-      {} as any,
+      { getOrderById: () => of({ id: 41 }) } as any,
     );
   });
 
@@ -91,6 +91,92 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     };
     expect((await send({ seller_code: 'A1' })).map((b) => b.seller_code)).toEqual(['A1', 'A1', 'A1']);
     expect((await send({})).some((b) => 'seller_code' in b)).toBeFalse();
+  });
+
+  it('QUI-1435: un código de promoción viaja sin id de cupón; un cupón conserva el suyo', async () => {
+    const send = async (id: number) => {
+      const state = { ...cart(null), appliedCoupon: { id, code: 'MARTES20' } } as unknown as CartState;
+      const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
+      const bodies: any[] = [];
+      for (const request of [
+        service.processShippingSale(state, shipping, null, 'current_user'),
+        service.processCreditSale(state, 'current_user'),
+        service.processCreditSaleWithTerms(state, credit, 'current_user'),
+        service.saveDraft(state, 'current_user'),
+      ]) {
+        await firstValueFrom(request as any);
+        bodies.push(post.calls.mostRecent().args[1]);
+      }
+      expect(bodies.every((body) => body.coupon_code === 'MARTES20')).toBeTrue();
+      return bodies.map((body) => body.coupon_id ?? null);
+    };
+    expect(await send(0)).toEqual([null, null, null, null]);
+    expect(await send(9)).toEqual([9, 9, 9, 9]);
+  });
+
+  it('QUI-1435: al cobrar una orden guardada sin código se lo dice al servidor; en una venta nueva no viaja', async () => {
+    const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
+    const codes = async (orderId: number | null) => {
+      const sent: unknown[] = [];
+      for (const request of [
+        service.processShippingSale(cart(orderId), shipping, null, 'current_user'),
+        service.processCreditSale(cart(orderId), 'current_user'),
+        service.processCreditSaleWithTerms(cart(orderId), credit, 'current_user'),
+      ]) {
+        await firstValueFrom(request as any);
+        sent.push(post.calls.mostRecent().args[1].coupon_code);
+      }
+      return sent;
+    };
+    expect(await codes(41)).toEqual([null, null, null]);
+    expect(await codes(null)).toEqual([undefined, undefined, undefined]);
+  });
+
+  describe('QUI-1435: la venta dice cuánto valen los productos en la pantalla', () => {
+    const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
+    const cash = { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 2000, isAnonymousSale: true } as any;
+    const sales = (id: number | null): Array<Observable<unknown>> => [
+      service.processShippingSale(cart(id), shipping, null, 'current_user'),
+      service.processCreditSale(cart(id), 'current_user'),
+      service.processCreditSaleWithTerms(cart(id), credit, 'current_user'),
+    ];
+    const sale = { total: 900, subtotal: 1000, tax_amount: 0, discount_amount: 100, promotions: [] };
+    const rejected = () => throwError(() => new HttpErrorResponse({
+      status: 409,
+      error: {
+        error_code: 'POS_SALE_TOTAL_CHANGED_001',
+        message: 'No se cobró: los productos valen $900 y la pantalla mostraba $1.000.',
+        details: { sale },
+      },
+    }));
+
+    it('de contado, a crédito y con envío (sin sumarlo), nueva o guardada', async () => {
+      for (const request of [service.processSaleWithPayment(cart(null), cash, 'current_user'), ...sales(null)]) {
+        await firstValueFrom(request);
+      }
+      expect(post.calls.allArgs().map(([, body]) => body.expected_total)).toEqual([1000, 1000, 1000, 1000]);
+      for (const request of sales(41)) {
+        await firstValueFrom(request);
+        expect(post.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ order_id: 41, expected_total: 1000 }));
+      }
+    });
+
+    it('si el servidor calcula otro total, no se cobra, lo explica y entrega sus montos', async () => {
+      const received: unknown[] = [];
+      service.saleTotalChanged$.subscribe((totals) => received.push(totals));
+      post.and.callFake(rejected);
+      await expectAsync(firstValueFrom(service.processSaleWithPayment(cart(null), cash, 'current_user')))
+        .toBeRejectedWithError(/los productos valen \$900/);
+      expect(received).toEqual([sale]);
+    });
+
+    it('en una orden guardada dice además cuál es, para ponerla en «Actualizar»', async () => {
+      const received: unknown[] = [];
+      service.saleTotalChanged$.subscribe((totals) => received.push(totals));
+      post.and.callFake(rejected);
+      await expectAsync(firstValueFrom(service.processCreditSale(cart(41), 'current_user'))).toBeRejected();
+      expect(received).toEqual([{ ...sale, order_id: 41 }]);
+    });
   });
 
   it('omits order_id for a fresh cart', async () => {
@@ -778,6 +864,117 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     });
   }
 
+  describe('QUI-1435: orden guardada con cambios sin guardar', () => {
+    const unsaved = (total: number) =>
+      ({ ...cart, hasUnsavedChanges: true, summary: { ...cart.summary, total } }) as CartState;
+    const order = { grand_total: '18900', shipping_cost: '1000', tip_amount: 0, payments: [] };
+    const cash = { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 20000 };
+
+    for (const [label, request] of [
+      ['efectivo', cash],
+      ['con propina', { ...cash, tip_amount: 100 }],
+      ['dos medios', { ...cash, payments: [
+        { store_payment_method_id: 1, amount: 10000 }, { store_payment_method_id: 2, amount: 6110 },
+      ] }],
+    ] as const) {
+      it(`no cobra 16.110 por una orden de 17.900 (${label})`, async () => {
+        getOrderById.and.returnValue(of(order));
+        await expectAsync(firstValueFrom(service.processSaleWithPayment(unsaved(16110), request as any, 'current_user')))
+          .toBeRejectedWithError(/cambios sin guardar/);
+        expect(flowPayOrder).not.toHaveBeenCalled();
+        expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+      });
+    }
+
+    it('si solo cambió el cliente (el total es el mismo), tampoco cobra', async () => {
+      getOrderById.and.returnValue(of(order));
+      await expectAsync(firstValueFrom(service.processSaleWithPayment(unsaved(17900), cash as any, 'current_user')))
+        .toBeRejectedWithError(/cambios sin guardar/);
+      expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+    });
+
+    describe('todos los cobros pasan por la misma puerta', () => {
+      const saved = (extra: object = {}) =>
+        ({
+          ...cart,
+          customer: { id: 9, first_name: 'Ana' },
+          summary: { subtotal: 17900, taxAmount: 0, total: 17900 },
+          ...extra,
+        }) as unknown as CartState;
+      const terms = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-12-01', interest_rate: 0, initial_payment: 0 } as const;
+      const shipping = { shippingMethodId: 3, shippingCost: 1000, deliveryType: 'home_delivery', shippingAddress: {} } as any;
+      const tip = { tip_amount: 100, tip_type: 'fixed', tip_value: 100 };
+      const wallet = { paymentMethod: { id: '4', type: 'wallet' }, metadata: { walletId: 88 } };
+      const legs = [{ store_payment_method_id: 1, amount: 10000 }, { store_payment_method_id: 2, amount: 7900 }];
+      const sale = (request: object, throughPos = false) => (state: CartState) =>
+        service.processSaleWithPayment(state, request as any, 'current_user', null, null, false, throughPos);
+      const paths: Array<[string, (state: CartState) => Observable<unknown>]> = [
+        ['un medio', sale(cash)],
+        ['efectivo con propina', sale({ ...cash, ...tip })],
+        ['datáfono con propina', sale({ paymentMethod: { id: '2', type: 'card' }, ...tip })],
+        ['billetera con propina', sale({ ...wallet, ...tip })],
+        ['varios medios', sale({ ...cash, payments: legs })],
+        ['seriales o billetera con otro medio', sale({ ...cash, payments: legs }, true)],
+        ['crédito', (state) => service.processCreditSale(state, 'current_user')],
+        ['crédito en cuotas', (state) => service.processCreditSaleWithTerms(state, terms, 'current_user')],
+        ['crédito libre', (state) => service.processCreditSaleWithTerms(state, terms, 'current_user', 'free')],
+        ['domicilio de contado', (state) => service.processShippingSale(state, shipping, cash as any, 'current_user')],
+        ['domicilio a crédito', (state) =>
+          service.processShippingSale(state, shipping, null, 'current_user', terms as any)],
+        ['orden en edición', (state) =>
+          service.whenOrderSaved(state, 41, () => flowPayOrder('41', {}) as Observable<unknown>)],
+      ];
+      const charges = () =>
+        [post, flowPayOrder, processPaymentForExistingOrder].reduce((sum, spy) => sum + spy.calls.count(), 0);
+      let differs: unknown[];
+
+      beforeEach(() => {
+        post.and.returnValue(of({ data: { success: true, order: { id: 41 }, message: 'OK' } }));
+        getOrderById.and.returnValue(of(order));
+        differs = [];
+        service.savedTotalDiffers$.subscribe((found) => differs.push(found));
+      });
+
+      for (const [label, charge] of paths) {
+        it(`${label}: con cambios sin guardar no cobra, aunque el total sea igual`, async () => {
+          await expectAsync(firstValueFrom(charge(saved({ hasUnsavedChanges: true }))))
+            .toBeRejectedWithError(/cambios sin guardar/);
+          expect(charges()).toBe(0);
+        });
+
+        it(`${label}: si el total guardado es otro no cobra y avisa a la caja`, async () => {
+          const screen = saved({ summary: { subtotal: 16110, taxAmount: 0, total: 16110 } });
+          await expectAsync(firstValueFrom(charge(screen))).toBeRejectedWithError(/no es el de la orden guardada/);
+          expect(charges()).toBe(0);
+          expect(differs).toEqual([order]);
+        });
+
+        it(`${label}: sin cambios cobra una sola vez`, async () => {
+          await firstValueFrom(charge(saved()));
+          expect(charges()).toBe(1);
+          expect(differs).toEqual([]);
+        });
+      }
+
+      it('una venta nueva cobra sin leer ninguna orden', async () => {
+        await firstValueFrom(sale(cash)(saved({ linkedOrderId: null })));
+        expect(getOrderById).not.toHaveBeenCalled();
+        expect(charges()).toBe(1);
+      });
+
+      it('abonos previos, propina guardada y centavos de redondeo no estorban', async () => {
+        getOrderById.and.returnValue(of({
+          grand_total: '19400.03', shipping_cost: '1000', tip_amount: '500',
+          payments: [{ id: 1, state: 'succeeded', amount: 5000 }],
+        }));
+        await firstValueFrom(sale({ ...cash, ...tip })(saved({
+          items: [{ itemType: 'product', product: { id: '7', name: 'Café', tax_assignments: [] }, quantity: 3 }],
+        })));
+        expect(charges()).toBe(1);
+      });
+    });
+  });
+
   it('clears a persisted adopted-order tip through flow/pay, not the untipped legacy payment API', async () => {
     getOrderById.and.returnValue(of({ tip_amount: 100, payments: [] }));
     await firstValueFrom(service.processSaleWithPayment(cart, {
@@ -866,6 +1063,21 @@ describe('PosPaymentService.processSaleWithPayment — B15(2) orden adoptada mul
     expect(processReservedPosPayment).toHaveBeenCalledOnceWith(905, { wallet_id: 88 });
     expect(result.payment?.id).toBe(905);
     expect(processPaymentForExistingOrder).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1405: si el pago puede seguir vivo en la otra cuenta de Wompi, dice eso y no invita a reintentar', async () => {
+    flowPayOrder.and.returnValue(of({
+      order: { state: 'pending_payment' }, payment: { id: 906 },
+    }));
+    processReservedPosPayment.and.returnValue(throwError(() => ({ status: 409, error: {
+      error_code: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001',
+      message: 'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
+    } })));
+    await expectAsync(firstValueFrom(service.processSaleWithPayment(cart, {
+      paymentMethod: { id: '5', type: 'wompi' },
+      metadata: { wompiPaymentMethod: { type: 'NEQUI', phone: '3001234567' } },
+      tip_amount: 100,
+    } as any, 'current_user'))).toBeRejectedWithError(/^Ya hay un pago en línea en proceso/);
   });
 
   it('never resumes a pending reservation with a changed tip or method', async () => {
@@ -1105,7 +1317,7 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
       { isEnabled: false, getRegisterId: () => null } as any,
       {} as any,
       {} as any,
-      {} as any,
+      { getOrderById: () => of({ id: 41 }) } as any,
     );
   });
 

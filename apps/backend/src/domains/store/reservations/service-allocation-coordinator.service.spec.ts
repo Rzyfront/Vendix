@@ -79,6 +79,7 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       service_allocations: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         findMany: jest.fn().mockResolvedValue([]),
+        findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 900 }),
       },
       bookings: {
@@ -174,6 +175,82 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       const { coordinator, tx } = build({ legacyRows: [] });
       await expect(coordinator.checkBooking(tx, { ...checkInput, stationId: undefined })).rejects.toMatchObject({ errorCode: 'STATION_012' });
       for (const write of writes(tx)) expect(write).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('QUI-1413 — mover una reserva hecha del servicio propio de la estación', () => {
+    const moved = { ...baseInput, excludeBookingId: BOOKING_ID };
+    const terms = {
+      product_id: 5,
+      rental_pricing_mode: 'station_rate',
+      duration_minutes: 60,
+      rules: { rental_block_minutes: 60, rental_block_price: '80000', booking_duration_mode: 'free' },
+      rate_windows: [],
+    };
+    const accepted = (tx: any, stationId = STATION_ID) =>
+      tx.service_allocations.findFirst.mockResolvedValue({ station_id: stationId, station_terms: terms });
+
+    it('la estación dejó de reservarse (sin vínculo): se mueve y conserva sus condiciones', async () => {
+      const { coordinator, tx } = build({ station: { booking_duration_mode: 'free', booking_product_id: 5 } });
+      tx.service_station_services.findFirst.mockResolvedValue(null);
+      accepted(tx);
+      await expect(coordinator.allocateBooking(tx, moved)).resolves.toMatchObject({ id: 900 });
+      expect(tx.service_allocations.create.mock.calls[0][0].data.station_terms).toEqual(terms);
+    });
+
+    it('la estación pasó de 60 a 45 minutos: la reserva de 60 se valida con el bloque con que se hizo', async () => {
+      const { coordinator, tx } = build({ station: { booking_duration_mode: 'free', rental_block_minutes: 45, booking_product_id: 5 } });
+      accepted(tx);
+      await expect(coordinator.allocateBooking(tx, moved)).resolves.toMatchObject({ id: 900 });
+    });
+
+    it('la estación pasó a duración fija de 90: la reserva de 60 conserva su duración', async () => {
+      const { coordinator, tx } = build({ duration: 90, station: { booking_duration_mode: 'fixed', booking_product_id: 5 } });
+      tx.service_allocations.findFirst.mockResolvedValue({
+        station_id: STATION_ID,
+        station_terms: { ...terms, rules: { ...terms.rules, booking_duration_mode: 'fixed' } },
+      });
+      await expect(coordinator.allocateBooking(tx, moved)).resolves.toMatchObject({ id: 900 });
+    });
+
+    it('la reserva de un servicio manual hecha antes de activar la estación conserva sus condiciones al moverse', async () => {
+      const { coordinator, tx } = build({ station: { booking_duration_mode: 'free', rental_block_minutes: 45, booking_product_id: 99 } });
+      const manual = { ...terms, manual_service: true };
+      tx.service_allocations.findFirst.mockResolvedValue({ station_id: STATION_ID, station_terms: manual });
+      await expect(coordinator.allocateBooking(tx, moved)).resolves.toMatchObject({ id: 900 });
+      expect(tx.service_allocations.create.mock.calls[0][0].data.station_terms).toEqual(manual);
+    });
+
+    describe('reserva nueva de un servicio que no es el propio de la estación', () => {
+      const half = { booking_prepay_mode: 'partial', booking_prepay_percent: '50', cancel_refund_hours: 24, cancel_retention_mode: 'all' };
+      const book = async (station: Record<string, unknown>, input: Record<string, unknown> = {}) => {
+        const { coordinator, tx } = build({ legacyRows: [], station: { booking_duration_mode: 'free', booking_product_id: 99, ...half, ...station } });
+        tx.service_station_rate_windows = { findMany: jest.fn().mockResolvedValue([]) };
+        await coordinator.allocateBooking(tx, { ...baseInput, ...input });
+        return tx.service_allocations.create.mock.calls[0][0].data.station_terms;
+      };
+
+      it('la estación se reserva: guarda el abono y el plazo de hoy, sin tocar el precio del servicio', async () => {
+        const saved = await book({ is_bookable: true }, { endTime: '12:00' });
+        expect(saved).toMatchObject({ product_id: 5, manual_service: true, duration_minutes: 120, rules: { booking_prepay_mode: 'partial', booking_prepay_percent: '50', cancel_refund_hours: 24 } });
+      });
+
+      it('la estación sola, sin servicio, también las guarda', async () => {
+        expect(await book({ is_bookable: true, service_optional: true }, { productId: null })).toMatchObject({ product_id: null, manual_service: true });
+      });
+
+      it('su servicio propio no queda marcado como manual y una estación que no se reserva no guarda nada', async () => {
+        expect(await book({ is_bookable: true, booking_product_id: 5 })).not.toHaveProperty('manual_service');
+        expect(await book({ is_bookable: false, booking_product_id: null })).toBeUndefined();
+      });
+    });
+
+    it('una reserva nueva o de otra estación sigue exigiendo el vínculo (STATION_001)', async () => {
+      const { coordinator, tx } = build();
+      tx.service_station_services.findFirst.mockResolvedValue(null);
+      await expect(coordinator.allocateBooking(tx, moved)).rejects.toMatchObject({ errorCode: 'STATION_001' });
+      accepted(tx, 99);
+      await expect(coordinator.allocateBooking(tx, moved)).rejects.toMatchObject({ errorCode: 'STATION_001' });
     });
   });
 

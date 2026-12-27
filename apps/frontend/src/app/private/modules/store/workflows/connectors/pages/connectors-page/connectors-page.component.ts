@@ -91,6 +91,7 @@ import {
                   @if (fixLink(c); as link) {
                     <a
                       [routerLink]="link.route"
+                      [queryParams]="link.query"
                       class="inline-flex w-fit items-center gap-1 text-sm font-medium text-primary hover:underline"
                     >
                       {{ link.label }}

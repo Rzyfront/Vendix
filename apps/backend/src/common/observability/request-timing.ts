@@ -26,7 +26,28 @@ export class BusySpan {
   }
 }
 
-/** En qué se fue el tiempo de una petición. Solo números: ningún dato de nadie. */
+/**
+ * Forma de una consulta: qué tablas toca y cómo filtra, sin las columnas que
+ * trae y sin ningún valor. Prisma ya manda los valores aparte (`$1`), pero una
+ * consulta escrita a mano podría llevarlos dentro.
+ */
+export function queryShape(sql: string, max = 180): string {
+  const shape = sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/'(?:[^']|'')*'/g, '?')
+    .replace(/"public"\./g, '')
+    .replace(/"/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^SELECT .*? FROM /i, 'SELECT … FROM ')
+    .replace(/^(UPDATE \S+) SET .*? WHERE /i, '$1 SET … WHERE ')
+    .replace(/^(INSERT INTO \S+) .*$/i, '$1 …')
+    .replace(/\$\d+(?:\s*,\s*\$\d+)+/g, '…')
+    .replace(/(?<![\w$])\d+(?:\.\d+)?/g, '?');
+  return shape.length > max ? `${shape.slice(0, max - 1)}…` : shape;
+}
+
+/** En qué se fue el tiempo de una petición: ningún dato de nadie. */
 export class RequestTiming {
   readonly startedAt = performance.now();
   /** Espera por una conexión libre (o por abrirla). */
@@ -35,6 +56,22 @@ export class RequestTiming {
   readonly db = new BusySpan();
   queries = 0;
   newConnections = 0;
+  private slowest?: { ms: number; sql: string };
+
+  /** Se queda con la consulta que más tardó (QUI-1439). */
+  noteQuery(sql: string, ms: number): void {
+    if (!this.slowest || ms > this.slowest.ms) this.slowest = { ms, sql };
+  }
+
+  /** La consulta que más tardó, sin valores. */
+  get slowestQuery(): { ms: number; shape: string } | undefined {
+    return (
+      this.slowest && {
+        ms: Math.round(this.slowest.ms),
+        shape: queryShape(this.slowest.sql),
+      }
+    );
+  }
 }
 
 const storage = new AsyncLocalStorage<RequestTiming>();

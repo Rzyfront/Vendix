@@ -55,7 +55,7 @@ const DEFAULT_GALLERY_FALLBACKS: GalleryItem[] = [
     <section class="gallery-container max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
       <div class="text-center max-w-3xl mx-auto mb-10 sm:mb-14">
         <div class="gallery-badge inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-semibold mb-3">
-          <app-icon name="image" [size]="13" [color]="'var(--crm-primary, #2563eb)'" />
+          <app-icon name="image" [size]="13" [color]="'color-mix(in srgb, var(--crm-primary, #2563eb) var(--dark-ink-share, 100%), var(--color-text-primary))'" />
           <span>Nuestras Instalaciones</span>
         </div>
         <h2 class="text-2xl sm:text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight mb-3">
@@ -106,7 +106,7 @@ const DEFAULT_GALLERY_FALLBACKS: GalleryItem[] = [
     `
       .gallery-badge {
         background: rgba(37, 99, 235, 0.08);
-        color: var(--crm-primary, #2563eb);
+      color: color-mix(in srgb, var(--crm-primary, #2563eb) var(--dark-ink-share, 100%), var(--color-text-primary));
       }
     `,
   ],

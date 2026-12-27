@@ -430,10 +430,7 @@ export class ChatOrderModalComponent implements OnInit {
     });
     effect(() => {
       const id = this.customer()?.id ?? null;
-      untracked(() => {
-        void this.loadCustomerTier(id);
-        void this.loadCustomerPromotions();
-      });
+      untracked(() => void this.loadCustomerTier(id));
     });
     // The form starts over with another customer: what the person did is kept here.
     effect(() => {
@@ -470,18 +467,8 @@ export class ChatOrderModalComponent implements OnInit {
     this.selectedIds.set([...this.initialIds()].slice(0, MAX_ORDER_MESSAGES));
     void this.loadMethods();
     void this.loadShipping();
-    await Promise.all([
-      this.cart.loadPromotions().then(() => this.loadCustomerPromotions()),
-      this.read(),
-    ]);
+    await Promise.all([this.cart.loadPromotions(), this.read()]);
     if (!this.destroyed) this.reprice();
-  }
-
-  /** Promotions the customer already used up are not charged: they leave the total. */
-  private async loadCustomerPromotions(): Promise<void> {
-    if (this.destroyed) return;
-    const changed = await this.cart.loadCustomerPromotions(Number(this.customer()?.id) || null);
-    if (changed && !this.destroyed) this.reprice();
   }
 
   /** Reads the selected messages again keeping what the person changed. */
@@ -1176,7 +1163,6 @@ export class ChatOrderModalComponent implements OnInit {
 
   protected async retryPromotions(): Promise<void> {
     await this.cart.loadPromotions();
-    await this.loadCustomerPromotions();
     if (!this.destroyed) this.reprice();
   }
 

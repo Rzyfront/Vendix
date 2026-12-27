@@ -2,6 +2,7 @@ import {
   QUEUES_WITH_OWN_INCIDENTS,
   canEscalate,
   classifyPlanLimit,
+  isOperationRoute,
   planLimitPeriod,
   positiveInt,
   readMonitorConfig,
@@ -50,12 +51,33 @@ describe('platform-alert-policy (S3: grave = ventas, pagos, DIAN, cargas masivas
     expect(canEscalate('incident')).toBe(false);
   });
 
+  it.each([
+    ['/api/store/payments/pos', true],
+    ['/api/store/orders/:orderId/flow/items/:itemId/cancel', true],
+    ['/api/store/table-sessions/:id/add-items', true],
+    ['/api/store/kitchen-fire/tickets/:id/ready', true],
+    ['/api/store/cash-registers/sessions/active', true],
+    ['/api/store/scheduled-orders/:id/send-to-kitchen', true],
+    ['/api/store/payment-center/payments/:ref/validate', true],
+    ['/api/store/payment-center/payments/:ref/ai/reanalyze', false],
+    ['/api/store/payment-center/payments/:ref/receipt', false],
+    ['/api/ecommerce/checkout', false],
+    ['/api/store/orders/purchase-orders/:id', false],
+    ['/api/store/orders/bulk/invoice', false],
+    ['/api/store/cash-registers/sessions/:id/ai-summary', false],
+    ['/api/store/kds/voice', false],
+    ['/api/store/analytics/sales/trends', false],
+  ])('%s es acción de la operación: %s (QUI-1439)', (route, expected) => {
+    expect(isOperationRoute(route)).toBe(expected);
+  });
+
   it('config: valores por defecto, MONITOR_ENABLED=false apaga, basura cae al defecto', () => {
     const env: Record<string, string> = {};
     const read = () => readMonitorConfig({ get: <T>(k: string) => env[k] as T });
     expect(read()).toMatchObject({
       enabled: true,
       slowRequestMs: 10_000,
+      slowOperationMs: 3_000,
       resolveAfterMinutes: 30,
       escalateAfter: 20,
       jobActiveStallMinutes: 15,

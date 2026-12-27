@@ -35,7 +35,7 @@
 .kds-detail-nota {
   min-width: 0;
   border: 1px solid #fcd34d;
-  background-color: #fffbeb;
+  background-color: var(--dark-tint-warning, #fffbeb);
   border-radius: 8px;
   padding: 0.625rem 0.75rem;
 
@@ -49,7 +49,7 @@
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: #92400e;
+  color: var(--dark-ink-warning, #92400e);
   font-weight: 700;
 }
 
@@ -57,7 +57,7 @@
   font-size: 15px;
   font-weight: 650;
   line-height: 1.45;
-  color: #78350f;
+  color: var(--dark-ink-warning, #78350f);
   word-break: break-word;
 
   @media (min-width: 640px) {
@@ -68,7 +68,7 @@
 .kds-detail-nota-empty {
   font-size: 13px;
   font-style: italic;
-  color: #78716c;
+  color: var(--dark-ink-soft, #78716c);
 }
 
 // R48 — la estación puede entregar esta línea ya.

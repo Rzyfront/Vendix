@@ -51,8 +51,23 @@
       </a>
     </app-alert-banner>
   }
+  @if (bookingStations().length) {
+    <!-- QUI-1413: el servicio lo mantiene su estación; aquí solo se consulta. -->
+    <app-alert-banner variant="info" icon="lock" [heading]="'Servicio de la estación «' + bookingStationNames() + '»'">
+      Su nombre, precio, impuesto, foto y duración se actualizan solos cuando cambias la estación.
+      <a
+        bannerActions
+        routerLink="/admin/services/stations"
+        [queryParams]="{ estacion: bookingStations()[0].id }"
+        class="mt-2 inline-flex min-h-[44px] items-center gap-1 text-sm font-semibold text-primary-600 hover:underline"
+      >
+        Editar la estación
+      </a>
+    </app-alert-banner>
+  }
   <form
     [formGroup]="productForm"
+    [attr.inert]="bookingStations().length ? '' : null"
     class="space-y-4 md:space-y-6"
     (submit)="preventNativeFormSubmit($event)"
     (keydown.enter)="preventImplicitEnterSubmit($event)"
@@ -2164,12 +2179,12 @@
                   "
                 >
                   @if (templateSelectorOptions().length === 0) {
-                    <div class="p-3.5 rounded-xl border border-amber-300/80 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-700/60 text-amber-900 dark:text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="p-3.5 rounded-xl border border-amber-300/80 bg-amber-50 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div class="flex items-start gap-2.5">
-                        <app-icon name="info" [size]="18" class="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5"></app-icon>
+                        <app-icon name="info" [size]="18" class="text-amber-600 shrink-0 mt-0.5"></app-icon>
                         <div>
                           <p class="font-bold text-xs">No hay plantillas de consulta registradas</p>
-                          <p class="text-[11px] text-amber-700 dark:text-amber-300/90 mt-0.5">
+                          <p class="text-[11px] text-amber-700 mt-0.5">
                             Crea una plantilla base automáticamente o diseña una personalizada con tus propios campos.
                           </p>
                         </div>

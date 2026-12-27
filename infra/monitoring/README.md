@@ -20,6 +20,7 @@ Se configuran en el secreto del backend (Secrets Manager, `vendix/production/...
 | `MONITOR_ENV_LABEL` | `NODE_ENV` | Etiqueta del entorno en cada mensaje (`producción`, `staging`). |
 | `MONITOR_ENABLED` | `true` | `false` apaga el bot por completo. |
 | `MONITOR_SLOW_REQUEST_MS` | `10000` | Umbral de respuesta lenta (alerta informativa). |
+| `MONITOR_SLOW_OPERATION_MS` | `3000` | Umbral más estricto para vender, cobrar, cancelar, cocina, mesas y caja. El aviso trae la consulta que más tardó, sin valores. |
 | `MONITOR_SLOW_REQUEST_IGNORE` | — | Fragmentos de ruta, separados por coma, que no cuentan como lentos (exportes, reportes pesados). |
 | `MONITOR_RESOLVE_AFTER_MINUTES` | `30` | Minutos sin repetirse para cerrar sola una alerta (y avisar la resolución). |
 | `MONITOR_ESCALATE_AFTER` | `20` | Repeticiones de una falla leve en el mismo episodio para subirla a grave. |

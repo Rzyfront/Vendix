@@ -61,6 +61,9 @@ const MAX_CANDIDATE_PAYMENTS = 10;
             <div>
               <span class="block text-[10px] uppercase font-bold tracking-wider text-text-secondary">Pagador</span>
               <span class="text-sm text-text-primary break-words">{{ n.payer_name || 'Sin dato' }}</span>
+              @if (n.payer_bank) {
+                <span class="block text-xs text-text-secondary break-words">Pagó desde {{ n.payer_bank }}</span>
+              }
             </div>
             <div>
               <span class="block text-[10px] uppercase font-bold tracking-wider text-text-secondary">Cuenta</span>

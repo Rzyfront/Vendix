@@ -506,6 +506,14 @@
     box-shadow: 0 2px 8px rgba(var(--color-primary-rgb, 126, 215, 165), 0.25);
   }
 
+  /* En oscuro conserva su relleno: el rótulo es oscuro y sobre el vidrio no se leía. */
+  .submenu-item a.active:hover {
+    background-color: var(
+      --dark-active-fill,
+      rgba(var(--color-surface-rgb, 255, 255, 255), calc(var(--glass-fill-chip) - 0.14))
+    );
+  }
+
   // Last submenu item cover must match glass bg
   .submenu-item:last-child::after {
     background-color: transparent;
@@ -598,7 +606,7 @@
   }
 
   .sidebar-mobile-close:hover {
-    background-color: var(--color-accent);
+    background-color: var(--dark-paper-soft, var(--color-accent));
     color: var(--color-text-primary);
   }
 

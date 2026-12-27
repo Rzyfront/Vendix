@@ -15,6 +15,7 @@ import {
   PAYMENT_MAILBOX_PREFIX,
   ResolvedAssistantSettings,
   SUPPORTED_BANKS,
+  signerPending,
 } from '../payment-validation.types';
 import { UpdateAssistantSettingsDto } from '../dto/assistant-settings.dto';
 import { lastDigits } from './payment-matching.service';
@@ -90,8 +91,10 @@ export class PaymentAssistantSettingsService {
   }
 
   async get() {
-    const row = await this.loadRow(this.getStoreId());
+    const storeId = this.getStoreId();
+    const row = await this.loadRow(storeId);
     const s = this.resolve(row);
+    const usable = await this.usableAccountIds(storeId, s.destination_bank_account_ids);
     return {
       exists: s.exists,
       enabled: s.enabled,
@@ -112,6 +115,8 @@ export class PaymentAssistantSettingsService {
         name: d.bank_account.name,
         bank_name: d.bank_account.bank_name,
         last4: lastDigits(d.bank_account.account_number),
+        // Se cerró o la tienda ya no la usa: sigue elegida hasta que la quiten.
+        available: usable.has(d.bank_account_id),
       })),
       mailbox: {
         // Sin recepción en el entorno la dirección guardada no recibe nada: no se entrega.
@@ -121,7 +126,12 @@ export class PaymentAssistantSettingsService {
             : null,
         rotated_at: toIso(row?.mailbox_rotated_at),
       },
-      supported_banks: SUPPORTED_BANKS.map((b) => ({ key: b.key, name: b.name, status: b.status })),
+      supported_banks: SUPPORTED_BANKS.map((b) => ({
+        key: b.key,
+        name: b.name,
+        status: b.status,
+        ...(signerPending(b) ? { review_only: true } : {}),
+      })),
       // QUI-1197 F4 (H13): la IA es opcional y viene apagada; el saldo se consulta aparte (`assistant/ai-usage`).
       ai: { available: true, enabled: s.ai_enabled },
       mode_options: [
@@ -160,11 +170,11 @@ export class PaymentAssistantSettingsService {
     // QUI-1197 F4 (H13): `ai_enabled` ya se acepta; PAYVAL_AI_UNAVAILABLE queda definido pero sin uso.
   }
 
-  /** Cuentas activas y visibles para la tienda: propias, de la organización o asignadas. */
-  private async assertBankAccounts(storeId: number, ids: number[]): Promise<void> {
-    if (!ids.length) return;
+  /** De esas cuentas, las activas y visibles para la tienda: propias, de la organización o asignadas. */
+  private async usableAccountIds(storeId: number, ids: number[]): Promise<Set<number>> {
+    if (!ids.length) return new Set();
     const organizationId = RequestContextService.getOrganizationId();
-    const visible = await this.prisma.bank_accounts.findMany({
+    const visible: Array<{ id: number }> = await this.prisma.bank_accounts.findMany({
       where: {
         id: { in: ids },
         status: 'active',
@@ -178,7 +188,11 @@ export class PaymentAssistantSettingsService {
       },
       select: { id: true },
     });
-    if (visible.length !== ids.length) {
+    return new Set(visible.map((account) => account.id));
+  }
+
+  private async assertBankAccounts(storeId: number, ids: number[]): Promise<void> {
+    if ((await this.usableAccountIds(storeId, ids)).size !== ids.length) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_BANK_ACCOUNT_INVALID);
     }
   }
@@ -188,6 +202,15 @@ export class PaymentAssistantSettingsService {
     const link = emailReceptionLink(this.config);
     if (!link) throw new VendixHttpException(ErrorCodes.PAYVAL_MAILBOX_UNAVAILABLE);
     return link.domain;
+  }
+
+  /** Se corrigió la conexión (QUI-1447): lo que llegó antes ya no la prueba y el reenvío queda por confirmar. */
+  private correctedGuide(guide: unknown, at: Date) {
+    return {
+      ...(guide && typeof guide === 'object' && !Array.isArray(guide) ? guide : {}),
+      forwarding_for: null,
+      changed_at: at.toISOString(),
+    };
   }
 
   private newLocalPart(): string {
@@ -236,6 +259,19 @@ export class PaymentAssistantSettingsService {
     if (dto.ai_enabled !== undefined) data.ai_enabled = dto.ai_enabled;
     if (data.authorized_forwarder_email) {
       data.authorized_forwarder_email = String(data.authorized_forwarder_email).trim().toLowerCase();
+    }
+    const previousForwarder = before.authorized_forwarder_email?.toLowerCase();
+    if (
+      previousForwarder &&
+      data.authorized_forwarder_email !== undefined &&
+      (data.authorized_forwarder_email || null) !== previousForwarder
+    ) {
+      // Lo que llegó por el correo anterior no prueba el nuevo (QUI-1447): se
+      // vence su código de Gmail y el reenvío queda por confirmar.
+      data.gmail_code_encrypted = null;
+      data.gmail_code_received_at = null;
+      data.gmail_code_expires_at = null;
+      data.connection_guide = this.correctedGuide(current?.connection_guide, new Date());
     }
 
     let mailboxGenerated = false;
@@ -317,6 +353,7 @@ export class PaymentAssistantSettingsService {
         gmail_code_encrypted: null,
         gmail_code_received_at: null,
         gmail_code_expires_at: null,
+        connection_guide: this.correctedGuide(current.connection_guide, rotatedAt),
         updated_by_user_id: RequestContextService.getUserId() ?? null,
       },
     });

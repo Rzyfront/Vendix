@@ -420,6 +420,16 @@ describe('Vendix Print — entrega, confirmación y reconexión', () => {
       expect(row().error_code).toBe('stale');
     });
 
+    it('la hoja que se llevó el navegador se borra al día siguiente', async () => {
+      await send();
+      await store(() => t.jobs.takeForBrowser(row().id, 'a'));
+      await job().purge();
+      expect(row().content_html).not.toBeNull();
+      later(25 * 60 * MIN);
+      await job().purge();
+      expect(row()).toMatchObject({ status: 'cancelled', content_html: null });
+    });
+
     it('borra el documento sin resolver a los 7 días y lo terminado a los 30', async () => {
       await send();
       const [claimed] = await claim();

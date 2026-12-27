@@ -1,3 +1,4 @@
+import { linePackStockUnits } from '../products/services/packaging.util';
 import { resolvePriceUnits } from '../products/services/price-unit.util';
 import {
   applyGrossDiscountRetax,
@@ -32,41 +33,6 @@ export function lineMultiplier(item: any): number {
   return Number(item.weight || 0) > 0
     ? 1
     : resolvePriceUnits(Number(item.quantity || 1), item.price_unit_quantity);
-}
-
-/**
- * Multiplicador con el que se cobra la línea: el peso, o la cantidad entre la
- * escala del precio. Va para cotizar promociones sobre `final_unit_price`;
- * `lineMultiplier` (1 en una pesada) va para `tax_amount_item`, que en una
- * línea por peso ya es el impuesto de toda la pesada.
- */
-export function promotionPriceUnits(item: any): number {
-  const weight = Number(item.weight || 0);
-  return weight > 0
-    ? Math.round(weight * 1000) / 1000
-    : resolvePriceUnits(Number(item.quantity || 0), item.price_unit_quantity);
-}
-
-/**
- * QUI-1404 — precio con el que una línea de la orden entra al motor de
- * promociones: el que ve el cliente, CON impuesto y adiciones. Con el precio
- * sin IVA el porcentaje no alcanzaba al impuesto y se cobraba más de lo que
- * mostraba la pantalla.
- */
-export function promotionLinePricing(item: any): {
-  unit_price: number;
-  price_units: number;
-} {
-  const price_units = promotionPriceUnits(item);
-  const snapshotGross = Number(item.final_unit_price || 0);
-  if (snapshotGross > 0) return { unit_price: snapshotGross, price_units };
-  const rows = Array.isArray(item.order_item_taxes) ? item.order_item_taxes : [];
-  const gross =
-    Number(item.total_price || 0) + resolvePreDiscountLineTax(item, rows);
-  return {
-    unit_price: price_units > 0 ? roundMoney(gross / price_units) : 0,
-    price_units,
-  };
 }
 
 /**
@@ -106,7 +72,9 @@ export function resolvePreDiscountLineTax(item: any, rows: any[]): number {
 
 /**
  * Línea persistida → ítem del motor de promociones. El precio que se cotiza
- * es el BRUTO pre-descuento por unidad de precio (`promotionLinePricing`). `null` para ítems
+ * es el BRUTO pre-descuento por unidad de precio: `final_unit_price` (el
+ * mismo dato que manda el POS directo) y, si la línea no lo tiene, base +
+ * impuesto pre-descuento entre sus unidades de precio. `null` para ítems
  * custom sin producto (el motor no los cotiza).
  */
 export function persistedLineToPromotionQuoteItem(
@@ -115,18 +83,33 @@ export function persistedLineToPromotionQuoteItem(
   categoryIdsByProduct?: ReadonlyMap<number, number[]>,
 ): PromotionQuoteItemInput | null {
   if (!item?.product_id) return null;
+  const rows = Array.isArray(item.order_item_taxes)
+    ? item.order_item_taxes
+    : [];
+  const snapshotGross = Number(item.final_unit_price || 0);
+  const weight = Number(item.weight || 0);
+  const multiplier = weight > 0 ? weight : lineMultiplier(item);
+  const unitGross =
+    snapshotGross > 0
+      ? snapshotGross
+      : multiplier > 0
+        ? roundMoney(
+            (Number(item.total_price || 0) +
+              resolvePreDiscountLineTax(item, rows)) /
+              multiplier,
+          )
+        : 0;
   return {
     line_id: lineId,
     product_id: Number(item.product_id),
     variant_id: item.product_variant_id ?? null,
     category_id: null,
     category_ids: categoryIdsByProduct?.get(Number(item.product_id)) ?? null,
-    ...promotionLinePricing(item),
+    unit_price: unitGross,
     quantity: Number(item.quantity || 0),
     applied_price_tier_id: item.applied_price_tier_id ?? null,
-    // Línea de PESO: `stock_units_consumed` es la pesada, no paquetes.
-    stock_units_consumed:
-      Number(item.weight || 0) > 0 ? null : (item.stock_units_consumed ?? null),
+    stock_units_consumed: linePackStockUnits(item),
+    ...(weight > 0 ? { weight } : {}),
   };
 }
 

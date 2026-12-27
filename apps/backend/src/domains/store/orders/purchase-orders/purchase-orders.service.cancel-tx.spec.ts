@@ -183,6 +183,7 @@ describe('PurchaseOrdersService.create · con { tx }', () => {
       findMany: jest.fn(async (_args: any) => [] as { order_number: string }[]),
       create: jest.fn(async (_args: any) => created),
     },
+    store_settings: { findFirst: jest.fn(async () => null) },
     purchase_order_payments: forbidden('purchase_order_payments'),
     purchase_order_payment_schedules: forbidden('purchase_order_payment_schedules'),
     audit_logs: { create: jest.fn(async (_args: any) => ({ id: 1 })) },

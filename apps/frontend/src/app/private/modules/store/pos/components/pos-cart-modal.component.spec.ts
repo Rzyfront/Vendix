@@ -1,13 +1,12 @@
 import { signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 
 import { PosCartModalComponent } from './pos-cart-modal.component';
 import { PosCartService } from '../services/pos-cart.service';
 import { PosSaleUnitService } from '../services/pos-sale-unit.service';
 import { PosPreCuentaPrintService } from '../services/pos-pre-cuenta-print.service';
-import { PosApiService } from '../services/pos-api.service';
 import { PosScaleService } from '../services/pos-scale.service';
 import { PriceTierCacheService } from '../../price-tiers';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -81,7 +80,6 @@ describe('PosCartModalComponent · editar precio (QUI-1158 pulido)', () => {
         { provide: PriceTierCacheService, useValue: loose({}) },
         { provide: PosSaleUnitService, useValue: loose({}) },
         { provide: PosPreCuentaPrintService, useValue: loose({}) },
-        { provide: PosApiService, useValue: loose({}) },
         { provide: PosScaleService, useValue: loose({}) },
       ],
     });
@@ -145,18 +143,20 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
   let toastError: jasmine.Spy;
   let toastWarning: jasmine.Spy;
   let state: { items: unknown[]; linkedOrderId: number | null };
-  let validateDiscountCode: jasmine.Spy;
+  let coupon: Subject<unknown>;
+  let couponBlocked: boolean;
 
   beforeEach(() => {
-    validateDiscountCode = jasmine.createSpy('validateDiscountCode');
     state = { items: [{ id: 'l1', itemType: 'custom', product: {} }], linkedOrderId: null };
+    coupon = new Subject<unknown>();
+    couponBlocked = false;
     printTicket = jasmine.createSpy('printTicket').and.resolveTo();
     toastError = jasmine.createSpy('error');
     toastWarning = jasmine.createSpy('warning');
     TestBed.configureTestingModule({
       imports: [PosCartModalComponent],
       providers: [
-        { provide: PosCartService, useValue: loose({ getCurrentState: () => state, validateDiscountCode }) },
+        { provide: PosCartService, useValue: loose({ getCurrentState: () => state, applyCode: () => coupon, couponBlocksCharge: () => couponBlocked }) },
         { provide: ToastService, useValue: loose({ error: toastError, warning: toastWarning }) },
         { provide: DialogService, useValue: loose({}) },
         {
@@ -183,11 +183,33 @@ describe('PosCartModalComponent · Imprimir ticket (QUI-1324)', () => {
     expect(component.ticketPrinting()).toBeFalse();
   });
 
-  it('el cupón se valida con el carrito, sobre la compra que usará el cobro', () => {
-    validateDiscountCode.and.returnValue(of(null));
+  it('QUI-1435: con el cupón sin recalcular no imprime el descuento viejo', async () => {
+    couponBlocked = true;
+    await component.printTicket();
+    expect(printTicket).not.toHaveBeenCalled();
+    expect(component.ticketPrinting()).toBeFalse();
+  });
+
+  it('V13: un código que no sirve libera la ventana y deja corregirlo', () => {
+    component.openCouponModal();
+    component.couponCode.set('viejo');
+    component.applyCoupon();
+    expect(component.couponLoading()).toBeTrue();
+    coupon.error(new Error('Este cupón ha expirado'));
+    expect(component.couponLoading()).toBeFalse();
+    expect(component.isCouponModalOpen()).toBeTrue();
+    expect(component.couponCode()).toBe('viejo');
+    expect(toastError).toHaveBeenCalledOnceWith('Este cupón ha expirado');
+  });
+
+  it('V13: cerrar mientras valida suelta la ventana y cancela el código', () => {
+    component.openCouponModal();
     component.couponCode.set('diez');
     component.applyCoupon();
-    expect(validateDiscountCode).toHaveBeenCalledOnceWith('DIEZ');
+    component.closeCouponModal();
+    expect(component.couponLoading()).toBeFalse();
+    expect(component.isCouponModalOpen()).toBeFalse();
+    expect(coupon.observed).toBeFalse();
   });
 
   it('carrito vacío: avisa y no imprime', async () => {

@@ -57,6 +57,7 @@ import {
   PriceResolverService,
   servicePricingFieldsOf,
 } from '../../products/services/price-resolver.service';
+import { linePackStockUnits } from '../../products/services/packaging.util';
 import { resolveTierSnapshotsForItems } from '../../products/services/tier-snapshot.util';
 import { TaxFiscalType } from '../../taxes/dto';
 import { OrderItemChangesDto } from './dto/order-item-changes.dto';
@@ -78,7 +79,6 @@ import { hasOpenServiceSession } from '../utils/open-service-session.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
-import { promotionPriceUnits } from '../../promotions/open-order-promotion.util';
 
 type Client = Prisma.TransactionClient | StorePrismaService;
 
@@ -1972,17 +1972,24 @@ export class OrderItemChangesService {
           product_id: r.line.product_id as number | null,
           variant_id: r.line.product_variant_id ?? null,
           unit_price: Number(r.line.final_unit_price ?? r.line.unit_price ?? 0),
-          price_units: promotionPriceUnits({ ...r.line, quantity: r.quantity }) as number | null,
           quantity: r.quantity,
           tier: r.line.applied_price_tier_id ?? null,
+          pack_units: linePackStockUnits({
+            ...r.line,
+            quantity: r.quantity,
+            stock_units_consumed:
+              r.update?.new_stock_units ?? r.line.stock_units_consumed,
+          }),
+          weight: r.line.weight == null ? null : Number(r.line.weight),
         })),
         ...adds.map((a) => ({
           product_id: a.product.id as number | null,
           variant_id: a.variant?.id ?? null,
           unit_price: a.resolution.finalUnitPrice,
-          price_units: null,
           quantity: a.quantity,
           tier: null,
+          pack_units: null,
+          weight: null,
         })),
       ]
         // `index` = posición en `plannedLines` (antes del filtro): el reparto
@@ -2035,10 +2042,10 @@ export class OrderItemChangesService {
             category_id: null,
             category_ids: categoriesOf(it.product_id),
             unit_price: it.unit_price,
-            price_units: it.price_units,
             quantity: Number(it.quantity || 0),
             applied_price_tier_id: it.tier,
-            stock_units_consumed: null,
+            stock_units_consumed: it.pack_units,
+            weight: it.weight,
           })),
         } as any);
         promotionDiscount = Number(quote?.total_discount ?? 0);
@@ -2095,7 +2102,8 @@ export class OrderItemChangesService {
             product_id: it.product_id as number,
             category_id: null,
             category_ids: categoriesOf(it.product_id),
-            line_total: roundMoney2(it.unit_price * Number(it.quantity || 0)),
+            // Lo que vale la línea: en peso, medida o caja no es precio × cantidad.
+            line_total: this.ordersService.grossOfPlannedLines([plannedLines[it.index]]),
           })),
           store_id: storeId,
         } as any;

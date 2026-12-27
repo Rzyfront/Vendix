@@ -177,12 +177,14 @@ describe('PaymentsService — promoción sobre el precio con IVA (QUI-1404)', ()
       tx,
       {
         store_id: 1, order_id: 41, currency: 'COP', requires_payment: true, delivery_type: 'direct_delivery',
+        // Lo que muestra la pantalla: si no fuera lo que se registra, no se cobraría.
+        expected_total: 53550,
         items: [{ product_id: 1, product_name: 'Queso', quantity: 1, weight: 2.5, unit_price: 20000 }],
       },
       { id: 1, roles: ['super_admin'] },
     );
 
-    expect((quote.mock.calls[0][0] as any).items[0]).toMatchObject({ unit_price: 23800, price_units: 2.5 });
+    expect((quote.mock.calls[0][0] as any).items[0]).toMatchObject({ unit_price: 23800, weight: 2.5 });
     // 10 % de $59.500.
     expect(tx.orders.update.mock.calls[0][0].data).toMatchObject({
       discount_amount: 5000, tax_amount: 8550, grand_total: 53550,

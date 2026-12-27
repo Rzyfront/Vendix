@@ -32,7 +32,10 @@ import {
   findInheritableCertificate,
   type InheritableCertificate,
 } from './certificates/inheritance.util';
-import { isPlatformNit } from './platform-nit.util';
+import {
+  findStoreWithSameNit,
+  sameNitExplanation,
+} from './same-organization-nit.util';
 import { buildDianIdentityDocumentS3Key } from './certificates/certificate-s3-key.util';
 import {
   DIAN_IDENTITY_DOCUMENT_LABELS,
@@ -134,29 +137,12 @@ export class DianConfigService {
     store_id: number,
     nit: string | null | undefined,
   ): Promise<void> {
-    const digits = this.onlyDigits(nit);
-    if (!digits) return;
-    const rows = await this.prisma.withoutScope().dian_configurations.findMany({
-      where: {
-        organization_id,
-        store_id: { not: null },
-        NOT: { store_id },
-      },
-      select: { nit: true, store_id: true },
-    });
-    const clash = rows.find((r) => this.onlyDigits(r.nit) === digits);
+    const clash = await findStoreWithSameNit(this.prisma, organization_id, store_id, nit);
     if (!clash) return;
-    if (await isPlatformNit(this.prisma, digits)) return;
-    const store = await this.prisma.withoutScope().stores.findUnique({
-      where: { id: Number(clash.store_id) },
-      select: { name: true },
-    });
     throw new VendixHttpException(
       ErrorCodes.FISCAL_NIT_DUPLICATE,
-      `El NIT ${digits} ya está configurado en ${
-        store?.name ? `la tienda «${store.name}»` : 'otra tienda de tu organización'
-      }. Para manejar varias tiendas con un NIT, usa el modo fiscal de la organización.`,
-      { nit: digits, store_name: store?.name ?? null },
+      sameNitExplanation(clash.store_name),
+      { nit: this.onlyDigits(nit), store_name: clash.store_name },
     );
   }
 
@@ -1198,11 +1184,16 @@ export class DianConfigService {
           )[0]
       : null;
 
-    const checks = [
-      ...report.checks,
-      resolution_check,
-      ...(range_warning ? [range_warning] : []),
-    ];
+    // The DIAN authorizes no numbering for payroll (same rule as the emission
+    // gate, `resolveOwnSoftwareConfig`): asking for one would block it forever.
+    const checks =
+      config.configuration_type === 'payroll'
+        ? report.checks
+        : [
+            ...report.checks,
+            resolution_check,
+            ...(range_warning ? [range_warning] : []),
+          ];
     const unsatisfied = checks.filter((c) => !c.satisfied);
     const missing = unsatisfied.filter(isBlockingCheck).map((c) => c.key);
     const warnings = unsatisfied.filter((c) => !isBlockingCheck(c));

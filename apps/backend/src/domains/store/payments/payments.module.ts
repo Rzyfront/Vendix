@@ -9,6 +9,8 @@ import { StorePaymentMethodsController } from './controllers/store-payment-metho
 import { OrganizationPaymentPoliciesController } from './controllers/organization-payment-policies.controller';
 import { WompiController } from './controllers/wompi.controller';
 import { BankAccountsController } from './controllers/bank-accounts.controller';
+import { PaymentConnectorsController } from './connectors/payment-connectors.controller';
+import { PaymentConnectorsService } from './connectors/payment-connectors.service';
 import { PaymentsService } from './payments.service';
 import { ResponseModule } from '@common/responses/response.module';
 import { PrismaModule } from '../../../prisma/prisma.module';
@@ -130,6 +132,7 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     StorePaymentMethodsController,
     OrganizationPaymentPoliciesController,
     WompiController,
+    PaymentConnectorsController,
   ],
   providers: [
     PaymentsService,
@@ -148,6 +151,7 @@ import { createPaymentMethodListTools } from '../../../ai-engine/tools/domains/s
     InventoryTransactionsService,
     SystemPaymentMethodsService,
     StorePaymentMethodsService,
+    PaymentConnectorsService,
     OrganizationPaymentPoliciesService,
     BankAccountsService,
     PaymentEncryptionService,

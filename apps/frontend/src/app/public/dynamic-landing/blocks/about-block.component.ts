@@ -22,7 +22,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
         <!-- Story Column -->
         <div class="lg:col-span-7">
           <div class="about-badge inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full text-xs font-semibold mb-4">
-            <app-icon name="building" [size]="13" [color]="'var(--crm-primary, #2563eb)'" />
+            <app-icon name="building" [size]="13" [color]="'color-mix(in srgb, var(--crm-primary, #2563eb) var(--dark-ink-share, 100%), var(--color-text-primary))'" />
             <span>Nuestra Historia</span>
           </div>
 
@@ -44,7 +44,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
 
             <div class="flex items-center gap-3 mb-6">
               <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center text-primary">
-                <app-icon name="shield-check" [size]="20" [color]="'var(--crm-primary, #2563eb)'" />
+                <app-icon name="shield-check" [size]="20" [color]="'color-mix(in srgb, var(--crm-primary, #2563eb) var(--dark-ink-share, 100%), var(--color-text-primary))'" />
               </div>
               <div>
                 <h3 class="font-bold text-slate-900 text-base">Comercio Legal y Certificado</h3>
@@ -55,7 +55,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
             <div class="space-y-4 pt-2 border-t border-slate-100">
               <div class="flex items-start gap-3">
                 <div class="p-1 rounded-full bg-emerald-100 text-emerald-600 mt-0.5">
-                  <app-icon name="check" [size]="12" color="#059669" />
+                  <app-icon name="check" [size]="12" color="color-mix(in srgb, #059669 var(--dark-ink-share, 100%), var(--color-text-primary))" />
                 </div>
                 <div class="text-sm text-slate-700">
                   <strong class="font-semibold text-slate-900 block">Facturación & Garantía</strong>
@@ -65,7 +65,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
 
               <div class="flex items-start gap-3">
                 <div class="p-1 rounded-full bg-blue-100 text-blue-600 mt-0.5">
-                  <app-icon name="check" [size]="12" color="#2563eb" />
+                  <app-icon name="check" [size]="12" color="color-mix(in srgb, #2563eb var(--dark-ink-share, 100%), var(--color-text-primary))" />
                 </div>
                 <div class="text-sm text-slate-700">
                   <strong class="font-semibold text-slate-900 block">Atención Personalizada</strong>
@@ -75,7 +75,7 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
 
               <div class="flex items-start gap-3">
                 <div class="p-1 rounded-full bg-amber-100 text-amber-600 mt-0.5">
-                  <app-icon name="check" [size]="12" color="#d97706" />
+                  <app-icon name="check" [size]="12" color="color-mix(in srgb, #d97706 var(--dark-ink-share, 100%), var(--color-text-primary))" />
                 </div>
                 <div class="text-sm text-slate-700">
                   <strong class="font-semibold text-slate-900 block">Compra Segura</strong>
@@ -92,10 +92,10 @@ import { IconComponent } from '../../../shared/components/icon/icon.component';
     `
       .about-badge {
         background: rgba(37, 99, 235, 0.08);
-        color: var(--crm-primary, #2563eb);
+      color: color-mix(in srgb, var(--crm-primary, #2563eb) var(--dark-ink-share, 100%), var(--color-text-primary));
       }
       .about-card {
-        background: #ffffff;
+        background: var(--dark-paper, #ffffff);
       }
     `,
   ],

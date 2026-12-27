@@ -105,14 +105,14 @@ import { markdownToHtml } from '../../../../../../../shared/utils/markdown.util'
 
     .category-badge {
       background: rgba(59, 130, 246, 0.1);
-      color: #3b82f6;
+      color: var(--dark-ink-info, #3b82f6);
     }
 
-    .type-tutorial { background: rgba(16, 185, 129, 0.1); color: #059669; }
-    .type-faq { background: rgba(245, 158, 11, 0.1); color: #d97706; }
-    .type-guide { background: rgba(59, 130, 246, 0.1); color: #2563eb; }
-    .type-announcement { background: rgba(239, 68, 68, 0.1); color: #dc2626; }
-    .type-release_note { background: rgba(107, 114, 128, 0.1); color: #4b5563; }
+    .type-tutorial { background: rgba(16, 185, 129, 0.1); color: var(--dark-ink-success, #059669); }
+    .type-faq { background: rgba(245, 158, 11, 0.1); color: var(--dark-ink-warning, #d97706); }
+    .type-guide { background: rgba(59, 130, 246, 0.1); color: var(--dark-ink-info, #2563eb); }
+    .type-announcement { background: rgba(239, 68, 68, 0.1); color: var(--dark-ink-error, #dc2626); }
+    .type-release_note { background: rgba(107, 114, 128, 0.1); color: var(--dark-ink-soft, #4b5563); }
 
     .featured-badge {
       display: inline-flex;

@@ -3,11 +3,13 @@ import {
   computed,
   DestroyRef,
   effect,
+  ElementRef,
   inject,
   input,
   OnInit,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
@@ -27,6 +29,8 @@ import { ToggleComponent } from '../../toggle/toggle.component';
 import { TooltipComponent } from '../../tooltip/tooltip.component';
 import { AlertBannerComponent } from '../../alert-banner/alert-banner.component';
 import { IconComponent } from '../../icon/icon.component';
+import { SameNitNoticeComponent } from '../../same-nit-notice/same-nit-notice.component';
+import type { SameNitContext } from '../../same-nit-notice/same-nit.model';
 import { computeNitDv, nitDvValidator } from '../../../utils/nit.util';
 import {
   CountryService,
@@ -214,6 +218,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
     TooltipComponent,
     AlertBannerComponent,
     IconComponent,
+    SameNitNoticeComponent,
   ],
   template: `
     <form [formGroup]="form" class="space-y-4">
@@ -254,6 +259,7 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
         ></app-selector>
         <div [ngClass]="requiresDv() ? '' : 'md:col-span-2'">
           <app-input
+            #nitInput
             [label]="documentNumberLabel()"
             formControlName="nit"
             [required]="true"
@@ -278,6 +284,13 @@ function normalizeResponsibilityList(codes: readonly string[]): string[] {
           El dígito de verificación no coincide con el NIT.
         </p>
       }
+
+      <!-- QUI-1451: aquí, junto al NIT, para avisar antes de llenar el resto. -->
+      <app-same-nit-notice
+        [nit]="currentNit()"
+        [context]="sameNitContext()"
+        (correct)="focusNit()"
+      ></app-same-nit-notice>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <app-selector
@@ -891,6 +904,9 @@ export class LegalDataFormComponent implements OnInit {
    */
   readonly requireMunicipalityCode = input<boolean>(true);
 
+  /** Dónde revisar si otra tienda ya usa el NIT; `null` = no se revisa. */
+  readonly sameNitContext = input<SameNitContext | null>(null);
+
   readonly valueChange = output<LegalDataValue>();
   readonly validityChange = output<boolean>();
 
@@ -901,6 +917,10 @@ export class LegalDataFormComponent implements OnInit {
   // ── State ─────────────────────────────────────────────────
   readonly valid = signal(false);
   readonly dvHint = signal<string>('');
+
+  private readonly nitInput = viewChild('nitInput', { read: ElementRef });
+  /** Espejo del NIT (el control no es una señal); lo escribe `emitCurrent`. */
+  readonly currentNit = signal('');
 
   /** Mirrors of form controls that drive reactive template branches. */
   private readonly selectedNitType = signal<NitType>('NIT');
@@ -1458,6 +1478,14 @@ export class LegalDataFormComponent implements OnInit {
   }
 
   // ── Template helpers ──────────────────────────────────────
+  /** «Esta tienda tiene otro NIT»: vuelve al campo, con el número seleccionado. */
+  focusNit(): void {
+    const host: HTMLElement | undefined = this.nitInput()?.nativeElement;
+    const field = host?.querySelector('input');
+    field?.focus();
+    field?.select();
+  }
+
   onNitChange(nit: string): void {
     if (this.selectedNitType() !== 'NIT') {
       this.dvHint.set('');
@@ -1696,6 +1724,7 @@ export class LegalDataFormComponent implements OnInit {
   }
 
   private emitCurrent(): void {
+    this.currentNit.set(this.form.controls.nit.value);
     const isValid = this.form.valid;
     this.valid.set(isValid);
     this.validityChange.emit(isValid);

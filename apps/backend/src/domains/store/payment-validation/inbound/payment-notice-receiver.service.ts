@@ -14,6 +14,7 @@ import {
   NOTICE_RAW_RETENTION_DAYS,
   PAYMENT_MAILBOX_ALIAS,
   SUPPORTED_BANKS,
+  neverSendsAccount,
   type SupportedBank,
 } from '../payment-validation.types';
 import { addressDomain, addressOf } from './email-headers.util';
@@ -21,8 +22,11 @@ import {
   htmlToText,
   looksLikeTransferNotice,
   readBancolombiaNotice,
+  type NoticeMail,
   type ParsedBankNotice,
 } from './bancolombia-notice.parser';
+import { looksLikeNequiIncoming, readNequiNotice } from './nequi-notice.parser';
+import { onlyAccountOfBank } from '../services/recipient-account.util';
 import { EmailSignatureVerifierService } from './email-signature-verifier.service';
 import type {
   PaymentNoticeDelivery,
@@ -73,16 +77,41 @@ export function normalizeForwarder(address: string | null | undefined): string |
   return local ? `${local}@${addr.slice(at + 1)}` : null;
 }
 
-function bankFor(fromDomain: string | null): SupportedBank | null {
+function bankFor(fromHeader: string | null): SupportedBank | null {
+  const fromDomain = fromHeader ? addressDomain(fromHeader) : null;
   if (!fromDomain) return null;
+  const address = addressOf(fromHeader as string);
   return (
     SUPPORTED_BANKS.find(
       (bank) =>
         bank.status === 'active' &&
-        bank.sender_domains.some((d) => fromDomain === d || fromDomain.endsWith('.' + d)),
+        (bank.sender_domains.some((d) => fromDomain === d || fromDomain.endsWith('.' + d)) ||
+          (!!address && !!bank.sender_addresses?.includes(address))),
     ) ?? null
   );
 }
+
+/**
+ * Why a mail that is not from a supported bank is refused, so the store knows
+ * how to fix it (QUI-1447). It only explains: it never makes a mail trusted.
+ * - `manual_forward`: the authorized person forwarded it by hand (`From` is them).
+ * - `bank_not_supported`: it comes from a bank Vendix cannot read yet.
+ */
+function refusalReason(fromHeader: string | null, forwarder: string | null): string {
+  const sender = normalizeForwarder(fromHeader);
+  if (sender && sender === normalizeForwarder(forwarder)) return 'manual_forward';
+  const domain = fromHeader ? addressDomain(fromHeader) : null;
+  if (domain && SUPPORTED_BANKS.some((bank) => bank.status === 'coming_soon' && domain.includes(bank.key))) {
+    return 'bank_not_supported';
+  }
+  return 'not_bank_sender';
+}
+
+/** Reading rules of each active bank. */
+const BANK_READERS: Record<string, { read: (mail: NoticeMail) => ParsedBankNotice | null; looksLikeNotice: (text: string) => boolean }> = {
+  bancolombia: { read: readBancolombiaNotice, looksLikeNotice: looksLikeTransferNotice },
+  nequi: { read: readNequiNotice, looksLikeNotice: looksLikeNequiIncoming },
+};
 
 /**
  * Turns a mail delivered to `pagos-<hex32>@...` into a bank payment notice of
@@ -160,14 +189,23 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     const sender = delivery.from_header ? addressOf(delivery.from_header) : null;
     if (sender === GMAIL_FORWARDING_SENDER) return this.receiveGmailCode(settings, delivery);
 
-    const bank = bankFor(delivery.from_header ? addressDomain(delivery.from_header) : null);
+    const bank = bankFor(delivery.from_header);
     // Not a bank mail: discarded without reading or keeping anything (D8).
-    if (!bank) return this.discard(settings, delivery, 'not_bank_sender');
+    if (!bank) {
+      return this.discard(settings, delivery, refusalReason(delivery.from_header, settings.authorized_forwarder_email));
+    }
 
     const raw = await this.readRaw(delivery);
     if (raw === 'too_large') return this.discard(settings, delivery, 'too_large');
 
-    const signature = await this.signatures.verify(raw, { allowed_domains: bank.sender_domains });
+    const byRecipient = neverSendsAccount(bank.key);
+    const signature = await this.signatures.verify(raw, {
+      allowed_domains: bank.sender_domains,
+      ...(bank.sender_addresses
+        ? { from_domains: bank.sender_addresses.map((address) => address.slice(address.lastIndexOf('@') + 1)) }
+        : {}),
+      ...(byRecipient ? { read_recipient: true } : {}),
+    });
     let parsedMail: Awaited<ReturnType<typeof simpleParser>>;
     try {
       parsedMail = await simpleParser(raw, { skipImageLinks: true, skipTextToHtml: true, skipTextLinks: true });
@@ -192,16 +230,23 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
     // D18: tolerant reading of text and HTML; anything unsafe is `null`
     // (stored `unrecognized`, «sin leer / revisar») and an unsure account is
     // `partial`: both are kept for manual review and never auto-confirm.
-    const parsed: ParsedBankNotice | null =
-      bank.key === 'bancolombia' ? readBancolombiaNotice({ subject, text: parsedMail.text, html }) : null;
+    const reader = BANK_READERS[bank.key];
+    const parsed = reader?.read({ subject, text: parsedMail.text, html }) ?? null;
     // Ticket 30: mail from the bank's domain that is not a money movement
     // (marketing, security alerts) is discarded without keeping the original.
     // An unknown notice FORMAT (amount + transfer wording) is kept as
     // `unrecognized` for manual review.
-    if (!parsed && !looksLikeTransferNotice(`${subject}\n${text}\n${htmlText}`)) {
+    if (!parsed && !(reader?.looksLikeNotice ?? looksLikeTransferNotice)(`${subject}\n${text}\n${htmlText}`)) {
       return this.discard(settings, delivery, 'not_payment_notice');
     }
     const trusted = signature.verified && forwarderAuthorized;
+    // QUI-1450: Nequi never says which account received the money. It is proven
+    // only when the bank signed `To`, it is the registered owner, and the store
+    // has a single account of that bank. Otherwise a person decides.
+    const provenAccount =
+      parsed && byRecipient && trusted && normalizeForwarder(signature.signed_recipient) === forwarderSetting
+        ? await onlyAccountOfBank(this.prisma, bank.key, await this.destinationIds(settings))
+        : null;
     const normalizedText = text.replace(/\s+/g, ' ').trim();
     const contentHash = createHash('sha256')
       .update(`${(parsedMail.messageId ?? '').trim()}\n${normalizedText}`)
@@ -222,9 +267,10 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
           amount: parsed?.amount ?? null,
           currency: 'COP',
           occurred_at: parsed?.occurred_at ?? null,
-          destination_account_last4: parsed?.destination_account_last4 ?? null,
+          destination_account_last4: parsed?.destination_account_last4 ?? provenAccount,
           payer_name: parsed?.payer_name ?? null,
           reference: parsed?.reference ?? null,
+          ...(parsed?.payer_bank ? { payer_bank: parsed.payer_bank.slice(0, 80) } : {}),
           parse_status: !parsed ? 'unrecognized' : parsed.issues.length ? 'partial' : 'template',
           signature_method: signature.method,
           signature_verified: signature.verified,
@@ -246,6 +292,14 @@ export class PaymentNoticeReceiverService implements PaymentNoticeReceiver {
       if (isUniqueViolation(e)) return { status: 'duplicate' };
       throw e;
     }
+  }
+
+  private async destinationIds(settings: SettingsRow): Promise<number[]> {
+    const rows: Array<{ bank_account_id: number }> = await this.prisma.payment_assistant_destination_accounts.findMany({
+      where: { store_id: settings.store_id, settings_id: settings.id },
+      select: { bank_account_id: true },
+    });
+    return rows.map((row) => row.bank_account_id);
   }
 
   /** Gmail forwarding confirmation: keep the code (or the link, without one) encrypted for the owner to read; no notice row. */

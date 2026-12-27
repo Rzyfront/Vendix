@@ -21,6 +21,9 @@
       </app-alert-banner>
     }
 
+    <!-- QUI-1447 · Connection status and way in to «Conectar mi banco» -->
+    <app-bank-connection-strip [reloadKey]="s" />
+
     <!-- 1 · General switch and privacy (S1, ticket 30) -->
     <app-card [responsive]="true">
       <div class="flex items-start gap-3">
@@ -113,7 +116,7 @@
               <div class="min-w-0">
                 <p class="text-sm font-semibold text-text-primary">Probar la conexión</p>
                 <p class="text-xs text-text-secondary">
-                  Pulsa «Probar» y pide una transferencia pequeña a tu cuenta Bancolombia. No reenvíes a mano un
+                  Pulsa «Probar» y pide una transferencia pequeña a tu cuenta Bancolombia o Nequi. No reenvíes a mano un
                   correo viejo: se descarta. La pantalla te avisa en cuanto llegue el aviso.
                 </p>
               </div>
@@ -183,7 +186,12 @@
           <li class="flex items-center justify-between rounded-xl border border-border px-3 py-2">
             <span class="flex items-center gap-2 text-sm">
               <app-icon name="landmark" [size]="16" class="text-text-secondary" />
-              {{ bank.name }}
+              <span>
+                {{ bank.name }}
+                @if (bank.review_only) {
+                  <span class="block text-xs text-text-secondary">Por ahora sus avisos quedan para revisar: aún no comprobamos su firma.</span>
+                }
+              </span>
             </span>
             @if (bank.status === 'active') {
               <app-badge variant="success" size="sm">Activo</app-badge>

@@ -82,7 +82,10 @@ import {
   resolvePriceUnitScale,
   resolvePriceUnits,
 } from '../products/services/price-unit.util';
-import { resolvePackSize } from '../products/services/packaging.util';
+import {
+  resolveLinePackSize,
+  resolvePackSize,
+} from '../products/services/packaging.util';
 import {
   resolveCommittedStockUnits,
   resolveWeightLinesStockUnits,
@@ -122,7 +125,7 @@ import {
 import { DEFAULT_POS_AUTO_EMIT } from '../settings/interfaces/store-settings.interface';
 import { WompiClientFactory } from './processors/wompi/wompi.factory';
 import { WompiProcessor } from './processors/wompi/wompi.processor';
-import { WompiEnvironment } from './processors/wompi/wompi.types';
+import { wompiAccounts, wompiLookup } from './processors/wompi/wompi-accounts';
 import { WebhookHandlerService } from './services/webhook-handler.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { WithholdingFlowService } from '../withholding-tax/withholding-flow.service';
@@ -147,6 +150,7 @@ import {
   filterBankTransferConfigAccounts,
   hasLegacyBankTransferAccount,
 } from '../../../common/helpers/bank-account-availability.helper';
+import { holdsGatewayKeys } from './connectors/payment-gateways';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
 import {
   lineConsumesOwnStock,
@@ -160,6 +164,7 @@ import {
 import { stripBookingMarker } from '../../../common/utils/booking-note-marker.util';
 import { SerialNumberEnforcementService } from '../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../inventory/serial-numbers/inventory-serial-numbers.service';
+import { splitSerialLinks } from '../inventory/serial-numbers/receipt-link.util';
 import {
   AuditService,
   AuditResource,
@@ -189,11 +194,15 @@ import { promotionDiscountByLine } from '../promotions/promotion-line-discount.u
 import {
   loadCategoryIdsByProduct,
   persistedLineToPromotionQuoteItem,
-  promotionLinePricing,
   resolvePreDiscountLineTax,
   resolveRetaxRate,
   retaxOpenOrderLines,
 } from '../promotions/open-order-promotion.util';
+import {
+  ORDER_PROMOTION_CODE_SELECT,
+  keptOrderPromotionIds,
+  releaseRemovedCodePromotions,
+} from '../promotions/promotion-usage.util';
 import {
   applyGrossDiscountRetax,
   distributeAmount,
@@ -245,6 +254,7 @@ import {
   staleTableOrderId,
   tableBalanceChangedText,
 } from '../tables/utils/table-charge-guard.util';
+import { assertSaleTotalShown } from './utils/pos-sale-total-guard.util';
 import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
 import {
   GATE_RETRY_BY_REQUESTER,
@@ -1232,26 +1242,18 @@ export class PaymentsService {
       );
     }
 
-    const config = this.paymentEncryption.decryptConfig(
-      customConfig as Record<string, any>,
-      'wompi',
-    );
+    const accounts = wompiAccounts(customConfig, this.paymentEncryption);
 
-    if (!config.public_key || !config.private_key) {
+    if (!accounts[0].config.public_key || !accounts[0].config.private_key) {
       throw new BadRequestException('Credenciales Wompi incompletas');
     }
 
-    const wompiConfig = {
-      public_key: config.public_key,
-      private_key: config.private_key,
-      events_secret: config.events_secret || '',
-      integrity_secret: config.integrity_secret || '',
-      environment:
-        (config.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-
-    const cacheKey = `store-${payment.orders?.stores?.id ?? 'unknown'}`;
-    const client = this.wompiClientFactory.getClient(cacheKey, wompiConfig);
+    const client = wompiLookup(
+      this.wompiClientFactory,
+      `store-${payment.orders?.stores?.id ?? 'unknown'}`,
+      accounts,
+      payment.created_at,
+    );
 
     // Lookup priority — match WompiReconciliationService.reconcileOne and
     // CheckoutService.confirmWompiPayment to keep behavior consistent:
@@ -1487,7 +1489,8 @@ export class PaymentsService {
             },
           },
         },
-        store_payment_method: true,
+        // Never the keys of the gateway, not even encrypted (QUI-1405).
+        store_payment_method: { omit: { custom_config: true } },
         refunds: true,
       },
     });
@@ -2625,6 +2628,9 @@ export class PaymentsService {
         // applied promotion (manual + auto). Inserting from the snapshot
         // guarantees `order_promotions.discount_amount` matches the
         // `orders.discount_amount` totals computed earlier.
+        if (createPosPaymentDto.order_id != null) {
+          await releaseRemovedCodePromotions(tx, order.id, createPosPaymentDto);
+        }
         for (const promo of promotionsSnapshot) {
           try {
             await this.promotionEngine.applyPromotion(
@@ -4826,9 +4832,10 @@ export class PaymentsService {
    * auto-applied promotions. Returns the full quote result including the
    * `order_promotions_snapshot` ready to persist 1 row per applied promotion.
    *
-   * QUI-1404 — promotions are quoted on the price the customer sees (tax
-   * included). The POS only sends `final_unit_price` on edited lines, so the
-   * price comes from `orderLines`, the lines the server built for this sale.
+   * Promotions are quoted on the tax-inclusive unit price, the same one the
+   * cashier sees and the order editor and the table check use. POS only sends
+   * `final_unit_price` when the cashier edited it, so the caller passes the
+   * line the server resolved for each item (`chargedRows`).
    */
   private async calculatePosPromotionQuote(
     dto: CreatePosPaymentDto,
@@ -4850,31 +4857,56 @@ export class PaymentsService {
       items: [],
       lineOffset: 0,
     },
-    /** Línea de la orden que corresponde a cada ítem de `dto.items`. */
-    orderLines: ReadonlyArray<unknown> = [],
+    /**
+     * QUI-1435 — la línea que se cobra por cada una de `dto.items`, ya resuelta
+     * por el servidor: de ella salen el precio con impuesto, el peso y el
+     * empaque. Sin ubicar, cae a lo declarado.
+     */
+    chargedRows: ReadonlyArray<any> = [],
   ): Promise<PromotionQuoteResult> {
+    // Las líneas de una orden guardada llegan sin categorías: sin completarlas,
+    // una promoción de categoría no encontraba sus productos al cobrar.
+    // En una venta nueva las manda la caja: no se gasta la consulta.
+    const hasCategories = (item: { category_id?: number; category_ids?: number[] }) =>
+      (item.category_ids?.length ?? 0) > 0 || item.category_id != null;
+    const loadedCategoryIds = await loadCategoryIdsByProduct(
+      this.prisma,
+      (existingOrderId != null ? dto.items || [] : [])
+        .filter((item) => item.product_id && !hasCategories(item))
+        .map((item) => Number(item.product_id)),
+    ).catch(() => new Map<number, number[]>());
     const dtoItems: PromotionQuoteItemInput[] = (dto.items || [])
       .map((item, index) => ({ item, index }))
       .filter(({ item }) => item.product_id)
       .map(({ item, index }) => ({
+        item,
+        index,
+        weight: Number(chargedRows[index]?.weight ?? item.weight ?? 0),
+        // El empaque de la línea que se cobra, no el que declara la pantalla (la
+        // app móvil no lo manda).
+        pack: resolveLinePackSize(chargedRows[index] ?? item),
+      }))
+      .map(({ item, index, weight, pack }) => ({
         line_id: persisted.lineOffset + index,
         product_id: item.product_id as number,
         variant_id: item.product_variant_id ?? null,
         category_id: item.category_id ?? null,
-        category_ids: item.category_ids ?? null,
-        ...(orderLines[index]
-          ? promotionLinePricing(orderLines[index])
-          : { unit_price: Number(item.final_unit_price ?? item.unit_price ?? 0) }),
+        category_ids: hasCategories(item)
+          ? (item.category_ids ?? null)
+          : (loadedCategoryIds.get(Number(item.product_id)) ?? null),
+        unit_price: Number(
+          this.posLineUnitGross(chargedRows[index]) ??
+            item.final_unit_price ??
+            item.unit_price ??
+            0,
+        ),
         quantity: Number(item.quantity || 0),
         applied_price_tier_id: item.applied_price_tier_id ?? null,
-        // El motor lee `stock_units_consumed` como "vendido por
-        // presentación" y lo usa como contador de tramos. En una línea de
-        // PESO es la pesada en unidades de stock (180 g), no paquetes: se
-        // omite para que la línea siga contando 1, como siempre.
+        // Solo una caja lo lleva. En una línea de PESO cuenta 1 y el dinero
+        // sale del peso: precio del kilo × pesada.
         stock_units_consumed:
-          Number(item.weight || 0) > 0
-            ? null
-            : (item.stock_units_consumed ?? null),
+          pack > 1 && !(weight > 0) ? Number(item.quantity || 0) * pack : null,
+        ...(weight > 0 ? { weight } : {}),
       }));
     const input: PromotionQuoteInput = {
       customer_id: dto.customer_id ?? null,
@@ -4890,17 +4922,21 @@ export class PaymentsService {
 
     // Promociones por código YA aplicadas a esta orden (borrador adoptado o
     // mesa): se conservan como manuales al cobrarla, aunque el POS no reenvíe
-    // el código.
+    // el código. Al cobrar por `order_id`, la caja sí declara el suyo: la de un
+    // código que se quitó o cambió no vuelve.
     if (existingOrderId != null) {
       try {
         const own = await this.prisma.order_promotions.findMany({
           where: { order_id: existingOrderId, discount_amount: { gt: 0 } },
-          select: { promotion_id: true },
+          select: ORDER_PROMOTION_CODE_SELECT,
         });
         input.manual_promotion_ids = Array.from(
           new Set([
             ...(input.manual_promotion_ids ?? []),
-            ...own.map((r: { promotion_id: number }) => Number(r.promotion_id)),
+            ...keptOrderPromotionIds(own, {
+              coupon_code: dto.order_id != null ? dto.coupon_code : undefined,
+              promotion_ids: dto.promotion_ids,
+            }),
           ]),
         );
       } catch {
@@ -5005,6 +5041,12 @@ export class PaymentsService {
      * aplicado: se cotiza igual y nunca bloquea el cobro.
      */
     existingOrderId: number | null = null,
+    /**
+     * Bruto pre-descuento de cada línea de `dto.items`, ya resuelto por el
+     * servidor (peso, docena, caja, adiciones). `null` en una línea = sin
+     * ubicar: cae al precio declarado.
+     */
+    lineGross: ReadonlyArray<number | null> = [],
   ): Promise<{
     coupon_id: number | null;
     coupon_code: string | null;
@@ -5067,8 +5109,9 @@ export class PaymentsService {
         this.roundMoney(productsSubtotalGross - promotionsDiscount),
       );
       const cartItems = (dto.items || [])
-        .filter((item) => item.product_id)
-        .map((item) => {
+        .map((item, index) => ({ item, resolved: lineGross[index] ?? null }))
+        .filter(({ item }) => item.product_id)
+        .map(({ item, resolved }) => {
           // F-017 — el cupón se evalúa contra el BRUTO, la cifra que el
           // cliente ve en pantalla y sobre la que se le prometió el
           // descuento. `final_unit_price` YA es bruto; el fallback tenía que
@@ -5081,17 +5124,24 @@ export class PaymentsService {
           const unitGross =
             declaredGross ??
             Number(item.unit_price || 0) + Number(item.tax_amount_item || 0);
-          // El multiplicador se deja EXACTAMENTE como estaba (`quantity`), a
-          // propósito: que aquí no sea `resolvePriceUnits` como en el total
-          // de la línea es un defecto anterior y de otra familia (QUI-648,
-          // escala de unidad de precio). Arreglarlo de paso movería el umbral
-          // del cupón para los productos con escala sin que nadie lo haya
-          // revisado, y F-017 sólo decide bruto-contra-neto.
+          // V12 — un cupón de producto o categoría descuenta sobre lo que vale
+          // la línea, no sobre `precio del kilo × gramos`: con eso, un 10 %
+          // sobre 500 g regalaba la venta entera.
           return {
             product_id: item.product_id as number,
             category_id: item.category_id,
             category_ids: item.category_ids,
-            line_total: this.roundMoney(unitGross * Number(item.quantity || 0)),
+            line_total:
+              resolved ??
+              this.roundMoney(
+                unitGross *
+                  (Number(item.weight || 0) > 0
+                    ? Number(item.weight)
+                    : resolvePriceUnits(
+                        Number(item.quantity || 0),
+                        (item as any).price_unit_quantity,
+                      )),
+              ),
           };
         });
 
@@ -5293,9 +5343,10 @@ export class PaymentsService {
    * Orden adoptada: el motor cotiza `dto.items` pero el retax corre sobre las
    * líneas PERSISTIDAS (sin orden garantizado). Empareja cada ítem del DTO con
    * una línea persistida del mismo producto, variante y cantidad, usando cada
-   * línea una sola vez. Primero reparte las que además coinciden en lista de
-   * precios y peso: dos líneas iguales salvo en eso no se cruzan. `null` = sin pareja (ese descuento no se ubica y la
-   * venta conserva el reparto por bruto).
+   * línea una sola vez. Primero van las que además coinciden en lista de
+   * precios y peso: dos líneas iguales salvo en eso no se cruzan.
+   * `null` = sin pareja (ese descuento no se ubica y la venta conserva el
+   * reparto por bruto).
    */
   private matchDtoItemsToPersistedLines(
     dtoItems: ReadonlyArray<{
@@ -5330,6 +5381,30 @@ export class PaymentsService {
       });
     }
     return matched;
+  }
+
+  /**
+   * Bruto PRE-descuento de una línea: construida en memoria
+   * (`order_item_taxes.create`, aún sin descuento) o ya persistida.
+   */
+  private posLineGross(item: any): number {
+    const planned = item.order_item_taxes?.create;
+    const tax = Array.isArray(planned)
+      ? planned.reduce(
+          (sum: number, t: any) => sum + Number(t.tax_amount || 0),
+          0,
+        )
+      : Array.isArray(item.order_item_taxes)
+        ? this.resolvePreDiscountLineTax(item, item.order_item_taxes)
+        : Number(item.tax_amount_item || 0) * this.posLineMultiplier(item);
+    return this.roundMoney(Number(item.total_price || 0) + tax);
+  }
+
+  /** Precio unitario con impuesto que guarda la línea; `null` si no lo trae. */
+  private posLineUnitGross(item: any): number | null {
+    return Number(item?.final_unit_price) > 0
+      ? Number(item.final_unit_price)
+      : null;
   }
 
   /** Multiplicador de precio de una línea POS (1 si es pesable). */
@@ -6918,6 +6993,15 @@ export class PaymentsService {
         FOR UPDATE
       `;
     }
+    // QUI-1435 — la caja cobra la orden guardada de esta misma mesa: sus
+    // productos ya están en la cuenta, sumarlos otra vez la duplicaría.
+    if (
+      dto.expected_total != null &&
+      dto.order_id != null &&
+      dto.order_id === sessionRef?.order_id
+    ) {
+      dto = { ...dto, items: [] };
+    }
 
     const session = await tx.table_sessions.findUnique({
       where: { id: tableSessionId },
@@ -7199,6 +7283,7 @@ export class PaymentsService {
       newSubtotalGross,
       promotionQuote.total_discount,
       session.order_id ?? null,
+      newItems.map((item) => this.posLineGross(item)),
     );
     const totalGrossDiscount = this.roundMoney(
       promotionQuote.total_discount + couponInfo.discount_amount,
@@ -7229,6 +7314,15 @@ export class PaymentsService {
     );
     const newTax = retaxResult.tax_amount;
     const totalDiscount = retaxResult.discount_amount_base;
+    // Se registra la cuenta completa. Si ya tenía productos, la caja no los
+    // sumó en su total: cobrarla así le cargaría al cliente lo que no vio.
+    assertSaleTotalShown(
+      dto,
+      mergedItems,
+      { subtotal: newSubtotal, tax: newTax, discount: totalDiscount },
+      promotionQuote,
+      existingItems.length === 0 ? 'new' : newItems.length > 0 ? 'table' : 'saved',
+    );
     const grandTotal = this.roundMoney(
       Math.max(0, newSubtotal + newTax - totalDiscount + shippingCost + tip),
     );
@@ -8602,25 +8696,37 @@ export class PaymentsService {
           calculatedSubtotal + preDiscountTaxAmount,
         );
 
-        // Orden adoptada: manda el precio de la línea guardada, el mismo que
-        // vio el cajero al abrirla.
         const adoptedLineOf = existingOrder
           ? this.matchDtoItemsToPersistedLines(items, adoptedItems)
           : null;
+        // La línea que se cobra: la guardada en una orden adoptada, o la recién
+        // construida en una venta nueva.
+        const chargedRows = items.map((_, index) =>
+          adoptedLineOf
+            ? adoptedItems[adoptedLineOf[index] ?? -1]
+            : orderItems[index],
+        );
         const promotionQuote = await this.calculatePosPromotionQuote(
-          dto,
+          {
+            ...dto,
+            // El empaque que resolvió el servidor, también para una línea que no
+            // se pudo ubicar en la orden guardada.
+            items: items.map((item, index) => ({
+              ...item,
+              stock_units_consumed:
+                tierSnapshots[index]?.stock_units_consumed ?? undefined,
+            })),
+          },
           existingOrder?.id ?? null,
           undefined,
-          orderItems.map((line, index) => {
-            const adopted = adoptedLineOf?.[index];
-            return adopted != null ? adoptedItems[adopted] : line;
-          }),
+          chargedRows,
         );
         const couponInfo = await this.calculatePosCouponDiscount(
           dto,
           calculatedSubtotalGross,
           promotionQuote.total_discount,
           existingOrder?.id ?? null,
+          chargedRows.map((row) => (row ? this.posLineGross(row) : null)),
         );
 
         const totalGrossDiscount = this.roundMoney(
@@ -8664,6 +8770,19 @@ export class PaymentsService {
         const totalDiscount = retaxResult
           ? retaxResult.discount_amount_base
           : totalGrossDiscount;
+        // También una orden guardada: aquí se vuelve a calcular con las
+        // promociones de hoy, y eso es lo que se registra.
+        assertSaleTotalShown(
+          dto,
+          existingOrder ? adoptedItems : orderItems,
+          {
+            subtotal: calculatedSubtotal,
+            tax: calculatedTaxAmount,
+            discount: totalDiscount,
+          },
+          promotionQuote,
+          existingOrder ? 'saved' : 'new',
+        );
         const requestedShippingCost = this.roundMoney(dto.shipping_cost || 0);
         // Impuesto por tarifa de envío: la tarifa validada gobierna también
         // el precio manual explícito (inclusive=bruto, additive=base). El
@@ -8756,7 +8875,9 @@ export class PaymentsService {
           discount_amount: totalDiscount,
           grand_total: grandTotal,
           currency: dto.currency,
-          coupon_id: couponInfo.coupon_id ?? dto.coupon_id ?? undefined,
+          // Solo el id que resolvió el servidor: un código de promoción no tiene
+          // cupón y el del cliente (0) rompía la llave foránea.
+          coupon_id: couponInfo.coupon_id ?? undefined,
           coupon_code: couponInfo.coupon_code ?? dto.coupon_code ?? undefined,
           billing_address_id: dto.billing_address_id,
           shipping_address_id: dto.shipping_address_id,
@@ -8852,6 +8973,16 @@ export class PaymentsService {
         delete adoptedOrderData.created_by_user_id;
         delete adoptedOrderData.store_id;
         delete adoptedOrderData.channel;
+        // QUI-1435 — la caja declaró que la orden ya no lleva cupón (sin código,
+        // o con uno de promoción): el cupón anterior no se conserva. Sin código
+        // tampoco queda escrito uno que no descontó nada.
+        if (
+          couponInfo.coupon_id == null &&
+          (dto.coupon_code === null || dto.coupon_code?.trim())
+        ) {
+          adoptedOrderData.coupon_id = null;
+          if (dto.coupon_code === null) adoptedOrderData.coupon_code = null;
+        }
         if (existingOrder?.service_session_id) {
           adoptedOrderData.service_version = { increment: 1 };
         }
@@ -10245,9 +10376,9 @@ export class PaymentsService {
         }
         usedTexts.add(text);
       }
-      if (existing.length && await tx.sales_document_serials.count({
-        where: { serial_number_id: { in: existing.map((row: any) => row.id) } },
-      })) {
+      // QUI-1424 — el enlace con la compra que lo trajo no impide venderlo.
+      const links = await splitSerialLinks(tx, existing.map((row: any) => row.id));
+      if (links.committed.length > 0) {
         throw new VendixHttpException(ErrorCodes.SERIAL_REQUIRED_001, 'Un serial ya está asociado a otro documento.');
       }
     }
@@ -10295,7 +10426,12 @@ export class PaymentsService {
     });
 
     return this.filterBankTransferAccountsForStore(
-      methods,
+      // QUI-1405: charging does not need the keys of the gateway.
+      methods.map((method) =>
+        method.custom_config && holdsGatewayKeys(method.system_payment_method?.type)
+          ? { ...method, custom_config: null }
+          : method,
+      ),
       storeId,
       user?.organization_id,
     );

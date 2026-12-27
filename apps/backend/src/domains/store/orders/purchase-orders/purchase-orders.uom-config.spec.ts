@@ -144,6 +144,7 @@ describe('PurchaseOrdersService — configuración de unidades desde el POP (S13
         findUnique: jest.fn().mockResolvedValue({ store_id: STORE_ID }),
       },
       suppliers: { findFirst: jest.fn().mockResolvedValue({ id: SUPPLIER_ID }) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       purchase_orders: {
         create: jest.fn().mockImplementation(({ data }: any) =>
           Promise.resolve({

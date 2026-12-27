@@ -10,12 +10,16 @@ export interface AssistantDestinationAccount {
   name: string;
   bank_name: string | null;
   last4: string | null;
+  /** `false`: chosen before, but closed or no longer available in this store. */
+  available?: boolean;
 }
 
 export interface AssistantSupportedBank {
   key: string;
   name: string;
   status: 'active' | 'coming_soon';
+  /** Notices of this bank are read, but Vendix cannot check its signature yet: always for review. */
+  review_only?: boolean;
 }
 
 export interface AssistantModeOption {
@@ -99,7 +103,7 @@ export type AssistantTestState =
       bank_name: string | null;
       readable: boolean;
       trusted: boolean;
-      /** `unsigned` (no bank signature) or `forwarder_not_authorized`. */
+      /** `unsigned` (no bank signature), `forwarder_not_authorized` or `signer_pending` (Vendix cannot check it yet). */
       untrusted_reason?: string | null;
       received_at: string;
     }
@@ -111,6 +115,9 @@ export type AssistantTestResult = AssistantTestState & { since?: string };
 
 /** Why a received notice is not trusted (receiver `status_reason`). */
 export function untrustedReasonText(reason: string | null | undefined): string {
+  if (reason === 'signer_pending') {
+    return 'Queda para revisar: por ahora Vendix no puede comprobar la firma de este banco. No tienes que cambiar nada.';
+  }
   if (reason === 'unsigned') {
     return 'Quedó como no confiable porque el correo no trae la firma del banco: revisa que lo reenvíes sin modificarlo desde el correo donde llegó.';
   }
@@ -120,6 +127,8 @@ export function untrustedReasonText(reason: string | null | undefined): string {
 /** Why a mail that reached the mailbox was discarded (receiver `status_reason`). */
 export const DISCARD_REASON_TEXT: Record<string, string> = {
   not_bank_sender: 'no viene de un banco admitido ni de un reenvío autenticado',
+  manual_forward: 'se reenvió a mano; el reenvío tiene que ser automático',
+  bank_not_supported: 'viene de un banco que Vendix todavía no lee',
   not_payment_notice: 'es un correo del banco, pero no es un aviso de transferencia recibida',
   unreadable: 'no se pudo abrir el correo',
   too_large: 'el correo es demasiado grande',

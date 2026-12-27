@@ -1,7 +1,7 @@
 import { signal, type EnvironmentProviders, type Provider, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { defer, of, Subject, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
@@ -747,8 +747,12 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
   let printTicket: jasmine.Spy;
   let toast: { warning: jasmine.Spy; error: jasmine.Spy };
   let cartState: WritableSignal<CartState>;
+  let coupon: Subject<unknown>;
+  let couponBlocked: boolean;
 
   beforeEach(async () => {
+    coupon = new Subject<unknown>();
+    couponBlocked = false;
     const summary = { subtotal: 7200, taxAmount: 0, discountAmount: 0, total: 7200, itemCount: 1, totalItems: 12 };
     cartState = signal<CartState>({
       items: [docenaLine(12)],
@@ -775,6 +779,11 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
           allowNegativeStock: () => false,
           getOversellWarningForItem: () => null,
           getOversellDetailForItem: () => null,
+          getAppliedCoupon: () => null,
+          couponChecking: signal(false),
+          couponOutdated: signal(false),
+          couponBlocksCharge: () => couponBlocked,
+          applyCode: () => coupon,
         }),
       ),
     });
@@ -803,6 +812,13 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
     expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
   });
 
+  it('QUI-1435: con el cupón sin recalcular no imprime el descuento viejo', async () => {
+    couponBlocked = true;
+    await fixture.componentInstance.printTicket();
+    expect(printTicket).not.toHaveBeenCalled();
+    expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+
   it('si la impresión falla avisa y libera el botón', async () => {
     printTicket.and.rejectWith(new Error('sin impresora'));
 
@@ -810,6 +826,28 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
 
     expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
     expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+
+  it('QUI-1435: un cupón que no sirve suelta la ventana y deja el código para corregirlo', async () => {
+    const field = () =>
+      document.querySelector<HTMLInputElement>('input[aria-label="Código de cupón o promoción"]')!;
+    const show = async () => {
+      TestBed.tick();
+      await fixture.whenStable();
+    };
+    fixture.componentInstance.openCouponModal();
+    await show();
+    field().value = 'pwnoexiste';
+    field().dispatchEvent(new Event('input'));
+    fixture.componentInstance.applyCoupon();
+    await show();
+    expect(field().disabled).toBeTrue();
+
+    coupon.error(new Error('El cupón no existe'));
+    await show();
+    expect(field().disabled).toBeFalse();
+    expect(field().value).toBe('pwnoexiste');
+    expect(toast.error).toHaveBeenCalledOnceWith('El cupón no existe');
   });
 });
 
@@ -840,11 +878,7 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
   };
   const summary = () => service.getCurrentState().summary;
 
-  const getExhaustedPromotions = jasmine.createSpy('getExhaustedPromotions');
-  const validateCoupon = jasmine.createSpy('validateCoupon');
-  const warning = jasmine.createSpy('warning');
-
-  function setup(activePromo: unknown): void {
+  function setup(activePromo: unknown): PosCartComponent {
     localStorage.removeItem('vendix_pos_cart_1');
     TestBed.configureTestingModule({
       imports: [PosCartComponent],
@@ -852,8 +886,7 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
         ...cartProviders(null),
         PosCartService,
         PriceResolverService,
-        { provide: ToastService, useValue: loose({ warning }) },
-        { provide: PosApiService, useValue: loose({ getActivePromotions: () => of([activePromo]), getExhaustedPromotions, validateCoupon }) },
+        { provide: PosApiService, useValue: loose({ getActivePromotions: () => of([activePromo]) }) },
         { provide: PosProductService, useValue: loose({}) },
         { provide: PosStationBookingService, useValue: loose({}) },
         {
@@ -883,11 +916,12 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
     TestBed.overrideComponent(PosCartComponent, { set: { template: '' } });
     service = TestBed.inject(PosCartService);
     jasmine.clock().install();
-    TestBed.createComponent(PosCartComponent);
+    const { componentInstance } = TestBed.createComponent(PosCartComponent);
     jasmine.clock().tick(1); // carga de promociones (`timer(0)`)
     TestBed.tick();
     service.cartState.set({ ...service.getCurrentState(), items: [soap, cookie], appliedDiscounts: [] });
     TestBed.tick();
+    return componentInstance;
   }
 
   afterEach(() => {
@@ -909,136 +943,13 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
     expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 1000, taxAmount: 5700, total: 39700 }));
   });
 
-  it('QUI-1404: al elegir un cliente que ya agotó la promoción, sale; al quitarlo, vuelve', () => {
-    getExhaustedPromotions.and.callFake((id: number) => of({ data: id === 99 ? [5] : [] }));
-    setup({ ...promo, per_customer_limit: 1 });
-    expect(summary().total).toBe(39700);
-
-    service.setCustomer({ id: 99, first_name: 'Ana' } as any).subscribe();
+  it('QUI-1435: al releer las promociones, la vencida deja de descontar', () => {
+    const component = setup(promo);
+    expect(summary().discountAmount).toBe(1000);
+    Object.assign(TestBed.inject(PosApiService), { getActivePromotions: () => of([]) });
+    component.reloadPromotions();
     TestBed.tick();
     expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 0, total: 40700 }));
-
-    service.setCustomer({ id: 8, first_name: 'Luis' } as any).subscribe();
-    TestBed.tick();
-    expect(summary().total).toBe(39700);
-
-    service.setCustomer({ id: 99, first_name: 'Ana' } as any).subscribe();
-    TestBed.tick();
-    service.setCustomer(null).subscribe();
-    TestBed.tick();
-    expect(summary().total).toBe(39700);
-  });
-
-  describe('QUI-1404: cupón del 10 % puesto antes de elegir al cliente que agotó la promoción', () => {
-    const tenPercent = (_code: string, base: number) =>
-      of({ data: {
-        valid: true, kind: 'coupon', coupon_id: 9, coupon_code: 'DIEZ',
-        discount_type: 'PERCENTAGE', discount_value: 10, discount_amount: Math.round(base * 10) / 100,
-      } });
-    const chooseAna = () => {
-      service.setCustomer({ id: 99, first_name: 'Ana' } as any).subscribe();
-      settle();
-    };
-    /** Deja pasar la espera entre cambios seguidos. */
-    const settle = () => {
-      TestBed.tick();
-      TestBed.tick();
-      jasmine.clock().tick(300);
-      TestBed.tick();
-    };
-
-    beforeEach(() => {
-      validateCoupon.calls.reset();
-      warning.calls.reset();
-      validateCoupon.and.callFake(tenPercent);
-      getExhaustedPromotions.and.returnValue(of({ data: [5] }));
-      setup({
-        ...promo, type: 'percentage', value: 10, promotion_products: [{ product_id: 1 }], per_customer_limit: 1,
-      });
-      service.validateDiscountCode('DIEZ').subscribe((v) => service.applyCouponDiscount(v));
-      TestBed.tick();
-      expect(summary().total).toBe(33417);
-      expect(validateCoupon).toHaveBeenCalledTimes(1);
-    });
-
-    it('el cupón se recalcula: $36.630, lo mismo que se cobra', () => {
-      chooseAna();
-      expect(validateCoupon).toHaveBeenCalledTimes(2);
-      expect(validateCoupon.calls.mostRecent().args.slice(0, 3)).toEqual(['DIEZ', 40700, 99]);
-      expect(summary().total).toBe(36630);
-      expect(warning).not.toHaveBeenCalled();
-    });
-
-    it('si el cupón ya no se puede usar, sale y se avisa', () => {
-      validateCoupon.and.returnValue(throwError(() => ({ error: { message: 'Cupón agotado' } })));
-      chooseAna();
-      expect(service.getAppliedCoupon()).toBeNull();
-      expect(summary().total).toBe(40700);
-      expect(warning).toHaveBeenCalledOnceWith('Se quitó el código "DIEZ": Cupón agotado');
-    });
-
-    it('si el cajero lo quitó mientras se validaba, no vuelve', () => {
-      const reply = new Subject<any>();
-      validateCoupon.and.returnValue(reply);
-      chooseAna();
-      service.removeCoupon();
-      tenPercent('DIEZ', 40700).subscribe((response) => reply.next(response));
-      expect(service.getAppliedCoupon()).toBeNull();
-      expect(summary().total).toBe(40700);
-    });
-
-    it('quitar y volver a poner la galleta recalcula el cupón aunque la promoción no cambie', () => {
-      service.removeFromCart('b').subscribe();
-      settle();
-      expect(service.promotionsTotal()).toBe(3570);
-      expect(summary().total).toBe(28917);
-
-      service.cartState.update((state) => ({ ...state, items: [...state.items, cookie] }));
-      settle();
-      expect(summary().total).toBe(33417);
-      expect(validateCoupon).toHaveBeenCalledTimes(3);
-      settle();
-      expect(validateCoupon).toHaveBeenCalledTimes(3);
-    });
-
-    it('dos cambios seguidos hacen una sola consulta, con la compra final', () => {
-      service.updateCartItem({ itemId: 'b', quantity: 3 }).subscribe();
-      TestBed.tick();
-      jasmine.clock().tick(100);
-      service.updateCartItem({ itemId: 'b', quantity: 2 }).subscribe();
-      settle();
-      expect(validateCoupon).toHaveBeenCalledTimes(2);
-      expect(summary().total).toBe(37917);
-    });
-
-    it('si la compra cambia mientras se valida el código, se usa la compra nueva', () => {
-      service.removeCoupon();
-      const reply = new Subject<any>();
-      validateCoupon.and.returnValue(reply);
-      service.validateDiscountCode('DIEZ').subscribe((v) => service.applyCouponDiscount(v));
-      service.removeFromCart('b').subscribe();
-      validateCoupon.and.callFake(tenPercent);
-      tenPercent('DIEZ', 37130).subscribe((response) => reply.next(response));
-      expect(summary().total).toBe(28917);
-    });
-
-    it('la orden abierta viaja en la validación para no contar su propio uso', () => {
-      service.cartState.update((state) => ({ ...state, linkedOrderId: 700 }));
-      service.refreshDiscountCode().subscribe();
-      expect(validateCoupon.calls.mostRecent().args[6]).toBe(700);
-    });
-
-    it('un fallo de red se reintenta y el cupón sigue puesto', () => {
-      let failures = 1;
-      validateCoupon.and.callFake((code: string, base: number) =>
-        defer(() => (failures-- > 0 ? throwError(() => ({ status: 0 })) : tenPercent(code, base))),
-      );
-      service.removeFromCart('b').subscribe();
-      settle();
-      jasmine.clock().tick(1000);
-      expect(summary().total).toBe(28917);
-      expect(warning).not.toHaveBeenCalled();
-    });
   });
 
   it('editar el precio recalcula la promoción en porcentaje', () => {

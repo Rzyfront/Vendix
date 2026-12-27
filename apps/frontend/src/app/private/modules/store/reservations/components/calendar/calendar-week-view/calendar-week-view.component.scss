@@ -179,7 +179,7 @@
   &.status-pending {
     background: var(--color-warning-100, #fef3c7);
     border-left: 3px solid #f59e0b;
-    color: #92400e;
+    color: var(--dark-ink-warning, #92400e);
 
     // Expired-pending override: pending/confirmed booking past its end_time
     // without being attended (no customer arrival). Painted red to flag the
@@ -213,7 +213,7 @@
   &.status-in_progress {
     background: var(--color-info-100, #dbeafe);
     border-left: 3px solid #3b82f6;
-    color: #1e40af;
+    color: var(--dark-ink-info, #1e40af);
   }
 
   &.status-completed {
@@ -345,7 +345,7 @@
     &.status-pending {
       background: var(--color-warning-100, #fef3c7);
       border-left-color: #f59e0b;
-      color: #92400e;
+      color: var(--dark-ink-warning, #92400e);
     }
 
     &.status-confirmed {
@@ -357,7 +357,7 @@
     &.status-in_progress {
       background: var(--color-info-100, #dbeafe);
       border-left-color: #3b82f6;
-      color: #1e40af;
+      color: var(--dark-ink-info, #1e40af);
     }
 
     &.status-completed {
@@ -466,7 +466,7 @@
   .free-slot-time {
     font-size: 10px;
     font-weight: 600;
-    color: #166534;
+    color: var(--dark-ink-success, #166534);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

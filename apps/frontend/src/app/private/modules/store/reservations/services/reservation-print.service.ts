@@ -1,7 +1,9 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { providerDisplayName } from '../../../../../shared/utils/provider-display-name';
 import { Injectable, inject } from '@angular/core';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
-import { DocumentPrintService } from '../../../../../shared/services/print';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { DocumentPrintService, ROLL_SHEET_STYLES } from '../../../../../shared/services/print';
 import { Booking } from '../interfaces/reservation.interface';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -67,16 +69,27 @@ const RESERVATION_PRINT_STYLES = `
 export class ReservationPrintService {
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly documentPrint = inject(DocumentPrintService);
+  private readonly toast = inject(ToastService);
   private readonly servicePlans = inject(ServicePlansService);
 
   async printReservation(booking: Booking): Promise<void> {
     const plan = await this.loadPlan(booking);
-    await this.documentPrint.print({
-      document: 'reservation',
-      body: this.generateReservationBody(booking, plan),
-      title: `Comprobante de Reserva ${booking.booking_number}`,
-      styles: RESERVATION_PRINT_STYLES,
-    });
+    try {
+      await this.documentPrint.print({
+        document: 'reservation',
+        body: this.generateReservationBody(booking, plan),
+        title: `Comprobante de Reserva ${booking.booking_number}`,
+        styles: RESERVATION_PRINT_STYLES,
+        direct: {
+          document: 'reservation',
+          documentId: booking.id,
+          rollStyles: ROLL_SHEET_STYLES,
+        },
+      });
+    } catch (error) {
+      console.error('Error al imprimir:', error);
+      this.toast.error(printFailureMessage(error, 'No se pudo imprimir la reserva'));
+    }
   }
 
   /**

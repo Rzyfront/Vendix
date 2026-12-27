@@ -49,6 +49,7 @@ import { AssistantAiUsage, PLANS_ROUTE } from '../../interfaces/payment-ai.inter
 import { PaymentAiService } from '../../services/payment-ai.service';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
+import { BankConnectionStripComponent } from '../../components/bank-connection-strip/bank-connection-strip.component';
 import { AssistantGuideComponent } from '../../components/assistant-guide/assistant-guide.component';
 
 /** One «Probar» run: its own server `since`, failures and in-flight flag. */
@@ -124,6 +125,7 @@ export function connectionText(
     ReactiveFormsModule,
     AlertBannerComponent,
     AssistantGuideComponent,
+    BankConnectionStripComponent,
     BadgeComponent,
     ButtonComponent,
     CardComponent,

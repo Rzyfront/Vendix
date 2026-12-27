@@ -122,7 +122,7 @@ import { AppImageDirective } from '../../../../../../../shared/directives/app-im
             </app-tooltip>
             <button
               type="button"
-              class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer dark:border-amber-400/50 dark:bg-amber-500/20 dark:text-amber-100 dark:hover:bg-amber-500/30"
+              class="inline-flex items-center gap-1 rounded-md border border-amber-400 bg-white px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-100 transition-colors cursor-pointer"
               (click)="openCreateRecipe()"
             >
               Crear receta

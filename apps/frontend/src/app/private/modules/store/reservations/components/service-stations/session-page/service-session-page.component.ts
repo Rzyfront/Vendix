@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../../shared/services/vendix-print/direct-print.service';
 import { NgClass } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal, viewChild } from '@angular/core';
@@ -76,6 +77,7 @@ import { LIVE_EVENT_DEBOUNCE_MS, serviceSessionProgress$ } from '../service-sess
 import { Actions } from '@ngrx/effects';
 import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
 import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
+import { VexFabClearDirective } from '../../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 
 /** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
 type SessionOrderItem = StationServiceLine;
@@ -209,6 +211,7 @@ function toCents(value: number | string | null | undefined): number {
     TooltipComponent,
     SessionItemsPanelComponent,
     EmptyStateComponent,
+    VexFabClearDirective,
   ],
   templateUrl: './service-session-page.component.html',
 })
@@ -1426,15 +1429,17 @@ export class ServiceSessionPageComponent {
       this.toast.info('La atención aún no tiene consumos para la precuenta.');
       return;
     }
-    void this.preCuentaPrint.printPreCuentaDoc(
-      buildSessionPreBill({
-        order,
-        rental: current.rental,
-        charge: current.charge,
-        customerName: this.customerName(),
-        fallbackDue: this.accountDue(),
-      }),
-    );
+    this.preCuentaPrint
+      .printPreCuentaDoc(
+        buildSessionPreBill({
+          order,
+          rental: current.rental,
+          charge: current.charge,
+          customerName: this.customerName(),
+          fallbackDue: this.accountDue(),
+        }),
+      )
+      .catch((error: unknown) => this.toast.error(printFailureMessage(error, 'No se pudo imprimir la precuenta.')));
   }
 
   onPaymentSubmitted(submit: PaymentSubmit): void {

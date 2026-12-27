@@ -221,7 +221,7 @@
 }
 
 [data-theme='dark'] .vx-ai-badge--soft {
-  color: var(--vx-ai-accent);
+  color: color-mix(in srgb, var(--vx-ai-accent) var(--dark-ink-share, 100%), var(--color-text-primary));
 }
 
 /* Borde animado con el gradiente IA (máscara: no toca el fondo del elemento).
@@ -254,7 +254,7 @@
 /* Texto con gradiente IA. Para resaltar sólo la sílaba:
    `Factur<span class="vx-ai-text">IA</span>`. */
 .vx-ai-text {
-  color: var(--vx-ai-c1); /* fallback sin background-clip:text */
+  color: var(--dark-ink, var(--vx-ai-c1)); /* fallback sin background-clip:text */
   background-image: var(--vx-ai-gradient-text);
   -webkit-background-clip: text;
   background-clip: text;

@@ -265,6 +265,10 @@ const MM_PER_PX = 25.4 / 96;
         line-height: 1;
         color: var(--color-text-secondary);
       }
+      /* El papel se queda blanco: su letra también es la de un fondo claro. */
+      .paper .text-text-secondary {
+        color: var(--dark-on-fill, var(--color-text-secondary));
+      }
       .paper {
         position: relative;
         background: #fff;
@@ -434,6 +438,19 @@ export class PrintPaperPreviewComponent {
     if (event.target === event.currentTarget) this.facade.selectElement(null);
   }
 
+  /** QUI-1442: the real pixels of the logo, to tell when it would print blurry. */
+  private readLogo(doc: Document): void {
+    const image = doc.querySelector<HTMLImageElement>('.store-logo img');
+    if (!image?.naturalWidth) return;
+    const path = image.src.split('?')[0];
+    this.facade.previewLogo.set({
+      width_px: image.naturalWidth,
+      height_px: image.naturalHeight,
+      own: !path.endsWith('/vlogomono.png'),
+      vector: path.toLowerCase().endsWith('.svg'),
+    });
+  }
+
   /**
    * Grows the iframe to its content (a sheet at least to the page height) and
    * bridges clicks on `data-element-id` / `data-section-id` / `data-column-id`
@@ -455,6 +472,8 @@ export class PrintPaperPreviewComponent {
       : (this.paperHeightMm() - geometry.margins.top - geometry.margins.bottom) / MM_PER_PX;
     const height = Math.max(contentHeight, sheetContentHeight);
     if (height > 0) iframe.style.height = `${Math.ceil(height)}px`;
+
+    this.readLogo(doc);
 
     // The iframe does not inherit the app's CSS variables: the hover outline
     // takes the brand's primary color from the host.

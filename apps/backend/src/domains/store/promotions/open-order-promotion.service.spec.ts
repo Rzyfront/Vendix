@@ -1,4 +1,4 @@
-import { retaxOpenOrderLines } from './open-order-promotion.util';
+import { persistedLineToPromotionQuoteItem, retaxOpenOrderLines } from './open-order-promotion.util';
 import { OpenOrderPromotionService } from './open-order-promotion.service';
 
 describe('OpenOrderPromotionService.registerAppliedInTx — traza de la promo al dividir', () => {
@@ -59,6 +59,29 @@ describe('OpenOrderPromotionService.registerAppliedInTx — traza de la promo al
     const { service, engine, tx } = setup(16666.67, [], new Error('motor caído'));
     await expect(service.registerAppliedInTx(tx, 22748)).resolves.toBe(0);
     expect(engine.applyPromotion).not.toHaveBeenCalled();
+  });
+});
+
+describe('persistedLineToPromotionQuoteItem — línea de balanza (QUI-1435)', () => {
+  const weighed = { product_id: 5, quantity: 1, weight: '0.500', total_price: '10000', stock_units_consumed: 500 };
+
+  it('lleva el peso y el precio del kilo, y no cuenta los gramos como paquetes', () => {
+    expect(persistedLineToPromotionQuoteItem({ ...weighed, final_unit_price: '20000' }, 0)).toMatchObject({
+      unit_price: 20000, quantity: 1, weight: 0.5, stock_units_consumed: null,
+    });
+  });
+
+  it('una caja lleva sus unidades; una lista de cliente no lleva ninguna', () => {
+    const saved = { product_id: 5, applied_price_tier_id: 6, final_unit_price: '4500' };
+    expect(persistedLineToPromotionQuoteItem({ ...saved, quantity: 2, stock_units_consumed: 24 }, 0))
+      .toMatchObject({ stock_units_consumed: 24 });
+    expect(persistedLineToPromotionQuoteItem(
+      { ...saved, quantity: 2000, price_unit_quantity: 1000, total_price: '9000', stock_units_consumed: null }, 0,
+    )).toMatchObject({ stock_units_consumed: null });
+  });
+
+  it('sin precio final guardado, el del kilo sale del total entre el peso', () => {
+    expect(persistedLineToPromotionQuoteItem(weighed, 0)).toMatchObject({ unit_price: 20000, weight: 0.5 });
   });
 });
 

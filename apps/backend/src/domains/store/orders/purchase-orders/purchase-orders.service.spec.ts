@@ -280,8 +280,6 @@ describe('PurchaseOrdersService.receive()', () => {
             mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ ap_payment_id: 0 }),
             mirrorApPaymentToPo: jest.fn().mockResolvedValue({ purchase_order_payment_id: 0 }),
             backfillAdvancePayments: jest.fn().mockResolvedValue(0),
-            findPayableForPurchaseOrder: jest.fn().mockResolvedValue(null),
-            applyPoPaymentToApBalance: jest.fn().mockResolvedValue({ applied: false }),
             createFromEvent: jest.fn(),
             upsertPayableForReception: jest.fn(),
           },
@@ -742,6 +740,10 @@ describe('PurchaseOrdersService.receive()', () => {
           },
           purchase_order_payments: {
             aggregate: jest.fn().mockResolvedValue({ _sum: { amount: paid } }),
+          },
+          // Un borrador no tiene cuenta por pagar: nada castigado.
+          accounts_payable: {
+            aggregate: jest.fn().mockResolvedValue({ _sum: { balance: null } }),
           },
           purchase_order_items: {
             update: jest.fn(),
@@ -2226,8 +2228,6 @@ describe('PurchaseOrdersService.receive()', () => {
               mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ ap_payment_id: 0 }),
               mirrorApPaymentToPo: jest.fn().mockResolvedValue({ purchase_order_payment_id: 0 }),
               backfillAdvancePayments: jest.fn().mockResolvedValue(0),
-              findPayableForPurchaseOrder: jest.fn().mockResolvedValue(null),
-              applyPoPaymentToApBalance: jest.fn().mockResolvedValue({ applied: false }),
               createFromEvent: jest.fn(),
               upsertPayableForReception: jest.fn(),
             },
@@ -2664,8 +2664,6 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
             mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ ap_payment_id: 0 }),
             mirrorApPaymentToPo: jest.fn().mockResolvedValue({ purchase_order_payment_id: 0 }),
             backfillAdvancePayments: jest.fn().mockResolvedValue(0),
-            findPayableForPurchaseOrder: jest.fn().mockResolvedValue(null),
-            applyPoPaymentToApBalance: jest.fn().mockResolvedValue({ applied: false }),
             createFromEvent: jest.fn(),
             upsertPayableForReception: jest.fn(),
           },
@@ -3419,9 +3417,7 @@ describe('PurchaseOrdersService.getCostPreview()', () => {
           { provide: EventEmitter2, useValue: { emit: jest.fn() } },
           {
             provide: AccountsPayableService,
-            useValue: {
-              findPayableForPurchaseOrder: jest.fn().mockResolvedValue(null),
-            },
+            useValue: {},
           },
           // B.1 — servicio REAL. Este arnés declara
           // `tax_responsibilities=['O-48']`, así que el predicado canónico
@@ -3930,6 +3926,7 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
         findUnique: jest.fn().mockResolvedValue({ store_id: STORE_ID }),
       },
       suppliers: { findFirst: jest.fn().mockResolvedValue({ id: SUPPLIER_ID }) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       purchase_orders: {
         create: jest.fn().mockImplementation(({ data }: any) =>
           Promise.resolve({
@@ -5365,6 +5362,13 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
   beforeEach(async () => {
     prismaService = {
       purchase_orders: { findUnique: jest.fn() },
+      accounts_payable: {
+        aggregate: jest.fn().mockResolvedValue({ _sum: { balance: '60000' } }),
+        // No hay otra cuenta que la castigada.
+        findFirst: jest.fn(async ({ where }: any) =>
+          where.status ? null : { id: 60, status: 'written_off' },
+        ),
+      },
       $transaction: jest.fn(),
     };
 
@@ -5500,6 +5504,9 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
     await expect(service.findOne(PO_ID)).resolves.toEqual({
       ...orden,
       purchase_order_items: [{ id: 1, receipt_uom_block: null }],
+      // QUI-1421 — lo castigado, para que la ventana de pago no lo proponga.
+      written_off_amount: 60_000,
+      payable_written_off: true,
     });
 
     // El include no cambió: proveedor, ubicación, líneas y el calendario de
@@ -5994,6 +6001,7 @@ describe('PurchaseOrdersService.findNewItemConflicts()', () => {
     expect(res.conflicts[0]).toMatchObject({
       product_id: 5,
       requires_serial_numbers: true,
+      purchase_factor: 1,
     });
   });
 
@@ -6205,6 +6213,24 @@ describe('decorateWithNextPaymentDate — QUI-711', () => {
     expect(row.next_payment_due_in_days).toBeNull();
   });
 
+  it.each([
+    ['castigada completa', '120000', null],
+    ['castigada en parte', '60000', '2099-01-20'],
+  ])('QUI-1421: próximo pago de una compra %s', async (_n, balance, expected) => {
+    prismaService.$queryRawUnsafe.mockResolvedValue([
+      { purchase_order_id: 4, scheduled_date: new Date('2099-01-20T00:00:00Z') },
+    ]);
+    prismaService.accounts_payable = {
+      findMany: jest.fn().mockResolvedValue([{ source_id: 4, balance }]),
+    };
+
+    const [row] = await (service as any).decorateWithNextPaymentDate([
+      { id: 4, payment_status: 'unpaid', total_amount: '120000' },
+    ]);
+
+    expect(row.next_payment_date).toBe(expected);
+  });
+
   it("una OC 'partial' con cuota planned conserva fecha y días (sin regresión)", async () => {
     prismaService.$queryRawUnsafe.mockResolvedValue([
       { purchase_order_id: 2, scheduled_date: pastDate() },
@@ -6373,7 +6399,10 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
   let service: PurchaseOrdersService;
   let prismaService: any;
   let tx: any;
-  let accountsPayableService: { mirrorPoPaymentToAp: jest.Mock };
+  let accountsPayableService: {
+    mirrorPoPaymentToAp: jest.Mock;
+    lockPayable: jest.Mock;
+  };
 
   /** Plan de la captura del ticket: 2 cuotas de $250.000 (+ una 3.ª en algunos casos). */
   const cuota = (
@@ -6431,6 +6460,7 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
       accounts_payable: {
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { balance: null } }),
         update: jest.fn().mockResolvedValue({}),
       },
       ap_payment_schedules: {
@@ -6457,6 +6487,7 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
     };
     accountsPayableService = {
       mirrorPoPaymentToAp: jest.fn().mockResolvedValue({ id: 1 }),
+      lockPayable: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -6749,7 +6780,7 @@ describe('QUI-714: pago por cuota en OC con crédito a cuotas', () => {
   describe('D3: sincronía con Cuentas por Pagar', () => {
     beforeEach(() => {
       tx.accounts_payable.findFirst.mockResolvedValue({ id: 60 });
-      tx.accounts_payable.findUnique.mockResolvedValue({
+      accountsPayableService.lockPayable.mockResolvedValue({
         original_amount: 500000,
         paid_amount: 0,
         balance: 500000,
@@ -6969,6 +7000,7 @@ describe('R9 · DT-76: el pago de una compra con retención tardía la descuenta
       accounts_payable: {
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn().mockResolvedValue(null),
+        aggregate: jest.fn().mockResolvedValue({ _sum: { balance: null } }),
         update: jest.fn().mockResolvedValue({}),
       },
       purchase_orders: {

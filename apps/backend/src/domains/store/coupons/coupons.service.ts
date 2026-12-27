@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { loadCategoryIdsByProduct } from '../promotions/open-order-promotion.util';
 import {
   CreateCouponDto,
   UpdateCouponDto,
@@ -311,9 +312,30 @@ export class CouponsService {
   }
 
   /**
+   * Vista previa del cupón sobre una orden YA guardada: su propio uso no
+   * cuenta contra los límites. Mira además el estado de la orden, que el cobro no
+   * usa. No consume usos.
+   */
+  async validateForOrder(dto: ValidateCouponDto, orderId?: number | null) {
+    const order =
+      orderId != null
+        ? await this.prisma.orders.findFirst({
+            where: { id: orderId },
+            select: { id: true, coupon_id: true, state: true },
+          })
+        : null;
+    if (!order) return this.validate(dto);
+    return this.validate(dto, {
+      excludeOrderId: order.id,
+      orderCouponId: order.coupon_id ?? null,
+      orderState: order.state,
+      keepInactiveUsedByOrder: true,
+    });
+  }
+
+  /**
    * `opts.excludeOrderId` (aditivo, SOLO uso interno — deliberadamente fuera
-   * del DTO HTTP para que un cliente no pueda saltarse los límites; la caja
-   * pasa por `validateForOrder`, que comprueba la orden): al
+   * del DTO HTTP para que un cliente no pueda saltarse los límites): al
    * revalidar el cupón YA aplicado a una orden, los usos que esa misma orden
    * registró (`coupon_uses`/`current_uses`) no cuentan contra los límites
    * global ni por cliente. Sin la opción el comportamiento es el de siempre.
@@ -378,7 +400,10 @@ export class CouponsService {
       await this.assertCouponUsable(coupon, dto, opts);
     }
 
-    const applicableSubtotal = this.getApplicableSubtotal(coupon, dto);
+    const applicableSubtotal = this.getApplicableSubtotal(
+      coupon,
+      await this.withItemCategories(coupon, dto),
+    );
     if (applicableSubtotal <= 0 && !keptInactive) {
       throw new VendixHttpException(ErrorCodes.CPN_APPLY_001);
     }
@@ -417,26 +442,6 @@ export class CouponsService {
         : null,
       ...(keptInactive ? { kept_inactive: true as const } : {}),
     };
-  }
-
-  /**
-   * Vista previa del código sobre una orden abierta en la caja, con las mismas
-   * reglas del editor al guardar: su propio uso no cuenta contra los límites.
-   * La orden se busca en la tienda actual; si no es de ella, valida como venta
-   * nueva.
-   */
-  async validateForOrder(dto: ValidateCouponDto, orderId: number) {
-    const order = await this.prisma.orders.findFirst({
-      where: { id: orderId },
-      select: { coupon_id: true, state: true },
-    });
-    if (!order) return this.validate(dto);
-    return this.validate(dto, {
-      excludeOrderId: orderId,
-      orderCouponId: order.coupon_id,
-      orderState: order.state,
-      keepInactiveUsedByOrder: true,
-    });
   }
 
   /** Vigencia, cupos global/por cliente y compra mínima de un cupón activo. */
@@ -535,6 +540,34 @@ export class CouponsService {
     ) {
       throw new VendixHttpException(ErrorCodes.CPN_VALIDATE_001);
     }
+  }
+
+  /**
+   * Las líneas de una orden guardada llegan sin categorías: sin completarlas,
+   * un cupón de categoría se rechazaría sobre una venta que sí cumple.
+   */
+  private async withItemCategories(
+    coupon: any,
+    dto: ValidateCouponDto,
+  ): Promise<ValidateCouponDto> {
+    if (coupon.applies_to !== CouponAppliesTo.SPECIFIC_CATEGORIES) return dto;
+    const missing = (dto.items ?? []).filter(
+      (item) =>
+        item.product_id && this.getCouponItemCategoryIds(item).length === 0,
+    );
+    if (missing.length === 0) return dto;
+    const byProduct = await loadCategoryIdsByProduct(
+      this.prisma,
+      missing.map((item) => Number(item.product_id)),
+    );
+    return {
+      ...dto,
+      items: dto.items!.map((item) =>
+        missing.includes(item)
+          ? { ...item, category_ids: byProduct.get(Number(item.product_id)) ?? [] }
+          : item,
+      ),
+    };
   }
 
   private getApplicableSubtotal(coupon: any, dto: ValidateCouponDto): number {

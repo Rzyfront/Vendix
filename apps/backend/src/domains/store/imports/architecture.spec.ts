@@ -454,6 +454,8 @@ const TRANSACTIONAL: Record<string, string> = {
     POS,
   'domains/store/promotions/promotions.controller.ts#PromotionsController.checkEligibility':
     CART,
+  'domains/store/promotions/promotions.controller.ts#PromotionsController.quoteAutomatic':
+    CART,
   'domains/store/promotions/promotions.controller.ts#PromotionsController.validateCode':
     CART,
   'domains/store/promotions/promotions.controller.ts#PromotionsController.validateDiscountCode':
@@ -836,6 +838,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_DOC_READER,
   'domains/superadmin/subscriptions/fiscal/subscription-fiscal.controller.ts#SubscriptionFiscalController.scanResolutionAsync':
     SINGLE_DOC_READER,
+  'domains/superadmin/subscriptions/fiscal/platform-payroll-dian.controller.ts#PlatformPayrollDianController.uploadCertificate':
+    CREDENTIAL,
   'domains/superadmin/subscriptions/fiscal/subscription-fiscal.controller.ts#SubscriptionFiscalController.uploadCertificate':
     CREDENTIAL,
   'domains/superadmin/tenant-config/tenant-dian-config.controller.ts#TenantDianConfigController.uploadCertificate':
