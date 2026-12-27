@@ -1353,7 +1353,7 @@ describe('Intereses de una venta a crédito (QUI-1398)', () => {
       order.state = 'processing';
       return h.reactivate();
     };
-    const income = () => -h.balance('421005');
+    const income = () => 0 - h.balance('421005');
     return { ...h, cancel, reactivate, income, adjustments: () => h.entries('credit_sale.interest_adjusted') };
   };
 
