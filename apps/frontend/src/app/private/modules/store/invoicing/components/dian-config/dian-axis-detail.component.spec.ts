@@ -24,7 +24,7 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
     min_support_documents: 2,
     min_adjustment_notes: 1,
   };
-  const COUNTS = { sent: 0, accepted: 0, rejected: 0, pending: 0, held: 0 };
+  const COUNTS = { sent: 0, accepted: 0, rejected: 0, pending: 0, held: 0, not_sent: 0 };
   const READINESS = {
     data: {
       axes: [
@@ -216,6 +216,43 @@ describe('DianAxisDetailComponent · set de documento soporte', () => {
     fixture.detectChanges();
     expect(api.abandonDianTestSet).toHaveBeenCalledOnceWith(27);
     expect(text()).toContain('Copia las cantidades del portal');
+  });
+
+  it('si la DIAN no aceptó nada de Vendix, pide confirmar y deja volver a pruebas', () => {
+    const data = panel().data()!;
+    panel().data.set({
+      ...data,
+      enablement_status: 'test_set_passed',
+      support_set: { ...data.support_set!, approval: 'unconfirmed' },
+    });
+    fixture.detectChanges();
+    expect(text()).toContain('no ha aceptado ningún documento enviado desde Vendix');
+    expect(text()).not.toContain('La DIAN aprobó el set');
+    expect(text()).toContain('El portal todavía no lo muestra aceptado');
+  });
+
+  it('aprobado por el mínimo, deja consultar mientras falte una respuesta', () => {
+    const data = panel().data()!;
+    const show = (status: 'pending' | 'rejected') => {
+      panel().data.set({
+        ...data,
+        enablement_status: 'test_set_passed',
+        last_result: { pending: false, zip_key: 'zip-1' },
+        support_set: {
+          ...data.support_set!,
+          approval: 'minimum',
+          can_send_notes: true,
+          rows: [
+            { number: 'SEDS1', kind: 'support_document', status, messages: [] },
+          ],
+        },
+      });
+      fixture.detectChanges();
+      return text();
+    };
+    expect(show('pending')).toContain('Consultar resultado');
+    expect(text()).not.toContain('Enviar notas de ajuste');
+    expect(show('rejected')).not.toContain('Consultar resultado');
   });
 
   it('sin acuse de la DIAN no ofrece consultar y deja enviar de nuevo', () => {

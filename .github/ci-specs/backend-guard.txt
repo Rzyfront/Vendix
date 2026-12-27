@@ -94,6 +94,8 @@ src/domains/store/integrations/api-keys/api-keys.surface.spec.ts
 src/domains/store/integrations/api-keys/organization-store-api-keys.controller.spec.ts
 src/domains/store/integrations/api-keys/store-api-keys.controller.spec.ts
 src/domains/store/integrations/api-keys/store-api-keys.service.spec.ts
+src/domains/store/invoicing/dian-config/dian-config.hard-blocks.spec.ts
+src/domains/store/invoicing/dian-config/dian-config.production-readiness.spec.ts
 src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
 src/domains/store/invoicing/dian-config/test-set/dian-test-set-lock.spec.ts
 src/domains/store/invoicing/dian-config/test-set/support-test-set.spec.ts

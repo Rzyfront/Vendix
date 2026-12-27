@@ -41,6 +41,7 @@ import {
   buildSupportTestSetView,
   canSendHeldNotes,
   findTestSetClosure,
+  hasAcceptedInTestSet,
   isSendingHeldNotes,
   mayHaveReachedTestSet,
   readApproval,
@@ -112,7 +113,7 @@ export const supportTestSetExecutor: DianTestSetExecutor = {
       { dian_configuration_id: config.id },
     );
   },
-  // Aprobado solo por el mínimo escrito, el portal puede pedir más: se reabre.
+  // Aprobado sin que la DIAN lo confirme, el portal puede decir otra cosa: se reabre.
   // Lo que confirmó la DIAN, lo heredado y producción quedan cerrados.
   assertCanDiscard(config) {
     if (!isTestSetClosedByDian(config.enablement_status)) return;
@@ -120,9 +121,10 @@ export const supportTestSetExecutor: DianTestSetExecutor = {
       config.enablement_status === 'test_set_passed' &&
       config.environment === 'test' &&
       !config.enablement_inherited_from_id &&
-      readApproval(
-        (config.last_test_result ?? {}) as Record<string, any>,
-      ) === 'minimum'
+      ['minimum', 'unconfirmed'].includes(
+        readApproval((config.last_test_result ?? {}) as Record<string, any>) ??
+          '',
+      )
     ) {
       return;
     }
@@ -145,7 +147,7 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
   const size = supportTestSetSize(composition);
   const previous = (config.last_test_result ?? {}) as Record<string, any>;
 
-  // Todo lo que puede fallar va ANTES de reservar numeración.
+  // Todo lo que puede fallar, también armar y firmar, va ANTES de reservar.
   const software_code = softwareCodeForOperationMode(config.operation_mode);
   const first_number = Math.max(
     resolution.range_from,
@@ -183,15 +185,6 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     cert_password,
     config.certificate_kms_key_id,
   );
-
-  await reserveNumbering(run, tools, last_number);
-  const may_write_status = canWriteEnablementStatus(config.enablement_status);
-  if (may_write_status) {
-    await tools.prisma.dian_configurations.update({
-      where: { id: config.id },
-      data: { enablement_status: 'testing' },
-    });
-  }
 
   const issue_date = localDateString(issued_at, timezone);
   const issue_time = localTimeString(issued_at, timezone);
@@ -232,6 +225,15 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     });
     // Firmar es CPU pura: se cede un turno por documento.
     await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  await reserveNumbering(run, tools, last_number);
+  const may_write_status = canWriteEnablementStatus(config.enablement_status);
+  if (may_write_status) {
+    await tools.prisma.dian_configurations.update({
+      where: { id: config.id },
+      data: { enablement_status: 'testing' },
+    });
   }
 
   const send = async (
@@ -282,6 +284,8 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     test_set_id: config.test_set_id,
     // Sin esto no se cree que el set «ya está aceptado».
     reached_before: mayHaveReachedTestSet(previous, config.test_set_id),
+    // Y sin esto no se afirma que la DIAN aprobó el set de este documento.
+    accepted_before: hasAcceptedInTestSet(previous, config.test_set_id),
     used_numbers: [
       ...readUsedNumbers(previous),
       { resolution_id: resolution.id, from: first_number, to: last_number },
@@ -427,10 +431,11 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     may_write_status,
   });
   if (aggregate.success && may_write_status) tools.recordTestSetPassed();
+  const message = outcomeMessage(aggregate, composition, readApproval(result));
   await tools.createAuditLog(config.id, {
     action: 'run_test_set',
     status: aggregate.success ? 'success' : aggregate.pending ? 'pending' : 'error',
-    error_message: aggregate.success ? null : outcomeMessage(aggregate, composition),
+    error_message: aggregate.success ? null : message,
     duration_ms: Date.now() - started_at,
   });
 
@@ -438,7 +443,7 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     success: aggregate.success,
     pending: aggregate.pending,
     rejected: aggregate.rejected,
-    message: outcomeMessage(aggregate, composition),
+    message,
     environment: config.environment,
     executed_at: result.executed_at,
     total_documents: files.length,
@@ -588,7 +593,14 @@ async function saveResult(
 function outcomeMessage(
   aggregate: ReturnType<typeof aggregateSupportTestSet>,
   composition: SupportTestSetComposition,
+  approval: ReturnType<typeof readApproval>,
 ): string {
+  if (approval === 'unconfirmed') {
+    return (
+      'La DIAN respondió que este set ya está aceptado, pero no ha aceptado ningún documento enviado desde Vendix. ' +
+      'Confirma en su portal que el identificador sea el de documento soporte.'
+    );
+  }
   if (aggregate.closure) {
     return 'La DIAN confirmó que el set de documento soporte está aceptado.';
   }

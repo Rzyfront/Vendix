@@ -22,11 +22,11 @@
       @if (approved()) {
         <div class="flex flex-col gap-2" data-testid="support-set-approved">
           <p class="text-sm font-medium text-[var(--color-success)]">
-            {{ approvedByMinimum() ? 'La DIAN aceptó el mínimo de documentos que indicaste.' : 'La DIAN aprobó el set de pruebas.' }}
+            {{ approvalText() }}
           </p>
-          @if (approvedByMinimum() && !inProduction()) {
+          @if (needsConfirmation() && !inProduction()) {
             <p class="text-xs text-[var(--color-text-secondary)]">
-              Antes de seguir, confirma en el portal de la DIAN que el set aparezca como «Aceptado».
+              Antes de seguir, confirma en el portal de la DIAN que el set de documento soporte aparezca como «Aceptado» y que su identificador sea el que guardaste.
             </p>
             @if (canReopen()) {
               <div>
@@ -164,13 +164,13 @@
         </div>
       }
 
-      @if (canCheck() && !approved()) {
+      @if (checkVisible()) {
         <div class="flex flex-wrap items-center gap-2">
           <app-button size="sm" variant="outline" [disabled]="busy()" [loading]="checking()" (clicked)="check()">
             <app-icon slot="icon" name="refresh-cw" [size]="14"></app-icon>
             Consultar resultado
           </app-button>
-          @if (canRun() && set()?.can_send_notes) {
+          @if (canRun() && !approved() && set()?.can_send_notes) {
             <app-button size="sm" variant="primary" [disabled]="busy()" [loading]="sendingNotes()" (clicked)="sendNotes()">
               <app-icon slot="icon" name="send" [size]="14"></app-icon>
               Enviar notas de ajuste

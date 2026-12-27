@@ -25,7 +25,8 @@ export type SupportTestSetRowStatus =
   | 'rejected'
   | 'pending'
   | 'held'
-  | 'not_received';
+  | 'not_received'
+  | 'not_sent';
 
 export interface SupportTestSetRow {
   number: string;
@@ -40,6 +41,7 @@ export interface SupportTestSetKindCounts {
   rejected: number;
   pending: number;
   held: number;
+  not_sent: number;
 }
 
 export interface SupportTestSet {
@@ -49,8 +51,11 @@ export interface SupportTestSet {
   notes: SupportTestSetKindCounts;
   rows: SupportTestSetRow[];
   can_send_notes: boolean;
-  /** `minimum`: solo se alcanzó el mínimo escrito; la DIAN no lo confirmó. */
-  approval?: 'dian' | 'minimum' | null;
+  /**
+   * `minimum`: solo se alcanzó el mínimo escrito; la DIAN no lo confirmó.
+   * `unconfirmed`: la DIAN dice que está aceptado, pero no aceptó nada de Vendix.
+   */
+  approval?: 'dian' | 'minimum' | 'unconfirmed' | null;
   test_numberings: SupportTestNumbering[];
 }
 

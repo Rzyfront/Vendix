@@ -19,7 +19,9 @@ export type SupportTestSetRowStatus =
   /** Nota firmada que espera a que la DIAN registre su documento. */
   | 'held'
   /** La DIAN no acusó recibo: no llegó a validarse. */
-  | 'not_received';
+  | 'not_received'
+  /** Vendix no lo envió: la DIAN no tiene nada que responder. */
+  | 'not_sent';
 
 export interface SupportTestSetRow {
   number: string;
@@ -34,6 +36,7 @@ export interface SupportTestSetKindCounts {
   rejected: number;
   pending: number;
   held: number;
+  not_sent: number;
 }
 
 export interface SupportTestSetView {
@@ -46,9 +49,11 @@ export interface SupportTestSetView {
   can_send_notes: boolean;
   /**
    * Con qué quedó aprobado: la DIAN dijo que el set está aceptado (`dian`), o
-   * se alcanzó el mínimo que escribió la persona (`minimum`).
+   * se alcanzó el mínimo que escribió la persona (`minimum`). `unconfirmed`:
+   * dijo que está aceptado, pero nunca le aceptó un documento a Vendix, así
+   * que el identificador puede ser el de otro set.
    */
-  approval: 'dian' | 'minimum' | null;
+  approval: 'dian' | 'minimum' | 'unconfirmed' | null;
 }
 
 type StoredResult = Record<string, any>;
@@ -138,7 +143,16 @@ function hasAcceptedDocument(
   return Object.values(verdicts).some((verdict) => verdict?.success === true);
 }
 
-/** El cierre que sí prueba la aprobación de documento soporte. */
+/** ¿La DIAN ya le aceptó a Vendix algún documento de este set? */
+export function hasAcceptedInTestSet(
+  result: StoredResult,
+  test_set_id: string | null,
+): boolean {
+  if (!test_set_id || result?.test_set_id !== test_set_id) return false;
+  return result.accepted_before === true || hasAcceptedDocument(result);
+}
+
+/** El cierre que cuenta como aprobación de documento soporte. */
 function provenClosure(
   result: StoredResult,
   verdicts?: Record<string, TestSetZipVerdict>,
@@ -263,7 +277,11 @@ export function readApproval(result: StoredResult): SupportTestSetView['approval
   if (result.abandoned === true || result.dian_response?.success !== true) {
     return null;
   }
-  return provenClosure(result) ? 'dian' : 'minimum';
+  if (!provenClosure(result)) return 'minimum';
+  // Un acuse solo dice que el envío salió, no que el set sea el de este documento.
+  return result.accepted_before === true || hasAcceptedDocument(result)
+    ? 'dian'
+    : 'unconfirmed';
 }
 
 function heldNotes(result: StoredResult): { name: string }[] {
@@ -278,7 +296,9 @@ function notesWithoutDocument(result: StoredResult): Set<string> {
     : [];
   const failed = new Set(
     readRows(result)
-      .filter((r) => r.status === 'rejected' || r.status === 'not_received')
+      .filter((r) =>
+        ['rejected', 'not_received', 'not_sent'].includes(r.status),
+      )
       .map((r) => r.number),
   );
   return new Set(
@@ -306,7 +326,7 @@ function listRows(result: StoredResult): SupportTestSetRow[] {
     row.status === 'held' && useless.has(file_name)
       ? {
           ...row,
-          status: 'not_received',
+          status: 'not_sent',
           messages: [
             'No se envió: la DIAN no aceptó el documento soporte que corrige.',
           ],
@@ -364,7 +384,7 @@ function readRows(
     }
     return {
       ...row,
-      status: 'not_received' as const,
+      status: submission ? ('not_received' as const) : ('not_sent' as const),
       messages: submission
         ? submissionErrors(submission)
         : ['Este documento no se envió.'],
@@ -392,10 +412,11 @@ function countRows(rows: SupportTestSetRow[]): SupportTestSetKindCounts {
   const count = (status: SupportTestSetRowStatus) =>
     rows.filter((r) => r.status === status).length;
   return {
-    sent: rows.length - count('held'),
+    sent: rows.length - count('held') - count('not_sent'),
     accepted: count('accepted'),
     rejected: count('rejected') + count('not_received'),
     pending: count('pending'),
     held: count('held'),
+    not_sent: count('not_sent'),
   };
 }

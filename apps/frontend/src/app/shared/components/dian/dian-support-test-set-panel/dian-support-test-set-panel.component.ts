@@ -98,6 +98,7 @@ export class DianSupportTestSetPanelComponent {
     pending: { label: 'En validación', variant: 'warning' },
     held: { label: 'Por enviar', variant: 'neutral' },
     not_received: { label: 'Sin respuesta de la DIAN', variant: 'error' },
+    not_sent: { label: 'No enviado', variant: 'neutral' },
   };
 
   readonly data = signal<SupportTestSetResults | null>(null);
@@ -294,13 +295,24 @@ export class DianSupportTestSetPanelComponent {
     );
   });
 
-  /** Aprobado solo por el mínimo escrito: no se afirma que lo dijo la DIAN. */
-  readonly approvedByMinimum = computed(
-    () => this.set()?.approval === 'minimum',
+  /** Qué se puede afirmar de la aprobación, según lo que respondió la DIAN. */
+  readonly approvalText = computed(() => {
+    switch (this.set()?.approval) {
+      case 'minimum':
+        return 'La DIAN aceptó el mínimo de documentos que indicaste.';
+      case 'unconfirmed':
+        return 'La DIAN respondió que este set ya está aceptado, pero no ha aceptado ningún documento enviado desde Vendix.';
+      default:
+        return 'La DIAN aprobó el set de pruebas.';
+    }
+  });
+  /** Falta que la persona lo confirme en el portal de la DIAN. */
+  readonly needsConfirmation = computed(() =>
+    ['minimum', 'unconfirmed'].includes(this.set()?.approval ?? ''),
   );
-  /** El portal puede pedir más que el mínimo escrito: se corrige y se reenvía. */
+  /** El portal puede decir otra cosa: se corrigen los datos y se reenvía. */
   readonly canReopen = computed(
-    () => this.approvedByMinimum() && !this.inProduction() && this.canRun(),
+    () => this.needsConfirmation() && !this.inProduction() && this.canRun(),
   );
   readonly discardTitle = computed(() =>
     this.canReopen() ? 'Volver a pruebas' : 'Descartar envío',
@@ -308,7 +320,7 @@ export class DianSupportTestSetPanelComponent {
   readonly discardMessage = computed(
     () =>
       (this.canReopen()
-        ? 'Podrás corregir las cantidades y enviar otro set. '
+        ? 'Podrás corregir los datos y enviar otro set. '
         : 'Podrás enviar otro set. ') +
       'Los números de prueba que ya se usaron no se recuperan.',
   );
@@ -317,6 +329,16 @@ export class DianSupportTestSetPanelComponent {
     () =>
       this.rows().length > 0 &&
       !(this.approved() && this.set()?.approval === 'dian'),
+  );
+  /** Aprobado por el mínimo, lo que la DIAN no ha respondido se sigue consultando. */
+  readonly checkVisible = computed(
+    () =>
+      this.canCheck() &&
+      (!this.approved() ||
+        (this.data()?.enablement_status === 'test_set_passed' &&
+          !this.inProduction() &&
+          this.resultVisible() &&
+          this.rows().some((row) => row.status === 'pending'))),
   );
 
   constructor() {
@@ -523,6 +545,7 @@ export class DianSupportTestSetPanelComponent {
     ];
     if (counts.pending) parts.push(`${counts.pending} en validación`);
     if (counts.held) parts.push(`${counts.held} por enviar`);
+    if (counts.not_sent) parts.push(`${counts.not_sent} sin enviar`);
     return parts.join(' · ');
   }
 

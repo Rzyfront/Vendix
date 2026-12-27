@@ -5,6 +5,7 @@ import { DianTestSetProcessor } from '../dian-test-set.processor';
 import { resolveTestSetProof } from '../test-set-wait.util';
 import { assertTestNumberingStaysTest } from '../../utils/test-numbering.util';
 import { supportTestSetExecutor } from './support-test-set.executor';
+import { clearsTestSetId } from './test-set-id.guard';
 import { saveSupportTestNumbering } from './support-test-set.numbering';
 import {
   aggregateSupportTestSet,
@@ -259,6 +260,32 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       const ctx = run(() => ({ ready: true, verdicts: {} }), { nit: '800999888' });
       await expect(ctx).rejects.toMatchObject({ errorCode: 'DIAN_TEST_SET_009' });
     });
+
+    it('si falla la firma, no gasta numeración', async () => {
+      const ctx = build();
+      const signing = supportTestSetExecutor.run(
+        {
+          config: ctx.config,
+          resolution: TEST_NUMBERING as any,
+          options: { support_composition: COMPOSITION },
+          software_pin: '12345',
+          cert_password: 'x',
+          started_at: Date.now(),
+        },
+        {
+          prisma: ctx.prisma,
+          s3_service: { downloadImage: jest.fn().mockResolvedValue(Buffer.from('p12')) },
+          xml_signer: {
+            buildWsCredentials: jest.fn(),
+            sign: jest.fn().mockRejectedValue(new Error('firma')),
+          },
+          assertSendable: jest.fn(),
+        } as any,
+      );
+      await expect(signing).rejects.toThrow('firma');
+      expect(ctx.prisma.invoice_resolutions.updateMany).not.toHaveBeenCalled();
+      expect(ctx.prisma.dian_configurations.update).not.toHaveBeenCalled();
+    });
   });
 
   describe('candados', () => {
@@ -373,6 +400,28 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       expect(retry.soap_client.sendTestSetAsync).toHaveBeenCalledTimes(1);
       expect(retry.result).toMatchObject({ success: true });
       expect(passed(retry.saved)).toBe(true);
+
+      // La DIAN nunca le aceptó nada a Vendix: puede ser el set de otro documento.
+      expect(retry.result.support_set.approval).toBe('unconfirmed');
+      expect(retry.result.message).toContain('Confirma en su portal');
+      const reopen = (last_test_result: any) => () =>
+        supportTestSetExecutor.assertCanDiscard!({
+          ...retry.config,
+          enablement_status: 'test_set_passed',
+          last_test_result,
+        });
+      expect(reopen(retry.saved.last_test_result)).not.toThrow();
+      expect(
+        reopen({ ...retry.saved.last_test_result, accepted_before: true }),
+      ).toThrow(expect.objectContaining({ errorCode: 'DIAN_TEST_SET_006' }));
+
+      // Reabierto y reenviado al mismo identificador, sigue sin afirmarse.
+      const again = await run(
+        () => ({ ready: false, verdicts: {} }),
+        { last_test_result: { ...retry.saved.last_test_result, abandoned: true } },
+        () => ({ ...CLOSED }),
+      );
+      expect(again.result.support_set.approval).toBe('unconfirmed');
     });
 
     it('sin envíos anteriores no lo da por aprobado, ni al repetir: puede ser el set de otro documento', async () => {
@@ -480,6 +529,66 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
         });
       }
     });
+  });
+
+  it('aprobado por el mínimo, consultar trae lo que faltaba sin cambiar el estado', async () => {
+    const { saved } = await run((keys) => ({
+      ready: true,
+      verdicts: Object.fromEntries(keys.map((k) => [k, ACCEPTED])),
+    }));
+    const ctx = build(TEST_NUMBERING, {
+      enablement_status: 'test_set_passed',
+      last_test_result: {
+        ...saved.last_test_result,
+        composition: { ...COMPOSITION, min_adjustment_notes: 0 },
+        pending: false,
+        dian_response: { success: true },
+      },
+    });
+    ctx.prisma.dian_audit_logs = { create: jest.fn() };
+    jest.spyOn(ctx.service as any, 'loadWsCredentials').mockResolvedValue({});
+    jest.spyOn(ctx.service as any, 'decodeRejection').mockReturnValue({});
+    const passedAgain = jest.spyOn(ctx.service as any, 'recordTestSetPassed');
+    ctx.soap_client.getStatusZip = jest
+      .fn()
+      .mockResolvedValue({ ...REJECTED, has_dian_verdict: true });
+
+    await expect(ctx.service.checkTestSetStatus(27)).resolves.toMatchObject({
+      success: true,
+      enablement_status: 'test_set_passed',
+    });
+    expect(ctx.soap_client.getStatusZip).toHaveBeenCalledTimes(1);
+    const { data } = ctx.prisma.dian_configurations.update.mock.calls.at(-1)[0];
+    expect(data).not.toHaveProperty('enablement_status');
+    expect(passedAgain).not.toHaveBeenCalled();
+    const view = buildSupportTestSetView(data.last_test_result);
+    expect(view).toMatchObject({ approval: 'minimum', notes: { rejected: 1 } });
+    expect(view.rows[2].messages.join()).toContain('dirección inválida');
+  });
+
+  it('no descarta un envío que todavía está en curso', async () => {
+    const ctx = build(TEST_NUMBERING, {
+      last_test_result: { pending: true, zip_key: 'zip-1' },
+    });
+    ctx.queue.getJobs.mockResolvedValue([{ data: { config_id: 27 } }]);
+    await expect(ctx.service.abandonTestSet(27)).rejects.toMatchObject({
+      errorCode: 'DIAN_TEST_SET_002',
+    });
+    expect(ctx.prisma.dian_configurations.update).not.toHaveBeenCalled();
+  });
+
+  it('el identificador solo se puede borrar en pruebas, sin aprobar y fuera de facturación', () => {
+    const { config } = build();
+    expect(clearsTestSetId(config, '')).toBe(true);
+    expect(clearsTestSetId(config, null)).toBe(true);
+    expect(clearsTestSetId(config, undefined)).toBe(false);
+    for (const kept of [
+      { configuration_type: 'invoicing' },
+      { environment: 'production' },
+      { enablement_status: 'test_set_passed' },
+    ]) {
+      expect(clearsTestSetId({ ...config, ...kept }, '')).toBe(false);
+    }
   });
 
   it('guarda el lote antes de enviar y tras cada documento: una caída no pierde los acuses', async () => {
@@ -690,7 +799,8 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       expect(ctx.soap_client.sendTestSetAsync).not.toHaveBeenCalled();
       const view = buildSupportTestSetView(held(true));
       expect(view.can_send_notes).toBe(false);
-      expect(view.notes).toMatchObject({ held: 0 });
+      // No enviarla fue decisión de Vendix: no cuenta como rechazo de la DIAN.
+      expect(view.notes).toMatchObject({ held: 0, sent: 0, rejected: 0, not_sent: 1 });
       expect(view.rows[2].messages.join()).toContain('documento soporte que corrige');
       // Sin notas que sirvan el set no puede aprobarse: no queda esperando.
       const result = held(true);

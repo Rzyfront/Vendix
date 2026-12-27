@@ -2716,6 +2716,12 @@ export class DianTestService {
       ? zip_aggregate.pending
       : !success && !this.isTerminalZipStatus(verdict);
     const rejected = !success && !still_processing;
+    // Aprobado por el mínimo, lo que falta se puede seguir consultando: solo
+    // actualiza el resultado, no el estado que ya se ganó.
+    const already_passed =
+      !!aggregate && isTestSetClosedByDian(config.enablement_status);
+    const enablement_status =
+      success && !already_passed ? 'test_set_passed' : config.enablement_status;
 
     const result_data = {
       ...previous,
@@ -2790,15 +2796,13 @@ export class DianTestService {
       data: {
         last_test_result: result_data,
         // Only ever promote enablement_status; never demote a passed set.
-        enablement_status: success
-          ? 'test_set_passed'
-          : config.enablement_status,
+        ...(already_passed ? {} : { enablement_status }),
         // Only write evidence on success; leave the prior value untouched otherwise.
         ...(success && { enablement_evidence: result_data }),
       },
     });
 
-    if (success) {
+    if (success && !already_passed) {
       this.recordTestSetPassed(config, 'check_test_set_status');
     }
 
@@ -2812,7 +2816,7 @@ export class DianTestService {
     // espera le ofrecía ejecutar un set nuevo sobre una habilitación concedida.
     // Es el defecto del 2026-08-09, que quedó vivo en esta ruta.
     const wait = resolveTestSetWait({
-      enablement_status: success ? 'test_set_passed' : config.enablement_status,
+      enablement_status,
       enablement_evidence: success ? result_data : config.enablement_evidence,
       last_test_result: result_data,
     });
@@ -2859,7 +2863,7 @@ export class DianTestService {
       debit_notes_count: previous.debit_notes ?? null,
       credit_notes_count: previous.credit_notes ?? null,
       environment,
-      enablement_status: success ? 'test_set_passed' : config.enablement_status,
+      enablement_status,
       // Bounded reading of the wait, so the UI can stop offering "vuelve a
       // consultar" once that has demonstrably stopped working.
       wait,
@@ -2993,7 +2997,11 @@ export class DianTestService {
   async abandonTestSet(config_id: number) {
     const config = await this.getConfigById(config_id);
     const executor = DIAN_TEST_SET_EXECUTORS[config.configuration_type];
-    executor?.assertCanDiscard?.(config);
+    if (executor?.assertCanDiscard) {
+      executor.assertCanDiscard(config);
+      // El envío en curso volvería a guardar su resultado y desharía el descarte.
+      await this.assertNoLiveTestSetJob(config_id);
+    }
     // Reabrir un set dado por aprobado: esa evidencia deja de probar algo.
     const reopened =
       !!executor?.assertCanDiscard &&
@@ -3063,7 +3071,7 @@ export class DianTestService {
       action: 'abandon_test_set',
       status: 'success',
       error_message: reopened
-        ? `Lote ${zip_key} reabierto: alcanzó el mínimo escrito, pero el portal de la DIAN no muestra el set aceptado.`
+        ? `Lote ${zip_key} reabierto: el portal de la DIAN no muestra el set aceptado.`
         : `Lote ${zip_key} descartado sin veredicto de la DIAN; la configuración queda libre para reenviar.`,
     });
 
