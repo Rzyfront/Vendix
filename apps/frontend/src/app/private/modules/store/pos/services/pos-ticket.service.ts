@@ -720,6 +720,10 @@ export class PosTicketService {
     /** Negro pleno en rollo; el color original en hoja. */
     const ink = (sheetColor: string): string =>
       isRollTicket ? '#000' : sheetColor;
+    // T150 — en rollo la columna del número se ensancha hasta que quepa entero
+    // y cede la descripción; si todo cabe, los anchos son los de siempre.
+    const lineTableLayout = isRollTicket ? 'auto' : 'fixed';
+    const numberWrap = isRollTicket ? 'normal' : 'anywhere';
 
     // El marco gris (borde, esquinas redondeadas, sombra) vive SOLO en la
     // clase `.ticket` de TICKET_PRINT_STYLES, que `@media print` resetea a
@@ -836,7 +840,7 @@ export class PosTicketService {
 
     html += `
       <div style="margin-bottom: 15px;">
-        <table style="width: 100%; table-layout: fixed; font-size: 11px; border-collapse: collapse;">
+        <table style="width: 100%; table-layout: ${lineTableLayout}; font-size: 11px; border-collapse: collapse;">
           <tbody>
     `;
 
@@ -893,9 +897,9 @@ export class PosTicketService {
       html += `
         <tr>
           <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(item.name)}${addonLines}${tierLine}${packageLine}${serialLine}${takeawayLine}</td>
-          <td style="width: 14%; text-align: center; padding: 2px; overflow-wrap: anywhere;">${qtyDisplay}</td>
-          <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(item.unitPrice)}${unitSuffix}</td>
-          <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(item.totalPrice)}</td>
+          <td style="width: 14%; text-align: center; padding: 2px; overflow-wrap: ${numberWrap};">${qtyDisplay}</td>
+          <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: ${numberWrap};">${this.currencyService.format(item.unitPrice)}${unitSuffix}</td>
+          <td style="width: 24%; text-align: right; padding: 2px; overflow-wrap: ${numberWrap};">${this.currencyService.format(item.totalPrice)}</td>
         </tr>
       `;
     });
@@ -1035,8 +1039,8 @@ export class PosTicketService {
           (line) => `
           <tr>
             <td style="width: 44%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(line.product_name)}</td>
-            <td style="width: 28%; text-align: center; padding: 2px; overflow-wrap: anywhere;">Devueltos: ${line.refunded_qty}</td>
-            <td style="width: 28%; text-align: right; padding: 2px; overflow-wrap: anywhere;">-${this.currencyService.format(line.refunded_amount)}</td>
+            <td style="width: 28%; text-align: center; padding: 2px; overflow-wrap: ${numberWrap};">Devueltos: ${line.refunded_qty}</td>
+            <td style="width: 28%; text-align: right; padding: 2px; overflow-wrap: ${numberWrap};">-${this.currencyService.format(line.refunded_amount)}</td>
           </tr>
         `,
         )
@@ -1045,7 +1049,7 @@ export class PosTicketService {
       <hr style="border: 1px dashed #000; margin: 10px 0;">
       <div style="margin-bottom: 15px;">
         <p style="margin: 2px 0; font-size: 12px; font-weight: bold;">REEMBOLSOS</p>
-        <table style="width: 100%; table-layout: fixed; font-size: 11px; border-collapse: collapse;">
+        <table style="width: 100%; table-layout: ${lineTableLayout}; font-size: 11px; border-collapse: collapse;">
           <tbody>
             ${refundLineRows}
           </tbody>
@@ -1079,9 +1083,9 @@ export class PosTicketService {
         .map(
           (p) => `
           <tr>
-            <td style="width: 30%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(p.date_formatted)}</td>
+            <td style="width: 30%; padding: 2px; vertical-align: top; overflow-wrap: ${numberWrap};">${escapeTicketText(p.date_formatted)}</td>
             <td style="width: 38%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">${escapeTicketText(p.method)}${p.is_initial ? ' (inicial)' : ''}</td>
-            <td style="width: 32%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(p.amount)}</td>
+            <td style="width: 32%; text-align: right; padding: 2px; overflow-wrap: ${numberWrap};">${this.currencyService.format(p.amount)}</td>
           </tr>
         `,
         )
@@ -1093,8 +1097,8 @@ export class PosTicketService {
           (p) => `
           <tr>
             <td style="width: 34%; padding: 2px; vertical-align: top; overflow-wrap: anywhere;">Cuota ${p.number}${stateLabel(p.state)}</td>
-            <td style="width: 33%; text-align: center; padding: 2px; overflow-wrap: anywhere;">${escapeTicketText(p.due_date_formatted)}</td>
-            <td style="width: 33%; text-align: right; padding: 2px; overflow-wrap: anywhere;">${this.currencyService.format(p.balance)}</td>
+            <td style="width: 33%; text-align: center; padding: 2px; overflow-wrap: ${numberWrap};">${escapeTicketText(p.due_date_formatted)}</td>
+            <td style="width: 33%; text-align: right; padding: 2px; overflow-wrap: ${numberWrap};">${this.currencyService.format(p.balance)}</td>
           </tr>
         `,
         )
@@ -1130,7 +1134,7 @@ export class PosTicketService {
         ${
           historyRows
             ? `
-        <table style="width: 100%; table-layout: fixed; font-size: 11px; border-collapse: collapse; margin-top: 4px;">
+        <table style="width: 100%; table-layout: ${lineTableLayout}; font-size: 11px; border-collapse: collapse; margin-top: 4px;">
           <tbody>
             ${historyRows}
           </tbody>
@@ -1141,7 +1145,7 @@ export class PosTicketService {
         ${
           pendingRows
             ? `
-        <table style="width: 100%; table-layout: fixed; font-size: 11px; border-collapse: collapse; margin-top: 4px;">
+        <table style="width: 100%; table-layout: ${lineTableLayout}; font-size: 11px; border-collapse: collapse; margin-top: 4px;">
           <tbody>
             ${pendingRows}
           </tbody>

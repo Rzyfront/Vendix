@@ -68,6 +68,7 @@ Detalle: `references/consumidores.md` (schema `printable_width_mm` 42–76, `che
 3. pdfkit: tamaño de página = papel, márgenes laterales >= `(paper − printable)/2` (patrón `rollMarginPt`); contenido, QR y logo acotados a `content_width_mm`.
 4. Texto inquebrantable (emails, nombres largos): ajustar (`overflow-wrap: anywhere`), no `overflow: hidden` (corta en silencio).
 5. Probar con contenido hostil y en 58 mm.
+6. Tablas con montos: en rollo ningún número ni título se parte. Los anchos configurados pasan por `fitRollTableColumns` (`PF/lib/roll-table-columns.ts`): cede la descripción y, si no alcanza, baja la letra (mínimo 6 pt).
 
 ## Logo, imágenes y contramarca en mm (QUI-1200)
 

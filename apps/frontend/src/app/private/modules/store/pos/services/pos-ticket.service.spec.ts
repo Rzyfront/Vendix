@@ -945,6 +945,43 @@ describe('PosTicketService — Imprimir ticket (QUI-1324)', () => {
     expect(html).not.toContain('<i>');
   });
 
+  it('T150: en rollo ningún número de la tabla se parte; en carta la tabla no cambia', async () => {
+    const service = Object.create(PosTicketService.prototype) as any;
+    service.authFacade = { printsVatBreakdown: () => false };
+    service.currencyService = { format: (n: number) => `$${n.toLocaleString('de-DE')}` };
+    service.storeConfig = { name: 'Tienda', address: '', phone: '', email: '', taxId: '', id: 1 };
+    const render = async (type: string, contentPx: number) => {
+      const host = document.createElement('div');
+      host.style.width = `${contentPx}px`;
+      host.innerHTML = await service.renderTicketBody(
+        {
+          id: 'POS-1', date: new Date(), subtotal: 9999999, tax: 0, discount: 0, total: 9999999, paymentMethod: 'Efectivo',
+          items: [{ name: 'Churrasco de cerdo con papas', quantity: 1, unitPrice: 9999999, totalPrice: 9999999 }],
+        } as unknown as TicketData,
+        { type },
+        {},
+      );
+      document.body.appendChild(host);
+      return host;
+    };
+    // 48 y 72 mm imprimibles.
+    for (const width of [181, 272]) {
+      const host = await render('thermal', width);
+      const cells = Array.from(host.querySelectorAll<HTMLElement>('table tr:first-child td')).slice(0, 4);
+      for (const cell of cells.slice(1)) {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        expect(range.getClientRects().length).toBe(1);
+      }
+      expect(host.querySelector('table')!.offsetWidth).toBeLessThanOrEqual(width);
+      host.remove();
+    }
+    const sheet = await render('standard', 700);
+    expect(sheet.innerHTML).toContain('table-layout: fixed; font-size: 11px');
+    expect(sheet.innerHTML).not.toContain('overflow-wrap: normal');
+    sheet.remove();
+  });
+
   it('no regresión: un tiquete normal sigue con número, método de pago y sin «Pre-cuenta»', async () => {
     const service = Object.create(PosTicketService.prototype) as any;
     service.authFacade = { printsVatBreakdown: () => false };
