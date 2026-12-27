@@ -264,7 +264,7 @@ const shortDate = (iso: string): string => {
               {{ rowLimitText(limit) }}
               @if (canEdit()) {
                 <div bannerActions class="mt-2 flex flex-wrap gap-2">
-                  @if (limit.can_split) {
+                  @if (limit.can_split === null) {
                     <app-button variant="outline" size="sm" [loading]="store.busy() === 'split'" (clicked)="store.split()">
                       <app-icon slot="icon" name="scissors" [size]="14" />
                       {{ splitTitle }}

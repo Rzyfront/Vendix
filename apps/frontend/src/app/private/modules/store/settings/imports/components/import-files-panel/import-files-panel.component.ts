@@ -127,7 +127,7 @@ interface FileTableLine {
             {{ limitText(source) }}
             @if (!readOnly()) {
               <div bannerActions class="mt-2 flex flex-wrap gap-2">
-                @if (source.row_limit?.can_split) {
+                @if (source.row_limit?.can_split === null) {
                   <app-button variant="outline" size="sm" [loading]="splitting()" (clicked)="split.emit()">
                     <app-icon slot="icon" name="scissors" [size]="14" />
                     {{ copy.splitTitle }}
@@ -167,6 +167,8 @@ interface FileTableLine {
           </app-button>
         </div>
       }
+
+      <p class="sr-only" role="status" data-testid="rejected">{{ rejected() }}</p>
 
       <app-expandable-card [(expanded)]="expanded">
         <span slot="header" class="text-sm text-text-primary">
@@ -392,7 +394,17 @@ export class ImportFilesPanelComponent {
     })),
   );
 
+  /** Why the last files were not accepted, for who does not see their line. */
+  readonly rejected = signal('');
+
   constructor() {
+    const told = new Set<number>();
+    effect(() => {
+      const fresh = this.localFiles().filter((file) => !!file.error && !told.has(file.id));
+      if (fresh.length === 0) return;
+      fresh.forEach((file) => told.add(file.id));
+      untracked(() => this.rejected.set(fresh.map((file) => `${file.name}: ${file.error}`).join('. ')));
+    });
     let known = 0;
     effect(() => {
       const out = this.toSee();

@@ -50,17 +50,40 @@ describe('ImportDocumentHeader (u5-03, §14.4 «Datos de la factura»)', () => {
     expect(field('supplier').textContent).toContain('Leído del PDF');
     expect(field('supplier').querySelector('[data-testid="header-match"]')!.textContent).toBe('Coincide con: Textiles del Valle');
     expect(field('invoice_number').textContent).toContain('Leído por IA');
-    expect(field('nit').textContent).toContain('Falta nit');
+    expect(field('nit').textContent).toContain('Falta el NIT');
     expect(importMissingHeader(invoice())).toEqual(['NIT']);
   });
 
-  it('un total que no se comparó se ve siempre; comparado y cuadrado, no', () => {
+  it('un total que no se comparó se ve una sola vez; sin total, o comparado y cuadrado, no', () => {
+    const NOT_COMPARED = 'No pudimos comparar el total impreso con la suma de las líneas';
+    const printed = (patch: Partial<ImportReviewTable> = {}): ImportReviewTable => {
+      const table = invoice(patch);
+      table.document_header!.fields.push({ key: 'total', label: 'Total', value: '100', extracted_by: 'pdf_text', required: false });
+      return table;
+    };
+    const put = (table: ImportReviewTable): void => {
+      fixture.componentRef.setInput('table', table);
+      fixture.detectChanges();
+    };
     show(invoice());
-    expect(warnings()).toContain('No pudimos comparar el total impreso con la suma de las líneas');
+    expect(warnings()).toBe('');
+    put(printed());
+    expect(warnings()).toContain(NOT_COMPARED);
+    // El servidor ya lo dice junto al total: no se repite.
+    put(
+      printed({
+        document_check: {
+          doubtful_rows: 0,
+          empty_columns: [],
+          header_doubts: [{ key: 'total', code: 'document_total_unchecked', message: NOT_COMPARED }],
+        },
+      }),
+    );
+    expect((fixture.nativeElement as HTMLElement).textContent!.split(NOT_COMPARED).length).toBe(2);
     const total = {
       against: 'total' as const, balanced: true, printed: 100, lines: 100, line_count: 1, adjustments: [], expected: 100, difference: 0, message: null,
     };
-    fixture.componentRef.setInput('table', invoice({ document_check: { doubtful_rows: 0, empty_columns: [], header_doubts: [], total } }));
+    fixture.componentRef.setInput('table', printed({ document_check: { doubtful_rows: 0, empty_columns: [], header_doubts: [], total } }));
     fixture.detectChanges();
     expect(warnings()).toBe('');
   });

@@ -12,11 +12,13 @@ const escaped = (text: string): string => text.replace(/[&<>"]/g, (char) => ENTI
 
 /** The part of the balance a reading takes; `null` when the balance is not known. */
 export function importRereadPercent(tokens: number, available: number | null | undefined): string | null {
-  if (!available || available <= 0) return null;
-  const percent = (tokens / available) * 100;
+  return available && available > 0 ? percentText((tokens / available) * 100) : null;
+}
+
+const percentText = (percent: number): string => {
   const { reread } = IMPORT_REVIEW_COPY;
   return percent < 1 ? reread.lessThanOne : reread.percent(Math.ceil(percent));
-}
+};
 
 /**
  * The ONE confirmation before reading pages again with AI (ODD §14.4
@@ -57,8 +59,12 @@ export class ImportRereadConfirmComponent {
   readonly message = computed(() => {
     const { pages, estimate, rows_replaced, edits_lost, pages_left, provider_note } = this.preview();
     const percent = importRereadPercent(estimate.tokens_with_margin, this.available());
+    // A document never read with AI has no balance in the view: the estimate says its part of the month.
+    const month = estimate.plan_month_percent;
     const cost = [
-      this.copy.text(this.kind(), pages.length, percent),
+      percent === null && month !== null
+        ? this.copy.ofMonth(this.kind(), pages.length, percentText(month))
+        : this.copy.text(this.kind(), pages.length, percent),
       this.copy.replaced(rows_replaced, edits_lost),
       pages_left > 0 ? this.copy.left(pages_left) : '',
     ];

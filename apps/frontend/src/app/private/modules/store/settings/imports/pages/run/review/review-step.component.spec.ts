@@ -592,7 +592,28 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
   });
 
   it('balance de apertura: los totales, la diferencia y la línea que agrega Vendix, antes de cargar', async () => {
+    server.columns['10'] = importColumnsFixture({
+      columns: [
+        { column: '0', header: 'Cuenta', samples: [], field: 'account_code', decided_by: 'rule' },
+        { column: '1', header: 'Nombre', samples: [], field: 'account_name', decided_by: 'rule' },
+        { column: '2', header: 'Haber', samples: [], field: 'credit', decided_by: 'rule' },
+      ],
+    });
     await open({
+      decisions: [
+        importDecisionFixture({
+          kind: 'opening_plug',
+          impact: 'high',
+          status: 'resolved',
+          chosen: 'plug:370505:1000.00:credit',
+          chosen_by: 'user',
+          options: [
+            { value: 'plug:370505:1000.00:credit', label: 'Cuadrar contra 370505 Utilidades acumuladas' },
+            { value: 'fix', label: 'Corregir el archivo' },
+          ],
+          details: { account_code: '370505', line: 'Cuadre de apertura', missing_side: 'credit' },
+        }),
+      ],
       tables: [
         importTableFixture({
           notices: [
@@ -604,7 +625,18 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     });
     const notices = Array.from(el().querySelectorAll('[data-testid="notice"]')).map((line) => line.textContent?.trim());
     expect(notices[0]).toContain('Débitos $5.000 · Créditos $5.000 · Diferencia $0');
-    expect(notices[1]).toContain('Vendix agrega la línea «Cuadre de apertura» en 370505 Utilidades acumuladas: $1.000 al crédito');
+    expect(notices.length).toBe(1);
+    const line = el().querySelector<HTMLElement>('[data-testid="added-line"]')!;
+    expect(line.textContent).toContain('Cuadre de apertura');
+    const values = Array.from(line.querySelectorAll('[data-field]')).map((value) => value.textContent!.trim());
+    expect(values).toEqual(['370505', 'Utilidades acumuladas', '$1.000']);
+    byText('Cambiar cuenta', line)!.click();
+    await settle();
+    fixture.detectChanges();
+    await settle();
+    const card = el().querySelector<HTMLElement>('app-import-decision-card')!;
+    expect(card.querySelectorAll('input[type="radio"]').length).toBe(2);
+    expect(card.contains(document.activeElement)).toBeTrue();
   });
 
   it('sin permiso para un módulo: lo dice, no cuenta sus filas y «Dejar por fuera» lo saca', async () => {

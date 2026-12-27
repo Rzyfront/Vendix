@@ -1,5 +1,7 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
 
+import { ChartAccountLookupService } from '../../../../../../../shared/services/chart-account-lookup.service';
 import type { ImportDecisionView } from '../../../../../../../shared/constants/imports-contract';
 import { importDecisionText } from '../../constants/copy/review';
 import { importDecisionFixture, importReviewProviders } from '../../pages/run/review/review.testing';
@@ -256,6 +258,75 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     );
     button(el, 'Guardar decisión').click();
     expect(answers.length).toBe(1);
+  });
+
+  describe('cuadre de apertura (D16)', () => {
+    const plug = (code: string, label: string) => ({ value: `plug:${code}:1000.00:credit`, label: `Cuadrar contra ${label}` });
+    let found: { id: number; code: string; name: string };
+    let asked: { prefixes?: string[] }[];
+    const openPlug = (accounts: ImportDecisionView['options']): HTMLElement => {
+      asked = [];
+      const search = (_term: string, options: { prefixes?: string[] }) => {
+        asked.push(options);
+        return of({ items: [{ ...found, account_type: 'equity', accepts_entries: true }], total: 1, hasMore: false });
+      };
+      TestBed.overrideProvider(ChartAccountLookupService, { useValue: { search } });
+      return show({
+        kind: 'opening_plug',
+        impact: 'high',
+        options: [...accounts, { value: 'fix', label: 'Corregir el archivo' }],
+        details: { account_code: 'E-1', line: 'Cuadre de apertura', missing_side: 'credit' },
+      });
+    };
+    const mark = (el: HTMLElement, index: number): void => {
+      el.querySelectorAll<HTMLInputElement>('input[type="radio"]')[index].click();
+      fixture.detectChanges();
+    };
+    /** Abre la lista de cuentas y elige la única que trae. */
+    const pick = async (el: HTMLElement): Promise<void> => {
+      el.querySelector<HTMLElement>('app-account-select [role="button"]')!.click();
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      fixture.detectChanges();
+      button(el.querySelector('app-account-select')!, found.name).click();
+      fixture.detectChanges();
+    };
+
+    it('dos salidas aunque haya muchas cuentas; la cuenta se busca en el PUC y se guarda la elegida', async () => {
+      found = { id: 7, code: 'E-7', name: 'Capital' };
+      const el = openPlug(Array.from({ length: 9 }, (_, i) => plug(`E-${i + 1}`, `E-${i + 1} Cuenta ${i + 1}`)));
+      expect(el.querySelectorAll('input[type="radio"]').length).toBe(2);
+      expect(el.querySelectorAll('input:checked').length).toBe(0);
+      expect(el.querySelector('app-account-select')).toBeNull();
+      mark(el, 0);
+      expect(el.querySelector('app-account-select')!.textContent).toContain('E-1');
+      await pick(el);
+      expect(asked[0].prefixes).toContain('E-7');
+      button(el, 'Guardar decisión').click();
+      expect(answers).toEqual([{ value: 'plug:E-7:1000.00:credit' }]);
+    });
+
+    it('sin tocar la cuenta queda la del mapeo contable; una que el servidor no ofrece se rechaza y no la cambia', async () => {
+      found = { id: 9, code: 'E-9', name: 'Otra' };
+      const el = openPlug([plug('E-1', 'E-1 Utilidades'), plug('E-2', 'E-2 Capital')]);
+      mark(el, 0);
+      await pick(el);
+      expect(el.querySelector('[data-testid="plug-account"] [role="alert"]')).not.toBeNull();
+      button(el, 'Guardar decisión').click();
+      expect(answers).toEqual([{ value: 'plug:E-1:1000.00:credit' }]);
+    });
+
+    it('«Corregir el archivo» sube la versión corregida, sin cuenta', () => {
+      found = { id: 1, code: 'E-1', name: 'x' };
+      const el = openPlug([plug('E-1', 'E-1 Utilidades')]);
+      const corrected = jasmine.createSpy('correctFile');
+      fixture.componentInstance.correctFile.subscribe(corrected);
+      mark(el, 1);
+      expect(el.querySelector('app-account-select')).toBeNull();
+      button(el, 'Subir versión corregida').click();
+      expect(corrected).toHaveBeenCalledTimes(1);
+      expect(answers).toEqual([]);
+    });
   });
 
   it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {

@@ -19,6 +19,15 @@ const plural = (n: number, one: string, many: string): string => `${importThousa
 /** The phase lets the person choose what to do with the repeated ones; before, they are only shown. */
 export const importChoicesOn = (): boolean => IMPORT_ENABLED_SCOPE.existing_choices.some((choice) => choice !== 'keep');
 
+/** The data of a document inside a sentence. */
+const HEADER_NAMES: Readonly<Record<string, string>> = {
+  supplier: 'el proveedor',
+  nit: 'el NIT',
+  invoice_number: 'el número de factura',
+  date: 'la fecha',
+  total: 'el total',
+};
+
 export const IMPORT_REVIEW_COPY = {
   title: 'Revisa lo que encontramos',
 
@@ -189,8 +198,16 @@ export const IMPORT_REVIEW_COPY = {
   remembered: (when: string): string => `Recordado de tu importación del ${when}`,
   openingTotals: (debits: string, credits: string, difference: string): string =>
     `Débitos $${debits} · Créditos $${credits} · Diferencia $${difference}`,
-  openingPlug: (line: string, account: string, side: string, amount: string): string =>
-    `Vendix agrega la línea «${line}» en ${account}: $${amount} al ${side}`,
+  /** The line that squares an opening balance: a row of the table nobody wrote (§14.5, D16). */
+  plug: {
+    added: 'La agrega Vendix',
+    side: (amount: string, side: string): string => `$${amount} al ${side}`,
+    change: 'Cambiar cuenta',
+    option: 'Agregar una línea de cuadre',
+    account: 'Cuenta del cuadre',
+    equity: 'Apertura: patrimonio',
+    refused: 'Esa cuenta no sirve para el cuadre: elige una cuenta de patrimonio que acepte movimientos',
+  },
   doubtfulFormat: 'Hay columnas con un formato dudoso: revísalas en Columnas',
 
   // Columns
@@ -387,7 +404,8 @@ export const IMPORT_REVIEW_COPY = {
     title: 'Datos del documento',
     invoiceTitle: 'Datos de la factura',
     origin: { sheet: 'Leído del archivo', pdf_text: 'Leído del PDF', ai: 'Leído por IA', manual: 'Escrito por ti' },
-    missing: (label: string): string => `Falta ${label}`,
+    missing: (key: string, label: string): string =>
+      `Falta ${HEADER_NAMES[key] ?? `«${label}»`}`,
     matches: (name: string): string => `Coincide con: ${name}`,
     totalUnchecked: 'No pudimos comparar el total impreso con la suma de las líneas: revísalo contra el documento',
     save: 'Guardar datos',
@@ -425,6 +443,9 @@ export const IMPORT_REVIEW_COPY = {
       const what = plural(n, 'página', 'páginas');
       return percent === null ? `${verb} ${what} usa saldo de IA` : `${verb} ${what} usa ${percent} de tu saldo de IA`;
     },
+    /** Without the balance left: the part of what the plan brings in a month. */
+    ofMonth: (kind: 'improve' | 'retry', n: number, percent: string): string =>
+      `${kind === 'improve' ? 'Mejorar' : 'Volver a leer'} ${plural(n, 'página', 'páginas')} usa ${percent} del saldo de IA que tu plan trae en un mes`,
     lessThanOne: 'menos del 1 %',
     percent: (value: number): string => `≈ ${value} %`,
     replaced: (rows: number, edits: number): string => {

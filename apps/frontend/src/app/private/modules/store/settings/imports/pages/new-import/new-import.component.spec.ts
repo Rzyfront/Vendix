@@ -245,7 +245,7 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
 
   it('73.412 filas que se pueden dividir → «Dividir en 2 importaciones» divide y pasa a Analizando (u5-03)', async () => {
     const view = importRunViewFixture({
-      sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, rows: 73_412, can_split: true } })],
+      sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, rows: 73_412, can_split: null } })],
     });
     await openRun(view);
     buttonByText('Dividir en 2 importaciones', step())!.click();
@@ -265,11 +265,18 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     http.expectNone((req) => req.url.endsWith('/analyze'));
   });
 
+  it('partes ya separadas (`can_split: true`) → no vuelve a ofrecer dividir (u5-03)', async () => {
+    await openRun(
+      importRunViewFixture({ sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, rows: 73_412, can_split: true } })] }),
+    );
+    expect(buttonByText('Dividir en 2 importaciones', step())).toBeUndefined();
+  });
+
   it('una importación ya dividida no muestra el aviso de filas ni vuelve a ofrecer dividir (u5-03)', async () => {
     await openRun(
       importRunViewFixture({
         split: SPLIT,
-        sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, rows: 73_412, can_split: true } })],
+        sources: [importSourceFixture({ row_limit: { ...READ_LIMIT, rows: 73_412, can_split: null } })],
       }),
     );
     expect(step().textContent).not.toContain(READ_LIMIT.reason);

@@ -86,7 +86,7 @@ import {
   type ImportRereadKind,
 } from '../../../components/import-reread-confirm/import-reread-confirm.component';
 import { ImportTableEditorComponent } from '../../../components/import-table-editor/import-table-editor.component';
-import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN, type ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
+import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN, type ImportAddedLine, type ImportCellsEdit } from '../../../components/import-table-editor/table-editor-model';
 import { IMPORT_ACTION_LABELS, IMPORT_COMMON_COPY, IMPORT_TARGET_LABELS, IMPORT_UPLOAD_COPY, importThousands } from '../../../constants/copy/common';
 import { importShortDate } from '../../../constants/copy/history';
 import {
@@ -107,6 +107,7 @@ import type {
   ImportRereadScope,
   ImportReviewField,
   ImportReviewRow,
+  ImportReviewTable,
 } from '../../../services/review.api';
 import { ImportRunStore, importRowLimited } from '../../../state/import-run.store';
 import { importAiOn } from '../analyze/analyze-ai-model';
@@ -123,6 +124,7 @@ import {
   importPendingAnalysis,
   importReviewSummary,
   importRowPage,
+  importTableHasPage,
   importTableLoads,
   importTableName,
   importTablePage,
@@ -133,6 +135,8 @@ import { type ImportErrorGroup, ReviewStore } from './review.store';
 
 /** Value of «No importar esta hoja» in «Módulo». */
 const NO_TARGET = 'none';
+/** The row wanted is the first of the table, whatever its ref. */
+const FIRST_ROW = '*';
 const TWO_HOURS_MS = 2 * 3_600_000;
 
 interface SummaryItem {
@@ -396,7 +400,7 @@ interface RereadAsk {
                     [loading]="asking() === 'retry'"
                     (clicked)="askReread('retry', { selector: 'failed_ai' })"
                   >
-                    <app-icon slot="icon" name="refresh-cw" [size]="14" />
+                    <app-icon slot="icon" name="sparkles" [size]="14" />
                     {{ actionLabels.retry_pages }}
                   </app-button>
                 }
@@ -429,7 +433,7 @@ interface RereadAsk {
             {{ empty.text }}
             @if (!review.readOnly()) {
               <div bannerActions class="mt-2 flex flex-wrap gap-2">
-                <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="writeEmpty(empty.table_id)">
+                <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="writeEmpty(empty.table_id, empty.blank)">
                   <app-icon slot="icon" name="pencil" [size]="14" />
                   {{ copy.writeIt }}
                 </app-button>
@@ -831,6 +835,10 @@ interface RereadAsk {
                           <app-icon name="external-link" [size]="12" aria-hidden="true" />
                         </a>
                       }
+                      <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="excludeGroup(group)">
+                        <app-icon slot="icon" name="eye-off" [size]="14" />
+                        {{ copy.excludeRows(group.count) }}
+                      </app-button>
                     </span>
                   } @else if (group.column !== null || group.field === null) {
                     <span class="flex flex-wrap gap-2">
@@ -882,6 +890,9 @@ interface RereadAsk {
                     (pageChange)="review.setPage($event)"
                     (openColumns)="openColumns(table.table_id, $event)"
                     [manual]="table.extracted_by === 'manual'"
+                    [addable]="!!table.target && !!viewSource()"
+                    [added]="addedLine()"
+                    (changeAdded)="changePlug()"
                     (addRow)="addRow(table.table_id)"
                     (removeRow)="review.removeRow(table.table_id, $event)"
                     (rowFocused)="lookAt($event)"
@@ -1280,6 +1291,8 @@ export class ReviewStepComponent {
           table_id: table.table_id,
           source_id: table.source_id,
           page,
+          /** It has a row waiting, still without data. */
+          blank: table.counts.total > 0,
           text: this.copy.emptyManual(importPageList([page]), file),
         };
       }),
@@ -1301,11 +1314,11 @@ export class ReviewStepComponent {
   });
   private readonly open = computed(() => this.decisions().filter((decision) => decision.status === 'open'));
 
-  /** The file could not be divided: its card has the ways out, instead of the notice in «Archivos». */
+  /** The file could not be divided (`null` is «may be possible», §12.1): its card has the ways out, instead of the notice in «Archivos». */
   readonly rowLimitCard = computed(
     () =>
       this.open().some((decision) => decision.kind === 'row_limit') &&
-      this.rowLimits().every((source) => !source.row_limit?.can_split),
+      this.rowLimits().every((source) => source.row_limit?.can_split !== null),
   );
 
   readonly openCards = computed(() =>
@@ -1434,20 +1447,28 @@ export class ReviewStepComponent {
             });
           }
           break;
-        case 'imports.notice.opening_plug':
-          if (params) {
-            lines.push({
-              icon: 'info',
-              text: this.copy.openingPlug(params['line'], params['account'], params['side'], params['amount']),
-            });
-          }
-          break;
         case 'imports.notice.doubtful_format':
           lines.push({ icon: 'alert-triangle', text: this.copy.doubtfulFormat });
           break;
       }
     }
     return lines;
+  });
+
+  /** «Cuadre de apertura»: it is not in the file, so it goes after its rows and in no filter (D16). */
+  readonly addedLine = computed<ImportAddedLine | null>(() => {
+    const params = this.review.table()?.notices?.find((notice) => notice.key === 'imports.notice.opening_plug')?.params;
+    if (!params || this.review.filter() !== 'all') return null;
+    const [code, ...name] = params['account'].split(' ');
+    return {
+      name: params['line'],
+      values: {
+        account_code: code,
+        account_name: name.join(' '),
+        [params['side'].startsWith('d') ? 'debit' : 'credit']: `$${params['amount']}`,
+      },
+      detail: this.copy.plug.side(params['amount'], params['side']),
+    };
   });
 
   /** The person says what to do with the repeated rows of this table (§18.4.3). */
@@ -1552,7 +1573,8 @@ export class ReviewStepComponent {
     });
     effect(() => {
       const wanted = this.wantedRow();
-      const row = wanted && this.review.rows()?.rows.find((entry) => entry.row_ref === wanted);
+      const rows = this.review.rows()?.rows;
+      const row = wanted && (wanted === FIRST_ROW ? rows?.[0] : rows?.find((entry) => entry.row_ref === wanted));
       if (!row || !this.review.columns()) return;
       untracked(() => {
         this.wantedRow.set(null);
@@ -1611,7 +1633,9 @@ export class ReviewStepComponent {
   private readonly handOffUrl = computed(() => {
     const tables = this.review.tables();
     if (tables.some((table) => importTableLoads(table))) return null;
-    return tables.find((table) => table.delivery === 'assistant' && !!table.handoff_url)?.handoff_url ?? null;
+    const taken = tables.filter((table) => table.delivery === 'assistant' && !!table.handoff_url);
+    // With a purchase and a dispatch note, the one on screen.
+    return (taken.find((table) => table.table_id === this.tableId()) ?? taken[0])?.handoff_url ?? null;
   });
 
   readonly primary = computed<{ kind: 'analyze' | 'save' | 'load' | 'assistant'; label: string }>(() => {
@@ -1713,6 +1737,14 @@ export class ReviewStepComponent {
     this.afterRender(() => this.focusPending(`decision:${decision.id}`));
   }
 
+  /** «Cambiar cuenta» of the line that squares the balance: its card has the accounts it may take. */
+  changePlug(): void {
+    const decision = this.tableDecisions().find((entry) => entry.kind === 'opening_plug');
+    if (!decision) return;
+    this.decidedOpen.set(true);
+    this.reopen(decision);
+  }
+
   leaveOut(missing: ImportMissingPermission): void {
     if (missing.column) void this.review.setColumn(missing.table_id, missing.column, null);
     else void this.review.setTarget(missing.table_id, null);
@@ -1776,13 +1808,8 @@ export class ReviewStepComponent {
     const table = this.review.table();
     const group = this.valueGroup();
     if (!table || !group?.column) return;
-    if (group.account) {
-      // One account for the rows that bring this code, not for every missing one.
-      for (const row of group.account.rows) void this.review.editRow(table.table_id, row, { [group.column]: value });
-      return;
-    }
     void this.review.editRows(table.table_id, {
-      filter: { error_code: group.code, column: group.column },
+      filter: { error_code: group.code, column: group.column, ...this.onlyThatAccount(group) },
       set: { column: group.column, value },
     });
   }
@@ -1791,9 +1818,14 @@ export class ReviewStepComponent {
     const table = this.review.table();
     if (!table) return;
     void this.review.editRows(table.table_id, {
-      filter: { error_code: group.code, ...(group.column ? { column: group.column } : {}) },
+      filter: { error_code: group.code, ...(group.column ? { column: group.column } : {}), ...this.onlyThatAccount(group) },
       exclude: true,
     });
+  }
+
+  /** One account for the rows that bring this code, in every page, not for every missing one. */
+  private onlyThatAccount(group: ImportErrorGroup): { message?: string } {
+    return group.account ? { message: group.message } : {};
   }
 
   // ─── Relations, document and pages ────────────────────────────────────────
@@ -1865,23 +1897,34 @@ export class ReviewStepComponent {
     return source ? pages.map((page) => ({ source, page })) : [];
   }
 
-  /** A page with its table goes on there; without one, the person says first what it has. */
+  /** A page with its table goes on there, whoever read it (§14.4); without one, the person says first what it has. */
   writeByHand(pages: readonly ImportManualPage[]): void {
     if (pages.length === 0) return;
-    if (pages.length === 1) {
-      const [{ source, page }] = pages;
-      const table = this.review
-        .tables()
-        .find(
-          (entry) => entry.extracted_by === 'manual' && entry.source_id === source.source_id && importTablePage(entry) === page,
-        );
-      if (table) {
-        void this.writeEmpty(table.table_id);
-        return;
-      }
+    const table = pages.length === 1 ? this.tableOf(pages[0]) : undefined;
+    if (table) {
+      if (table.target) void this.writeEmpty(table.table_id, importEmptyManual(table) && table.counts.total > 0);
+      else this.askTarget(table.table_id);
+      return;
     }
     this.manualPages.set(pages);
     this.manualOpen.set(true);
+  }
+
+  private tableOf({ source, page }: ImportManualPage): ImportReviewTable | undefined {
+    // A page nobody could read is only solved by a table of its own.
+    const waiting = source.pages_unread.includes(page) || source.pages_failed_ai.some((failed) => failed.page === page);
+    const found = this.review
+      .tables()
+      .filter((table) => importTableHasPage(table, source, page) && (!waiting || table.extracted_by === 'manual'));
+    return found.find((table) => table.table_id === this.tableId()) ?? found[0];
+  }
+
+  /** Nobody said yet what the table is: without a module it has no columns to write in. */
+  private askTarget(tableId: string): void {
+    if (!this.panel()) this.viewerOpen.set(false);
+    const card = this.openCards().find(({ decision }) => decision.kind === 'target' && decision.table_id === tableId);
+    if (card) this.goTo({ key: `decision:${card.decision.id}`, table_id: tableId });
+    else this.showTable(tableId);
   }
 
   async startManual(page: ImportManualStart): Promise<void> {
@@ -1893,9 +1936,15 @@ export class ReviewStepComponent {
     this.wantedRow.set(created.row_ref);
   }
 
-  async writeEmpty(tableId: string): Promise<void> {
+  /** `blank`: it already has a row nobody wrote; that one is used. */
+  async writeEmpty(tableId: string, blank = false): Promise<void> {
     if (!this.panel()) this.viewerOpen.set(false);
     this.review.openTable(tableId);
+    if (blank) {
+      this.review.setFilter('all');
+      this.wantedRow.set(FIRST_ROW);
+      return;
+    }
     await this.addRow(tableId);
   }
 
@@ -1966,6 +2015,8 @@ export class ReviewStepComponent {
     if (known) {
       this.review.openTable(known.table_id);
       await this.addRow(known.table_id);
+      // Without its row, the data must not end in the next one.
+      if (!this.wantedRow()) this.prefill = null;
       return;
     }
     const created = await this.review.createTable({
@@ -1973,7 +2024,7 @@ export class ReviewStepComponent {
       movement: 'chart_upsert',
       source_id: table?.source_id,
     });
-    if (created) this.wantedRow.set(created.row_ref);
+    if (created?.row_ref) this.wantedRow.set(created.row_ref);
     else this.prefill = null;
   }
 

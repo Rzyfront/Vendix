@@ -1,6 +1,6 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable, map } from 'rxjs';
+import { Observable, map, of, switchMap } from 'rxjs';
 
 import { environment } from '../../../../../../../environments/environment';
 import type {
@@ -61,6 +61,8 @@ export interface ImportReviewTable extends ImportTableView {
   existing?: ImportExistingCounts;
   /** «No importar esta hoja»: the person left it out and it can come back. */
   left_out?: true;
+  /** Opened by hand for a page and still with nothing written in it, blank rows included. */
+  unwritten?: true;
   /** Rows the file brings in a table that is not loaded. */
   received_rows?: number;
   received_document?: ImportReceivedDocument;
@@ -134,6 +136,8 @@ export interface ImportRowsQuery {
   error_code?: string;
   /** With `error_code`: only the rows whose reason is about this field. */
   error_field?: string;
+  /** With `error_code`: only the rows whose reason says exactly this. */
+  error_message?: string;
   /** `none`: the rows that repeat nothing. */
   match?: 'existing' | 'possible' | 'other_store' | 'none';
   /** Rows with a cell read with doubt from a document. */
@@ -218,7 +222,8 @@ export interface ImportRereadPreview {
 export type ImportHeaderChange = { value: string } | { header_key: string } | null;
 
 export interface ImportRowsBulkEdit {
-  filter: { error_code: string; column?: string };
+  /** `message`: only the rows with that very reason (one missing account of several). */
+  filter: { error_code: string; column?: string; message?: string };
   set?: { column: string; value: string };
   exclude?: true;
 }
@@ -232,6 +237,8 @@ const LIST_PATHS: Readonly<Record<ImportListKind, string>> = {
   locations: 'inventory/locations',
 };
 const LIST_LIMIT = 200;
+/** Up to 2.000 names; beyond, what is missing is written by hand. */
+const LIST_PAGES = 10;
 
 interface ApiEnvelope<T> {
   success: boolean;
@@ -250,10 +257,22 @@ export class ImportReviewApi {
 
   /** Names of a list of the store, to choose one. */
   list(kind: ImportListKind): Observable<string[]> {
-    const params = new HttpParams({ fromObject: { limit: LIST_LIMIT } });
+    return this.listFrom(kind, 1, []);
+  }
+
+  /** One page after another while they come full. */
+  private listFrom(kind: ImportListKind, page: number, before: readonly string[]): Observable<string[]> {
+    const params = new HttpParams({ fromObject: { limit: LIST_LIMIT, page } });
     return this.data(
       this.http.get<ApiEnvelope<{ name: string }[]>>(`${environment.apiUrl}/store/${LIST_PATHS[kind]}`, { params }),
-    ).pipe(map((items) => (Array.isArray(items) ? items : []).map((item) => item.name)));
+    ).pipe(
+      switchMap((items) => {
+        const names = (Array.isArray(items) ? items : []).map((item) => item.name);
+        const all = [...new Set([...before, ...names])];
+        const more = names.length >= LIST_LIMIT && all.length > before.length && page < LIST_PAGES;
+        return more ? this.listFrom(kind, page + 1, all) : of(all);
+      }),
+    );
   }
 
   rows(publicId: string, tableId: string, query: ImportRowsQuery): Observable<ImportRowsPage> {

@@ -116,7 +116,7 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
 
   /** Como dueño de una tienda, en Revisar, quiero resolver desde «Archivos» lo que no entró solo. */
   describe('salidas de cada archivo (u5-03)', () => {
-    const limited = (rows: number, can_split: boolean) =>
+    const limited = (rows: number, can_split: boolean | null) =>
       importSourceFixture({
         status: 'pending_analysis',
         row_limit: { rows, max: 50_000, split_max: 100_000, can_split, reason: `Tu archivo tiene ${rows} filas` },
@@ -125,7 +125,7 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
       importTableFixture({ target: null, received_document: document });
 
     it('73.412 filas: «Dividir en 2 importaciones»; 120.000: solo «Quitar archivo»; ya dividida: ni aviso ni botón', () => {
-      show([], [limited(73_412, true)]);
+      show([], [limited(73_412, null)]);
       const split = jasmine.createSpy('split');
       fixture.componentInstance.split.subscribe(split);
       button('Dividir en 2 importaciones')!.click();
@@ -137,7 +137,12 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
       const notice = fixture.nativeElement.querySelector('[data-pending="row_limit:1"]') as HTMLElement;
       expect(Array.from(notice.querySelectorAll('button')).map((entry) => entry.textContent!.trim())).toEqual(['Quitar archivo']);
 
+      // `true`: el servidor ya separó las partes.
       fixture.componentRef.setInput('sources', [limited(73_412, true)]);
+      fixture.detectChanges();
+      expect(button('Dividir en 2 importaciones')).toBeUndefined();
+
+      fixture.componentRef.setInput('sources', [limited(73_412, null)]);
       fixture.componentRef.setInput('divided', true);
       fixture.detectChanges();
       expect(fixture.nativeElement.querySelector('[data-pending^="row_limit"]')).toBeNull();
@@ -174,6 +179,18 @@ describe('ImportFilesPanel (u5-03a, §14.4 «Archivos», D21)', () => {
       fixture.componentInstance.writeByHand.subscribe((pages) => asked.push(pages));
       button('Escribir a mano')!.click();
       expect(asked).toEqual([{ source_id: 1, pages: [3, 4, 5, 8] }]);
+    });
+
+    it('un archivo rechazado se anuncia una vez, con su motivo', () => {
+      const el = show([]);
+      const file = { id: 1, name: 'foto.gif', size: 1, format: null, status: 'rejected' as const, percent: 0, error: 'Ese formato no se puede leer' };
+      const said = (): string => el.querySelector('[role="status"][data-testid="rejected"]')!.textContent!.trim();
+      expect(said()).toBe('');
+      fixture.componentRef.setInput('localFiles', [file]);
+      fixture.detectChanges();
+      TestBed.tick();
+      fixture.detectChanges();
+      expect(said()).toBe('foto.gif: Ese formato no se puede leer');
     });
 
     it('«Agregar archivo» no está dentro de la cabecera de la tarjeta plegable', () => {

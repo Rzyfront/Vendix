@@ -48,8 +48,8 @@ export interface ImportErrorGroup {
   label: string;
   /** `null` while the server has not counted the rows of the other pages. */
   count: number | null;
-  /** Accounts nobody has yet: the code the rows bring and the rows themselves. */
-  account?: { code: string; name: string; rows: ImportReviewRow[] };
+  /** An account nobody has yet: the code and the name the rows bring. */
+  account?: { code: string; name: string };
 }
 
 /** What reading again answered, or why it cannot be done. */
@@ -145,7 +145,6 @@ export class ReviewStore {
         const known = groups.get(key);
         if (known) {
           if (whole && known.count !== null) known.count += 1;
-          known.account?.rows.push(row);
           continue;
         }
         const column = issue.field
@@ -159,7 +158,7 @@ export class ReviewStore {
           column: column?.column ?? null,
           label: columns?.fields.find((field) => field.key === issue.field)?.label ?? column?.header ?? '',
           count: whole ? 1 : (this.groupCounts()[key] ?? null),
-          ...(account ? { account: { ...account, rows: [row] } } : {}),
+          ...(account ? { account } : {}),
         });
       }
     }
@@ -564,7 +563,7 @@ export class ReviewStore {
   private async countGroups(page: ImportRowsPage, request: number): Promise<void> {
     const id = this.view()?.public_id;
     if (!id || page.total <= page.rows.length) return;
-    const groups = this.errorGroups().filter((group) => !group.account).slice(0, COUNTED_GROUPS);
+    const groups = this.errorGroups().slice(0, COUNTED_GROUPS);
     const counts = await Promise.all(
       groups.map(async (group): Promise<[string, number] | null> => {
         try {
@@ -572,6 +571,7 @@ export class ReviewStore {
             this.api.rows(id, page.table_id, {
               error_code: group.code,
               ...(group.field ? { error_field: group.field } : {}),
+              ...(group.account ? { error_message: group.message } : {}),
               page: 1,
               page_size: 1,
             }),

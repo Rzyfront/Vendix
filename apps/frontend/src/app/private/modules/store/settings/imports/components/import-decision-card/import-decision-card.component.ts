@@ -12,6 +12,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
+import { AccountSelectComponent } from '../../../../../../../shared/components/account-select/account-select.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../../../shared/components/input/input.component';
@@ -43,6 +44,13 @@ const LIKELY_PILLS = 3;
 
 /** «Corregir el archivo»: the answer is another file. */
 const FIX_VALUE = 'fix';
+/** «Cuadre de apertura» (D16): `plug:<account>:<amount>:<side>`, one per account that may take it. */
+const PLUG_VALUE = /^plug:([^:]+):/;
+const plugCode = (value: string | null): string | null => PLUG_VALUE.exec(value ?? '')?.[1] ?? null;
+/** What the list of accounts of the store takes to narrow itself. */
+const PREFIXES_MAX = 20;
+const PREFIX_LENGTHS = [10, 4, 2, 1];
+
 const MAPPING_ROUTE = '/admin/accounting/account-mappings';
 
 let nextId = 0;
@@ -55,7 +63,7 @@ let nextId = 0;
 @Component({
   selector: 'app-import-decision-card',
   standalone: true,
-  imports: [ButtonComponent, FormsModule, IconComponent, InputComponent, RouterLink, SelectorComponent],
+  imports: [AccountSelectComponent, ButtonComponent, FormsModule, IconComponent, InputComponent, RouterLink, SelectorComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -107,7 +115,7 @@ let nextId = 0;
           [attr.aria-describedby]="missing() ? errorId : null"
           [attr.aria-invalid]="missing() ? 'true' : null"
         >
-          @for (option of options(); track option.value) {
+          @for (option of radios(); track option.value) {
             <label class="flex min-h-8 cursor-pointer items-start gap-2 text-sm text-text-primary">
               <input
                 type="radio"
@@ -130,6 +138,25 @@ let nextId = 0;
             </label>
           }
         </div>
+        @if (plugOpen()) {
+          <div class="flex flex-col gap-1" data-testid="plug-account">
+            <span class="text-xs font-semibold text-text-secondary" aria-hidden="true">{{ copy.plug.account }}</span>
+            <app-account-select
+              [ariaLabel]="copy.plug.account + ': ' + plugName()"
+              [disabled]="readOnly()"
+              [clearable]="false"
+              [allowedPrefixes]="plugPrefixes()"
+              [inherited]="plugInherited()"
+              [placeholder]="plugName()"
+              [ngModel]="null"
+              [ngModelOptions]="{ standalone: true }"
+              (ngModelChange)="onPlugAccount()"
+            />
+            @if (plugRefused()) {
+              <p class="text-xs text-error" role="alert">{{ copy.plug.refused }}</p>
+            }
+          </div>
+        }
         @if (missing()) {
           <p class="flex items-center gap-1 text-xs text-error" role="alert" [id]="errorId">
             <app-icon name="alert-circle" [size]="12" aria-hidden="true" />
@@ -271,6 +298,60 @@ export class ImportDecisionCardComponent {
     }));
   });
 
+  // ─── «Cuadre de apertura» ─────────────────────────────────────────────────
+
+  private readonly account = viewChild(AccountSelectComponent);
+  /** One answer per account: here they are one way out and its account. */
+  private readonly plugs = computed(() =>
+    this.decision().kind === 'opening_plug' ? this.options().filter((option) => PLUG_VALUE.test(option.value)) : [],
+  );
+  private readonly equityCode = computed(() => String(this.decision().details?.['account_code'] ?? ''));
+  /** The account in force: the chosen one, or the one of the accounting mapping. */
+  private readonly plug = computed(() => {
+    const plugs = this.plugs();
+    return (
+      plugs.find((option) => option.value === this.selected()) ??
+      plugs.find((option) => plugCode(option.value) === this.equityCode()) ??
+      plugs[0] ??
+      null
+    );
+  });
+  readonly radios = computed<ImportDecisionOption[]>(() => {
+    const plug = this.plug();
+    if (!plug) return this.options();
+    const description = this.plugs().find((option) => !!option.description)?.description;
+    return [
+      { value: plug.value, label: this.copy.plug.option, ...(description ? { description } : {}) },
+      ...this.options().filter((option) => !PLUG_VALUE.test(option.value)),
+    ];
+  });
+  readonly plugOpen = computed(() => !!this.plug() && this.selected() === this.plug()?.value);
+  readonly plugName = computed(() => {
+    const code = plugCode(this.plug()?.value ?? null) ?? '';
+    return code === this.equityCode() ? `${code} ${this.copy.plug.equity}` : (this.plug()?.label.replace(/^Cuadrar contra /, '') ?? code);
+  });
+  readonly plugInherited = computed(() => {
+    const code = plugCode(this.plug()?.value ?? null);
+    return code && code === this.equityCode() ? { code, name: this.copy.plug.equity } : null;
+  });
+  /** The accounts the server takes, or the groups they are in when they are too many to ask for. */
+  readonly plugPrefixes = computed<string[]>(() => {
+    const codes = this.plugs().map((option) => plugCode(option.value) ?? '');
+    const sets = PREFIX_LENGTHS.map((length) => [...new Set(codes.map((code) => code.slice(0, length)))]);
+    return sets.find((prefixes) => prefixes.length <= PREFIXES_MAX) ?? [];
+  });
+  /** The account picked is not one the server takes. */
+  readonly plugRefused = signal(false);
+
+  onPlugAccount(): void {
+    const code = this.account()?.selected()?.code;
+    if (!code) return;
+    const option = this.plugs().find((entry) => plugCode(entry.value) === code);
+    this.plugRefused.set(!option);
+    if (option) this.select(option.value);
+    else this.account()?.writeValue(null);
+  }
+
   /** The suggested one first; the rest as the server ranks them. */
   private readonly ranked = computed(() => {
     const { suggested, kind } = this.decision();
@@ -285,7 +366,7 @@ export class ImportDecisionCardComponent {
   readonly rest = computed(() => this.toSelector(this.ranked().slice(this.pills().length)));
 
   /** Many warehouses do not fit as radios. */
-  readonly asSelector = computed(() => this.high() && this.options().length > IMPORT_DECISION_MAX_PILLS);
+  readonly asSelector = computed(() => this.high() && this.radios().length > IMPORT_DECISION_MAX_PILLS);
   readonly selectorOptions = computed(() => this.toSelector(this.options()));
   readonly selectorLabel = computed(() =>
     this.decision().kind === 'location' ? this.copy.otherLocation : this.copy.otherOption,

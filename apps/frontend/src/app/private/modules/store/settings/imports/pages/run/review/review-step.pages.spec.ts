@@ -119,6 +119,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
           let rows = server.rows[table] ?? [importRowFixture(2), importRowFixture(3)];
           if (params.get('action') === 'error') rows = rows.filter((row) => row.action === 'error');
           if (params.get('doubtful') === 'true') rows = rows.filter((row) => row.cells.some((cell) => cell.doubt));
+          const message = params.get('error_message');
+          if (message) rows = rows.filter((row) => row.issues.some((issue) => issue.message === message));
           const total = params.has('error_code') ? server.counts[params.get('error_field') ?? ''] : server.counts['*'];
           const size = Number(params.get('page_size'));
           const page = Number(params.get('page') ?? 1);
@@ -351,7 +353,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
   describe('partes de una importación dividida', () => {
     const limited = importSourceFixture({
       status: 'pending_analysis',
-      row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: true, reason: 'Tu archivo tiene 73.412 filas' },
+      row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: null, reason: 'Tu archivo tiene 73.412 filas' },
     });
 
     it('«Dividir en 2 importaciones» desde Archivos: divide, y ya no se ofrece', async () => {
@@ -556,6 +558,23 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       http.expectNone((req) => req.method !== 'GET');
     });
 
+    it('compra y remisión para sus asistentes: la barra lleva al documento abierto', async () => {
+      const lines = (table_id: string, handoff_url: string, target: string): ImportReviewTable =>
+        invoice({ table_id, handoff_url, target: target as ImportReviewTable['target'], movement: 'document_lines', delivery: 'assistant', document_header: undefined });
+      await open({
+        can_confirm: false,
+        tables: [lines('10', '/compra', 'purchase_orders'), lines('11', '/remision', 'dispatch_notes')],
+        sources: [invoicePdf],
+      });
+      const go = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+      await press(primary());
+      expect(go.calls.mostRecent().args[0]).toBe('/compra');
+      fixture.componentInstance.showTable('11');
+      await answerReads();
+      await press(primary());
+      expect(go.calls.mostRecent().args[0]).toBe('/remision');
+    });
+
     it('con productos además de las líneas, las líneas no se suman a «Cargar»', async () => {
       await open({
         tables: [
@@ -657,7 +676,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     it('«Mejorar con IA» en una tabla de 2 páginas: una llamada sin gastar, una confirmación y una que confirma', async () => {
       server.rows['10'] = [importRowFixture(1, { row_ref: '1:p1:f1' }), importRowFixture(2, { row_ref: '1:p2:f1' })];
       await open({
-        ai_consent: importConsentFixture({ 1: [1, 2] }),
+        ai_consent: null,
         sources: [invoicePdf],
         tables: [importTableFixture({ extracted_by: 'pdf_text', layout: 'raw' })],
       });
@@ -669,6 +688,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(dry.request.body).toEqual({ revision: 5, pages });
       dry.flush(ok(preview(2)));
       await answerReads();
+      // Sin permiso de IA dado no se sabe el saldo: el costo se dice sobre lo que trae el plan.
+      expect(flat(dialog('app-import-reread-confirm'))).toContain('≈ 1 % del saldo de IA que tu plan trae en un mes');
       await press(byText('Leer con IA', dialog('app-import-reread-confirm')));
       const sent = await accept('POST', '/pages/reread', { status: 'analyzing' });
       expect(sent.request.body).toEqual({ revision: 5, pages, confirm_replace: true });
@@ -786,10 +807,54 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       expect(asked).not.toHaveBeenCalled();
       expect(document.activeElement).toBe(zone);
       byText('Excluir esta página', zone)!.click();
-      const out = await accept('POST', '/sources/1/pages/exclude', { tables: [importTableFixture()] }, { rows_removed: 0 });
+      const out = await accept('POST', '/sources/1/pages/exclude', { tables: [importTableFixture(), { ...manual, left_out: true }] }, { rows_removed: 0 });
       expect(out.request.body).toEqual({ revision: 5, pages: [2] });
       await press(primary());
       expect(asked).toHaveBeenCalledOnceWith('load');
+    });
+
+    it('una fila en blanco no es algo escrito: avisa, y «Escribir a mano» usa esa fila en vez de agregar otra', async () => {
+      const manual = importTableFixture({
+        table_id: '20', extracted_by: 'manual', locator: 'pág. 2', unwritten: true, counts: importCountsFixture({ total: 1, error: 1 }),
+      });
+      server.rows['20'] = [importRowFixture(1, { row_ref: 'm:1', cells: [] })];
+      await open({ sources: [invoicePdf], tables: [importTableFixture(), manual] });
+      const zone = strip('manual:20')!;
+      expect(flat(zone)).toContain('Todavía no escribiste nada de la pág. 2');
+      await press(byText('Escribir a mano', zone));
+      await answerReads();
+      http.expectNone((req) => req.method !== 'GET');
+      expect(fixture.componentInstance.review.table()?.table_id).toBe('20');
+      expect(el().querySelector('app-import-table-editor')!.contains(document.activeElement)).toBeTrue();
+    });
+
+    for (const extracted_by of ['pdf_text', 'ai'] as const) {
+      it(`«Escribir a mano» sobre una página ya leída (${extracted_by}) agrega la fila en su tabla, sin preguntar qué es`, async () => {
+        await open({
+          sources: [invoicePdf],
+          tables: [importTableFixture({ table_id: '9' }), importTableFixture({ extracted_by, layout: 'raw', locator: 'págs. 1–2' })],
+        });
+        fixture.componentInstance.writeByHand([{ source: invoicePdf, page: 2 }]);
+        const added = await accept('POST', '/tables/10/rows', {}, { row_refs: ['1:p2:m1'] });
+        expect((added.request.body as { revision: number }).revision).toBe(5);
+        expect(fixture.componentInstance.review.table()?.table_id).toBe('10');
+        expect(fixture.componentInstance.manualOpen()).toBeFalse();
+      });
+    }
+
+    it('«Escribir a mano» sobre una tabla que nadie dijo qué es lleva a esa pregunta', async () => {
+      const target = importDecisionFixture({ kind: 'target', options: [{ value: 'products', label: 'Productos' }] });
+      await open({
+        can_confirm: false,
+        sources: [invoicePdf],
+        tables: [importTableFixture({ target: null, extracted_by: 'pdf_text', locator: 'pág. 1' })],
+        decisions: [target],
+      });
+      fixture.componentInstance.writeByHand([{ source: invoicePdf, page: 1 }]);
+      await settle();
+      expect(fixture.componentInstance.manualOpen()).toBeFalse();
+      expect(strip('decision:90')!.contains(document.activeElement)).toBeTrue();
+      http.expectNone((req) => req.method !== 'GET');
     });
 
     it('el consumo de IA está en la barra fija', async () => {
@@ -799,7 +864,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     });
   });
 
-  it('cuenta que no existe: «Elegir cuenta» y «Crear en el PUC» en lugar de excluir en bloque', async () => {
+  it('cuenta que no existe: «Elegir cuenta» y «Crear en el PUC» y «Excluir» solo las de esa cuenta', async () => {
     server.columns['10'] = importColumnsFixture({
       columns: [
         { column: '0', header: 'Cuenta', samples: ['X-1'], field: 'account_code', decided_by: 'rule' },
@@ -823,7 +888,15 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     expect(groups[0]).toContain('La cuenta X-2 no existe');
     expect(groups[0]).toContain('Elegir cuenta');
     expect(groups[0]).toContain('Crear en el PUC');
-    expect(groups[0]).not.toContain('Excluir');
+    const [first] = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li'));
+    byText('Excluir', first)!.click();
+    const out = await accept('PATCH', '/tables/10/rows/bulk');
+    expect(out.request.body).toEqual({
+      revision: 5,
+      filter: { error_code: 'account_missing', column: '0', message: 'La cuenta X-2 no existe' },
+      exclude: true,
+    });
+    expect(queries.some((query) => query.includes('error_message='))).toBeTrue();
   });
 
   it('todos los iconos existen en el registro', () => {

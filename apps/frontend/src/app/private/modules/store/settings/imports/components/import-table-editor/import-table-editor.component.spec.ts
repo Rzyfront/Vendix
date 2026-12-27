@@ -393,6 +393,36 @@ describe('ImportTableEditor (u5-03a, §14.4 «Tabla» · §14.8)', () => {
       expect(el.querySelector('[data-more]')!.textContent).toContain('Ver 27 campos más');
     });
 
+    it('leída de una página: se agregan filas, y las que trajo solo se excluyen', () => {
+      const el = show([importRowFixture(1)]);
+      expect(el.querySelector('[data-add-row]')).toBeNull();
+      fixture.componentRef.setInput('addable', true);
+      fixture.detectChanges();
+      expect(el.querySelector('[data-add-row]')).not.toBeNull();
+      expect(el.querySelector('button[aria-label="Quitar Producto 1"]')).toBeNull();
+    });
+
+    it('la línea que agrega Vendix es una fila más, con su valor y «Cambiar cuenta», ancha y en el teléfono', () => {
+      const el = show([importRowFixture(1)]);
+      fixture.componentRef.setInput('added', { name: 'Cuadre', values: { base_price: '$1.000' }, detail: '$1.000 al crédito' });
+      const change = jasmine.createSpy('changeAdded');
+      fixture.componentInstance.changeAdded.subscribe(change);
+      fixture.detectChanges();
+      const line = (): HTMLElement => el.querySelector('[data-testid="added-line"]')!;
+      expect(line().closest('table')!.getAttribute('aria-rowcount')).toBe('3');
+      expect(line().querySelector('[data-field="base_price"]')!.textContent!.trim()).toBe('$1.000');
+      line().querySelector('button')!.click();
+      wide.set(false);
+      fixture.detectChanges();
+      expect(line().getAttribute('role')).toBe('listitem');
+      expect(line().textContent).toContain('$1.000 al crédito');
+      line().querySelector('button')!.click();
+      expect(change).toHaveBeenCalledTimes(2);
+      fixture.componentRef.setInput('readOnly', true);
+      fixture.detectChanges();
+      expect(line().querySelector('button')).toBeNull();
+    });
+
     it('a mano: «Agregar fila», «Quitar fila», y Enter en la última celda sigue con otra fila', async () => {
       const el = show([importRowFixture(1), importRowFixture(2)]);
       fixture.componentRef.setInput('manual', true);

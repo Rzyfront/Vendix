@@ -39,11 +39,20 @@ describe('ImportRereadConfirm (u5-03, §14.4 «Relectura con IA» · D14)', () =
   });
 
   it('sin saber el saldo no inventa un porcentaje; muy poco es «menos del 1 %»', () => {
-    expect(show(preview({ rows_replaced: 0, edits_lost: 0, provider_note: null }), null).textContent).toContain(
+    expect(show(
+        preview({ rows_replaced: 0, edits_lost: 0, provider_note: null, estimate: { ...preview().estimate, plan_month_percent: null } }),
+        null,
+      ).textContent).toContain(
       'Volver a leer 36 páginas usa saldo de IA',
     );
     expect(importRereadPercent(10, 400_000)).toBe('menos del 1 %');
     expect(importRereadPercent(10, 0)).toBeNull();
+  });
+
+  it('sin permiso de IA dado todavía, dice cuánto es de lo que el plan trae en un mes', () => {
+    expect(show(preview(), null).textContent).toContain(
+      'Volver a leer 36 páginas usa ≈ 5 % del saldo de IA que tu plan trae en un mes',
+    );
   });
 
   it('solo confirma con su botón', () => {

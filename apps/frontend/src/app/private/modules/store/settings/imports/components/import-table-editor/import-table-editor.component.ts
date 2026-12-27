@@ -26,6 +26,7 @@ import { ImportExistingMatchComponent } from '../import-existing-match/import-ex
 import { ImportRowFormComponent } from './import-row-form.component';
 import {
   IMPORT_WIDE_SCREEN,
+  type ImportAddedLine,
   type ImportCellsEdit,
   type ImportEditorCell,
   type ImportEditorRow,
@@ -76,7 +77,7 @@ interface EditingCell {
           aria-keyshortcuts="Alt+ArrowDown"
           [attr.aria-label]="copy.tableLabel(label())"
           [attr.aria-describedby]="helpId"
-          [attr.aria-rowcount]="page().total + 1"
+          [attr.aria-rowcount]="page().total + (added() ? 2 : 1)"
           [attr.aria-colcount]="colCount()"
           [attr.aria-busy]="busy()"
           (keydown)="onKeydown($event)"
@@ -235,6 +236,27 @@ interface EditingCell {
               </tr>
             }
           </tbody>
+          @if (added(); as line) {
+            <tfoot>
+              <tr class="border-t border-border bg-background align-top" [attr.aria-rowindex]="page().total + 2" data-testid="added-line">
+                <th scope="row" class="p-2 text-left text-xs font-semibold text-text-primary" aria-colindex="1">{{ line.name }}</th>
+                @for (column of columns(); track column.ref; let c = $index) {
+                  <td class="max-w-xs break-words p-2 text-text-primary" [attr.aria-colindex]="c + 2" [attr.data-field]="column.field">
+                    {{ line.values[column.field ?? ''] ?? '' }}
+                  </td>
+                }
+                <td class="p-2" [attr.aria-colindex]="columns().length + 2">
+                  <app-badge size="sm" variant="info">{{ copy.plug.added }}</app-badge>
+                  <p class="mt-1 text-xs text-text-primary">{{ line.detail }}</p>
+                </td>
+                @if (!readOnly()) {
+                  <td class="p-2" [attr.aria-colindex]="columns().length + 3">
+                    <app-button variant="outline" size="sm" (clicked)="changeAdded.emit()">{{ copy.plug.change }}</app-button>
+                  </td>
+                }
+              </tr>
+            </tfoot>
+          }
         </table>
       </div>
     } @else {
@@ -318,6 +340,21 @@ interface EditingCell {
             </div>
           </div>
         }
+        @if (added(); as line) {
+          <div role="listitem" class="flex flex-col gap-2 rounded-2xl border border-border bg-background p-3" data-testid="added-line">
+            <div class="flex items-start justify-between gap-2">
+              <p class="min-w-0 break-words text-sm font-semibold text-text-primary">{{ line.name }}</p>
+              <app-badge size="sm" variant="info">{{ copy.plug.added }}</app-badge>
+            </div>
+            <p class="text-xs text-text-primary">{{ line.values['account_code'] }} {{ line.values['account_name'] }}</p>
+            <p class="text-xs text-text-primary">{{ line.detail }}</p>
+            @if (!readOnly()) {
+              <div class="flex justify-end">
+                <app-button variant="outline" size="sm" (clicked)="changeAdded.emit()">{{ copy.plug.change }}</app-button>
+              </div>
+            }
+          </div>
+        }
       </div>
       <app-import-row-form
         [(isOpen)]="formOpen"
@@ -329,7 +366,7 @@ interface EditingCell {
       />
     }
 
-    @if (manual() && !readOnly()) {
+    @if ((manual() || addable()) && !readOnly()) {
       <div class="mt-2">
         <app-button variant="outline" size="sm" [loading]="busy()" data-add-row (clicked)="addRow.emit()">
           <app-icon slot="icon" name="plus" [size]="14" />
@@ -369,6 +406,10 @@ export class ImportTableEditorComponent {
   readonly cellsEdited = output<ImportCellsEdit>();
   /** Written by hand: its rows are added and removed. */
   readonly manual = input(false);
+  /** Read from a page: rows it missed are added, and the ones it brings are only left out. */
+  readonly addable = input(false);
+  readonly added = input<ImportAddedLine | null>(null);
+  readonly changeAdded = output<void>();
   readonly addRow = output<void>();
   readonly removeRow = output<ImportReviewRow>();
   readonly excludedChange = output<{ row: ImportReviewRow; excluded: boolean }>();

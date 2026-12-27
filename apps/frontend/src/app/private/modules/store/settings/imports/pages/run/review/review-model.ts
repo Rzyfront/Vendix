@@ -81,6 +81,14 @@ export function importTablePage(table: Pick<ImportReviewTable, 'locator'>): numb
   return page ? Number(page) : null;
 }
 
+/** The table was read from, or written for, that page of its file; a photo is one page. */
+export function importTableHasPage(table: ImportReviewTable, source: ImportSourceView, page: number): boolean {
+  if (table.source_id !== source.source_id) return false;
+  const [, first, last] = /págs?\.\s*(\d+)(?:\s*[–-]\s*(\d+))?/i.exec(table.locator) ?? [];
+  if (!first) return source.format === 'image' && table.extracted_by !== 'manual';
+  return page >= Number(first) && page <= Number(last ?? first);
+}
+
 /** A file with pages to look at: a PDF, a scan or a photo. */
 export const importHasPages = (source: ImportSourceView | undefined): boolean =>
   !!source && (source.format === 'pdf' || source.format === 'image');
@@ -192,7 +200,7 @@ export const importPendingAnalysis = (sources: readonly ImportSourceView[], divi
 
 /** A table written by hand for a page that has nothing yet: its data would be left out in silence. */
 export const importEmptyManual = (table: ImportReviewTable): boolean =>
-  table.extracted_by === 'manual' && table.counts.total === 0 && importTablePage(table) !== null;
+  table.extracted_by === 'manual' && (table.counts.total === 0 || !!table.unwritten) && importTablePage(table) !== null;
 
 /** «Detectado: exportación de Siigo · Productos». */
 export function importDetectedText(table: ImportReviewTable): string | null {

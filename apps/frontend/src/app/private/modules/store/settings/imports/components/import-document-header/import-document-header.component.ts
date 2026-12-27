@@ -17,6 +17,9 @@ const ORIGIN_ICONS: Readonly<Record<ImportExtractedBy, string>> = {
 /** The control of each data of the document. */
 const TYPES: Readonly<Record<string, ImportReviewField['type']>> = { date: 'date', total: 'money' };
 
+/** Doubt of the server about a total it could not compare. */
+const UNCHECKED_TOTAL = 'document_total_unchecked';
+
 /** Data of the document that must be there and is not. */
 export const importMissingHeader = (table: Pick<ImportReviewTable, 'document_header'>): string[] =>
   (table.document_header?.fields ?? []).filter((field) => field.required && !field.value.trim()).map((field) => field.label);
@@ -117,7 +120,7 @@ export class ImportDocumentHeaderComponent {
       spec: { key: field.key, label: field.label, required: field.required, type: TYPES[field.key] } as ImportReviewField,
       icon: ORIGIN_ICONS[field.extracted_by],
       origin: this.copy.origin[field.extracted_by],
-      error: field.required && !field.value.trim() ? this.copy.missing(field.label.toLowerCase()) : '',
+      error: field.required && !field.value.trim() ? this.copy.missing(field.key, field.label) : '',
       doubts: doubts.filter((doubt) => doubt.key === field.key).map((doubt) => doubt.message || this.copy.doubt),
     }));
   });
@@ -127,9 +130,10 @@ export class ImportDocumentHeaderComponent {
     if (!check) return [];
     const known = new Set(this.header().map((field) => field.key));
     const lines = check.header_doubts.filter((doubt) => !known.has(doubt.key)).map((doubt) => doubt.message || this.copy.doubt);
-    // A list without data of a document prints no total to compare.
     if (!check.total) {
-      if (known.size > 0) lines.push(this.copy.totalUnchecked);
+      // Without a printed total there is nothing to compare; the server may have said it already beside its data.
+      const printed = this.header().some((field) => field.key === 'total' && !!field.value.trim());
+      if (printed && !check.header_doubts.some((doubt) => doubt.code === UNCHECKED_TOTAL)) lines.push(this.copy.totalUnchecked);
     } else if (!check.total.balanced && check.total.message) lines.push(check.total.message);
     if (check.debit_credit && !check.debit_credit.balanced && check.debit_credit.message) {
       lines.push(check.debit_credit.message);

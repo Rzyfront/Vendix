@@ -65,6 +65,14 @@ export interface ImportEditorRow {
   issues: ImportRowIssue[];
 }
 
+/** A line Vendix adds that is not a row of the file («Cuadre de apertura», §14.5). */
+export interface ImportAddedLine {
+  name: string;
+  /** Its data, by field. */
+  values: Readonly<Record<string, string>>;
+  detail: string;
+}
+
 export interface ImportCellsEdit {
   row: ImportReviewRow;
   cells: Record<string, string | null>;
