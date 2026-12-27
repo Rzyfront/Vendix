@@ -8,6 +8,7 @@ import {
 } from '../../private/modules/store/apps/templates/app-page.types';
 import { AppPageViewComponent } from '../app-page/app-page-view.component';
 import type { AppPageProductItem } from '../app-page/app-page-products.util';
+import { VendixWebpPipe } from '../../shared/pipes/vendix-webp.pipe';
 
 /** Heading of the complements section when the owner left it empty. */
 export const DEFAULT_COMPLEMENTS_TITLE = 'Complementa tu compra';
@@ -32,7 +33,7 @@ export function complementsTitleOf(page: AppPageDocument | null | undefined): st
 @Component({
   selector: 'app-product-page-view',
   standalone: true,
-  imports: [RouterModule, IconComponent, AppPageViewComponent],
+  imports: [VendixWebpPipe, RouterModule, IconComponent, AppPageViewComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -41,7 +42,10 @@ export function complementsTitleOf(page: AppPageDocument | null | undefined): st
         <div class="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-4">
           <a [routerLink]="homeLink()" class="flex min-w-0 items-center gap-3">
             @if (headerLogo()) {
-              <img [src]="headerLogo()" [alt]="storeName()" class="h-9 w-auto max-w-[8rem] object-contain" />
+              <picture class="contents">
+                <source type="image/webp" [attr.srcset]="headerLogo() | vendixWebp" />
+                <img [src]="headerLogo()" [alt]="storeName()" class="h-9 w-auto max-w-[8rem] object-contain" />
+              </picture>
             }
             <span class="truncate text-base font-semibold text-text-primary">{{ storeName() }}</span>
           </a>

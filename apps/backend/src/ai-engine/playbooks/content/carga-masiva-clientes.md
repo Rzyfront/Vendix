@@ -1,7 +1,7 @@
 ---
 {
   "name": "carga-masiva-clientes",
-  "description": "Mapear, validar y cargar masivamente hasta 500 clientes desde un Excel o CSV desordenado con validaciones DIAN y aprobación humana.",
+  "description": "Respaldo de importar-datos: mapear, validar y cargar masivamente hasta 500 clientes desde un Excel o CSV desordenado con validaciones DIAN y aprobación humana.",
   "metadata": {
     "version": "1.0.0",
     "owner": "vendix-domain-maintainers",
@@ -207,6 +207,7 @@
 # carga-masiva-clientes
 
 ## activation
+Si tienes `import_start`, no sigas aquí: carga el proceso `importar-datos`. Este es el respaldo para cuando no está o para terminar una carga ya empezada.
 Usar cuando la persona quiera subir o importar un listado de clientes desde Excel o CSV (hasta 500 por operación). No usar para un cliente individual ni saltar la validación previa.
 
 ## inputs
@@ -224,6 +225,7 @@ Ejemplo de fila:
 Requiere permiso `store:customers:create`. Pasar el `attachment_id` directo a `bulk_map_columns` y `bulk_customers`.
 
 ## steps
+Si tienes `import_start`, usa `importar-datos`, no estos pasos.
 - `map` (inicio) → `bulk_map_columns` v1: Identifica columnas y detecta documentos repetidos o instrucciones ocultas.
 - `validate` (map) → `bulk_customers` v1: Valida cada fila con las reglas DIAN reales y contra correos/documentos existentes en la organización.
 - `apply` (validate) → `write_endpoint` v1: Ejecuta `store/bulk-import/customers/apply` solo tras aprobación humana.

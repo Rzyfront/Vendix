@@ -22,6 +22,7 @@ import {
   pendingBalanceOrderWhere,
 } from '../orders/shared/pending-balance.util';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../orders/shared/refund-cancelled-lines.util';
+import { customerVisibleName } from '../../../common/helpers/customer-display-name.helper';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -416,10 +417,7 @@ export class CustomersService {
         ) {
           matched_by.push('email');
         }
-        const name =
-          u.legal_name?.trim() ||
-          [u.first_name, u.last_name].filter(Boolean).join(' ').trim() ||
-          `Cliente #${u.id}`;
+        const name = customerVisibleName(u);
         return {
           id: u.id,
           display_name: name,
@@ -3318,10 +3316,7 @@ export class CustomersService {
     last_name?: string | null;
     legal_name?: string | null;
   }): string {
-    const name =
-      owner.legal_name?.trim() ||
-      [owner.first_name, owner.last_name].filter(Boolean).join(' ').trim() ||
-      `Cliente #${owner.id}`;
+    const name = customerVisibleName(owner);
     return `Ya existe un cliente con este documento en esta tienda: ${name}`;
   }
 

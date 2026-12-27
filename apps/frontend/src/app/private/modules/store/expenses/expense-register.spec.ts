@@ -1,6 +1,6 @@
 import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideMockStore, MockStore } from '@ngrx/store/testing';
 import { Subject, of, throwError } from 'rxjs';
@@ -9,6 +9,7 @@ import { ToastService } from '../../../../shared/components/toast/toast.service'
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import { toLocalDateString } from '../../../../shared/utils/date.util';
 import { approvalGateInterceptor } from '../../../../core/interceptors/approval-gate.interceptor';
+import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import { AiScanJobService } from '../../../../core/services/ai-scan-job.service';
 import { ExpenseCreateComponent } from './components/expense-create/expense-create.component';
 import { ExpenseScannerModalComponent } from './components/expense-scanner/expense-scanner-modal.component';
@@ -66,6 +67,7 @@ describe('Registrar un gasto (QUI-1270)', () => {
         { provide: ExpenseScannerService, useValue: scanner },
         { provide: ToastService, useValue: toast },
         { provide: AiScanJobService, useValue: {} },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
         { provide: CurrencyFormatService, useValue: { format: String } },
       ],
     });

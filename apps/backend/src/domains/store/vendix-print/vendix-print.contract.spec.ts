@@ -10,7 +10,7 @@ import {
   StartPrintJobDto,
   SyncPrintersDto,
 } from './dto/print-agent.dto';
-import { CreatePrintJobDto } from './dto/vendix-print.dto';
+import { CreatePrintJobDto, UpdatePrintPrinterDto } from './dto/vendix-print.dto';
 import { ErrorCodes } from '../../../common/errors';
 
 /**
@@ -95,6 +95,35 @@ describe('Vendix Print — contrato v1 con la app instalada', () => {
     expect(await store(() => t.agentJobs.start(id, job, claim_id))).toEqual(respuestas.start);
     const done = await store(() => t.agentJobs.result(id, job, { ...peticiones.result[0], claim_id }));
     expect(done).toEqual(respuestas.result);
+  });
+
+  it('lleva a la app la resolución elegida en Vendix, y vacía si es automática', async () => {
+    const { respuestas: added } = JSON.parse(
+      readFileSync(resolve(__dirname, '../../../../../print/contrato-v1-resolucion.json'), 'utf8'),
+    );
+    const t = buildVendixPrint();
+    const { agent, printers } = t.linkAgent(STORE, 'Caja', 'Cocina');
+    const store = <T>(run: () => Promise<T>) => inStore(STORE, run);
+    const choose = async (body: unknown) =>
+      t.agents.updatePrinter(printers[0].id, await accept(UpdatePrintPrinterDto, body));
+    const claimed = async (printer: any, key: string) => {
+      await store(() => t.jobs.printTest(printer.id, key));
+      return ((await store(() => t.agentJobs.claim(agent.id))) as any[])[0].dpi ?? null;
+    };
+
+    await store(() => choose({ dpi: 180 }));
+    const listed = (await store(() => t.agents.agentPrinters(agent.id))) as any[];
+    expect(listed.map((p) => p.dpi ?? null)).toEqual(added.printers.map((p: any) => p.dpi));
+    expect([await claimed(printers[0], 'a'), await claimed(printers[1], 'b')]).toEqual(
+      added.claim.map((s: any) => s.dpi),
+    );
+
+    // Cambiar otra cosa no la toca; volver a «Automática» la borra.
+    await store(() => choose({ paper_width_mm: 58 }));
+    expect(await claimed(printers[0], 'c')).toBe(180);
+    await store(() => choose({ dpi: null }));
+    expect(await claimed(printers[0], 'd')).toBeNull();
+    await expect(accept(UpdatePrintPrinterDto, { dpi: 300 })).rejects.toThrow();
   });
 
   it('el rechazo de un equipo desvinculado conserva su código', () => {

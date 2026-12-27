@@ -9,11 +9,18 @@
       (termChange)="onSearchChange($event)"
       [filters]="filterConfigs"
       [filterValues]="filterValues"
-      [actions]="dropdownActions"
+      [actions]="dropdownActions()"
       [isLoading]="isLoading()"
       (filterChange)="onFilterChange($event)"
       (clearAllFilters)="onClearFilters()"
       (actionClick)="onActionClick($event)"
+    />
+
+    <app-import-module-notice
+      target="inventory_adjustments"
+      templateType="inventory_adjustments"
+      [canImport]="importEntry.visible()"
+      (launch)="importEntry.open()"
     />
 
     <!-- Estado de Carga -->

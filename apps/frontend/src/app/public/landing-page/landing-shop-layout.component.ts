@@ -15,6 +15,7 @@ import { CartService } from '../../private/modules/ecommerce/services/cart.servi
 import { StoreUiService } from '../../private/modules/ecommerce/services/store-ui.service';
 import { AuthModalComponent } from '../../private/layouts/store-ecommerce/components/auth-modal/auth-modal.component';
 import { IconComponent } from '../../shared/components/icon/icon.component';
+import { VendixWebpPipe } from '../../shared/pipes/vendix-webp.pipe';
 
 /**
  * Shell of the purchase pages of the landing domain (Apps · Fase 6): the
@@ -24,7 +25,7 @@ import { IconComponent } from '../../shared/components/icon/icon.component';
 @Component({
   selector: 'app-landing-shop-layout',
   standalone: true,
-  imports: [RouterModule, AuthModalComponent, IconComponent],
+  imports: [VendixWebpPipe, RouterModule, AuthModalComponent, IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="flex min-h-screen flex-col bg-background">
@@ -32,7 +33,10 @@ import { IconComponent } from '../../shared/components/icon/icon.component';
         <div class="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-4">
           <a routerLink="/" class="flex min-w-0 items-center gap-3">
             @if (storeLogo()) {
-              <img [src]="storeLogo()" [alt]="storeName()" class="h-9 w-auto max-w-[8rem] object-contain" />
+              <picture class="contents">
+                <source type="image/webp" [attr.srcset]="storeLogo() | vendixWebp" />
+                <img [src]="storeLogo()" [alt]="storeName()" class="h-9 w-auto max-w-[8rem] object-contain" />
+              </picture>
             }
             <span class="truncate text-base font-semibold text-text-primary">{{ storeName() }}</span>
           </a>

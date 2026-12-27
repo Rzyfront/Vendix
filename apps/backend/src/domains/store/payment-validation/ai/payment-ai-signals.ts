@@ -6,19 +6,25 @@
  */
 import { createHash } from 'node:crypto';
 import {
-  AI_VERDICT_LABELS,
   AiComparisonRow,
   AiVerdict,
   PaymentSourceType,
   ReceiptReading,
 } from '../payment-validation.types';
 import {
+  BANK_NAME_SUGGESTION,
   ScoreAiSignals,
+  SINGLE_NAME_NOTE,
   isExactAmount,
+  joinWords,
+  missingReferenceNote,
   nameSimilarity,
+  nameWordCount,
   NAME_SIMILARITY_MIN,
   normalizeReference,
+  noticeBankAgrees,
 } from '../services/payment-scoring';
+import { findBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
 import {
   DEFAULT_STORE_TIMEZONE,
   localDateString,
@@ -100,13 +106,6 @@ function norm(value: string | null | undefined): string {
     .trim();
 }
 
-function banksAgree(a: string | null, b: string | null): boolean | null {
-  const x = norm(a);
-  const y = norm(b);
-  if (!x || !y) return null;
-  return x === y || x.includes(y) || y.includes(x);
-}
-
 function refsAgree(a: string | null, b: string | null): boolean | null {
   const x = normalizeReference(a);
   const y = normalizeReference(b);
@@ -151,6 +150,40 @@ export interface ReceiptComparison {
   coherent_with_notice: boolean;
 }
 
+/**
+ * Aclaraciones y regla del banco (T154) a partir de los valores de cada fila;
+ * sirve igual para una comparación guardada antes de este cambio.
+ * - Banco: el del comprobante es el de QUIEN PAGA y nunca cuenta como
+ *   diferencia. Se compara el del aviso con el de la cuenta de la tienda; si
+ *   alguno no se reconoce es neutro.
+ * - Pagador y referencia que faltan son normales: se dice por qué.
+ */
+export function annotateRows(rows: AiComparisonRow[]): AiComparisonRow[] {
+  const bankRow = rows.find((r) => r.field === 'bank');
+  const noticeBank = bankRow?.notice == null ? null : String(bankRow.notice);
+  const hasNotice = rows.some((r) => r.notice != null && r.notice !== '');
+  const hasReceipt = rows.some((r) => r.receipt != null && r.receipt !== '');
+  return rows.map((row) => {
+    const text = (value: string | number | null) => (value == null ? '' : String(value));
+    if (row.field === 'bank') {
+      const agrees = hasReceipt ? noticeBankAgrees(noticeBank, text(row.payment)) : null;
+      // Solo un banco reconocido: el texto libre leído del comprobante no llega a las frases.
+      const paidFrom = findBank(text(row.receipt));
+      const notes: string[] = [];
+      if (paidFrom) notes.push(`Pagó desde ${paidFrom.name}`);
+      if (noticeBank && text(row.payment) && !findBank(text(row.payment))) notes.push(BANK_NAME_SUGGESTION);
+      return { ...row, match: agrees === null ? 'unknown' : agrees ? 'match' : 'diff', note: notes.join('. ') || null };
+    }
+    if (row.match !== 'unknown') return row;
+    if (row.field === 'reference' && hasNotice && !text(row.notice)) return { ...row, note: missingReferenceNote(noticeBank) };
+    if (row.field === 'payer_name') {
+      if (nameWordCount(text(row.payment)) === 1) return { ...row, note: SINGLE_NAME_NOTE };
+      if (hasNotice && !text(row.notice)) return { ...row, note: 'No viene en el aviso' };
+    }
+    return row;
+  });
+}
+
 /** Comparación campo a campo (H3, ticket 31): comprobante vs pago vs aviso. */
 export function compareReceipt(
   receipt: ReceiptReading | null,
@@ -188,6 +221,7 @@ export function compareReceipt(
       payment: payment.registered_at.toISOString(),
       notice: notice?.occurred_at ? notice.occurred_at.toISOString() : null,
       match: verdictOf([dateVsPayment, dateVsNotice]),
+      ...(timeVsNotice === true ? { time_matches: true } : {}),
     },
     {
       field: 'bank',
@@ -195,7 +229,8 @@ export function compareReceipt(
       receipt: r?.bank ?? null,
       payment: payment.bank,
       notice: notice?.bank ?? null,
-      match: verdictOf([banksAgree(r?.bank ?? null, payment.bank), banksAgree(r?.bank ?? null, notice?.bank ?? null)]),
+      // La regla del banco vive en `annotateRows`.
+      match: 'unknown',
     },
     {
       field: 'payer_name',
@@ -233,7 +268,7 @@ export function compareReceipt(
   const identifies = refVsNotice === true || payerVsNotice === true || timeVsNotice === true;
   const coherent_with_notice =
     !!r && !!notice && amountVsNotice === true && dateVsNotice === true && nothingAgainst && identifies;
-  return { rows, coherent_with_notice };
+  return { rows: annotateRows(rows), coherent_with_notice };
 }
 
 /**
@@ -277,6 +312,7 @@ export function buildScoreSignals(input: {
 }): ScoreAiSignals {
   const { reading, verdict, reuse } = input;
   return {
+    receipt_read: !!reading,
     // Un veredicto en contra nunca suma coherencia (H1 r1): la IA solo puede bajar confianza con evidencia contraria.
     receipt_coherent:
       !!reading && input.coherent_with_notice && verdict !== 'INCONSISTENT' && verdict !== 'FRAUD_SUSPECTED',
@@ -288,9 +324,20 @@ export function buildScoreSignals(input: {
   };
 }
 
+/** Cómo se nombra cada dato en el motivo. */
+const ROW_NOUNS: Record<AiComparisonRow['field'], string> = {
+  amount: 'el valor',
+  occurred_at: 'la fecha',
+  bank: 'el banco de la cuenta',
+  payer_name: 'el pagador',
+  reference: 'la referencia',
+  destination_account_last4: 'la cuenta de destino',
+};
+
 /**
- * Motivo en una línea y en lenguaje simple (H3). No depende del modelo:
- * sale de la comparación por reglas. `verdict` null = solo reglas.
+ * Motivo en lenguaje simple (H3, T154): «Coinciden el valor, la hora y la
+ * cuenta de destino. Pagó desde Nequi.» No depende del texto del modelo: sale
+ * de la comparación por reglas. `verdict` null = solo reglas.
  */
 export function rulesExplanation(input: {
   verdict: AiVerdict | null;
@@ -299,20 +346,32 @@ export function rulesExplanation(input: {
   scheduled: boolean;
   edit_signals: number;
 }): string {
-  const lower = (s: string) => s.toLowerCase();
-  const match = input.rows.filter((r) => r.match === 'match').map((r) => lower(r.label));
-  const diff = input.rows.filter((r) => r.match === 'diff').map((r) => lower(r.label));
-  const head = input.verdict ? `${AI_VERDICT_LABELS[input.verdict]}: ` : 'Solo reglas: ';
+  const nouns = (match: AiComparisonRow['match']) =>
+    input.rows
+      .filter((r) => r.match === match)
+      .map((r) => (r.field === 'occurred_at' && match === 'match' && r.time_matches ? 'la hora' : ROW_NOUNS[r.field]));
+  const verb = (words: string[]) => (words.length === 1 ? 'oincide' : 'oinciden');
+  const match = nouns('match');
+  const diff = nouns('diff');
   const parts: string[] = [];
-  if (diff.length) parts.push(`no coinciden ${diff.join(', ')}`);
-  if (match.length) parts.push(`coinciden ${match.join(', ')}`);
-  if (!parts.length) parts.push('no hay datos suficientes para comparar');
-  const extras: string[] = [];
-  if (input.reuse?.reused) extras.push('el comprobante ya se usó en otro pago');
-  if (input.scheduled) extras.push('es una transferencia programada');
-  if (input.edit_signals > 0) extras.push('el comprobante muestra señales de edición');
-  const text = `${head}${parts.join('; ')}${extras.length ? `; ${extras.join('; ')}` : ''}.`;
-  return text.length > 300 ? `${text.slice(0, 297)}...` : text;
+  if (diff.length) parts.push(`No c${verb(diff)} ${joinWords(diff)}.`);
+  if (match.length) parts.push(`C${verb(match)} ${joinWords(match)}.`);
+  if (!parts.length) parts.push('No hay datos suficientes para comparar.');
+  const warnings: string[] = [];
+  if (input.reuse?.reused) warnings.push('El comprobante ya se usó en otro pago.');
+  if (input.scheduled) warnings.push('Es una transferencia programada.');
+  if (input.edit_signals > 0) warnings.push('El comprobante muestra señales de edición.');
+  // El veredicto pide cuidado y las reglas no ven por qué: se dice, para no contradecir la etiqueta.
+  if (!diff.length && !warnings.length) {
+    if (input.verdict === 'INCONSISTENT' || input.verdict === 'FRAUD_SUSPECTED') {
+      warnings.push('Aun así, la IA encontró algo que no cuadra: revisa el comprobante.');
+    } else if (input.verdict === 'INSUFFICIENT_DATA' && match.length) {
+      warnings.push('Faltan datos en el comprobante para estar seguros.');
+    }
+  }
+  const paidFrom = findBank(String(input.rows.find((r) => r.field === 'bank')?.receipt ?? ''));
+  if (paidFrom) warnings.push(`Pagó desde ${paidFrom.name}.`);
+  return [...parts, ...warnings].join(' ');
 }
 
 // ---------------------------------------------------------------- llaves (H8)

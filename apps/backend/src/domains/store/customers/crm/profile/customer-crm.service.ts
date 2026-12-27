@@ -38,6 +38,14 @@ export { CRM_RFM_PERIOD_DAYS } from '../shared/crm-rfm';
 /** A customer owner must be able to read customers. */
 const CUSTOMER_OWNER_PERMISSION = 'store:customers:read';
 const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
+/** The customer also tells who it is without a personal name (QUI-1445). */
+const CUSTOMER_SELECT = {
+  ...PERSON_SELECT,
+  legal_name: true,
+  person_type: true,
+  phone: true,
+  email: true,
+} as const;
 /** QUI-1219 · Receivable statuses that still owe money (cartera abierta). */
 const OPEN_RECEIVABLE_STATUSES = ['open', 'partial', 'overdue'];
 /** QUI-1219 · Bookings that are still ahead (not attended, cancelled nor missed). */
@@ -103,7 +111,7 @@ export class CustomerCrmService {
     ] = await Promise.all([
         this.prisma.users.findUnique({
           where: { id: customerId },
-          select: PERSON_SELECT,
+          select: CUSTOMER_SELECT,
         }),
         this.tagsOf(customerId),
         this.prisma.crm_tasks.count({

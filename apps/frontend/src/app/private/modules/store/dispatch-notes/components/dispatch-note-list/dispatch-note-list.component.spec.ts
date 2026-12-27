@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { of, throwError } from 'rxjs';
@@ -58,7 +58,7 @@ describe('DispatchNoteListComponent.deliverDispatchNote (QUI-1023)', () => {
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
         {
           provide: AuthFacade,
-          useValue: { hasPermission: () => true, hasAnyPermission: () => true },
+          useValue: { hasPermission: () => true, hasAnyPermission: () => true, userPermissions: signal<string[]>([]) },
         },
       ],
     });
@@ -215,7 +215,7 @@ describe('DispatchNoteListComponent «Cobrar y cerrar»', () => {
         { provide: Router, useValue: { navigate: () => Promise.resolve(true) } },
         {
           provide: AuthFacade,
-          useValue: { hasPermission: () => true, hasAnyPermission: () => true },
+          useValue: { hasPermission: () => true, hasAnyPermission: () => true, userPermissions: signal<string[]>([]) },
         },
       ],
     });

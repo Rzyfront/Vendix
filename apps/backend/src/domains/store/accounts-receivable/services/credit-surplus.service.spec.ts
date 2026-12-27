@@ -397,6 +397,21 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       expect(books.types).toEqual([kept]);
     });
 
+    // PERLA-C2 — el abono que hace el sobrante a Cartera ya tiene su asiento
+    // (`credit_surplus.applied`): `registerPaymentInTx` nunca emite
+    // `ar.payment_registered`, o la CxC se acreditaría dos veces.
+    it('aplicar a una CxC: un solo asiento del abono (credit_surplus.applied) y ningún ar.payment_registered', async () => {
+      const h = build();
+      await h.service.applyToReceivable(77, { amount: 20000, accounts_receivable_id: 92 }, 33);
+      const emitted = h.emitter.emit.mock.calls.map((call: any[]) => call[0]);
+      expect(emitted).not.toContain('ar.payment_registered');
+      expect(emitted).toEqual([CREDIT_SURPLUS_RESOLVED_EVENT]);
+      const books = await post(h.events());
+      // `installment_payment.unapplied` es la entrada del sobrante, no el abono.
+      expect(books.types).toEqual(['installment_payment.unapplied', 'credit_surplus.applied']);
+      expect(books.balance('130505')).toBe(-20000);
+    });
+
     it('aplicar una parte y devolver el resto: el saldo a favor queda en cero', async () => {
       const h = build();
       Object.assign(h.order(2), { remaining_balance: 8000 });

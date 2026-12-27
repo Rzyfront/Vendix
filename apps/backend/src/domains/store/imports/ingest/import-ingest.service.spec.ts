@@ -9,6 +9,7 @@ import {
 import { VendixHttpException } from '../../../../common/errors';
 import { VexiAttachmentsService } from '../../vexi/vexi-attachments.service';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import {
   IMPORT_UPLOAD_URL_TTL_SECONDS,
   ImportIngestService,
@@ -108,6 +109,9 @@ async function expectVendix(promise: Promise<unknown>, code: string, status: num
 }
 
 describe('ImportIngestService (u1-03 · §3.1 etapa 0, §11.2)', () => {
+  // Storage of any class: PDF and photos open with O3.
+  useImportScope();
+
   describe('key and upload method', () => {
     it('builds imports/<org>/<store>/<public_id>/<sha256>', () => {
       const { service } = setup();
@@ -524,5 +528,79 @@ describe('ImportIngestService (u1-03 · §3.1 etapa 0, §11.2)', () => {
       );
       expect(access).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('ImportIngestService · formatos encendidos en B1 (§16.1)', () => {
+  const PROSE = Buffer.from('Hola, te mando la lista de clientes que me pediste ayer en la tarde.\nGracias', 'utf8');
+  const TABLE = Buffer.from('Nombre\tTeléfono\nAna\t3001234567\nLuis\t3109876543\n', 'utf8');
+  const PDF = Buffer.from('%PDF-1.7 factura proveedor');
+
+  async function refused(promise: Promise<unknown>, reason: string, message: RegExp) {
+    const body = (await expectVendix(promise, 'DOCUMENT_TYPE_NOT_ALLOWED', 415)) as { message: string; details?: unknown };
+    expect(body.message).toMatch(message);
+    expect(body.details).toEqual({ reason });
+  }
+
+  it.each([
+    ['compras.pdf', 'application/pdf', /Todavía no leemos PDF\. Expórtalo a Excel o CSV y súbelo/],
+    // The type gives it away when the name does not.
+    ['compras.csv', 'application/pdf', /no leemos PDF/],
+    ['foto.jpg', 'image/jpeg', /no leemos fotos/],
+    ['todo.zip', 'application/zip', /no leemos archivos ZIP/],
+    ['contrato.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', /no leemos documentos de Word/],
+    ['base.accdb', 'application/octet-stream', /no leemos este tipo de archivo/],
+  ])('upload-url: %s (%s) → 415 y nada firmado', async (file_name, mime, message) => {
+    const { service, s3 } = setup();
+    const sign = jest.spyOn(s3, 'getPresignedPutUrl');
+    await refused(
+      inContext(() => service.presignUpload(TARGET, { file_name, size_bytes: 6 * MB, mime, sha256: 'c'.repeat(64) })),
+      'format_off',
+      message,
+    );
+    expect(sign).not.toHaveBeenCalled();
+  });
+
+  it('sources: un PDF con nombre de CSV y un párrafo pegado se rechazan por sus bytes, sin guardar nada', async () => {
+    const { service, bucket } = setup();
+    await refused(
+      inContext(() => service.storeSmallSource(TARGET, { buffer: PDF, mime: 'text/csv', file_name: 'compras.csv' })),
+      'format_off',
+      /no leemos PDF/,
+    );
+    await refused(
+      inContext(() => service.storeSmallSource(TARGET, { buffer: PROSE, mime: 'text/plain', file_name: 'texto-pegado.txt' })),
+      'text_without_columns',
+      /^Pega una tabla con columnas, por ejemplo copiada de Excel/,
+    );
+    expect(bucket.writtenKeys).toEqual([]);
+  });
+
+  it('sources: la tabla pegada con columnas sí se guarda', async () => {
+    const { service, bucket } = setup();
+    await inContext(() => service.storeSmallSource(TARGET, { buffer: TABLE, mime: 'text/plain', file_name: 'texto-pegado.txt' }));
+    expect(bucket.writtenKeys).toHaveLength(1);
+  });
+
+  it('vex-attachment: el PDF y la nota del chat se rechazan sin copiarlos; el CSV se copia', async () => {
+    const row = (id: number, original_name: string, mime_type: string): AttachmentRow => ({
+      id,
+      store_id: 20,
+      user_id: 5,
+      s3_key: `organizations/10/stores/20/ai-attachments/2026/12/${id}`,
+      mime_type,
+      size_bytes: 10,
+      original_name,
+      stored_file_id: null,
+    });
+    const rows = [row(1, 'factura.pdf', 'application/pdf'), row(2, 'nota.txt', 'text/plain'), row(3, 'clientes.csv', 'text/csv')];
+    const { service, bucket } = setup(rows);
+    [PDF, PROSE, TABLE].forEach((bytes, i) => bucket.seed(rows[i].s3_key, bytes, rows[i].mime_type));
+    bucket.writtenKeys.length = 0;
+    await refused(inContext(() => service.copyVexAttachment(TARGET, 'att_1')), 'format_off', /no leemos PDF/);
+    await refused(inContext(() => service.copyVexAttachment(TARGET, 'att_2')), 'text_without_columns', /tabla con columnas/);
+    expect(bucket.writtenKeys).toEqual([]);
+    await inContext(() => service.copyVexAttachment(TARGET, 'att_3'));
+    expect(bucket.writtenKeys.length).toBeGreaterThan(0);
   });
 });

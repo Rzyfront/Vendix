@@ -13,6 +13,7 @@ import {
   chatImportCapMessage,
 } from '../../../domains/store/bulk-import/services/bulk-import.service';
 import { JournalEntriesBulkImportHandler } from '../../../domains/store/bulk-import/handlers/journal-entries-bulk-import.handler';
+import { useImportScope } from '../../../domains/store/imports/contracts/testing/import-scope.testing';
 import { AIToolRegistry } from '../ai-tool-registry';
 import { FISCAL_WRITE_APPLIED_EVENT } from '../fiscal-write-applied.event';
 import { createFiscalImportVexTools } from './fiscal-import-vex.tools';
@@ -27,7 +28,9 @@ import { createFiscalImportVexTools } from './fiscal-import-vex.tools';
  *  - 501 filas → rechazo claro y nada preparado;
  *  - aplicar pide vista previa con la revisión de cuadre y confirmación, y
  *    deja exactamente lo revisado; con errores o sin cuadre no escribe nada;
- *  - sin permiso → 403 (AI_AGENT_004) y nada corre.
+ *  - sin permiso → 403 (AI_AGENT_004) y nada corre;
+ *  - u5-14: con el Importador abierto a Vex, aplicar responde el enlace y no
+ *    escribe nada; preparar sigue de solo lectura y entrega el enlace.
  */
 
 const PERM = 'store:accounting:journal_entries:create';
@@ -715,5 +718,96 @@ describe('apply_fiscal_import · solo tras vista previa y confirmación', () => 
       const out = await confirm(ctx.registry, { import_reference: 'bi_otro' });
       expect(out.error).toMatch(/expiró o no pertenece a esta tienda y usuario/);
       expect(ctx.db.writes).toEqual([]);
+    }));
+});
+
+describe('u5-14 · con el Importador abierto a Vex: la contabilidad no se carga desde el chat', () => {
+  useImportScope();
+  const LINK = '/admin/settings/imports/new?context=journal_entries&from=vex';
+  const nothingWritten = (ctx: ReturnType<typeof build>, before: string) => {
+    expect(hashTables(ctx.db.tables)).toBe(before);
+    expect(ctx.db.writes).toEqual([]);
+    expect(ctx.importEntries).not.toHaveBeenCalled();
+    expect(ctx.audit).toEqual([]);
+  };
+
+  it('preparar sigue revisando sin escribir y entrega el enlace con su contexto', () =>
+    scope(async () => {
+      const ctx = build();
+      ctx.attach(GOOD_FILE);
+      const before = hashTables(ctx.db.tables);
+      const out = await read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_9' });
+      expect(out).toMatchObject({
+        prepared: true,
+        listo_para_importar: true,
+        requires_importer: true,
+        handoff: { reason: 'accounting', message: 'Incluye contabilidad: 5 filas', url: LINK },
+      });
+      expect(out.revision_de_cuadre.total.cuadra).toBe('Cuadra');
+      expect(out.note).toContain('import_start con attachment_ids ["att_9"] y context "journal_entries"');
+      expect(out.note).not.toContain('apply_fiscal_import');
+      nothingWritten(ctx, before);
+    }));
+
+  it('filas escritas en el chat y archivos de más de 500 filas también llevan el enlace', () =>
+    scope(async () => {
+      const ctx = build();
+      const inline = await read(ctx.registry, 'prepare_fiscal_import', { rows: GOOD_FILE });
+      expect(inline.note).toMatch(/muestra handoff\.message y handoff\.url/);
+      expect(inline.note).not.toContain('import_start');
+
+      const rows = Array.from({ length: 501 }, () => line('C-1', '110505', 10, ''));
+      const over = await read(ctx.registry, 'prepare_fiscal_import', { rows, kind: 'opening_balances', cutoff_date: '2026-01-01' });
+      expect(over).toMatchObject({
+        prepared: false,
+        error: chatImportCapMessage(501, 500),
+        requires_importer: true,
+        handoff: { url: '/admin/settings/imports/new?context=opening_balances&from=vex' },
+      });
+    }));
+
+  it('aplicar: ni tarjeta ni token, solo el enlace; con una confirmación ya dada tampoco escribe', () =>
+    scope(async () => {
+      const ctx = build();
+      ctx.attach(GOOD_FILE);
+      const { import_reference } = await read(ctx.registry, 'prepare_fiscal_import', { attachment_id: 'att_9' });
+      const before = hashTables(ctx.db.tables);
+
+      const { error, preview } = await proposal(ctx.registry, { import_reference });
+      expect(ctx.confirmations.issue).not.toHaveBeenCalled();
+      expect(preview).toMatchObject({ status: 'error', errorCode: 'requires_importer', changes: [] });
+      expect(preview.message).toBe(`Incluye contabilidad: 5 filas. Ábrelo en el Importador: ${LINK}`);
+      expect(error.getResponse().details.confirmation_token).toBeUndefined();
+
+      // Una tarjeta aprobada antes de abrir el Importador.
+      const out = await confirm(ctx.registry, { import_reference });
+      expect(out).toMatchObject({
+        error_code: 'REQUIRES_IMPORTER',
+        requires_importer: true,
+        handoff: { reason: 'accounting', message: 'Incluye contabilidad: 5 filas', url: LINK },
+      });
+      expect(out.imported).toBeUndefined();
+      nothingWritten(ctx, before);
+    }));
+
+  it('una revisión vencida o de otra persona: el enlace general, sin contar nada de ella', () =>
+    scope(async () => {
+      const ctx = build();
+      const before = hashTables(ctx.db.tables);
+      const out = await confirm(ctx.registry, { import_reference: 'bi_otro' });
+      expect(out.handoff).toEqual({ reason: 'accounting', message: 'Incluye contabilidad', url: '/admin/settings/imports/new?from=vex' });
+      nothingWritten(ctx, before);
+    }));
+
+  it('las tres siguen registradas, y ni la plantilla ni las descripciones prometen cargar desde Vex', () =>
+    scope(async () => {
+      const ctx = build();
+      expect(ctx.registry.get('apply_fiscal_import')?.description).toMatch(/Ya no carga desde el chat.*import_start/);
+      expect(ctx.registry.get('prepare_fiscal_import')?.description).not.toContain('apply_fiscal_import');
+      await read(ctx.registry, 'download_fiscal_import_template', {});
+      const wb = XLSX.read(ctx.s3.uploadFile.mock.calls[0][0], { type: 'buffer' });
+      const text = JSON.stringify(XLSX.utils.sheet_to_json(wb.Sheets.Instrucciones, { header: 1 }));
+      expect(text).toContain('La carga se confirma en el Importador');
+      expect(text).not.toMatch(/borrador|Solo importa cuando confirmas/);
     }));
 });

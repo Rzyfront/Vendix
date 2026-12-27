@@ -91,6 +91,7 @@ import type {
   SplitSourceItem,
   SplitWompiPaymentMethod,
 } from '../../interfaces';
+import { UNNAMED_CUSTOMER_LABEL, customerContactLabel } from '../../../../../../../shared/utils/customer-display-name.util';
 
 const SPLIT_ERROR_COPY: Record<string, string> = {
   SPLIT_ACCOUNT_UNPAID_INVOICE:
@@ -488,8 +489,7 @@ export class SplitAccountsPanelComponent {
     return (
       account.customer_name ||
       (account.customer_id
-        ? (this.customerNames()[account.customer_id] ??
-          `Cliente #${account.customer_id}`)
+        ? this.customerNames()[account.customer_id] || UNNAMED_CUSTOMER_LABEL
         : account.customer_alias || 'Consumidor final')
     );
   }
@@ -872,7 +872,7 @@ export class SplitAccountsPanelComponent {
     const name =
       [customer.first_name, customer.last_name].filter(Boolean).join(' ') ||
       customer.legal_name ||
-      '';
+      customerContactLabel(customer);
     this.customerNames.update((names) => ({ ...names, [customer.id]: name }));
     const account = this.pickerAccount();
     const index = this.pickerDraftIndex();

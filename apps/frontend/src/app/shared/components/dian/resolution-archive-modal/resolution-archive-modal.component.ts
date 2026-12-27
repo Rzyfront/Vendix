@@ -1,7 +1,11 @@
-import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output, signal, viewChild } from '@angular/core';
 
 import { ModalComponent } from '../../modal/modal.component';
 import { ButtonComponent } from '../../button/button.component';
+import {
+  NotePrefixNoticeComponent,
+  type NotePrefixLookup,
+} from '../note-prefix-notice/note-prefix-notice.component';
 import { isNoteSeriesType } from '../resolutions-in-use.util';
 
 /** Forma mínima de una resolución archivable (los tres carriles la cumplen). */
@@ -39,7 +43,7 @@ export function formatArchivedAt(value: string | null | undefined): string {
 @Component({
   selector: 'vendix-resolution-archive-modal',
   standalone: true,
-  imports: [ModalComponent, ButtonComponent],
+  imports: [ModalComponent, ButtonComponent, NotePrefixNoticeComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal
@@ -82,6 +86,11 @@ export function formatArchivedAt(value: string | null | undefined): string {
                   : 'Obligatorio si es la serie de notas en uso.'
               }}
             </p>
+            <app-note-prefix-notice
+              [documentType]="resolution().document_type"
+              [prefix]="replacementPrefix()"
+              [lookup]="notePrefixLookup()"
+            ></app-note-prefix-notice>
           </div>
         }
 
@@ -99,7 +108,7 @@ export function formatArchivedAt(value: string | null | undefined): string {
         <app-button
           variant="danger"
           [loading]="busy()"
-          [disabled]="busy() || (requirePrefix() && !replacementPrefix())"
+          [disabled]="busy() || checkingPrefix() || (requirePrefix() && !replacementPrefix())"
           (clicked)="onConfirm()"
         >
           Archivar
@@ -114,12 +123,18 @@ export class ResolutionArchiveModalComponent {
   /** El backend exigió prefijo de reemplazo (INVOICING_RESOLUTION_015). */
   readonly requirePrefix = input(false);
   readonly errorMessage = input<string | null>(null);
+  /** Consulta del aviso de prefijo; sin ella se usa el servicio DIAN del carril. */
+  readonly notePrefixLookup = input<NotePrefixLookup | null>(null);
 
   /** Emite el prefijo de reemplazo (undefined si el campo quedó vacío). */
   readonly confirmed = output<string | undefined>();
   readonly cancelled = output<void>();
 
   readonly replacementPrefix = signal('');
+
+  private readonly notePrefixNotice = viewChild(NotePrefixNoticeComponent);
+  /** El aviso de prefijo aún no llega: «Guardar» lo espera. */
+  readonly checkingPrefix = computed(() => this.notePrefixNotice()?.checking() ?? false);
 
   readonly identity = computed(() => {
     const r = this.resolution();
@@ -139,6 +154,7 @@ export class ResolutionArchiveModalComponent {
   }
 
   onConfirm(): void {
+    if (this.checkingPrefix()) return;
     if (this.requirePrefix() && !this.replacementPrefix()) return;
     this.confirmed.emit(this.replacementPrefix() || undefined);
   }

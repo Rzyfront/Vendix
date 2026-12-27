@@ -253,6 +253,7 @@ pub mod tests {
             html: "<p>cliente</p>".into(),
             copies: 1,
             paper_width_mm: 80,
+            dpi: None,
         }
     }
 

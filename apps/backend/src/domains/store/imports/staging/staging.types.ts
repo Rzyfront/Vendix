@@ -1,0 +1,325 @@
+import type {
+  Decider,
+  ImportDecisionKind,
+  ImportDecisionOption,
+  ImportRowAction,
+  ImportRowIssue,
+  ImportRowStatus,
+  MovementKind,
+  NeedsInputReason,
+} from '../contracts/imports-contract';
+import type { ImportExistingChoice } from '../contracts/import-decisions';
+import type { ImportShownChanges } from '../match/import-existing-choice';
+
+/**
+ * Internal shapes of the staging unit (odd/tasks/importador-universal.md §4.6,
+ * §7.6, u2-04). Only ids, field keys, column indexes, opaque `row_ref`s and
+ * literal separators live in `layout_ops` / `column_map` (§4.2 rule 3).
+ */
+
+// ─── Targets that decide their table as a whole ─────────────────────────────
+
+/** Shared by the calls of one validation of a table: what a target worked out once for all its pages. */
+export interface ImportValidationPass {
+  pass?: Map<string, unknown>;
+}
+
+// ─── Cards of a target ──────────────────────────────────────────────────────
+
+/** A card a target opens about its own table (§6.2: the PUC). */
+export interface ImportTargetCard {
+  kind: ImportDecisionKind;
+  impact: 'low' | 'high';
+  /** Headline: «Se crearán 3 cuentas intermedias: 1105 Caja…». */
+  message: string;
+  options: ImportDecisionOption[];
+  details: Record<string, unknown>;
+  /** What the question is about: when it changes, the answer given before no longer holds. */
+  subject?: string;
+}
+
+/** Notices a target gives about its own table (`ImportTableNotice.key`), worked out with every validation. */
+export const IMPORT_TARGET_NOTICES = {
+  /** «Débitos $X · Créditos $Y · Diferencia $Z» of an opening balance (§6.3). */
+  openingTotals: 'imports.notice.opening_totals',
+  /** The line «Cuadre de apertura» the person accepted (D16). */
+  openingPlug: 'imports.notice.opening_plug',
+} as const;
+const TARGET_NOTICE_KEYS: ReadonlySet<unknown> = new Set(Object.values(IMPORT_TARGET_NOTICES));
+export const isTargetNotice = (notice: unknown): boolean => TARGET_NOTICE_KEYS.has((notice as { key?: unknown } | null)?.key);
+
+// ─── import_staging_rows.raw ────────────────────────────────────────────────
+
+/**
+ * `import_staging_rows.raw`: the row as it was extracted (`cells`, never
+ * rewritten) plus the person's cell edits keyed by column ref («restaurar
+ * celda» = drop the edit). `before` holds the values a reactivation replaces
+ * («Se reactivará», §9.4). `layout_dropped` marks a row removed by a layout
+ * op (`header_row` / `drop_rows`), so it comes back when the op is removed.
+ */
+/** Why an extractor doubts a row (AI page still cut, value not recovered). */
+export interface StagingRowDoubt {
+  code: string;
+  message: string;
+}
+
+export interface StagingRaw {
+  cells: string[];
+  /**
+   * What the file says in the cells whose `cells` text is a reading of it
+   * («3/4/90» kept as `1990-04-03`), by column index. That reading depends on
+   * the WHOLE column, so one more row can change it: rows of two versions of a
+   * file are compared by this text, and a decimal separator applies to it.
+   */
+  file?: Record<string, string>;
+  /** Row added by hand that came from the replaced version of the file: its `row_ref` there. */
+  added_from?: string;
+  edits?: Record<string, string>;
+  before?: Record<string, unknown>;
+  /** What the preview showed that a chosen row changes; the load compares it. */
+  shown?: ImportShownChanges;
+  /** Record the person chose to change (`choiceRecordOf`): the choice is not for another one. */
+  chosen_for?: string;
+  layout_dropped?: boolean;
+  /** Set by the extractor; survives revalidation (only `errors` is rebuilt). */
+  doubt?: StagingRowDoubt;
+  /** Cells (by index of `cells`) the model said it could not read clearly. */
+  uncertain?: number[];
+  /** Cells (by index of `cells`) with a value that could not be put back (`doubt`). */
+  unrecovered?: number[];
+  /**
+   * Every doubt of the row as it is now, by column ref (`null` = the whole
+   * row): written by the check of the document after each change (u4-03).
+   */
+  doubts?: { column: string | null; code: string; message: string }[];
+}
+
+// ─── import_tables.column_map ───────────────────────────────────────────────
+
+/**
+ * One column of `import_tables.column_map` (u2-02 writes the same shape):
+ * `column_index` addresses the table after its structural layout ops; the
+ * extra parts of a `split` carry `column_index: null`, `split_of` and
+ * `split_part` (1 for the second part, as u2-02's `split_of`).
+ */
+export interface StagingColumnMapEntry {
+  column_index: number | null;
+  split_of?: number;
+  split_part?: number;
+  header?: string | null;
+  field: string | null;
+  confidence?: number | null;
+  decided_by: Decider | string;
+  /** `column_movement` (§5.3.2 b): quantity column inside Products. */
+  movement?: MovementKind;
+  /** Manual relation of this column (§7.6): target and its key field. */
+  relation?: { to_target: string; to_field: string };
+}
+
+// ─── import_tables.layout_ops (§7.6, §7.7) ──────────────────────────────────
+
+export type LayoutSeparator = ';' | '|' | '\t' | '  ' | { text: string };
+
+export type StagingLayoutOp =
+  | {
+      op: 'split';
+      col: number;
+      separator: LayoutSeparator;
+      /** Parts the widest row produced (computed by the server). */
+      parts?: number;
+      suggested_by?: string;
+    }
+  | {
+      op: 'parse';
+      col: number;
+      date_order?: 'dmy' | 'mdy' | 'ymd';
+      decimal?: ',' | '.';
+      unit?: string;
+      suggested_by?: string;
+    }
+  | { op: 'header_row'; row_ref: string; suggested_by?: string }
+  | { op: 'merge'; cols: [number, number]; suggested_by?: string }
+  | { op: 'drop_rows'; row_refs: string[]; suggested_by?: string };
+
+export type LayoutInvalidReason =
+  | 'column_out_of_range'
+  | 'not_contiguous'
+  | 'unknown_row'
+  | 'grid_table'
+  | 'invalid_op';
+
+export interface LayoutInvalidDetail {
+  index: number;
+  reason: LayoutInvalidReason;
+}
+
+// ─── Row and table rows as the services read them ───────────────────────────
+
+export interface StagingRowRecord {
+  id: bigint;
+  run_id: number;
+  store_id: number;
+  table_id: bigint;
+  row_ref: string;
+  row_number: number;
+  group_key: string | null;
+  data: unknown;
+  raw: unknown;
+  match_key: string | null;
+  action: string;
+  status: string;
+  existing_id: number | null;
+  /** What it matched of the store (`match/import-existing.types.ts`); the row is then `skip`. */
+  matched_by?: string | null;
+  /** What the person does with it (`IMPORT_EXISTING_CHOICES`). */
+  existing_choice?: string | null;
+  errors: unknown;
+  edited: boolean;
+  excluded: boolean;
+  row_version: number;
+  extraction_confidence: unknown;
+}
+
+export interface StagingTableRecord {
+  id: bigint;
+  run_id: number;
+  store_id: number;
+  organization_id: number;
+  source_id: number;
+  table_key: string;
+  locator: string | null;
+  target_key: string | null;
+  movement: string | null;
+  source_system: string | null;
+  column_map: unknown;
+  decided_by: unknown;
+  status: string;
+  deferred_kind: string | null;
+  unsupported_kind: string | null;
+  is_manual: boolean;
+  layout: string | null;
+  layout_ops: unknown;
+  document_header: unknown;
+  row_count: number;
+  created_at?: Date;
+}
+
+/**
+ * `import_tables.decided_by` key: whether the table is history (§18.3), as the
+ * analysis or the last change of its header row read it. It survives a change
+ * of module and a retry. Without it, the table is read when it is needed.
+ */
+export const STOCK_HISTORY_KEY = 'stock_history';
+/** Why a table of history does not load, naming the header or the sheet that says it is. */
+export function stockHistoryMessage(cause: { column?: string; sheet?: string } = {}): string {
+  const said = cause.column
+    ? `La columna «${cause.column}» muestra que esta tabla es un historial`
+    : cause.sheet
+      ? `El nombre «${cause.sheet}» indica que esta tabla es un historial`
+      : 'Esta tabla es un historial';
+  return `${said}: lo que ya pasó no se carga como productos, clientes ni existencias. Tu archivo queda guardado.`;
+}
+
+/** `import_runs.context` key: sources added since the last analysis (§3.1 etapa 0). */
+export const IMPORT_PENDING_ANALYSIS_KEY = 'pending_analysis_sources';
+
+/**
+ * `import_runs.context` key: the sources the current «Analizar» covers (the
+ * ones that were pending). Empty = analyze every source (first analysis).
+ * The analysis pipeline reads it so only an added or corrected file is read.
+ */
+export const IMPORT_ANALYSIS_SOURCES_KEY = 'analysis_sources';
+
+/** Sources of the run still waiting for «Analizar»: the run cannot be confirmed. */
+export function importPendingAnalysis(run: Pick<StagingRunRecord, 'context'>): number[] {
+  const context = run.context && typeof run.context === 'object' && !Array.isArray(run.context)
+    ? (run.context as Record<string, unknown>)
+    : {};
+  const list = context[IMPORT_PENDING_ANALYSIS_KEY];
+  return Array.isArray(list) ? list.filter((v): v is number => typeof v === 'number') : [];
+}
+
+export interface StagingRunRecord {
+  id: number;
+  public_id: string;
+  store_id: number;
+  organization_id: number;
+  user_id: number;
+  number: number;
+  origin: string;
+  context: unknown;
+  status: string;
+  needs_input_reason: string | null;
+  revision: number;
+  row_count: number | null;
+  counters: unknown;
+  ai_consent: unknown;
+  ai_estimate: unknown;
+  /** `import_runs.ai_usage`: «IA usada» of `counters.ai_tokens` (u2-09). */
+  ai_usage?: unknown;
+  expires_at: Date | null;
+  confirmed_revision: number | null;
+  confirmed_at?: Date | null;
+  completed_at: Date | null;
+  undo_until: Date | null;
+  close_reason: string | null;
+  failure_code: string | null;
+  split_group_id: string | null;
+  split_part: number | null;
+  /** «Reintentar filas con error»: the run whose rows this one retries. */
+  parent_run_id?: number | null;
+  /** Count per table and total, written when the load ends (§18.1, u6-21). */
+  tally?: unknown;
+  stage_progress: unknown;
+  /** `{ sources: [{ source_id, code, message }] }` from the AI reader (u4-02). */
+  error_detail?: unknown;
+  created_at: Date;
+  updated_at: Date;
+}
+
+/** One row update the validation writes back in a single statement. */
+export interface StagingRowUpdate {
+  id: bigint;
+  data?: Record<string, unknown>;
+  raw?: StagingRaw;
+  match_key?: string | null;
+  action?: ImportRowAction;
+  status?: ImportRowStatus;
+  existing_id?: number | null;
+  matched_by?: string | null;
+  existing_choice?: ImportExistingChoice;
+  errors?: ImportRowIssue[];
+  excluded?: boolean;
+  /** `null` clears it: the row has no doubts. */
+  extraction_confidence?: number | null;
+}
+
+/** Statuses (and reasons) in which the preview can be edited (§7.6). */
+export const STAGING_EDITABLE_REASONS: readonly NeedsInputReason[] = [
+  'decisions',
+  'ai_consent',
+  'ai_quota',
+  'ai_unavailable',
+];
+
+/** `decided_by` key of a table replaced by a corrected file (§3.1 etapa 0): the preview hides it. */
+export const STAGING_REPLACED_BY_KEY = 'replaced_by';
+
+/** A table a corrected file replaced: gone from the preview and from every count. */
+export function isStagingTableReplaced(table: { decided_by: unknown }): boolean {
+  const d = table.decided_by;
+  return !!d && typeof d === 'object' && !Array.isArray(d) && (d as Record<string, unknown>)[STAGING_REPLACED_BY_KEY] != null;
+}
+
+/** Table statuses that never load nor count (§4.6). */
+export const STAGING_IGNORED_TABLE_STATUSES: readonly string[] = [
+  'skipped',
+  'deferred',
+  'unsupported',
+];
+
+/** Table statuses that keep a run from confirming (§7.6, §13.4). */
+export const STAGING_UNCONFIRMABLE_TABLE_STATUSES: readonly string[] = [
+  'pending_ai',
+  'rereading',
+];

@@ -8,6 +8,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { NgClass, DatePipe } from '@angular/common';
@@ -33,6 +34,7 @@ import {
 import { nitDvValidator } from '../../../../../../shared/utils/nit.util';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { pollAsyncJob } from '../../../../../../core/utils/async-job-poll.util';
 import {
   DianAuditLog,
@@ -57,6 +59,8 @@ import {
   StepsLineComponent,
   StepsLineItem,
 } from '../../../../../../shared/components/steps-line/steps-line.component';
+import { SameNitNoticeComponent } from '../../../../../../shared/components/same-nit-notice/same-nit-notice.component';
+import type { SameNitContext } from '../../../../../../shared/components/same-nit-notice/same-nit.model';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import type { FiscalDataEnvelope, FiscalDataSettings } from '../../../../fiscal-operations/interfaces/fiscal-operations.interface';
 import { FiscalOperationsService } from '../../../../fiscal-operations/services/fiscal-operations.service';
@@ -73,6 +77,9 @@ import {
 import {
   DIAN_CONFIGURATION_TYPES,
   DIAN_CONFIGURATION_TYPE_LABELS,
+  DianSupportTestSetPanelComponent,
+  DianEnablementInheritancePanelComponent,
+  INHERITANCE_CONFIGURATION_TYPES,
   defaultDocumentTypeFor,
   requirementsFor,
   testSetBlockedReason,
@@ -267,6 +274,7 @@ interface PersistedTestResult {
   standalone: true,
   imports: [
     RouterLink,
+    SameNitNoticeComponent,
     NgClass,
     DatePipe,
     ReactiveFormsModule,
@@ -280,6 +288,8 @@ interface PersistedTestResult {
     SelectorComponent,
     StepsLineComponent,
     DianTechnicalResponseComponent,
+    DianSupportTestSetPanelComponent,
+    DianEnablementInheritancePanelComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
   ],
@@ -287,11 +297,21 @@ interface PersistedTestResult {
     <div class="space-y-4">
       <!-- Stepper Navigation -->
       <app-steps-line
-        [steps]="stepsConfig"
+        [steps]="visibleSteps()"
         [currentStep]="activeStep()"
         [clickable]="false"
         [size]="configurationTypeLocked() ? 'sm' : 'md'"
       ></app-steps-line>
+
+      <!-- Visible en todos los pasos hasta heredar: guardar credenciales avanza solo. -->
+      @if (inheritanceTarget(); as target) {
+        <app-dian-enablement-inheritance-panel
+          [configId]="target.id"
+          [refreshKey]="target.key"
+          [disabled]="mutating()"
+          (inherited)="onInherited()"
+        ></app-dian-enablement-inheritance-panel>
+      }
 
       <!-- ═══ Step 1: Credentials ═══ -->
       @if (activeStep() === 0) {
@@ -402,6 +422,13 @@ interface PersistedTestResult {
                 <a routerLink="/admin/fiscal/identity" class="font-medium text-primary underline">Editar en Identidad fiscal</a>
               </p>
             }
+            <!-- QUI-1451: aqui tambien se crean documento soporte y nomina. -->
+            <app-same-nit-notice
+              [nit]="identity()?.nit?.toString()"
+              [context]="sameNitContext()"
+              [creating]="!selectedConfig()"
+              (correct)="editIdentity()"
+            ></app-same-nit-notice>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <app-input size="lg"
                 label="NIT / Documento"
@@ -671,7 +698,7 @@ interface PersistedTestResult {
                     <span class="text-sm font-medium text-text-primary">Pruebas (Habilitacion)</span>
                   </div>
                   <p class="text-xs text-text-secondary pl-6">
-                    Envía facturas al ambiente de pruebas de la DIAN. Use este modo durante la habilitación.
+                    Envía {{ isSupportSet() ? 'documentos soporte' : 'facturas' }} al ambiente de pruebas de la DIAN. Use este modo durante la habilitación.
                   </p>
                 </button>
                 <button
@@ -700,7 +727,7 @@ interface PersistedTestResult {
                     <span class="text-sm font-medium text-text-primary">Producción</span>
                   </div>
                   <p class="text-xs text-text-secondary pl-6">
-                    Envía facturas reales a la DIAN. Solo active después de completar la habilitación.
+                    Envía {{ isSupportSet() ? 'documentos soporte reales' : 'facturas reales' }} a la DIAN. Solo active después de completar la habilitación.
                   </p>
                   @if (!testSetPassed()) {
                     <p class="text-xs text-warning pl-6 mt-2 flex items-start gap-1">
@@ -912,7 +939,7 @@ interface PersistedTestResult {
           }
           @if (selectedConfig()) {
             <div class="space-y-4">
-              <div class="space-y-3 mb-4">
+              <div class="space-y-3 mb-4" [class.hidden]="isSupportSet()">
                 @if (testSetPassed()) {
                   <p role="status" class="text-sm text-text-secondary">La DIAN ya aprobó el set de pruebas de esta configuración: no hay que volver a enviarlo.</p>
                 } @else if (testSetBlocked(); as reason) {
@@ -952,6 +979,7 @@ interface PersistedTestResult {
                 </app-button>
                 <app-button
                   variant="primary"
+                  [class.hidden]="isSupportSet()"
                   (clicked)="runTestSet()"
                   [disabled]="mutating() || testSetPassed() || !!testSetBlocked() || !testNumberingId() || resolutionsLoading() || !!resolutionsError() || testSetState() === 'pending' || testSetState() === 'passed'"
                   [loading]="runningTestSet()"
@@ -999,6 +1027,16 @@ interface PersistedTestResult {
                     }
                   </div>
                 </div>
+              }
+              @if (isSupportSet()) {
+                <app-dian-support-test-set-panel
+                  [configId]="selectedConfig()!.id"
+                  (changed)="refreshConfig()"
+                >
+                  <app-button nextStep variant="outline" size="sm" (clicked)="goToProduction()">
+                    Ir al paso de producción
+                  </app-button>
+                </app-dian-support-test-set-panel>
               }
               <!-- ══ Lote descartado ══
                    Sin esto, tras recargar no quedaba rastro del descarte y la
@@ -1338,10 +1376,14 @@ interface PersistedTestResult {
                   <app-icon slot="icon" name="arrow-left" [size]="14"></app-icon>
                   Anterior
                 </app-button>
-                <app-button variant="primary" size="sm" [disabled]="mutating()" (clicked)="activeStep.set(4)">
-                  Registros
-                  <app-icon slot="icon" name="arrow-right" [size]="14"></app-icon>
-                </app-button>
+                @if (showHistory()) {
+                  <app-button variant="primary" size="sm" [disabled]="mutating()" (clicked)="activeStep.set(4)">
+                    Registros
+                    <app-icon slot="icon" name="arrow-right" [size]="14"></app-icon>
+                  </app-button>
+                } @else {
+                  <app-button variant="primary" size="sm" [disabled]="mutating()" (clicked)="finish()">Finalizar</app-button>
+                }
               </div>
             </div>
           }
@@ -1446,6 +1488,10 @@ export class DianConfigWizardComponent {
   /** La lectura de la identidad falló (red/servidor): no es lo mismo que «sin NIT». */
   readonly identityLoadError = signal(false);
   private identitySubscription: Subscription | null = null;
+  /** QUI-1451: `redirectSalesInvoice` solo lo activa el panel de la tienda. */
+  readonly sameNitContext = computed<SameNitContext | null>(() =>
+    this.redirectSalesInvoice() && this.identityScope() === 'store' ? { scope: 'store' } : null,
+  );
   readonly identityHasNit = computed(() => !!this.identity()?.nit?.toString().trim());
 
   /**
@@ -1462,6 +1508,8 @@ export class DianConfigWizardComponent {
    * no lo activa y conserva el alta completa.
    */
   readonly redirectSalesInvoice = input<boolean>(false);
+  /** El rail de organización no publica el historial de operaciones. */
+  readonly showHistory = input<boolean>(true);
 
   readonly saved = output<DianConfig>();
   readonly cancelled = output<void>();
@@ -1491,6 +1539,10 @@ export class DianConfigWizardComponent {
   /** Por qué este tipo todavía no tiene set en Vendix; `null` si lo tiene. */
   readonly testSetBlocked = computed(() =>
     testSetBlockedReason(this.effectiveConfigurationType()),
+  );
+  /** El set de documento soporte tiene su propio panel. */
+  readonly isSupportSet = computed(
+    () => this.effectiveConfigurationType() === 'support_document',
   );
   /** Solo numeraciones de pruebas del documento de esta configuración. */
   readonly testNumberings = computed(() =>
@@ -1625,6 +1677,10 @@ export class DianConfigWizardComponent {
     { label: 'Registros' },
   ];
 
+  readonly visibleSteps = computed(() =>
+    this.showHistory() ? this.stepsConfig : this.stepsConfig.slice(0, 4),
+  );
+
   readonly nitTypeOptions: SelectorOption[] = [
     { value: 'NIT', label: 'NIT' },
     { value: 'CC', label: 'Cédula de Ciudadanía (CC)' },
@@ -1681,6 +1737,19 @@ export class DianConfigWizardComponent {
       this.configurationTypeValue() ??
       'invoicing',
   );
+
+  private readonly supportSetPanel = viewChild(DianSupportTestSetPanelComponent);
+
+  /** Guardar solo el PIN no cambia NIT ni software: sin esto su error seguiría a la vista. */
+  private readonly credentialsSaves = signal(0);
+
+  /** Configuración guardada de documento soporte o nómina que aún puede heredar. */
+  readonly inheritanceTarget = computed(() => {
+    const cfg = this.selectedConfig();
+    if (!cfg || this.testSetPassed()) return null;
+    if (!INHERITANCE_CONFIGURATION_TYPES.includes(this.effectiveConfigurationType())) return null;
+    return { id: cfg.id, key: `${cfg.nit}|${cfg.software_id}|${this.credentialsSaves()}` };
+  });
 
   readonly configurationTypeLabel = computed(
     () =>
@@ -2115,6 +2184,11 @@ export class DianConfigWizardComponent {
       });
   }
 
+  /** «Esta tienda tiene otro NIT»: aquí el NIT es de solo lectura. */
+  editIdentity(): void {
+    void this.router.navigate(['/admin/fiscal/identity']);
+  }
+
   /** Reintenta leer la Identidad fiscal tras un fallo de carga. */
   retryIdentity(): void {
     this.loadIdentity();
@@ -2177,6 +2251,7 @@ export class DianConfigWizardComponent {
         next: (response: any) => {
           const persisted: DianConfig = response?.data || response;
           this.selectedConfig.set(persisted);
+          this.credentialsSaves.update((n) => n + 1);
           this.savingCredentials.set(false);
           this.toast.success(cfg ? 'Credenciales actualizadas' : 'Credenciales guardadas');
           this.saved.emit(persisted);
@@ -2332,7 +2407,9 @@ export class DianConfigWizardComponent {
           this.selectedEnvironment.set('production');
           this.promoting.set(false);
           this.toast.success(
-            'Facturación electrónica activada en producción. Ya puedes emitir facturas reales.',
+            this.isSupportSet()
+              ? 'Documento soporte activado en producción. Ya puedes emitir documentos soporte reales.'
+              : 'Facturación electrónica activada en producción. Ya puedes emitir facturas reales.',
           );
           this.saved.emit(persisted);
           this.loadReadiness();
@@ -2411,6 +2488,13 @@ export class DianConfigWizardComponent {
    * healthy pending batch looked like "nothing happened".
    */
   private loadTestResults(configId: number): void {
+    // El panel de documento soporte lee y consulta su propio resultado.
+    // `untracked`: un effect llama aquí y no debe depender del tipo elegido.
+    if (untracked(() => this.isSupportSet())) {
+      this.testSetResult.set(null);
+      this.persistedTestResult.set(null);
+      return;
+    }
     this.loadingTestSet.set(true);
     this.invoicingService
       .getDianTestResults(configId)
@@ -2614,7 +2698,13 @@ export class DianConfigWizardComponent {
       });
   }
 
-  private refreshConfig(): void {
+  /** El panel del set guarda su propio estado: sin esto seguiría ofreciendo enviarlo. */
+  onInherited(): void {
+    this.refreshConfig();
+    this.supportSetPanel()?.reload();
+  }
+
+  refreshConfig(): void {
     const cfg = this.selectedConfig();
     if (!cfg) return;
     this.invoicingService
@@ -2864,6 +2954,13 @@ export class DianConfigWizardComponent {
               'El envío excedió el tiempo de espera. Consulta el estado del set antes de reenviar.',
             );
             this.checkTestSetStatus(true);
+            return;
+          }
+          // No salió ningún lote: se avisa y se repone el resultado guardado,
+          // sin preguntarle nada a la DIAN.
+          if (parseApiError(err).errorCode === 'DIAN_TEST_SET_ALREADY_APPROVED') {
+            this.toast.warning(extractApiErrorMessage(err));
+            this.loadTestResults(cfg.id);
             return;
           }
           // 409 = a batch is already in flight for this config. Surface the real

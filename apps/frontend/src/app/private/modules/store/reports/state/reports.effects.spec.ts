@@ -329,4 +329,29 @@ describe('ReportsEffects snapshot filters and cancellation', () => {
       expect(next.exporting).toBeFalse();
     });
   });
+
+  describe('QUI-1420 · reportes de Contabilidad', () => {
+    for (const id of ['trial-balance', 'balance-sheet', 'income-statement', 'general-ledger']) {
+      it(`${id}: descarga con el período elegido, sin rango de fechas`, () => {
+        state = { ...state, selectedReportId: id, dataFilters: {}, fiscalPeriodId: 7 };
+        store.setState({ reports: state });
+        subscriptions.add(effects.exportReport$.subscribe());
+        send(ReportsActions.exportReport());
+        expect(data.exportFromBackend).toHaveBeenCalledOnceWith(
+          `store/accounting/reports/${id}/export`, undefined, { fiscal_period_id: '7' });
+      });
+    }
+
+    it('sin período no llama al servidor y dice qué falta', () => {
+      state = { ...state, selectedReportId: 'trial-balance', dataFilters: {}, fiscalPeriodId: null };
+      store.setState({ reports: state });
+      const results: Action[] = [];
+      subscriptions.add(effects.exportReport$.subscribe(action => results.push(action)));
+      send(ReportsActions.exportReport());
+      expect(data.exportFromBackend).not.toHaveBeenCalled();
+      expect(results).toEqual([
+        ReportsActions.exportReportFailure({ error: 'Elige un período fiscal para descargar el reporte.' }),
+      ]);
+    });
+  });
 });

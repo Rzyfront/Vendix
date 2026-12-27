@@ -53,6 +53,7 @@ interface LockedNotice {
   reference: string | null;
   destination_account_last4: string | null;
   status_reason: string | null;
+  bank?: string | null;
 }
 
 interface NoticeUse {
@@ -476,7 +477,7 @@ export class PaymentValidationActionsService {
   private async lockNotice(tx: any, storeId: number, noticeId: number): Promise<LockedNotice> {
     const rows: LockedNotice[] = await tx.$queryRaw`
       SELECT id, status::text AS status, parse_status, amount, occurred_at, payer_name, reference,
-        destination_account_last4, status_reason
+        destination_account_last4, status_reason, bank
       FROM bank_payment_notices
       WHERE id = ${noticeId} AND store_id = ${storeId}
       FOR UPDATE
@@ -672,13 +673,15 @@ export class PaymentValidationActionsService {
     try {
       const settings = await this.matching.getSettings();
       return scoreCandidate({
-        payment,
+        payment: { ...payment, destination_account: await this.matching.declaredAccount(payment) },
         notice: {
           id: notice.id,
           amount: Number(notice.amount),
           occurred_at: notice.occurred_at,
           payer_name: notice.payer_name,
           reference: notice.reference,
+          bank: notice.bank ?? null,
+          destination_account_last4: notice.destination_account_last4,
           trusted: notice.status === 'unassigned',
         },
         ambiguous: false,

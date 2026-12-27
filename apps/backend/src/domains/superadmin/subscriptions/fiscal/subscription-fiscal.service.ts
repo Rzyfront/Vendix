@@ -34,9 +34,13 @@ import { DianTotalsValidator } from '../../../store/invoicing/providers/dian-dir
 import { UBL_NAMESPACES } from '../../../store/invoicing/providers/dian-direct/xml/xml-namespaces';
 import { assertTechnicalKeyShape } from '../../../store/invoicing/utils/technical-key.util';
 import { toPublicResolution } from '../../../store/invoicing/resolutions/resolutions.service';
+import { assertTestNumberingStaysTest } from '../../../store/invoicing/utils/test-numbering.util';
 import { assertNoCrossTenantNumberingOverlap } from '../../../store/invoicing/utils/cross-tenant-numbering-guard.util';
+import { lockSameIssuerNumbering } from '../../../store/invoicing/utils/same-issuer-numbering.util';
+import { CheckNotePrefixQueryDto } from '../../../store/invoicing/resolutions/dto/check-note-prefix-query.dto';
 import { buildResolutionsInUse } from '../../../store/invoicing/utils/resolutions-in-use.util';
 import {
+  checkNotePrefix,
   deactivateOtherActiveSeries,
   findActiveResolution,
   isSingleActiveDocumentType,
@@ -5051,6 +5055,16 @@ export class SubscriptionFiscalService {
     });
   }
 
+  /** QUI-1431 · ¿Otra cuenta con el NIT de la plataforma ya usa ese prefijo de notas? */
+  async checkNotePrefix(query: CheckNotePrefixQueryDto) {
+    return checkNotePrefix(this.prisma.withoutScope(), {
+      accounting_entity_id: await this.resolvePlatformAccountingEntityId(),
+      document_type: query.document_type,
+      prefix: query.prefix,
+      store_id: null,
+    });
+  }
+
   /**
    * CP-platform-fiscal-invoicing-mvp · Phase A.4
    *
@@ -5261,6 +5275,13 @@ export class SubscriptionFiscalService {
             accounting_entity_id: accountingEntityId,
             document_type: dto.document_type,
           });
+          // Las notas no pasan por la guarda entre cuentas (D10), pero sí por
+          // el candado (NIT, prefijo, tipo) que toman las tiendas al abrir serie.
+          await lockSameIssuerNumbering(tx, {
+            accounting_entity_id: accountingEntityId,
+            prefix: dto.prefix,
+            document_type: dto.document_type,
+          });
         }
         // Guarda entre cuentas: mismo NIT emisor + prefijo + tipo con rango
         // solapado. Dentro de la transacción y con el advisory lock, igual que
@@ -5339,6 +5360,7 @@ export class SubscriptionFiscalService {
         { resolution_id: id },
       );
     }
+    assertTestNumberingStaysTest(current, dto);
     const issued = current._count.invoices;
     // `current_number` starts at range_from - 1, so reaching range_from means
     // at least one number left the building.
@@ -5535,6 +5557,14 @@ export class SubscriptionFiscalService {
             accounting_entity_id: current.accounting_entity_id,
             document_type: nextDocumentType,
           });
+          // Mismo candado del emisor que en el alta, y en el mismo orden.
+          if (needsCrossTenantGuard) {
+            await lockSameIssuerNumbering(tx, {
+              accounting_entity_id: current.accounting_entity_id,
+              prefix: nextPrefix,
+              document_type: nextDocumentType,
+            });
+          }
         }
         if (needsCrossTenantGuard) {
           await assertNoCrossTenantNumberingOverlap(tx, {
