@@ -15,8 +15,19 @@ import type {
   ImportTableNotice,
 } from '../../contracts/imports-contract';
 import { parseNumberCell } from '../../normalize/value-parsers';
-import { IMPORT_TARGET_NOTICES, type ImportTargetCard } from '../../staging/staging.types';
+import { IMPORT_TARGET_NOTICES, importDecisionKey, type ImportTargetCard } from '../../staging/staging.types';
+import { splitStoredTaxId } from '../../../accounting/third-parties/third-party-search';
 import { classTypeNature, normalizeChartCode, parseNature } from './chart-of-accounts.import-target';
+import {
+  NOT_IN_FILE,
+  attributeRecorded,
+  compareLeaves,
+  discountRecorded,
+  type BalanceRow,
+  type ComparedLeaf,
+  type RecordedAccount,
+  type RecordedAmount,
+} from './double-count.rule';
 
 /**
  * Rules of the opening balance (odd/tasks/importador-universal.md §6.3, §6.7;
@@ -138,6 +149,7 @@ export const OPENING_DECISION_KINDS = [
   'opening_plug',
   'opening_exists',
   'opening_overlap',
+  'opening_double_count',
 ] as const satisfies readonly ImportDecisionKind[];
 export type OpeningDecisionKind = (typeof OPENING_DECISION_KINDS)[number];
 
@@ -164,6 +176,12 @@ export const OPENING_VALUES = {
    */
   replace: (entry_id: number, beside: readonly number[] = []) =>
     `replace:${entry_id}${beside.length > 0 ? `+${markOf([...beside].sort((a, b) => a - b))}` : ''}`,
+  /** `opening_double_count`: each leaf loads what the file brings minus what is recorded (§6.4). */
+  discount: 'discount',
+  /** The list is part of the answer: another account on the wrong side asks again. */
+  sides_ok: (list: readonly string[]) => `sides_ok:${markOf(list)}`,
+  /** Opening portfolio: people the store does not have. Another one asks again. */
+  leave_out: (list: readonly string[]) => `leave_out:${markOf(list)}`,
   /** Account, amount and side: another difference asks again. */
   plug: (code: string, amount: Decimal, side: Side) => `plug:${code}:${amount.toFixed(2)}:${side}`,
 } as const;
@@ -360,6 +378,10 @@ export interface OpeningFound extends ExistingOpening {
 export interface OpeningPlanInput {
   /** Every row of the table that is not excluded. */
   rows: readonly ImportStagingRow[];
+  /** The excluded ones: they do not load, but they still tell which rows are totals. */
+  excluded_rows?: readonly ImportStagingRow[];
+  /** What the entries of the initial stock and of the opening portfolio left before this run (§6.4). */
+  recorded?: readonly RecordedAmount[];
   accounts: ReadonlyMap<string, OpeningAccount>;
   decisions: Partial<Record<string, string>>;
   cutoff: OpeningCutoff;
@@ -422,7 +444,11 @@ interface Parsed {
   outcome: OpeningRowOutcome;
   /** Balance as debit (+) / credit (−). */
   net: Decimal;
+  /** What rounding to cents took out of each figure (as written − rounded). */
+  cut: Partial<Record<Figure, Decimal>>;
 }
+
+type Figure = 'previous' | 'debit' | 'credit' | 'final';
 
 const text = (value: unknown): string | null => {
   const out = value === null || value === undefined ? '' : String(value).trim();
@@ -458,7 +484,8 @@ const PAYROLL = [
 function parse(row: ImportStagingRow): Parsed {
   const data = row.data ?? {};
   const issues: ImportRowIssue[] = [];
-  const amount = (field: string, label: string): Decimal | null => {
+  const cut: Parsed['cut'] = {};
+  const amount = (field: string, label: string, figure: Figure): Decimal | null => {
     const raw = data[field];
     if (text(raw) === null) return null;
     const value = typeof raw === 'number' ? raw : parseNumberCell(String(raw));
@@ -466,7 +493,10 @@ function parse(row: ImportStagingRow): Parsed {
       issues.push(issue(field, 'invalid_amount', `«${text(raw)}» no es un valor en ${label}.`));
       return null;
     }
-    return D(String(value)).toDecimalPlaces(2);
+    const exact = D(String(value));
+    const rounded = exact.toDecimalPlaces(2);
+    if (!exact.eq(rounded)) cut[figure] = exact.minus(rounded);
+    return rounded;
   };
   const nature = parseNature(data.nature);
   if (nature === 'invalid') {
@@ -476,15 +506,16 @@ function parse(row: ImportStagingRow): Parsed {
     row,
     code: normalizeChartCode(data.account_code),
     name: text(data.account_name),
-    previous: amount('previous_balance', 'Saldo anterior'),
-    debit: amount('debit', 'Débito'),
-    credit: amount('credit', 'Crédito'),
-    final: amount('final_balance', 'Saldo final'),
+    previous: amount('previous_balance', 'Saldo anterior', 'previous'),
+    debit: amount('debit', 'Débito', 'debit'),
+    credit: amount('credit', 'Crédito', 'credit'),
+    final: amount('final_balance', 'Saldo final', 'final'),
     nature: nature === 'invalid' ? null : nature,
     tax_id: text(data.third_party_tax_id),
     party: text(data.third_party_name),
     outcome: { action: 'create', issues, account_code: null },
     net: ZERO,
+    cut,
   };
 }
 
@@ -497,8 +528,8 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
   const cards: OpeningCard[] = [];
   const table_errors: string[] = [];
   const notices: ImportRowIssue[] = [];
-  const add = (kind: OpeningDecisionKind, message: string, options: ImportDecisionOption[], details: Record<string, unknown> = {}): OpeningCard => {
-    const card: OpeningCard = { kind, impact: 'high', message, options, details };
+  const add: AddCard = (kind, message, options, details = {}, column) => {
+    const card: OpeningCard = { kind, impact: 'high', message, options, details, ...(column ? { column } : {}) };
     cards.push(card);
     return card;
   };
@@ -518,7 +549,7 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     return {
       rows: new Map(all.map((p) => [p.row.id, p.outcome])),
       cards,
-      pending: cards.find((c) => !chosenIn(c, decisions[c.kind])) ?? null,
+      pending: cards.find((c) => !chosenIn(c, decisions[importDecisionKey(c.kind, c.column)])) ?? null,
       table_errors,
       lines,
       debits,
@@ -561,16 +592,18 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     notices.push(issue(undefined, 'opening_draft', `Parece que ${draft.entry_number} es un borrador de saldos iniciales (${draft.account_count} cuentas, ${formatDay(draft.entry_date)}): si lo publicas, quedarán dos veces.`, 'warning'));
   }
 
-  const live = excludeRows(all, skip, notices);
+  const live = excludeRows(all, (input.excluded_rows ?? []).map(parse), skip, notices);
   const columns = balanceColumns(live, decisions, add);
   if (!columns) return finish();
   const signed = applySign(live, columns, accounts, decisions, add, notices);
   if (!signed) return finish();
 
   // Rows without a balance have nothing to load.
+  const empty: Parsed[] = [];
   const withBalance = live.filter((p) => {
     if (!p.net.isZero() || p.outcome.issues.some((i) => i.severity === 'error')) return true;
     skip(p, 'zero_balance', 'Saldo en cero: no se carga.');
+    empty.push(p);
     return false;
   });
   const contrary = checkAccounts(withBalance, input);
@@ -582,8 +615,11 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     ], { accounts: contrary.slice(0, 50), count: contrary.length });
   }
 
-  const loading = resultAccounts(withBalance, input, add, skip);
-  const lines: OpeningLine[] = loading.map((p) => ({
+  const brought = resultAccounts(withBalance, input, add, skip);
+  roundingNotice(brought, columns, accounts, notices);
+  const counted = doubleCount(brought, usableEmpty(empty, input), input, add, skip);
+  const loading = counted.rows;
+  const lines: OpeningLine[] = loading.filter((p) => !p.net.isZero()).map((p) => ({
     row_id: p.row.id,
     account_code: p.code as string,
     account_id: accounts.get(p.code as string)?.id ?? null,
@@ -593,16 +629,26 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     third_party_tax_id: p.tax_id,
     third_party_name: p.party,
   }));
+  lines.push(...counted.lines);
   if (columns.use !== 'debit_credit') {
     for (const p of loading) {
+      if (p.net.isZero()) continue;
       p.outcome.issues.push(issue(undefined, OPENING_SIDE_ISSUE, `Se carga al ${SIDE_LABEL[p.net.isNegative() ? 'credit' : 'debit']}: $${formatAmount(p.net.abs())}`, 'warning'));
     }
   }
-  if (live.length > 0 && lines.length === 0) table_errors.push('Tu balance no trae ningún saldo para cargar');
-  plug(lines, input, add, table_errors);
+  if (live.length > 0 && brought.length === 0) table_errors.push('Tu balance no trae ningún saldo para cargar');
+  if (!counted.waiting) plug(lines, input, counted.absent, add, table_errors);
+  // With nothing to load, the load never gets to undo the opening it replaces: it is said, not left as if it had.
+  const answer = decisions.opening_exists;
+  if (!counted.waiting && brought.length > 0 && lines.length === 0 && existing && chosenIn(existing, answer) && answer?.startsWith('replace:')) {
+    const own = input.openings.find((o) => o.kind === 'import');
+    table_errors.push(`Todo lo que trae este balance ya está registrado: no hay nada que cargar y los saldos de la importación #${own?.run_number ?? ''} seguirían vigentes. Para quitarlos, deshaz esa importación`);
+  }
+  // Also with a balance that squares: the portfolio and the next opening post against it.
+  if (!input.equity.account && !input.not_ready.some((m) => m.code === 'CHART_OF_ACCOUNTS')) table_errors.push(mappingError('Apertura: patrimonio', input.equity.configured_code));
   const { debits, credits } = totals(lines);
   if (debits.gt(ENTRY_TOTAL_MAX) || credits.gt(ENTRY_TOTAL_MAX)) table_errors.push(ENTRY_TOTAL_MAX_MESSAGE);
-  notices.push(...submoduleNotices(loading, input));
+  notices.push(...submoduleNotices(brought, input));
   return finish(lines, debits, credits);
 }
 
@@ -619,7 +665,7 @@ export function totals(lines: readonly Pick<OpeningLine, 'debit' | 'credit'>[]):
 /** What the review shows of the entry before it is posted: its totals and the line Vendix adds. */
 function tableNotices(lines: readonly OpeningLine[], debits: Decimal, credits: Decimal, accounts: OpeningPlanInput['accounts']): ImportTableNotice[] {
   if (lines.length === 0) return [];
-  const added = lines.find((l) => l.row_id === null);
+  const added = lines.find((l) => l.row_id === null && l.description === PLUG_DESCRIPTION);
   return [
     {
       key: IMPORT_TARGET_NOTICES.openingTotals,
@@ -705,16 +751,16 @@ function overlapCard(input: OpeningPlanInput): OpeningCard | null {
 
 // ── Rows that never load: totals, memorandum, invalid codes ─────────────────
 
-function excludeRows(all: Parsed[], skip: (p: Parsed, code: string, message: string) => void, notices: ImportRowIssue[]): Parsed[] {
+function excludeRows(all: Parsed[], left_out: readonly Parsed[], skip: (p: Parsed, code: string, message: string) => void, notices: ImportRowIssue[]): Parsed[] {
   const codes = new Set<string>();
   /** Every code that is above another one of the file. */
   const above = new Set<string>();
-  for (const { code } of all) {
+  for (const { code } of [...all, ...left_out]) {
     if (!code || codes.has(code)) continue;
     codes.add(code);
     for (let n = 1; n < code.length; n += 1) above.add(code.slice(0, n));
   }
-  const partyTotals = totalsByParty(all);
+  const partyTotals = totalsByParty([...all, ...left_out]);
   let dropped = 0;
   let memorandum = 0;
   const live = all.filter((p) => {
@@ -784,7 +830,7 @@ function totalsByParty(all: readonly Parsed[]): Set<Parsed> {
 
 // ── Which columns are the balance, and on which side ────────────────────────
 
-type AddCard = (kind: OpeningDecisionKind, message: string, options: ImportDecisionOption[], details?: Record<string, unknown>) => OpeningCard;
+type AddCard = (kind: OpeningDecisionKind, message: string, options: ImportDecisionOption[], details?: Record<string, unknown>, column?: string) => OpeningCard;
 
 interface Columns {
   use: BalanceColumns;
@@ -985,22 +1031,198 @@ function resultAccounts(
   return coded.filter((p) => !result.includes(p));
 }
 
+// ── What the stock and the portfolio already recorded (§6.4) ────────────────
+
+const partyKey = (tax_id: string | null): string | null => (tax_id ? splitStoredTaxId(tax_id).digits || null : null);
+
+/** `120.000.000`, and its side when it is not the debit. */
+const signed = (net: Decimal): string => (net.isZero() ? '0' : `${formatAmount(net.abs())}${net.isNegative() ? ' cr' : ' db'}`);
+
+/** «1435 → 143505: archivo 120 · ya registrado 120 → se excluye». */
+function leafText({ code, from, file, recorded, loads }: ComparedLeaf): string {
+  const others = from.filter((c) => c !== code);
+  return `${others.length > 0 ? `${others.join(', ')} → ` : ''}${code}: archivo ${signed(file)} · ya registrado ${signed(recorded)} → ${loads.isZero() ? 'se excluye' : `se carga ${signed(loads)}`}`;
+}
+
+const DOUBLE_COUNT = 'opening_double_count';
+/** Column of the card that asks for one account, and of the one about the sides. */
+export const doubleCountColumn = (code: string): string => `account:${code}`;
+const SIDES_COLUMN = 'sides';
+
+interface Counted {
+  rows: Parsed[];
+  /** What comes out of a leaf without a row of its own for that third party. */
+  lines: OpeningLine[];
+  /** Recorded accounts the person said the file does not bring. */
+  absent: RecordedAccount[];
+  /** An account still waits for its answer: what the entry carries is not known yet. */
+  waiting: boolean;
+}
+
+/** Rows at zero whose account could take what is recorded out of it. */
+function usableEmpty(rows: readonly Parsed[], input: OpeningPlanInput): Parsed[] {
+  if (!input.recorded?.length) return [];
+  const probes = rows.filter((p) => p.code !== null && !isResult(p)).map((p) => ({ row: p, probe: { ...p, outcome: { ...p.outcome, issues: [] as ImportRowIssue[] } } }));
+  checkAccounts(probes.map((p) => p.probe), input);
+  return probes.filter((p) => p.probe.outcome.issues.length === 0).map((p) => p.row);
+}
+
+/**
+ * The balance came after the entries of the initial stock or of the opening
+ * portfolio: loading it whole counts them twice. «Descontar» loads only what
+ * is missing in each leaf, so every subtree ends as the file says.
+ */
+function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPlanInput, add: AddCard, skip: (p: Parsed, code: string, message: string) => void): Counted {
+  const recorded = (input.recorded ?? []).filter((r) => !r.net.isZero());
+  if (recorded.length === 0 || rows.length === 0) return { rows, lines: [], absent: [], waiting: false };
+  const { accounts, decisions } = input;
+  const of = new Map(rows.map((p) => [p, { code: p.code as string, net: p.net, third_party_tax_id: p.tax_id, parsed: p }]));
+  const balance: (BalanceRow & { parsed: Parsed })[] = [...of.values()];
+  const attributed = attributeRecorded(
+    recorded,
+    balance.map((r) => r.code),
+    (code) => accounts.get(code)?.parent_code,
+    (code) => decisions[importDecisionKey(DOUBLE_COUNT, doubleCountColumn(code))],
+    empty.map((p) => p.code as string),
+  );
+  const leaves = compareLeaves(attributed, balance);
+  const what = [
+    ...(recorded.some((r) => r.source === 'stock') ? ['inventario'] : []),
+    ...(recorded.some((r) => r.source === 'portfolio') ? ['cartera'] : []),
+  ].join(' y ');
+  const shown = leaves.slice(0, 5).map(leafText);
+  if (leaves.length > shown.length) shown.push(`y ${leaves.length - shown.length} cuentas más`);
+  const card = add(DOUBLE_COUNT, `Ya registraste ${what} con asiento: el balance completo los contaría dos veces`, [
+    {
+      value: OPENING_VALUES.discount,
+      label: 'Descontar lo ya registrado',
+      description: `Recomendada. Cada cuenta carga lo que trae el archivo menos lo ya registrado${shown.length > 0 ? `. ${shown.join('; ')}` : ''}.`,
+    },
+    { value: OPENING_VALUES.load_anyway, label: 'Cargar igual', description: 'Entiendo que inventario y cartera quedarán dos veces.' },
+  ], {
+    accounts: attributed.map((a) => a.code),
+    count: attributed.length,
+    leaves: leaves.slice(0, 50).map((l) => ({ code: l.code, file: l.file.toFixed(2), recorded: l.recorded.toFixed(2), loads: l.loads.toFixed(2), from: l.from })),
+  });
+  const chosen = chosenIn(card, decisions[DOUBLE_COUNT]) ? decisions[DOUBLE_COUNT] : null;
+  if (chosen === OPENING_VALUES.load_anyway) return { rows, lines: [], absent: [], waiting: false };
+
+  for (const account of attributed) {
+    if (account.how !== 'asks' && account.how !== 'chosen' && account.how !== 'absent') continue;
+    const options = [
+      ...account.options.map((code) => ({ value: code, label: [code, accounts.get(code)?.name].filter(Boolean).join(' ') })),
+      { value: NOT_IN_FILE, label: 'No está en el archivo' },
+    ];
+    add(DOUBLE_COUNT, `¿En qué subcuenta del archivo está esto? · ${account.code} ${account.name} ${formatAmount(account.net.abs())}`, options, {
+      account_code: account.code,
+      amount: account.net.toFixed(2),
+      subtree_options: options.map(({ value, label }) => ({ key: value, label })),
+    }, doubleCountColumn(account.code));
+  }
+  if (chosen === null) return { rows, lines: [], absent: [], waiting: false };
+
+  const contrary = leaves.filter((l) => l.contrary);
+  if (contrary.length > 0) {
+    const said = contrary.slice(0, 5).map((l) => `${l.code} carga ${formatAmount(l.loads.abs())} al ${SIDE_LABEL[l.loads.isNegative() ? 'credit' : 'debit']}`);
+    add(DOUBLE_COUNT, `Ya registraste más de lo que trae el balance: ${said.join(', ')}${contrary.length > said.length ? ` y ${contrary.length - said.length} más` : ''}`, [
+      { value: OPENING_VALUES.sides_ok(contrary.map((l) => `${l.code}:${l.loads.toFixed(2)}`)), label: 'Los lados están bien', description: 'Cada cuenta queda con el saldo que dice tu archivo.' },
+    ], { accounts: contrary.slice(0, 50).map((l) => l.code), count: contrary.length }, SIDES_COLUMN);
+  }
+
+  const taken = discountRecorded(balance, attributed, recorded, partyKey);
+  const lines: OpeningLine[] = taken.lines.map((l) => ({
+    row_id: null,
+    account_code: l.code,
+    account_id: accounts.get(l.code)?.id ?? null,
+    description: 'Ya registrado',
+    debit: l.net.isPositive() ? l.net : ZERO,
+    credit: l.net.isNegative() ? l.net.neg() : ZERO,
+    third_party_tax_id: l.third_party_tax_id,
+    third_party_name: l.third_party_name,
+  }));
+  // The file says zero: what is recorded comes out with a line of its own.
+  for (const { code, recorded: already, file } of leaves) {
+    const head = file.isZero() && !rows.some((p) => p.code === code) ? empty.find((p) => p.code === code) : undefined;
+    if (head) skip(head, 'already_recorded', `El archivo trae 0 y ya hay ${signed(already)} registrados: se descuentan para que la cuenta quede en 0.`);
+  }
+  const kept: Parsed[] = [];
+  const emptied: Parsed[] = [];
+  for (const { row, net } of taken.rows) {
+    const p = row.parsed;
+    if (net.eq(p.net)) kept.push(p);
+    else if (net.isZero() && !p.outcome.issues.some((i) => i.severity === 'error')) emptied.push(p);
+    else {
+      p.outcome.issues.push(issue(undefined, 'already_recorded', `El archivo trae ${signed(p.net)} y ya hay ${signed(p.net.minus(net))} registrados: se carga ${signed(net)}.`, 'warning'));
+      p.net = net;
+      kept.push(p);
+    }
+  }
+  // Lines of its own with no row left to carry them: one stays, at zero.
+  if (kept.length === 0 && lines.length > 0 && emptied.length > 0) {
+    const head = emptied.shift() as Parsed;
+    head.net = ZERO;
+    kept.push(head);
+  }
+  for (const p of emptied) skip(p, 'already_recorded', `Ya está registrado (${signed(p.net)}): no se vuelve a cargar.`);
+  return { rows: kept, lines, absent: attributed.filter((a) => a.how === 'absent'), waiting: attributed.some((a) => a.how === 'asks') };
+}
+
+/** «Al no descontar 1435 (120.000.000, que no está en el archivo) el balance queda descuadrado por…». */
+function absentText(absent: readonly RecordedAccount[], amount: Decimal): string {
+  const portfolio = absent.filter((a) => !a.sources.has('stock'));
+  const stock = absent.filter((a) => a.sources.has('stock'));
+  return [
+    ...portfolio.map((a) => `${a.code} no está en tu archivo: ya tiene $${formatAmount(a.net.abs())} de la cartera`),
+    `Al no descontar ${(stock.length > 0 ? stock : portfolio).map((a) => `${a.code} (${formatAmount(a.net.abs())}, que no está en el archivo)`).join(' ni ')} el balance queda descuadrado por ${formatAmount(amount)}`,
+  ].join('. ');
+}
+
+// ── Cents ───────────────────────────────────────────────────────────────────
+
+/** Vendix keeps two decimals. It is said only when rounding moves the difference of the balance. */
+function roundingNotice(rows: readonly Parsed[], columns: Columns, accounts: OpeningPlanInput['accounts'], notices: ImportRowIssue[]): void {
+  let rounded = 0;
+  let moved = ZERO;
+  for (const p of rows) {
+    const cut = columns.use === 'debit_credit'
+      ? (p.cut.debit ?? ZERO).minus(p.cut.credit ?? ZERO)
+      : p.cut[columns.use] ?? ZERO;
+    const touched = columns.use === 'debit_credit' ? p.cut.debit || p.cut.credit : p.cut[columns.use];
+    if (!touched) continue;
+    rounded += 1;
+    if (columns.use === 'debit_credit') moved = moved.plus(cut);
+    else {
+      const figure = (columns.use === 'previous' ? p.previous : p.final) ?? ZERO;
+      // The side the figure was read on; one that rounds to zero goes to its own.
+      const flips = figure.isZero() ? natureOf(p, accounts) === 'credit' : figure.isNegative() !== p.net.isNegative();
+      moved = moved.plus(flips ? cut.neg() : cut);
+    }
+  }
+  if (moved.isZero()) return;
+  notices.push(issue(undefined, 'amounts_rounded', `Redondeamos a dos decimales ${rounded === 1 ? '1 saldo' : `${rounded} saldos`} de tu archivo: eso mueve la diferencia del balance en $${moved.abs().toFixed().replace('.', ',')}`, 'warning'));
+}
+
+/** §6.4: the key does not reach an account that takes entries. Never the suspense account. */
+export const mappingError = (label: string, configured_code: string | null): string =>
+  `La cuenta de ${label} apunta a ${configured_code ?? 'ninguna cuenta'}, que no acepta movimiento: elige una subcuenta en Contabilidad → Mapeo de cuentas`;
+
 // ── Balance (D16) ───────────────────────────────────────────────────────────
 
 export const PLUG_DESCRIPTION = 'Cuadre de apertura';
 
 /** Exact, no tolerance. Adds the line the person confirmed. */
-function plug(lines: OpeningLine[], input: OpeningPlanInput, add: AddCard, table_errors: string[]): void {
+function plug(lines: OpeningLine[], input: OpeningPlanInput, absent: readonly RecordedAccount[], add: AddCard, table_errors: string[]): void {
   const { debits, credits } = totals(lines);
   const difference = debits.minus(credits);
   if (difference.isZero()) return;
   const side: Side = difference.isNegative() ? 'debit' : 'credit';
   const amount = difference.abs();
-  const said = `El balance no cuadra: le faltan $${formatAmount(amount)} al ${SIDE_LABEL[side]}`;
-  const { account, configured_code } = input.equity;
+  const said = absent.length > 0
+    ? absentText(absent, amount)
+    : `El balance no cuadra: le faltan $${formatAmount(amount)} al ${SIDE_LABEL[side]}`;
+  const { account } = input.equity;
   if (!account) {
     table_errors.push(said);
-    table_errors.push(`La cuenta de Apertura: patrimonio apunta a ${configured_code ?? 'ninguna cuenta'}, que no acepta movimiento: elige una subcuenta en Contabilidad → Mapeo de cuentas`);
     return;
   }
   const others = [...input.accounts.values()]

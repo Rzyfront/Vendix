@@ -37,8 +37,8 @@ const PERM_AR_PAYMENT = 'store:accounts_receivable:payment';
 const PERM_AP_READ = 'store:accounts_payable:read';
 const PERM_AP_PAYMENT = 'store:accounts_payable:payment';
 
-const AR_STATUSES = ['open', 'partial', 'overdue', 'paid', 'written_off'] as const;
-const PAYABLE_FINAL = ['paid', 'written_off'] as const;
+const AR_STATUSES = ['open', 'partial', 'overdue', 'paid', 'written_off', 'cancelled'] as const;
+const PAYABLE_FINAL = ['paid', 'written_off', 'cancelled'] as const;
 
 const guard =
   (
@@ -248,7 +248,7 @@ export function createReceivablesPayablesTools(
             type: 'string',
             enum: [...AR_STATUSES],
             description:
-              'Estado: open (abierta), partial (abonada), overdue (vencida), paid (pagada) o written_off (castigada).',
+              'Estado: open (abierta), partial (abonada), overdue (vencida), paid (pagada), written_off (castigada) o cancelled (cancelada).',
           },
           customer_id: { type: 'number', description: 'Número del cliente.' },
           search: { type: 'string', description: 'Nombre, documento o número de cuenta a buscar.' },
@@ -520,7 +520,7 @@ export function createReceivablesPayablesTools(
             type: 'string',
             enum: [...AR_STATUSES],
             description:
-              'Estado: open (abierta), partial (abonada), overdue (vencida), paid (pagada) o written_off (castigada).',
+              'Estado: open (abierta), partial (abonada), overdue (vencida), paid (pagada), written_off (castigada) o cancelled (cancelada).',
           },
           supplier_id: { type: 'number', description: 'Número del proveedor.' },
           search: { type: 'string', description: 'Nombre, documento o número de cuenta a buscar.' },

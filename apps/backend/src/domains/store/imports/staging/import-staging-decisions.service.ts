@@ -13,7 +13,7 @@ import {
   type ImportRunStatus,
   type NeedsInputReason,
 } from '../contracts/imports-contract';
-import type { StagingRunRecord } from './staging.types';
+import { importDecisionKey, type StagingRunRecord } from './staging.types';
 
 /** A decision card the staging writes (§14.5). Ids, keys and counts only. */
 export interface StagingDecisionDraft {
@@ -71,6 +71,9 @@ export function decisionColumn(suggested: unknown): string | null {
   return null;
 }
 
+/** D17: one card for the whole run (`table_id = null`), read by the stock, the portfolio and the entries. */
+export const IMPORT_SUBLEDGERS_KIND = 'opening_includes_subledgers' satisfies ImportDecisionKind;
+
 /** Kinds whose card asks to type CARGAR (§14.5 «Confirmación escrita»). */
 const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, readonly string[]>>> = {
   opening_double_count: ['load_anyway'],
@@ -123,12 +126,17 @@ export class ImportStagingDecisionsService {
     })) as StagingDecisionRecord[];
   }
 
-  /** `{ kind: chosen value }` of the resolved cards of a table (validation scope). */
+  /**
+   * `{ kind: chosen value }` of the resolved cards of a table (validation
+   * scope) and of the ones of the whole run (D17), like the load reads them
+   * (`ImportApplyRepository.tableDecisions`): the own one wins.
+   */
   async resolvedOf(runId: number, tableId: bigint): Promise<Partial<Record<ImportDecisionKind, string>>> {
     const out: Partial<Record<ImportDecisionKind, string>> = {};
-    for (const d of await this.list(runId, tableId)) {
+    const whole = await this.find(runId, null, IMPORT_SUBLEDGERS_KIND);
+    for (const d of [...(whole ? [whole] : []), ...(await this.list(runId, tableId))]) {
       const value = valueOf(d.chosen);
-      if (d.status === 'resolved' && value) out[d.kind as ImportDecisionKind] = value;
+      if (d.status === 'resolved' && value) out[importDecisionKey(d.kind, decisionColumn(d.suggested)) as ImportDecisionKind] = value;
     }
     return out;
   }

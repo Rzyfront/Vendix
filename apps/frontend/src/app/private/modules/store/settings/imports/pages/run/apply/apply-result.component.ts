@@ -280,6 +280,21 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
           </section>
         }
 
+        @if (reconciliation(); as line) {
+          <p
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm text-text-primary"
+            data-testid="inventory-reconciliation"
+          >
+            <app-icon [name]="line.icon" [size]="16" [class]="'mt-0.5 shrink-0 ' + line.css" aria-hidden="true" />
+            <span class="min-w-0">
+              {{ line.text }}
+              @if (line.hint) {
+                <span class="mt-1 block text-text-secondary">{{ line.hint }}</span>
+              }
+            </span>
+          </p>
+        }
+
         @if (run.tally; as tally) {
           <app-import-outcome-rows [publicId]="run.public_id" [outcomes]="tally.total.outcomes" />
         }
@@ -687,6 +702,22 @@ export class ApplyResultComponent {
       more: products.length > 0 ? Math.max(0, missing - products.length) : 0,
     };
   });
+  /** Inventory against its account after loading the opening balances (§6.4). */
+  readonly reconciliation = computed(() => {
+    const found = this.view()?.inventory_reconciliation;
+    if (!found || this.kind() === 'saved') return null;
+    return {
+      icon: found.matches ? 'check-circle' : 'alert-triangle',
+      css: found.matches ? 'text-success' : 'text-warning',
+      text: this.copy.inventoryReconciliation(
+        this.currency.format(found.inventory),
+        found.account_code,
+        this.currency.format(found.balance),
+      ),
+      hint: found.matches ? null : found.opening_missing ? this.copy.inventoryOpeningMissing : this.copy.inventoryUnreconciled,
+    };
+  });
+
   private readonly entriesPending = computed(() => (this.view()?.stock_entry?.in_process ?? 0) > 0);
 
   // ─── Actions ──────────────────────────────────────────────────────────────

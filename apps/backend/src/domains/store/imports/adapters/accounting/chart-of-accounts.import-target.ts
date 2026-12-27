@@ -37,6 +37,7 @@ import {
   type ImportRunEffect,
   type ImportRunItem,
   type ImportStagingRow,
+  type ImportTableNotice,
   type LaterActivity,
   type MovementKind,
   type RelationSpec,
@@ -51,6 +52,7 @@ import type {
   RevertCtx,
   RowGroup,
 } from '../../contracts/import-target-handler.types';
+import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import type { ImportApplyHandlerHooks, ImportApplyRowItem, ImportApplyRowResult } from '../../apply/import-apply.types';
 import type { ImportTargetCard, ImportValidationPass } from '../../staging/staging.types';
 import {
@@ -2037,7 +2039,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
     private readonly accounts: Pick<ChartOfAccountsService, 'importAccountsForEntity'>,
     private readonly fiscalScope: Pick<
       FiscalScopeService,
-      'findFiscalAccountingEntityId' | 'resolveAccountingEntityForFiscal'
+      'findFiscalAccountingEntityId' | 'resolveAccountingEntityForFiscal' | 'getFiscalScope'
     >,
     private readonly mappings: Pick<AccountMappingService, 'getMappings'>,
     private readonly seeder: Pick<DefaultChartOfAccountsSeederService, 'seed'>,
@@ -2051,6 +2053,26 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler, ImportA
   /** D13: accounting is always high impact. */
   impact(): 'high' {
     return 'high';
+  }
+
+  // ── Plan of the organization (§5.5) ────────────────────────────────────────
+
+  /** With one plan for every store, writing it asks for the pair of the organization too. */
+  loadPermissions({ organization_id }: { organization_id: number }): Promise<string[]> {
+    return sharedLoadPermissions(this.prisma.withoutScope() as unknown as Db, this.fiscalScope, this.key, organization_id);
+  }
+
+  revertPermissions(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+    return sharedRevertPermissions(db, this.key, run, undoing);
+  }
+
+  revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+    return sharedRevertNotices(db, run, undoing);
+  }
+
+  /** «Esta contabilidad es de la organización: afecta a 4 tiendas». */
+  async tableNotices(): Promise<ImportTableNotice[]> {
+    return sharedBooksNotice(await storesSharingBooks(this.prisma.withoutScope() as unknown as Db, this.fiscalScope, Number(RequestContextService.getOrganizationId())));
   }
 
   // ── Plan loading ───────────────────────────────────────────────────────────

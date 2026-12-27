@@ -71,6 +71,8 @@ import type { ImportShownStock } from '../match/import-existing-choice';
 import type { ImportExistingVerdict } from '../match/import-existing.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY, isStagingTableReplaced } from '../staging/staging.types';
+import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
+import { discountedByOpening } from './accounting/opening-discount';
 import type { ImportRunStockPreview, RunStockCatalog, RunStockOwner } from './import-run-stock.preview';
 
 /**
@@ -161,12 +163,18 @@ const OUTBOUND_ONLY_TYPES: ReadonlySet<string> = new Set([
  * «Sí: cargar stock y cartera sin asiento» → the stock is written with no
  * entry and its `accounting_entry` effect stays `skipped_by_decision`.
  */
-// u3-12 (owner of the D17 card) must store exactly this `value`, importing
-// this constant: `imports-contract.ts` only declares the `kind`.
 export const INVENTORY_NO_ENTRY_DECISION = {
   kind: 'opening_includes_subledgers',
   value: 'yes',
 } as const;
+
+const STOCK_DISCOUNTED_NOTICE =
+  'Tus saldos iniciales se cargaron descontando este inventario: si lo deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
+/** An opening balance appeared after the review and D17 has no answer. */
+export const INVENTORY_OPENING_UNANSWERED = 'opening_unanswered';
+const OPENING_UNANSWERED_MESSAGE =
+  'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario: vuelve a intentar esta fila y responde la pregunta';
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCard'>;
 
 /**
  * Preview card of a governed store (§5.3.2 «Vista previa»): `request` asks
@@ -624,6 +632,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     private readonly reversal: ImportEntryReversalAdapter = new ImportEntryReversalAdapter(),
     /** What the Products tables of the run will create; without it nothing is new. */
     private readonly created?: Pick<ImportRunStockPreview, 'read'>,
+    /** The opening balances, once registered: whether D17 has to be asked. */
+    private readonly opening: () => AsksSubledgers | null = () => null,
   ) {}
 
   /** D13: stock is always high impact. */
@@ -2027,6 +2037,13 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const seen = await this.seenInLoad(tx, { id: toId(run.id), store_id: storeId }, catalog);
     const governedStore = await this.storeIsGoverned();
     let savepoints = 0;
+    // A balance posted after the review: the person has not said yet whether it includes this stock.
+    let asks: boolean | null = null;
+    const unanswered = async (tableId: string): Promise<boolean> => {
+      if (decided(INVENTORY_NO_ENTRY_DECISION.kind, tableId) !== null) return false;
+      asks ??= !!(await this.opening()?.subledgersCard({ store_id: storeId, organization_id: organizationId }, toId(run.id)));
+      return asks;
+    };
 
     for (const { row, parsed, issues } of parsedRows) {
       const rowId = BigInt(row.id);
@@ -2069,6 +2086,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       if (!parsed) {
         const first = issues.find((i) => i.severity === 'error');
         fail(first?.code ?? 'invalid', first?.message ?? 'Fila inválida', first?.field);
+        continue;
+      }
+      if (movement === 'initial_stock' && (await unanswered(tableId))) {
+        fail(INVENTORY_OPENING_UNANSWERED, OPENING_UNANSWERED_MESSAGE);
         continue;
       }
       const place = await this.resolvePlace(tx, catalog, parsed, decided('location', tableId));
@@ -2664,6 +2685,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       await this.costRule(probe, probed, costEffects, ctx),
     );
     return { probed, effects, signals };
+  }
+
+  /** The balance that loaded later already took this stock out of itself (§6.4). */
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+    return (await discountedByOpening(db, run, undoing)) ? [STOCK_DISCOUNTED_NOTICE] : [];
   }
 
   /**

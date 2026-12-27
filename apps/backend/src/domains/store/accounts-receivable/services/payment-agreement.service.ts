@@ -105,6 +105,14 @@ export class PaymentAgreementService {
 
     // Create in transaction
     const result = await this.prisma.$transaction(async (tx) => {
+      // La toca para turnarse con quien la cancele al mismo tiempo (deshacer una importación).
+      const { count } = await tx.accounts_receivable.updateMany({
+        where: { id: ar_id, store_id: ar.store_id, status: { in: ['open', 'partial', 'overdue'] } },
+        data: { updated_at: new Date() },
+      });
+      if (count === 0) {
+        throw new BadRequestException('La cuenta cambió mientras creabas el acuerdo: vuelve a abrirla');
+      }
       const agreement = await tx.payment_agreements.create({
         data: {
           accounts_receivable_id: ar_id,

@@ -99,6 +99,7 @@ private carteraService = inject(CarteraService);
         { value: 'overdue', label: 'Vencida' },
         { value: 'paid', label: 'Pagada' },
         { value: 'written_off', label: 'Castigada' },
+        { value: 'cancelled', label: 'Cancelada' },
       ]},
     {
       key: 'priority',
@@ -180,7 +181,8 @@ private carteraService = inject(CarteraService);
           partial: 'warn',
           overdue: 'danger',
           paid: 'success',
-          written_off: 'default'}},
+          written_off: 'default',
+          cancelled: 'default'}},
       transform: (val: string) => this.getStatusLabel(val)},
   ];
 
@@ -197,7 +199,8 @@ private carteraService = inject(CarteraService);
         partial: 'warn',
         overdue: 'danger',
         paid: 'success',
-        written_off: 'default'}},
+        written_off: 'default',
+        cancelled: 'default'}},
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
       {
@@ -230,14 +233,14 @@ private carteraService = inject(CarteraService);
       variant: 'primary',
       action: (row: AccountPayable) => this.openPaymentModal(row),
       show: (row: AccountPayable) =>
-        row.status !== 'paid' && row.status !== 'written_off'},
+        row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled'},
     {
       label: 'Castigar',
       icon: 'x-circle',
       variant: 'danger',
       action: (row: AccountPayable) => this.confirmWriteOff(row),
       show: (row: AccountPayable) =>
-        row.status !== 'paid' && row.status !== 'written_off'},
+        row.status !== 'paid' && row.status !== 'written_off' && row.status !== 'cancelled'},
   ];
 
   ngOnInit(): void {
@@ -375,7 +378,8 @@ loadPayables(): void {
       partial: 'Parcial',
       overdue: 'Vencida',
       paid: 'Pagada',
-      written_off: 'Castigada'};
+      written_off: 'Castigada',
+      cancelled: 'Cancelada'};
     return labels[status] || status;
   }
 

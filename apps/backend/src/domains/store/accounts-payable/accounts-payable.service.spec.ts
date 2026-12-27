@@ -173,10 +173,61 @@ describe('AccountsPayableService — castigo con el saldo vigente (QUI-1382)', (
     expect(tx.accounts_payable.update.mock.calls[0][0].data.notes).toContain('Nota de ajuste NA1');
   });
 
-  it.each(['paid', 'written_off'])('si entretanto quedó «%s» no la castiga', async (status) => {
+  it('castigar una cancelada da 409 (u3-12)', async () => {
+    const { service, emit } = setup({ balance: 0, status: 'cancelled', notes: null });
+    await expect(service.writeOff(1, 5)).rejects.toMatchObject({ status: 409, message: expect.stringContaining('cuenta cancelada') });
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it.each(['paid', 'written_off', 'cancelled'])('si entretanto quedó «%s» no la castiga', async (status) => {
     const { service, tx, emit } = setup({ balance: 0, status, notes: null });
     await expect(service.writeOff(1, 5)).rejects.toThrow();
     expect(tx.accounts_payable.update).not.toHaveBeenCalled();
     expect(emit).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * u3-12 — una CxP que el Importador deshizo queda «Cancelada»: ni se paga ni se
+ * castiga. Y el documento puede traer su propia fecha.
+ */
+describe('AccountsPayableService — cuentas canceladas y fecha del documento (u3-12)', () => {
+  const cancelled = { id: 1, organization_id: 1, store_id: 70, status: 'cancelled', balance: 0 };
+
+  it('un pago sobre una cancelada se rechaza por su estado, sin abrir transacción ni avisar a contabilidad', async () => {
+    const emit = jest.fn();
+    const $transaction = jest.fn();
+    const service = new AccountsPayableService(
+      { accounts_payable: { findFirst: jest.fn().mockResolvedValue(cancelled) }, $transaction } as any,
+      { emit } as any,
+    );
+    await expect(service.registerPayment(1, { amount: 10 } as any, 5)).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('cuenta cancelada'),
+    });
+    expect($transaction).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  const data = { supplier_id: 3, source_type: 'x', original_amount: 100, organization_id: 1, store_id: 70 };
+
+  it('`createFromEvent` sin fecha ni transacción escribe como siempre, con la fecha de hoy', async () => {
+    const create = jest.fn().mockResolvedValue({ id: 1 });
+    await new AccountsPayableService({ accounts_payable: { create } } as any, { emit: jest.fn() } as any).createFromEvent(data);
+    const written = create.mock.calls[0][0].data;
+    expect(Math.abs(written.issue_date.getTime() - Date.now())).toBeLessThan(5_000);
+    expect(written).toMatchObject({ original_amount: 100, balance: 100, paid_amount: 0, status: 'open' });
+  });
+
+  it('con fecha y transacción usa las dos', async () => {
+    const own = jest.fn();
+    const create = jest.fn().mockResolvedValue({ id: 1 });
+    const issue_date = new Date('2026-10-01');
+    await new AccountsPayableService({ accounts_payable: { create: own } } as any, { emit: jest.fn() } as any).createFromEvent(
+      { ...data, issue_date },
+      { accounts_payable: { create } } as any,
+    );
+    expect(own).not.toHaveBeenCalled();
+    expect(create.mock.calls[0][0].data.issue_date).toBe(issue_date);
   });
 });

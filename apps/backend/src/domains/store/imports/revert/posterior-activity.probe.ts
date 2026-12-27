@@ -2030,8 +2030,8 @@ export class PosteriorActivityProbe {
   }
 
   /**
-   * CxP de apertura: `paid_amount > 0`, `ap_payments` or
-   * `ap_payment_schedules` → `payment_registered`; `written_off`,
+   * CxP de apertura: `paid_amount > 0`, `ap_payments` or an
+   * `ap_payment_schedules` nobody cancelled → `payment_registered`; `written_off`,
    * `ap_reception_links` or `received_document_links` → `used_downstream`.
    */
   async payablesOpening(items: readonly ImportRunItem[]): Promise<Found[]> {
@@ -2050,7 +2050,7 @@ export class PosteriorActivityProbe {
       importScopedSql`
         SELECT a."id", a."paid_amount" > 0 AS paid, a."status" = 'written_off' AS written_off,
           (SELECT p."id" FROM "ap_payments" p WHERE p."accounts_payable_id" = a."id" ORDER BY p."id" LIMIT 1) AS payment_id,
-          (SELECT s."id" FROM "ap_payment_schedules" s WHERE s."accounts_payable_id" = a."id" ORDER BY s."id" LIMIT 1) AS schedule_id,
+          (SELECT s."id" FROM "ap_payment_schedules" s WHERE s."accounts_payable_id" = a."id" AND s."status" <> 'cancelled' ORDER BY s."id" LIMIT 1) AS schedule_id,
           (SELECT r."id" FROM "ap_reception_links" r WHERE r."accounts_payable_id" = a."id" ORDER BY r."id" LIMIT 1) AS reception_id,
           (SELECT l."id" FROM "received_document_links" l WHERE l."accounts_payable_id" = a."id" ORDER BY l."id" LIMIT 1) AS document_link_id
         FROM "accounts_payable" a

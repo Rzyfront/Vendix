@@ -43,6 +43,7 @@ import {
 import { IMPORT_MATCHED_OTHER_STORE } from '../match/import-existing.types';
 import { hasFileRepeats, type ImportFileRepeatHooks } from '../match/import-file-repeats';
 import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm-segment-members.import-target';
+import type { OpeningBalancesImportTarget } from '../adapters/accounting/opening-balances.import-target';
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
@@ -58,7 +59,9 @@ import {
 } from '../extract/document/document-extraction.validator';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import {
+  IMPORT_SUBLEDGERS_KIND,
   ImportStagingDecisionsService,
+  decisionColumn,
 } from './import-staging-decisions.service';
 import {
   IMPORT_LOOKUPS,
@@ -89,6 +92,7 @@ import {
   type FieldReading,
 } from './staging-layout';
 import {
+  importDecisionKey,
   isTargetNotice,
   STAGING_IGNORED_TABLE_STATUSES,
   isStagingTableReplaced,
@@ -194,6 +198,16 @@ const SEGMENT_TARGET = 'crm_segment_members';
 const ORG_STOCK_TARGET = 'org_inventory_adjustments';
 /** What the historical entries look at in the other tables of the run (§6.5). */
 const ENTRIES_DEPEND_ON: readonly (string | null)[] = ['chart_of_accounts', OPENING_TARGET, STOCK_TARGET, ORG_STOCK_TARGET, 'products'];
+
+/** Opening receivables and payables (u3-12), and what each one looks at in the other tables of the run. */
+const PORTFOLIO_DEPENDS_ON: Readonly<Record<string, readonly string[]>> = {
+  receivables_opening: ['chart_of_accounts', OPENING_TARGET, 'customers'],
+  payables_opening: ['chart_of_accounts', OPENING_TARGET, 'suppliers'],
+};
+const PORTFOLIO_TARGETS = Object.keys(PORTFOLIO_DEPENDS_ON);
+
+/** The opening balance target says whether the run has to ask D17 (§6.4). */
+type AsksSubledgers = Pick<OpeningBalancesImportTarget, 'subledgersCard'>;
 
 /** The segments target says which ones a table has to choose from. */
 type AsksSegment = Pick<CrmSegmentMembersImportTarget, 'segmentOptions'>;
@@ -430,7 +444,7 @@ export class ImportStagingValidationService {
     await this.syncFileRepeats(run, ctx.table);
     await this.syncLocationCard(ctx);
     await this.syncCounts(ctx);
-    if (['products', 'customers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+    if (['products', 'customers', 'suppliers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
     if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
   }
 
@@ -518,27 +532,74 @@ export class ImportStagingValidationService {
    * Stock sheets of the run after `table` changed or left the load (§18.4.2):
    * they only load the stock of what the run creates, whichever sheet comes
    * first, and never twice for one product. A stock sheet only decides about
-   * the ones after it. `null`: a whole file left the run.
+   * the ones after it. `null`: a whole file left the run. `answered`: the
+   * person answered D17, which every stock and portfolio sheet reads.
    */
   async revalidateStockSheets(
     run: StagingRunRecord,
     table: Pick<StagingTableRecord, 'id' | 'target_key' | 'movement'> | null,
     checkpoint?: () => Promise<void>,
+    { answered = false } = {},
   ): Promise<void> {
+    const asked = (await this.syncSubledgersCard(run)) || answered;
+    // With another answer, no sheet keeps what it said before.
+    const from = asked ? null : table;
     const sheets = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, target_key: STOCK_TARGET, movement: INITIAL_STOCK },
       omit: { row_ledger: true },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
     for (const sheet of sheets) {
-      if (table && (sheet.id === table.id || (isInitialStockSheet(table) && sheet.id < table.id))) continue;
+      if (from && (sheet.id === from.id || (isInitialStockSheet(from) && sheet.id < from.id))) continue;
       if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
       await this.validateTable(run, sheet.id, checkpoint);
     }
-    await this.revalidateOpeningBalances(run, table, checkpoint);
-    await this.revalidateSegmentSheets(run, table, checkpoint);
-    if (!table || ENTRIES_DEPEND_ON.includes(table.target_key)) await this.revalidateEntries(run, checkpoint);
-    else if (table.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, table.id);
+    if (!answered) await this.revalidateOpeningBalances(run, table, checkpoint);
+    await this.revalidateSheets(run, checkpoint, (sheet) => {
+      if (sheet.target_key === ORG_STOCK_TARGET) return asked && sheet.movement === INITIAL_STOCK;
+      if (from && sheet.id === from.id) return false;
+      return !from || (PORTFOLIO_DEPENDS_ON[sheet.target_key ?? ''] ?? []).includes(from.target_key ?? '');
+    }, [ORG_STOCK_TARGET, ...PORTFOLIO_TARGETS]);
+    if (!answered) await this.revalidateSegmentSheets(run, table, checkpoint);
+    if (!from || ENTRIES_DEPEND_ON.includes(from.target_key)) await this.revalidateEntries(run, checkpoint);
+    else if (from.target_key === ENTRIES_TARGET) await this.revalidateEntries(run, checkpoint, from.id);
+  }
+
+  /** Validates again the sheets of `targets` that `depends` picks. */
+  private async revalidateSheets(
+    run: StagingRunRecord,
+    checkpoint: (() => Promise<void>) | undefined,
+    depends: (sheet: StagingTableRecord) => boolean,
+    targets: readonly string[],
+  ): Promise<void> {
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: { in: [...targets] } },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status) || !depends(sheet)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
+  }
+
+  /**
+   * Card D17 (§6.4): «¿Tus saldos contables ya incluyen el inventario y la
+   * cartera?», once for the whole run. Opened, refreshed or withdrawn when a
+   * table changes. Returns whether the answer in force is another one.
+   */
+  private async syncSubledgersCard(run: StagingRunRecord): Promise<boolean> {
+    const target = this.registry.get(OPENING_TARGET) as unknown as Partial<AsksSubledgers> | undefined;
+    if (!target?.subledgersCard) return false;
+    const before = await this.decisions.find(run.id, null, IMPORT_SUBLEDGERS_KIND);
+    const answer = before ? this.decisions.toView(before).chosen : null;
+    const card = await target.subledgersCard({ store_id: run.store_id, organization_id: run.organization_id }, run.id);
+    if (!card) {
+      if (before) await this.decisions.obsolete(run.id, null, IMPORT_SUBLEDGERS_KIND);
+      return !!answer;
+    }
+    const saved = await this.decisions.ensure(run, { kind: IMPORT_SUBLEDGERS_KIND, table_id: null, impact: 'high', suggested_by: 'rule', ...card });
+    return (this.decisions.toView(saved).chosen ?? null) !== (answer ?? null);
   }
 
   /**
@@ -574,7 +635,8 @@ export class ImportStagingValidationService {
     checkpoint?: () => Promise<void>,
   ): Promise<void> {
     const own = table?.target_key === OPENING_TARGET;
-    if (table && !own && table.target_key !== 'chart_of_accounts') return;
+    // The portfolio: the balance says when it brings one without its documents.
+    if (table && !own && ![...PORTFOLIO_TARGETS, 'chart_of_accounts'].includes(table.target_key ?? '')) return;
     const sheets = (await this.prisma.import_tables.findMany({
       where: { run_id: run.id, target_key: OPENING_TARGET },
       omit: { row_ledger: true },
@@ -1648,16 +1710,22 @@ export class ImportStagingValidationService {
     if (!handler?.decisionCards) return;
     const cards = await handler.decisionCards(this.scopeOf(ctx));
     const reopened = new Set<string>();
-    for (const { kind, impact, options, message, details, subject } of cards) {
-      const saved = await this.decisions.ensure(run, { kind, table_id: table.id, impact, options, details: { ...details, message }, subject });
-      if (saved.status === 'open' && ctx.decisions[kind]) reopened.add(kind);
+    const answers = ctx.decisions as Partial<Record<string, string>>;
+    for (const { kind, impact, options, message, details, subject, column } of cards) {
+      const saved = await this.decisions.ensure(run, { kind, table_id: table.id, impact, options, details: { ...details, message }, subject, column });
+      const key = importDecisionKey(kind, column);
+      if (saved.status === 'open' && answers[key]) reopened.add(key);
     }
-    const open = new Set(cards.map((card) => card.kind));
-    for (const kind of handler.decisionKinds ?? []) {
-      if (!open.has(kind)) await this.decisions.obsolete(run.id, table.id, kind);
+    const open = new Set(cards.map((card) => importDecisionKey(card.kind, card.column)));
+    const own: readonly string[] = handler.decisionKinds ?? [];
+    for (const { kind, suggested } of await this.decisions.list(run.id, table.id)) {
+      const column = decisionColumn(suggested);
+      // A card about a column of the file is not the target's.
+      if (!own.includes(kind) || (column !== null && importDecisionKey(kind, column) === kind)) continue;
+      if (!open.has(importDecisionKey(kind, column))) await this.decisions.obsolete(run.id, table.id, kind as ImportDecisionKind, column);
     }
     if (reopened.size === 0) return;
-    ctx.decisions = Object.fromEntries(Object.entries(ctx.decisions).filter(([kind]) => !reopened.has(kind)));
+    ctx.decisions = Object.fromEntries(Object.entries(ctx.decisions).filter(([key]) => !reopened.has(key)));
     ctx.pass = new Map();
     await this.syncTargetCards(ctx);
   }

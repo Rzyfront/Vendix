@@ -9,8 +9,8 @@ import { IMPORT_TARGET_NOTICES } from '../staging/staging.types';
  * odd/tasks/importador-universal.md §5.5, §6.6): what an import posts or
  * undoes there changes the accounting of every store, so besides each
  * accounting permission of the store its pair `organization:accounting:*` is
- * asked for. The ONE rule of the targets that post entries (historical entries,
- * opening balances): the preview, the confirmation, the worker and the undo
+ * asked for. The ONE rule of the targets that write there (chart of accounts,
+ * historical entries, opening balances and portfolio): the preview, the confirmation, the worker and the undo
  * read it here. With books per store it asks for nothing.
  */
 
@@ -58,17 +58,22 @@ export const sharedBooksNotice = (stores: number | null): ImportTableNotice[] =>
   stores === null ? [] : [{ key: IMPORT_TARGET_NOTICES.organizationAccounting, params: { stores: stores.toLocaleString('es-CO'), message: sharedBooksText(stores) } }];
 
 /**
- * Whether any of these items posted in books of the organization. By the
- * entity of its entry, not by the scope of today: that is the one it moves.
+ * Whether any of these items is in books of the organization: its entry (the
+ * opening portfolio keeps the one of each document in its receipt; without
+ * entry, undoing it moves no books) or its account. By the entity of that
+ * record, not by the scope of today: that is the one the undo changes.
  */
 async function undoesSharedBooks(db: Db, run: { id: number; store_id: number }, item_ids: readonly number[]): Promise<boolean> {
   if (item_ids.length === 0) return false;
   const [found] = await importScopedQueryRaw<{ shared: boolean }[]>(
     db,
     importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_run_items" i
-        JOIN "accounting_entries" e ON e."id" = i."entity_id" AND e."organization_id" = i."organization_id"
-        JOIN "accounting_entities" n ON n."id" = e."accounting_entity_id"
-        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')} AND i."entity" IN ('journal_entries', 'opening_balances')
+        LEFT JOIN "accounting_entries" e ON e."organization_id" = i."organization_id" AND e."id" = CASE
+          WHEN i."entity" IN ('journal_entries', 'opening_balances') THEN i."entity_id"
+          WHEN i."entity" IN ('receivables_opening', 'payables_opening') THEN (i."receipt" ->> 'opening_entry_id')::int END
+        LEFT JOIN "chart_of_accounts" c ON i."entity" = 'chart_of_accounts' AND c."id" = i."entity_id" AND c."organization_id" = i."organization_id"
+        JOIN "accounting_entities" n ON n."id" = COALESCE(e."accounting_entity_id", c."accounting_entity_id")
+        WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')}
           AND i."id" = ANY(${item_ids.map(BigInt)}::bigint[]) AND n."store_id" IS NULL) AS shared`,
   );
   return !!found?.shared;

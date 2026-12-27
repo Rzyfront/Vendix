@@ -2,6 +2,7 @@ import { Injectable, OnModuleInit } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { ImportEntryReversalAdapter } from '../accounting/import-entry-reversal.adapter';
+import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunStockPreview } from './import-run-stock.preview';
 import { InventoryAdjustmentsImportTarget } from './inventory-adjustments.import-target';
@@ -30,6 +31,7 @@ export class InventoryAdjustmentsImportTargetsRegistrar implements OnModuleInit 
         this.adjustments,
         new ImportEntryReversalAdapter(),
         new ImportRunStockPreview(this.prisma, this.registry),
+        () => (this.registry.get('opening_balances') as unknown as OpeningBalancesImportTarget | undefined) ?? null,
       ),
     );
   }

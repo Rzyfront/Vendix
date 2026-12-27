@@ -7,10 +7,11 @@ import {
   AccountMappingService,
   mappingConceptLabel,
 } from '../../accounting/account-mappings/account-mapping.service';
+import { REPORT_ENTRY_STATUSES } from '../../accounting/reports/accounting-reports.service';
 import { PlanFeatureGateService } from '../../subscriptions/services/plan-feature-gate.service';
 import type { ExistingCountLine, InitialStockLine } from '../adapters/inventory-adjustments.import-target';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
-import type { ImportStockCountEntries, ImportStockEntryAccount, ImportStockEntryProduct, ImportStockEntryView } from '../contracts/imports-contract';
+import type { ImportInventoryReconciliationView, ImportStockCountEntries, ImportStockEntryAccount, ImportStockEntryProduct, ImportStockEntryView } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { INVENTORY_ADJUSTED_SOURCE_TYPE } from '../revert/posterior-activity.probe';
 import type { StagingRunRecord } from '../staging/staging.types';
@@ -289,6 +290,65 @@ export class ImportStockEntryCheck {
       ...(unclassified === null ? {} : { unclassified }),
       ...(countsView ? { counts: countsView } : {}),
     };
+  }
+
+  /**
+   * What the stock is worth against the balance of its account group, read as
+   * «Conciliación de inventario» does (last snapshot of each product and
+   * warehouse; posted and voided entries). `null` = nothing to compare, or it
+   * could not be read: the result is shown without it.
+   */
+  async reconciliation(run: Pick<StagingRunRecord, 'organization_id' | 'store_id' | 'public_id'>): Promise<ImportInventoryReconciliationView | null> {
+    const { organization_id, store_id } = run;
+    try {
+      const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id });
+      const code = (await this.accounts(run, [DEBIT_KEY])).of(DEBIT_KEY)?.code;
+      if (!code) return null;
+      const account_code = code.slice(0, 4);
+      // Books shared by several stores: each store sees its own part of both sides.
+      const shared = (await this.fiscalScope.getFiscalScope(organization_id)) === 'ORGANIZATION';
+      const ownStock = shared ? Prisma.sql`AND i."store_id" = ${store_id}` : Prisma.empty;
+      const ownEntries = shared ? Prisma.sql`AND e."store_id" = ${store_id}` : Prisma.empty;
+      const [found] = await importScopedQueryRaw<{ inventory: string; balance: string }[]>(
+        this.prisma.withoutScope() as never,
+        importScopedSql`
+          SELECT
+            (SELECT COALESCE(SUM(x."total_value"), 0) FROM (
+              SELECT DISTINCT ON (s."location_id", s."product_id", s."product_variant_id") s."total_value"
+              FROM "inventory_valuation_snapshots" s
+              JOIN "inventory_locations" i ON i."id" = s."location_id" ${ownStock}
+              WHERE ${tenantSql({ organization_id }, 's')} AND s."accounting_entity_id" = ${entity.id}
+              ORDER BY s."location_id", s."product_id", s."product_variant_id", s."snapshot_at" DESC, s."id" DESC
+            ) x)::numeric(20, 2)::text AS inventory,
+            (SELECT COALESCE(SUM(l."debit_amount" - l."credit_amount"), 0)
+              FROM "accounting_entries" e
+              JOIN "accounting_entry_lines" l ON l."entry_id" = e."id"
+              JOIN "chart_of_accounts" c ON c."id" = l."account_id"
+              WHERE ${tenantSql({ organization_id }, 'e')} AND e."accounting_entity_id" = ${entity.id} ${ownEntries}
+                AND e."status"::text = ANY(${[...REPORT_ENTRY_STATUSES]}::text[])
+                AND c."accounting_entity_id" = ${entity.id} AND c."code" LIKE ${`${account_code}%`}
+            )::numeric(20, 2)::text AS balance`,
+      );
+      const inventory = new Prisma.Decimal(found.inventory);
+      const balance = new Prisma.Decimal(found.balance);
+      if (inventory.isZero() && balance.isZero()) return null;
+      return { inventory: inventory.toFixed(2), account_code, balance: balance.toFixed(2), matches: inventory.equals(balance) };
+    } catch (error) {
+      this.logger.warn(`[ImportStockEntry] run=${run.public_id} inventory not compared: ${(error as Error)?.message}`);
+      return null;
+    }
+  }
+
+  /** Whether the run loaded stock with a cost and no entry, as D17 = «Sí» asks (§6.4). */
+  async leftWithoutEntry(run: Pick<StagingRunRecord, 'id' | 'store_id'>): Promise<boolean> {
+    const [found] = await importScopedQueryRaw<{ left_out: boolean }[]>(
+      this.prisma.withoutScope() as never,
+      importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_run_effects" f
+        WHERE f."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'f')}
+          AND f."kind" = 'accounting_entry' AND f."ref_table" = 'inventory_adjustments'
+          AND f."ref_status" = 'skipped_by_decision' AND f."amount" <> 0) AS left_out`,
+    );
+    return !!found?.left_out;
   }
 
   private countResult(found: EffectTotals, confirmed: ImportStockCountEntries | undefined, loading: boolean): ImportStockCountEntries {

@@ -10,18 +10,19 @@ import { VOID_ENTRIES, mayInBooks, organizationPairs, sharedLoadPermissions, sto
  * asientos en ella (odd/tasks/importador-universal.md §5.5, §6.6).
  */
 const ENTRIES = ['organization:accounting:journal_entries:create', 'organization:accounting:journal_entries:post'];
+const CHART = ['organization:accounting:chart_of_accounts:create', 'organization:accounting:chart_of_accounts:update'];
 const scopeOf = (scope: 'STORE' | 'ORGANIZATION') => ({ getFiscalScope: jest.fn(async () => scope) }) as never;
 const db = { stores: { count: jest.fn(async () => 4) } } as never;
 
 describe('contabilidad de la organización: una sola regla de permisos', () => {
   it('cada permiso contable de tienda pide su par, y todos existen en el seed', () => {
-    const { journal_entries, opening_balances } = IMPORT_TARGET_PERMISSIONS;
+    const { journal_entries, opening_balances, receivables_opening, payables_opening, chart_of_accounts } = IMPORT_TARGET_PERMISSIONS;
     const pairs = organizationPairs([
-      ...[journal_entries, opening_balances].flatMap((p) => [...Object.values(p.load).flat(), ...(p.revert ?? [])]),
+      ...[journal_entries, opening_balances, receivables_opening, payables_opening, chart_of_accounts].flatMap((p) => [...Object.values(p.load).flat(), ...(p.revert ?? [])]),
       CREATE_PERIOD,
       'store:imports:revert',
     ]);
-    expect([...pairs].sort()).toEqual([...ENTRIES, 'organization:accounting:journal_entries:void', 'organization:accounting:fiscal_periods:create'].sort());
+    expect([...pairs].sort()).toEqual([...ENTRIES, ...CHART, 'organization:accounting:journal_entries:void', 'organization:accounting:fiscal_periods:create'].sort());
     const seed = fs.readFileSync(path.resolve(__dirname, '../../../../../prisma/seeds/permissions-roles.seed.ts'), 'utf8');
     for (const name of pairs) expect(seed).toContain(`name: '${name}'`);
   });
@@ -36,10 +37,12 @@ describe('contabilidad de la organización: una sola regla de permisos', () => {
   });
 
   it('cargar asientos o saldos pide los pares solo cuando la contabilidad es de la organización', async () => {
-    for (const target of ['journal_entries', 'opening_balances'] as const) {
+    for (const target of ['journal_entries', 'opening_balances', 'receivables_opening', 'payables_opening'] as const) {
       expect((await sharedLoadPermissions(db, scopeOf('ORGANIZATION'), target, 1)).sort()).toEqual(ENTRIES);
       expect(await sharedLoadPermissions(db, scopeOf('STORE'), target, 1)).toEqual([]);
     }
+    expect((await sharedLoadPermissions(db, scopeOf('ORGANIZATION'), 'chart_of_accounts', 1)).sort()).toEqual(CHART);
+    expect(await sharedLoadPermissions(db, scopeOf('STORE'), 'chart_of_accounts', 1)).toEqual([]);
     expect([await storesSharingBooks(db, scopeOf('ORGANIZATION'), 1), await storesSharingBooks(db, scopeOf('STORE'), 1)]).toEqual([4, null]);
   });
 });

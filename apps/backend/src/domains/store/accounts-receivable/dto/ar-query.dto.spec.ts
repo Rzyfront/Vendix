@@ -55,6 +55,11 @@ describe('ArQueryDto — lista blanca de orden (FQ1 TQ1.5)', () => {
     }
   });
 
+  it('el filtro «Cancelada» pasa; un estado inventado → 400 (u3-12)', async () => {
+    await expect(validate({ status: 'cancelled' })).resolves.toMatchObject({ status: 'cancelled' });
+    await expect(validate({ status: 'anulada' })).rejects.toBeInstanceOf(BadRequestException);
+  });
+
   it('sin orden conserva los valores por defecto', async () => {
     await expect(validate({})).resolves.toMatchObject({
       sort_by: 'due_date',

@@ -252,6 +252,10 @@ export const IMPORT_APPLY_COPY = {
   entriesMissing: (n: number): string =>
     n === 1 ? 'Falta 1 asiento por registrar' : `Faltan ${importThousands(n)} asientos por registrar`,
   entriesMissingMore: (n: number): string => `y ${importThousands(n)} más`,
+  inventoryReconciliation: (inventory: string, account: string, balance: string): string =>
+    `Inventario valorizado ${inventory} · Saldo ${account} en contabilidad ${balance}`,
+  inventoryUnreconciled: 'No coinciden. Mira de dónde sale la diferencia en Contabilidad → Reportes → Conciliación Inventario',
+  inventoryOpeningMissing: 'Tus saldos iniciales no se cargaron y este inventario quedó en existencias, sin asiento en contabilidad. Corrígelos y vuelve a cargarlos',
   entriesUnclassified: (n: number): string =>
     n === 1
       ? '1 asiento quedó en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»'

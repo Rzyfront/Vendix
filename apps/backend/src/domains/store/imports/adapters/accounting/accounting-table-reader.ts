@@ -11,7 +11,8 @@ import { ImportTableError } from '../../apply/import-apply.types';
 import { importScopedQueryRaw, importScopedSql, tenantSql, type ImportScopedSql } from '../../common/import-tenant-sql';
 import type { ImportJobSnapshot } from '../../contracts/import-target-handler.types';
 import type { ImportStagingRow, ImportTargetKey } from '../../contracts/imports-contract';
-import { STAGING_IGNORED_TABLE_STATUSES } from '../../staging/staging.types';
+import { decisionColumn } from '../../staging/import-staging-decisions.service';
+import { STAGING_IGNORED_TABLE_STATUSES, importDecisionKey } from '../../staging/staging.types';
 import { chosenValue, type ChartOfAccountsImportTarget, type ComingAccount } from './chart-of-accounts.import-target';
 import type { OpeningAccount as PlanAccount, OpeningCutoffInput } from './opening-balances.plan';
 
@@ -35,6 +36,15 @@ export const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 export const isoDay = (date: Date): string => date.toISOString().slice(0, 10);
 export const query = <T>(db: Pick<Db, '$queryRaw'>, sql: ImportScopedSql): Promise<T[]> => importScopedQueryRaw<T[]>(db, sql);
+
+/**
+ * A stored document that is one of `wanted(digits)`, with or without its check
+ * digit. By equality: thousands of documents against thousands of people.
+ */
+export const storedDigitsWanted = (column: Prisma.Sql): Prisma.Sql => {
+  const digits = Prisma.sql`regexp_replace(COALESCE(${column}, ''), '\\D', '', 'g')`;
+  return Prisma.sql`(${digits} IN (SELECT w.digits FROM wanted w) OR left(${digits}, -1) IN (SELECT w.digits FROM wanted w))`;
+};
 
 /** Message of a refusal of a writer, as the person reads it. */
 export function refusal(error: unknown): ImportTableError | null {
@@ -129,12 +139,13 @@ export class AccountingTableReader {
     };
   }
 
-  async tableRows(db: Db, store_id: number, table_id: string): Promise<ImportStagingRow[]> {
+  /** `excluded`: only the rows the person left out, which may still tell something of the others. */
+  async tableRows(db: Db, store_id: number, table_id: string, { excluded = false } = {}): Promise<ImportStagingRow[]> {
     const found = await query<{ id: bigint; row_number: number; data: Record<string, unknown> | null; status: string; row_ref: string }>(
       db,
       importScopedSql`SELECT s."id", s."row_number", s."data", s."status", s."row_ref" FROM "import_staging_rows" s
         WHERE s."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 's')}
-          AND s."excluded" = false AND s."status" <> 'excluded'
+          AND (s."excluded" = false AND s."status" <> 'excluded') = ${!excluded}::boolean
         ORDER BY s."row_number", s."id"`,
     );
     return found.map((r) => ({
@@ -161,13 +172,13 @@ export class AccountingTableReader {
 
   /** Answers of a table, as the staging keeps them. */
   async answersOf(db: Db, store_id: number, run_id: number, table_id: string): Promise<Partial<Record<string, string>>> {
-    const found = await query<{ kind: string; chosen: unknown }>(
+    const found = await query<{ kind: string; chosen: unknown; suggested: unknown }>(
       db,
-      importScopedSql`SELECT d."kind", d."chosen" FROM "import_decisions" d
+      importScopedSql`SELECT d."kind", d."chosen", d."suggested" FROM "import_decisions" d
         WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')} AND d."status" = 'resolved'
         ORDER BY d."id"`,
     );
-    return Object.fromEntries(found.flatMap(({ kind, chosen }) => { const value = chosenValue(chosen); return value === null ? [] : [[kind, value]]; }));
+    return Object.fromEntries(found.flatMap(({ kind, chosen, suggested }) => { const value = chosenValue(chosen); return value === null ? [] : [[importDecisionKey(kind, decisionColumn(suggested)), value]]; }));
   }
 
   async planAccounts(db: Db, organization_id: number, entity_id: number | null): Promise<Map<string, PlanAccount>> {
@@ -287,12 +298,12 @@ export class AccountingTableReader {
           WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'u')} AND u."document_number" IS NOT NULL
             AND EXISTS (SELECT 1 FROM "store_users" su WHERE su."user_id" = u."id" AND su."store_id" = ${tenant.store_id})
             AND EXISTS (SELECT 1 FROM "user_roles" ur JOIN "roles" r ON r."id" = ur."role_id" WHERE ur."user_id" = u."id" AND r."name" = 'customer')
-            AND EXISTS (SELECT 1 FROM wanted w WHERE starts_with(regexp_replace(u."document_number", '\\D', '', 'g'), w.digits))
+            AND ${storedDigitsWanted(Prisma.sql`u."document_number"`)}
         UNION ALL
         SELECT s."id", 'supplier', s."tax_id" FROM "suppliers" s
           WHERE ${tenantSql({ organization_id: tenant.organization_id }, 's')} AND s."tax_id" IS NOT NULL
             AND (s."store_id" = ${tenant.store_id} OR s."store_id" IS NULL)
-            AND EXISTS (SELECT 1 FROM wanted w WHERE starts_with(regexp_replace(s."tax_id", '\\D', '', 'g'), w.digits))`,
+            AND ${storedDigitsWanted(Prisma.sql`s."tax_id"`)}`,
     );
     for (const { id, type, tax_id } of found) {
       const { digits } = splitStoredTaxId(tax_id);

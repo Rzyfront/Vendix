@@ -38,7 +38,7 @@ import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
-import { ImportStagingDecisionsService, decisionColumn, isDecisionAnswer } from './import-staging-decisions.service';
+import { IMPORT_SUBLEDGERS_KIND, ImportStagingDecisionsService, decisionColumn, isDecisionAnswer } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { stagingRowRef } from './import-staging-writer.service';
@@ -1128,6 +1128,9 @@ export class ImportStagingService {
         ) {
           await this.validation.revalidateTable(bumped, table.id);
         }
+      } else if (card.kind === IMPORT_SUBLEDGERS_KIND) {
+        // D17 is of the whole run: its stock, its portfolio and its entries read it.
+        await this.validation.revalidateStockSheets(bumped, null, undefined, { answered: true });
       }
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };

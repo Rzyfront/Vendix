@@ -98,7 +98,7 @@ const AR_STATUS_LABELS: Record<string, string> = {
   overdue: 'Vencida',
   paid: 'Pagada',
   written_off: 'Castigada',
-  cancelled: 'Anulada',
+  cancelled: 'Cancelada',
 };
 const AGREEMENT_STATE_LABELS: Record<string, string> = {
   active: 'Activo',

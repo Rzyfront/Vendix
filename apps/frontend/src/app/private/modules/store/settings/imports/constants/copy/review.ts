@@ -745,7 +745,7 @@ export function importDecisionText(
     case 'segment':
       return { title: '¿A qué segmento entran estos clientes?', name: 'Segmento' };
     case 'relation':
-      return { title: `¿Con qué se relaciona «${where.column || where.sheet}»?`, name: `Relación de «${where.column || where.sheet}»` };
+      return { title: detail(decision, 'message') || `¿Con qué se relaciona «${where.column || where.sheet}»?`, name: `Relación de «${where.column || where.sheet}»` };
     case 'duplicate':
       return {
         title: keys > 0 ? `${plural(keys, 'registro se repite', 'registros se repiten')} en el archivo` : 'Hay registros repetidos en el archivo',
