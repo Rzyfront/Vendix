@@ -21810,6 +21810,8 @@ model bank_payment_notices {
   occurred_at               DateTime?                       @db.Timestamptz(6)
   destination_account_last4 String?                         @db.VarChar(8)
   payer_name                String?                         @db.VarChar(200)
+  /// Banco desde el que pagaron, si el aviso lo dice (QUI-1450). Solo informa.
+  payer_bank                String?                         @db.VarChar(80)
   reference                 String?                         @db.VarChar(120)
   /// `template` (lectura completa) | `partial` (valor y fecha leídos, cuenta
   /// ausente o dudosa: «Sin leer / revisar», D18) | `unrecognized` (formato

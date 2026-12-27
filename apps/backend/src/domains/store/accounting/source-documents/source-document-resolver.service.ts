@@ -6,6 +6,8 @@ import {
   ENTRY_STATUS_LABELS,
   ENTRY_TYPE_LABELS,
   INVOICE_TYPE_LABELS,
+  MANUAL_ENTRY_MARKS,
+  MANUAL_SOURCE_TYPES,
   REVERSAL_SOURCE_TYPE,
   SOURCE_DOCUMENT_TYPES,
   SourceDocumentRoute,
@@ -14,6 +16,7 @@ import {
   getSourceTypeEntry,
   isSourceDocumentType,
   sourceTypesForDocument,
+  visibleEntryType,
 } from './source-document-registry';
 
 /** Cualquier cliente Prisma (servicio con scope o transacción) con SQL crudo. */
@@ -411,7 +414,11 @@ export class SourceDocumentResolverService {
         }
       } else if (catalog && !catalog.document_type && catalog.label !== MANUAL_LABEL) {
         described = this.plain('typed', catalog.label, reversal_of_entry_number);
-      } else if (e.entry_type === 'manual' || source.entry_type === 'manual') {
+      } else if (
+        (source.source_type && MANUAL_SOURCE_TYPES.includes(source.source_type)) ||
+        e.entry_type === 'manual' ||
+        source.entry_type === 'manual'
+      ) {
         described = this.plain('manual', MANUAL_LABEL, reversal_of_entry_number);
       } else {
         described = this.plain('without_source', WITHOUT_SOURCE_LABEL, reversal_of_entry_number);
@@ -537,7 +544,7 @@ export class SourceDocumentResolverService {
     }
     return entries.map((entry) => ({
       ...entry,
-      entry_type_label: this.entryTypeLabel(entry.entry_type),
+      entry_type_label: this.entryTypeLabel(entry.entry_type, entry.source_type),
       status_label: this.entryStatusLabel(entry.status),
       source: sources.get(entry.id) ?? this.plain('without_source', WITHOUT_SOURCE_LABEL, null),
       accounting_entry_lines: (entry.accounting_entry_lines ?? []).map((line) => {
@@ -807,17 +814,36 @@ export class SourceDocumentResolverService {
     };
   }
 
-  /** Asientos manuales sin documento elegido. */
+  /** Asientos manuales sin documento elegido, también «Ajuste», «Apertura» y «Cierre». */
   manualWhere(): Prisma.accounting_entriesWhereInput {
     return {
-      entry_type: 'manual',
       source_document_type: null,
-      ...this.unresolvedSourceWhere(),
+      OR: [
+        { entry_type: 'manual', ...this.unresolvedSourceWhere() },
+        { source_type: { in: [...MANUAL_SOURCE_TYPES] } },
+      ],
     };
   }
 
-  entryTypeLabel(entry_type: string | null | undefined): string {
-    return (entry_type && ENTRY_TYPE_LABELS[entry_type]) || 'Otro';
+  /**
+   * Separa «Manual» de «Apertura» y «Cierre», que en la base comparten tipo
+   * (el tipo guardado va aparte). `null`: el tipo se basta solo.
+   */
+  entryTypeWhere(entry_type: string): Prisma.accounting_entriesWhereInput | null {
+    const mark = MANUAL_ENTRY_MARKS[entry_type];
+    if (mark) return { source_type: mark };
+    if (entry_type !== 'manual') return null;
+    // Un `notIn` solo descartaría los asientos sin `source_type`.
+    return {
+      OR: [
+        { source_type: null },
+        { source_type: { notIn: Object.values(MANUAL_ENTRY_MARKS) } },
+      ],
+    };
+  }
+
+  entryTypeLabel(entry_type: string | null | undefined, source_type?: string | null): string {
+    return (entry_type && ENTRY_TYPE_LABELS[visibleEntryType(entry_type, source_type)]) || 'Otro';
   }
 
   entryStatusLabel(status: string | null | undefined): string {

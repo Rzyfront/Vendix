@@ -1335,7 +1335,10 @@ export class AccountingReportsService {
               line_description: line.description,
               // FV2 · TV2 (aditivo): tipo y estado legibles del asiento y
               // documento/DV del tercero, para la exportación de Vex (RT3).
-              entry_type_label: this.source_documents.entryTypeLabel(line.entry.entry_type),
+              entry_type_label: this.source_documents.entryTypeLabel(
+                line.entry.entry_type,
+                line.entry.source_type,
+              ),
               status_label: this.source_documents.entryStatusLabel(line.entry.status),
               source_reference: line.entry.source_reference ?? null,
               source: sources.get(line.entry.id) ?? null,

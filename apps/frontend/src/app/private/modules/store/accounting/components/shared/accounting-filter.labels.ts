@@ -41,6 +41,8 @@ export const ENTRY_TYPE_OPTIONS: ReadonlyArray<{ value: string; label: string }>
   { value: 'adjustment', label: 'Ajuste' },
   { value: 'auto_installment_payment', label: 'Abono a cuota' },
   { value: 'auto_depreciation', label: 'Depreciación' },
+  { value: 'opening', label: 'Apertura' },
+  { value: 'closing', label: 'Cierre' },
 ];
 
 export const AUXILIARY_LEDGER_LABELS = {

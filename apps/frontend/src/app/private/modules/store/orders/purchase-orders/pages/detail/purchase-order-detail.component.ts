@@ -689,6 +689,11 @@ interface ReceiveLine {
                     <p class="text-sm font-bold mt-0.5" [class]="remaining() > 0 ? 'text-destructive' : 'text-text-secondary'">{{ money(remaining()) }}</p>
                   </div>
                 </div>
+                @if (writtenOff() > 0) {
+                  <p class="mt-2 text-center text-xs text-text-muted" data-testid="po-written-off">
+                    Castigado: {{ money(writtenOff()) }}
+                  </p>
+                }
                 @if (payments().length > 0) {
                   <div class="mt-3 pt-3 border-t border-border space-y-2">
                     @for (payment of payments(); track payment.id) {
@@ -926,14 +931,24 @@ export class StorePurchaseOrderDetailComponent {
       id: o.id,
       total_amount: o.total_amount ?? 0,
       paid_amount: this.totalPaid(),
+      written_off_amount: this.writtenOff(),
+      payable_written_off:
+        (o as { payable_written_off?: boolean }).payable_written_off ?? false,
       payment_plan: o.payment_plan ?? null,
       status: o.status ?? null,
     };
   });
 
-  readonly remaining = computed(() =>
-    Math.max(0, this.num(this.po()?.total_amount) - this.totalPaid()),
+  /** Lo castigado en Cuentas por Pagar: ya no se le debe pagar al proveedor. */
+  readonly writtenOff = computed(() =>
+    this.num((this.po() as { written_off_amount?: number } | null)?.written_off_amount),
   );
+
+  readonly remaining = computed(() => {
+    const left =
+      this.num(this.po()?.total_amount) - this.totalPaid() - this.writtenOff();
+    return Math.max(0, Math.round(left * 100) / 100);
+  });
 
   readonly paymentProgress = computed(() => {
     const total = this.num(this.po()?.total_amount);
@@ -969,7 +984,7 @@ export class StorePurchaseOrderDetailComponent {
   });
 
   /**
-   * Saldo pendiente del plan = total de la orden − pagado real.
+   * Saldo pendiente del plan = total de la orden − pagado real − castigado.
    * `remaining()` suma `payments()` (que incluye el abono inicial, source
    * 'po_advance'), así que contempla el anticipo — ídem po-detail-modal.
    */
@@ -1917,6 +1932,7 @@ export class StorePurchaseOrderDetailComponent {
       partial: 'Parcial',
       overdue: 'Vencida',
       canceled: 'Cancelada',
+      written_off: 'Castigada',
     };
     return labels[status] || (status || '—');
   }

@@ -22,9 +22,12 @@ import {
   SourceDocumentResolverService,
 } from '../source-documents/source-document-resolver.service';
 import {
+  MANUAL_ENTRY_MARKS,
+  MANUAL_SOURCE_TYPE,
   SOURCE_DOCUMENT_TYPES,
   SourceDocumentType,
   getSourceTypeEntry,
+  storedEntryType,
 } from '../source-documents/source-document-registry';
 import {
   findLockedYear,
@@ -115,6 +118,8 @@ export async function entryFilterConditions(
   line_scope?: Prisma.accounting_entry_linesWhereInput,
 ): Promise<Prisma.accounting_entriesWhereInput[]> {
   const conditions = sourceFilterConditions(resolver, query);
+  const type_condition = query.entry_type ? resolver.entryTypeWhere(query.entry_type) : null;
+  if (type_condition) conditions.push(type_condition);
   const number = query.source_document_number?.trim();
   if (number) {
     conditions.push(
@@ -260,8 +265,10 @@ type RawReader = Pick<Prisma.TransactionClient, '$queryRaw'>;
 /**
  * §6.3 «Saldo inicial existente»: the single predicate, for the preview and
  * again under `je-opening`, whatever the date. The old way left no mark, so a
- * legacy opening is recognized by its shape: manual, without source, with
- * lines in classes 1, 2 AND 3 and at least 8 accounts.
+ * legacy opening is recognized by its shape: written by hand (manual without
+ * source, or an adjustment marked `manual_journal_entry`), with
+ * lines in classes 1, 2 AND 3 and at least 8 accounts. One saved as «Apertura»
+ * says so itself and needs no shape.
  */
 export async function findExistingOpenings(
   db: RawReader,
@@ -287,10 +294,11 @@ export async function findExistingOpenings(
     WHERE e.organization_id = ${scope.organization_id}
       AND e.accounting_entity_id = ${scope.accounting_entity_id}
       AND e.status <> 'voided'
-      AND (e.source_type = ${OPENING_SOURCE_TYPE}
-        OR (e.source_type IS NULL AND e.entry_type = 'manual'))
+      AND (e.source_type IN (${OPENING_SOURCE_TYPE}, ${MANUAL_ENTRY_MARKS.opening})
+        OR (e.source_type IS NULL AND e.entry_type = 'manual')
+        OR (e.source_type = ${MANUAL_SOURCE_TYPE} AND e.entry_type = 'adjustment'))
     GROUP BY e.id
-    HAVING e.source_type = ${OPENING_SOURCE_TYPE}
+    HAVING e.source_type IN (${OPENING_SOURCE_TYPE}, ${MANUAL_ENTRY_MARKS.opening})
       OR (COUNT(DISTINCT l.account_id) >= ${IMPORT_OPENING_LEGACY_MIN_ACCOUNTS}
         AND bool_or(a.code LIKE '1%') AND bool_or(a.code LIKE '2%') AND bool_or(a.code LIKE '3%'))
     ORDER BY e.entry_date DESC, e.id DESC`);
@@ -394,7 +402,7 @@ export class JournalEntriesService {
         ],
       }),
       ...(fiscal_period_id && { fiscal_period_id }),
-      ...(entry_type && { entry_type: entry_type as any }),
+      ...(entry_type && { entry_type: storedEntryType(entry_type) as any }),
       ...(status && { status: status as any }),
       // store_id filter dropped (phase3-round2): StorePrismaService auto-scopes.
       // Fechas y demás filtros RT2.1 van en `filter_conditions`.
@@ -623,6 +631,8 @@ export class JournalEntriesService {
       source_document_id: null as number | null,
       source_reference: null as string | null,
     };
+    // «Apertura» y «Cierre» conservan su marca también con documento origen.
+    const mark = MANUAL_ENTRY_MARKS[dto.entry_type ?? ''] ?? null;
     let ref: DocumentRef | null = null;
     if (dto.source_document_type != null || dto.source_document_id != null) {
       if (!dto.source_document_type || dto.source_document_id == null) {
@@ -645,11 +655,15 @@ export class JournalEntriesService {
       // QUI-1112 (FQ7): sin documento origen, el asiento es una «Nota de
       // contabilidad» (ajustes, saldos iniciales, cierres) y su soporte es el
       // concepto: nunca queda sin explicación.
-      const is_manual = (dto.entry_type ?? 'manual') === 'manual';
-      if (is_manual && !dto.description?.trim()) {
+      const entry_type = dto.entry_type ?? 'manual';
+      const is_adjustment = entry_type === 'adjustment';
+      if ((storedEntryType(entry_type) === 'manual' || is_adjustment) && !dto.description?.trim()) {
         throw new VendixHttpException(ErrorCodes.ACC_NOTE_CONCEPT_REQUIRED);
       }
-      return none;
+      // Los ajustes automáticos comparten tipo: la marca dice que este lo
+      // escribió una persona. «Manual» no la necesita y queda como siempre.
+      const source_type = mark ?? (is_adjustment ? MANUAL_SOURCE_TYPE : null);
+      return { ...none, source_type };
     }
     const document = await this.source_documents.findDocument(
       this.raw(),
@@ -660,8 +674,8 @@ export class JournalEntriesService {
       throw new VendixHttpException(ErrorCodes.ACC_SOURCE_DOC_001);
     }
     return {
-      source_type: dto.source_type || null,
-      source_id: dto.source_type ? Number(dto.source_id) : null,
+      source_type: mark ?? (dto.source_type || null),
+      source_id: !mark && dto.source_type ? Number(dto.source_id) : null,
       source_document_type: ref.type,
       source_document_id: ref.id,
       source_reference: document.reference?.slice(0, 80) ?? null,
@@ -807,7 +821,7 @@ export class JournalEntriesService {
           store_id,
           accounting_entity_id: accounting_entity.id,
           entry_number,
-          entry_type: (create_dto.entry_type as any) || 'manual',
+          entry_type: storedEntryType(create_dto.entry_type ?? 'manual') as any,
           status: 'draft',
           fiscal_period_id: create_dto.fiscal_period_id,
           entry_date: new Date(create_dto.entry_date),

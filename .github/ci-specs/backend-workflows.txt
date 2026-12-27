@@ -128,6 +128,8 @@ src/domains/store/accounting/bank-reconciliation/statement-reconciliation.servic
 src/domains/store/accounting/journal-entries/journal-entry-flow.service.spec.ts
 src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
 src/domains/store/accounts-payable/accounts-payable.cartera-screen.spec.ts
+src/domains/store/accounts-payable/accounts-payable.late-withholding.spec.ts
+src/domains/store/accounts-payable/accounts-payable.schedules.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
 src/domains/store/accounts-receivable/services/credit-surplus.service.spec.ts
@@ -218,6 +220,7 @@ src/domains/store/inventory/shared/services/stock-level-manager-negative-availab
 src/domains/store/inventory/shared/services/stock-level-manager-release-all-claim.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager-release-by-id.spec.ts
 src/domains/store/inventory/shared/services/stock-level-manager.service.spec.ts
+src/domains/store/inventory/suppliers/suppliers.service.summary.spec.ts
 src/domains/store/invoicing/credit-notes/credit-note-refund-options.util.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.b1-partial-kernel.spec.ts
 src/domains/store/invoicing/credit-notes/credit-notes.recalculation.spec.ts
@@ -342,6 +345,7 @@ src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
 src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
 src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/email-signature-verifier.service.spec.ts
+src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
 src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
 src/domains/store/payment-validation/services/payment-matching.service.spec.ts
@@ -376,18 +380,22 @@ src/domains/store/payroll/calculation/novelty-valuation.spec.ts
 src/domains/store/payroll/calculation/payroll-calculation.service.spec.ts
 src/domains/store/payroll/calculation/payroll-legal-year.spec.ts
 src/domains/store/payroll/calculation/payroll-rules.service.spec.ts
+src/domains/store/payroll/dian-test-set/payroll-test-set.service.spec.ts
 src/domains/store/payroll/employees/employees.service.email.spec.ts
 src/domains/store/payroll/employees/employees.service.spec.ts
 src/domains/store/payroll/payroll-runs/payroll-flow.service.spec.ts
 src/domains/store/payroll/payroll-runs/payroll-runs.controller.spec.ts
 src/domains/store/payroll/paystubs/paystub.service.spec.ts
 src/domains/store/payroll/pila/pila-report.service.spec.ts
+src/domains/store/payroll/providers/dian-payroll/dian-payroll.provider.spec.ts
 src/domains/store/payroll/settlements/settlement-calculation.service.spec.ts
 src/domains/store/payroll/settlements/settlement-cases.spec.ts
 src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
+src/domains/store/print-formats/lib/__tests__/kitchen-sheet.spec.ts
 src/domains/store/print-formats/lib/__tests__/roll-table-columns.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
+src/domains/store/print-formats/providers/__tests__/kitchen-ticket.provider.spec.ts
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
@@ -535,5 +543,6 @@ src/email/email.service.spec.ts
 src/email/outbound-log/delivery-reason.spec.ts
 src/email/outbound-log/email-send-sites.audit.spec.ts
 src/email/outbound-log/outbound-email-recorder.service.spec.ts
+src/jobs/ap-aging-update.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts

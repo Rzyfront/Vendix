@@ -20,6 +20,10 @@ import {
   lineStoreOf,
   storeLineWhere,
 } from '../reports/accounting-reports.service';
+import {
+  MANUAL_ENTRY_MARKS,
+  MANUAL_SOURCE_TYPES,
+} from '../source-documents/source-document-registry';
 import { BankAccountsService } from './bank-accounts.service';
 import {
   BankReconciliationAccessService,
@@ -113,7 +117,7 @@ export function counterparts(
 }
 
 /** Asiento escrito por una persona, no por una venta o un pago. */
-const MANUAL_SOURCES = [null, 'manual', 'manual_journal_entry'];
+const MANUAL_SOURCES = [null, 'manual', ...MANUAL_SOURCE_TYPES];
 const OPENING_TEXT = /saldos?\s+inicial|apertura|balance\s+inicial/i;
 
 const ACCOUNT_SELECT = {
@@ -1882,7 +1886,7 @@ export class StatementReconciliationService {
   /**
    * El asiento con el que empezaron los libros de esta cuenta no pasó por el
    * banco: ya está en el saldo inicial. Es el primer movimiento de la cuenta y
-   * vale lo mismo que ese saldo, o lo dice su descripción.
+   * vale lo mismo que ese saldo, o lo dice su tipo o su descripción.
    */
   private async openingEntryId(
     reconciliation: ReconciliationRow,
@@ -1904,6 +1908,7 @@ export class StatementReconciliationService {
           MANUAL_SOURCES.includes(entry.source_type) &&
           entry.cents !== 0 &&
           (entry.cents === opening ||
+            entry.source_type === MANUAL_ENTRY_MARKS.opening ||
             OPENING_TEXT.test(entry.description ?? '')),
       )
       .sort((a, b) => +a.entry_date - +b.entry_date || a.id - b.id);
