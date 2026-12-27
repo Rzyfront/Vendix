@@ -6539,6 +6539,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esas fechas ya están conciliadas en esta cuenta.',
   },
+  // QUI-1438: sin saber si la tienda la apagó, no se elige un flujo.
+  BANK_RECONCILIATION_SETTINGS_UNREADABLE: {
+    code: 'BANK_RECONCILIATION_SETTINGS_UNREADABLE',
+    httpStatus: 503,
+    devMessage:
+      'No pudimos leer la configuración de la conciliación bancaria. Intenta de nuevo.',
+  },
   BANK_STATEMENT_PASSWORD_REQUIRED: {
     code: 'BANK_STATEMENT_PASSWORD_REQUIRED',
     httpStatus: 422,
@@ -11163,6 +11170,30 @@ export const ErrorCodes = {
     code: 'CASH_SESSION_REQUIRED_001',
     httpStatus: 409,
     devMessage: 'Abre tu caja para registrar pagos.',
+  },
+  // QUI-1423: de dónde salió el dinero de un gasto.
+  EXPENSE_CASH_SESSION_REQUIRED: {
+    code: 'EXPENSE_CASH_SESSION_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'No tienes una caja abierta para mover este dinero. Abre una caja e intenta de nuevo.',
+  },
+  EXPENSE_CASH_SESSION_CHOICE_REQUIRED: {
+    code: 'EXPENSE_CASH_SESSION_CHOICE_REQUIRED',
+    httpStatus: 409,
+    devMessage:
+      'Hay varias cajas abiertas y ninguna es tuya. Elige la caja o abre la tuya e intenta de nuevo.',
+  },
+  EXPENSE_PAY_BANK_ACCOUNT_REQUIRED: {
+    code: 'EXPENSE_PAY_BANK_ACCOUNT_REQUIRED',
+    httpStatus: 400,
+    devMessage: 'Elige la cuenta bancaria de la que salió el dinero.',
+  },
+  EXPENSE_PAY_BANK_ACCOUNT_INVALID: {
+    code: 'EXPENSE_PAY_BANK_ACCOUNT_INVALID',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta bancaria elegida no está disponible para esta tienda.',
   },
   CASH_REGISTER_LOCATION_REQUIRED_001: {
     code: 'CASH_REGISTER_LOCATION_REQUIRED_001',

@@ -184,6 +184,12 @@ type EntityFallbackNotice = {
  */
 export type ExpenseEventKind = 'expense' | 'vendor_support_document';
 
+/** QUI-1423: where the money of an expense came from; absent = never asked. */
+interface ExpensePaymentOrigin {
+  payment_source?: string | null;
+  bank_account_id?: number | null;
+}
+
 const roundCents = (value: number): number => Math.round(value * 100) / 100;
 
 /** IVA y retenciones de un documento soporte de la plataforma ya aprobado. */
@@ -9764,7 +9770,7 @@ export class AutoEntryService {
     /** Snapshot del proveedor/acreedor. Ver onExpenseApproved. */
     supplier?: { id: number; name?: string; tax_id?: string };
     expense_kind?: ExpenseEventKind;
-  }) {
+  } & ExpensePaymentOrigin) {
     const supplier_third_party: AutoEntryThirdParty | undefined = data.supplier
       ? {
           id: data.supplier.id,
@@ -9784,14 +9790,12 @@ export class AutoEntryService {
         data.store_id,
         supplier_third_party,
       ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'expense.paid.cash',
-        'Cash/Bank',
-        0,
-        data.amount,
-        data.store_id,
-      ),
+      this.expenseMoneyLine(data, {
+        cash_key: 'expense.paid.cash',
+        description: 'Cash/Bank',
+        side: 'credit',
+        amount: data.amount,
+      }),
     ]);
 
     return this.createExpenseEntry(data, {
@@ -9803,6 +9807,63 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /**
+   * QUI-1423 — the money side of an expense: the account of where it came
+   * from. Bank account → its own ledger account (or Bancos when it has none);
+   * other means → the clearing account; drawer, or an expense whose origin was
+   * never asked → the cash mapping, as always.
+   */
+  private async expenseMoneyLine(
+    data: {
+      expense_id: number;
+      organization_id: number;
+      store_id?: number;
+    } & ExpensePaymentOrigin,
+    line: {
+      cash_key: string;
+      description: string;
+      side: 'debit' | 'credit';
+      amount: number;
+    },
+  ): Promise<AutoEntryLine | null> {
+    const debit_amount = line.side === 'debit' ? line.amount : 0;
+    const credit_amount = line.side === 'credit' ? line.amount : 0;
+    if (data.payment_source === 'bank' && data.bank_account_id) {
+      const account_code = await this.resolveBankAccountChartCode(
+        data.bank_account_id,
+        data.organization_id,
+        data.store_id,
+        {
+          mapping_key: 'payment.received.bank',
+          source_id: data.expense_id,
+          description: `Gasto #${data.expense_id}`,
+        },
+      );
+      if (account_code) {
+        return {
+          account_code,
+          description: line.description,
+          debit_amount,
+          credit_amount,
+        };
+      }
+    }
+    const mapping_key =
+      data.payment_source === 'bank'
+        ? 'payment.received.bank'
+        : data.payment_source === 'other'
+          ? 'expense.paid.other'
+          : line.cash_key;
+    return this.resolveAccountLine(
+      data.organization_id,
+      mapping_key,
+      line.description,
+      debit_amount,
+      credit_amount,
+      data.store_id,
+    );
   }
 
   /**
@@ -15641,17 +15702,30 @@ export class AutoEntryService {
     store_id?: number;
     amount: number;
     user_id?: number;
-  }) {
+  } & ExpensePaymentOrigin) {
     const category_account_code = await this.expenseCategoryAccountCode(data);
+    const money = (amount: number) =>
+      this.expenseMoneyLine(data, {
+        cash_key: 'expense.refunded.cash',
+        description: 'Caja/Banco (Reintegro)',
+        side: 'debit',
+        amount,
+      });
     const lines: (AutoEntryLine | null)[] = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'expense.refunded.cash',
-        'Caja/Banco (Reintegro)',
-        data.amount,
-        0,
-        data.store_id,
-      ),
+      // QUI-1423: the money goes back to the account the payment took it from.
+      ...(data.payment_source
+        ? await this.reversalLines({
+            ledger: await this.postedLedger(
+              data.organization_id,
+              { source_type: 'expense.paid', source_id: data.expense_id },
+              'credit',
+            ),
+            amount: data.amount,
+            side: 'debit',
+            description: 'Caja/Banco (Reintegro)',
+            fallback: money,
+          })
+        : [money(data.amount)]),
       this.resolveAccountLine(
         data.organization_id,
         'expense.refunded.accounts_payable',

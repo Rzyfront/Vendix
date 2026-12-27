@@ -4984,9 +4984,15 @@ model expenses {
   refunded_at         DateTime?           @db.Timestamp(6)
   refunded_by_user_id Int?
   refund_reason       String?             @db.VarChar(500)
+  /// QUI-1423: de dónde salió el dinero al pagarlo: cash | bank | other.
+  /// NULL = pagado antes de que se preguntara (o por un flujo automático).
+  payment_source      String?             @db.VarChar(20)
+  /// QUI-1423: cuenta bancaria de la que salió (solo con payment_source = bank).
+  bank_account_id     Int?
   created_at          DateTime?           @default(now()) @db.Timestamp(6)
   updated_at          DateTime?           @default(now()) @db.Timestamp(6)
 
+  bank_account       bank_accounts?      @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   stores             stores              @relation(fields: [store_id], references: [id], onDelete: Cascade)
   organizations      organizations       @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   expense_categories expense_categories? @relation(fields: [category_id], references: [id])
@@ -12540,6 +12546,8 @@ model bank_accounts {
   payments             payments[]
   // QUI-1195 — anticipos de estación recibidos por transferencia a esta cuenta (FK Restrict)
   service_deposits     service_deposits[]
+  // QUI-1423 — gastos pagados desde esta cuenta (FK Restrict)
+  expenses             expenses[]
   // QUI-1197 — cuentas de destino del asistente de validación de pagos
   payment_assistant_destination_accounts payment_assistant_destination_accounts[]
 
