@@ -16,6 +16,7 @@ import { DocumentDataProviderRegistry } from '../providers/document-data-provide
 import { FormatAdapterRegistryService } from './format-adapter-registry.service';
 import { regionKindToSectionType, sectionTypeToRegionKind } from '../lib/format-adapter';
 import {
+  ApplyTicketLogoSizeDto,
   UpdatePrintFormatConfigDto,
 } from '../dto/print-format-config.dto';
 import {
@@ -50,6 +51,7 @@ import {
   type TemplateSaveOptions,
 } from '../../templates/core/templates.types';
 import { PRINT_FORMAT_AVAILABILITY } from '../lib/print-format-availability';
+import { isTicketLogo, ticketLogoPresets } from '../lib/print-logo-size';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
 import { collectPrintImageMediaIds } from '../lib/print-image';
 import type { PrintFormatDefinition } from '../interfaces/print-format.interface';
@@ -626,6 +628,68 @@ export class PrintFormatsService {
     });
 
     return this.getStoreFormatDetail(storeId, formatType);
+  }
+
+  /**
+   * QUI-1442 · «Aplicar a todos mis tickets»: el mismo tamaño de logo en cada
+   * formato que la tienda imprime en rollo. Cada uno conserva el resto de su
+   * diseño y sus interruptores, y queda en su historial como cualquier
+   * guardado. Un formato que no se puede guardar no detiene a los demás: se
+   * devuelve con su motivo.
+   */
+  async applyTicketLogoSize(storeId: number, organizationId: number, dto: ApplyTicketLogoSizeDto) {
+    const updated: { format_type: print_format_type_enum; name: string }[] = [];
+    const failed: { format_type: print_format_type_enum; name: string; message: string }[] = [];
+    for (const formatType of ALL_FORMAT_TYPES) {
+      if ((PRINT_FORMAT_AVAILABILITY[formatType] ?? 'editable') !== 'editable') continue;
+      const { name } = FORMAT_TYPE_METADATA[formatType];
+      try {
+        const { definition, is_active, gateway_enabled } = await this.gateway.resolveEffectiveConfig(
+          storeId,
+          formatType,
+          undefined,
+          { seed: false },
+        );
+        if (!isTicketLogo(formatType, definition.paper)) continue;
+        // Una plantilla de texto libre dibuja (o no) su propio logo.
+        if (definition.custom_template?.trim()) continue;
+        const { position, ...logo } = definition.logo ?? {};
+        await this.updateStoreFormat(
+          storeId,
+          organizationId,
+          formatType,
+          {
+            is_active,
+            gateway_enabled,
+            overrides: {
+              ...definition,
+              logo: {
+                ...logo,
+                // «Ancho» manda sobre la medida: al elegir una, vuelve al centro.
+                ...(position && { position: position === 'full' ? 'center' : position }),
+                size_mm: dto.preset ? ticketLogoPresets(definition.paper)[dto.preset] : dto.size_mm,
+                sizing: 'fit',
+              },
+            },
+          },
+          { label: 'Tamaño del logo en todos los tickets' },
+        );
+        updated.push({ format_type: formatType, name });
+      } catch (error) {
+        this.logger.warn(
+          `Tamaño del logo no aplicado a ${formatType} (tienda ${storeId}): ${(error as Error)?.message}`,
+        );
+        failed.push({
+          format_type: formatType,
+          name,
+          message:
+            error instanceof VendixHttpException
+              ? error.message
+              : 'No se pudo guardar este ticket. Inténtalo de nuevo.',
+        });
+      }
+    }
+    return { updated, failed };
   }
 
   /**

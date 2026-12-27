@@ -1,7 +1,12 @@
-import { IsBoolean, IsEnum, IsInt, IsOptional, IsObject, ValidateNested, IsNumber, Min } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsInt, Max, IsOptional, IsObject, ValidateIf, ValidateNested, IsNumber, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { print_format_type_enum } from '@prisma/client';
 import { MaxSerializedLength } from '@common/decorators/max-serialized-length.decorator';
+import {
+  PRINT_LOGO_MAX_SIZE_MM,
+  PRINT_LOGO_MIN_SIZE_MM,
+  type TicketLogoPreset,
+} from '../lib/print-logo-size';
 import { PRINT_DEFINITION_MAX_SERIALIZED_LENGTH } from './print-template.dto';
 
 export class UpdatePrintFormatConfigDto {
@@ -45,4 +50,19 @@ export class PrintPreviewRequestDto {
   @IsInt({ message: 'La plantilla a previsualizar debe ser un número entero.' })
   @Min(1, { message: 'La plantilla a previsualizar debe ser un número entero.' })
   template_id?: number;
+}
+
+/** QUI-1442: el tamaño del logo para todos los tickets de la tienda. */
+export class ApplyTicketLogoSizeDto {
+  /** Pequeño, Mediano o Grande: cada ticket usa la medida de su papel. */
+  @ValidateIf((dto: ApplyTicketLogoSizeDto) => dto.preset !== undefined || dto.size_mm === undefined)
+  @IsIn(['small', 'medium', 'large'], { message: 'Elige un tamaño de logo: Pequeño, Mediano o Grande.' })
+  preset?: TicketLogoPreset;
+
+  /** A la medida: los mismos milímetros en todos, sin pasar del ancho del papel. */
+  @ValidateIf((dto: ApplyTicketLogoSizeDto) => dto.size_mm !== undefined)
+  @IsNumber({}, { message: 'La medida del logo debe ser un número de milímetros.' })
+  @Min(PRINT_LOGO_MIN_SIZE_MM, { message: `El logo mide como mínimo ${PRINT_LOGO_MIN_SIZE_MM} mm.` })
+  @Max(PRINT_LOGO_MAX_SIZE_MM, { message: `El logo mide como máximo ${PRINT_LOGO_MAX_SIZE_MM} mm.` })
+  size_mm?: number;
 }

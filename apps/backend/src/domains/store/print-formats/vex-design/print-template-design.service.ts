@@ -13,7 +13,8 @@ import {
 import { FormatAdapterRegistryService } from '../services/format-adapter-registry.service';
 import { describeSaveComplianceRules } from '../services/print-fiscal-validator.service';
 import { regionKindToSectionType } from '../lib/format-adapter';
-import { PRINT_LOGO_DEFAULT_SIZE_MM } from '../lib/print-logo-size';
+import type { PrintGeometryPaperInput } from '../lib/print-geometry';
+import { PRINT_LOGO_DEFAULT_SIZE_MM, hasChosenLogoSize, isTicketLogo } from '../lib/print-logo-size';
 import { catalogFieldsForSectionType } from '../lib/section-field-catalog';
 import {
   PRINT_IMAGE_DEFAULT_WIDTH_MM,
@@ -89,6 +90,7 @@ export function coercePrintTemplateDocument(raw: unknown): PrintTemplateDraftDoc
 function keepStoreLogo(
   next: Record<string, unknown>,
   current: Record<string, unknown>,
+  formatType: string,
 ): Record<string, unknown> {
   if (!isObj(next.logo)) return next;
   const currentLogo = isObj(current.logo) ? current.logo : {};
@@ -99,8 +101,14 @@ function keepStoreLogo(
   const currentSize = typeof currentLogo.size_mm === 'number' ? currentLogo.size_mm : PRINT_LOGO_DEFAULT_SIZE_MM;
   const resized = logo.size_mm !== undefined && logo.size_mm !== currentSize;
   const widened = logo.position === 'full' && currentLogo.position !== 'full';
-  if (resized || widened || currentLogo.sizing === 'exact') {
+  const ticket = isTicketLogo(formatType, (isObj(next.paper) ? next.paper : current.paper) as PrintGeometryPaperInput);
+  // QUI-1442 — a ticket without a chosen size prints at its own default, not
+  // at 14 mm: any size the proposal gives it is a choice.
+  const firstChoice = ticket && logo.size_mm !== undefined && !hasChosenLogoSize(currentLogo);
+  if (widened || currentLogo.sizing === 'exact') {
     logo.sizing = 'exact';
+  } else if (resized || firstChoice || currentLogo.sizing === 'fit') {
+    logo.sizing = ticket || currentLogo.sizing === 'fit' ? 'fit' : 'exact';
   }
   return {
     ...next,
@@ -306,7 +314,7 @@ export class PrintTemplateDesignService {
     if (JSON.stringify(definition).length > PRINT_TEMPLATE_DESIGN_MAX_DRAFT_CHARS) {
       return { ok: false, error: `${PRINT_TEMPLATE_DESIGN_DRAFT_TOO_LARGE} No se aplicó ningún cambio.` };
     }
-    const candidate = keepStoreLogo(clone(definition), session.current_document.definition);
+    const candidate = keepStoreLogo(clone(definition), session.current_document.definition, session.format_type);
     const imageIssues = await this.reviewImages(session, candidate);
     if (imageIssues.length > 0) {
       return {
@@ -542,7 +550,7 @@ export class PrintTemplateDesignService {
       'FORMA DE LA DEFINICIÓN (v2)',
       '{ v: 2, paper, logo?, company_block?, sections: [], columns?: [], styles?, custom_template? }',
       '- paper: { format: thermal_80 | thermal_58 | a4 | letter | half_letter | custom, margin_mm?, margin_top_mm?, margin_right_mm?, margin_bottom_mm?, margin_left_mm?, copies?, orientation? (solo hojas), printable_width_mm? (solo rollos) }. custom exige width_mm (58-600) y height_mm (50-2000). Conserva el papel salvo que la persona pida cambiarlo.',
-      '- logo: { position: left | center | right | full, size_mm (5-80, ancho impreso en mm; sin valor imprime a 14), opacity (0-100), sizing? }. Al cambiar size_mm el logo pasa solo a sizing: "exact" (tamaño real impreso). No cambies ni inventes la url: se conserva la imagen que la tienda ya tiene.',
+      '- logo: { position: left | center | right | full, size_mm (5-80, ancho impreso en mm; sin valor imprime a 28 en rollo de 80 mm, a 20 en rollo de 58 mm y a 14 en hoja), opacity (0-100), sizing? }. No cambies sizing: al cambiar size_mm el sistema lo pone solo. No cambies ni inventes la url: se conserva la imagen que la tienda ya tiene.',
       '- company_block: { fields: [ { key: NIT | DV | regimen | address | phone | email | website, enabled } ] }.',
       '- sections: [ { id, type, title, enabled, order (entero), fields?: [ { id, key, label?, enabled } ], custom_content? } ]. El orden visual sale de order (ascendente). Una sección sin fields imprime todos sus campos.',
       '- IDENTIFICADORES: conserva los `id` existentes de secciones y columnas (los reales son snake_case, como `sec_header`, `sec_items`, `col_qty`); para quitar un bloque usa `enabled:false`, no lo borres ni le cambies el `id`, porque el sistema vuelve a poner los bloques de fábrica que falten. Solo un bloque nuevo lleva un `id` nuevo, único y en snake_case.',

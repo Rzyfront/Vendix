@@ -59,6 +59,7 @@ import {
 } from '../../../../common/utils/store-timezone.util';
 import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
+import { withTicketLogoDefault } from '../lib/print-logo-size';
 import { projectPrintSampleToFormat } from '../../templates/variables/print-variables.catalog';
 
 export interface RenderResult {
@@ -199,9 +200,10 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
       timezone,
       this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string)),
     ]);
+    const printed = withTicketLogoDefault(definition, formatType, data?.store?.logo_url);
     return images
-      ? this.composer.compose(definition, data, mode, tz, images)
-      : this.composer.compose(definition, data, mode, tz);
+      ? this.composer.compose(printed, data, mode, tz, images)
+      : this.composer.compose(printed, data, mode, tz);
   }
 
   /**

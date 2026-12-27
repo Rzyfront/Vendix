@@ -21,6 +21,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import type { TemplateSaveRequestOptions } from '../../../../../../shared/constants/templates-module.constant';
 import { PrintAnnexValidatorService } from './print-annex-validator.service';
 import { fiscalMisplacedImageSectionIds, isFiscalPrintFormat } from '../../../../../../core/lib/print-image';
+import type { TicketLogoSizeChoice } from '../../../../../../core/lib/print-logo-size';
 import { preparePosSaleTicketDraft, sortSectionsByOrder } from './section-field-catalog';
 import {
   POS_DISCLAIMER_REQUIRED_MESSAGE,
@@ -39,6 +40,16 @@ export function stripPreviewScripts(html: string): string {
  */
 export const PRINT_PREVIEW_ZOOM_MIN = 25;
 export const PRINT_PREVIEW_ZOOM_MAX = 200;
+
+/** The logo as the paper preview loaded it (QUI-1442). */
+export interface PrintPreviewLogo {
+  width_px: number;
+  height_px: number;
+  /** `false`: the store has no logo and Vendix's prints in its place. */
+  own: boolean;
+  /** An SVG has no pixels to run short of. */
+  vector: boolean;
+}
 
 @Injectable({
   providedIn: 'root',
@@ -105,6 +116,8 @@ export class PrintFormatsFacade {
   readonly previewProfileTemplate = signal<{ name: string | null } | null>(null);
   /** The document chosen for the preview could not be read: it shows sample data. */
   readonly previewSampleFallback = signal(false);
+  /** Null until the paper shows a logo. */
+  readonly previewLogo = signal<PrintPreviewLogo | null>(null);
   readonly isLoading = signal<boolean>(false);
   readonly isSaving = signal<boolean>(false);
   /** Error of the last failed save (a 422 carries the invalid variables to mark); null after a success. */
@@ -318,6 +331,7 @@ export class PrintFormatsFacade {
     this.savedDefinition.set(null);
     this.draftDefinition.set(null);
     this.previewHtml.set('');
+    this.previewLogo.set(null);
     this.previewPrintableWidthMm.set(null);
     this.previewConfigError.set(null);
     this.previewError.set(null);
@@ -595,6 +609,33 @@ export class PrintFormatsFacade {
       return true;
     } catch (err: unknown) {
       this.lastSaveError.set(err);
+      this.toast.error(parseApiError(err).userMessage);
+      return false;
+    } finally {
+      this.isSaving.set(false);
+    }
+  }
+
+  /**
+   * QUI-1442 · The same logo size on every ticket of the store. Returns
+   * whether any ticket changed; the ones that could not are named.
+   */
+  async applyTicketLogoSize(choice: TicketLogoSizeChoice): Promise<boolean> {
+    if (this.isSaving()) return false;
+    this.isSaving.set(true);
+    try {
+      const { updated, failed } = await firstValueFrom(this.client.applyTicketLogoSize(choice));
+      if (updated.length > 0) {
+        this.toast.success(
+          updated.length === 1
+            ? 'Listo: 1 ticket usa este tamaño de logo.'
+            : `Listo: ${updated.length} tickets usan este tamaño de logo.`,
+        );
+      }
+      for (const { name, message } of failed) this.toast.error(`${name}: ${message}`);
+      void this.refreshFormatsQuietly();
+      return updated.length > 0;
+    } catch (err: unknown) {
       this.toast.error(parseApiError(err).userMessage);
       return false;
     } finally {

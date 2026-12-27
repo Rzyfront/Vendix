@@ -67,8 +67,10 @@ export interface PrintLogoBlock {
    * QUI-1200 D1. `exact`: `size_mm` es el ancho impreso real (agranda y
    * achica, acotado al ancho imprimible). Ausente: modo anterior (tope 64 px,
    * defecto 14 mm), para que todo lo guardado imprima igual que antes.
+   * QUI-1442. `fit`: `size_mm` es el lado más largo (un logo vertical no pasa
+   * de ese alto). Un ticket sin `size_mm` imprime 28 mm en papel de 80 mm.
    */
-  sizing?: 'exact';
+  sizing?: 'exact' | 'fit';
 }
 
 /** [print-editor-dsk P1.2] — v2 NEW. Tipos permitidos de campos del bloque de empresa. */

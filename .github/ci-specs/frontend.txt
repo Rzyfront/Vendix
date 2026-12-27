@@ -417,6 +417,7 @@
 **/price-tiers/services/price-tier-cache.service.spec.ts
 **/price-tiers/utils/price-tier-rule.util.spec.ts
 **/print-formats/services/print-annex-validator.service.spec.ts
+**/print-properties-panel/__tests__/logo-panel.component.spec.ts
 **/private/layouts/store-admin/apps-menu.util.spec.ts
 **/private/layouts/store-admin/settings-menu.util.spec.ts
 **/private/layouts/store-admin/store-admin-accountant-menu.spec.ts
@@ -583,6 +584,7 @@
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
 **/settings/templates/email/email-template-draft.spec.ts
 **/settings/templates/email/email-template-editor.page.spec.ts
+**/settings/templates/print/ticket-logo-size.component.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts

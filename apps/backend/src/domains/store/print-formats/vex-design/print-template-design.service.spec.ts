@@ -353,7 +353,7 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
       url: STORE_LOGO,
       position: 'right',
       size_mm: 60,
-      sizing: 'exact',
+      sizing: 'fit',
     });
   });
 
@@ -376,15 +376,25 @@ describe('PrintTemplateDesignService (borrador de «Diseñar con Vex» de impres
     });
   });
 
-  it('QUI-1200 r2 N1 · repetir el tamaño con el que ya imprime (14 mm por defecto) no pasa el logo a tamaño exacto', async () => {
-    await open({ draft: { definition: { ...posTicket(), logo: { url: STORE_LOGO, position: 'center' } } } });
-    const same = await service.apply(
-      22,
-      1,
-      { ...posTicket(), logo: { url: STORE_LOGO, position: 'center', size_mm: 14 } },
-      'Número de mesa',
-    );
-    expect(same.ok && same.document.definition.logo).toEqual({ url: STORE_LOGO, position: 'center', size_mm: 14 });
+  it('QUI-1442 · en un ticket sin tamaño elegido, la medida de la propuesta es la que imprime', async () => {
+    for (const [conversationId, size_mm] of [[1, 28], [4, 14]]) {
+      await open({
+        conversationId,
+        draft: { definition: { ...posTicket(), logo: { url: STORE_LOGO, position: 'center' } } },
+      });
+      const sized = await service.apply(
+        22,
+        conversationId,
+        { ...posTicket(), logo: { url: STORE_LOGO, position: 'center', size_mm } },
+        'Tamaño del logo',
+      );
+      expect(sized.ok && sized.document.definition.logo).toEqual({
+        url: STORE_LOGO,
+        position: 'center',
+        size_mm,
+        sizing: 'fit',
+      });
+    }
   });
 
   it('QUI-1200 r1 H3 · pasar el logo a «Ancho» lo deja en tamaño exacto (como el panel)', async () => {

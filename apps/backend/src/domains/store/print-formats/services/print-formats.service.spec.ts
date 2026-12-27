@@ -156,6 +156,62 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
     });
   });
 
+  describe('QUI-1442 — «Aplicar a todos mis tickets»', () => {
+    const roll = (format: string, extra: Partial<PrintFormatDefinition> = {}) =>
+      ({ paper: { format, is_roll: true }, sections: [], ...extra }) as unknown as PrintFormatDefinition;
+
+    async function buildTickets() {
+      const service = await build(buildStorePrismaStub({}));
+      const definitions: Record<string, PrintFormatDefinition> = {
+        pos_sale_ticket: roll('thermal_80', { logo: { position: 'full', opacity: 80 } }),
+        dispatch_ticket: roll('thermal_58'),
+        cash_session_close: roll('thermal_80', { custom_template: '<p>{{store.name}}</p>' }),
+        kitchen_ticket: roll('thermal_80'),
+      };
+      const gateway = (service as unknown as { gateway: { resolveEffectiveConfig: jest.Mock } }).gateway;
+      gateway.resolveEffectiveConfig.mockImplementation(async (_store: number, type: string) => ({
+        definition: definitions[type] ?? baseDefinition,
+        is_active: type !== 'dispatch_ticket',
+        gateway_enabled: false,
+        is_customized: false,
+      }));
+      const save = jest.spyOn(service, 'updateStoreFormat').mockResolvedValue({} as never);
+      return { service, save };
+    }
+
+    it('cambia los tickets en rollo, cada uno a la medida de su papel, y nada más', async () => {
+      const { service, save } = await buildTickets();
+
+      const result = await service.applyTicketLogoSize(10, 3, { preset: 'large' });
+
+      expect(result.updated.map((row) => row.format_type).sort()).toEqual(['dispatch_ticket', 'pos_sale_ticket']);
+      expect(result.failed).toEqual([]);
+      const saved = Object.fromEntries(save.mock.calls.map(([, , type, dto]) => [type, dto]));
+      expect(saved['pos_sale_ticket'].overrides?.logo).toEqual({
+        position: 'center',
+        opacity: 80,
+        size_mm: 42,
+        sizing: 'fit',
+      });
+      expect(saved['dispatch_ticket'].overrides?.logo).toEqual({ size_mm: 30, sizing: 'fit' });
+      // Un ticket apagado sigue apagado.
+      expect(saved['dispatch_ticket']).toMatchObject({ is_active: false, gateway_enabled: false });
+    });
+
+    it('un ticket que no se puede guardar no detiene a los demás', async () => {
+      const { service, save } = await buildTickets();
+      save.mockRejectedValueOnce(new Error('db'));
+
+      const result = await service.applyTicketLogoSize(10, 3, { size_mm: 33 });
+
+      expect(result.failed).toEqual([
+        expect.objectContaining({ format_type: 'pos_sale_ticket', message: expect.stringContaining('No se pudo guardar') }),
+      ]);
+      expect(result.updated).toHaveLength(1);
+      expect(save.mock.calls[1][3].overrides?.logo).toMatchObject({ size_mm: 33 });
+    });
+  });
+
   describe('listStoreFormats — catálogo de 10 formatos con el estado real de la tienda', () => {
     it('sin configuración guardada, cada formato cae al default: activo, sin gateway, plantilla del sistema', async () => {
       const prisma = buildStorePrismaStub({ configs: [] });
