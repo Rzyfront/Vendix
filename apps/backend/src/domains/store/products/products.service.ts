@@ -4272,11 +4272,6 @@ export class ProductsService {
         brands: true,
         // Hotelería (R5): el detalle avisa que la noche se gestiona allí.
         lodging_unit_type: { select: { id: true, name: true } },
-        // QUI-1413: el servicio de reserva de una estación se edita desde ella.
-        service_stations_booking_product_fkey: {
-          select: { id: true, name: true },
-          orderBy: { id: 'asc' },
-        },
         kds: {
           select: {
             id: true,
@@ -4381,6 +4376,16 @@ export class ProductsService {
       return this.throwProductMissing(id);
     }
 
+    // QUI-1413: el servicio de reserva de una estación se edita desde ella. Solo se
+    // consulta si el servicio usa estación: cualquier otro producto no paga la lectura.
+    const bookingStations = product.requires_station
+      ? await this.prisma.service_stations.findMany({
+          where: { booking_product_id: id },
+          select: { id: true, name: true },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+
     // Calcular stock totals dinámicamente.
     // Si el producto tiene variantes, sumar solo filas de variantes (excluir base)
     // para evitar contar stock base huérfano dos veces.
@@ -4452,7 +4457,7 @@ export class ProductsService {
       // QUI-1278 — el formulario lee «Entrega por KDS» de este mapeo.
       kds_delivery: product.kds_delivery ?? null,
       lodging_unit_type: product.lodging_unit_type ?? null,
-      booking_stations: product.service_stations_booking_product_fkey ?? [],
+      booking_stations: bookingStations,
       // UoM (Modelo B): el form de edición y el panel de inventario los leen
       // de ESTE mapeo. Sin exponerlos aquí, el detalle del producto pierde la
       // capacidad por unidad y el panel muestra el total crudo en vez de
