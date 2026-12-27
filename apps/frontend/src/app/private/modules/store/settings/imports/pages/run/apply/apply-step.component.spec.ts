@@ -346,6 +346,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       await open(done({ inventory_reconciliation: compared }));
       expect(part('inventory-reconciliation')).toMatch(/^Inventario valorizado \D*120\.?000\.?000.* · Saldo 1435 en contabilidad \D*120\.?000\.?000/);
       expect(icon()).toContain('text-success');
+      expect(part('inventory-reconciliation')).not.toContain('No coinciden');
     });
 
     it('sin nada que conciliar no se muestra la línea', async () => {
@@ -358,6 +359,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       const line = el().querySelector('[data-testid="inventory-reconciliation"]');
       expect(line?.querySelector('svg')?.getAttribute('class')).toContain('text-warning');
       expect(clean(line)).toContain('Saldo 1435 en contabilidad');
+      expect(clean(line)).toContain('Si tus saldos iniciales no se cargaron, corrígelos y vuelve a cargarlos');
     });
 
     describe('asientos del inventario', () => {

@@ -180,6 +180,7 @@ export const IMPORT_APPLY_COPY = {
   entriesMissingMore: (n: number): string => `y ${importThousands(n)} más`,
   inventoryReconciliation: (inventory: string, account: string, balance: string): string =>
     `Inventario valorizado ${inventory} · Saldo ${account} en contabilidad ${balance}`,
+  inventoryUnreconciled: 'No coinciden. Si tus saldos iniciales no se cargaron, corrígelos y vuelve a cargarlos: el inventario ya quedó en existencias',
   entriesUnclassified: (n: number): string =>
     n === 1
       ? '1 asiento quedó en «Partidas por clasificar» porque una cuenta dejó de servir después de «Cargar»'

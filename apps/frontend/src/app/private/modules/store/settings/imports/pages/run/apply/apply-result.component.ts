@@ -258,7 +258,12 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
             data-testid="inventory-reconciliation"
           >
             <app-icon [name]="line.icon" [size]="16" [class]="'mt-0.5 shrink-0 ' + line.css" aria-hidden="true" />
-            <span class="min-w-0">{{ line.text }}</span>
+            <span class="min-w-0">
+              {{ line.text }}
+              @if (line.hint) {
+                <span class="mt-1 block text-text-secondary">{{ line.hint }}</span>
+              }
+            </span>
           </p>
         }
 
@@ -636,6 +641,7 @@ export class ApplyResultComponent {
         found.account_code,
         this.currency.format(found.balance),
       ),
+      hint: found.matches ? null : this.copy.inventoryUnreconciled,
     };
   });
 
