@@ -1067,6 +1067,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El set guardado es anterior al registro de claves por documento. Reenvíalo para poder diagnosticarlo factura por factura.',
   DIAN_TEST_SET_006:
     'El set de pruebas debe emitirse contra una resolución de habilitación. La resolución seleccionada es de producción y sus consecutivos son reales.',
+  DIAN_TEST_SET_ALREADY_APPROVED:
+    'La DIAN ya aprobó este set de pruebas para tu NIT y software, así que no se envió nada. Usa «Heredar habilitación» en la configuración DIAN de la tienda en lugar de repetirlo.',
   // 404 deliberadamente ambiguo en el backend (no existe / expiró / es de otra
   // config): distinguirlos permitiría enumerar los lotes de otros tenants. El
   // copy no promete cuál de los tres es, solo qué hacer.

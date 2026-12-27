@@ -22,4 +22,5 @@ export type {
   PayrollTestSetDocument,
   PayrollTestSetSettings,
   PayrollTestSetView,
+  NotePrefixCheck,
 } from './dian-config-api.service';
