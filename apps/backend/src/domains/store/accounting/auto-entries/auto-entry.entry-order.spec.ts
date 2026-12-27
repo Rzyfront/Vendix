@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { AutoEntryService } from './auto-entry.service';
 import { AccountingEntryRetryProcessor } from './processors/accounting-entry-retry.processor';
@@ -61,6 +62,7 @@ describe('orden de los asientos de un mismo documento', () => {
       },
       expenses: table([expense]),
       refunds: table([{ id: 31, order_id: 8 }]),
+      order_items: table([{ id: 31, order_id: 8 }]),
       dispatch_notes: table([]),
       production_orders: table([]),
     };
@@ -86,7 +88,7 @@ describe('orden de los asientos de un mismo documento', () => {
         debit_amount, credit_amount, mapping: {},
       })),
       postAutoEntry: jest.fn(async (event: any) => {
-        if (state.closed && event.source_type.endsWith('.approved')) throw new Error(state.cause);
+        if (state.closed && event.source_type.endsWith('.approved')) throw new VendixHttpException(ErrorCodes.FISCAL_PERIOD_CLOSED, state.cause);
         const found = entries.find((e) => e.source_type === event.source_type && e.source_id === event.source_id);
         if (found) return found;
         const entry = { ...event, id: entries.length + 1, status: 'posted', fiscal_period: { status: 'open' }, lines: event.lines.filter(Boolean) };
@@ -206,20 +208,20 @@ describe('orden de los asientos de un mismo documento', () => {
     expect(k.posted()).toEqual(['payroll.approved', 'payroll.paid']);
   });
 
-  it('devolución: reintentar no salta la comprobación del costo de la venta', async () => {
+  it.each(['refund.restocked', 'order_item.restocked'])('%s: reintentar no salta la comprobación del costo de la venta', async (type) => {
     const k = build();
     k.tray.push({
-      id: 1, source_type: 'refund.restocked', source_id: 31, organization_id: ORG, resolved_at: null,
+      id: 1, source_type: type, source_id: 31, organization_id: ORG, resolved_at: null,
       error_message: 'SKIPPED_SALE_COST_NOT_BOOKED: x',
-      event_payload: { source_type: 'refund.restocked', source_id: 31, organization_id: ORG, lines: [] },
+      event_payload: { source_type: type, source_id: 31, organization_id: ORG, lines: [] },
     });
-    await k.retry('refund.restocked');
+    await k.retry(type);
     expect(k.posted()).toEqual([]);
-    expect(k.waiting()).toEqual(['refund.restocked']);
+    expect(k.waiting()).toEqual([type]);
     expect(k.tray[0].error_message).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
 
     k.entries.push({ id: 90, source_type: 'order.completed', source_id: 8, organization_id: ORG, status: 'posted', lines: [] });
-    await k.retry('refund.restocked');
+    await k.retry(type);
     expect(k.waiting()).toEqual([]);
   });
 });

@@ -233,6 +233,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Operaciones sin documento navegable (se muestran con su etiqueta).
   'financial_account.payment_revenue': doc('Cuenta financiera', null),
   'financial_account.payment_receivable': doc('Cuenta financiera', null),
+  'order_item.restocked': doc('Costo de lo devuelto', null),
   'order_item.prepared_disposition': doc('Disposición de preparado', null),
   'order_item.prepared_disposition_partial': doc('Disposición parcial de preparado', null),
   'production.completed': doc('Producción', null),

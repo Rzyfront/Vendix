@@ -1,4 +1,7 @@
-import type { RefundRestockCostEvent } from '../../orders/shared/refund-restock-cost.event';
+import type {
+  OrderItemRestockCostEvent,
+  RefundRestockCostEvent,
+} from '../../orders/shared/refund-restock-cost.event';
 import type { ReturnDecisionCostEvent } from '../../orders/shared/return-decision-cost.event';
 import { unbookedRefundAmount } from './manual-refund-accounting.util';
 import { readManualItems } from '../../invoicing/credit-notes/manual-return-note.util';
@@ -2202,14 +2205,16 @@ export class AutoEntryService {
    * Devuelve el motivo por el que todavía no puede entrar, o `null`.
    */
   async retryHoldReason(event: AutoEntryEventData): Promise<string | null> {
-    if (event.source_type !== 'refund.restocked' || !event.source_id) {
+    const by_refund = event.source_type === 'refund.restocked';
+    if ((!by_refund && event.source_type !== 'order_item.restocked') || !event.source_id) {
       return this.awaitedEntryReason(event);
     }
-    const refund = await this.prisma.withoutScope().refunds.findFirst({
-      where: { id: event.source_id },
-      select: { order_id: true },
-    });
-    if (refund && (await this.saleCostIsBooked(event.organization_id, refund.order_id))) {
+    const db = this.prisma.withoutScope();
+    const query = { where: { id: event.source_id }, select: { order_id: true } } as const;
+    const returned = by_refund
+      ? await db.refunds.findFirst(query)
+      : await db.order_items.findFirst(query);
+    if (returned && (await this.saleCostIsBooked(event.organization_id, returned.order_id))) {
       return null;
     }
     return 'SKIPPED_SALE_COST_NOT_BOOKED: La venta no tiene asiento de costo: no hay costo que devolver.';
@@ -5122,6 +5127,7 @@ export class AutoEntryService {
       'return_decision.delivered': 'auto_inventory',
       'return_decision.returned': 'auto_inventory',
       'refund.restocked': 'auto_inventory',
+      'order_item.restocked': 'auto_inventory',
       'dispatch_note.void': 'adjustment',
       cash_register_opened: 'adjustment',
       cash_register_closed: 'adjustment',
@@ -10902,12 +10908,25 @@ export class AutoEntryService {
    * venta. Los platos no llegan aquí: su costo lo mueve `order_item.prepared_disposition`.
    */
   async onRefundRestocked(data: RefundRestockCostEvent) {
+    return this.postRestockedCost(data, 'refund.restocked', data.refund_id);
+  }
+
+  /** QUI-1419 — lo mismo al reversar una entrega con reingreso. Uno por línea. */
+  async onOrderItemRestocked(data: OrderItemRestockCostEvent) {
+    return this.postRestockedCost(data, 'order_item.restocked', data.order_item_id);
+  }
+
+  private async postRestockedCost(
+    data: RefundRestockCostEvent | OrderItemRestockCostEvent,
+    source_type: 'refund.restocked' | 'order_item.restocked',
+    source_id: number,
+  ) {
     const total = Number(data.total_cost || 0);
     if (total <= 0) return null;
     const text = `Producto devuelto — pedido ${data.order_number}`;
     const event_data: AutoEntryEventData = {
-      source_type: 'refund.restocked',
-      source_id: data.refund_id,
+      source_type,
+      source_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: text,
@@ -10919,6 +10938,7 @@ export class AutoEntryService {
           data.organization_id, 'dispatch_note.return.cogs', text, 0, total, data.store_id,
         ),
       ]),
+      entry_date: await this.instantEntryDate(data.restocked_at, data.store_id),
       user_id: data.user_id,
     };
     if (

@@ -278,6 +278,7 @@ src/domains/store/orders/order-flow/services/refund-coverage.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-dish.spec.ts
 src/domains/store/orders/order-flow/services/refund-flow.history.spec.ts
 src/domains/store/orders/order-flow/services/refund-flow.service.spec.ts
+src/domains/store/orders/order-flow/services/refund-integrity.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-lifecycle.spec.ts
 src/domains/store/orders/order-flow/services/refund-methods.service.spec.ts
 src/domains/store/orders/order-flow/services/refund-money.spec.ts

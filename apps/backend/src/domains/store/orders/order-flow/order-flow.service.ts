@@ -36,6 +36,11 @@ import {
 } from '../shared/emptied-order.util';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
 import { costLayerUnits } from '../../inventory/shared/helpers/cost-layer-units.helper';
+import { restockAtSoldCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import {
+  ORDER_ITEM_RESTOCK_COST_EVENT,
+  type OrderItemRestockCostEvent,
+} from '../shared/refund-restock-cost.event';
 import {
   assertCreditSaleTakesPayments,
   assertNotCancelledCreditSale,
@@ -189,7 +194,12 @@ import type { StoreSettings } from '../../settings/interfaces/store-settings.int
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
-import { restockedDecisionUnits, restockStockLineAddons } from '../../kitchen-fire/addon-return';
+import {
+  lineAddonsNote,
+  lineAddonsSold,
+  restockedDecisionUnits,
+  restockStockLineAddons,
+} from '../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
@@ -757,6 +767,9 @@ interface ReturnNotePart {
   returnId: number;
   orderId: number | null;
 }
+
+/** Nota del movimiento con que sale una línea entregada sola (`deliverOrderItem`). */
+const ITEM_DELIVERY_NOTE = 'Entrega de item de orden';
 
 @Injectable()
 export class OrderFlowService {
@@ -7080,7 +7093,7 @@ export class OrderFlowService {
             : undefined,
           tx,
           userId: userId ?? undefined,
-          reason: 'Entrega de item de orden',
+          reason: ITEM_DELIVERY_NOTE,
           afterCommit: stockEvents,
         });
 
@@ -9482,6 +9495,7 @@ export class OrderFlowService {
     const preparedStockAfterCommit: Array<() => void> = [];
     let alreadyCancelledInTx = false;
     let creditReduced = false;
+    let restockedCost = 0;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
 
     await this.prisma.$transaction(async (tx) => {
@@ -9527,15 +9541,14 @@ export class OrderFlowService {
           'Este producto ya tiene una devolución registrada. Revísala en el pedido.',
         );
       }
-      if (preparedDish) {
-        const freshItem = await tx.order_items.findFirst({
-          where: { id: orderItemId, order_id: orderId },
-          select: { cancelled_at: true },
-        });
-        if (freshItem?.cancelled_at) {
-          alreadyCancelledInTx = true;
-          return;
-        }
+      // Doble clic: el segundo espera el candado y no repone otra vez.
+      const freshItem = await tx.order_items.findFirst({
+        where: { id: orderItemId, order_id: orderId },
+        select: { cancelled_at: true },
+      });
+      if (freshItem?.cancelled_at) {
+        alreadyCancelledInTx = true;
+        return;
       }
       // Destino restock: devolver las unidades al stock. `waste` no toca
       // stock (la merma queda en la auditoría del paso 7).
@@ -9567,13 +9580,16 @@ export class OrderFlowService {
                 orderItem.product_variant_id ?? undefined,
                 tx,
               );
-            await this.stockLevelManager.updateStock(
+            // QUI-1419 — vuelve al costo con el que salió, con su capa de costo.
+            const { cost } = await restockAtSoldCost(
+              tx,
+              this.stockLevelManager,
+              { order_item_id: orderItemId },
               {
                 product_id: orderItem.product_id,
                 variant_id: orderItem.product_variant_id ?? undefined,
                 location_id: locationId,
                 quantity_change: restockQty,
-                movement_type: 'return',
                 reason: `Reversa entrega ítem orden — restock (${trimmedReason})`,
                 source_module: 'order_item_cancel_delivered',
                 // NO order_item_id: la reversa no debe crear un hijo que
@@ -9581,8 +9597,8 @@ export class OrderFlowService {
                 create_movement: true,
                 validate_availability: false,
               },
-              tx,
             );
+            restockedCost += cost;
           }
           // destination === 'waste': stock was already deducted at commit
           // and stays consumed (merma) — nothing to undo here.
@@ -9620,13 +9636,32 @@ export class OrderFlowService {
         orderItem.fulfillment_destination === 'stock' &&
         orderItem.addons_consumed_at != null
       ) {
-        await restockStockLineAddons(tx, this.stockLevelManager, {
+        restockedCost += await restockStockLineAddons(tx, this.stockLevelManager, {
           order_item_id: orderItemId,
           units: Number(orderItem.quantity),
           reason: `reversa de entrega: ${trimmedReason}`,
           source_module: 'order_item_cancel_delivered',
           user_id: userId,
+          at_sold_cost: true,
         });
+      }
+      // Lo entregado ítem por ítem salió sin asiento de costo: no hay costo que devolver.
+      if (
+        restockedCost > 0 &&
+        (await tx.inventory_transactions.findFirst({
+          where: {
+            OR: [
+              { order_item_id: orderItemId, notes: { startsWith: ITEM_DELIVERY_NOTE } },
+              {
+                ...lineAddonsSold(orderItem),
+                notes: lineAddonsNote(orderItemId, ITEM_DELIVERY_NOTE),
+              },
+            ],
+          },
+          select: { id: true },
+        }))
+      ) {
+        restockedCost = 0;
       }
 
       // Sincronía cancelado orden↔cocina: la fila KDS (incluso `delivered`)
@@ -9675,6 +9710,7 @@ export class OrderFlowService {
         destination === 'restock' ? 'reuse' : 'waste', preparedLeaves,
       );
     }
+    this.announceRestockedCost(order, orderItemId, restockedCost);
     // SSE post-commit del ticket afectado (cancelled si todo el ticket quedó
     // cancelado, updated en otro caso). Best-effort.
     const kdsSync = kdsCancelled as { ticketId: number; result: 'cancelled' | 'updated' } | null;
@@ -9721,6 +9757,34 @@ export class OrderFlowService {
     this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
 
     return this.getOrder(orderId);
+  }
+
+  /** QUI-1419 — avisa a Contabilidad el costo que volvió a la bodega; nunca tumba la reversa. */
+  private announceRestockedCost(
+    order: { id: number; order_number: string; store_id: number; stores?: { organization_id?: number | null } | null },
+    order_item_id: number,
+    cost: number,
+  ): void {
+    const total_cost = Math.round(cost * 100) / 100;
+    const organization_id = order.stores?.organization_id;
+    if (total_cost <= 0 || !organization_id) return;
+    const event: OrderItemRestockCostEvent = {
+      order_item_id,
+      order_id: order.id,
+      order_number: order.order_number,
+      organization_id,
+      store_id: order.store_id,
+      total_cost,
+      restocked_at: new Date(),
+      user_id: RequestContextService.getUserId() ?? undefined,
+    };
+    try {
+      this.eventEmitter.emit(ORDER_ITEM_RESTOCK_COST_EVENT, event);
+    } catch (error) {
+      this.logger.error(
+        `Order item #${order_item_id}: restocked cost ${total_cost} could not be announced: ${(error as Error).message}`,
+      );
+    }
   }
 
   /**

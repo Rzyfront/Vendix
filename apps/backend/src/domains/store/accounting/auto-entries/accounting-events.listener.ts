@@ -3,7 +3,9 @@ import {
   type ReturnDecisionCostEvent,
 } from '../../orders/shared/return-decision-cost.event';
 import {
+  ORDER_ITEM_RESTOCK_COST_EVENT,
   REFUND_RESTOCK_COST_EVENT,
+  type OrderItemRestockCostEvent,
   type RefundRestockCostEvent,
 } from '../../orders/shared/refund-restock-cost.event';
 import { Injectable, Logger, Optional } from '@nestjs/common';
@@ -2628,6 +2630,20 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for the restocked cost of refund #${event.refund_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1419 — costo de lo que volvió a la bodega al reversar una entrega. */
+  @OnEvent(ORDER_ITEM_RESTOCK_COST_EVENT)
+  async handleOrderItemRestocked(event: OrderItemRestockCostEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'inventory', event.organization_id))) return;
+      await this.auto_entry_service.onOrderItemRestocked(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for the restocked cost of order item #${event.order_item_id}: ${error.message}`,
         error.stack,
       );
     }

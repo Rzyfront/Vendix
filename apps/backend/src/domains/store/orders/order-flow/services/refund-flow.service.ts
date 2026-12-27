@@ -2710,6 +2710,7 @@ export class RefundFlowService {
           organizationId: order.stores?.organization_id,
           storeId: order.store_id,
           refundId: completedRefund.id,
+          restockedAt: completedRefund.processed_at,
           userId,
         });
 
@@ -3309,6 +3310,7 @@ export class RefundFlowService {
       organizationId: number | null | undefined;
       storeId: number;
       refundId: number;
+      restockedAt: Date | null | undefined;
       userId: number | null | undefined;
     },
   ): Promise<void> {
@@ -3321,6 +3323,7 @@ export class RefundFlowService {
         organization_id: ctx.organizationId,
         store_id: storeId,
         total_cost: Math.round(postCommit.restockedCost * 100) / 100,
+        restocked_at: ctx.restockedAt ?? new Date(),
         user_id: userId ?? undefined,
       };
       try {
@@ -5544,6 +5547,7 @@ export class RefundFlowService {
       organizationId: order.stores.organization_id,
       storeId: order.store_id,
       refundId,
+      restockedAt: processedAt,
       userId,
     });
     if (targetState === 'failed') this.emitRefundFailed(order, refundId);

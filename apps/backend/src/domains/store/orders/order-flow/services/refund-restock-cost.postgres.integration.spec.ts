@@ -18,9 +18,12 @@ import { StockValidatorService } from '../../../inventory/shared/services/stock-
 import { InventoryTransactionsService } from '../../../inventory/transactions/inventory-transactions.service';
 import { RecipesService } from '../../../recipes/recipes.service';
 import {
+  ORDER_ITEM_RESTOCK_COST_EVENT,
   REFUND_RESTOCK_COST_EVENT,
+  type OrderItemRestockCostEvent,
   type RefundRestockCostEvent,
 } from '../../shared/refund-restock-cost.event';
+import { OrderFlowService } from '../order-flow.service';
 import { RefundCalculationService } from './refund-calculation.service';
 import { RefundFlowService } from './refund-flow.service';
 
@@ -40,9 +43,11 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
   let cashMethodId: number;
   let sequence = 0;
   let restocked: RefundRestockCostEvent[] = [];
+  let reversed: OrderItemRestockCostEvent[] = [];
 
   const events = new EventEmitter2();
   events.on(REFUND_RESTOCK_COST_EVENT, (event: RefundRestockCostEvent) => restocked.push(event));
+  events.on(ORDER_ITEM_RESTOCK_COST_EVENT, (event: OrderItemRestockCostEvent) => reversed.push(event));
   const scope = new OperatingScopeService(prisma);
   const costing = new CostingService(prisma, globalPrisma, scope);
   const stock = new StockLevelManager(
@@ -82,6 +87,17 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
     {} as any,
     { deliver: async () => undefined, enqueue: async () => undefined } as any,
   );
+
+  // «Reversar entrega»: los totales, la cocina y la auditoría son de otros specs.
+  const orderFlow: any = Object.assign(Object.create(OrderFlowService.prototype), {
+    prisma,
+    eventEmitter: events,
+    stockLevelManager: stock,
+    logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+    auditService: { logCustom: async () => undefined },
+    cancelLatestKitchenItemInTx: async () => null,
+    recalcOrderTotalsAfterItemCancelInTx: async () => undefined,
+  });
 
   interface Shop { storeId: number; locationId: number }
   interface Item { product_id: number; product_variant_id?: number }
@@ -239,6 +255,7 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
 
   beforeEach(() => {
     restocked = [];
+    reversed = [];
   });
 
   afterAll(async () => {
@@ -337,6 +354,50 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
     await giveBack(shop, sale, 1);
     expect((await books(shop, sample)).units).toBe(5);
     expect(restocked).toEqual([]);
+  });
+
+  /** Venta entregada y sin cobrar. `alone`: la línea se entregó sola, sin asiento de costo. */
+  async function deliverUnpaid(shop: Shop, item: Item, quantity: number, alone = false) {
+    const total = quantity * 5000;
+    const order = await db.orders.create({
+      data: {
+        store_id: shop.storeId, order_number: `C-${run}-${++sequence}`, state: 'processing',
+        channel: 'pos', subtotal_amount: total, grand_total: total, total_paid: 0, remaining_balance: total,
+        order_items: {
+          create: [{ ...item, product_name: 'Café', quantity, unit_price: 5000, total_price: total }],
+        },
+      } as any,
+      include: { order_items: true },
+    });
+    const line = order.order_items[0].id;
+    const reason = alone ? 'Entrega de item de orden' : 'Venta';
+    await as(shop, () =>
+      commit.commitOrderLines(order.id, [line], { blockOnInsufficient: true, reason }),
+    );
+    await db.order_items.update({ where: { id: line }, data: { delivered_at: new Date() } });
+    return () =>
+      as(shop, () => orderFlow.cancelDeliveredOrderItem(order.id, line, 'el cliente lo devolvió', 'restock'));
+  }
+
+  it('reversar una entrega sin cobrar: vuelve con su costo, una sola vez aunque hagan doble clic', async () => {
+    const shop = await openShop();
+    const coffee = await addProduct(shop, 5, 3000);
+    const reverse = await deliverUnpaid(shop, coffee, 2);
+    expect(await books(shop, coffee)).toMatchObject({ units: 3, units_with_cost: 3 });
+    await Promise.all([reverse(), reverse()]);
+    expect(await books(shop, coffee)).toEqual({
+      units: 5, units_with_cost: 5, value: 15000, layers_value: 15000,
+    });
+    expect(reversed.map((event) => [event.store_id, event.total_cost])).toEqual([[shop.storeId, 6000]]);
+  });
+
+  it('reversar una línea que se entregó sola: vuelve con su costo, sin restar uno que no se contabilizó', async () => {
+    const shop = await openShop();
+    const coffee = await addProduct(shop, 5, 3000);
+    const reverse = await deliverUnpaid(shop, coffee, 2, true);
+    await reverse();
+    expect(await books(shop, coffee)).toMatchObject({ units: 5, units_with_cost: 5, value: 15000 });
+    expect(reversed).toEqual([]);
   });
 
   it('con PEPS, lo que vuelve repone su capa y el costo del saldo no se promedia', async () => {

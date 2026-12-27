@@ -15,7 +15,7 @@ const HOUR_MS = 3_600_000;
  * Movimientos con que salieron las adiciones de una línea. No llevan `order_item_id`:
  * se reconocen por su nota, alrededor del momento en que se descontaron.
  */
-function lineAddonsSold(line: {
+export function lineAddonsSold(line: {
   id: number;
   addons_consumed_at: Date | null;
 }): Prisma.inventory_transactionsWhereInput {

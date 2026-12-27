@@ -1,4 +1,7 @@
-import { REFUND_RESTOCK_COST_EVENT } from '../../orders/shared/refund-restock-cost.event';
+import {
+  ORDER_ITEM_RESTOCK_COST_EVENT,
+  REFUND_RESTOCK_COST_EVENT,
+} from '../../orders/shared/refund-restock-cost.event';
 import { AccountingEventsListener } from './accounting-events.listener';
 import { AutoEntryService } from './auto-entry.service';
 
@@ -7,6 +10,8 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
   const EVENT = {
     refund_id: 31, order_id: 8, order_number: 'V-8', organization_id: 1, store_id: 2,
     total_cost: 3000, user_id: 9,
+    // 30 de noviembre, 9 p. m. en Colombia.
+    restocked_at: new Date('2026-12-01T02:00:00.000Z'),
   };
 
   function build(books: { entry?: object | null; pending?: object | null; plan?: boolean } = {}) {
@@ -22,6 +27,7 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
     Object.assign(service, {
       prisma: { withoutScope: () => db },
       entry_failure_service: { recordSkip: jest.fn() },
+      store_tz_cache: new Map([[2, 'America/Bogota']]),
       autoAccountingAllowed: jest.fn().mockResolvedValue(books.plan ?? true),
       resolveAccountLine: jest.fn(
         async (_org: number, key: string, _text: string, debit: number, credit: number) => ({ key, debit, credit }),
@@ -49,6 +55,33 @@ describe('asiento del costo de lo devuelto y reabastecido', () => {
         { source_type: 'dispatch_note.delivered', source_id: { in: [70] } },
       ]),
     );
+  });
+
+  it('va el día de la devolución en hora de la tienda, aunque entre después', async () => {
+    const NOV_30 = new Date('2026-11-30T00:00:00.000Z');
+    const { service } = build();
+    expect(await service.onRefundRestocked(EVENT)).toMatchObject({ entry_date: NOV_30 });
+    // Lo que espera en la bandeja guarda esa misma fecha para el reintento.
+    const waiting = build({ entry: null }).service;
+    await waiting.onRefundRestocked(EVENT);
+    expect(waiting.entry_failure_service.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({ event_payload: expect.objectContaining({ entry_date: NOV_30 }) }),
+    );
+  });
+
+  it('reversar una entrega con reingreso: mismo asiento, uno por línea', async () => {
+    const { refund_id: _refund, ...cost } = EVENT;
+    const { service } = build();
+    expect(await service.onOrderItemRestocked({ ...cost, order_item_id: 801 })).toMatchObject({
+      source_type: 'order_item.restocked',
+      source_id: 801,
+      entry_date: new Date('2026-11-30T00:00:00.000Z'),
+      lines: [
+        { key: 'dispatch_note.return.inventory', debit: 3000, credit: 0 },
+        { key: 'dispatch_note.return.cogs', debit: 0, credit: 3000 },
+      ],
+    });
+    expect(ORDER_ITEM_RESTOCK_COST_EVENT).toBe('order_item.accounting.restocked');
   });
 
   it('si el aviso se repite, la llave es la misma y el motor no lo contabiliza dos veces', async () => {

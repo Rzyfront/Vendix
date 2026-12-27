@@ -195,7 +195,7 @@ export class ExpenseFlowService {
       ...(closed_month && {
         accounting_warnings: [
           `El gasto quedó aprobado, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
-            `Si se puede, reabre ese mes y pídele a Vex que reintente el asiento, o cancela el gasto y regístralo con una fecha de un mes abierto.`,
+            `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente el asiento, o cancela el gasto y regístralo con una fecha de un mes abierto.`,
         ],
       }),
     };
@@ -427,7 +427,7 @@ export class ExpenseFlowService {
       ...(closed_month && {
         accounting_warnings: [
           `El gasto quedó pagado, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
-            `Si se puede, reabre ese mes y pídele a Vex que reintente los asientos pendientes de este gasto.`,
+            `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de este gasto.`,
         ],
       }),
     };

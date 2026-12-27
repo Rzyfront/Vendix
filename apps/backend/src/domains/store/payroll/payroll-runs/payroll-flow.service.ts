@@ -940,7 +940,7 @@ export class PayrollFlowService {
       ...(closed_month
         ? [
             `La nómina quedó aprobada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
-              `Si se puede, reabre ese mes y pídele a Vex que reintente el asiento, o pide a tu contador que registre el gasto en un mes abierto.`,
+              `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente el asiento, o pide a tu contador que registre el gasto en un mes abierto.`,
           ]
         : []),
     ];
@@ -1122,7 +1122,7 @@ export class PayrollFlowService {
       ...(closed_month
         ? [
             `La nómina quedó pagada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
-              `Si se puede, reabre ese mes y pídele a Vex que reintente los asientos pendientes de esta nómina.`,
+              `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de esta nómina.`,
           ]
         : []),
     ];
