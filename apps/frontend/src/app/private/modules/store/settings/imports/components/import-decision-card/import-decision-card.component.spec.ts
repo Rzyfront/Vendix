@@ -288,7 +288,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       fixture.detectChanges();
       await new Promise((resolve) => setTimeout(resolve, 400));
       fixture.detectChanges();
-      button(el.querySelector('app-account-select')!, found.name).click();
+      button(el.querySelector('app-account-select')!, found.name).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
       fixture.detectChanges();
     };
 

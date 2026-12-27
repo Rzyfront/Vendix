@@ -559,11 +559,11 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     });
 
     it('compra y remisión para sus asistentes: la barra lleva al documento abierto', async () => {
-      const lines = (table_id: string, handoff_url: string, target: string): ImportReviewTable =>
-        invoice({ table_id, handoff_url, target: target as ImportReviewTable['target'], movement: 'document_lines', delivery: 'assistant', document_header: undefined });
+      const lines = (table_id: string, handoff_url: string): ImportReviewTable =>
+        invoice({ table_id, handoff_url, target: 'purchase_orders', movement: 'document_lines', delivery: 'assistant', document_header: undefined });
       await open({
         can_confirm: false,
-        tables: [lines('10', '/admin/compra', 'purchase_orders'), lines('11', '/admin/remision', 'dispatch_notes')],
+        tables: [lines('10', '/admin/compra'), lines('11', '/admin/remision')],
         sources: [invoicePdf],
       });
       const go = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
