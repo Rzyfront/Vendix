@@ -340,7 +340,7 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
       {} as never,
       { get: (key: string) => (key === 'expenses' ? target : undefined) } as never,
       {} as never,
-      {} as never,
+      { isEditable: () => true } as never,
       {} as never,
     );
     const receiptLines = [
