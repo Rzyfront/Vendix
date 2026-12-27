@@ -33,6 +33,17 @@ describe('Nómina: salario mínimo y auxilio de transporte del año', () => {
               published[where.year] ? { rules: published[where.year] } : null,
             ),
           ),
+          findMany: jest.fn(({ where }: any) =>
+            Promise.resolve(
+              where.year.in
+                .filter((year: number) => published[year])
+                .map((year: number) => ({
+                  year,
+                  rules: published[year],
+                  decree_ref: null,
+                })),
+            ),
+          ),
         },
       } as any,
       {
@@ -48,7 +59,7 @@ describe('Nómina: salario mínimo y auxilio de transporte del año', () => {
 
   const calculate = (
     base_salary: number,
-    { days = 30, year = 2026, salary_type = 'ordinary' as const } = {},
+    { days = 30, year = 2026, salary_type = 'ordinary' as const, rules = getDefaultPayrollRules(year) } = {},
   ) =>
     new PayrollCalculationService(
       {} as any,
@@ -63,7 +74,7 @@ describe('Nómina: salario mínimo y auxilio de transporte del año', () => {
         salary_type,
       },
       days,
-      getDefaultPayrollRules(year),
+      rules,
       0,
       52_374,
       year,
@@ -94,21 +105,56 @@ describe('Nómina: salario mínimo y auxilio de transporte del año', () => {
       },
     );
 
-    it('manda lo publicado; encima, la organización; encima, la tienda', async () => {
-      const base = getDefaultPayrollRules(2026);
-      const published = { 2026: { ...base, ...FIGURES_2025 } };
-      await expect(
-        rulesService(published).getRulesForYear(2026, 1),
-      ).resolves.toMatchObject(FIGURES_2025);
+    // Lo que la semilla vieja dejó guardado en cada organización.
+    it.each([
+      ['lo publicado', [{ 2026: FIGURES_2025 }]],
+      ['la organización', [{ 2026: FIGURES_2026 }, { 2026: FIGURES_2025 }]],
+      ['la tienda', [{ 2026: FIGURES_2026 }, null, { 2026: FIGURES_2025 }]],
+    ])('2026 paga lo legal aunque %s tenga las cifras de 2025', async (_name, saved) => {
+      const [published, org, store] = saved as any[];
+      const rules = await rulesService(
+        { 2026: { ...getDefaultPayrollRules(2026), ...published[2026] } },
+        org,
+        store,
+      ).getRulesForYear(2026, 1);
+      expect(rules).toMatchObject(FIGURES_2026);
+      expect(resolveSettlementLegalValues(2026, rules)).toMatchObject(FIGURES_2026);
+      for (const [salary, severance] of [
+        [SMMLV, 166_666.67],
+        // Entre dos mínimos de 2025 y dos de 2026: perdía todo el auxilio.
+        [3_000_000, 270_757.92],
+      ]) {
+        const calc = calculate(salary, { rules });
+        expect(calc.earnings.transport_subsidy).toBe(249_095);
+        expect(calc.provisions.severance).toBe(severance);
+      }
+    });
+
+    it('por encima de lo legal manda la tienda, luego la organización, luego lo publicado', async () => {
+      const published = {
+        2026: { ...getDefaultPayrollRules(2026), transport_subsidy: 255_000 },
+      };
       const org = { 2026: { transport_subsidy: 260_000 } };
+      const store = { 2026: { transport_subsidy: 270_000 } };
+      const subsidy = async (...args: Parameters<typeof rulesService>) =>
+        (await rulesService(...args).getRulesForYear(2026, 1)).transport_subsidy;
+      expect(await subsidy(published)).toBe(255_000);
+      expect(await subsidy(published, org)).toBe(260_000);
+      expect(await subsidy(published, org, store)).toBe(270_000);
+    });
+
+    it('2027 publicado vale también para quien tiene guardadas las cifras de 2026', async () => {
+      const figures = { minimum_wage: 1_900_000, transport_subsidy: 280_000 };
+      const published = { 2027: { ...getDefaultPayrollRules(2027), ...figures } };
       await expect(
-        rulesService(published, org).getRulesForYear(2026, 1),
-      ).resolves.toMatchObject({ minimum_wage: 1_423_500, transport_subsidy: 260_000 });
+        rulesService(published, { 2027: FIGURES_2026 }).getRulesForYear(2027, 1),
+      ).resolves.toMatchObject(figures);
+    });
+
+    it('2025 conserva sus cifras guardadas', async () => {
       await expect(
-        rulesService(published, org, {
-          2026: { transport_subsidy: 270_000 },
-        }).getRulesForYear(2026, 1),
-      ).resolves.toMatchObject({ minimum_wage: 1_423_500, transport_subsidy: 270_000 });
+        rulesService({}, { 2025: FIGURES_2025 }).getRulesForYear(2025, 1),
+      ).resolves.toMatchObject(FIGURES_2025);
     });
   });
 
@@ -161,21 +207,6 @@ describe('Nómina: salario mínimo y auxilio de transporte del año', () => {
   describe('aviso antes de calcular', () => {
     it.each([2025, 2026])('no avisa en %i con sus valores', (year) => {
       expect(describeLegalValuesGap(year, getDefaultPayrollRules(year))).toBeNull();
-    });
-
-    it('avisa si 2026 quedó publicado con las cifras de 2025', () => {
-      const notice = describeLegalValuesGap(2026, FIGURES_2025);
-      expect(notice).toContain('configurado para 2026 es menor que el oficial');
-      expect(notice).toMatch(/1\.750\.905.*249\.095.*1\.423\.500.*200\.000/);
-      expect(
-        describeLegalValuesGap(2026, { ...FIGURES_2026, transport_subsidy: 200_000 }),
-      ).not.toBeNull();
-    });
-
-    it('no avisa si la empresa paga más que el decreto', () => {
-      expect(
-        describeLegalValuesGap(2026, { ...FIGURES_2026, transport_subsidy: 300_000 }),
-      ).toBeNull();
     });
 
     it.each([

@@ -1,9 +1,9 @@
 import { LEGAL_VALUES_BY_YEAR } from '../calculation/payroll-legal-values';
 
 /**
- * In the final settlement the legal figures of the year act as a FLOOR over
- * the configured payroll rules, so a store whose rules were never refreshed
- * for the year does not settle a contract with last year's figures.
+ * In payroll and in the final settlement the legal figures of the year act as
+ * a FLOOR over the configured payroll rules, so a store whose rules were never
+ * refreshed for the year does not pay with last year's figures.
  */
 
 /** Figures of the year published by Vendix in `payroll_system_defaults`. */

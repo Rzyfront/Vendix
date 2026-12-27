@@ -529,7 +529,7 @@ export function createPayrollVexTools(deps: PayrollVexToolDeps): RegisteredTool[
         dto: CreatePayrollRunDto;
         projection: PayrollPeriodPreview;
         overlapping: string[];
-        /** The year has no legal figures loaded, or they are below the decree. */
+        /** The year has no legal figures loaded. */
         legal_values_notice: string | null;
         label: string;
       };

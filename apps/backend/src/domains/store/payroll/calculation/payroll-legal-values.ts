@@ -1,8 +1,8 @@
 /**
  * Minimum wage (SMMLV) and transport subsidy decreed for each year, monthly.
  * Single source for payroll defaults, final settlements and the seeds of a new
- * database. What is published in `payroll_system_defaults` (and the overrides
- * of the organization and the store) still wins over these figures in payroll.
+ * database. They are a floor: what is published in `payroll_system_defaults`
+ * (and the overrides of the organization and the store) wins when it is higher.
  *
  * Only years backed by a published decree belong here.
  */
@@ -32,20 +32,20 @@ export const LEGAL_VALUES_BY_YEAR: Readonly<Record<number, PayrollLegalValues>> 
 
 /**
  * What to tell the person before calculating a payroll whose year has no
- * figures loaded, or whose configured figures are below the decree. `null`
- * when there is nothing to check. It never changes the figures: the ones
- * published or typed by the organization and the store still win.
+ * figures loaded. `null` when there is nothing to check: a year with its
+ * decree is always paid with at least the legal figures
+ * (`PayrollRulesService.getRulesForYear`).
  */
 export function describeLegalValuesGap(
   year: number,
   rules: { minimum_wage: number; transport_subsidy: number },
 ): string | null {
+  if (LEGAL_VALUES_BY_YEAR[year]) return null;
   const known_years = Object.keys(LEGAL_VALUES_BY_YEAR).map(Number);
   const first_known = Math.min(...known_years);
   const last_known = Math.max(...known_years);
-  const decreed = LEGAL_VALUES_BY_YEAR[year];
   const reference =
-    decreed ?? LEGAL_VALUES_BY_YEAR[year > last_known ? last_known : first_known];
+    LEGAL_VALUES_BY_YEAR[year > last_known ? last_known : first_known];
   const figures = [
     [rules.minimum_wage, reference.minimum_wage],
     [rules.transport_subsidy, reference.transport_subsidy],
@@ -54,11 +54,6 @@ export function describeLegalValuesGap(
     `$${Math.round(value).toLocaleString('es-CO')}`;
   const used = `Esta nómina se calculará con ${money(rules.minimum_wage)} y ${money(rules.transport_subsidy)}.`;
 
-  if (decreed) {
-    return figures.some(([configured, legal]) => configured < legal)
-      ? `El salario mínimo o el auxilio de transporte configurado para ${year} es menor que el oficial (${money(decreed.minimum_wage)} y ${money(decreed.transport_subsidy)}). ${used}`
-      : null;
-  }
   // Both figures rise every year: repeating (or not reaching) the closest
   // decree means nobody loaded the ones of this year.
   const is_missing = figures.some(([configured, legal]) =>
