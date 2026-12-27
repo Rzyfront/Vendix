@@ -12,6 +12,8 @@ import {
   selectLocationId,
 } from './inventory-overview.selectors';
 import { InventoryAnalyticsQueryDto } from '../../../../interfaces/inventory-analytics.interface';
+import { DateRangeSyncService } from '../../../../../shared/services/date-range-sync.service';
+import { ReportDownloadService } from '../../../../../../../../shared/services/report-download.service';
 
 @Injectable()
 export class InventoryOverviewEffects {
@@ -19,6 +21,8 @@ export class InventoryOverviewEffects {
   private store = inject(Store);
   private analyticsService = inject(AnalyticsService);
   private toastService = inject(ToastService);
+  private dateRangeSync = inject(DateRangeSyncService);
+  private downloads = inject(ReportDownloadService);
 
   loadSummary$ = createEffect(() =>
     this.actions$.pipe(
@@ -122,6 +126,16 @@ export class InventoryOverviewEffects {
     ),
   );
 
+  /** El período elegido aquí sigue puesto en las demás vistas del módulo. */
+  shareRange$ = createEffect(
+    () =>
+      this.actions$.pipe(
+        ofType(InventoryActions.setDateRange),
+        tap(({ dateRange }) => this.dateRangeSync.setDateRange(dateRange)),
+      ),
+    { dispatch: false },
+  );
+
   filterChanged$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -150,23 +164,11 @@ export class InventoryOverviewEffects {
           date_range: dateRange,
           ...(locationId && { location_id: locationId }),
         };
-        return this.analyticsService.exportInventoryAnalytics(query).pipe(
-          tap((blob) => {
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `inventario_${new Date().toISOString().split('T')[0]}.xlsx`;
-            a.click();
-            window.URL.revokeObjectURL(url);
-            this.toastService.success('Reporte exportado correctamente');
-          }),
-          map(() => InventoryActions.exportInventoryReportSuccess()),
-          catchError((error) =>
-            of(InventoryActions.exportInventoryReportFailure({
-              error: error.error?.message || error.message || 'Error al exportar el reporte',
-            })),
-          ),
-        );
+        return this.downloads
+          .file(this.analyticsService.exportReport('inventory', query), {
+            base: 'inventario',
+          })
+          .pipe(map(() => InventoryActions.exportInventoryReportSuccess()));
       }),
     ),
   );
@@ -179,7 +181,6 @@ export class InventoryOverviewEffects {
           InventoryActions.loadMovementTrendsFailure,
           InventoryActions.loadMovementSummaryFailure,
           InventoryActions.loadValuationsFailure,
-          InventoryActions.exportInventoryReportFailure,
         ),
         tap(({ error }) => this.toastService.error(error)),
       ),

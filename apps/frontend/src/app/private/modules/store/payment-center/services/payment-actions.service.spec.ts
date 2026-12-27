@@ -119,6 +119,15 @@ describe('PaymentActionsService (QUI-1197)', () => {
     expect(toast.warning).toHaveBeenCalled();
   });
 
+  it('revert says the tip is removed too, only when it is', async () => {
+    dialog.prompt.and.resolveTo(undefined);
+    for (const revert_removes_tip of [true, false, undefined]) {
+      await service.revert({ ...item, revert_removes_tip });
+      const { message } = dialog.prompt.calls.mostRecent().args[0];
+      expect(message.includes('propina')).toBe(revert_removes_tip === true);
+    }
+  });
+
   it('linkNotice confirms, then links with the payment ref', async () => {
     dialog.confirm.and.resolveTo(true);
     api.linkNotice.and.returnValue(of({ payment_ref: item.ref, status: 'validated', notice_id: 4, score: 90, explanation: 'x', warning: null }));

@@ -142,6 +142,37 @@ describe('PartialDeliveryEditorComponent', () => {
     expect(component.value().valid).toBeTrue();
   });
 
+  it('con seriales pide cuáles no se entregaron; la línea completa no pregunta', () => {
+    create();
+    const serials = [
+      { id: 71, serial_number: 'S-1' },
+      { id: 72, serial_number: 'S-2' },
+      { id: 73, serial_number: 'S-3' },
+    ];
+    fixture.componentRef.setInput('items', [items[0], { ...items[1], serials }]);
+    component.setLine(2, { qty: 1 });
+    expect(component.value().valid).toBeFalse();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('S-2');
+
+    component.toggleSerial(2, 72);
+    expect(component.value().valid).toBeTrue();
+    expect(component.value().partial_items[0].serial_number_ids).toEqual([72]);
+
+    component.setLine(2, { qty: 3 });
+    expect(component.value().valid).toBeTrue();
+    expect(component.value().partial_items[0].serial_number_ids).toBeUndefined();
+  });
+
+  it('ya pagada: avisa cuánto hay por devolver al cliente', () => {
+    create(true, 0);
+    component.setLine(1, { qty: 1 });
+    fixture.detectChanges();
+    const notice = fixture.nativeElement.querySelector('[data-testid="prepaid_refund_due"]');
+    expect(notice?.textContent).toContain('50000');
+    expect(notice?.textContent).toContain('la bodega se ajusta al cerrar la ruta');
+  });
+
   it('emite el valor al padre', async () => {
     create();
     const emitted: PartialDeliveryValue[] = [];

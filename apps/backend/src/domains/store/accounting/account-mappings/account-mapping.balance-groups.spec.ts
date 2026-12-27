@@ -516,7 +516,7 @@ describe('u3-10 · una sola cuenta de apertura', () => {
   const CANONICAL = 'opening_balance.equity';
   const DERIVED = 'inventory.initial_load.equity';
   const MIGRATION = readFileSync(
-    join(__dirname, '../../../../../prisma/migrations/20270504090000_opening_equity_mapping_copy/migration.sql'),
+    join(__dirname, '../../../../../prisma/migrations/20270606090000_opening_equity_mapping_copy/migration.sql'),
     'utf8',
   );
 

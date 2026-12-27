@@ -1,16 +1,4 @@
 <div class="settings-page">
-  <div class="page-intro">
-    <div class="page-intro__icon">
-      <app-icon name="store" size="16"></app-icon>
-    </div>
-    <p class="page-intro__text">
-      <span class="page-intro__lead">Define quién es tu negocio.</span>
-      El nombre, la moneda, la zona horaria y los tipos de negocio viajan a cada
-      documento que emites y deciden qué módulos ve el menú lateral de tu equipo.
-      El logotipo y los colores se aplican en la app de tu tienda y en el panel.
-    </p>
-  </div>
-
   <!-- Identidad y General -->
   <app-settings-section
     anchorId="section-identity"
@@ -86,13 +74,8 @@
             <app-icon name="help-circle" size="18"></app-icon>
           </div>
           <div class="vendix-info-text">
-            <p class="vendix-info-title">
-              ¿No ves los cambios de personalización en tu tienda?
-            </p>
             <p class="vendix-info-description">
-              Estás navegando desde el dominio de Vendix. Los cambios de marca,
-              colores y logotipo se aplican en el entorno personalizado de tu
-              tienda. Visita tu app para ver cómo se ve tu marca.
+              La marca se aplica en el dominio de tu tienda, no en el de Vendix.
             </p>
             @if (store.storeAppUrl()) {
               <a

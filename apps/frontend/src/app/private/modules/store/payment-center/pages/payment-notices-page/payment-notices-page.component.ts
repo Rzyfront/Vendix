@@ -23,7 +23,14 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlDate,
+  urlOneOf,
+} from '../../../../../../shared/services/list-url-state.service';
 import {
   BankNotice,
   NOTICE_STATUS_LABELS,
@@ -42,10 +49,21 @@ import { NoticeLinkModalComponent } from '../../components/notice-link-modal/not
 import { VARIANT_COLOR } from '../../utils/payment-center-view.util';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { downloadBlob } from '../../../../../../shared/utils/download-blob.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
 /** Status filter option that maps to `needs_review` instead of a notice status. */
 export const NEEDS_REVIEW_FILTER = 'needs_review';
+
+/** QUI-1331 — filtros que se conservan al abrir el pago de un aviso y volver. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/payments/notices',
+  rules: {
+    status: urlOneOf([...Object.keys(NOTICE_STATUS_LABELS), NEEDS_REVIEW_FILTER], true),
+    date_from: urlDate(),
+    date_to: urlDate(),
+  },
+};
 
 /** Filter values → API filters: «Sin leer / revisar» travels as `needs_review`. */
 export function noticeFiltersFromValues(values: FilterValues): Pick<NoticeFilters, 'status' | 'needs_review' | 'date_from' | 'date_to'> {
@@ -91,8 +109,18 @@ export class PaymentNoticesPageComponent implements OnInit {
   private readonly currency = inject(CurrencyFormatService);
   private readonly toast = inject(ToastService);
 
-  readonly filters = signal<NoticeFilters>({ page: 1, limit: PAGE_SIZE });
-  readonly filterValues = signal<FilterValues>({});
+  private readonly listUrl = inject(ListUrlStateService);
+  private readonly restored = this.listUrl.read(LIST_URL);
+  /** Búsqueda con la que se vuelve del detalle; después manda lo que se teclee. */
+  readonly initialSearch = this.restored.search;
+
+  readonly filters = signal<NoticeFilters>({
+    ...noticeFiltersFromValues(this.restored.values),
+    search: this.restored.search || undefined,
+    page: this.restored.page,
+    limit: initialPageSize(PAGE_SIZE),
+  });
+  readonly filterValues = signal<FilterValues>(this.restored.values);
   readonly rows = signal<Array<BankNotice & { display_status: string }>>([]);
   readonly total = signal(0);
   readonly totalPages = signal(1);
@@ -121,7 +149,7 @@ export class PaymentNoticesPageComponent implements OnInit {
       ],
       placeholder: 'Todos',
     },
-    { key: 'date', label: 'Recibido', type: 'date-range', startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
+    { key: 'date', label: 'Recibido', type: 'date-range', calendar: true, withTime: true, emptyWhenUnset: true, startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
   ];
 
   readonly columns: TableColumn[] = [
@@ -197,24 +225,33 @@ export class PaymentNoticesPageComponent implements OnInit {
 
   onSearch(term: string): void {
     this.filters.update((f) => ({ ...f, search: term.trim() || undefined, page: 1 }));
+    this.saveUrl();
     this.load();
   }
 
   onFilterChange(values: FilterValues): void {
     this.filterValues.set(values);
     this.filters.update((f) => ({ ...f, page: 1, ...noticeFiltersFromValues(values) }));
+    this.saveUrl();
     this.load();
   }
 
   clearFilters(): void {
     this.filterValues.set({});
-    this.filters.set({ page: 1, limit: PAGE_SIZE });
+    this.filters.set({ page: 1, limit: initialPageSize(PAGE_SIZE) });
+    this.saveUrl();
     this.load();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
+    this.saveUrl();
     this.load();
+  }
+
+  private saveUrl(): void {
+    const { search, page } = this.filters();
+    this.listUrl.write(LIST_URL, { search: search ?? '', page: page ?? 1, values: this.filterValues() });
   }
 
   onRowClick(notice: BankNotice): void {
@@ -276,7 +313,7 @@ export class PaymentNoticesPageComponent implements OnInit {
   }
 
   private date(value: unknown): string {
-    return typeof value === 'string' && value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+    return typeof value === 'string' && value ? formatPanelDateTime(value, this.storeSettings.timezone()) : '—';
   }
 
   load(): void {
@@ -289,6 +326,11 @@ export class PaymentNoticesPageComponent implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
+          const last = lastPageIfEmptied(result.data.length, result.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           // Etiqueta visible del estado («Sin leer / revisar» si no se leyó con seguridad).
           this.rows.set(result.data.map((n) => ({ ...n, display_status: noticeDisplayStatus(n).label })));
           this.total.set(result.total);

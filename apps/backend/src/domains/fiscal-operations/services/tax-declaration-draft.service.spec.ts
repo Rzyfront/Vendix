@@ -4,6 +4,12 @@ import { BadRequestException } from '@nestjs/common';
 import { TaxDeclarationDraftService } from './tax-declaration-draft.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
 
+/** Un comercio cualquiera: sus borradores no leen compras de la plataforma. */
+const platformOrg = {
+  getPlatformOrganizationId: jest.fn().mockResolvedValue(null),
+  getPlatformContext: jest.fn(),
+};
+
 describe('TaxDeclarationDraftService VAT calculation', () => {
   const context: FiscalOperationsContext = {
     organization_id: 1,
@@ -155,6 +161,7 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         exogenousGenerator as any,
         fiscalRules as any,
         eventEmitter as any,
+        platformOrg as any,
       ),
       prisma,
       tx,
@@ -912,7 +919,9 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
     };
     type RefundInput = {
       date: string; tax: number; base?: number; items?: any[]; created?: string;
-      state?: string; shipping?: number; amount?: number;
+      state?: string; shipping?: number; amount?: number; unbooked?: number;
+      /** Fecha en que quedó como descuento: bajó 3.800 de IVA y 500 de INC. */
+      discounted?: string;
     };
 
     /** Borrador del bimestre que termina en `period_month` para una sola venta y sus devoluciones. */
@@ -932,7 +941,16 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         processed_at: (refund.state ?? 'completed') === 'completed' ? new Date(refund.date) : null,
         tax_refund: refund.tax, subtotal_refund: refund.base ?? refund.tax / 0.19, refund_items: refund.items ?? [],
         shipping_refund: refund.shipping ?? 0,
+        gateway_response: refund.unbooked ? { unbooked_amount: refund.unbooked } : null,
         amount: refund.amount ?? (refund.base ?? refund.tax / 0.19) + refund.tax + (refund.shipping ?? 0),
+        ...(refund.discounted
+          ? {
+              order_discount_amount: refund.amount, order_effect_at: new Date(refund.discounted),
+              gateway_response: { ...(refund.unbooked ? { unbooked_amount: refund.unbooked } : {}), discounted_taxes: [
+                { tax_type: 'iva', tax_rate: 0.19, tax_amount: 3800 }, { tax_type: 'inc', tax_rate: 0.08, tax_amount: 500 },
+              ] },
+            }
+          : {}),
       }));
       prisma.orders.findMany.mockImplementation(async ({ where, select }: any) =>
         matches(row, where) ? [project(row, select)] : []);
@@ -984,6 +1002,14 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
       expect(taxes(preview)).toEqual([['refund', -19000]]);
     });
 
+    it('QUI-1397: el dinero de más que se devolvió no baja la base del IVA', async () => {
+      // Venta de 100.000 + IVA pagada con 124.000: el subtotal devuelto trae los 5.000 de más.
+      const preview = await draft(sale('refunded', '2025-12-20'), [
+        { date: '2026-02-12', tax: 19000, base: 105000, unbooked: 5000 },
+      ]);
+      expect(preview.lines.map((line: any) => [line.base_amount, line.tax_amount])).toEqual([[-100000, -19000]]);
+    });
+
     it('una devolución parcial del mismo período resta solo su parte', async () => {
       const preview = await draft(sale('finished', '2026-02-10'), [{ date: '2026-02-12', tax: 5000 }]);
       expect(preview.totals.generated_tax_amount).toBe(14000);
@@ -1000,6 +1026,47 @@ describe('TaxDeclarationDraftService VAT calculation', () => {
         { date: '2026-02-12', tax: 7000 }, { date: '2026-03-05', tax: 12000 },
       ]);
       expect(preview.totals.generated_tax_amount).toBe(12000);
+    });
+
+    describe('QUI-1397: dinero devuelto que quedó como descuento', () => {
+      const at = (date: string) => new Date(date);
+      /** 119.000 con 19.000 de IVA; 23.800 devueltos como descuento bajan 3.800. */
+      const months = async (input: { discounted: string; order?: any; refunds?: RefundInput[] }) => {
+        const order = {
+          ...sale('finished', '2026-02-10'), grand_total: 95200,
+          order_items: [{ cancelled_at: null, order_item_taxes: [{ tax_type: 'iva', tax_rate: 0.19, tax_amount: 15200 }] }],
+          ...input.order,
+        };
+        const out: any[] = [];
+        for (const period_month of [2, 4]) {
+          const refunds: RefundInput[] = [
+            { date: '2026-02-11', tax: 0, amount: 23800, discounted: input.discounted }, ...(input.refunds ?? []),
+          ];
+          out.push(await previewOf(order, refunds, period_month));
+        }
+        return out.map((preview) => [
+          Number(preview.totals.generated_tax_amount), Number(preview.totals.taxable_base_amount),
+        ]);
+      };
+
+      it('en otro período: la venta conserva su IVA y el descuento lo resta donde se dio', async () => {
+        expect(await months({ discounted: '2026-03-05' })).toEqual([[19000, 100000], [-3800, -20000]]);
+      });
+
+      it('en el mismo período: queda el IVA rebajado, una sola vez', async () => {
+        expect(await months({ discounted: '2026-02-20' })).toEqual([[15200, 80000], [0, 0]]);
+      });
+
+      it('antes de la fecha de la venta: ya se vendió por menos', async () => {
+        expect(await months({ discounted: '2026-02-20', order: { completed_at: at('2026-03-10') } }))
+          .toEqual([[0, 0], [15200, 80000]]);
+      });
+
+      it('y luego se devuelve el resto: entre los dos períodos queda en cero', async () => {
+        expect(await months({
+          discounted: '2026-03-05', order: { state: 'refunded' }, refunds: [{ date: '2026-03-20', tax: 15200 }],
+        })).toEqual([[19000, 100000], [-19000, -100000]]);
+      });
     });
 
     describe('venta cancelada: solo cuenta si alguna vez se reconoció', () => {
@@ -1990,6 +2057,7 @@ describe('TaxDeclarationDraftService withholding calculation (purchases + payrol
         exogenousGenerator as any,
         fiscalRules as any,
         eventEmitter as any,
+        platformOrg as any,
       ),
       prisma,
       getDraftData: () => draftData,
@@ -2152,6 +2220,7 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
         exogenousGenerator as any,
         fiscalRules as any,
         eventEmitter as any,
+        platformOrg as any,
       ),
       exogenousGenerator,
       prisma,
@@ -2467,6 +2536,7 @@ describe('TaxDeclarationDraftService income tax preclose estimation', () => {
         exogenousGenerator as any,
         fiscalRules as any,
         eventEmitter as any,
+        platformOrg as any,
       ),
       prisma,
       fiscalRules,
@@ -2880,6 +2950,7 @@ describe('TaxDeclarationDraftService ICA calculation (multi-store, multi-municip
         exogenousGenerator as any,
         fiscalRules as any,
         eventEmitter as any,
+        platformOrg as any,
       ),
       prisma,
       getDraftData: () => draftData,
@@ -3112,5 +3183,240 @@ describe('TaxDeclarationDraftService ICA calculation (multi-store, multi-municip
     expect(draft.generated_tax_amount).toBe(27_000);
     expect(draft.credit_amount).toBe(5_000);
     expect(draft.total_payable).toBe(22_000);
+  });
+});
+
+/**
+ * QUI-1377 — Como súper administrador, quiero que lo que le retuve a un
+ * proveedor en un documento soporte salga en la declaración de Vendix, para no
+ * declarar ni pagar de menos.
+ */
+describe('TaxDeclarationDraftService documentos soporte de la plataforma', () => {
+  const withholding = (type: string, amount: number) => ({
+    withholding_type: type,
+    concept_code: type.toUpperCase(),
+    concept_id: 1,
+    name: 'Honorarios',
+    rate: 0.1,
+    base: 1000000,
+    amount,
+    role: 'practiced',
+  });
+  const purchase = (over: Record<string, unknown> = {}) => ({
+    id: 7,
+    status: 'approved',
+    organization_id: 1,
+    invoice_number: 'CC-1',
+    issue_date: new Date('2026-04-10T00:00:00.000Z'),
+    vendor_name: 'Ana Prueba',
+    vendor_nit: '900123456',
+    subtotal: 1000000,
+    tax_amount: 190000,
+    total: 1190000,
+    withholdings: [withholding('retefuente', 100000), withholding('reteica', 9660)],
+    ...over,
+  });
+
+  const preview = async (
+    declaration_type: 'withholding' | 'reteica' | 'vat',
+    docs: any[],
+    transmissions: any[] = [],
+    platform = { organization_id: 1, accounting_entity_id: 88 },
+  ): Promise<any> => {
+    const none = { findMany: async () => [], findFirst: async () => null, count: async () => 0 };
+    const known: Record<string, unknown> = {
+      vendor_support_documents: {
+        findMany: async ({ where }: any) =>
+          docs.filter(
+            (d) =>
+              // Los proveedores de las notas se piden por id.
+              where.id
+                ? where.id.in.includes(d.id)
+                : d.organization_id === where.organization_id &&
+                  where.status.in.includes(d.status) &&
+                  d.issue_date >= where.issue_date.gte &&
+                  d.issue_date < where.issue_date.lt,
+          ),
+      },
+      fiscal_transmissions: {
+        findMany: async ({ where }: any) =>
+          transmissions.filter(
+            (t) => (t.source_type ?? 'vendor_support_document') === where.source_type,
+          ),
+      },
+    };
+    const service = new TaxDeclarationDraftService(
+      new Proxy({}, { get: (_t, key: string) => known[key] ?? none }) as any,
+      {} as any,
+      {} as any,
+      { resolveEffectiveRules: async () => ({ source: 'test' }) } as any,
+      {} as any,
+      {
+        getPlatformOrganizationId: async () => platform.organization_id,
+        getPlatformContext: async () => platform,
+      } as any,
+    );
+    const calculation = await (service as any).calculate(
+      { organization_id: 1, accounting_entity_id: 88, fiscal_scope: 'ORGANIZATION' },
+      declaration_type,
+      {
+        period_year: 2026,
+        period_start: new Date('2026-04-01T00:00:00.000Z'),
+        period_end: new Date('2026-04-30T00:00:00.000Z'),
+      },
+    );
+    return calculation;
+  };
+
+  it('aprobar lo lleva a la declaración de su tipo, con el proveedor', async () => {
+    const { totals, lines } = await preview('withholding', [purchase()]);
+    expect(totals).toMatchObject({
+      withholding_amount: 100000,
+      total_payable: 100000,
+      gross_base_amount: 1000000,
+    });
+    expect(lines).toEqual([
+      expect.objectContaining({
+        source_type: 'vendor_support_document',
+        source_id: 7,
+        third_party_name: 'Ana Prueba',
+        third_party_tax_id: '900123456',
+        withholding_amount: 100000,
+      }),
+    ]);
+    expect((await preview('reteica', [purchase()])).totals.total_payable).toBe(9660);
+  });
+
+  it.each([
+    ['anulado', { status: 'void' }],
+    ['pendiente', { status: 'pending' }],
+    ['de otro período', { issue_date: new Date('2026-05-01T00:00:00.000Z') }],
+  ])('uno %s no entra', async (_name, over) => {
+    const { totals, lines } = await preview('withholding', [purchase(over)]);
+    expect(totals.total_payable).toBe(0);
+    expect(lines).toEqual([]);
+  });
+
+  it.each([
+    ['otra empresa', { organization_id: 2, accounting_entity_id: 88 }],
+    ['la tienda propia de la plataforma', { organization_id: 1, accounting_entity_id: 99 }],
+  ])('no aparece en la declaración de %s', async (_name, platform) => {
+    const { lines } = await preview('withholding', [purchase()], [], platform);
+    expect(lines).toEqual([]);
+  });
+
+  const sent = (environment: string) => ({
+    source_id: 7,
+    transmission_status: 'accepted',
+    dian_status: 'accepted',
+    provider_response: { environment },
+  });
+
+  it('el IVA es descontable cuando la DIAN lo aceptó en producción', async () => {
+    const { totals, lines } = await preview('vat', [purchase()], [sent('production')]);
+    expect(totals.deductible_tax_amount).toBe(190000);
+    expect(lines).toHaveLength(1);
+  });
+
+  it.each([
+    ['sin enviar', []],
+    ['aceptado solo en Sandbox', [sent('test')]],
+  ])('el IVA de uno %s no se descuenta y queda el aviso', async (_name, transmissions) => {
+    const { totals, validation_summary } = await preview('vat', [purchase()], transmissions);
+    expect(totals.deductible_tax_amount).toBe(0);
+    expect(validation_summary.warnings).toContainEqual(
+      expect.objectContaining({
+        code: 'DIAN_NOT_ACCEPTED',
+        vendor_support_document_id: 7,
+      }),
+    );
+  });
+
+  describe('con nota de ajuste aceptada (QUI-1381)', () => {
+    const note = (issue_date: string, environment = 'production') => ({
+      id: 91,
+      source_type: 'vendor_support_adjustment',
+      source_id: 7,
+      document_number: 'NASV1',
+      transmission_status: 'accepted',
+      dian_status: 'accepted',
+      provider_response: { environment },
+      evidences: [
+        {
+          id: 1,
+          metadata: {
+            kind: 'vendor_support_adjustment',
+            issue_date,
+            subtotal: '1000000.00',
+            tax_amount: '190000.00',
+            withholdings: [withholding('retefuente', 100000), withholding('reteica', 9660)],
+          },
+        },
+      ],
+    });
+    const voided = purchase({ status: 'void' });
+
+    it('anulado el mismo mes: la compra y la nota se cancelan', async () => {
+      const rows = [sent('production'), note('2026-04-20')];
+      const { totals, lines } = await preview('withholding', [voided], rows);
+      expect(totals.total_payable).toBe(0);
+      expect(lines.map((line: any) => [line.source_type, line.withholding_amount])).toEqual([
+        ['vendor_support_document', 100000],
+        ['vendor_support_adjustment', -100000],
+      ]);
+      expect((await preview('vat', [voided], rows)).totals.deductible_tax_amount).toBe(0);
+    });
+
+    it('anulado en otro mes: la compra sigue en el suyo', async () => {
+      const { totals } = await preview('withholding', [voided], [sent('production'), note('2026-05-03')]);
+      expect(totals.total_payable).toBe(100000);
+    });
+
+    it('la nota resta en su propio mes aunque la compra sea de otro', async () => {
+      const march = purchase({ status: 'void', issue_date: new Date('2026-03-10T00:00:00.000Z') });
+      const { totals, lines } = await preview('vat', [march], [sent('production'), note('2026-04-20')]);
+      expect(totals.deductible_tax_amount).toBe(-190000);
+      expect(lines).toEqual([
+        expect.objectContaining({
+          source_type: 'vendor_support_adjustment',
+          description: 'Nota de ajuste a documento soporte NASV1',
+          third_party_tax_id: '900123456',
+        }),
+      ]);
+    });
+
+    it('si resta más de lo retenido en el mes: total en cero, saldo a favor y aviso', async () => {
+      const march = purchase({ status: 'void', issue_date: new Date('2026-03-10T00:00:00.000Z') });
+      const rows = [sent('production'), note('2026-04-20')];
+      for (const [type, favor] of [['withholding', 100000], ['reteica', 9660]] as const) {
+        const { totals, validation_summary } = await preview(type, [march], rows);
+        expect(totals).toMatchObject({
+          withholding_amount: -favor,
+          balance_due: 0,
+          total_payable: 0,
+          balance_favor: favor,
+        });
+        expect(validation_summary.warnings).toEqual([
+          expect.objectContaining({
+            code: 'WITHHOLDING_BALANCE_IN_FAVOR',
+            amount: favor,
+            message: expect.stringContaining('a favor'),
+          }),
+        ]);
+      }
+    });
+
+    it('si el mes retuvo más que la nota, resta y no avisa', async () => {
+      const april = purchase({ id: 8, withholdings: [withholding('retefuente', 250000)] });
+      const march = purchase({ status: 'void', issue_date: new Date('2026-03-10T00:00:00.000Z') });
+      const { totals, validation_summary } = await preview('withholding', [march, april], [sent('production'), note('2026-04-20')]);
+      expect(totals).toMatchObject({ total_payable: 150000, balance_favor: 0 });
+      expect(validation_summary.warnings).toEqual([]);
+    });
+
+    it('una nota de prueba en Sandbox no cambia la declaración', async () => {
+      const { totals } = await preview('withholding', [purchase()], [sent('production'), note('2026-04-20', 'test')]);
+      expect(totals.total_payable).toBe(100000);
+    });
   });
 });

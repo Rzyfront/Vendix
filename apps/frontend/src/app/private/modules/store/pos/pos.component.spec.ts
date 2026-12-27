@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { PosComponent, resolvePosPaymentCustomerName } from './pos.component';
 
 describe('POS paid-order customer name', () => {
@@ -49,6 +49,10 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       editingOrderId: signal(22),
       editingOrder: signal({ id: 22 }),
       readyToPayOrder: signal({ id: 22 }),
+      isEditMode: signal(true),
+      editingOrderNumber: signal('POS-22'),
+      chargeModalOpen: signal(false),
+      route: { snapshot: { queryParamMap: new Map() } },
       mode: signal('create-payment'),
       initialEntrega: signal(null),
       hasUnfiredPreparedItems: signal(true),
@@ -58,7 +62,10 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
       clearCartAfterCompletedSale: jasmine.createSpy('clearCartAfterCompletedSale'),
       focusSearchSoon: jasmine.createSpy('focusSearchSoon'),
       resolveDefaultEntrega: () => 'consumo',
-      restaurantIntegration: { clearTableSession: jasmine.createSpy('clearTableSession') },
+      restaurantIntegration: {
+        clearTableSession: jasmine.createSpy('clearTableSession'),
+        currentTableSession: () => null,
+      },
       settingsFacade: {
         receipts: () => ({ print_dispatch_ticket_on_counter: true }),
       },
@@ -109,6 +116,68 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     expect(component.completedOrder().kitchenExpected).toBeTrue();
   });
 
+  it('una venta para recoger no avisa que va con envío', () => {
+    const { component } = createCallbackHarness();
+
+    component.onShippingCompleted({ success: true, order: settledOrder(), deliveryType: 'pickup' });
+
+    expect(component.completedOrder().isPickupSale).toBeTrue();
+    expect(component.toastService.success).toHaveBeenCalledOnceWith('Pedido para recoger creado correctamente');
+  });
+
+  it('sin líneas del servidor, el tiquete lleva caja, adición, nota y peso del carrito', () => {
+    const line = { product: { id: '1', name: 'Producto' }, unitPrice: 100, totalPrice: 100 };
+    const cart = [
+      { ...line, quantity: 2, units_per_package: 6, is_package_unit: true },
+      {
+        ...line,
+        quantity: 1,
+        variant_attributes: 'Talla: M',
+        option_ids: [7],
+        option_labels: ['Tocineta'],
+        option_notes: [{ option_id: 7, note: 'poca' }],
+        notes: 'Regalo',
+      },
+      { ...line, quantity: 750, sale_unit_code: 'g', stock_units_per_sale_unit: 1 },
+      { ...line, quantity: 3 },
+    ];
+    for (const complete of ['onPaymentCompleted', 'onShippingCompleted']) {
+      const { component, dispatchTicketPrint } = createCallbackHarness();
+      component.cartState.set({ items: cart });
+      const { items: _items, ...order } = settledOrder();
+
+      component[complete]({ success: true, order });
+
+      const [box, shirt, cheese, simple] =
+        dispatchTicketPrint.printFromPos.calls.mostRecent().args[0].items;
+      expect(box.orderedQty).toBe(2);
+      expect(box.details).toEqual(['2 cajas ×6 (12 unidades)']);
+      expect(shirt.details).toEqual(['Talla: M', '+ Tocineta — poca', 'Nota: Regalo']);
+      expect(cheese.quantityText).toBe('750 g');
+      expect(simple.details).toEqual([]);
+      expect(simple.quantityText).toBeUndefined();
+      // La confirmación lee las mismas líneas.
+      expect(component.completedOrder().items[0].dispatch_texts.details).toEqual(box.details);
+    }
+  });
+
+  it('al guardar la orden, la confirmación lleva caja, nota y peso del carrito', () => {
+    const line = { product: { id: '1', name: 'Producto' }, unitPrice: 100, totalPrice: 100 };
+    const { component } = createCallbackHarness();
+    component.cartState.set({
+      items: [
+        { ...line, quantity: 2, units_per_package: 6, is_package_unit: true, notes: 'Regalo' },
+        { ...line, quantity: 750, sale_unit_code: 'g', stock_units_per_sale_unit: 1 },
+      ],
+    });
+
+    component.onCreateOrderConfirmed({ order: { id: 5 }, fulfillment: null, tableId: null });
+
+    const [box, cheese] = component.completedOrder().items;
+    expect(box.dispatch_texts.details).toEqual(['2 cajas ×6 (12 unidades)', 'Nota: Regalo']);
+    expect(cheese.dispatch_texts.quantityText).toBe('750 g');
+  });
+
   it('passes the raw successful shipping snapshot and rejects a successful response without an order', () => {
     const shipping = createCallbackHarness();
     const missingPaymentOrder = createCallbackHarness();
@@ -117,6 +186,8 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
 
     shipping.component.onShippingCompleted({ success: true, order });
     expect(shipping.component.completedOrder().kitchenExpected).toBeTrue();
+    expect(shipping.component.completedOrder().isPickupSale).toBeFalse();
+    expect(shipping.component.toastService.success).toHaveBeenCalledWith('Orden con envío creada correctamente');
     missingPaymentOrder.component.onPaymentCompleted({ success: true });
     missingShippingOrder.component.onShippingCompleted({ success: true });
 
@@ -130,6 +201,32 @@ describe('POS dispatch ticket after successful checkout callbacks', () => {
     );
     expect(missingPaymentOrder.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
     expect(missingShippingOrder.dispatchTicketPrint.printFromPos).not.toHaveBeenCalled();
+  });
+});
+
+describe('el aviso del cierre de caja dice si falta o sobra', () => {
+  const closed = (difference: unknown) => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const info = jasmine.createSpy('info');
+    Object.assign(component, {
+      cashRegisterService: { activeSession: signal({}) },
+      showSessionCloseModal: signal(true),
+      closedSessionIdForSummary: signal(null),
+      showAISummaryModal: signal(false),
+      focusSearchSoon: () => undefined,
+      toastService: { info },
+      currencyService: {
+        format: (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(n).toLocaleString('de-DE')}`,
+      },
+    });
+    component.onSessionClosed({ id: 1, difference });
+    return info.calls.mostRecent().args[0];
+  };
+
+  it('en pesos con puntos', () => {
+    expect(closed('-5000.00')).toBe('Caja cerrada. Diferencia: -$5.000 (falta)');
+    expect(closed('5000.00')).toBe('Caja cerrada. Diferencia: +$5.000 (sobra)');
+    expect(closed('0')).toBe('Caja cerrada. Diferencia: $0');
   });
 });
 
@@ -170,6 +267,7 @@ describe('POS Guardar al modificar un borrador', () => {
       cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
       isEditMode: signal(true),
       loading: signal(false),
+      cartService: { loading: signal(false), applyingTier: signal(false) },
       showCartModal: signal(true),
       showCheckoutModal: signal(false),
       mode: signal<'create-draft' | 'edit' | 'create-payment'>('edit'),
@@ -210,6 +308,17 @@ describe('POS Guardar al modificar un borrador', () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it('no guarda si un precio todavía viaja, aunque la copia de la pantalla diga que no', () => {
+    const component = editor();
+    (component as any).cartService.loading.set(true);
+    const update = spyOn<any>(component, 'updateExistingOrder').and.stub();
+
+    component.onSaveDraft();
+
+    expect(component.loading()).toBeFalse();
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('preserva alias y envío existentes sin forzar cliente ni re-cotizar', () => {
     const component = editor();
     Object.assign(component, {
@@ -233,6 +342,81 @@ describe('POS Guardar al modificar un borrador', () => {
   });
 });
 
+/** Como cajero, quiero que «Cobrar» espere el precio de la caja que acabo de leer. */
+describe('POS con tarjetas — el precio de la caja recién leída', () => {
+  const card = () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const cartService = {
+      loading: signal(false),
+      applyingTier: signal(true),
+      rejected: 0,
+      rejectedSaveCount: () => cartService.rejected,
+    };
+    Object.assign(component, {
+      cartService,
+      cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
+      selectedCustomer: signal({ id: 1 }),
+      hasFinancialSplit: signal(false),
+      isEditMode: signal(false),
+      replacedSaleUnread: signal(false),
+      loading: signal(false),
+      mode: signal(null),
+      initialEntrega: signal(null),
+      showCartModal: signal(true),
+      showCheckoutModal: signal(false),
+      showLayawayConfigModal: signal(false),
+      resolveDefaultEntrega: () => 'consumo',
+      destroyRef: { destroyed: false, onDestroy: () => () => undefined },
+      toastService: { warning: jasmine.createSpy('warning') },
+    });
+    Object.defineProperty(component, 'isEmpty', { get: () => false });
+    return { component, cartService };
+  };
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 160));
+
+  for (const action of ['onCheckout', 'onCheckoutFromModal', 'onSaveDraft']) {
+    it(`${action} abre el cobro solo cuando llegó el precio, y una sola vez`, async () => {
+      const { component, cartService } = card();
+      const opened = spyOn(component.showCheckoutModal, 'set').and.callThrough();
+      component[action]();
+      component[action]();
+      await wait();
+      expect(opened).not.toHaveBeenCalled();
+      cartService.applyingTier.set(false);
+      await wait();
+      expect(opened).toHaveBeenCalledOnceWith(true);
+    });
+  }
+
+  it('«Separado» también espera', async () => {
+    const { component, cartService } = card();
+    component.onLayaway();
+    expect(component.showLayawayConfigModal()).toBeFalse();
+    cartService.applyingTier.set(false);
+    await wait();
+    expect(component.showLayawayConfigModal()).toBeTrue();
+  });
+
+  it('si la caja se rechazó mientras esperaba, el cajero revisa antes de cobrar', async () => {
+    const { component, cartService } = card();
+    component.onCheckout();
+    cartService.rejected += 1;
+    cartService.applyingTier.set(false);
+    await wait();
+    expect(component.showCheckoutModal()).toBeFalse();
+    // El siguiente toque cobra normal.
+    component.onCheckout();
+    expect(component.showCheckoutModal()).toBeTrue();
+  });
+
+  it('sin precios en camino el cobro abre de inmediato', () => {
+    const { component, cartService } = card();
+    cartService.applyingTier.set(false);
+    component.onCheckout();
+    expect(component.showCheckoutModal()).toBeTrue();
+  });
+});
+
 describe('POS cotizar: ubicación del cliente', () => {
   const quoting = (preferredId: number | null) => {
     const component = Object.create(PosComponent.prototype) as PosComponent;
@@ -245,6 +429,7 @@ describe('POS cotizar: ubicación del cliente', () => {
       cartState: signal({ items: [{ product: { id: '1' }, quantity: 1 }] }),
       editingQuotationId: signal(null),
       loading: signal(false),
+      cartService: { loading: signal(false), applyingTier: signal(false) },
       showQuoteLocationModal: signal(false),
       quoteLocations: signal([]),
       quoteLocationId: signal(null),
@@ -267,6 +452,36 @@ describe('POS cotizar: ubicación del cliente', () => {
     const component = quoting(null);
     component.onQuote();
     expect(component.quoteLocationId()).toBe(10);
+  });
+});
+
+describe('POS editar cotización', () => {
+  it('lleva el precio recién escrito, no el de la copia de la pantalla', () => {
+    const component = Object.create(PosComponent.prototype) as any;
+    const line = (unitPrice: number) => ({
+      items: [{ product: { id: '1', name: 'Arroz' }, quantity: 1, unitPrice, totalPrice: unitPrice, taxAmount: 0 }],
+    });
+    const updateQuotation = jasmine.createSpy('updateQuotation').and.returnValue(of({}));
+    Object.assign(component, {
+      selectedCustomer: signal({ id: 1 }),
+      cartState: signal(line(11900)),
+      cartService: {
+        getCurrentState: () => line(7000),
+        loading: signal(false),
+        applyingTier: signal(false),
+      },
+      quotationsService: { updateQuotation },
+      editingQuotationId: signal('5'),
+      loading: signal(false),
+      isQuotationMode: () => false,
+      emptyCartKeepingOrder: () => undefined,
+      destroyRef: { onDestroy: () => () => undefined },
+      toastService: { success: () => undefined },
+    });
+
+    component.onQuote();
+
+    expect(updateQuotation.calls.mostRecent().args[1].items[0].unit_price).toBe(7000);
   });
 });
 
@@ -327,9 +542,23 @@ describe('POS apply customer tier from the order', () => {
     expect(cartService.applyTierToCartItems).toHaveBeenCalledWith(
       ['a', 'c'],
       jasmine.objectContaining({ id: 7 }),
+      jasmine.any(Array),
     );
     expect(toastService.success).toHaveBeenCalledWith('Tarifa "Mayorista" aplicada a 2 producto(s)');
     expect(component.customerTierPromptState()).toBeNull();
+  });
+
+  it('QUI-1224 T37.2: un precio escrito mientras se confirma la tarifa se compara con el de antes', () => {
+    const { component, cartService } = harness({ tier: { id: 7, name: 'Mayorista' } });
+    const before = [tierLine('a')];
+    const state = signal<any>({ items: before });
+    cartService.getCurrentState = state;
+    const tiers = new Subject<any>();
+    component.priceTierCache.getActiveTiers = () => tiers;
+    component.onApplyCustomerTier();
+    state.set({ items: [{ ...before[0], finalPrice: 1, isPriceOverridden: true }] });
+    tiers.next([{ id: 7, name: 'Mayorista' }]);
+    expect(cartService.applyTierToCartItems.calls.mostRecent().args[2]).toBe(before);
   });
 
   it('si la tarifa del cliente cambió, usa la nueva y avisa si ya no está activa', () => {
@@ -453,8 +682,8 @@ describe('POS escáner con código repetido (QUI-1118)', () => {
     const component = Object.create(PosComponent.prototype) as any;
     const child = {
       blockedWithoutRegister: () => false,
-      onAddToCart: jasmine.createSpy('onAddToCart'),
-      onVariantSelected: jasmine.createSpy('onVariantSelected'),
+      onAddToCart: jasmine.createSpy('onAddToCart').and.resolveTo(),
+      onVariantSelected: jasmine.createSpy('onVariantSelected').and.resolveTo(),
     };
     const visible = { showScannedProduct: jasmine.createSpy('showScannedProduct') };
     const productService = {
@@ -505,5 +734,32 @@ describe('POS escáner con código repetido (QUI-1118)', () => {
 
     expect(component.toastService.error).not.toHaveBeenCalled();
     expect(child.onAddToCart).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1224: la variante leída no toca la elección pendiente del selector', () => {
+    const variant = { id: 9, barcode: '7700000000003' };
+    const product = { id: 6, name: 'Camisa', product_variants: [variant] };
+    const { component, child } = harness({ status: 'found', product });
+    component.handleBarcodeScan('7700000000003');
+    expect(child.onVariantSelected).toHaveBeenCalledOnceWith(variant, product);
+  });
+
+  it('QUI-1224: con el lector apagado, el código escrito en la tabla entra; si no existe queda la búsqueda', async () => {
+    const product = { id: 5, name: 'Gaseosa', product_variants: [] };
+    for (const result of [{ status: 'found', product }, { status: 'not_found' }]) {
+      const { component, child, visible } = harness(result);
+      const search = { codeSettled: jasmine.createSpy('codeSettled'), holdsCode: () => false };
+      Object.assign(component, { barcodeService: { enabled: () => false }, documentSearch: () => search });
+      component.handleBarcodeScan('7700000000002');
+      expect(child.onAddToCart).not.toHaveBeenCalled();
+      component.onDocumentCodeEntered('7700000000002');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(child.onAddToCart).toHaveBeenCalledTimes(result.status === 'found' ? 1 : 0);
+      expect(component.tryVariableBarcodeFallback).not.toHaveBeenCalled();
+      // Otra lectura ya está entrando en la barra: no se le escribe encima.
+      expect(visible.showScannedProduct).not.toHaveBeenCalled();
+      expect(search.codeSettled).toHaveBeenCalledTimes(1);
+    }
   });
 });

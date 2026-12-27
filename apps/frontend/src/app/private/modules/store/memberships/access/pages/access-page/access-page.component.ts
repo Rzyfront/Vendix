@@ -6,7 +6,6 @@ import {
   OnInit,
   signal,
 } from '@angular/core';
-import { FormControl, FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -22,9 +21,7 @@ import {
   ItemListCardConfig,
   ModalComponent,
   PaginationComponent,
-  QuantityControlComponent,
   ResponsiveDataViewComponent,
-  SettingToggleComponent,
   StatsComponent,
   StickyHeaderActionButton,
   StickyHeaderComponent,
@@ -49,11 +46,23 @@ import { MembershipAccessService } from '../../services';
 import { MembershipsService } from '../../../members/services';
 import type { GymMembership } from '../../../members/interfaces';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlDate,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
 import { MembershipCredentialFormModalComponent } from '../../components/credential-form-modal/credential-form-modal.component';
+import { AccessDeviceFormComponent } from '../../components/access-device-form/access-device-form.component';
+import {
+  CapacitySettingsFormComponent,
+  capacityOf,
+} from '../../components/capacity-settings-form/capacity-settings-form.component';
+import { sameValue } from '../../../../settings/center/same-value';
 import { AforoGaugeComponent } from '../../components/aforo-gauge/aforo-gauge.component';
 import { AforoCheckinPanelComponent } from '../../components/aforo-checkin-panel/aforo-checkin-panel.component';
 import type { ScannerViewMode } from '../../components/aforo-qr-scanner/aforo-qr-scanner.component';
-import { InputComponent } from '../../../../../../../shared/components/input/input.component';
 import { MembershipAmbientAccessService } from '../../../../../../../core/services/membership-ambient-access.service';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
@@ -62,8 +71,20 @@ import type {
   MembershipSettings,
   StoreSettings,
 } from '../../../../../../../core/models/store-settings.interface';
+import { initialPageSize, panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 type AccessTab = 'aforo' | 'logs' | 'credentials' | 'configuracion';
+
+/** QUI-1331 — la Bitácora conserva sus filtros al recargar o volver atrás. */
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/memberships/access',
+  rules: {
+    tab: urlOneOf(['logs']),
+    result: urlOneOf(Object.keys(GYM_ACCESS_RESULT_LABELS)),
+    date_from: urlDate(),
+    date_to: urlDate(),
+  },
+};
 
 /** Urgency bucket driving the "días restantes" badge color. */
 type ExpiringUrgency = 'expired' | 'soon' | 'ok';
@@ -96,21 +117,18 @@ const EXPIRING_URGENCY_LABELS: Record<ExpiringUrgency, string> = {
   selector: 'app-membership-access-page',
   standalone: true,
   imports: [
-    FormsModule,
-    ReactiveFormsModule,
     StickyHeaderComponent,
     StatsComponent,
     CardComponent,
     IconComponent,
-    QuantityControlComponent,
-    SettingToggleComponent,
+    AccessDeviceFormComponent,
+    CapacitySettingsFormComponent,
     ResponsiveDataViewComponent,
     PaginationComponent,
     EmptyStateComponent,
     MembershipCredentialFormModalComponent,
     AforoGaugeComponent,
     AforoCheckinPanelComponent,
-    InputComponent,
     ModalComponent,
     ListSearchBarComponent,
   ],
@@ -272,24 +290,25 @@ export class MembershipAccessPageComponent implements OnInit {
   /** Drives the "Configuración de aforo" modal (app-modal [(isOpen)]). */
   readonly showConfig = signal(false);
   readonly savingConfig = signal(false);
-  readonly cfgCapacityControl = signal(false);
-  readonly cfgMaxCapacity = signal(0);
-  readonly cfgTurnstile = signal(false);
-  readonly cfgLevelingEnabled = signal(false);
-  readonly cfgLevelingInterval = signal<1 | 2>(2);
-  /** Re-entry detection mode (off | warn | block). Default `warn`. */
-  readonly cfgReEntryMode = signal<'off' | 'warn' | 'block'>('warn');
-  /** Window (hours) that counts a repeated entry as a re-entry. Default `2`. */
-  readonly cfgReEntryWindowHours = signal(2);
+  /** What the modal shows: the saved values with the changes on top. */
+  readonly capacityDraft = signal<Partial<MembershipSettings>>({});
 
   // ─── Access config (fingerprint device) ────────────────────────────────────
   readonly savingAccessConfig = signal(false);
-  /** QR scanner kiosk mode (always-on continuous scanner on the Aforo tab). */
-  readonly cfgQrKioskMode = signal(false);
-  private cfgKioskPersisted = signal(false);
-  /** QR scanner default display mode (store setting). */
-  readonly cfgQrScannerDefaultMode = signal<ScannerViewMode>('fullscreen');
-  private cfgScannerModePersisted = signal<ScannerViewMode>('fullscreen');
+  /** Unsaved keys of «Configuración»; the rest shows what is saved. */
+  private readonly deviceChanges = signal<Partial<MembershipSettings>>({});
+  readonly deviceDraft = computed<Partial<MembershipSettings>>(() => ({
+    ...this.membershipSettings,
+    ...this.deviceChanges(),
+  }));
+  private readonly deviceValid = signal(true);
+  readonly deviceDirty = computed(() => {
+    const saved = this.deviceKeysOf(this.membershipSettings);
+    return !sameValue(saved, { ...saved, ...this.deviceChanges() });
+  });
+  readonly canSaveDevice = computed(
+    () => this.deviceDirty() && this.deviceValid() && !this.savingAccessConfig(),
+  );
   /** Effective kiosk flag from persisted settings (drives the live scanner). */
   readonly kioskMode = computed(
     () => this.membershipSettings?.qr_kiosk_mode ?? false,
@@ -298,101 +317,14 @@ export class MembershipAccessPageComponent implements OnInit {
   readonly scannerDefaultMode = computed<ScannerViewMode>(
     () => this.membershipSettings?.qr_scanner_default_mode ?? 'fullscreen',
   );
-  readonly cfgFingerprintReaderType = signal<'id_wrapper' | 'template_sdk'>('id_wrapper');
-  readonly cfgFingerprintSdkProvider = signal<'zkteco' | 'digitalpersona' | 'generic_http' | null>(null);
-  readonly cfgFingerprintEndpoint = signal<string>('');
-  readonly cfgFingerprintApiKeyRef = signal<string>('');
-  readonly cfgFingerprintTimeout = signal<number | null>(null);
-  readonly cfgFingerprintVerifyTimeout = signal<number | null>(null);
-  readonly cfgFingerprintApiKeyVisible = signal(false);
-  /** FormControls wired to `<app-input>` (CVA) — sync'd with the signals above. */
-  readonly fcFingerprintEndpoint = new FormControl<string>('', { nonNullable: true });
-  readonly fcFingerprintApiKeyRef = new FormControl<string>('', { nonNullable: true });
-  readonly fcFingerprintTimeout = new FormControl<number | null>(null);
-  readonly fcFingerprintVerifyTimeout = new FormControl<number | null>(null);
-  /** Snapshot of persisted config so the shell can show "cambios sin guardar". */
-  private cfgFingerprintPersisted = signal<{
-    reader_type: 'id_wrapper' | 'template_sdk';
-    sdk_provider: 'zkteco' | 'digitalpersona' | 'generic_http' | null;
-    endpoint: string;
-    api_key_ref: string;
-    timeout_ms: number | null;
-    verify_timeout_ms: number | null;
-  } | null>(null);
-
-  /** URL must be http(s) and look like a real endpoint (host + path or domain). */
-  readonly cfgEndpointValid = computed(() => {
-    const v = this.cfgFingerprintEndpoint().trim();
-    if (!v) return null;
-    return /^https?:\/\/[\w.-]+(?::\d+)?(\/[\w./?=&%-]*)?$/i.test(v);
-  });
-  readonly cfgTimeoutValid = computed(() => {
-    const t = this.cfgFingerprintTimeout();
-    return t == null || (Number.isFinite(t) && t >= 100 && t <= 60_000);
-  });
-  readonly cfgVerifyTimeoutValid = computed(() => {
-    const t = this.cfgFingerprintVerifyTimeout();
-    return t == null || (Number.isFinite(t) && t >= 100 && t <= 30_000);
-  });
-  readonly cfgConfigDirty = computed(() => {
-    const kioskDirty = this.cfgQrKioskMode() !== this.cfgKioskPersisted();
-    const modeDirty = this.cfgQrScannerDefaultMode() !== this.cfgScannerModePersisted();
-    const p = this.cfgFingerprintPersisted();
-    if (!p) return kioskDirty || modeDirty || this.cfgFingerprintReaderType() !== 'id_wrapper';
-    return (
-      kioskDirty ||
-      modeDirty ||
-      p.reader_type !== this.cfgFingerprintReaderType() ||
-      p.sdk_provider !== this.cfgFingerprintSdkProvider() ||
-      p.endpoint !== this.cfgFingerprintEndpoint().trim() ||
-      p.api_key_ref !== this.cfgFingerprintApiKeyRef().trim() ||
-      p.timeout_ms !== this.cfgFingerprintTimeout() ||
-      p.verify_timeout_ms !== this.cfgFingerprintVerifyTimeout()
-    );
-  });
-  readonly cfgCanSave = computed(() => {
-    if (this.savingAccessConfig()) return false;
-    if (!this.cfgConfigDirty()) return false;
-    if (this.cfgFingerprintReaderType() !== 'template_sdk') return true;
-    return (
-      !!this.cfgFingerprintSdkProvider() &&
-      this.cfgEndpointValid() === true &&
-      this.cfgTimeoutValid() &&
-      this.cfgVerifyTimeoutValid()
-    );
-  });
-  /** Per-SDK hint shown below the endpoint input. */
-  readonly cfgEndpointHint = computed(() => {
-    const p = this.cfgFingerprintSdkProvider();
-    switch (p) {
-      case 'zkteco':
-        return 'URL del servicio de identificación ZKTeco (puerto 8080 típico).';
-      case 'digitalpersona':
-        return 'URL del endpoint del DigitalPersona SDK adapter.';
-      case 'generic_http':
-        return 'POST multipart con campo "template" + recibe { id, confidence }.';
-      default:
-        return 'URL del adapter o SDK.';
-    }
-  });
-  /** Effective placeholder for endpoint, contextual to SDK. */
-  readonly cfgEndpointPlaceholder = computed(() => {
-    const p = this.cfgFingerprintSdkProvider();
-    if (p === 'zkteco') return 'http://192.168.1.50:8080/identify';
-    if (p === 'digitalpersona') return 'https://adapter.example.com/dp/identify';
-    return 'https://adapter.example.com/identify';
-  });
-
-  /** Turnstile ⊕ auto-leveling: the turnstile controls entries/exits itself. */
-  readonly levelingDisabled = computed(() => this.cfgTurnstile());
-
   private get membershipSettings(): MembershipSettings | undefined {
     return (this.authFacade.storeSettings() as StoreSettings | null)?.membership;
   }
 
   // ─── Logs state ──────────────────────────────────────────────────────────
   readonly logs = signal<GymAccessLog[]>([]);
-  readonly logsFilters = signal({ page: 1, limit: 20 });
+  private readonly listUrl = inject(ListUrlStateService);
+  readonly logsFilters = signal({ page: 1, limit: initialPageSize(20) });
   readonly logsTotal = signal(0);
   readonly resultFilter = signal<GymAccessResult | 'all'>('all');
   readonly logsSearch = signal('');
@@ -403,7 +335,7 @@ export class MembershipAccessPageComponent implements OnInit {
 
   // ─── Credentials state ───────────────────────────────────────────────────
   readonly credentials = signal<GymAccessCredential[]>([]);
-  readonly credsFilters = signal({ page: 1, limit: 10 });
+  readonly credsFilters = signal({ page: 1, limit: initialPageSize(10) });
   readonly credsTotal = signal(0);
   readonly showCredentialModal = signal(false);
   readonly editingCredential = signal<GymAccessCredential | null>(null);
@@ -460,7 +392,7 @@ export class MembershipAccessPageComponent implements OnInit {
           icon: 'save',
           variant: 'primary',
           loading: this.savingAccessConfig(),
-          disabled: !this.cfgCanSave(),
+          disabled: !this.canSaveDevice(),
         },
       ];
     }
@@ -496,14 +428,14 @@ export class MembershipAccessPageComponent implements OnInit {
       ],
     },
     {
-      key: 'date_from',
-      label: 'Desde',
-      type: 'date',
-    },
-    {
-      key: 'date_to',
-      label: 'Hasta',
-      type: 'date',
+      key: 'date_range',
+      label: 'Fecha',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      withTime: true,
+      emptyWhenUnset: true,
     },
   ];
 
@@ -694,6 +626,7 @@ export class MembershipAccessPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
+    this.restoreLogsFromUrl();
     this.loadOccupancy();
     this.loadExpiring();
     this.hydrateConfigFromSettings();
@@ -702,13 +635,13 @@ export class MembershipAccessPageComponent implements OnInit {
 
   formatDateTime(value: string | Date): string {
     try {
-      return new Date(value).toLocaleString('es-CO', {
+      return new Date(value).toLocaleString('es-CO', panelHour({
         year: 'numeric',
         month: 'short',
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
-      });
+      }));
     } catch {
       return String(value);
     }
@@ -733,6 +666,7 @@ export class MembershipAccessPageComponent implements OnInit {
 
   onTabChanged(tabId: string): void {
     this.activeTab.set(tabId as AccessTab);
+    this.saveLogsUrl();
     if (tabId === 'aforo') {
       this.loadOccupancy();
       this.loadExpiring();
@@ -937,114 +871,31 @@ export class MembershipAccessPageComponent implements OnInit {
     this.showConfig.set(true);
   }
 
+  /** Both forms show the saved values again. */
   private hydrateConfigFromSettings(): void {
-    const m = this.membershipSettings;
-    this.cfgCapacityControl.set(m?.capacity_control_enabled ?? false);
-    this.cfgMaxCapacity.set(m?.max_capacity ?? 0);
-    this.cfgTurnstile.set(m?.turnstile_mode ?? false);
-    this.cfgLevelingEnabled.set(m?.auto_leveling_enabled ?? false);
-    this.cfgLevelingInterval.set(m?.auto_leveling_interval_hours === 1 ? 1 : 2);
-    this.cfgReEntryMode.set(m?.re_entry_mode ?? 'warn');
-    this.cfgReEntryWindowHours.set(
-      m?.re_entry_window_hours != null && m.re_entry_window_hours >= 1
-        ? m.re_entry_window_hours
-        : 2,
-    );
-
-    // Fingerprint device config (anot 3b).
-    const fd = m?.fingerprint_device;
-    const endpoint = fd?.endpoint ?? '';
-    const apiKeyRef = fd?.api_key_ref ?? '';
-    const timeoutMs = fd?.timeout_ms ?? null;
-    const verifyTimeoutMs = fd?.verify_timeout_ms ?? null;
-    this.cfgFingerprintReaderType.set(fd?.reader_type ?? 'id_wrapper');
-    this.cfgFingerprintSdkProvider.set(fd?.sdk_provider ?? null);
-    this.cfgFingerprintEndpoint.set(endpoint);
-    this.cfgFingerprintApiKeyRef.set(apiKeyRef);
-    this.cfgFingerprintTimeout.set(timeoutMs);
-    this.cfgFingerprintVerifyTimeout.set(verifyTimeoutMs);
-    // Mirror into FormControls (no emitEvent → no infinite loop).
-    this.fcFingerprintEndpoint.setValue(endpoint, { emitEvent: false });
-    this.fcFingerprintApiKeyRef.setValue(apiKeyRef, { emitEvent: false });
-    this.fcFingerprintTimeout.setValue(timeoutMs, { emitEvent: false });
-    this.fcFingerprintVerifyTimeout.setValue(verifyTimeoutMs, { emitEvent: false });
-    // Snapshot for dirty-state diff.
-    this.cfgFingerprintPersisted.set({
-      reader_type: fd?.reader_type ?? 'id_wrapper',
-      sdk_provider: fd?.sdk_provider ?? null,
-      endpoint,
-      api_key_ref: apiKeyRef,
-      timeout_ms: timeoutMs,
-      verify_timeout_ms: verifyTimeoutMs,
-    });
-
-    // Kiosk mode (QR scanner always-on on the Aforo tab).
-    const kiosk = m?.qr_kiosk_mode ?? false;
-    this.cfgQrKioskMode.set(kiosk);
-    this.cfgKioskPersisted.set(kiosk);
-
-    // QR scanner default display mode (fullscreen | floating).
-    const scannerMode: ScannerViewMode = m?.qr_scanner_default_mode ?? 'fullscreen';
-    this.cfgQrScannerDefaultMode.set(scannerMode);
-    this.cfgScannerModePersisted.set(scannerMode);
+    this.capacityDraft.set({ ...this.membershipSettings });
+    this.deviceChanges.set({});
+    this.deviceValid.set(true);
   }
 
-  onCapacityControlToggle(enabled: boolean): void {
-    this.cfgCapacityControl.set(enabled);
+  onCapacityChange(patch: Partial<MembershipSettings>): void {
+    this.capacityDraft.update((draft) => ({ ...draft, ...patch }));
   }
 
-  onTurnstileToggle(enabled: boolean): void {
-    this.cfgTurnstile.set(enabled);
-    // Turnstile controls entries/exits itself → auto-leveling makes no sense.
-    if (enabled) this.cfgLevelingEnabled.set(false);
+  onDeviceChange(patch: Partial<MembershipSettings>): void {
+    this.deviceChanges.update((changes) => ({ ...changes, ...patch }));
   }
 
-  onLevelingToggle(enabled: boolean): void {
-    if (this.levelingDisabled()) return;
-    this.cfgLevelingEnabled.set(enabled);
+  onDeviceValid(valid: boolean): void {
+    this.deviceValid.set(valid);
   }
 
-  onMaxCapacityChange(value: number): void {
-    this.cfgMaxCapacity.set(Math.max(0, Math.round(value)));
-  }
-
-  setReEntryMode(mode: 'off' | 'warn' | 'block'): void {
-    this.cfgReEntryMode.set(mode);
-  }
-
-  onReEntryWindowChange(value: number): void {
-    this.cfgReEntryWindowHours.set(Math.max(1, Math.round(value)));
-  }
-
-  onFingerprintEndpointInput(value: string): void {
-    this.cfgFingerprintEndpoint.set(value);
-    this.fcFingerprintEndpoint.setValue(value, { emitEvent: false });
-  }
-
-  onFingerprintApiKeyRefInput(value: string): void {
-    this.cfgFingerprintApiKeyRef.set(value);
-    this.fcFingerprintApiKeyRef.setValue(value, { emitEvent: false });
-  }
-
-  onFingerprintTimeoutInput(value: string | number | null): void {
-    const v = value === '' || value == null ? null : Number(value);
-    this.cfgFingerprintTimeout.set(v);
-    this.fcFingerprintTimeout.setValue(v, { emitEvent: false });
-  }
-
-  onFingerprintVerifyTimeoutInput(value: string | number | null): void {
-    const v = value === '' || value == null ? null : Number(value);
-    this.cfgFingerprintVerifyTimeout.set(v);
-    this.fcFingerprintVerifyTimeout.setValue(v, { emitEvent: false });
-  }
-
-  toggleApiKeyVisibility(): void {
-    this.cfgFingerprintApiKeyVisible.update((v) => !v);
-  }
-
-  setLevelingInterval(hours: 1 | 2): void {
-    if (this.levelingDisabled()) return;
-    this.cfgLevelingInterval.set(hours);
+  private deviceKeysOf(settings: Partial<MembershipSettings> | undefined) {
+    return {
+      qr_kiosk_mode: settings?.qr_kiosk_mode ?? false,
+      qr_scanner_default_mode: settings?.qr_scanner_default_mode ?? 'fullscreen',
+      fingerprint_device: settings?.fingerprint_device ?? { reader_type: 'id_wrapper' as const },
+    };
   }
 
   saveConfig(): void {
@@ -1054,15 +905,7 @@ export class MembershipAccessPageComponent implements OnInit {
       // preserve unrelated membership settings (ambient toggle, etc.)
       ambient_access_enabled: current?.ambient_access_enabled ?? false,
       ...current,
-      capacity_control_enabled: this.cfgCapacityControl(),
-      max_capacity: this.cfgMaxCapacity(),
-      turnstile_mode: this.cfgTurnstile(),
-      auto_leveling_enabled: this.cfgTurnstile()
-        ? false
-        : this.cfgLevelingEnabled(),
-      auto_leveling_interval_hours: this.cfgLevelingInterval(),
-      re_entry_mode: this.cfgReEntryMode(),
-      re_entry_window_hours: Math.max(1, Math.round(this.cfgReEntryWindowHours())),
+      ...capacityOf(this.capacityDraft()),
     };
 
     this.storeSettingsService
@@ -1101,42 +944,13 @@ export class MembershipAccessPageComponent implements OnInit {
    * via `StoreSettingsService.saveSettingsNow`.
    */
   saveAccessConfig(): void {
-    if (!this.cfgCanSave()) return;
+    if (!this.canSaveDevice()) return;
     this.savingAccessConfig.set(true);
     const current = this.membershipSettings;
-    const readerType = this.cfgFingerprintReaderType();
-    const fingerprint_device = {
-      reader_type: readerType,
-      // Only persist SDK-specific fields when relevant; otherwise leave them
-      // empty so the backend defaults take over.
-      sdk_provider:
-        readerType === 'template_sdk'
-          ? (this.cfgFingerprintSdkProvider() ?? 'generic_http')
-          : undefined,
-      endpoint:
-        readerType === 'template_sdk' && this.cfgFingerprintEndpoint().trim()
-          ? this.cfgFingerprintEndpoint().trim()
-          : undefined,
-      api_key_ref:
-        readerType === 'template_sdk' && this.cfgFingerprintApiKeyRef().trim()
-          ? this.cfgFingerprintApiKeyRef().trim()
-          : undefined,
-      timeout_ms:
-        readerType === 'template_sdk' && this.cfgFingerprintTimeout() != null
-          ? Number(this.cfgFingerprintTimeout())
-          : undefined,
-      verify_timeout_ms:
-        readerType === 'template_sdk' && this.cfgFingerprintVerifyTimeout() != null
-          ? Number(this.cfgFingerprintVerifyTimeout())
-          : undefined,
-    };
-
     const membership: MembershipSettings = {
       ...current,
       ambient_access_enabled: current?.ambient_access_enabled ?? false,
-      qr_kiosk_mode: this.cfgQrKioskMode(),
-      qr_scanner_default_mode: this.cfgQrScannerDefaultMode(),
-      fingerprint_device: fingerprint_device as MembershipSettings['fingerprint_device'],
+      ...this.deviceKeysOf(this.deviceDraft()),
     };
 
     this.storeSettingsService
@@ -1145,17 +959,7 @@ export class MembershipAccessPageComponent implements OnInit {
       .subscribe({
         next: () => {
           this.savingAccessConfig.set(false);
-          // Refresh persisted snapshot so dirty state resets.
-          this.cfgFingerprintPersisted.set({
-            reader_type: fingerprint_device.reader_type as 'id_wrapper' | 'template_sdk',
-            sdk_provider: fingerprint_device.sdk_provider ?? null,
-            endpoint: fingerprint_device.endpoint ?? '',
-            api_key_ref: fingerprint_device.api_key_ref ?? '',
-            timeout_ms: fingerprint_device.timeout_ms ?? null,
-            verify_timeout_ms: fingerprint_device.verify_timeout_ms ?? null,
-          });
-          this.cfgKioskPersisted.set(this.cfgQrKioskMode());
-          this.cfgScannerModePersisted.set(this.cfgQrScannerDefaultMode());
+          this.deviceChanges.set({});
           this.toastService.success('Configuración guardada');
         },
         error: (err: unknown) => {
@@ -1192,6 +996,11 @@ export class MembershipAccessPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.logsFilters().page, this.logsFilters().limit);
+          if (last) {
+            this.onLogsPageChange(last);
+            return;
+          }
           this.logs.set(data);
           this.logsTotal.set(response.meta?.total ?? data.length);
           this.recalcGrantedToday(data);
@@ -1217,13 +1026,42 @@ export class MembershipAccessPageComponent implements OnInit {
     );
   }
 
-  onLogsFilterChange(values: FilterValues): void {
+  private restoreLogsFromUrl(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    const { tab, ...filters } = values;
+    if (tab !== 'logs') return;
+    this.activeTab.set('logs');
+    this.logsSearch.set(search);
+    this.applyLogsFilters(filters);
+    this.logsFilters.update((f) => ({ ...f, page }));
+  }
+
+  /** Los filtros son de la Bitácora: en las otras pestañas la URL queda limpia. */
+  private saveLogsUrl(): void {
+    this.listUrl.write(
+      LIST_URL,
+      this.activeTab() === 'logs'
+        ? {
+            search: this.logsSearch(),
+            page: this.logsFilters().page,
+            values: { ...this.logsFilterValues, tab: 'logs' },
+          }
+        : { search: '', page: 1, values: {} },
+    );
+  }
+
+  private applyLogsFilters(values: FilterValues): void {
     this.logsFilterValues = values;
     const result = (values['result'] as string | undefined) ?? '';
     this.resultFilter.set(result ? (result as GymAccessResult) : 'all');
     this.logsDateFrom.set((values['date_from'] as string) || null);
     this.logsDateTo.set((values['date_to'] as string) || null);
+  }
+
+  onLogsFilterChange(values: FilterValues): void {
+    this.applyLogsFilters(values);
     this.logsFilters.update((f) => ({ ...f, page: 1 }));
+    this.saveLogsUrl();
     this.loadLogs();
   }
 
@@ -1234,11 +1072,13 @@ export class MembershipAccessPageComponent implements OnInit {
     this.logsDateTo.set(null);
     this.logsFilterValues = {};
     this.logsFilters.update((f) => ({ ...f, page: 1 }));
+    this.saveLogsUrl();
     this.loadLogs();
   }
 
   onLogsPageChange(page: number): void {
     this.logsFilters.update((f) => ({ ...f, page }));
+    this.saveLogsUrl();
     this.loadLogs();
   }
 
@@ -1254,6 +1094,7 @@ export class MembershipAccessPageComponent implements OnInit {
   onLogsSearch(term: string): void {
     this.logsSearch.set(term);
     this.logsFilters.update((f) => ({ ...f, page: 1 }));
+    this.saveLogsUrl();
     this.loadLogs();
   }
 

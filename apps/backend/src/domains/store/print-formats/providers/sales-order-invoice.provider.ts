@@ -10,6 +10,7 @@ import { RecentDocumentSummary } from '../interfaces/document-index.interface';
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTokenDefinition } from '../interfaces/print-format.interface';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { startEarly } from '../lib/early-read.util';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — G-06: factura comercial
 // declara `money_basis: 'taxable_base'` y propaga el gate de C.1.
 import { resolvePrintsVatBreakdownForPrint } from '../services/print-vat-breakdown.resolver';
@@ -57,7 +58,7 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
       throw new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
     }
 
-    const order = await this.prisma.orders.findFirst({
+    const orderRead = this.prisma.orders.findFirst({
       where: { id: orderId, store_id: storeId },
       include: {
         // QUI-751 — el impuesto vive a nivel de línea (`order_item_taxes`),
@@ -89,7 +90,11 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
         },
       },
     });
+    // QUI-1396 — lo que no depende de la orden se pide a la vez que ella.
+    const tzRead = startEarly(() => resolveStoreTimezone(this.prisma, storeId));
+    const refundRowsRead = startEarly(() => this.loadRefundRows(orderId));
 
+    const order = await orderRead;
     if (!order) {
       throw new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
     }
@@ -130,7 +135,7 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
     const tip = Number((order as any).tip_amount || 0);
     const signedLogoUrl = await signStoreLogoUrl(this.s3Service, store.logo_url, this.logger);
     // B17 — fecha del documento en la zona de la tienda, no la del contenedor.
-    const tz = await resolveStoreTimezone(this.prisma, storeId);
+    const tz = await tzRead;
 
     const model: StandardPrintDataModel = {
       store: {
@@ -192,8 +197,49 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
     // CP-REFUND-FLOW-REDESIGN paso 9: sección Reembolsos/NC referenciada,
     // ADITIVA en `custom_variables` — los totales originales quedan intactos.
     // Nunca lanza: ver el método.
-    await this.attachRefundsSection(orderId, model, tz);
+    await this.attachRefundsSection(orderId, model, tz, refundRowsRead);
     return model;
+  }
+
+  /** Reembolsos con dinero comprometido de la orden (ver `attachRefundsSection`). */
+  private async loadRefundRows(orderId: number) {
+    // `refunds` está registrado en `StorePrismaService` con scope relacional
+    // (`orders.store_id`): el `findMany` ya viene anclado al tenant aunque se
+    // pida a la vez que la orden.
+    return this.prisma.refunds.findMany({
+      where: {
+        order_id: orderId,
+        state: { in: ['completed', 'pending_approval', 'processing'] },
+      },
+      select: {
+        id: true,
+        state: true,
+        amount: true,
+        subtotal_refund: true,
+        tax_refund: true,
+        shipping_refund: true,
+        order_effect: true,
+        order_discount_amount: true,
+        withholding_reversed: true,
+        refund_method: true,
+        reason: true,
+        created_at: true,
+        requested_at: true,
+        processed_at: true,
+        users: { select: { first_name: true, last_name: true } },
+        resolvedByUser: { select: { first_name: true, last_name: true } },
+        refund_items: {
+          select: {
+            id: true,
+            order_item_id: true,
+            quantity: true,
+            refund_amount: true,
+            order_items: { select: { product_name: true, cancelled_at: true } },
+          },
+        },
+      },
+      orderBy: { id: 'asc' },
+    });
   }
 
   /**
@@ -209,51 +255,24 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
     orderId: number,
     model: StandardPrintDataModel,
     tz: string = DEFAULT_STORE_TIMEZONE,
+    refundRows?: ReturnType<SalesOrderInvoiceDataProvider['loadRefundRows']>,
   ): Promise<void> {
     const formatMoney = (amount: number): string =>
       `$${Number(amount || 0).toLocaleString('es-CO')}`;
     try {
-      // `refunds` está registrado en `StorePrismaService` con scope
-      // relacional (`orders.store_id`), así que el `findMany` ya viene
-      // anclado al tenant; el `orderId` además salió de una orden verificada
-      // con `store_id` más arriba.
-      const refunds = await this.prisma.refunds.findMany({
-        where: {
-          order_id: orderId,
-          state: { in: ['completed', 'pending_approval', 'processing'] },
-        },
-        select: {
-          id: true,
-          state: true,
-          amount: true,
-          subtotal_refund: true,
-          tax_refund: true,
-          shipping_refund: true,
-          withholding_reversed: true,
-          refund_method: true,
-          reason: true,
-          created_at: true,
-          requested_at: true,
-          processed_at: true,
-          users: { select: { first_name: true, last_name: true } },
-          resolvedByUser: { select: { first_name: true, last_name: true } },
-          refund_items: {
-            select: {
-              id: true,
-              order_item_id: true,
-              quantity: true,
-              refund_amount: true,
-              order_items: { select: { product_name: true, cancelled_at: true } },
-            },
-          },
-        },
-        orderBy: { id: 'asc' },
-      });
+      const refunds = await (refundRows ?? this.loadRefundRows(orderId));
       if (refunds.length === 0) return;
 
       const refundItemIds = refunds.flatMap((r) =>
         r.refund_items.map((ri) => ri.id),
       );
+      // Lo cubierto por NC se pide a la vez que el puente; si falla, decide
+      // `applyFiscalNcCoverage`, como siempre.
+      const refundCoverage = this.refundCoverage;
+      const coverage =
+        refundCoverage && refundItemIds.length > 0
+          ? startEarly(() => refundCoverage.getCoverage(orderId))
+          : undefined;
       // `withoutScope()` + ids ya verificados: el puente no está registrado
       // en `StorePrismaService` y no necesita estarlo — los ids salen de
       // lecturas scopeadas, así que la consulta va anclada al tenant por
@@ -339,7 +358,8 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
       const orderTipAmount = Number((model.totals as any)?.tip_amount ?? 0) || 0;
       const tipOnly = (r: (typeof refunds)[number]) =>
         isTipOnlyRefund(r, orderTipAmount);
-      if (lines.size === 0 && !refunds.some(tipOnly)) return;
+      const asDiscount = (r: (typeof refunds)[number]) => Number(r.order_discount_amount ?? 0) > 0;
+      if (lines.size === 0 && !refunds.some((r) => tipOnly(r) || asDiscount(r))) return;
 
       const bridgeLines = Array.from(lines.values()).map((line) => {
         const nc = coveredByLine.get(line.order_item_id) ?? {
@@ -355,7 +375,7 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
         };
       });
       const sectionLines = await applyFiscalNcCoverage(
-        this.refundCoverage,
+        coverage ? { getCoverage: () => coverage } : this.refundCoverage,
         orderId,
         bridgeLines,
       );

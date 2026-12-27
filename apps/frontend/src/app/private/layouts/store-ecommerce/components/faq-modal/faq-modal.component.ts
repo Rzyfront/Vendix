@@ -1,6 +1,6 @@
 import { Component, input, output, signal } from '@angular/core';
 
-import { IconComponent } from '../../../../../shared/components';
+import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 
 export interface FaqItem {
   question: string;

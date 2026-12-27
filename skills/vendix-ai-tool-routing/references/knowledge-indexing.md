@@ -47,7 +47,7 @@ Detail for `vendix-ai-tool-routing`. Rollout/rollback: `docs/agentic-tool-routin
 
 ## Discovery contracts and verification
 
-`list_capabilities`, `explain_capability`, `list_endpoints`, `search_tools` return
+`list_capabilities`, `list_endpoints`, `search_tools` return
 whole subsets + total/has_more/cursor. Cursors bind authorized dataset/schema; revoke/
 change invalidates them. Endpoint field pages describe types, but object/array bodies
 remain incomplete: obtain a domain contract/preflight, never guess nested DTOs.

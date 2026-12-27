@@ -16,12 +16,13 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { DossierFilesListComponent } from '../../components/dossier-files-list.component';
 import { toWorkflowError } from '../../../workflows/utils/workflow-errors.util';
 import { DossierDetail, DossierRow } from '../../interfaces/document.interfaces';
 import { DocumentsApiService } from '../../services/documents-api.service';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface DossierView extends DossierRow {
   items_text: string;
@@ -146,7 +147,7 @@ export class DocumentsPageComponent implements OnInit {
   private readonly settings = inject(StoreSettingsFacade);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly page = signal(1);
   readonly searchTerm = signal('');
   readonly totalItems = signal(0);
@@ -170,7 +171,7 @@ export class DocumentsPageComponent implements OnInit {
       return {
         ...row,
         items_text: String(row.items_count),
-        created_text: formatStoreDateTime(row.created_at, this.settings.timezone()),
+        created_text: formatPanelDateTime(row.created_at, this.settings.timezone()),
         request_text: row.workflow_instance_id ? 'Ver solicitud' : '—',
       };
     }),

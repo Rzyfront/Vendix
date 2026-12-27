@@ -1,3 +1,4 @@
+import { inflateRawSync } from 'zlib';
 import { decodeText, detectDelimiter } from './byte-source';
 import { readZipDirectory, zipEntryHead, type ZipDirectoryEntry } from './zip-guard';
 
@@ -19,6 +20,10 @@ const IMAGE_NAME = new RegExp(`\\.(${PRODUCT_IMAGE_EXTENSIONS.join('|')})$`, 'i'
 const DATA_NAME = /\.(csv|tsv|txt|xlsx|xlsm|xls|ods|json|xml|docx|zip|rar|7z|gz|tgz|tar)$/i;
 /** The template's own README and the notes people leave next to the folders. */
 const NOTES_NAME = /(^|\/)(readme|leeme|léeme|instrucciones?)[^/]*\.(txt|docx)$/i;
+/** What a file with data is called, even next to the photos or with the name of a note. */
+const DATA_WORDS = /client|proveed|product|invent|precio|lista|catalog|catálog|emplead|factur|venta|compra|saldo|pedido|contact|socio|miembro|respaldo|backup|export/i;
+/** A `.docx` past this size is not a note about a photo. */
+const NOTE_MAX_BYTES = 512 * 1024;
 /** Free text: it may be a note about the photos of a SKU ({@link isPhotoNote}) or data to import. */
 const FREE_TEXT_NAME = /\.(txt|docx)$/i;
 const NOISE = /(^|\/)(__MACOSX\/|\.|Thumbs\.db$|desktop\.ini$)/i;
@@ -55,17 +60,65 @@ function hasColumns(entry: ZipDirectoryEntry): boolean {
   return delimiter !== null && (delimiter !== ',' || (text.trim().split(/[\r\n]/)[0].split(',').length > 2));
 }
 
+/** Two or more lines, most of them with a number like a document or a phone: a list, even without columns. */
+function isListOfNumbers(text: string): boolean {
+  const lines = text.split(/[\r\n]+/).filter((line) => line.trim() !== '');
+  return lines.length > 1 && lines.filter((line) => /\d(?:[\s.-]?\d){5,}/.test(line)).length * 2 > lines.length;
+}
+
+/** A small entry inflated whole, never past what it declares; throws with any other. */
+function wholeEntry({ entry, declared, compressed }: ZipDirectoryEntry): Buffer {
+  const method = Number(entry.header.method);
+  const encrypted = (Number(entry.header.flags) & 1) === 1;
+  if (encrypted || (method !== 0 && method !== 8) || Math.max(declared, compressed) > NOTE_MAX_BYTES) throw new Error('not a note');
+  const raw = entry.getCompressedData();
+  return method === 0 ? raw : inflateRawSync(raw, { maxOutputLength: Math.max(1, declared) });
+}
+
+/**
+ * Text of a short `.docx` with a line per paragraph, or `null` when it has a
+ * table or tabs, or cannot be told: too long to open here, damaged, or not a
+ * document.
+ */
+function docxProse(entry: ZipDirectoryEntry): string | null {
+  try {
+    const document = readZipDirectory(wholeEntry(entry)).find((inner) => inner.name === 'word/document.xml');
+    const xml = document && wholeEntry(document).toString('utf8');
+    if (!xml || !xml.includes('</w:document>') || /<w:(tbl|tab)[ />]/.test(xml)) return null;
+    return xml.replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, '');
+  } catch {
+    return null;
+  }
+}
+
+/** The text says something about a photo and brings no records. */
+function isProse(file: ZipDirectoryEntry): boolean {
+  if (/\.docx$/i.test(file.name)) {
+    const text = docxProse(file);
+    return text !== null && !isListOfNumbers(text);
+  }
+  const head = zipEntryHead(file);
+  return head !== null && !hasColumns(file) && !isListOfNumbers(decodeText(head));
+}
+
+const baseName = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
+
+/** A note by its name, wherever it is: «LEEME-clientes.docx» is not one. */
+const isNoteByName = (name: string): boolean => NOTES_NAME.test(name) && !DATA_WORDS.test(baseName(name));
+
 /**
  * A free text that is a note about the photos of a SKU. When in doubt it is
  * data, which must never be left out: beside or above the folders of the
- * photos, with columns, or in the only folder with photos (a backup with its
- * logo looks exactly like that).
+ * photos, with the name of a list, with columns, a table or a number per
+ * line, one that cannot be opened, or in the only folder with photos (a
+ * backup with its logo looks exactly like that).
  */
 const isPhotoNote = (file: ZipDirectoryEntry, photoFolders: ReadonlySet<string>): boolean =>
   FREE_TEXT_NAME.test(file.name) &&
   photoFolders.size > 1 &&
   [...photoFolders].some((folder) => file.name.startsWith(folder)) &&
-  !(/\.txt$/i.test(file.name) && hasColumns(file));
+  !DATA_WORDS.test(baseName(file.name)) &&
+  isProse(file);
 
 /** The images of the ZIP by folder and name, or `null` when it is a ZIP of something else. */
 export function readProductImagesZip(buffer: Buffer): ProductImagesZip | null {
@@ -75,7 +128,7 @@ export function readProductImagesZip(buffer: Buffer): ProductImagesZip | null {
   const wrapped = new Set(parts.map((p) => p[0])).size === 1 && parts.every((p) => p.length >= 3);
   const depth = wrapped ? 2 : 1;
   const photoFolders = new Set(parts.map((p) => `${p.slice(0, depth).join('/')}/`));
-  if (files.some((e) => DATA_NAME.test(e.name) && !NOTES_NAME.test(e.name) && !isPhotoNote(e, photoFolders))) return null;
+  if (files.some((e) => DATA_NAME.test(e.name) && !isNoteByName(e.name) && !isPhotoNote(e, photoFolders))) return null;
 
   const images: ProductImageEntry[] = [];
   const taken = new Set<ZipDirectoryEntry>();
@@ -92,6 +145,6 @@ export function readProductImagesZip(buffer: Buffer): ProductImagesZip | null {
   images.sort((a, b) => a.folder.localeCompare(b.folder) || a.path.localeCompare(b.path));
   return {
     images,
-    skipped: files.filter((e) => !taken.has(e) && !NOTES_NAME.test(e.name)).map((e) => e.name),
+    skipped: files.filter((e) => !taken.has(e) && !isNoteByName(e.name)).map((e) => e.name),
   };
 }

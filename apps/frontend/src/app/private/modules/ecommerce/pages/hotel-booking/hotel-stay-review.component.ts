@@ -9,11 +9,9 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
-import {
-  ButtonComponent,
-  IconComponent,
-  TextareaComponent,
-} from '../../../../../shared/components/index';
+import { ButtonComponent } from '../../../../../shared/components/button/button.component';
+import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { TextareaComponent } from '../../../../../shared/components/textarea/textarea.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { HotelBookingService, HotelStayReview } from '../../services/hotel-booking.service';
 import { apiMessage, formatDateOnly } from './hotel-date.util';

@@ -24,7 +24,7 @@ import type {
   ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
 } from '../contracts/imports-contract';
-import type { ImportRunItemF0 as ImportRunItem } from '../contracts/imports-f0-legacy.types';
+import type { BulkImportUndoItem as ImportRunItem } from './bulk-import-target.adapter';
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
 import {

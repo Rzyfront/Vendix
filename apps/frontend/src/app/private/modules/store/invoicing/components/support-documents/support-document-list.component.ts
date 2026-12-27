@@ -18,7 +18,11 @@ import { EMPTY, Subject, catchError, switchMap } from 'rxjs';
 
 import { SupportDocumentService } from '../../services/support-document.service';
 import { SuppliersService } from '../../../inventory/services/suppliers.service';
-import { supportStatusLabel, supportTypeLabel } from './support-document-status.util';
+import {
+  supportNotReceived,
+  supportStatusLabel,
+  supportTypeLabel,
+} from './support-document-status.util';
 import type {
   SupportDocumentQuery,
   SupportDocumentRow,
@@ -46,6 +50,7 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import { describeApiFailure } from '../../utils/invoicing-errors.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 interface SupportDocumentFilters {
   page: number;
@@ -58,6 +63,9 @@ interface SupportDocumentFilters {
   date_to: string;
   supplier_id: number | null;
 }
+
+/** La DIAN no lo recibió: en la lista no se muestra como rechazo. */
+const NOT_RECEIVED = 'not_received';
 
 /** Lista server-side de documentos soporte (QUI-682). */
 @Component({
@@ -101,7 +109,7 @@ export class SupportDocumentListComponent {
   readonly totalItems = signal(0);
   readonly filters = signal<SupportDocumentFilters>({
     page: 1,
-    limit: 10,
+    limit: initialPageSize(10),
     search: '',
     status: '',
     invoice_type: 'support_document',
@@ -142,7 +150,7 @@ export class SupportDocumentListComponent {
         { value: '', label: 'Todos los estados' },
         { value: 'draft', label: 'Borrador' },
         { value: 'validated', label: 'Validado' },
-        { value: 'sent', label: 'Enviado' },
+        { value: 'sent', label: 'En proceso' },
         { value: 'accepted', label: 'Aceptado' },
         { value: 'rejected', label: 'Rechazado' },
         { value: 'cancelled', label: 'Cancelado' },
@@ -165,8 +173,15 @@ export class SupportDocumentListComponent {
       type: 'select',
       options: [{ value: '', label: 'Todos los proveedores' }, ...this.supplierOptions()],
     },
-    { key: 'date_from', label: 'Desde', type: 'date' },
-    { key: 'date_to', label: 'Hasta', type: 'date' },
+    {
+      key: 'date_range',
+      label: 'Fecha',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      emptyWhenUnset: true,
+    },
   ]);
 
   readonly dropdownActions: DropdownAction[] = [
@@ -213,7 +228,14 @@ export class SupportDocumentListComponent {
       )
       .subscribe({
         next: (response) => {
-          this.rows.set(response.data ?? []);
+          this.rows.set(
+            (response.data ?? []).map((row) => ({
+              ...row,
+              badge_status: supportNotReceived(row.status, row.dian_status)
+                ? NOT_RECEIVED
+                : row.status,
+            })),
+          );
           this.totalItems.set(response.meta?.total ?? 0);
           if (this.filters().page > this.totalPages()) {
             this.filters.update((current) => ({ ...current, page: this.totalPages() }));
@@ -421,6 +443,8 @@ export class SupportDocumentListComponent {
       badge: true,
       badgeConfig: {
         type: 'custom',
+        colorFn: (status: string, row?: SupportDocumentRow) =>
+          supportNotReceived(status, row?.dian_status) ? 'var(--color-warning)' : null,
         colorMap: {
           draft: 'var(--color-text-muted)',
           validated: 'var(--color-info)',
@@ -431,8 +455,8 @@ export class SupportDocumentListComponent {
           voided: 'var(--color-warning)',
         },
       },
-      transform: (value: unknown) => this.getStatusLabel(String(value)),
-      badgeTransform: (value: unknown) => this.getStatusLabel(String(value)),
+      transform: (value: unknown, row?: SupportDocumentRow) =>
+        this.getStatusLabel(String(value), row?.dian_status),
     },
   ];
 
@@ -440,7 +464,8 @@ export class SupportDocumentListComponent {
     titleKey: 'invoice_number',
     subtitleTransform: (item: SupportDocumentRow) =>
       item?.customer_name || 'Sin proveedor',
-    badgeKey: 'status',
+    // La tarjeta solo recibe este valor, no la fila: ver `badge_status`.
+    badgeKey: 'badge_status',
     badgeConfig: {
       type: 'custom',
       colorMap: {
@@ -449,6 +474,7 @@ export class SupportDocumentListComponent {
         sent: 'var(--color-info)',
         accepted: 'var(--color-success)',
         rejected: 'var(--color-error)',
+        [NOT_RECEIVED]: 'var(--color-warning)',
         cancelled: 'var(--color-text-muted)',
         voided: 'var(--color-warning)',
       },
@@ -524,8 +550,10 @@ export class SupportDocumentListComponent {
       : 'Emita el primer documento soporte desde un proveedor.';
   }
 
-  getStatusLabel(status: string): string {
-    return supportStatusLabel(status);
+  getStatusLabel(status: string, dian_status?: string | null): string {
+    return status === NOT_RECEIVED
+      ? supportStatusLabel('rejected', 'error')
+      : supportStatusLabel(status, dian_status);
   }
 
   getTypeLabel(type: string): string {

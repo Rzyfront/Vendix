@@ -9,7 +9,7 @@ import { WalletBalanceService } from '../wallet/services/wallet-balance.service'
 import { MovementsService, SERVICE_DEPOSIT_MOVEMENT_SOURCE } from '../cash-registers/movements/movements.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { resolvePaymentReceivedSaleFields } from '../payments/utils/payment-sale-share.util';
-import { getSettledOrderAmount } from '../payments/services/payment-validator.service';
+import { BOOKING_ORDER_MONEY, BOOKING_ORDER_PAID_SELECT, bookingOrderPaid } from '../reservations/booking-order-paid.util';
 import {
   bankAccountAvailableInStoreWhere,
   collectBankTransferAccountIds,
@@ -517,14 +517,13 @@ export class ServiceDepositsService {
     if (!locked.length) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
     const order = await tx.orders.findUnique({
       where: { id: input.order_id },
-      include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
+      include: BOOKING_ORDER_MONEY,
     });
     if (!order || order.store_id !== input.store_id) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
     if (!order.customer_id) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_002);
 
     const held = await this.balanceOfIn(tx, input.store_id, input);
-    const settledCents = toCents(getSettledOrderAmount(order));
-    const remainingCents = toCents(order.grand_total) - settledCents;
+    const { owedCents: remainingCents } = bookingOrderPaid(order);
     const wallet = await tx.wallets.findFirst({
       where: { store_id: input.store_id, customer_id: order.customer_id },
       select: { id: true, balance: true, held_balance: true },
@@ -1207,15 +1206,15 @@ export class ServiceDepositsService {
   private async syncOrderPaidInTx(tx: Tx, order_id: number): Promise<void> {
     const order = await tx.orders.findUnique({
       where: { id: order_id },
-      select: { grand_total: true, payments: { select: { amount: true, withheld_amount: true, state: true } } },
+      select: BOOKING_ORDER_PAID_SELECT,
     });
     if (!order) return;
-    const settledCents = toCents(getSettledOrderAmount(order));
+    const { paidCents, owedCents } = bookingOrderPaid(order);
     await tx.orders.update({
       where: { id: order_id },
       data: {
-        total_paid: centsToAmount(settledCents),
-        remaining_balance: centsToAmount(Math.max(0, toCents(order.grand_total) - settledCents)),
+        total_paid: centsToAmount(paidCents),
+        remaining_balance: centsToAmount(owedCents),
         updated_at: new Date(),
       },
     });
@@ -1245,14 +1244,14 @@ export class ServiceDepositsService {
     if (!locked.length) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
     const order = await tx.orders.findUnique({
       where: { id: input.order_id },
-      include: { payments: { select: { amount: true, withheld_amount: true, state: true } } },
+      include: BOOKING_ORDER_MONEY,
     });
     if (!order || order.store_id !== input.store_id) throw new VendixHttpException(ErrorCodes.SERVICE_DEPOSIT_005);
     const heldCents = toCents((await this.balanceOfIn(tx, input.store_id, input)).balance);
     const advances = await this.liveAdvancesInTx(tx, input.store_id, input);
     const here = advances.filter((row) => row.order_id === input.order_id);
     const hereCents = here.reduce((sum, row) => sum + row.cents, 0);
-    const needCents = toCents(order.grand_total) - (toCents(getSettledOrderAmount(order)) - hereCents);
+    const needCents = toCents(order.grand_total) - (bookingOrderPaid(order).paidCents - hereCents);
     const cents = Math.max(0, Math.min(heldCents, needCents));
     if (cents <= 0) {
       if (!input.strict) return nothing;

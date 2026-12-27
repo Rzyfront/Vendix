@@ -30,12 +30,15 @@
       [step]="inputType() === 'number' ? '0.01' : undefined"
       [min]="inputType() === 'number' ? '0' : undefined"
     ></app-input>
+    @if (needsDetail()) {
+      <p role="alert" class="mt-1 text-xs text-error">{{ detailHint }}</p>
+    }
   </div>
   <div slot="footer" class="modal-footer flex justify-end gap-2 md:gap-4">
     <app-button variant="outline" (clicked)="onCancel()">{{
       cancelText()
     }}</app-button>
-    <app-button [variant]="confirmVariant()" (clicked)="onConfirm()">{{
+    <app-button [variant]="confirmVariant()" [disabled]="needsDetail()" (clicked)="onConfirm()">{{
       confirmText()
     }}</app-button>
   </div>

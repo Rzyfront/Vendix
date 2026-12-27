@@ -24,7 +24,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   PAYMENT_AI_ANALYSIS_NO_BALANCE_TEXT,
   paymentAiPollDelays,
@@ -58,7 +58,7 @@ export function formatReceiptMoment(value: string, timezone: string): string {
     const [, y, m, d, hh, mm] = local;
     return hh ? `${d}/${m}/${y} ${hh}:${mm}` : `${d}/${m}/${y}`;
   }
-  return formatStoreDateTime(value, timezone) || value;
+  return formatPanelDateTime(value, timezone) || value;
 }
 
 export const MATCH_TEXT: Record<PaymentAiMatch, string> = {

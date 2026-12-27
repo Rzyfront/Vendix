@@ -63,7 +63,7 @@ async function integration(
     }),
   );
   const write = jest.fn();
-  f.registry.get('lookup_customer')!.handler = reads;
+  f.registry.get('find_customer')!.handler = reads;
   f.registry.get('upsert_customer')!.handler = write;
   // Preview is real registry's existing consent choke; transport is synthetic and never redeemed.
   (f.registry as unknown as { confirmations: unknown }).confirmations = {
@@ -93,7 +93,7 @@ async function integration(
         2,
       ),
     )
-    .mockResolvedValueOnce(call('lookup_customer', { documento: variant }, 3))
+    .mockResolvedValueOnce(call('find_customer', { documento: variant }, 3))
     .mockResolvedValueOnce(call('upsert_customer', {}, 4))
     .mockResolvedValue({
       success: true,
@@ -171,7 +171,7 @@ describe('F miner/recipe integration and fresh-input consent regression', () => 
         expect(
           results.find((r) => r.tool_name === 'load_recipe'),
         ).toBeDefined();
-        const read = results.find((r) => r.tool_name === 'lookup_customer')!;
+        const read = results.find((r) => r.tool_name === 'find_customer')!;
         expect(read.data).toMatchObject({
           id: 701,
           current_price: 100,
@@ -194,7 +194,7 @@ describe('F miner/recipe integration and fresh-input consent regression', () => 
       const next = await integration('vexi', 'new-document-B');
       await next.run();
       const read = [...next.db.results.values()].find(
-        (r) => r.tool_name === 'lookup_customer',
+        (r) => r.tool_name === 'find_customer',
       )!;
       expect(read.data).toMatchObject({
         id: 702,

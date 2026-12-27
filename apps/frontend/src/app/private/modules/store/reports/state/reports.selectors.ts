@@ -1,6 +1,7 @@
 import { createFeatureSelector, createSelector } from '@ngrx/store';
 import { ReportsState } from './reports.state';
 import { getReportById } from '../config/report-registry';
+import { initialPageSize } from '../../../../../shared/utils/panel-reading.util';
 
 export const selectReportsState = createFeatureSelector<ReportsState>('reports');
 
@@ -91,7 +92,7 @@ export const selectTotalItems = createSelector(
 
 export const selectItemsPerPage = createSelector(
   selectReportsState,
-  (state) => state.itemsPerPage,
+  (state) => initialPageSize(state.itemsPerPage),
 );
 
 export const selectPagination = createSelector(

@@ -22,13 +22,24 @@ export interface AccessScheduleWindow {
   end_time: string;
 }
 
+/** precio + impuesto = total de un plan con impuesto. */
+export interface PlanTaxBreakdown {
+  name: string;
+  rate_percent: number;
+  /** `true` = el precio del plan ya trae el impuesto. */
+  is_inclusive: boolean;
+  base: number;
+  tax: number;
+  total: number;
+}
+
 export interface GymPlan {
   id: number;
   store_id: number;
   code: string;
   name: string;
   description?: string | null;
-  /** Base price (without tax). Decimal(12,2) — arrives as string over JSON. */
+  /** Price as typed. Decimal(12,2) — arrives as string over JSON. */
   price: number | string;
   currency: string;
   duration_days: number;
@@ -38,6 +49,13 @@ export interface GymPlan {
   access_schedule?: AccessScheduleWindow[] | null;
   features?: Record<string, unknown> | null;
   product_id?: number | null;
+  /** Impuesto opcional; sin él se cobra `price` tal cual. */
+  tax_category_id?: number | null;
+  tax_is_inclusive?: boolean;
+  /** Solo si el plan lleva impuesto; `null` = la tienda hoy no lo puede cobrar. */
+  tax_breakdown?: PlanTaxBreakdown | null;
+  /** Impuestos propios del servicio del plan (solo en el detalle). */
+  product_taxes?: { id: number; name: string }[];
   is_active: boolean;
   sort_order: number;
   created_at: string | Date;
@@ -57,6 +75,8 @@ export interface CreateGymPlanDto {
   access_schedule?: AccessScheduleWindow[];
   features?: Record<string, unknown>;
   product_id?: number;
+  tax_category_id?: number | null;
+  tax_is_inclusive?: boolean;
   is_active?: boolean;
   sort_order?: number;
 }

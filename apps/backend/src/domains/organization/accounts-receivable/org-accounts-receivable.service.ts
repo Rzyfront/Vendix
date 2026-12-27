@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 
 import { AccountsReceivableService as StoreAccountsReceivableService } from '../../store/accounts-receivable/accounts-receivable.service';
+import { mergeAgingBreakdowns } from '../../store/accounts-receivable/utils/aging-breakdown.util';
 import { ArAgingService } from '../../store/accounts-receivable/services/ar-aging.service';
 import { ArCollectionService } from '../../store/accounts-receivable/services/ar-collection.service';
 import { PaymentAgreementService } from '../../store/accounts-receivable/services/payment-agreement.service';
@@ -170,6 +171,7 @@ export class OrgAccountsReceivableService {
         .map((c) => ({ ...c, total: this.round(c.total) }))
         .sort((a, b) => b.total - a.total)
         .slice(0, 10),
+      ...mergeAgingBreakdowns(per_store.map(({ report }) => report)),
       stores: store_ids,
     };
   }

@@ -1,7 +1,6 @@
-import { HttpException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
-import { VendixHttpException } from '../../../common/errors';
+import { toolFailure } from '../tool-error-guide';
 
 /**
  * Write-tool helpers shared by `writes.tools.ts` and the CRM family
@@ -39,40 +38,28 @@ export function toValidatedDto<T extends object>(
   };
 }
 
+/** Spanish text and code of a domain exception, from the shared error guide. */
+export { describeToolError as describeError } from '../tool-error-guide';
+
 /**
- * Traduce una excepción del dominio a texto que el modelo pueda narrar.
- * Mismo criterio que `ProductsBulkEditService.extractErrorInfo`.
+ * Same rule as the charge itself (`assertSessionForSales`), read before the
+ * card: a store that asks for an open register gets the question about opening
+ * it instead of an approval that is going to be refused. A failure to read it
+ * blocks nothing; the charge checks it again.
  */
-export function describeError(error: unknown): {
-  code?: string;
-  message: string;
-} {
-  if (error instanceof VendixHttpException) {
-    const response = error.getResponse() as { message?: string } | string;
-    const message =
-      typeof response === 'string'
-        ? response
-        : (response?.message ?? error.message);
-    return { code: error.errorCode, message };
+export async function findCashSessionBlock(
+  sessions: { assertSessionForSales(userId?: number): Promise<void> },
+  userId?: number,
+): Promise<{ message: string; errorCode: string } | null> {
+  try {
+    await sessions.assertSessionForSales(userId);
+    return null;
+  } catch (error) {
+    const failure = toolFailure(error, 'cash-register');
+    return failure.error_code
+      ? { message: failure.error, errorCode: failure.error_code }
+      : null;
   }
-  if (error instanceof HttpException) {
-    const response = error.getResponse() as
-      | { message?: unknown; error_code?: string }
-      | string;
-    if (typeof response === 'string') return { message: response };
-    const raw = response?.message;
-    const message = Array.isArray(raw)
-      ? raw.join('; ')
-      : typeof raw === 'string'
-        ? raw
-        : error.message;
-    return {
-      ...(response?.error_code && { code: response.error_code }),
-      message,
-    };
-  }
-  if (error instanceof Error) return { message: error.message };
-  return { message: 'Error desconocido' };
 }
 
 export function toPositiveInt(value: unknown): number | null {

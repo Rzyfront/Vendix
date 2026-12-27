@@ -199,14 +199,22 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
     );
   });
 
-  it('practiced con items: va por resolvePracticed con base/ivaAmount e ignora los items', async () => {
+  it('practiced: el tipo de cada línea sale del catálogo y mandan base/ivaAmount (QUI-1208)', async () => {
     const resolvePracticed = jest.fn().mockResolvedValue({
-      lines: [{ amount: 40 }],
+      lines: [{ amount: 40, concept_id: 7, concept_code: 'SERV' }],
       uvt_value_used: 0,
       counterparty_type: null,
+      review_concepts: ['Honorarios'],
+      missing_purchase_concept: true,
     });
+    const products = {
+      findMany: jest.fn().mockResolvedValue([{ id: 9, product_type: 'service' }]),
+    };
+    const withholding_concepts = {
+      findMany: jest.fn().mockResolvedValue([{ id: 7, name: 'Servicios generales' }]),
+    };
     const practicedService = new WithholdingTaxService(
-      {} as any,
+      { products, withholding_concepts } as any,
       undefined as any,
       undefined as any,
       undefined as any,
@@ -220,13 +228,30 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
       supplier_id: 4,
       base: 1500,
       ivaAmount: 190,
-      items: [{ product_type: 'service', base: 1500, ivaAmount: 190 }],
+      items: [
+        { product_id: 9, product_type: null, base: 1000, ivaAmount: 190 },
+        { product_type: 'physical', base: 500 },
+      ],
     } as any);
 
-    expect(resolvePracticed).toHaveBeenCalledWith(
-      expect.objectContaining({ supplier_id: 4, base: 1500, ivaAmount: 190 }),
+    expect(result.lines[0]).toMatchObject({ amount: 40, concept_name: 'Servicios generales' });
+    expect(result.review_concepts).toEqual(['Honorarios']);
+    expect(result.missing_purchase_concept).toBe(true);
+    expect(withholding_concepts.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: { in: [7] }, organization_id: 1 } }),
     );
-    expect(resolvePracticed.mock.calls[0][0]).not.toHaveProperty('items');
+    expect(resolvePracticed).toHaveBeenCalledWith(
+      expect.objectContaining({
+        with_review: true,
+        supplier_id: 4,
+        base: 1500,
+        ivaAmount: 190,
+        items: [
+          { product_type: 'service', base: 1000, ivaAmount: 190 },
+          { product_type: 'physical', base: 500, ivaAmount: 0 },
+        ],
+      }),
+    );
     expect(resolveSufferedByOperation).not.toHaveBeenCalled();
     expect(result.total_withholding).toBe(40);
   });

@@ -37,6 +37,8 @@ interface EnqueueOptions {
   /** Se llama solo si la hoja salió (el gateway renderizó un documento). */
   onPrinted?: (ticketId: number) => void;
   documentId?: number | string;
+  /** Vendix Print: sin «Enviado a la impresora»; la persona no pidió imprimir. */
+  quiet?: boolean;
 }
 
 /** Mismo criterio que el backend: solo el valor exacto; lo demás es virtual. */
@@ -50,7 +52,9 @@ export function normalizeHybridPrintTrigger(raw: unknown): HybridPrintTrigger {
 
 /**
  * Imprime la comanda (`kitchen_ticket`) en papel. La impresión es del NAVEGADOR:
- * el backend renderiza el formato (Print Gateway) y este equipo lo imprime.
+ * el backend renderiza el formato (Print Gateway) y este equipo lo imprime. Si la
+ * tienda le puso impresora en Vendix Print, sale directo en la de cada área
+ * (`DocumentPrintService` lo decide; aquí no cambia nada).
  *
  * - Cocina física (`kitchen_mode === 'physical'`): `printAfterFire` imprime UNA
  *   hoja por orden tras enviar a cocina (igual que siempre).
@@ -174,6 +178,7 @@ export class KitchenTicketPrintService {
       this.enqueue(Number(match[1]), 'explicit', {
         onFailure: () => this.toast.warning(KITCHEN_CORRECTION_PRINT_FAILED),
         documentId,
+        quiet: true,
       });
     }
   }
@@ -262,7 +267,7 @@ export class KitchenTicketPrintService {
   private async printOne(
     ticketId: number,
     trigger: PrintTrigger,
-    { onFailure, onPrinted, documentId = ticketId }: EnqueueOptions,
+    { onFailure, onPrinted, documentId = ticketId, quiet }: EnqueueOptions,
   ): Promise<void> {
     try {
       const result = await this.documentPrint.printViaGateway({
@@ -271,6 +276,7 @@ export class KitchenTicketPrintService {
         title: `Comanda #${ticketId}`,
         trigger,
         timeoutMs: KitchenTicketPrintService.PRINT_REQUEST_TIMEOUT_MS,
+        ...(quiet && { quiet }),
       });
       // `null` = el gateway fallo o el formato esta inactivo (sin fallback).
       // Un resultado con documents 0 en 'automatic' = el comercio no

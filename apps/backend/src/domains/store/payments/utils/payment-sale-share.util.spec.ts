@@ -141,6 +141,27 @@ describe('resolvePaymentReceivedSaleFields', () => {
     );
   });
 
+  it('volver a cobrar lo devuelto sin quitar productos: el asiento cuadra', async () => {
+    const tx = {
+      orders: {
+        findUnique: jest.fn().mockResolvedValue({
+          subtotal_amount: 100000, discount_amount: 0, tax_amount: 0, shipping_cost: 0, shipping_tax_amount: 0,
+          tip_amount: 0, grand_total: 100000,
+          refunds: [{
+            state: 'completed', amount: 30000, payment_id: 1, subtotal_refund: 0, tax_refund: 0, shipping_refund: 0, refund_items: [],
+          }],
+        }),
+      },
+      payments: {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 1, state: 'succeeded', amount: 30000 }, { id: 2, state: 'succeeded', amount: 70000 },
+        ]),
+      },
+    };
+    expect(await resolvePaymentReceivedSaleFields(tx, { order_id: 70, payment_id: 3, amount: 30000 }))
+      .toMatchObject({ subtotal_amount: 30000, discount_amount: 0, tax_amount: 0 });
+  });
+
   it('sin orden ⇒ payload histórico en cero', async () => {
     const tx = {
       orders: { findUnique: jest.fn().mockResolvedValue(null) },

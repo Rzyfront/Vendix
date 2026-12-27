@@ -51,6 +51,8 @@ export class DispatchSettlementListener implements OnModuleInit {
     deliveries_count?: number;
     settlement_type: 'per_delivery' | 'per_route';
     user_id?: number;
+    /** Repetido tras un reinicio: la CxP puede haber quedado a medias. */
+    replayed?: boolean;
   }) {
     try {
       const ctx = RequestContextService.getContext() ?? {} as any;
@@ -91,9 +93,9 @@ export class DispatchSettlementListener implements OnModuleInit {
           source_type: 'dispatch_route',
           source_id: data.route_id,
         },
-        select: { id: true },
+        select: { id: true, status: true, paid_amount: true },
       });
-      if (existing_ap) {
+      if (existing_ap && !data.replayed) {
         this.logger.log(
           `dispatch_route.settlement: CxP ya existe para route=${data.route_id} (ap=${existing_ap.id}). Saltando creación.`,
         );
@@ -126,7 +128,7 @@ export class DispatchSettlementListener implements OnModuleInit {
       // 2. Crear la CxP (neto = gross por ahora — sin retención practicada
       //    en v1; la retención se cubre vía `withholding-flow` cuando esté
       //    cableada a la CxP del transportador en iteraciones futuras).
-      const ap = await this.apService.createFromEvent({
+      const ap = existing_ap ?? await this.apService.createFromEvent({
         source_type: 'dispatch_route',
         source_id: data.route_id,
         organization_id: ctx_org,
@@ -137,11 +139,16 @@ export class DispatchSettlementListener implements OnModuleInit {
       });
 
       // 3. Pago inmediato (decisión #3).
-      await this.apService.registerPayment(ap.id, {
-        amount: data.gross_cost,
-        payment_method: 'cash',
-        notes: `Pago inmediato al cerrar ruta ${data.route_number ?? data.route_id}`,
-      }, data.user_id ?? ctx.user_id ?? 0);
+      const unpaid =
+        !existing_ap ||
+        (existing_ap.status === 'open' && !(Number(existing_ap.paid_amount) > 0));
+      if (unpaid) {
+        await this.apService.registerPayment(ap.id, {
+          amount: data.gross_cost,
+          payment_method: 'cash',
+          notes: `Pago inmediato al cerrar ruta ${data.route_number ?? data.route_id}`,
+        }, data.user_id ?? ctx.user_id ?? 0);
+      }
 
       // 4. Devengo contable (DR 523550 / CR 2205).
       await this.autoEntryService.onDispatchRouteSettlement({

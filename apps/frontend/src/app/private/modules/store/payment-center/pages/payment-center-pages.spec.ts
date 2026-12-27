@@ -120,6 +120,26 @@ describe('Pagos · páginas con el asistente apagado o encendido (R2 P2-1)', () 
     expect(on.columns().map((c) => c.key)).toContain('match');
   });
 
+  it('list reopens with the filters of the URL and drops a bank account that no longer exists (QUI-1331)', () => {
+    const api = apiWith(false);
+    const queryParams = { search: 'ana', state: 'succeeded', date_from: '2026-12-01T08:00', bank_account_id: '99', page: '3' };
+    Object.assign(router, { routerState: { snapshot: { root: { queryParams } } } });
+    TestBed.configureTestingModule({ imports: [PaymentsListPageComponent], providers: providers(api, router) }).overrideComponent(
+      PaymentsListPageComponent,
+      { set: { imports: [], schemas: [NO_ERRORS_SCHEMA] } },
+    );
+    const fixture = TestBed.createComponent(PaymentsListPageComponent);
+    fixture.detectChanges();
+
+    expect(api.list.calls.first().args[0]).toEqual(
+      jasmine.objectContaining({ search: 'ana', state: ['succeeded', 'captured'], date_from: '2026-12-01T08:00', page: 3 }),
+    );
+    expect(api.list.calls.mostRecent().args[0]?.bank_account_id ?? []).toEqual([]);
+    expect(router.navigate.calls.mostRecent().args[1]?.queryParams).toEqual(
+      jasmine.objectContaining({ search: 'ana', state: ['succeeded'], bank_account_id: null }),
+    );
+  });
+
   it('opening a payment from the queue remembers the tab for «Volver»', () => {
     const page = queue(true);
     page.open(row());
@@ -150,11 +170,13 @@ describe('Pagos · bandeja con avisos «Sin leer / revisar» y original (E14, D1
     raw: { available: true, expires_at: '2027-03-08T15:00:00.000Z' },
   };
 
-  function inbox(canValidate: boolean) {
+  function inbox(canValidate: boolean, queryParams: Record<string, unknown> = {}) {
     const api = jasmine.createSpyObj<PaymentCenterService>('PaymentCenterService', ['notices', 'noticeRaw']);
     api.notices.and.returnValue(of({ data: [partial], total: 1, page: 1, limit: 20, totalPages: 1 }));
     api.noticeRaw.and.returnValue(throwError(() => ({ status: 410 })));
-    const router = jasmine.createSpyObj<Router>('Router', ['navigate']);
+    const router = jasmine.createSpyObj<Router>('Router', ['navigate'], {
+      routerState: { snapshot: { root: { queryParams } } } as never,
+    });
     const base = providers(api as never, router).filter((p) => p.provide !== AuthFacade);
     TestBed.configureTestingModule({
       imports: [PaymentNoticesPageComponent],
@@ -162,7 +184,7 @@ describe('Pagos · bandeja con avisos «Sin leer / revisar» y original (E14, D1
     }).overrideComponent(PaymentNoticesPageComponent, { set: { imports: [], schemas: [NO_ERRORS_SCHEMA] } });
     const fixture = TestBed.createComponent(PaymentNoticesPageComponent);
     fixture.detectChanges();
-    return { page: fixture.componentInstance, api, toast: TestBed.inject(ToastService) as jasmine.SpyObj<ToastService> };
+    return { page: fixture.componentInstance, api, router, toast: TestBed.inject(ToastService) as jasmine.SpyObj<ToastService> };
   }
 
   it('«Sin leer / revisar» in the status filter travels as needs_review, apart from the statuses', () => {
@@ -173,6 +195,34 @@ describe('Pagos · bandeja con avisos «Sin leer / revisar» y original (E14, D1
       date_to: undefined,
     });
     expect(noticeFiltersFromValues({ status: [] }).needs_review).toBeUndefined();
+  });
+
+  it('conserva estado, fechas, búsqueda y página al volver del pago', () => {
+    const { page, api, router } = inbox(true, {
+      status: ['untrusted', 'needs_review'],
+      date_from: '2026-12-01T08:00',
+      search: 'ana',
+      page: '2',
+    });
+    expect(api.notices).toHaveBeenCalledOnceWith({
+      status: ['untrusted'],
+      needs_review: true,
+      date_from: '2026-12-01T08:00',
+      date_to: undefined,
+      search: 'ana',
+      page: 2,
+      limit: 20,
+    });
+    expect(page.initialSearch).toBe('ana');
+
+    page.onFilterChange({ status: ['needs_review'] });
+    expect(router.navigate.calls.mostRecent().args[1]?.queryParams).toEqual({
+      search: 'ana',
+      status: ['needs_review'],
+      date_from: null,
+      date_to: null,
+      page: null,
+    });
   });
 
   it('a partially read notice shows its label and reason and can still be linked by hand', () => {

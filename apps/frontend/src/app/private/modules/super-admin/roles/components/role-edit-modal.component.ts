@@ -38,6 +38,7 @@ import { SelectorComponent } from '../../../../../shared/components/selector/sel
 import type { SelectorOption } from '../../../../../shared/components/selector/selector.component';
 import { ScrollableTabsComponent } from '../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import type { ScrollableTab } from '../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 /**
  * Roles resueltos POR NOMBRE en seeds, guards y provisioning. El backend sólo
@@ -433,13 +434,13 @@ export class RoleEditModalComponent implements OnChanges {
   formatDate(dateString?: string): string {
     if (!dateString) return 'N/A';
     const date = new Date(dateString);
-    return date.toLocaleDateString('es-ES', {
+    return date.toLocaleDateString('es-ES', panelHour({
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    });
+    }));
   }
 
   private hydrateForm(role: Role): void {

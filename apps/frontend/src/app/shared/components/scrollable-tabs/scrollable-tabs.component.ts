@@ -12,6 +12,7 @@ import {
   inject,
   viewChildren,
 } from '@angular/core';
+import { prefersReducedMotion } from '../../utils/panel-reading.util';
 import { IconComponent } from '../icon/icon.component';
 
 export interface ScrollableTab {
@@ -183,13 +184,13 @@ export class ScrollableTabsComponent implements AfterViewInit {
   scrollLeft(): void {
     const el = this.scroll_container().nativeElement;
     const chunk = el.clientWidth * 0.75;
-    el.scrollBy({ left: -chunk, behavior: 'smooth' });
+    el.scrollBy({ left: -chunk, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
   }
 
   scrollRight(): void {
     const el = this.scroll_container().nativeElement;
     const chunk = el.clientWidth * 0.75;
-    el.scrollBy({ left: chunk, behavior: 'smooth' });
+    el.scrollBy({ left: chunk, behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
   }
 
   private checkOverflow(): void {
@@ -212,7 +213,7 @@ export class ScrollableTabsComponent implements AfterViewInit {
     ) as HTMLElement;
     if (tab_el) {
       tab_el.scrollIntoView({
-        behavior: 'smooth',
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
         block: 'nearest',
         inline: 'nearest',
       });

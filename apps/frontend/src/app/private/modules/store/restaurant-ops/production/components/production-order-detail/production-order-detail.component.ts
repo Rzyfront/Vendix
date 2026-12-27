@@ -38,6 +38,7 @@ import { formatYieldQuantity } from '../../services/yield-unit.util';
 import { ProductionSaleLinesComponent } from '../production-sale-lines/production-sale-lines.component';
 import { formatProductionQty } from '../production-day-supplies/production-day-supplies.util';
 import { openDialogOnce, productionErrorMessage } from '../../utils/production-action-guard.util';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
 
 /**
  * Shared detail of one production order (QUI-995 / T13): product, quantity,
@@ -51,6 +52,7 @@ import { openDialogOnce, productionErrorMessage } from '../../utils/production-a
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    AppImageDirective,
     BadgeComponent,
     ButtonComponent,
     CardComponent,
@@ -68,7 +70,8 @@ import { openDialogOnce, productionErrorMessage } from '../../utils/production-a
         <div class="flex items-start gap-3">
           @if (o.product?.image_url) {
             <img
-              [src]="o.product!.image_url"
+              [appImage]="o.product!.image_url"
+              display="112px"
               [alt]="o.product!.name"
               class="h-16 w-16 shrink-0 rounded-xl object-cover"
             />
@@ -135,7 +138,8 @@ import { openDialogOnce, productionErrorMessage } from '../../utils/production-a
                 <li class="flex items-center gap-2">
                   @if (c.image_url) {
                     <img
-                      [src]="c.image_url"
+                      [appImage]="c.image_url"
+                      display="112px"
                       [alt]="c.name"
                       class="h-8 w-8 shrink-0 rounded-md object-cover"
                       loading="lazy"

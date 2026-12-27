@@ -21,6 +21,7 @@ import { EncryptionService } from '../../../../../common/services/encryption.ser
 import { S3Service } from '../../../../../common/services/s3.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../../common/context/request-context.service';
+import { startRead } from '@common/utils/start-read.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { CufeCalculator } from '../../utils/cufe-calculator';
 import {
@@ -43,6 +44,7 @@ import {
 } from '../../utils/dian-money.util';
 import {
   dianPartyId,
+  dianSellerId,
   onlyDigits,
   normalizeNit,
 } from '../../../../../common/utils/nit.util';
@@ -198,6 +200,8 @@ interface DocumentKeyHashInputs {
   customer_nit: string;
   /** Tipo de identificación con el que se normalizó `NumAdq`. */
   customer_document_type: string;
+  /** Documento soporte y su nota: `NumAdq` es el vendedor y admite letras. */
+  customer_is_seller?: boolean;
 }
 
 interface DocumentKeyAssertionParams {
@@ -219,6 +223,12 @@ interface DocumentKeyAssertionParams {
    */
   parties_swapped?: boolean;
   hashed: DocumentKeyHashInputs;
+}
+
+/** Lecturas de la firma ya en curso, compartidas dentro de UN envío. */
+interface SigningReads {
+  certificate?: Promise<Buffer>;
+  timezone: Promise<string>;
 }
 
 interface DocumentKeyDivergence {
@@ -269,6 +279,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
 
     // Validate certificate is not expired before attempting to send
     this.validateCertificateExpiry(config);
+
+    // El certificado se baja UNA vez para la firma y para el sobre, mientras se
+    // arma el documento. Si falla, el error sale donde se usa: al firmar.
+    const signing = this.startSigningReads(config);
 
     try {
       // Build issuer data from the fiscal accounting entity.
@@ -413,7 +427,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       });
 
       // Sign XML with certificate
-      const signed_xml = await this.signXml(xml, config);
+      const signed_xml = await this.signXml(xml, config, signing);
 
       // ZIP + base64
       const file_names = this.dianFileNames(
@@ -428,7 +442,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       );
 
       // Load WS-Security credentials for SOAP envelope
-      const ws_credentials = await this.loadWsCredentials(config);
+      const ws_credentials = await this.loadWsCredentials(config, signing);
 
       // Send to DIAN
       const dian_response = await this.soap_client.sendBillSync(
@@ -889,6 +903,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
         taxes,
         issuer: buyer,
         customer: seller,
+        customer_is_seller: true,
       });
 
       // 14º campo del CUDS = **Software-PIN**, SIEMPRE. El documento soporte tiene
@@ -982,6 +997,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
           rule_messages: parsed.rule_messages,
           already_processed: parsed.already_processed,
           timed_out: dian_response.timed_out,
+          // Error del servicio (certificado, credenciales), no un veredicto.
+          soap_fault: dian_response.is_soap_fault
+            ? dian_response.status_message
+            : undefined,
           environment: config.environment,
           // Escalón de la cascada del que salió la dirección declarada para el
           // adquiriente ('fiscal' | 'shipping' | 'store'). Sube para que la
@@ -1040,6 +1059,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
         taxes,
         issuer: buyer,
         customer: seller,
+        customer_is_seller: true,
       });
 
       // Misma fórmula del documento soporte (§14.1.1.2 cubre DS y NAS).
@@ -1129,6 +1149,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
           rule_messages: parsed.rule_messages,
           already_processed: parsed.already_processed,
           timed_out: dian_response.timed_out,
+          // Error del servicio (certificado, credenciales), no un veredicto.
+          soap_fault: dian_response.is_soap_fault
+            ? dian_response.status_message
+            : undefined,
           environment: config.environment,
           // Escalón de la cascada del que salió la dirección declarada para el
           // adquiriente ('fiscal' | 'shipping' | 'store'). Sube para que la
@@ -2037,13 +2061,13 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
    */
   private async loadWsCredentials(
     config: DianConfigDecrypted,
+    signing?: SigningReads,
   ): Promise<WsSecurityCredentials | undefined> {
     if (!config.certificate_s3_key || !config.certificate_password) {
       return undefined;
     }
-    const p12_buffer = await this.s3_service.downloadImage(
-      config.certificate_s3_key,
-    );
+    const p12_buffer = await (signing?.certificate ??
+      this.s3_service.downloadImage(config.certificate_s3_key));
     return this.xml_signer.buildWsCredentials(
       p12_buffer,
       config.certificate_password || '',
@@ -2298,8 +2322,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     taxes: { iva: string; ica: string; inc: string };
     issuer: DianIssuerData;
     customer: DianCustomerData;
+    customer_is_seller?: boolean;
   }): DocumentKeyHashInputs {
-    const { document_data, issuer, customer } = params;
+    const { document_data, issuer, customer, customer_is_seller } = params;
+    const counterparty_id = customer_is_seller ? dianSellerId : dianPartyId;
     // Un OFE es siempre NIT (§11.2 lo llama NitOFE), pero se respeta el tipo que
     // resolvió la identidad fiscal si trae uno: recortarle un dígito a una parte
     // que NO es NIT produce la identificación de otra persona.
@@ -2317,9 +2343,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       issuer_nit: dianPartyId(issuer.nit, issuer_document_type),
       issuer_document_type,
       customer_nit:
-        dianPartyId(customer.document_number, customer.document_type) ||
+        counterparty_id(customer.document_number, customer.document_type) ||
         DIAN_FINAL_CONSUMER_ID,
       customer_document_type: customer.document_type,
+      ...(customer_is_seller && { customer_is_seller }),
     };
   }
 
@@ -2463,7 +2490,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       hashed.customer_nit,
       xml_acquirer_id === null
         ? null
-        : dianPartyId(xml_acquirer_id, hashed.customer_document_type),
+        : (hashed.customer_is_seller ? dianSellerId : dianPartyId)(
+            xml_acquirer_id,
+            hashed.customer_document_type,
+          ),
     );
 
     if (divergences.length === 0) return;
@@ -3250,6 +3280,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
   private async signXml(
     xml: string,
     config: DianConfigDecrypted,
+    signing?: SigningReads,
   ): Promise<string> {
     // Compuerta estructural. Va AQUÍ y no en cada builder porque este método es
     // el único paso obligado de los siete caminos de emisión —factura, nota
@@ -3285,9 +3316,8 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       return xml;
     }
 
-    const p12_buffer = await this.s3_service.downloadImage(
-      config.certificate_s3_key!,
-    );
+    const p12_buffer = await (signing?.certificate ??
+      this.s3_service.downloadImage(config.certificate_s3_key!));
     return this.xml_signer.sign(
       xml,
       p12_buffer,
@@ -3300,8 +3330,19 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       // zona de la TIENDA EMISORA, no siempre Bogotá. `config` ya trae
       // `store_id`/`organization_id`, así que no hace falta ensanchar la
       // firma pública de `signXml` ni de sus 7 llamadores.
-      await this.resolveConfigTimezone(config),
+      await (signing?.timezone ?? this.resolveConfigTimezone(config)),
     );
+  }
+
+  /** Arranca lo que la firma necesita de fuera: el `.p12` y la zona horaria. */
+  private startSigningReads(config: DianConfigDecrypted): SigningReads {
+    const { certificate_s3_key } = config;
+    return {
+      certificate: certificate_s3_key
+        ? startRead(() => this.s3_service.downloadImage(certificate_s3_key))
+        : undefined,
+      timezone: startRead(() => this.resolveConfigTimezone(config)),
+    };
   }
 
   /**

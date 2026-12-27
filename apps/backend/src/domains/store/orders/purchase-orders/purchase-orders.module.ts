@@ -2,10 +2,12 @@ import { Module, OnModuleInit } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
 import { createPurchasingTools } from '../../../../ai-engine/tools/domains/purchasing.tools';
+import { createBulkPurchaseOrderTools } from '../../../../ai-engine/tools/domains/bulk-purchase-orders.tools';
 import { PurchaseOrdersController } from './purchase-orders.controller';
 import { PurchaseOrdersService } from './purchase-orders.service';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
 import { SuppliersService } from '../../inventory/suppliers/suppliers.service';
+import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { InvoiceScannerService } from './invoice-scanner.service';
 import { PaymentReceiptScanProcessor } from './payment-receipt-scan.processor';
 import { InvoiceRevalidateProcessor } from './invoice-revalidate.processor';
@@ -69,6 +71,8 @@ export class PurchaseOrdersModule implements OnModuleInit {
     // Viene de `SuppliersModule`, re-exportado por `InventoryModule` (ya
     // importado arriba): se inyecta sin agregar ninguna arista al grafo.
     private readonly suppliersService: SuppliersService,
+    // Viene de `InventoryAdjustmentsModule`, re-exportado por `InventoryModule`.
+    private readonly adjustmentsService: InventoryAdjustmentsService,
   ) {}
 
   /**
@@ -81,6 +85,14 @@ export class PurchaseOrdersModule implements OnModuleInit {
       createPurchasingTools({
         purchaseOrdersService: this.purchaseOrdersService,
         suppliersService: this.suppliersService,
+        adjustmentsService: this.adjustmentsService,
+      }),
+    );
+
+    // `create_purchase_orders`: una orden por proveedor en una sola aprobación.
+    this.toolRegistry.registerMany(
+      createBulkPurchaseOrderTools({
+        purchaseOrdersService: this.purchaseOrdersService,
       }),
     );
   }

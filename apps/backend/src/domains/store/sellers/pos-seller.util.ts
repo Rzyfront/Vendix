@@ -5,7 +5,7 @@ import {
   ORDER_PERSON_SELECT,
   orderSeller,
 } from './order-people.util';
-import { findActiveSellerByCode } from './seller-code.util';
+import { activeSellerOrNull, findActiveSellerByCode } from './seller-code.util';
 
 export interface SellerCodePolicy {
   /** «Registrar ventas con código de vendedor». */
@@ -33,6 +33,26 @@ export type OrderSellerRef = Prisma.ordersGetPayload<{ select: typeof ORDER_SELL
 /** Vendedor de una orden, con la misma regla del detalle y los reportes. */
 export function effectiveSellerId(order: OrderSellerRef | null | undefined): number | null {
   return order ? (orderSeller(order)?.user_id ?? null) : null;
+}
+
+/**
+ * QUI-1341 — vendedor que hereda la venta que reemplaza a `replaced`, o `null` si
+ * sigue la regla normal del código: función apagada, venta sobre una cuenta ya
+ * abierta (`existingOrder`) o vendedor anterior que ya no está activo.
+ */
+export async function inheritedSellerId(
+  db: Pick<Prisma.TransactionClient, 'store_users'>,
+  input: {
+    storeId: number;
+    policy: SellerCodePolicy;
+    replaced: OrderSellerRef | null;
+    existingOrder: OrderSellerRef | null;
+  },
+): Promise<number | null> {
+  if (!input.policy.enabled || input.existingOrder) return null;
+  const sellerId = effectiveSellerId(input.replaced);
+  if (sellerId == null) return null;
+  return (await activeSellerOrNull(db, input.storeId, sellerId))?.id ?? null;
 }
 
 /**

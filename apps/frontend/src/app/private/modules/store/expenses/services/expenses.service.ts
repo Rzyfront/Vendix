@@ -5,6 +5,8 @@ import { SKIP_APPROVAL_GATE_NOTICE } from '../../../../../core/interceptors/appr
 import { environment } from '../../../../../../environments/environment';
 import {
   Expense,
+  ExpenseReceipt,
+  ExpenseReceiptPage,
   ExpenseCategory,
   CreateExpenseDto,
   UpdateExpenseDto,
@@ -12,6 +14,8 @@ import {
   ExpenseListResponse,
   ExpenseSummary,
   ApiResponse,
+  ExpensePaymentSources,
+  PayExpenseDto,
 } from '../interfaces/expense.interface';
 
 @Injectable({
@@ -72,10 +76,20 @@ export class ExpensesService {
     );
   }
 
-  payExpense(id: number): Observable<ApiResponse<Expense>> {
+  /** Cajas abiertas y cuentas bancarias de las que puede salir un pago. */
+  getPaymentSources(): Observable<ApiResponse<ExpensePaymentSources>> {
+    return this.http.get<ApiResponse<ExpensePaymentSources>>(
+      this.getApiUrl('payment-sources'),
+    );
+  }
+
+  payExpense(
+    id: number,
+    payment: PayExpenseDto,
+  ): Observable<ApiResponse<Expense>> {
     return this.http.post<ApiResponse<Expense>>(
       this.getApiUrl(`${id}/pay`),
-      {},
+      payment,
     );
   }
 
@@ -119,6 +133,22 @@ export class ExpensesService {
     return this.http.post<{ key: string; url: string }>(
       `${environment.apiUrl}/upload`,
       formData,
+    );
+  }
+
+  /** Enlace privado y temporal al comprobante guardado. */
+  getReceipt(id: number): Observable<ApiResponse<ExpenseReceipt>> {
+    return this.http.get<ApiResponse<ExpenseReceipt>>(
+      this.getApiUrl(`${id}/receipt`),
+    );
+  }
+
+  getReceiptPage(
+    id: number,
+    page: number,
+  ): Observable<ApiResponse<ExpenseReceiptPage>> {
+    return this.http.get<ApiResponse<ExpenseReceiptPage>>(
+      this.getApiUrl(`${id}/receipt/pages/${page}`),
     );
   }
 

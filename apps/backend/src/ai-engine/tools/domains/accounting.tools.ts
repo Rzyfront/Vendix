@@ -23,6 +23,9 @@ import { CreateJournalEntryDto } from '../../../domains/store/accounting/journal
 import { CreateFiscalPeriodDto } from '../../../domains/store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
 import { CreateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/create-account.dto';
 import { UpdateAccountDto } from '../../../domains/store/accounting/chart-of-accounts/dto/update-account.dto';
+import { refusedWrite, toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * Familia contable de Vexi: 11 reads + 10 writes (F-2..F-13).
@@ -338,11 +341,6 @@ function idLabel(key: string, store: string, document: string): string {
 const ENTRY_FAILURE_NOT_FOUND_MESSAGE =
   ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND.devMessage;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 /**
  * El bucle del agente le entrega el resultado de la herramienta al modelo tal
  * cual. Un throw se convierte en un error opaco; un `{error}` explicativo el
@@ -363,7 +361,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'accounting'));
     }
   };
 
@@ -388,6 +386,55 @@ export function createAccountingTools(
 
     return deps.fiscalScopeService.findAccountingEntityDescription(entity_id);
   }
+
+  /**
+   * Rótulo de la entidad DESPUÉS de escribir: es informativo, y si falla no
+   * puede convertir una escritura hecha en «no se creó».
+   */
+  const describeSavedEntity = (context: ToolExecutionContext) =>
+    describeFiscalEntity(context).catch(() => null);
+
+  /** Lo que quedó guardado del asiento, leído de nuevo. */
+  const readSavedEntry = (id: number) =>
+    readBack(
+      () => deps.journalEntriesService.findOne(id) as Promise<any>,
+      (saved) => ({
+        numero: saved.entry_number,
+        estado: entryStatusLabel(saved.status),
+        fecha: isoDate(saved.entry_date),
+        descripcion: saved.description,
+        debito: money(saved.total_debit),
+        credito: money(saved.total_credit),
+      }),
+      'get_journal_entry',
+    );
+
+  const readSavedPeriod = (id: number) =>
+    readBack(
+      () => deps.fiscalPeriodsService.findOne(id) as Promise<any>,
+      (saved) => ({
+        ...periodSummary(saved),
+        closed_at: isoDate(saved.closed_at),
+      }),
+      'list_fiscal_periods',
+    );
+
+  const readSavedAccount = (id: number) =>
+    readBack(
+      () => deps.chartOfAccountsService.findOne(id) as Promise<any>,
+      (saved) => ({
+        codigo: saved.code,
+        nombre: saved.name,
+        tipo: saved.account_type,
+        naturaleza: saved.nature,
+        activa: saved.is_active,
+        recibe_asientos: saved.accepts_entries,
+        cuenta_padre: saved.parent
+          ? `${saved.parent.code} ${saved.parent.name}`
+          : null,
+      }),
+      'find_puc_account',
+    );
 
   function parseAnchorDate(raw: unknown): Date | null {
     if (!raw) {
@@ -416,6 +463,7 @@ export function createAccountingTools(
       return {
         error:
           'La entidad contable no tiene periodos fiscales creados todavía, así que no hay nada que reportar. Se crean en Contabilidad → Periodos fiscales.',
+        next_step: 'Crea uno con create_fiscal_period o en Contabilidad → Periodos fiscales.',
       };
     }
 
@@ -428,6 +476,7 @@ export function createAccountingTools(
             .slice(0, 12)
             .map((p) => `${p.id}=${p.name}`)
             .join(', ')}.`,
+          next_step: 'Elige uno de la lista con list_fiscal_periods.',
         };
       }
       return { period: found, selection: 'explícito por fiscal_period_id' };
@@ -437,6 +486,7 @@ export function createAccountingTools(
     if (!anchor) {
       return {
         error: `Fecha inválida: "${args.date_to ?? args.date_from}". Usa el formato YYYY-MM-DD.`,
+        next_step: 'Corrige la fecha o indica el periodo con list_fiscal_periods.',
       };
     }
 
@@ -704,7 +754,7 @@ export function createAccountingTools(
       return writeFailure(
         label,
         'entry_id inválido: pasa el ID numérico del asiento.',
-        'Resuelve el asiento con get_recent_journal_entries o get_journal_entry (F-1) y repite con su ID.',
+        'Resuelve el asiento con get_recent_journal_entries o get_journal_entry y repite con su ID.',
       );
     }
     let entry: any;
@@ -807,7 +857,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Lista los periodos fiscales de la entidad contable (nombre, rango de fechas, si está abierto o cerrado y cuántos asientos tiene). Úsala cuando el usuario pregunte por periodos o cierres contables, o como paso previo cuando necesites el fiscal_period_id exacto para un reporte y el usuario mencionó un periodo por su nombre ("el cierre de junio").',
+        'Lista los periodos fiscales con su rango de fechas, si están abiertos o cerrados y cuántos asientos tienen. Úsala para «¿qué periodos tengo?» o «¿ya cerré junio?», y para saber cuál periodo pedir en un reporte. No la uses para cerrar un periodo (close_fiscal_period) ni para crear uno nuevo (create_fiscal_period). No tiene requisitos. Devuelve cada periodo con su número interno, nombre, fechas, estado, asientos y fecha de cierre, y cuántos quedaron sin mostrar.',
       parameters: {
         type: 'object',
         properties: {
@@ -853,7 +903,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Estado de resultados (P&G) del periodo: ingresos totales, gastos totales, utilidad neta y las cuentas PUC que más pesan en cada bloque. Úsala cuando pregunten por rentabilidad, utilidad, pérdidas, "cómo me fue este mes" o cuáles son sus mayores gastos. Si no indicas periodo, se resuelve el que contiene la fecha dada o el día de hoy.',
+        'Estado de resultados (pérdidas y ganancias): ingresos, gastos, utilidad y las cuentas que más pesan. Úsala para «¿cómo me fue este mes?» o «¿cuáles son mis mayores gastos?». No la uses para lo que tienes y debes (get_balance_sheet) ni para saldos cuenta por cuenta (get_trial_balance). Requiere al menos un periodo fiscal creado. Devuelve el periodo usado (el que contiene la fecha dada o hoy, o si ninguno la contiene el más reciente), ingresos, gastos, utilidad neta, margen y las cuentas principales de cada bloque. Ejemplo: {"date_from":"2026-06-01","date_to":"2026-06-30"}',
       parameters: {
         type: 'object',
         properties: {
@@ -927,7 +977,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Balance general del periodo: total de activos, pasivos y patrimonio, la verificación de que la ecuación contable cuadra, y las cuentas PUC de mayor peso en cada bloque. Úsala cuando pregunten qué tienen, qué deben, su patrimonio, o si la contabilidad está descuadrada.',
+        'Balance general: activos, pasivos y patrimonio acumulados al cierre de un periodo fiscal. Úsala para «¿qué tengo y qué debo?» o «¿la contabilidad está descuadrada?». No la uses para utilidad o pérdida (get_income_statement) ni para saldos cuenta por cuenta (get_trial_balance). Requiere al menos un periodo fiscal creado. Devuelve el balance al cierre del periodo y no a una fecha intermedia (dile a la persona la fecha de cierre), con totales, si la ecuación contable cuadra y las cuentas de mayor peso de cada bloque.',
       parameters: {
         type: 'object',
         properties: {
@@ -938,11 +988,11 @@ export function createAccountingTools(
           },
           date_from: {
             type: 'string',
-            description: 'Acota desde esta fecha (YYYY-MM-DD).',
+            description: 'Solo ubica el periodo fiscal (YYYY-MM-DD); no acota las cifras.',
           },
           date_to: {
             type: 'string',
-            description: 'Acota hasta esta fecha (YYYY-MM-DD).',
+            description: 'Solo ubica el periodo fiscal (YYYY-MM-DD): el balance sale al cierre de ese periodo, no a esta fecha. Dile a la persona la fecha de cierre.',
           },
           max_accounts: {
             type: 'number',
@@ -1000,7 +1050,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Balance de prueba: débitos, créditos y saldo de cada cuenta PUC con movimiento en el periodo. Úsala cuando pidan "saldos por cuenta", el balance de comprobación, o cuando quieras revisar un grupo del PUC completo filtrando por prefijo de código (por ejemplo "11" para disponible, "13" para cartera, "5" para gastos).',
+        'Balance de prueba: débitos, créditos y saldo de cada cuenta con movimiento en el periodo. Úsala para «dame los saldos por cuenta» o para revisar un grupo completo por el inicio del código (11 disponible, 13 cartera, 5 gastos). No la uses para los movimientos de una cuenta (get_subsidiary_ledger) ni para la utilidad (get_income_statement). Requiere al menos un periodo fiscal creado. Devuelve los totales del periodo, las cuentas ordenadas por tamaño de saldo y cuántas quedaron sin mostrar.',
       parameters: {
         type: 'object',
         properties: {
@@ -1106,15 +1156,20 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       readOnly: true,
+      mergedInto: {
+        tool: 'get_subsidiary_ledger',
+        preset: { view: 'balances' },
+        when: (args) => args.view === 'balances',
+      },
       description:
-        'Libro auxiliar de una cuenta PUC y sus subcuentas directas: saldo de cierre por cuenta y los movimientos más recientes con su tercero. Úsala cuando pregunten por el saldo o los movimientos de una cuenta concreta ("cuánto tengo en bancos", "qué movió la 1435", "quién me debe en la 1305"). Si no conoces el código PUC exacto, búscalo antes con find_puc_account.',
+        'Saldo y movimientos de una cuenta del plan de cuentas y de sus subcuentas directas. Úsala para «¿cuánto tengo en bancos?», «¿qué movió la 1435?» o «¿quién me debe en la 1305?». No la uses para saldos de todas las cuentas (get_trial_balance) ni para buscar el código de una cuenta (find_puc_account). Requiere que el código de la cuenta exista (búscalo antes con find_puc_account). Devuelve el total, el saldo de cada cuenta, los movimientos más recientes con su tercero y cuántos quedaron sin mostrar.',
       parameters: {
         type: 'object',
         properties: {
           account_code: {
             type: 'string',
             description:
-              'Código PUC de la cuenta padre (ej. "1110", "1435", "2205"). Se agregan también sus subcuentas directas.',
+              'Código de la cuenta (ej. "1110", "1435", "2205"). Se incluyen sus subcuentas directas.',
           },
           date_from: {
             type: 'string',
@@ -1186,7 +1241,10 @@ export function createAccountingTools(
             total_credit: money(report.grand_total.total_credit),
             closing_balance: money(report.grand_total.closing_balance),
           },
-          accounts,
+          accounts: accounts.slice(0, 50),
+          ...(accounts.length > 50 && {
+            accounts_omitted: accounts.length - 50,
+          }),
           recent_movements: flattened.slice(0, max),
           movements_total: flattened.length,
           movements_omitted: Math.max(0, flattened.length - max),
@@ -1202,7 +1260,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Resumen del IVA del periodo desde las cuentas de IVA que usa el motor contable (las de Mapeos): IVA generado en ventas, IVA descontable en compras y el saldo neto por pagar (generado menos descontable), que indica si queda por pagar a la DIAN o a favor. Úsala cuando pregunten cuánto IVA deben, cuánto IVA pagaron en compras, o para preparar la declaración bimestral. No liquida ni declara nada: sólo lee los saldos ya contabilizados.',
+        'Resumen del IVA ya contabilizado: generado en ventas, descontable en compras y saldo por pagar o a favor. Úsala para «¿cuánto IVA debo?» o para preparar la declaración bimestral. No la uses para declarar ni liquidar (no hace ninguna de las dos, solo lee saldos contabilizados) ni para ver los movimientos de una cuenta (get_subsidiary_ledger). No tiene requisitos, pero sin fechas suma todo el histórico. Devuelve IVA generado, descontable, neto por pagar o a favor, otras cuentas de IVA y notas. Ejemplo: {"date_from":"2026-05-01","date_to":"2026-06-30"}',
       parameters: {
         type: 'object',
         properties: {
@@ -1375,7 +1433,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Lista asientos contables recientes con su número, fecha, tipo (manual o automático por venta, compra, nómina, inventario…), estado, totales y sus primeras líneas débito/crédito. Úsala para auditar de dónde salió un movimiento, revisar si un asiento quedó en borrador, o rastrear qué contabilizó una venta o una compra concreta.',
+        'Lista los asientos contables recientes con número, fecha, tipo, estado, totales y sus primeras líneas. Úsala para «¿qué se contabilizó esta semana?» o «¿quedó algún asiento en borrador?». No la uses para el detalle completo de un asiento (get_journal_entry) ni para buscar los asientos de una venta, factura o compra concreta (find_journal_entries_by_source). No tiene requisitos. Devuelve los asientos con sus líneas, cuántos se muestran del total y cuántas líneas quedaron fuera. Ejemplo: {"status":"draft","limit":10}',
       parameters: {
         type: 'object',
         properties: {
@@ -1385,13 +1443,13 @@ export function createAccountingTools(
             type: 'string',
             enum: ENTRY_TYPES,
             description:
-              'Filtra por origen del asiento. Los auto_* los genera el sistema desde el evento de negocio.',
+              'Filtra por origen del asiento. Los que empiezan por auto_ los genera el sistema desde ventas, compras y demás.',
           },
           status: {
             type: 'string',
             enum: ENTRY_STATUSES,
             description:
-              'posted = contabilizado y afecta los reportes; draft = borrador; voided = anulado.',
+              'posted = contabilizado y afecta los reportes; draft = borrador; voided = anulado. Sin valor, todos.',
           },
           fiscal_period_id: {
             type: 'number',
@@ -1488,7 +1546,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Busca cuentas en el plan único de cuentas (PUC) de la entidad por código o por nombre, y devuelve su código, naturaleza y si acepta movimientos. Úsala como paso previo cuando el usuario nombra una cuenta en lenguaje natural ("caja", "proveedores", "retención en la fuente") y necesitas el código PUC exacto para get_account_ledger o get_trial_balance.',
+        'Busca cuentas del plan de cuentas (PUC) por código o nombre. Úsala para «¿cuál es la cuenta de caja?» o cuando nombran una cuenta en lenguaje natural y necesitas su código. No la uses para ver saldos o movimientos (get_subsidiary_ledger) ni para saber a qué cuenta va un evento automático (list_account_mappings). No tiene requisitos. Devuelve solo cuentas activas: código, nombre, tipo, naturaleza, nivel, si acepta movimientos y su cuenta padre.',
       parameters: {
         type: 'object',
         properties: {
@@ -1551,17 +1609,29 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Detalle completo de un asiento contable por su ID: cabecera (número, fecha, tipo, estado, periodo, origen del evento de negocio), totales débito/crédito con verificación de balance, y todas sus líneas con cuenta PUC, débito, crédito y tercero. Úsala cuando necesites auditar un asiento concreto que apareció en get_recent_journal_entries o en un libro auxiliar. Es el read habilitante de post/void (F-3/F-4): el preview de esos writes siempre cita este detalle.',
+        'Detalle completo de un asiento contable: cabecera, totales, si cuadra y todas sus líneas con cuenta, débito, crédito y tercero. Úsala para «muéstrame ese asiento», siempre antes de contabilizarlo o anularlo, y con view=origin para «¿de dónde salió el asiento AE-2026-000123?». No la uses para listar o buscar asientos (get_recent_journal_entries) ni para rastrear los de una venta o compra (find_journal_entries_by_source). Requiere el número interno (entry_id), que sale de esas búsquedas; para el origen basta entry_number. Devuelve el asiento con su origen, periodo, estado y líneas; con origin, el documento, la operación, el tercero y qué asiento revierte: si responde «Sin documento origen», nunca lo deduzcas por tu cuenta.',
       parameters: {
         type: 'object',
         properties: {
           entry_id: {
             type: 'number',
-            description: 'ID del asiento contable.',
+            description: 'Número interno del asiento.',
+          },
+          ...pageParameters(100, 200),
+          view: {
+            type: 'string',
+            enum: ['detail', 'origin'],
+            description:
+              'detail (por defecto): el asiento con sus líneas. origin: de qué documento salió.',
+          },
+          entry_number: {
+            type: 'string',
+            description:
+              'Con origin: número del asiento como lo ve la persona (p. ej. "AE-2026-000123").',
           },
         },
-        required: ['entry_id'],
       },
+      requiredAlone: ['entry_id'],
       requiredPermissions: [PERM_JOURNAL],
       handler: guard(async (args, context) => {
         const entry_id = Number(args.entry_id);
@@ -1575,7 +1645,8 @@ export function createAccountingTools(
 
         const entity = await describeFiscalEntity(context);
         const e: any = await deps.journalEntriesService.findOne(entry_id);
-        const lines = e.accounting_entry_lines ?? [];
+        const all_lines = e.accounting_entry_lines ?? [];
+        const { rows: lines, page } = pageRows<any>(all_lines, args, 100, 200);
         const total_debit = money(e.total_debit);
         const total_credit = money(e.total_credit);
 
@@ -1607,8 +1678,9 @@ export function createAccountingTools(
               third_party: l.third_party_name ?? null,
               third_party_tax_id: l.third_party_tax_id ?? null,
             })),
-            lines_count: lines.length,
+            lines_count: all_lines.length,
           },
+          ...(page.has_more && page),
         };
       }),
     },
@@ -1620,7 +1692,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Lista el mapeo efectivo evento→cuenta PUC que usa la contabilización automática (qué cuenta se debita/acredita cuando se vende, se compra, se paga nómina, etc.), indicando por cada clave si el valor viene de un override de tienda, de la base de organización o del default del sistema. Úsala cuando pregunten "a qué cuenta va X" o para diagnosticar un asiento automático inesperado. Es el read habilitante de los writes de mapeos (F-10/F-11), que sólo tocan overrides.',
+        'Muestra a qué cuenta va cada evento de la contabilización automática (venta, compra, nómina). Úsala para «¿a qué cuenta va el IVA de mis ventas?» o cuando un asiento automático salió raro. No la uses para cambiar una cuenta (update_account_mapping) ni para buscar cuentas del plan (find_puc_account). No tiene requisitos, salvo trabajar dentro de una tienda u organización. Devuelve cada concepto con su cuenta y si viene de la tienda, de la organización o del valor por defecto, y cuántos quedaron sin mostrar.',
       parameters: {
         type: 'object',
         properties: {
@@ -1683,7 +1755,7 @@ export function createAccountingTools(
       domain: 'accounting',
       readOnly: true,
       description:
-        'Lista los fallos de contabilización automática sin resolver: eventos de negocio (ventas, pagos, recepciones) cuyo asiento no pudo crearse y quedaron pendientes de reintento. Cada fallo cita el evento origen, el mensaje de error y cuántos intentos lleva. Úsala cuando la contabilidad parezca incompleta o antes de proponer un reintento (F-13): el reintento siempre cita un fallo visible de esta lista. Al usuario descríbelo con `label` (evento, documento, tienda y fecha); `failure_ref` es de uso interno para retry_entry_failure y nunca se muestra.',
+        'Lista las ventas, pagos o recepciones cuyo asiento automático no se pudo crear y siguen pendientes. Úsala para «¿por qué falta contabilidad?» y siempre antes de proponer un reintento. No la uses para reintentar (retry_entry_failure) ni para ver asientos que sí se crearon (get_recent_journal_entries). No tiene requisitos. Devuelve por páginas cada fallo con su etiqueta, error e intentos. Al usuario nómbralo por la etiqueta (evento, documento, tienda y fecha); failure_ref es de uso interno y nunca se muestra.',
       parameters: {
         type: 'object',
         properties: {
@@ -1743,7 +1815,7 @@ export function createAccountingTools(
           next_step:
             result.total === 0
               ? undefined
-              : 'Para reintentar un fallo usa retry_entry_failure (F-13) con su failure_ref; al usuario nómbralo por su label (evento, documento, tienda y fecha), nunca por números internos. Si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
+              : 'Para reintentar un fallo usa retry_entry_failure con su failure_ref; al usuario nómbralo por su label (evento, documento, tienda y fecha), nunca por números internos. Si el error menciona periodo cerrado o cuenta inexistente, resuelve eso primero.',
         };
       }),
     },
@@ -1754,7 +1826,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Crea un asiento contable MANUAL en estado borrador (no contabiliza: para afectar los reportes hay que postearlo después con post_journal_entry). Las líneas se dan por código PUC con débito y crédito; el asiento debe balancear (±0.001), el periodo debe estar abierto y las cuentas deben existir y aceptar movimientos. Cadena habilitante: list_account_mappings (F-9) + list_fiscal_periods + find_puc_account.',
+        'Crea un asiento contable manual en borrador; no afecta reportes hasta que se contabilice con post_journal_entry. Úsala para «registra este ajuste de caja». No la uses para contabilizar un borrador (post_journal_entry) ni para reintentar un asiento automático que falló (retry_entry_failure). Requiere concepto, mínimo dos líneas que cuadren (diferencia máxima ±0.001), cuentas que existan y acepten movimientos, un periodo abierto de la misma entidad contable y una fecha de un año no cerrado. Antes revisa list_account_mappings, list_fiscal_periods y find_puc_account. Devuelve el asiento creado y su número. Ejemplo: {"fiscal_period_id":4,"entry_date":"2026-06-30","description":"Ajuste de caja junio","lines":[{"account_code":"110505","debit":50000,"credit":0},{"account_code":"429581","debit":0,"credit":50000}]}',
       parameters: {
         type: 'object',
         properties: {
@@ -1833,6 +1905,7 @@ export function createAccountingTools(
         if (!resolved.ok) {
           return {
             error: resolved.message,
+            error_code: 'INVALID_ARGS',
             ...(resolved.nextStep && { next_step: resolved.nextStep }),
           };
         }
@@ -1840,7 +1913,7 @@ export function createAccountingTools(
           const created: any = await deps.journalEntriesService.create(
             resolved.value.dto,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             created: {
@@ -1852,15 +1925,15 @@ export function createAccountingTools(
               total_debit: money(created.total_debit),
               total_credit: money(created.total_credit),
             },
+            ...(await readSavedEntry(created.id)),
             next_step:
               'Asiento creado en borrador. Para contabilizarlo usa post_journal_entry citando este ID.',
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'El asiento no se creó. Verifica que el periodo siga abierto y las cuentas existan (get_journal_entry no aplica: el asiento no existe todavía).',
-          };
+          return refusedWrite(
+            error,
+            'El asiento no se creó. Verifica con list_fiscal_periods que el periodo siga abierto y con find_puc_account que las cuentas existan.',
+          );
         }
       }),
     },
@@ -1872,13 +1945,13 @@ export function createAccountingTools(
       domain: 'accounting',
       irreversible: true,
       description:
-        'Postea (contabiliza) un asiento en borrador: desde ese momento afecta todos los reportes. Solo asientos draft con periodo abierto y balance intacto. Cadena habilitante: get_journal_entry (F-1) en estado draft.',
+        'Contabiliza un asiento en borrador: desde ese momento afecta todos los reportes. Úsala para «contabiliza ese asiento». No la uses para crear el asiento (create_journal_entry) ni para anular uno ya contabilizado (void_journal_entry). Requiere que el asiento esté en borrador y cuadre, que su periodo esté abierto y que el año no esté cerrado; revísalo antes con get_journal_entry. No se puede devolver a borrador. Devuelve el asiento con su nuevo estado.',
       parameters: {
         type: 'object',
         properties: {
           entry_id: {
             type: 'number',
-            description: 'ID del asiento en borrador (get_journal_entry).',
+            description: 'Número interno del asiento en borrador (get_journal_entry).',
           },
         },
         required: ['entry_id'],
@@ -1898,7 +1971,14 @@ export function createAccountingTools(
         if (entry.status !== 'draft') {
           return writePreviewError(
             entrySubject(entry),
-            `El asiento está ${entry.status}: solo se postean borradores (draft → posted). Revisa su estado con get_journal_entry (F-1).`,
+            `El asiento está ${entry.status}: solo se contabilizan borradores. Revisa su estado con get_journal_entry.`,
+          );
+        }
+        const period = entry.fiscal_period;
+        if (period?.status && period.status !== 'open') {
+          return writePreviewError(
+            entrySubject(entry),
+            `El periodo «${period.name}» no está abierto, así que el asiento no se puede contabilizar. Mira los periodos con list_fiscal_periods; reabrir un mes lo pide la persona (reopen_fiscal_period).`,
           );
         }
         return {
@@ -1928,6 +2008,7 @@ export function createAccountingTools(
         if (!resolved.ok) {
           return {
             error: resolved.message,
+            error_code: 'INVALID_ARGS',
             ...(resolved.nextStep && { next_step: resolved.nextStep }),
           };
         }
@@ -1935,13 +2016,14 @@ export function createAccountingTools(
         if (entry.status !== 'draft') {
           return {
             error: `El asiento ${entry.entry_number ?? entry.id} ya no está en borrador (estado actual: ${entry.status}). No se posteó nada.`,
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Revisa el estado vigente con get_journal_entry (F-1) antes de proponer de nuevo.',
+              'Revisa el estado vigente con get_journal_entry antes de proponer de nuevo.',
           };
         }
         try {
           const posted: any = await deps.entryFlowService.post(entry.id);
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             posted: {
@@ -1951,13 +2033,13 @@ export function createAccountingTools(
               total_debit: money(posted.total_debit),
               total_credit: money(posted.total_credit),
             },
+            ...(await readSavedEntry(entry.id)),
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'El asiento no se posteó. Si el periodo se cerró entre la propuesta y la aprobación, mueve el asiento a un periodo abierto.',
-          };
+          return refusedWrite(
+            error,
+            'El asiento no se posteó. Si el periodo se cerró entre la propuesta y la aprobación, mueve el asiento a un periodo abierto.',
+          );
         }
       }),
     },
@@ -1972,7 +2054,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Anula un asiento CONTABILIZADO creando su asiento de reversión (débito↔crédito invertidos): el original queda anulado y el efecto neto en libros es cero, con trazabilidad completa. Exige el motivo que dio la persona (pregúntaselo si no lo dijo) y que el asiento sea de un período abierto: si el período está cerrado se rechaza. Identifica el asiento por su número (entry_number, p. ej. "AE-2026-000123") tal como lo nombra la persona, o por entry_id. No se puede deshacer y va siempre con su propia confirmación, nunca en un lote. Cadena habilitante: get_journal_entry (F-1) en estado contabilizado.',
+        'Anula un asiento contabilizado creando su asiento de reversión (débito y crédito invertidos), así el efecto en libros queda en cero con trazabilidad. Úsala para «anula el asiento AE-2026-000123». No la uses para borradores (se eliminan en Contabilidad) ni para registrar un ajuste nuevo (create_journal_entry). Requiere el motivo que dio la persona (pregúntalo si no lo dijo), un asiento contabilizado y su periodo abierto; identifícalo por su número o su número interno (míralo antes con get_journal_entry). No se puede deshacer y va siempre con su propia confirmación, nunca en un lote. Devuelve el original anulado y el asiento de reversión.',
       parameters: {
         type: 'object',
         properties: {
@@ -2037,6 +2119,7 @@ export function createAccountingTools(
         if (!checked.ok) {
           return {
             error: `${checked.message} No se anuló nada.`,
+            error_code: 'INVALID_ARGS',
             ...(checked.nextStep && { next_step: checked.nextStep }),
           };
         }
@@ -2045,7 +2128,7 @@ export function createAccountingTools(
           const result: any = await deps.entryFlowService.void(entry.id, {
             reason,
           });
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           let reversal_entry_number: string | null = null;
           try {
             // La reversión enlaza al original (FT1 · M4); se lee por la lista.
@@ -2070,13 +2153,13 @@ export function createAccountingTools(
               reason,
               reversal_entry_number,
             },
+            ...(await readSavedEntry(entry.id)),
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'El asiento no se anuló. Revisa su estado con get_journal_entry (F-1).',
-          };
+          return refusedWrite(
+            error,
+            'El asiento no se anuló. Revisa su estado con get_journal_entry.',
+          );
         }
       }),
     },
@@ -2087,7 +2170,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Crea un periodo fiscal en estado abierto para la entidad contable. No debe solaparse con otro periodo ni repetir nombre. Cadena habilitante: list_fiscal_periods (ver huecos y nombres en uso).',
+        'Crea un periodo fiscal abierto para la entidad contable. Úsala para «abre el periodo de octubre». No la uses para cerrar un periodo (close_fiscal_period) ni para consultar los existentes (list_fiscal_periods). Requiere un nombre que no esté en uso, inicio anterior al fin, fechas que no se crucen con otro periodo y que no toquen un año ya cerrado; revisa antes list_fiscal_periods. Devuelve el periodo creado.',
       parameters: {
         type: 'object',
         properties: {
@@ -2170,6 +2253,7 @@ export function createAccountingTools(
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Corrige los campos (nombre, inicio < fin, formato YYYY-MM-DD) y vuelve a proponer.',
           };
@@ -2178,20 +2262,20 @@ export function createAccountingTools(
           const created: any = await deps.fiscalPeriodsService.create(
             validated.dto,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             created: {
               ...periodSummary(created),
               entries_count: created._count?.accounting_entries ?? 0,
             },
+            ...(await readSavedPeriod(created.id)),
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'El periodo no se creó. Si otro usuario creó un periodo solapado entre la propuesta y la aprobación, revisa list_fiscal_periods.',
-          };
+          return refusedWrite(
+            error,
+            'El periodo no se creó. Si otro usuario creó un periodo solapado entre la propuesta y la aprobación, revisa list_fiscal_periods.',
+          );
         }
       }),
     },
@@ -2202,7 +2286,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Cierra un periodo fiscal abierto: desde ese momento no acepta asientos nuevos. Exige cero borradores pendientes en el periodo. Es una acción de control con responsable registrado. Cadena habilitante: list_fiscal_periods + get_recent_journal_entries (sin drafts).',
+        'Cierra un periodo fiscal abierto: desde ese momento no acepta asientos nuevos y queda registrado quién lo cerró. Úsala para «cierra junio». No la uses para crear un periodo (create_fiscal_period) ni para anular un asiento (void_journal_entry). Requiere que el periodo esté abierto, sin asientos en borrador, con entidad fiscal y sin ningún año ya cerrado en su rango; revisa antes list_fiscal_periods y get_recent_journal_entries. No se puede deshacer desde aquí. Devuelve el periodo cerrado.',
       parameters: {
         type: 'object',
         properties: {
@@ -2254,7 +2338,7 @@ export function createAccountingTools(
         if (draft_count > 0) {
           return writePreviewError(
             `Periodo fiscal "${period.name}"`,
-            `Tiene ${draft_count} asiento(s) en borrador: postealos o elimínalos antes de cerrar (get_recent_journal_entries con status=draft).`,
+            `Tiene ${draft_count} asiento(s) en borrador: contabilízalos con post_journal_entry o elimínalos antes de cerrar (míralos con get_recent_journal_entries y status=draft).`,
           );
         }
         return {
@@ -2273,6 +2357,7 @@ export function createAccountingTools(
         if (!fiscal_period_id) {
           return {
             error: 'fiscal_period_id inválido.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Resuelve el periodo con list_fiscal_periods.',
           };
         }
@@ -2285,12 +2370,14 @@ export function createAccountingTools(
         if (!period) {
           return {
             error: `No existe el periodo fiscal ${fiscal_period_id}. No se cerró nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Verifica el ID con list_fiscal_periods.',
           };
         }
         if (period.status !== 'open') {
           return {
             error: `El periodo "${period.name}" ya está ${period.status}. No se cerró nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Elige un periodo abierto con list_fiscal_periods.',
           };
         }
@@ -2300,7 +2387,7 @@ export function createAccountingTools(
             fiscal_period_id,
             'vex',
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             closed: {
@@ -2308,13 +2395,13 @@ export function createAccountingTools(
               closed_at: isoDate(closed.closed_at),
               entries_count: closed._count?.accounting_entries ?? null,
             },
+            ...(await readSavedPeriod(fiscal_period_id)),
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'El periodo no se cerró. Si entraron borradores entre la propuesta y la aprobación, postealos o elimínalos primero.',
-          };
+          return refusedWrite(
+            error,
+            'El periodo no se cerró. Si entraron borradores entre la propuesta y la aprobación, contabilízalos o elimínalos primero.',
+          );
         }
       }),
     },
@@ -2325,7 +2412,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Crea una cuenta en el plan único de cuentas (PUC) de la entidad: código único, nombre, tipo, naturaleza y opcionalmente cuenta padre. Cadena habilitante: find_puc_account (verificar que el código no exista y resolver el padre).',
+        'Crea una cuenta en el plan de cuentas (PUC). Úsala para «créame una cuenta de caja menor». No la uses para cambiar una cuenta que ya existe (update_puc_account) ni para elegir qué cuenta usa la contabilidad automática (update_account_mapping). Requiere un código que no exista y, si lleva cuenta padre, que esta exista; compruébalo antes con find_puc_account. Devuelve la cuenta creada con su número interno.',
       parameters: {
         type: 'object',
         properties: {
@@ -2448,6 +2535,7 @@ export function createAccountingTools(
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step:
               'Corrige los campos (código, nombre, tipo, naturaleza) y vuelve a proponer.',
           };
@@ -2456,7 +2544,7 @@ export function createAccountingTools(
           const created: any = await deps.chartOfAccountsService.create(
             validated.dto,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             created: {
@@ -2471,13 +2559,13 @@ export function createAccountingTools(
                 ? `${created.parent.code} ${created.parent.name}`
                 : null,
             },
+            ...(await readSavedAccount(created.id)),
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'La cuenta no se creó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
-          };
+          return refusedWrite(
+            error,
+            'La cuenta no se creó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
+          );
         }
       }),
     },
@@ -2488,7 +2576,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Actualiza nombre, código, padre o flags de una cuenta PUC existente. Solo los campos enviados cambian. Cadena habilitante: find_puc_account (resolver la cuenta y validar el código nuevo).',
+        'Cambia nombre, código, cuenta padre, estado o si acepta movimientos en una cuenta existente; solo cambia lo que envíes. Úsala para «renombra la cuenta 110505». No la uses para crear cuentas (create_puc_account) ni para elegir la cuenta de un evento automático (update_account_mapping). Requiere la cuenta identificada con find_puc_account; el código no se puede cambiar si ya tiene movimientos (puedes renombrarla o desactivarla y crear otra). Devuelve la cuenta actualizada.',
       parameters: {
         type: 'object',
         properties: {
@@ -2626,6 +2714,7 @@ export function createAccountingTools(
         if (!account_id) {
           return {
             error: 'account_id inválido.',
+            error_code: 'INVALID_ARGS',
             next_step: 'Resuelve la cuenta con find_puc_account.',
           };
         }
@@ -2638,6 +2727,7 @@ export function createAccountingTools(
         if (!account) {
           return {
             error: `No existe la cuenta ${account_id}. No se cambió nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Verifica el ID con find_puc_account.',
           };
         }
@@ -2655,6 +2745,7 @@ export function createAccountingTools(
         if (!Object.keys(payload).length) {
           return {
             error: 'No enviaste ningún campo a cambiar. No se cambió nada.',
+            error_code: 'INVALID_ARGS',
             next_step:
               'Indica al menos uno de: code, name, parent_id, is_active, accepts_entries.',
           };
@@ -2663,6 +2754,7 @@ export function createAccountingTools(
         if (!validated.ok) {
           return {
             error: validated.message,
+            error_code: 'INVALID_ARGS',
             next_step: 'Corrige los campos y vuelve a proponer.',
           };
         }
@@ -2671,7 +2763,7 @@ export function createAccountingTools(
             account_id,
             validated.dto,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             updated: {
@@ -2682,13 +2774,13 @@ export function createAccountingTools(
               is_active: updated.is_active,
               accepts_entries: updated.accepts_entries,
             },
+            ...(await readSavedAccount(account_id)),
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'La cuenta no se actualizó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
-          };
+          return refusedWrite(
+            error,
+            'La cuenta no se actualizó. Si el código se ocupó entre la propuesta y la aprobación, elige otro.',
+          );
         }
       }),
     },
@@ -2699,7 +2791,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Cambia la cuenta PUC efectiva de una clave de contabilización automática (qué cuenta se usa cuando se vende, se compra, se paga nómina, etc.). SOLO crea/actualiza overrides (fila de organización o de tienda): los defaults del sistema (código + seed) nunca se tocan. Cadena habilitante: list_account_mappings (F-9) + find_puc_account.',
+        'Cambia la cuenta que usa la contabilización automática para un evento (venta, compra, nómina); aplica a los asientos futuros, no corrige los ya hechos. Úsala para «que el IVA de ventas vaya a otra cuenta». No la uses para editar la cuenta en sí (update_puc_account) ni para volver a los valores por defecto (reset_account_mappings). Requiere una cuenta activa, que acepte movimientos y del tipo que pide el concepto; revisa list_account_mappings y find_puc_account. Solo guarda la personalización de tienda u organización, nunca toca los valores del sistema. Devuelve el cambio aplicado.',
       parameters: {
         type: 'object',
         properties: {
@@ -2762,7 +2854,7 @@ export function createAccountingTools(
         if (!current) {
           return writePreviewError(
             `Mapeo ${mapping_key}`,
-            `La clave "${mapping_key}" no existe en el catálogo de mapeos. Lista las claves válidas con list_account_mappings (F-9).`,
+            `La clave "${mapping_key}" no existe en el catálogo de mapeos. Lista las claves válidas con list_account_mappings.`,
           );
         }
         const scope =
@@ -2804,7 +2896,8 @@ export function createAccountingTools(
           return {
             error:
               'Sin organización en contexto: los mapeos se resuelven por organización y tienda.',
-            next_step: 'Reintenta dentro de una sesión autenticada.',
+            error_code: 'INVALID_ARGS',
+            next_step: 'Entra a tu tienda u organización con tu sesión y pídelo desde ahí.',
           };
         }
         const mapping_key = cleanString(args?.mapping_key);
@@ -2812,8 +2905,9 @@ export function createAccountingTools(
         if (!mapping_key || !account_code) {
           return {
             error: 'mapping_key y account_code son obligatorios.',
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Lista las claves con list_account_mappings (F-9) y la cuenta con find_puc_account.',
+              'Lista las claves con list_account_mappings y la cuenta con find_puc_account.',
           };
         }
         const account: any = await deps.chartOfAccountsService.findByCode(
@@ -2822,6 +2916,7 @@ export function createAccountingTools(
         if (!account) {
           return {
             error: `La cuenta PUC ${account_code} no existe. No se cambió nada.`,
+            error_code: 'INVALID_ARGS',
             next_step: 'Busca el código correcto con find_puc_account.',
           };
         }
@@ -2837,7 +2932,8 @@ export function createAccountingTools(
         if (!current) {
           return {
             error: `La clave "${mapping_key}" no existe en el catálogo. No se cambió nada.`,
-            next_step: 'Lista las claves válidas con list_account_mappings (F-9).',
+            error_code: 'INVALID_ARGS',
+            next_step: 'Lista las claves válidas con list_account_mappings.',
           };
         }
         try {
@@ -2846,7 +2942,7 @@ export function createAccountingTools(
             [{ mapping_key, account_id: account.id }],
             store_id,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             updated: {
@@ -2857,13 +2953,28 @@ export function createAccountingTools(
               account_name: account.name,
               scope: store_id !== undefined ? 'store' : 'organization',
             },
+            ...(await readBack(
+              async () =>
+                (
+                  await deps.accountMappingService.getMappings(
+                    context.organization_id!,
+                    mapping_key,
+                    store_id,
+                  )
+                ).find((saved) => saved.mapping_key === mapping_key),
+              (saved) => ({
+                clave: saved.mapping_key,
+                cuenta: saved.account_code,
+                origen: saved.source,
+              }),
+              'list_account_mappings',
+            )),
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'El mapeo no se actualizó. Verifica la clave con list_account_mappings (F-9).',
-          };
+          return refusedWrite(
+            error,
+            'El mapeo no se actualizó. Verifica la clave con list_account_mappings.',
+          );
         }
       }),
     },
@@ -2874,7 +2985,7 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Elimina los overrides de mapeos contables (personalizaciones de organización o de tienda) para que la contabilización automática vuelva a los defaults del sistema. No toca los defaults: solo borra personalizaciones. Cadena habilitante: list_account_mappings (F-9).',
+        'Borra las cuentas personalizadas de la contabilización automática para volver a las del sistema. Úsala para «deja la contabilidad automática como venía». No la uses para cambiar una sola cuenta (update_account_mapping) ni para consultarlas (list_account_mappings). Requiere que existan personalizaciones; revísalas antes con list_account_mappings. No se puede deshacer y no toca los valores del sistema. Devuelve cuántas se borraron, si fueron de tienda u organización y sus conceptos.',
       parameters: {
         type: 'object',
         properties: {
@@ -2909,21 +3020,21 @@ export function createAccountingTools(
         if (!overrides.length) {
           return writePreviewError(
             'Mapeos contables',
-            'No hay overrides que borrar: todo ya resolvía a defaults del sistema. Nada que resetear.',
+            'No hay personalizaciones que borrar: todo usa ya las cuentas del sistema.',
           );
         }
         const scope =
           store_id !== undefined ? `tienda ${store_id}` : 'organización';
         return {
           status: 'warning',
-          target: `Reset de mapeos (${overrides.length} override(s), ${scope})`,
+          target: `Volver a las cuentas del sistema (${overrides.length} personalización(es), ${scope})`,
           changes: overrides.slice(0, 25).map((m) => ({
             field: m.mapping_key,
             label: m.mapping_key,
             from: `${m.account_code} (${m.source})`,
-            to: 'default del sistema',
+            to: 'valor del sistema',
           })),
-          message: `Se eliminarán ${overrides.length} personalizacion(es) y la contabilización automática volverá a los defaults.${overrides.length > 25 ? ` Se muestran 25 de ${overrides.length}.` : ''} Los defaults nunca se tocan: solo se borran overrides.`,
+          message: `Se eliminarán ${overrides.length} personalización(es) y la contabilización automática volverá a las cuentas del sistema.${overrides.length > 25 ? ` Se muestran 25 de ${overrides.length}.` : ''} Los valores del sistema no se tocan: solo se borran las personalizaciones.`,
           domain: 'accounting',
         };
       },
@@ -2932,7 +3043,8 @@ export function createAccountingTools(
           return {
             error:
               'Sin organización en contexto: los mapeos se resuelven por organización y tienda.',
-            next_step: 'Reintenta dentro de una sesión autenticada.',
+            error_code: 'INVALID_ARGS',
+            next_step: 'Entra a tu tienda u organización con tu sesión y pídelo desde ahí.',
           };
         }
         const store_id =
@@ -2948,9 +3060,10 @@ export function createAccountingTools(
         if (!overrides.length) {
           return {
             error:
-              'Ya no hay overrides que borrar (alguien los reseteó entre la propuesta y la aprobación). No se cambió nada.',
+              'Ya no hay personalizaciones que borrar (alguien las quitó entre la propuesta y la aprobación). No se cambió nada.',
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Verifica el estado con list_account_mappings (F-9).',
+              'Verifica el estado con list_account_mappings.',
           };
         }
         try {
@@ -2958,21 +3071,41 @@ export function createAccountingTools(
             context.organization_id,
             store_id,
           );
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             reset: {
               overrides_removed: overrides.length,
               scope: store_id !== undefined ? 'store' : 'organization',
-              keys: overrides.map((m) => m.mapping_key),
+              keys: overrides.slice(0, 50).map((m) => m.mapping_key),
+              ...(overrides.length > 50 && {
+                keys_omitted: overrides.length - 50,
+              }),
             },
+            ...(await readBack(
+              () =>
+                deps.accountMappingService.getMappings(
+                  context.organization_id!,
+                  undefined,
+                  store_id,
+                ),
+              (saved) => {
+                const left = saved.filter((m) => m.source !== 'default');
+                return {
+                  personalizaciones_restantes: left.length,
+                  ...(left.length > 0 && {
+                    claves: left.slice(0, 50).map((m) => m.mapping_key),
+                  }),
+                };
+              },
+              'list_account_mappings',
+            )),
           };
         } catch (error: any) {
-          return {
-            error: describeError(error),
-            next_step:
-              'El reset no se aplicó. Verifica el estado con list_account_mappings (F-9).',
-          };
+          return refusedWrite(
+            error,
+            'El reset no se aplicó. Verifica el estado con list_account_mappings.',
+          );
         }
       }),
     },
@@ -2983,14 +3116,14 @@ export function createAccountingTools(
       version: '1',
       domain: 'accounting',
       description:
-        'Re-encola el reintento de un fallo de contabilización automática: el evento de negocio vuelve a intentar generar su asiento. No recalcula nada: solo reintenta. Si el error era periodo cerrado o cuenta inexistente, resuelve eso primero. Cadena habilitante: list_entry_failures (F-12).',
+        'Vuelve a poner en cola el asiento automático que falló; no recalcula nada, solo reintenta. Úsala para «reintenta la contabilidad de esa venta». No la uses para crear un asiento a mano (create_journal_entry) ni para ver los fallos (list_entry_failures). Requiere el failure_ref que entrega list_entry_failures (uso interno, no lo muestres); si el error era periodo cerrado o cuenta inexistente, resuélvelo primero. Devuelve que quedó en cola; si vuelve a fallar reaparece en la lista.',
       parameters: {
         type: 'object',
         properties: {
           failure_id: {
             type: 'number',
             description:
-              'failure_ref del fallo sin resolver (list_entry_failures). Uso interno: no lo muestres al usuario.',
+              'failure_ref del fallo pendiente (list_entry_failures). Uso interno: no lo muestres al usuario.',
           },
         },
         required: ['failure_id'],
@@ -3005,7 +3138,7 @@ export function createAccountingTools(
         if (!failure_id) {
           return writePreviewError(
             label,
-            'No identifiqué el asiento pendiente. Elige uno de la lista de list_entry_failures (F-12).',
+            'No identifiqué el asiento pendiente. Elige uno de la lista de list_entry_failures.',
           );
         }
         let failure: any;
@@ -3059,8 +3192,9 @@ export function createAccountingTools(
         if (!failure_id) {
           return {
             error: 'No identifiqué el asiento pendiente.',
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Elige uno de la lista de list_entry_failures (F-12) y usa su failure_ref.',
+              'Elige uno de la lista de list_entry_failures y usa su failure_ref.',
           };
         }
         let failure: any;
@@ -3077,7 +3211,7 @@ export function createAccountingTools(
             error: `${ENTRY_FAILURE_NOT_FOUND_MESSAGE} No se encoló nada.`,
             error_code: ErrorCodes.ACC_ENTRY_FAILURE_NOT_FOUND.code,
             next_step:
-              'Vuelve a listar con list_entry_failures (F-12) y elige uno de los que aparecen.',
+              'Vuelve a listar con list_entry_failures y elige uno de los que aparecen.',
           };
         }
         const store_names =
@@ -3088,13 +3222,14 @@ export function createAccountingTools(
         if (failure.resolved_at) {
           return {
             error: `${shown.label}: ese asiento automático ya quedó registrado. No se encoló nada.`,
+            error_code: 'INVALID_ARGS',
             next_step:
-              'Lista los pendientes con list_entry_failures (F-12).',
+              'Lista los pendientes con list_entry_failures.',
           };
         }
         try {
           await deps.entryFailureService.enqueueRetry(failure_id);
-          const entity = await describeFiscalEntity(context);
+          const entity = await describeSavedEntity(context);
           return {
             accounting_entity: entity,
             // R4 · DT-68: lo que se confirma va con nombres, sin ids.
@@ -3104,19 +3239,32 @@ export function createAccountingTools(
               document: shown.document,
               store: shown.store,
             },
+            ...(await readBack(
+              () =>
+                deps.entryFailureService.findOneForCurrentTenant(
+                  failure_id,
+                ) as Promise<any>,
+              // Encolar no contabiliza: solo `resolved_at` dice que ya quedó.
+              (saved) => ({
+                estado: saved.resolved_at ? 'Registrado' : 'Pendiente',
+              }),
+              'list_entry_failures',
+            )),
             next_step:
-              'Reintento encolado. Si vuelve a fallar, aparecerá de nuevo en list_entry_failures (F-12) con el error actualizado.',
+              'Reintento encolado. Si vuelve a fallar, aparecerá de nuevo en list_entry_failures con el error actualizado.',
           };
         } catch (error: any) {
           return {
+            ...refusedWrite(
+              error,
+              'El reintento no se encoló. Verifica el fallo con list_entry_failures.',
+            ),
             error: sanitizeFailureMessage(
-              describeError(error),
+              toolErrorMessage(error),
               failure.store_id != null
                 ? store_names.get(failure.store_id)
                 : null,
             ),
-            next_step:
-              'El reintento no se encoló. Verifica el fallo con list_entry_failures (F-12).',
           };
         }
       }),

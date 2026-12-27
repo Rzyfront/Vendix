@@ -5,8 +5,8 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
+import { MeteredPool, resolvePoolConfig } from './metered-pool';
 
 @Injectable()
 export abstract class BasePrismaService implements OnModuleInit {
@@ -14,15 +14,15 @@ export abstract class BasePrismaService implements OnModuleInit {
   protected readonly baseClient: PrismaClient;
 
   constructor() {
-    const connectionString = process.env.DATABASE_URL!;
-    const parsedMax = parseInt(process.env.DATABASE_POOL_MAX ?? '', 10);
-    const max = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 20;
-    const pool = new Pool({ connectionString, max });
+    const pool = new MeteredPool(this.constructor.name, resolvePoolConfig());
     const adapter = new PrismaPg(pool);
 
     this.baseClient = new PrismaClient<Prisma.PrismaClientOptions>({
       adapter,
       log: ['error', 'warn'],
+      // Columnas internas: no viajan en ninguna respuesta. Quien la necesita la
+      // pide con `omit: { ai_summary_fingerprint: false }`.
+      omit: { cash_register_sessions: { ai_summary_fingerprint: true } },
     });
   }
 

@@ -47,6 +47,7 @@ import { BookingSeriesService } from './recurrence/booking-series.service';
 import { ServicePlansController } from './service-plans/service-plans.controller';
 import { ServicePlansService } from './service-plans/service-plans.service';
 import { ProductsService } from '../products/products.service';
+import { createBookingListTools } from '../../../ai-engine/tools/domains/store-lists-read.tools';
 
 @Module({
   imports: [
@@ -143,6 +144,12 @@ export class ReservationsModule implements OnModuleInit {
         productsService: this.productsService,
         providersService: this.providersService,
         servicePlansService: this.servicePlansService,
+      }),
+    );
+    this.toolRegistry.registerMany(
+      createBookingListTools({
+        providersService: this.providersService,
+        reservationsService: this.reservationsService,
       }),
     );
   }

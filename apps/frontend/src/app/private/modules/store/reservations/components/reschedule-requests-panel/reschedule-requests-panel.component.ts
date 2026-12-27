@@ -6,13 +6,15 @@ import {
   OnInit,
   DestroyRef,
 } from '@angular/core';
-import { CommonModule, DatePipe } from '@angular/common';
+import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ReservationsService } from '../../services/reservations.service';
 import { RescheduleRequest } from '../../interfaces/reservation.interface';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
+import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
+import { panelClock } from '../../../../../../shared/utils/panel-reading.util';
 
 interface RejectModalState {
   open: boolean;
@@ -38,8 +40,7 @@ interface RejectModalState {
   selector: 'app-reschedule-requests-panel',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, FormsModule, IconComponent],
-  providers: [DatePipe],
+  imports: [PanelDatePipe, CommonModule, FormsModule, IconComponent],
   templateUrl: './reschedule-requests-panel.component.html',
   styleUrls: ['./reschedule-requests-panel.component.scss'],
 })
@@ -153,13 +154,13 @@ export class RescheduleRequestsPanelComponent implements OnInit {
   /** Formato corto del slot solicitado, p.ej. "Mié 29/07 · 09:00–09:30". */
   formatRequestedSlot(req: RescheduleRequest): string {
     const date = this.formatDateShort(req.requested_date);
-    return `${date} · ${req.requested_start_time}–${req.requested_end_time}`;
+    return `${date} · ${panelClock(req.requested_start_time)}–${panelClock(req.requested_end_time)}`;
   }
 
   /** Formato corto del slot original (el que el cliente quiere dejar). */
   formatOriginalSlot(req: RescheduleRequest): string {
     const date = this.formatDateShort(req.booking.date);
-    return `${date} · ${req.booking.start_time}–${req.booking.end_time}`;
+    return `${date} · ${panelClock(req.booking.start_time)}–${panelClock(req.booking.end_time)}`;
   }
 
   private formatDateShort(isoDate: string): string {

@@ -5,7 +5,12 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
+import { apDueWindow } from './utils/ap-due-window.util';
+import { pendingInstallments, sumInstallments } from './utils/ap-pending-installments.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -65,6 +70,26 @@ export class AccountsPayableService {
           },
         },
       ];
+      // La lista muestra el número de la orden cuando la cuenta no guarda uno:
+      // también se debe poder buscar por él.
+      const organization_id = RequestContextService.getOrganizationId();
+      if (organization_id) {
+        const orders = await this.prisma.withoutScope().purchase_orders.findMany({
+          where: {
+            organization_id,
+            order_number: { contains: search, mode: 'insensitive' },
+          },
+          select: { id: true },
+          orderBy: { id: 'desc' },
+          take: 1000,
+        });
+        if (orders.length > 0) {
+          where.OR.push({
+            source_type: 'purchase_order',
+            source_id: { in: orders.map((o) => o.id) },
+          });
+        }
+      }
     }
 
     if (date_from || date_to) {
@@ -73,7 +98,7 @@ export class AccountsPayableService {
       if (date_to) where.due_date.lte = new Date(date_to);
     }
 
-    const [data, total] = await Promise.all([
+    const [rows, total] = await Promise.all([
       this.prisma.accounts_payable.findMany({
         where,
         include: {
@@ -96,7 +121,7 @@ export class AccountsPayableService {
     ]);
 
     return {
-      data,
+      data: await withPurchaseOrderNumber<(typeof rows)[number]>(this.prisma, rows),
       meta: {
         total,
         page,
@@ -116,6 +141,7 @@ export class AccountsPayableService {
             id: true,
             name: true,
             tax_id: true,
+            email: true,
             phone: true,
             bank_name: true,
             bank_account_number: true,
@@ -135,7 +161,17 @@ export class AccountsPayableService {
       throw new NotFoundException(`Cuenta por pagar #${id} no encontrada`);
     }
 
-    return ap;
+    const [with_number] = await withPurchaseOrderNumber<typeof ap>(this.prisma, [ap]);
+    const pending = new Map(
+      (await pendingInstallments(this.prisma, { id })).map((s) => [s.id, s.pending_amount]),
+    );
+    return {
+      ...with_number,
+      ap_payment_schedules: with_number.ap_payment_schedules.map((s) => ({
+        ...s,
+        pending_amount: pending.get(s.id) ?? 0,
+      })),
+    };
   }
 
   // ─── DASHBOARD ─────────────────────────────────────────────
@@ -143,28 +179,48 @@ export class AccountsPayableService {
     const now = new Date();
     const start_of_month = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const [total_pending, total_overdue, total_scheduled, paid_month] =
-      await Promise.all([
-        this.prisma.accounts_payable.aggregate({
-          where: { status: { in: ['open', 'partial'] } },
-          _sum: { balance: true },
-          _count: true,
-        }),
-        this.prisma.accounts_payable.aggregate({
-          where: { status: 'overdue' },
-          _sum: { balance: true },
-          _count: true,
-        }),
-        this.prisma.ap_payment_schedules.aggregate({
-          where: { status: 'scheduled' },
-          _sum: { amount: true, paid_amount: true },
-          _count: true,
-        }),
-        this.prisma.ap_payments.aggregate({
-          where: { payment_date: { gte: start_of_month } },
-          _sum: { amount: true },
-        }),
-      ]);
+    // Mismo plazo que «Próximos vencimientos» (`getUpcomingSchedules`).
+    const next_seven_days = await apDueWindow(this.prisma, 7);
+
+    const [
+      total_pending,
+      total_overdue,
+      scheduled,
+      paid_month,
+      due_accounts,
+    ] = await Promise.all([
+      this.prisma.accounts_payable.aggregate({
+        where: { status: { in: ['open', 'partial'] } },
+        _sum: { balance: true },
+        _count: true,
+      }),
+      this.prisma.accounts_payable.aggregate({
+        where: { status: 'overdue' },
+        _sum: { balance: true },
+        _count: true,
+      }),
+      pendingInstallments(this.prisma),
+      this.prisma.ap_payments.aggregate({
+        where: { payment_date: { gte: start_of_month } },
+        _sum: { amount: true },
+      }),
+      // Una cuenta con cuotas programadas vence por sus cuotas; las demás,
+      // por su propia fecha. Así ningún saldo se cuenta dos veces.
+      this.prisma.accounts_payable.aggregate({
+        where: {
+          status: { in: ['open', 'partial'] },
+          due_date: next_seven_days,
+          ap_payment_schedules: { none: { status: 'scheduled' } },
+        },
+        _sum: { balance: true },
+        _count: true,
+      }),
+    ]);
+    const due_schedules = scheduled.filter(
+      (s) =>
+        s.scheduled_date >= next_seven_days.gte &&
+        s.scheduled_date <= next_seven_days.lte,
+    );
 
     return {
       total_pending: {
@@ -177,16 +233,57 @@ export class AccountsPayableService {
       },
       total_scheduled: {
         // QUI-714 — lo programado es lo que falta: se descuentan los abonos.
+        amount: sumInstallments(scheduled),
+        count: scheduled.length,
+      },
+      due_soon: {
         amount:
-          Number(total_scheduled._sum.amount || 0) -
-          Number(total_scheduled._sum.paid_amount || 0),
-        count: total_scheduled._count,
+          Number(due_accounts._sum.balance || 0) + sumInstallments(due_schedules),
+        count: due_accounts._count + due_schedules.length,
       },
       paid_this_month: Number(paid_month._sum.amount || 0),
     };
   }
 
   // ─── REGISTER PAYMENT ──────────────────────────────────────
+  private assertPayable(
+    ap: { balance: unknown; status: string },
+    amount: number,
+  ): void {
+    const current_balance = Number(ap.balance);
+    if (amount > current_balance) {
+      throw new BadRequestException(
+        `El monto del pago ($${amount}) excede el saldo pendiente ($${current_balance})`,
+      );
+    }
+    if (ap.status === 'paid' || ap.status === 'written_off') {
+      throw new BadRequestException(
+        `No se puede registrar un pago en una cuenta con estado "${ap.status}"`,
+      );
+    }
+  }
+
+  /** Bloquea la cuenta hasta el fin de la transacción y devuelve sus valores vigentes. */
+  private async lockPayable(tx: Prisma.TransactionClient, ap_id: number) {
+    const [current] = await tx.$queryRaw<
+      Array<{
+        original_amount: Prisma.Decimal;
+        paid_amount: Prisma.Decimal;
+        balance: Prisma.Decimal;
+        status: string;
+        notes: string | null;
+      }>
+    >`
+      SELECT original_amount, paid_amount, balance, status, notes
+      FROM accounts_payable
+      WHERE id = ${ap_id}
+      FOR NO KEY UPDATE`;
+    if (!current) {
+      throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
+    }
+    return current;
+  }
+
   async registerPayment(
     ap_id: number,
     dto: RegisterApPaymentDto,
@@ -200,19 +297,7 @@ export class AccountsPayableService {
       throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
     }
 
-    const current_balance = Number(ap.balance);
-
-    if (dto.amount > current_balance) {
-      throw new BadRequestException(
-        `El monto del pago ($${dto.amount}) excede el saldo pendiente ($${current_balance})`,
-      );
-    }
-
-    if (ap.status === 'paid' || ap.status === 'written_off') {
-      throw new BadRequestException(
-        `No se puede registrar un pago en una cuenta con estado "${ap.status}"`,
-      );
-    }
+    this.assertPayable(ap, dto.amount);
 
     // Flujos P1.3: a governed supplier payment is not registered until its
     // request is approved; then it runs once, as the requester, with this
@@ -244,6 +329,11 @@ export class AccountsPayableService {
       if (ap.source_type === 'purchase_order' && ap.source_id != null) {
         await lockPurchaseOrderRow(tx, ap.source_id);
       }
+      // QUI-1382 — el saldo se vuelve a leer con la fila bloqueada: una nota de
+      // ajuste u otro pago pudo bajarlo después de la primera lectura.
+      const current = await this.lockPayable(tx, ap_id);
+      this.assertPayable(current, dto.amount);
+
       // 1. Create ap_payment record
       const payment = await tx.ap_payments.create({
         data: {
@@ -259,8 +349,8 @@ export class AccountsPayableService {
       });
 
       // 2. Calculate new balance
-      const new_paid = Number(ap.paid_amount) + dto.amount;
-      const new_balance = Number(ap.original_amount) - new_paid;
+      const new_paid = Number(current.paid_amount) + dto.amount;
+      const new_balance = Number(current.original_amount) - new_paid;
       const new_status = new_balance <= 0 ? 'paid' : 'partial';
 
       // 3. Update AP
@@ -485,23 +575,29 @@ export class AccountsPayableService {
       throw new NotFoundException(`Cuenta por pagar #${ap_id} no encontrada`);
     }
 
-    if (ap.status === 'paid') {
-      throw new BadRequestException(
-        'No se puede castigar una cuenta ya pagada',
-      );
-    }
-
-    if (ap.status === 'written_off') {
-      throw new BadRequestException('Esta cuenta ya fue castigada');
-    }
-
-    const updated = await this.prisma.accounts_payable.update({
-      where: { id: ap_id },
-      data: {
-        status: 'written_off',
-        notes:
-          `${ap.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
-      },
+    // QUI-1382 — el saldo se lee con la fila bloqueada: se castiga lo que de
+    // verdad queda, aunque entre un pago o una nota de ajuste al mismo tiempo.
+    const { updated, amount } = await this.prisma.$transaction(async (tx) => {
+      const current = await this.lockPayable(tx, ap_id);
+      if (current.status === 'paid') {
+        throw new BadRequestException(
+          'No se puede castigar una cuenta ya pagada',
+        );
+      }
+      if (current.status === 'written_off') {
+        throw new BadRequestException('Esta cuenta ya fue castigada');
+      }
+      return {
+        amount: Number(current.balance),
+        updated: await tx.accounts_payable.update({
+          where: { id: ap_id },
+          data: {
+            status: 'written_off',
+            notes:
+              `${current.notes || ''}\n[Castigada por usuario #${user_id} el ${new Date().toISOString()}]`.trim(),
+          },
+        }),
+      };
     });
 
     // Emit event for accounting entry
@@ -510,7 +606,7 @@ export class AccountsPayableService {
       organization_id: ap.organization_id,
       store_id: ap.store_id,
       supplier_id: ap.supplier_id,
-      amount: Number(ap.balance),
+      amount,
       document_number: ap.document_number,
       user_id,
     });
@@ -575,6 +671,11 @@ export class AccountsPayableService {
     source_id: number; // purchase_order_id
     reception_id: number;
     gross_reception_share: number; // gross amount contributed by THIS reception
+    /**
+     * Solo en la recepción que cierra la orden: lo que se debe por toda ella.
+     * Esa recepción aporta el resto contra lo ya cargado, haya o no asientos.
+     */
+    order_payable_total?: number;
     document_number?: string;
     currency?: string;
     due_date?: Date;
@@ -583,7 +684,6 @@ export class AccountsPayableService {
   }) {
     const due_date =
       data.due_date || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
-    const contribution = Math.max(Number(data.gross_reception_share), 0);
 
     return this.prisma.$transaction(async (tx) => {
       // QUI-714 — bloqueo de la orden ANTES de leer nada: un pago de la OC que
@@ -609,6 +709,8 @@ export class AccountsPayableService {
           source_id: data.source_id,
         },
       });
+
+      const contribution = await this.receptionContribution(tx, data, ap?.id);
 
       let result_ap: { id: number; original_amount: any; balance: any };
       if (!ap) {
@@ -716,20 +818,27 @@ export class AccountsPayableService {
           });
         }
       } else {
-        // 3. Increment gross / balance, but NEVER below `paid_amount` (a
-        // partial payment has already shrunk the balance; a subsequent
-        // reception cannot underflow that).
-        const newOriginal = Number(ap.original_amount) + contribution;
-        const projectedBalance = Number(ap.balance) + contribution;
-        const newBalance = Math.max(projectedBalance, 0);
+        // 3. Increment gross / balance. Si ya se había pagado más de lo recibido
+        // (la orden se pagó completa antes de la última recepción), ese
+        // excedente cubre primero lo que entra ahora: el saldo estaba en 0 y
+        // sumarle la recepción cobraría otra vez algo ya pagado.
+        const cents = (n: number) => Math.round(n * 100) / 100;
+        const paid = Number(ap.paid_amount);
+        const prepaid = Math.max(paid - Number(ap.original_amount), 0);
+        const newBalance = Math.max(
+          cents(Number(ap.balance) + contribution - prepaid),
+          0,
+        );
+        let status = ap.status;
+        if (Number(ap.balance) <= 0) status = paid > 0 ? 'partial' : 'open';
+        if (ap.status === 'written_off') status = ap.status;
+        else if (newBalance <= 0 && paid > 0) status = 'paid';
         result_ap = await tx.accounts_payable.update({
           where: { id: ap.id },
           data: {
-            original_amount: newOriginal,
+            original_amount: cents(Number(ap.original_amount) + contribution),
             balance: newBalance,
-            // status moves back to open/partial if it had been marked paid by a
-            // prior interim balance, but typically it's still open/partial here.
-            status: Number(ap.balance) <= 0 ? 'open' : ap.status,
+            status,
           },
         });
       }
@@ -745,6 +854,54 @@ export class AccountsPayableService {
 
       return result_ap;
     });
+  }
+
+  /**
+   * Cuánto suma esta recepción a la deuda de la orden. Corre con la orden
+   * bloqueada, así que lo cargado no cambia mientras se calcula.
+   *
+   * Lo ya cargado sale de las cuentas y no de `ap_reception_links`: las órdenes
+   * recibidas antes de que existieran esos vínculos (jul-2026) no los tienen, y
+   * podían tener una cuenta por cada recepción.
+   *
+   * La que cierra la orden completa el total; si la de una recepción anterior
+   * llega DESPUÉS (los avisos no garantizan orden), ya está incluida y suma 0.
+   */
+  private async receptionContribution(
+    tx: any,
+    data: {
+      source_id: number;
+      reception_id: number;
+      gross_reception_share: number;
+      order_payable_total?: number;
+    },
+    ap_id?: number,
+  ): Promise<number> {
+    if (data.order_payable_total != null) {
+      const charged = await tx.accounts_payable.aggregate({
+        where: { source_type: 'purchase_order', source_id: data.source_id },
+        _sum: { original_amount: true },
+      });
+      const remaining =
+        Number(data.order_payable_total) -
+        Number(charged._sum.original_amount ?? 0);
+      return Math.max(Math.round(remaining * 100) / 100, 0);
+    }
+
+    if (ap_id) {
+      const closing = await tx.purchase_order_receptions.findFirst({
+        where: {
+          purchase_order_id: data.source_id,
+          purchase_order: { status: 'received' },
+        },
+        orderBy: { id: 'desc' },
+        select: { id: true, ap_reception_link: { select: { id: true } } },
+      });
+      if (closing?.ap_reception_link && closing.id !== data.reception_id) {
+        return 0;
+      }
+    }
+    return Math.max(Number(data.gross_reception_share), 0);
   }
 
   // ════════════════════════════════════════════════════════════════
@@ -879,23 +1036,27 @@ export class AccountsPayableService {
 
       let seeded = 0;
       for (const o of orphans) {
-        // 1. Upsert la fila espejo en ap_payments (idempotente por el unique
-        // parcial sobre ap_payments.purchase_order_payment_id).
-        const mirror = await tx.ap_payments.upsert({
-          where: { purchase_order_payment_id: o.id },
-          create: {
-            accounts_payable_id: params.accounts_payable_id,
-            amount: o.amount,
-            payment_date: o.payment_date,
-            payment_method: o.payment_method,
-            reference: o.reference,
-            notes: o.notes,
-            created_by: o.created_by_user_id,
-            purchase_order_payment_id: o.id,
-            source: 'advance_backfill',
-          },
-          update: {}, // ya existe, no tocar
-        });
+        // 1. Fila espejo en ap_payments. El índice único de
+        // `purchase_order_payment_id` es parcial y Prisma no lo conoce: un
+        // `upsert` por esa columna falla y la CxP no llegaba a crearse.
+        const mirror =
+          (await tx.ap_payments.findFirst({
+            where: { purchase_order_payment_id: o.id },
+            select: { id: true },
+          })) ??
+          (await tx.ap_payments.create({
+            data: {
+              accounts_payable_id: params.accounts_payable_id,
+              amount: o.amount,
+              payment_date: o.payment_date,
+              payment_method: o.payment_method,
+              reference: o.reference,
+              notes: o.notes,
+              created_by: o.created_by_user_id,
+              purchase_order_payment_id: o.id,
+              source: 'advance_backfill',
+            },
+          }));
         // 2. Enlazar el lado PO con el id del espejo (unique parcial garantiza
         // que no se duplica). Si ya estaba enlazado, el set es no-op.
         await tx.purchase_order_payments.update({

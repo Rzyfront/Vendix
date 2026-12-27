@@ -166,9 +166,19 @@ describe('crm-customers.tools · ficha, archivo, responsable y notas', () => {
       expect(deps.segmentMembersService.ofCustomer).toHaveBeenCalledWith(4);
       expect(out.customer.name).toBe('Ana Gómez');
       expect(out.customer.total_orders).toBe(3);
+      expect(out.customer).not.toHaveProperty('email');
       expect(out.crm.tags).toEqual([{ id: 2, name: 'VIP' }]);
       expect(out.crm.open_tasks).toBe(1);
       expect(out.segments).toEqual([{ id: 5, name: 'Frecuentes' }]);
+    });
+
+    it('entrega el correo solo con detail', async () => {
+      const { byName } = buildTools();
+      const out = await run(byName.get_customer_crm_profile, {
+        customer_id: 4,
+        detail: true,
+      });
+      expect(out.customer.email).toBe('ana@x.co');
     });
 
     it('rechaza un cliente inexistente o de otra tienda', async () => {
@@ -180,7 +190,7 @@ describe('crm-customers.tools · ficha, archivo, responsable y notas', () => {
         customer_id: 999,
       });
       expect(out.error).toContain('No se pudo leer la ficha del cliente');
-      expect(out.error).toContain('CUST_FIND_001');
+      expect(out.error).toContain('Cliente no encontrado');
       expect(out.next_step).toContain('find_customer');
       expect(deps.customerCrmService.getProfile).not.toHaveBeenCalled();
     });
@@ -196,7 +206,7 @@ describe('crm-customers.tools · ficha, archivo, responsable y notas', () => {
       const p = await preview(byName.archive_customer, { customer_id: 4 });
       expect(p.status).toBe('error');
       expect(p.target).toBe('Ana Gómez');
-      expect(p.message).toBe('Ana Gómez ya está archivado.');
+      expect(p.message).toMatch(/^Ana Gómez ya está archivado/);
     });
 
     it('preview: advierte que no hay restauración', async () => {
@@ -399,7 +409,7 @@ describe('crm-customers.tools · ficha, archivo, responsable y notas', () => {
         customer_ids: [1],
         owner_user_id: 8,
       });
-      expect(out.error).toContain('CRM_PROFILE_001');
+      expect(out.error).toContain('no permite cambiar el responsable');
       expect(out.error).toContain('Tu rol no permite cambiar el responsable');
       expect(deps.auditService.log).not.toHaveBeenCalled();
     });
@@ -527,6 +537,19 @@ describe('crm-customers.tools · ficha, archivo, responsable y notas', () => {
           created_at: '2026-01-01',
         },
       ]);
+    });
+
+    it('list_customer_notes dice el total real y que hay más', async () => {
+      const { deps, byName } = buildTools();
+      deps.customerCrmService.listNotes.mockResolvedValue({
+        data: [{ id: 9, body: 'Nota' }],
+        total: 30,
+        page: 1,
+        limit: 20,
+      });
+      const out = await run(byName.list_customer_notes, { customer_id: 4 });
+      expect(out).toMatchObject({ total: 30, has_more: true });
+      expect(out.aviso).toContain('page=2');
     });
 
     it('add_customer_note preview: etiqueta del cliente y extracto de 120 caracteres', async () => {

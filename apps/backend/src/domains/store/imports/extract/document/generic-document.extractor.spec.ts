@@ -1798,7 +1798,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         throw new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
       });
       await read();
-      expect(rereadFailedPages(h.source(11))).toEqual([{ page: 2, code: 'truncated' }]);
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toEqual([{ page: 2, code: 'truncated' }]);
     });
 
     it('«Mejorar con IA» sobre una página con filas y la respuesta cortada en la segunda: conserva las filas y dice que se cortó (u5-03)', async () => {
@@ -1808,7 +1808,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       });
       const old = table('p2', 2, [['Arroz', '1.000'], ['Sal', '900']]);
       await read();
-      expect(rereadFailedPages(h.source(11))).toEqual([{ page: 2, code: 'truncated' }]);
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toEqual([{ page: 2, code: 'truncated' }]);
       expect(live(h).map((t) => t.id)).toEqual([old.id]);
       expect(tableRows(h, 'p2').map((r) => r.raw.cells[0])).toEqual(['Arroz', 'Sal']);
     });
@@ -1857,7 +1857,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(tableRows(h, 'ai-p2')).toHaveLength(1);
       expect(h.source(11).pages_failed_ai).toEqual([]);
       expect(h.batches(11).at(-1)).toMatchObject({ status: 'failed' });
-      expect(rereadFailedPages(h.source(11))).toEqual([{ page: 2, code: reason }]);
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toEqual([{ page: 2, code: reason }]);
       expect(h.run().error_detail).toBeNull();
     });
 
@@ -1870,7 +1870,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.calls).toHaveLength(1);
       expect(h.batches(11).map((b) => [b.pages, b.status])).toEqual([[[1, 2], 'saved'], [[3], 'failed']]);
       expect(h.batches(11)[1]).toMatchObject({ calls: 0, tokens_in: 0, reason: 'skipped' });
-      expect(rereadFailedPages(h.source(11))).toEqual([{ page: 3, code: 'skipped' }]);
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toEqual([{ page: 3, code: 'skipped' }]);
       expect(third.status).toBe('pending');
       expect(h.run().status).toBe('analyzing');
     });

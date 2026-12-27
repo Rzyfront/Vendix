@@ -57,7 +57,7 @@ export interface VexiRefreshTarget {
 export const VEXI_REFRESH_ACTIONS: Record<string, VexiRefreshTarget> = {
   expenses: { action: loadExpenses, routeFragment: '/admin/expenses' },
   coupons: { action: loadCoupons, routeFragment: '/admin/marketing/coupons' },
-  users: { action: loadUsers, routeFragment: '/admin/settings/users' },
+  users: { action: loadUsers, routeFragment: '/admin/configuracion/equipo/usuarios' },
   invoicing: { action: loadInvoices, routeFragment: '/admin/invoicing' },
   accounting: { action: loadEntries, routeFragment: '/admin/accounting' },
   payroll: { action: loadEmployees, routeFragment: '/admin/payroll' },

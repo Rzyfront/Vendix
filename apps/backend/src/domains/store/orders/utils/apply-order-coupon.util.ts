@@ -121,6 +121,11 @@ export async function executeApplyOrderCoupon(
       order_installments: {
         select: { id: true },
       },
+      refunds: {
+        where: { state: 'completed', order_discount_amount: { gt: 0 } },
+        select: { id: true },
+        take: 1,
+      },
     },
   })) as any;
 
@@ -145,6 +150,15 @@ export async function executeApplyOrderCoupon(
     throw new VendixHttpException(
       ErrorCodes.ORD_EDIT_NOT_ALLOWED_001,
       'No se puede modificar el cupón de una orden a crédito con cuotas ya generadas.',
+    );
+  }
+
+  // QUI-1397 — el cupón se recalcula desde el precio de los productos: volvería a
+  // cobrar lo que ya se perdonó.
+  if ((existingOrder.refunds?.length ?? 0) > 0) {
+    throw new VendixHttpException(
+      ErrorCodes.ORD_EDIT_NOT_ALLOWED_001,
+      'No se puede modificar el cupón: este pedido tiene dinero devuelto que quedó como descuento.',
     );
   }
 
@@ -434,6 +448,8 @@ export async function executeApplyOrderCoupon(
         id: orderId,
         store_id: storeId,
         state: existingOrder.state,
+        // Se pudo dejar un descuento mientras se calculaba el cupón.
+        refunds: { none: { state: 'completed', order_discount_amount: { gt: 0 } } },
       },
       data: { updated_at: new Date() },
     });

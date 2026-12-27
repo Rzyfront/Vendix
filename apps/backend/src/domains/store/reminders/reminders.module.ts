@@ -4,6 +4,7 @@ import { EmailModule } from '../../../email/email.module';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createReminderTools } from '../../../ai-engine/tools/domains/reminders.tools';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { NoticeSilenceModule } from '../notifications/silence/notice-silence.module';
 import { RemindersController } from './reminders.controller';
 import { RemindersService } from './reminders.service';
 import { UserReminderDueJob } from './user-reminder-due.job';
@@ -15,7 +16,7 @@ import { UserReminderDueJob } from './user-reminder-due.job';
  * modules; `EmailModule` provides the due e-mail.
  */
 @Module({
-  imports: [ResponseModule, NotificationsModule, EmailModule],
+  imports: [ResponseModule, NotificationsModule, NoticeSilenceModule, EmailModule],
   controllers: [RemindersController],
   providers: [RemindersService, UserReminderDueJob],
   exports: [RemindersService],

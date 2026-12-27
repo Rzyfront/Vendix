@@ -1,3 +1,4 @@
+import { provideHttpClient } from '@angular/common/http';
 import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Router } from '@angular/router';
@@ -42,6 +43,7 @@ describe('AuthEffects — restablecer contraseña con enlace inválido (QUI-1044
     TestBed.configureTestingModule({
       providers: [
         AuthEffects,
+        provideHttpClient(),
         provideMockActions(() => actions$),
         provideMockStore(),
         {

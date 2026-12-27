@@ -31,6 +31,7 @@ export interface NoteSourceItemSnapshot {
   price_unit_quantity: number | null;
   unit_code: string | null;
   account_code: string | null;
+  iva_excluded?: boolean;
   stock_units_consumed: number | null;
   serial_numbers_snapshot: string | null;
   aiu_component: string | null;
@@ -82,6 +83,7 @@ export interface ResolvedNoteSourceItem {
   discount_amount: Prisma.Decimal;
   unit_code: string;
   account_code: string | null;
+  iva_excluded?: boolean;
   price_unit_quantity: number;
   is_inclusive: boolean | null;
   stock_units_consumed: number | null;
@@ -771,6 +773,7 @@ export function resolveNoteSourceLines(
       discount_amount,
       unit_code,
       account_code: line.account_code,
+      ...(line.iva_excluded ? { iva_excluded: true } : {}),
       price_unit_quantity: divisor,
       is_inclusive,
       stock_units_consumed: line.stock_units_consumed,

@@ -28,6 +28,7 @@ import {
   InvoiceProductLookupService,
   InvoiceProductOption,
 } from '../../services/invoice-product-lookup.service';
+import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 
 /** Debounce del buscador. Mismo valor que `app-store-user-select`. */
 const SEARCH_DEBOUNCE_MS = 300;
@@ -60,7 +61,7 @@ const SEARCH_DEBOUNCE_MS = 300;
   selector: 'vendix-invoice-item-picker-modal',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ModalComponent, ButtonComponent, IconComponent],
+  imports: [AppImageDirective, ModalComponent, ButtonComponent, IconComponent],
   template: `
     <app-modal
       [isOpen]="open()"
@@ -136,7 +137,8 @@ const SEARCH_DEBOUNCE_MS = 300;
                 >
                   @if (product.imageUrl && !hasImageFailed(product.id)) {
                     <img
-                      [src]="product.imageUrl"
+                      [appImage]="product.imageUrl"
+                      display="112px"
                       [alt]="product.name"
                       class="w-full h-full object-cover"
                       (error)="onImageError(product.id)"

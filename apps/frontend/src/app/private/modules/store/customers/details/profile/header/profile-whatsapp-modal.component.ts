@@ -9,7 +9,7 @@ import {
 } from '../../../../../../../shared/components';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
-import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../../shared/utils/date.util';
 import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
 import { MessageComposerComponent } from '../../../crm/inbox/components/message-composer.component';
@@ -96,7 +96,7 @@ export class CustomerProfileWhatsappModalComponent {
     if (!conv) return '';
     if (conv.window_open) {
       const until = conv.window_expires_at
-        ? formatStoreDateTime(conv.window_expires_at, this.settings.timezone())
+        ? formatPanelDateTime(conv.window_expires_at, this.settings.timezone())
         : '';
       return `Dentro de la ventana de 24 h: puedes escribir texto libre${until ? ` hasta ${until}` : ''}.`;
     }

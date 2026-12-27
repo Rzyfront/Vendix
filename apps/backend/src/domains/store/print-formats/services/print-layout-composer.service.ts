@@ -7,6 +7,7 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import { PrintTemplateCompilerService } from './print-template-compiler.service';
 import { PrintGeometry, resolvePrintGeometry } from '../lib/print-geometry';
+import { RollTableColumn, fitRollTableColumns } from '../lib/roll-table-columns';
 import { PRINT_LOGO_DEFAULT_SIZE_MM, resolveExactLogoWidthMm } from '../lib/print-logo-size';
 import {
   PrintImageBlock,
@@ -22,6 +23,12 @@ import {
   PRINT_FISCAL_WATERMARK_MAX_OPACITY,
   fiscalMisplacedImageSections,
 } from '../lib/print-fiscal-images';
+import {
+  inBothGroupsNote,
+  REVERSALS_FAILED_NOTE,
+  unassignedNote,
+  uncertainNote,
+} from '../../cash-registers/sessions/blind-close-email.template';
 import { cashMethodLabel } from '../../cash-registers/sessions/sales-by-method.util';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 
@@ -58,6 +65,8 @@ interface ComposerRefundsSection {
     refunded_amount_formatted?: string;
     /** Parte de líneas canceladas antes de entregar: ya no está en el total. */
     refunded_on_cancelled_amount?: number;
+    /** El total ya bajó por dinero devuelto como descuento (solo el tiquete de venta). */
+    discounted_from_total?: boolean;
     nc_covered_amount: number;
     nc_covered_amount_formatted?: string;
     /** QUI-1300 — desglose acumulado (opcional: ausente en fixtures de paridad). */
@@ -170,6 +179,24 @@ export class PrintLayoutComposerService {
   constructor(private readonly compiler: PrintTemplateCompilerService) {}
 
   /**
+   * Con varios cobros en efectivo, el texto propio de la tienda imprime recibido
+   * y vuelto con la aclaración de cuál son. Con uno solo, los datos no cambian.
+   */
+  private withCashTenderNote(data: StandardPrintDataModel): StandardPrintDataModel {
+    const doc = data?.document;
+    if (!doc?.cash_tender_note) return data;
+    const noted = (value?: string) => (value ? `${value} (${doc.cash_tender_note})` : value);
+    return {
+      ...data,
+      document: {
+        ...doc,
+        amount_received_formatted: noted(doc.amount_received_formatted),
+        change_due_formatted: noted(doc.change_due_formatted),
+      },
+    };
+  }
+
+  /**
    * Genera el HTML completo con CSS para imprimir o mostrar en preview
    */
   compose(
@@ -181,7 +208,7 @@ export class PrintLayoutComposerService {
   ): string {
     // Si la definición incluye una plantilla custom completa, se compila directamente
     if (definition.custom_template && definition.custom_template.trim().length > 0) {
-      const compiledCustom = this.compiler.compile(definition.custom_template, data, mode, tz);
+      const compiledCustom = this.compiler.compile(definition.custom_template, this.withCashTenderNote(data), mode, tz);
       return this.wrapInHtmlDocument(definition, compiledCustom.compiled);
     }
 
@@ -234,7 +261,7 @@ export class PrintLayoutComposerService {
     // inserta justo después de los totales; sin sección de totales, antes
     // del pie; sin pie, al final. La ruta `custom_template` no la recibe:
     // esa plantilla es diseño total de la tienda.
-    const refundsHtml = this.renderRefundsSection(data);
+    const refundsHtml = this.renderRefundsSection(data, definition);
     if (refundsHtml) {
       const refundsEntry = {
         section: { type: 'refunds_section' },
@@ -266,7 +293,7 @@ export class PrintLayoutComposerService {
     // después de los totales; sin totales, antes del pie; sin pie, al final.
     // La ruta `custom_template` no la recibe: esa plantilla es diseño total
     // de la tienda.
-    const creditHtml = this.renderCreditSection(data);
+    const creditHtml = this.renderCreditSection(data, definition);
     if (creditHtml) {
       const creditEntry = {
         section: { type: 'credit_section' },
@@ -407,7 +434,7 @@ export class PrintLayoutComposerService {
     images?: PrintImageRenderContext,
   ): string {
     if (section.custom_content) {
-      return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, data, mode, tz).compiled}</div>`;
+      return `<div class="print-section section-${this.compiler.escapeHtml(section.type)}" data-section-id="${this.compiler.escapeHtml(section.id || section.type)}">${this.compiler.compile(section.custom_content, this.withCashTenderNote(data), mode, tz).compiled}</div>`;
     }
 
     switch (section.type) {
@@ -430,7 +457,7 @@ export class PrintLayoutComposerService {
       case 'fiscal_cufe_box':
         return this.renderCufeBoxSection(data, mode);
       case 'fiscal_tax_breakdown':
-        return this.renderTaxBreakdownSection(data, mode);
+        return this.renderTaxBreakdownSection(section, definition, data, mode);
       case 'fiscal_qr_section':
         return this.renderQrSection(data, mode);
       case 'signatures_box':
@@ -1326,6 +1353,87 @@ export class PrintLayoutComposerService {
     `;
   }
 
+  /**
+   * T150 — en rollo, ningún número ni título de la tabla se parte: devuelve el
+   * estilo de cada columna (ver `fitRollTableColumns`). `null` = hoja, o todo
+   * cabe con lo configurado, y la tabla sale como siempre.
+   */
+  private rollColumnStyles(
+    columns: RollTableColumn[],
+    descriptionIndex: number,
+    definition: PrintFormatDefinition,
+    base: { title_pt: number; body_pt: number },
+  ): Array<{ width: number; th: string; td: string }> | null {
+    const geometry = this.resolveDocumentGeometry(definition.paper);
+    if (!geometry.is_roll) return null;
+    const fit = fitRollTableColumns(columns, descriptionIndex, {
+      content_width_mm: geometry.content_width_mm,
+      ...base,
+    });
+    if (!fit) return null;
+    // `!important`: el tamaño propio de la sección (`.vx-sec-size *`) también lo es.
+    const size = (pt: number, basePt: number) =>
+      pt === basePt ? '' : ` font-size: ${pt}pt !important;`;
+    return fit.widths.map((width, i) => ({
+      width,
+      th: size(fit.title_pt, base.title_pt),
+      td: i === descriptionIndex ? '' : size(fit.body_pt, base.body_pt),
+    }));
+  }
+
+  /** Estilos de una tabla de tres columnas iguales (reembolsos, cuotas, impuestos) en rollo. */
+  private rollThirdsStyles(
+    titles: string[],
+    rows: string[][],
+    definition?: PrintFormatDefinition,
+    sectionPt?: number,
+  ): Array<{ th: string; td: string }> {
+    if (!definition) return titles.map(() => ({ th: '', td: '' }));
+    const base = definition.styles?.font_size_base_pt || 9;
+    const styles = this.rollColumnStyles(
+      titles.map((title, i) => ({
+        width_percent: 100 / titles.length,
+        title: title.toUpperCase(),
+        values: i === 0 ? [] : rows.map((row) => row[i]),
+      })),
+      0,
+      definition,
+      { title_pt: sectionPt ?? base - 1, body_pt: sectionPt ?? base },
+    );
+    return titles.map((_, i) =>
+      styles
+        ? { th: ` width: ${styles[i].width}%;${styles[i].th}`, td: styles[i].td }
+        : { th: '', td: '' },
+    );
+  }
+
+  /** Texto de una celda de la tabla de ítems (todas menos la descripción). */
+  private itemCellText(item: StandardPrintDataModel['items'][number], key: string, idx: number): any {
+    switch (key) {
+      case 'index':
+        return item.index || idx + 1;
+      case 'variant_sku':
+        return item.variant_sku || '';
+      case 'quantity':
+        return item.quantity_formatted ?? item.quantity;
+      case 'dispatched_qty':
+        return item.dispatched_qty_formatted ?? item.dispatched_qty ?? '';
+      case 'unit_price':
+        return item.unit_price_formatted || `$${Number(item.unit_price).toLocaleString('es-CO')}`;
+      case 'discount_amount':
+        return item.discount_formatted || (item.discount_amount ? `-$${Number(item.discount_amount).toLocaleString('es-CO')}` : '-');
+      case 'tax_rate':
+        return item.tax_rate !== undefined ? `${item.tax_rate}%` : '-';
+      case 'total_price':
+        return item.total_price_formatted || `$${Number(item.total_price).toLocaleString('es-CO')}`;
+      default:
+        // Cantidades logísticas (dispatched_qty) llegan en 0 antes del
+        // despacho: `??` preserva el 0 para que pinte "0" en vez de
+        // celda vacía (`|| ''` lo borraba y parecía "dato faltante").
+        return (item as any)[key] ?? '';
+    }
+  }
+
   private renderItemsTableSection(
     section: any,
     definition: PrintFormatDefinition,
@@ -1333,12 +1441,34 @@ export class PrintLayoutComposerService {
     mode: 'dummy' | 'tokenized' = 'dummy',
   ): string {
     const items = data.items || [];
-    const columns = (definition.columns || []).filter((c) => c.enabled);
+    const configured = (definition.columns || []).filter((c) => c.enabled);
+    const sectionPt = this.resolveSectionStyle(section)?.fontSize;
+    const basePt = definition.styles?.font_size_base_pt || 9;
+    // El SKU es un código, no un monto: puede bajar de renglón como la descripción.
+    const wrappable = ['product_name', 'variant_sku'];
+    const fitted = this.rollColumnStyles(
+      configured.map((col) => ({
+        width_percent: col.width_percent,
+        title: String(col.label ?? '').toUpperCase(),
+        values: wrappable.includes(col.key)
+          ? []
+          : items.map((item, idx) => String(this.itemCellText(item, col.key, idx) ?? '')),
+      })),
+      configured.findIndex((c) => c.key === 'product_name'),
+      definition,
+      { title_pt: sectionPt ?? basePt - 1, body_pt: sectionPt ?? basePt },
+    );
+    const columns = configured.map((col, i) => ({
+      ...col,
+      width_percent: fitted?.[i].width ?? col.width_percent,
+      th_style: fitted?.[i].th ?? '',
+      td_style: fitted?.[i].td ?? '',
+    }));
 
     const theadThs = columns
       .map(
         (col) =>
-          `<th data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="width: ${col.width_percent}%; text-align: ${col.align}; cursor: pointer;">${this.compiler.escapeHtml(col.label)}</th>`,
+          `<th data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="width: ${col.width_percent}%; text-align: ${col.align}; cursor: pointer;${col.th_style}">${this.compiler.escapeHtml(col.label)}</th>`,
       )
       .join('');
 
@@ -1405,6 +1535,9 @@ export class PrintLayoutComposerService {
                     if (showVariantAttr && item.variant_attributes) {
                       sublines += `<br><small class="item-sub item-variants">${this.compiler.escapeHtml(item.variant_attributes)}</small>`;
                     }
+                    if (item.package_label) {
+                      sublines += `<br><small class="item-sub item-package">${this.compiler.escapeHtml(item.package_label)}</small>`;
+                    }
                     if (isKitchen && item.packaging_label) {
                       sublines += `<br><strong class="item-packaging">${this.compiler.escapeHtml(String(item.packaging_label).toUpperCase())}</strong>`;
                     }
@@ -1431,7 +1564,7 @@ export class PrintLayoutComposerService {
                       }
                     }
                     if (showItemDiscounts && item.discount_amount && Number(item.discount_amount) > 0) {
-                      sublines += `<br><small class="item-sub item-discount">Desc: -${item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`}</small>`;
+                      sublines += `<br><small class="item-sub item-discount">Desc: -${String(item.discount_formatted || `$${Number(item.discount_amount).toLocaleString('es-CO')}`).replace(/^[-−]/, '')}</small>`;
                     }
                     if (showItemTaxes && item.tax_rate !== undefined && Number(item.tax_rate) > 0) {
                       sublines += `<br><small class="item-sub item-tax">${this.resolveTaxCode(item.tax_type)}: ${item.tax_rate}%</small>`;
@@ -1439,31 +1572,10 @@ export class PrintLayoutComposerService {
                     val = `${this.compiler.escapeHtml(item.product_name)}${sublines}`;
                     return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${val}</td>`;
                   }
-                  case 'variant_sku':
-                    val = item.variant_sku || '';
-                    break;
-                  case 'quantity':
-                    val = item.quantity_formatted ?? item.quantity;
-                    break;
-                  case 'unit_price':
-                    val = item.unit_price_formatted || `$${Number(item.unit_price).toLocaleString('es-CO')}`;
-                    break;
-                  case 'discount_amount':
-                    val = item.discount_formatted || (item.discount_amount ? `-$${Number(item.discount_amount).toLocaleString('es-CO')}` : '-');
-                    break;
-                  case 'tax_rate':
-                    val = item.tax_rate !== undefined ? `${item.tax_rate}%` : '-';
-                    break;
-                  case 'total_price':
-                    val = item.total_price_formatted || `$${Number(item.total_price).toLocaleString('es-CO')}`;
-                    break;
                   default:
-                    // Cantidades logísticas (dispatched_qty) llegan en 0 antes del
-                    // despacho: `??` preserva el 0 para que pinte "0" en vez de
-                    // celda vacía (`|| ''` lo borraba y parecía "dato faltante").
-                    val = (item as any)[col.key] ?? '';
+                    val = this.itemCellText(item, col.key, idx);
                 }
-                return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};">${this.compiler.escapeHtml(val)}</td>`;
+                return `<td data-column-id="${this.compiler.escapeHtml(col.id)}" data-element-id="col_${this.compiler.escapeHtml(col.id)}" style="text-align: ${col.align};${col.td_style}">${this.compiler.escapeHtml(val)}</td>`;
               })
               .join('');
 
@@ -1556,9 +1668,19 @@ export class PrintLayoutComposerService {
       ? '<span class="vendix-token-pill" data-token="order.grand_total">&#123;&#123; money order.grand_total &#125;&#125;</span>'
       : this.compiler.escapeHtml(totals.grand_total_formatted || `$${Number(totals.grand_total || 0).toLocaleString('es-CO')}`);
 
-    const paymVal = mode === 'tokenized'
+    const recvVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.amount_received">&#123;&#123; money order.amount_received &#125;&#125;</span>'
       : this.compiler.escapeHtml(doc.amount_received_formatted || `$${Number(doc.amount_received || totals.grand_total).toLocaleString('es-CO')}`);
+
+    // Lo pagado es lo que suman los cobros. Un documento que no lo declara
+    // (facturas y notas) conserva la cifra de siempre.
+    const paymVal =
+      mode !== 'tokenized' && doc.amount_paid_formatted
+        ? this.compiler.escapeHtml(doc.amount_paid_formatted)
+        : recvVal;
+
+    const tenderNote =
+      mode !== 'tokenized' && doc.cash_tender_note ? ` (${doc.cash_tender_note})` : '';
 
     const chgVal = mode === 'tokenized'
       ? '<span class="vendix-token-pill" data-token="order.change_due">&#123;&#123; money order.change_due &#125;&#125;</span>'
@@ -1663,12 +1785,12 @@ export class PrintLayoutComposerService {
             </tr>` : ''}
             ${showRecv && (mode === 'tokenized' || Number(doc.amount_received) > 0) ? `
             <tr class="payment-info-row" data-element-id="f_recv" data-section-id="sec_totals" data-token="order.amount_received">
-              <td class="total-label">${this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_recv', 'Recibido'))}:</td>
-              <td class="total-val">${paymVal}</td>
+              <td class="total-label">${this.compiler.escapeHtml(`${this.getFieldCustomLabel(section, 'f_recv', 'Recibido')}${tenderNote}`)}:</td>
+              <td class="total-val">${recvVal}</td>
             </tr>` : ''}
             ${showChg && (mode === 'tokenized' || Number(doc.change_due) > 0) ? `
             <tr class="change-info-row" data-element-id="f_chg" data-section-id="sec_totals" data-token="order.change_due">
-              <td class="total-label">${this.compiler.escapeHtml(this.getFieldCustomLabel(section, 'f_chg', 'Cambio'))}:</td>
+              <td class="total-label">${this.compiler.escapeHtml(`${this.getFieldCustomLabel(section, 'f_chg', 'Cambio')}${tenderNote}`)}:</td>
               <td class="total-val">${chgVal}</td>
             </tr>` : ''}
           </table>
@@ -1696,7 +1818,7 @@ export class PrintLayoutComposerService {
    */
   // m6 fix-forward: sin param `mode` — la sección es idéntica en ambos
   // modos (los data-token ya viajan siempre en el HTML).
-  private renderRefundsSection(data: StandardPrintDataModel): string {
+  private renderRefundsSection(data: StandardPrintDataModel, definition?: PrintFormatDefinition): string {
     const refunds = (data.custom_variables as any)?.refunds as
       | ComposerRefundsSection
       | undefined;
@@ -1713,6 +1835,15 @@ export class PrintLayoutComposerService {
         : `$${Number(raw || 0).toLocaleString('es-CO')}`;
     const esc = (v: unknown): string => this.compiler.escapeHtml(v);
 
+    const cells = this.rollThirdsStyles(
+      ['Producto', 'Cant. devuelta', 'Monto'],
+      lines.map((line) => [
+        '',
+        String(line.refunded_qty ?? ''),
+        money(line.refunded_amount_formatted, line.refunded_amount),
+      ]),
+      definition,
+    );
     const lineRows = lines
       .map((line) => {
         const notes = Array.isArray(line.notes) ? line.notes : [];
@@ -1724,8 +1855,8 @@ export class PrintLayoutComposerService {
           .join('');
         return `<tr data-element-id="rf_line_${line.order_item_id}" data-section-id="sec_refunds" data-token="custom_variables.refunds.lines">
           <td>${esc(line.product_name ?? 'Producto')}${noteSublines}</td>
-          <td style="text-align: center;">${esc(line.refunded_qty)}</td>
-          <td style="text-align: right;">${esc(money(line.refunded_amount_formatted, line.refunded_amount))}</td>
+          <td style="text-align: center;${cells[1].td}">${esc(line.refunded_qty)}</td>
+          <td style="text-align: right;${cells[2].td}">${esc(money(line.refunded_amount_formatted, line.refunded_amount))}</td>
         </tr>`;
       })
       .join('');
@@ -1743,6 +1874,15 @@ export class PrintLayoutComposerService {
     const netTotal =
       grandTotal - (refundedAmount - Number(totals.refunded_on_cancelled_amount || 0));
     const netFormatted = `$${netTotal.toLocaleString('es-CO')}`;
+    // El total impreso ya trae el descuento: se parte del valor anterior para que
+    // «Reembolsado» y «Neto» sumen.
+    const beforeRow = totals.discounted_from_total
+      ? `<tr data-element-id="rf_before" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+            <td class="total-label">Total antes de devoluciones:</td>
+            <td class="total-val">${esc(money(undefined, netTotal + refundedAmount))}</td>
+          </tr>
+          `
+      : '';
 
     const headerLines = headers
       .map((h) => {
@@ -1825,7 +1965,7 @@ export class PrintLayoutComposerService {
       lines.length > 0
         ? `<table class="print-table">
           <thead>
-            <tr><th style="text-align: left;">Producto</th><th style="text-align: center;">Cant. devuelta</th><th style="text-align: right;">Monto</th></tr>
+            <tr><th style="text-align: left;${cells[0].th}">Producto</th><th style="text-align: center;${cells[1].th}">Cant. devuelta</th><th style="text-align: right;${cells[2].th}">Monto</th></tr>
           </thead>
           <tbody>${lineRows}</tbody>
         </table>
@@ -1837,7 +1977,7 @@ export class PrintLayoutComposerService {
         <div class="section-label">REEMBOLSOS</div>
         ${productsTable}${headerLines}
         <table class="totals-table">
-          ${breakdownRows.length > 0 ? `${breakdownRows.join('')}\n          ` : ''}<tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+          ${breakdownRows.length > 0 ? `${breakdownRows.join('')}\n          ` : ''}${beforeRow}<tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
             <td class="total-label">Reembolsado:</td>
             <td class="total-val discount">-${esc(money(totals.refunded_amount_formatted, refundedAmount))}</td>
           </tr>
@@ -1876,7 +2016,7 @@ export class PrintLayoutComposerService {
    * el del wrapper `.vx-print-root`; nombres largos con `anywhere`, nunca
    * `overflow: hidden` (corta en silencio).
    */
-  private renderCreditSection(data: StandardPrintDataModel): string {
+  private renderCreditSection(data: StandardPrintDataModel, definition?: PrintFormatDefinition): string {
     const credit = (data.custom_variables as any)?.credit as
       | ComposerCreditSection
       | undefined;
@@ -1920,12 +2060,17 @@ export class PrintLayoutComposerService {
         : state === 'overdue'
           ? ' (vencida)'
           : '';
+    const cells = this.rollThirdsStyles(
+      ['Cuota pendiente', 'Vence', 'Saldo'],
+      pending.map((p) => ['', String(p.due_date_formatted ?? ''), money(p.balance_formatted, p.balance)]),
+      definition,
+    );
     const pendingRows = pending
       .map(
         (p) => `<tr data-element-id="cr_inst_${p.number}" data-section-id="sec_credit" data-token="custom_variables.credit.pending_installments">
           <td>Cuota ${esc(p.number)}${esc(stateLabel(p.state))}</td>
-          <td style="text-align: center;">${esc(p.due_date_formatted ?? '')}</td>
-          <td style="text-align: right;">${esc(money(p.balance_formatted, p.balance))}</td>
+          <td style="text-align: center;${cells[1].td}">${esc(p.due_date_formatted ?? '')}</td>
+          <td style="text-align: right;${cells[2].td}">${esc(money(p.balance_formatted, p.balance))}</td>
         </tr>`,
       )
       .join('');
@@ -1933,7 +2078,7 @@ export class PrintLayoutComposerService {
       pendingRows.length > 0
         ? `<table class="print-table">
           <thead>
-            <tr><th style="text-align: left;">Cuota pendiente</th><th style="text-align: center;">Vence</th><th style="text-align: right;">Saldo</th></tr>
+            <tr><th style="text-align: left;${cells[0].th}">Cuota pendiente</th><th style="text-align: center;${cells[1].th}">Vence</th><th style="text-align: right;${cells[2].th}">Saldo</th></tr>
           </thead>
           <tbody>${pendingRows}</tbody>
         </table>`
@@ -2089,9 +2234,26 @@ export class PrintLayoutComposerService {
    * documento que estructuralmente no los declara. Lo que cambia es que el
    * editor deja de afirmar una tarifa y un importe que nadie calculó.
    */
-  private renderTaxBreakdownSection(data: StandardPrintDataModel, mode: 'dummy' | 'tokenized' = 'dummy'): string {
+  private renderTaxBreakdownSection(
+    section: PrintSectionDefinition,
+    definition: PrintFormatDefinition,
+    data: StandardPrintDataModel,
+    mode: 'dummy' | 'tokenized' = 'dummy',
+  ): string {
     const taxes = data.taxes || [];
     if (mode !== 'tokenized' && taxes.length === 0) return '';
+
+    const amounts = taxes.map((t) => [
+      '',
+      t.base_formatted || `$${Number(t.base_amount).toLocaleString('es-CO')}`,
+      t.tax_formatted || `$${Number(t.tax_amount).toLocaleString('es-CO')}`,
+    ]);
+    const cells = this.rollThirdsStyles(
+      ['Tarifa', 'Base', 'Impuesto'],
+      amounts,
+      definition,
+      this.resolveSectionStyle(section)?.fontSize,
+    );
 
     const rows = mode === 'tokenized'
       ? `<tr>
@@ -2101,11 +2263,11 @@ export class PrintLayoutComposerService {
       </tr>`
       : taxes
           .map(
-            (t) => `
+            (t, i) => `
       <tr>
         <td>${this.compiler.escapeHtml(t.name)} (${t.rate}%)</td>
-        <td style="text-align: right;">${this.compiler.escapeHtml(t.base_formatted || `$${Number(t.base_amount).toLocaleString('es-CO')}`)}</td>
-        <td style="text-align: right;">${this.compiler.escapeHtml(t.tax_formatted || `$${Number(t.tax_amount).toLocaleString('es-CO')}`)}</td>
+        <td style="text-align: right;${cells[1].td}">${this.compiler.escapeHtml(amounts[i][1])}</td>
+        <td style="text-align: right;${cells[2].td}">${this.compiler.escapeHtml(amounts[i][2])}</td>
       </tr>`,
           )
           .join('');
@@ -2115,7 +2277,7 @@ export class PrintLayoutComposerService {
         <div class="section-label">DISCRIMINACIÓN DE IMPUESTOS</div>
         <table class="tax-breakdown-table">
           <thead>
-            <tr><th>Tarifa</th><th style="text-align: right;">Base</th><th style="text-align: right;">Impuesto</th></tr>
+            <tr><th${cells[0].th ? ` style="${cells[0].th.trim()}"` : ''}>Tarifa</th><th style="text-align: right;${cells[1].th}">Base</th><th style="text-align: right;${cells[2].th}">Impuesto</th></tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>
@@ -2265,6 +2427,29 @@ export class PrintLayoutComposerService {
     return `<div class="dt-dispatch-route" data-element-id="f_route" data-section-id="sec_footer" data-token="custom_variables.route_number">${parts.join(' · ')}</div>`;
   }
 
+  /**
+   * Variante, caja, adiciones y nota bajo el nombre, con las mismas banderas
+   * que la tabla genérica de productos. Sin datos devuelve '' (línea de hoy).
+   */
+  private renderDispatchItemDetails(
+    section: any,
+    item: StandardPrintDataModel['items'][number],
+  ): string {
+    const showNotes = section?.show_notes !== false;
+    const lines = [
+      section?.show_variant_attributes !== false ? item.variant_attributes : undefined,
+      item.package_label,
+      ...(item.addons ?? []).map(
+        (addon) => `+ ${addon.name}${showNotes && addon.note ? ` — ${addon.note}` : ''}`,
+      ),
+      showNotes && item.notes ? `Nota: ${item.notes}` : undefined,
+    ];
+    return lines
+      .filter((line): line is string => !!line)
+      .map((line) => `<div class="item-sub item-note">${this.compiler.escapeHtml(line)}</div>`)
+      .join('');
+  }
+
   private renderDispatchTicketSection(
     section: any,
     data: StandardPrintDataModel,
@@ -2326,10 +2511,10 @@ export class PrintLayoutComposerService {
                 <td class="col-idx">${this.compiler.escapeHtml(String(it.index ?? ''))}</td>
                 <td class="col-desc">
                   ${it.variant_sku && showSku ? `<div class="dt-sku">${this.compiler.escapeHtml(it.variant_sku)}</div>` : ''}
-                  <div>${this.compiler.escapeHtml(it.product_name || '')}</div>
+                  <div>${this.compiler.escapeHtml(it.product_name || '')}</div>${this.renderDispatchItemDetails(section, it)}
                 </td>
-                <td class="col-qty">${this.compiler.escapeHtml(String(it.quantity ?? 0))}</td>
-                <td class="col-qty">${this.compiler.escapeHtml(String(it.dispatched_qty ?? 0))}</td>
+                <td class="col-qty">${this.compiler.escapeHtml(String(it.quantity_formatted ?? it.quantity ?? 0))}</td>
+                <td class="col-qty">${this.compiler.escapeHtml(String(it.dispatched_qty_formatted ?? it.dispatched_qty ?? 0))}</td>
               </tr>`,
               )
               .join('')}
@@ -2413,7 +2598,7 @@ export class PrintLayoutComposerService {
     const row = (label: string, amount: string, cls = ''): string =>
       `<tr class="${cls}"><td class="csr-label">${esc(label)}</td><td class="csr-amt">${amount}</td></tr>`;
     const table = (rows: string): string =>
-      `<table class="csr-table">${rows}</table>`;
+      rows ? `<table class="csr-table">${rows}</table>` : '';
     const empty = (text: string): string =>
       `<div class="csr-empty">${esc(text)}</div>`;
     // Mantener alineado con `cashMovementDetail` del frontend
@@ -2452,7 +2637,10 @@ export class PrintLayoutComposerService {
         row('Total cobrado', fmt(sl.grand_total), 'csr-strong') +
         row('Ticket promedio', fmt(sl.average_ticket)) +
         (cancelled && cancelled.count > 0
-          ? row(`Canceladas / reembolsadas (${cancelled.count})`, fmt(cancelled.total))
+          ? row(
+              `${r.reversals ? 'Cobradas y luego anuladas' : 'Canceladas / reembolsadas'} (${cancelled.count})`,
+              fmt(cancelled.total),
+            )
           : ''),
     );
 
@@ -2656,11 +2844,70 @@ export class PrintLayoutComposerService {
           )
         : '';
 
+    // QUI-1378 — en 0 si no hubo nada cancelado ni devuelto; no llega si
+    // no se pudo leer. Mantener alineado con `reversalsSection` del frontend
+    // (apps/frontend/.../pos/services/cash-session-report-print.service.ts).
+    const rv = r.reversals;
+    const reversalRows = (kind: string): string =>
+      rv.rows
+        .filter((o: any) => o.kind === kind)
+        .map(
+          (o: any) =>
+            table(row(`${o.unexplained > 0 ? '(!) ' : ''}#${o.order_number}`, fmt(o.total))) +
+            `<div class="csr-empty">${esc(o.reason || 'Sin motivo')}${o.unexplained > 0 ? ' · Sin explicación' : ''}</div>`,
+        )
+        .join('');
+    const reversalGroup = (label: string, group: any, kind: 'cancellation' | 'refund'): string =>
+      group.count > 0
+        ? table(
+            row(`${label} (${group.count})`, fmt(group.total), 'csr-strong') +
+              row('Impuesto', fmt(group.tax), 'csr-sub'),
+          ) + (rv.show_detail ? reversalRows(kind) : '')
+        : rv.uncertain?.includes(kind)
+          ? empty(uncertainNote(kind, rv.refunds_elsewhere))
+          : table(row(`${label} (0)`, fmt(0), 'csr-strong'));
+    const reversalsHtml = rv
+      ? block(
+          'Canceladas y devueltas',
+          reversalGroup('Canceladas', rv.cancellations, 'cancellation') +
+            reversalGroup('Devueltas', rv.refunds, 'refund') +
+            (rv.show_detail && rv.more > 0 ? empty(`y ${rv.more} más`) : '') +
+            (rv.in_both > 0 ? empty(inBothGroupsNote(rv.in_both)) : '') +
+            (rv.unassigned > 0 ? empty(unassignedNote(rv.unassigned)) : '') +
+            table(
+              (rv.money.cash_out > 0
+                ? row('Salió de la caja en efectivo', fmt(rv.money.cash_out))
+                : '') +
+                (rv.money.other_out > 0
+                  ? row('Devuelto por otros medios', fmt(rv.money.other_out))
+                  : '') +
+                (rv.money.cash_due > 0
+                  ? row('Efectivo por salir de caja', fmt(rv.money.cash_due))
+                  : '') +
+                (rv.money.to_return > 0
+                  ? row('Pendiente por devolver', fmt(rv.money.to_return))
+                  : '') +
+                (rv.money.unrecorded_cash > 0
+                  ? row('Efectivo devuelto sin salida de caja registrada', fmt(rv.money.unrecorded_cash))
+                  : '') +
+                (rv.money.never_entered > 0
+                  ? row('Cancelado sin cobrar (nunca entró)', fmt(rv.money.never_entered))
+                  : ''),
+            ) +
+            (rv.unexplained.count > 0
+              ? `<div class="csr-note">${esc(
+                  `(!) ${rv.unexplained.count} ${rv.unexplained.count === 1 ? 'entregado' : 'entregados'} sin explicación: `,
+                )}${fmt(rv.unexplained.total)}</div>`
+              : ''),
+        )
+      : r.reversals_failed
+        ? block('Canceladas y devueltas', empty(REVERSALS_FAILED_NOTE))
+        : '';
+
     return `
       <div class="print-section section-cash-session-report" data-section-id="${esc(sid)}">
         ${header}
-        ${top}
-        ${productsHtml}
+        ${top}${reversalsHtml}${productsHtml}
         ${block('Descuentos', discounts)}
         <div class="csr-meta csr-printed">Impreso: ${esc(r.printed_at_formatted || '')}</div>
         <div class="csr-sign"><div>Firma cajero</div><div>Firma supervisor</div></div>

@@ -40,6 +40,7 @@ import {
   dueText,
   instanceStatusLabel,
 } from '../../utils/workflow-labels.util';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 type WorkflowsTab = 'flows' | 'requests';
 
@@ -296,7 +297,7 @@ export class WorkflowsPageComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
   private readonly auth = inject(AuthFacade);
 
-  readonly limit = 10;
+  readonly limit = initialPageSize(10);
   readonly tabs: StickyHeaderTab[] = [
     { id: 'flows', label: 'Flujos', icon: 'git-branch' },
     { id: 'requests', label: 'Solicitudes', icon: 'list-checks' },

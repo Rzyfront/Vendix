@@ -9,6 +9,8 @@ export enum AuditAction {
   DELETE = 'DELETE',
   LOGIN = 'LOGIN',
   LOGOUT = 'LOGOUT',
+  /** QUI-1228: sesión de una persona cerrada por otra desde Seguridad. */
+  SESSION_CLOSED = 'SESSION_CLOSED',
   PASSWORD_CHANGE = 'PASSWORD_CHANGE',
   EMAIL_VERIFY = 'EMAIL_VERIFY',
   ONBOARDING_COMPLETE = 'ONBOARDING_COMPLETE',
@@ -162,6 +164,9 @@ export class AuditService {
           ip_address: auditData.ipAddress,
           user_agent: auditData.userAgent,
         } as any,
+        // Sin esto la base devuelve la fila entera (con la respuesta completa
+        // en `new_values`) y nadie la usa.
+        select: { id: true },
       });
     } catch (error) {
       // Error registrando auditoría - log for debugging

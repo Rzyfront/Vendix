@@ -23,7 +23,7 @@
           <div class="flex-1 min-w-0">
             <div class="text-sm font-medium">
               {{ b.booking_number }} ·
-              <span class="text-text-secondary">{{ b.start_time }} – {{ b.end_time }}</span>
+              <span class="text-text-secondary">{{ b.start_time | panelClock }} – {{ b.end_time | panelClock }}</span>
             </div>
             <div class="text-xs text-text-secondary truncate">
               @if (b.customer) {

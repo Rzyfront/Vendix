@@ -1,7 +1,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { catchError, finalize, map, share } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 
 interface ApiResponse<T> {
@@ -16,6 +16,13 @@ import { TaxCategory } from '../interfaces';
 })
 export class TaxesService {
   private readonly apiUrl = environment.apiUrl;
+
+  /**
+   * QUI-1396: el POS y su carrito piden el mismo catálogo al abrir. Si ya hay
+   * una petición en curso se comparte; al terminar se suelta, así que la
+   * siguiente siempre va al servidor (nada queda guardado).
+   */
+  private readonly inFlight = new Map<number, Observable<TaxCategory[]>>();
 
   constructor(private http: HttpClient) { }
 
@@ -39,18 +46,25 @@ export class TaxesService {
    * número más grande.
    */
   getTaxCategories(storeId?: number): Observable<TaxCategory[]> {
+    const key = storeId ?? 0;
+    const current = this.inFlight.get(key);
+    if (current) return current;
     let params = new HttpParams().set('limit', '500');
     if (storeId) {
       params = params.set('store_id', storeId.toString());
     }
-    return this.http
+    const request = this.http
       .get<
         ApiResponse<TaxCategory[]>
       >(`${this.apiUrl}/store/taxes`, { params })
       .pipe(
         map((response) => response.data),
         catchError(this.handleError),
+        finalize(() => this.inFlight.delete(key)),
+        share(),
       );
+    this.inFlight.set(key, request);
+    return request;
   }
 
   getTaxCategoryById(id: number): Observable<TaxCategory> {

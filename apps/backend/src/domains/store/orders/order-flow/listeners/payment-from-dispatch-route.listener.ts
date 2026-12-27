@@ -25,6 +25,8 @@ interface PaymentReceivedEvent {
   withholding_breakdown?: Array<{ code: string; amount: number }>;
   /** Who settled the stop. */
   user_id?: number | null;
+  /** Combined collection: key of THIS payment (one per method). */
+  correlation_key?: string;
 }
 
 /**
@@ -100,6 +102,7 @@ export class PaymentFromDispatchRouteListener {
           paymentMethod: event.payment_method,
           withholdingBreakdown: event.withholding_breakdown,
           collectedByUserId: event.user_id ?? null,
+          correlationKey: event.correlation_key,
         }),
       );
     } catch (error) {
@@ -130,9 +133,9 @@ export class PaymentFromDispatchRouteListener {
     withholdingBreakdown?: Array<{ code: string; amount: number }>;
     /** QUI-1284 — quien liquidó la parada. */
     collectedByUserId?: number | null;
+    correlationKey?: string;
   }): Promise<void> {
-    // Fold the route's `[{code, amount}]` into the typed object. Only credit
-    // sales consume it (see `applyDispatchCodPayment`); COD ignores it.
+    // Fold the route's `[{code, amount}]` into the typed object.
     const breakdown: { retefuente?: number; reteiva?: number; reteica?: number } = {};
     for (const line of input.withholdingBreakdown ?? []) {
       if (
@@ -153,7 +156,8 @@ export class PaymentFromDispatchRouteListener {
       dispatchNoteId: input.dispatchNoteId,
       stopId: input.stopId,
       amount: input.amount,
-      correlationKey: `dispatch_route_stop:${input.stopId}`,
+      correlationKey:
+        input.correlationKey ?? `dispatch_route_stop:${input.stopId}`,
       currency: input.currency,
       paymentMethod: input.paymentMethod,
       collectedByUserId: input.collectedByUserId,

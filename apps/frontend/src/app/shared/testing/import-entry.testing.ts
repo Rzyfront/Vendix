@@ -52,10 +52,10 @@ export function launchTargets(targets: readonly string[]): () => void {
   return () => (IMPORT_ENABLED_SCOPE.launch_targets = before);
 }
 
-export async function settle(fixture: ComponentFixture<unknown>): Promise<void> {
-  fixture.detectChanges();
+export async function settle(_fixture: ComponentFixture<unknown>): Promise<void> {
+  TestBed.tick();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  fixture.detectChanges();
+  TestBed.tick();
 }
 
 /** Opens «Acciones» and returns its items as the person sees them. */

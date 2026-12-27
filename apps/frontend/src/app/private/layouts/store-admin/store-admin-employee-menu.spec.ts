@@ -138,7 +138,7 @@ describe('STORE_ADMIN menu — el menú real del employee (H10)', () => {
 
   it('el menú de primer nivel que ve es el operativo de su panel', async () => {
     expect((await visibleTree()).map((item) => item.label)).toEqual([
-      'Punto de Venta', 'Órdenes', 'Despacho', 'Productos', 'Clientes', 'Ayuda',
+      'Punto de Venta', 'Órdenes', 'Productos', 'Clientes', 'Despacho', 'Ayuda',
     ]);
   });
 });

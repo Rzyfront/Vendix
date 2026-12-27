@@ -49,7 +49,7 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
   afterAll(closeTwoStoreHarness);
 
   const setup = (h: TwoStoreHarness, s3 = new MemoryS3()) => {
-    const writer = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper());
+    const writer = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper(), forbidden('bulk image sessions'));
     const target = new ProductImagesZipImportTarget({ withoutScope: () => h.tx } as never, writer, s3, [0, 1, 1]);
     return { s3, target };
   };
@@ -102,6 +102,34 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
       expect((await undo(h, h.a, target, items)).map((o) => o.status)).toEqual(['reverted', 'reverted', 'reverted']);
       for (const product of products) expect(await imagesOf(h, product.id)).toEqual([]);
       expect(stored(s3)).toEqual([]);
+    });
+  });
+
+  it('un SKU con dos espacios seguidos se encuentra, aunque la lectura los junte', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const sku = unique('DOS  ESPACIOS');
+      const product = await createProduct(h, h.a, { sku });
+      const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${sku.replace('  ', ' ')}/1.png`]: await photo(1) }));
+      const { results } = await loadPage(h, h.a, run, target, rows);
+      expect(results.map((r) => r.status)).toEqual(['created']);
+      expect(await imagesOf(h, product.id)).toHaveLength(1);
+    });
+  });
+
+  it('la foto que una venta copió en su orden sigue en S3 al deshacer; las demás se borran', async () => {
+    await withTwoStores(async (h) => {
+      const { s3, target } = setup(h);
+      const [sold, unsold] = [await createProduct(h, h.a), await createProduct(h, h.a)];
+      const { run, rows } = await upload(h, h.a, s3, zipOf({ [`${sold.sku}/1.png`]: await photo(1), [`${unsold.sku}/1.png`]: await photo(2) }));
+      const { items } = await loadPage(h, h.a, run, target, rows);
+      const [{ image_url: kept }] = await imagesOf(h, sold.id);
+      const [{ image_url: gone }] = await imagesOf(h, unsold.id);
+      const order = await h.tx.orders.create({ data: { store_id: h.a.store_id, order_number: unique('V'), subtotal_amount: 1, grand_total: 1 } as never });
+      await h.tx.order_items.create({ data: { order_id: order.id, product_id: sold.id, product_name: 'Vendido', quantity: 1, unit_price: 1, total_price: 1, variant_image_url: kept } as never });
+      expect((await undo(h, h.a, target, items)).map((o) => o.status)).toEqual(['reverted', 'reverted']);
+      expect(await imagesOf(h, sold.id)).toEqual([]);
+      expect([s3.objects.has(kept), s3.objects.has(gone)]).toEqual([true, false]);
     });
   });
 
@@ -315,7 +343,7 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
   it('entre Revisar y Cargar, o durante la carga, el parecido pasa a ganar: la fila lo dice y no queda foto suelta', async () => {
     await withTwoStores(async (h) => {
       const s3 = new MemoryS3();
-      const real = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper());
+      const real = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper(), forbidden('bulk image sessions'));
       const tag = unique('w');
       const wanted = await createProduct(h, h.a, { sku: `${tag}_01`, updated_at: '2026-02-01 00:00:00' });
       const other = await createProduct(h, h.a, { sku: `${tag}-01`, updated_at: '2026-01-01 00:00:00' });
@@ -349,7 +377,7 @@ describeTwoStores('ProductImagesZipImportTarget · dos tiendas (Postgres)', () =
   it('si el deshacer no se confirma, la foto sigue en S3', async () => {
     await withTwoStores(async (h) => {
       const s3 = new MemoryS3();
-      const writer = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper());
+      const writer = new ProductsBulkImageService(h.tx as never, s3 as never, new S3PathHelper(), forbidden('bulk image sessions'));
       // The other connection still sees the row: the undo rolled back.
       const outside = { product_images: { count: async () => 1 } };
       const target = new ProductImagesZipImportTarget({ withoutScope: () => h.tx } as never, writer, s3, [0, 1]);

@@ -1,5 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  arAgingBucketKey,
+  arAgingDaysOverdue,
+} from '../../accounts-receivable/services/ar-aging.service';
+import { buildAgingBreakdown } from '../../accounts-receivable/utils/aging-breakdown.util';
 
 @Injectable()
 export class ApAgingService {
@@ -77,6 +82,15 @@ export class ApAgingService {
       top_suppliers: Object.values(supplier_breakdown)
         .sort((a, b) => b.total - a.total)
         .slice(0, 10),
+      // Mismos cortes que cuentas por cobrar, por proveedor.
+      ...buildAgingBreakdown(
+        all.map((ap) => ({
+          id: ap.supplier_id,
+          name: ap.supplier?.name?.trim() || null,
+          amount: Number(ap.balance),
+          bucket: arAgingBucketKey(arAgingDaysOverdue(ap.due_date, now)),
+        })),
+      ),
     };
   }
 

@@ -6,8 +6,9 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
   FormBuilder,
   FormControl,
@@ -15,6 +16,7 @@ import {
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
+import { map } from 'rxjs';
 
 import {
   ButtonComponent,
@@ -45,6 +47,7 @@ import {
 import { FiscalBillingAdminService } from '../../../../subscriptions/services/fiscal-billing-admin.service';
 import { ModuleShellActionsService } from '../../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import {
+  NotePrefixNoticeComponent,
   ResolutionArchiveModalComponent,
   ResolutionsInUseCardComponent,
   deactivatedResolutionsToast,
@@ -56,6 +59,7 @@ import {
   noteSeriesActivationMessage,
   requirementsFor,
   type FiscalDocumentType,
+  type NotePrefixTaken,
 } from '../../../../../../../shared/components/dian';
 import {
   INTERNAL_SERIES_FORM_VALIDITY_YEARS,
@@ -101,6 +105,7 @@ interface ResolutionFormControls {
     IconComponent,
     InputComponent,
     ModalComponent,
+    NotePrefixNoticeComponent,
     ResponsiveDataViewComponent,
     SelectorComponent,
     StatsComponent,
@@ -362,6 +367,20 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
       { validators: rangoFinalGreaterValidator },
     );
 
+  private readonly prefixValue = toSignal(
+    this.form.valueChanges.pipe(map(() => this.form.getRawValue().prefix)),
+    { initialValue: null },
+  );
+  /** Prefijo a revisar contra otras cuentas del mismo NIT; `null` si ya emitió. */
+  readonly notePrefix = computed(() => {
+    const current = this.editing();
+    return current && this.isLocked(current) ? null : this.prefixValue();
+  });
+
+  private readonly notePrefixNotice = viewChild(NotePrefixNoticeComponent);
+  /** El aviso de prefijo aún no llega: «Guardar» lo espera. */
+  readonly checkingPrefix = computed(() => this.notePrefixNotice()?.checking() ?? false);
+
   constructor() {
     this.form.controls.document_type.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -404,14 +423,20 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
 
   /** Abre el alta con el tipo indicado (CTA «Crear serie» de la tarjeta). */
   onCreateSeries(type: FiscalDocumentType): void {
-    if (type !== 'credit_note' && type !== 'debit_note') return;
+    if (!this.isNoteDocType(type)) return;
     this.openModal();
     this.form.controls.document_type.setValue(type);
     this.formInvalid.set(this.form.invalid);
   }
 
-  private isNoteDocType(type: string | null | undefined): boolean {
-    return type === 'credit_note' || type === 'debit_note';
+  private isNoteDocType(
+    type: string | null | undefined,
+  ): type is 'credit_note' | 'debit_note' | 'support_adjustment_note' {
+    return (
+      type === 'credit_note' ||
+      type === 'debit_note' ||
+      type === 'support_adjustment_note'
+    );
   }
 
   private setRangoFinalMin(min: number): void {
@@ -447,7 +472,10 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
     const end = new Date(now);
     end.setFullYear(now.getFullYear() + INTERNAL_SERIES_FORM_VALIDITY_YEARS);
     const seed = {
-      prefix: requirementsFor(type as FiscalDocumentType).internal_series_prefix ?? '',
+      // El prefijo de la plataforma admite 4 caracteres (NASVS → NASV).
+      prefix: (
+        requirementsFor(type as FiscalDocumentType).internal_series_prefix ?? ''
+      ).slice(0, 4),
       range_from: 1,
       range_to: INTERNAL_SERIES_INITIAL_RANGE,
       valid_from: toLocalDateString(now),
@@ -460,6 +488,15 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
     if (untouched(c.valid_to.value, prev?.valid_to)) c.valid_to.setValue(seed.valid_to);
     this.noteSeed = seed;
     this.formInvalid.set(this.form.invalid);
+  }
+
+  /** QUI-1431 · Cambia solo el prefijo que sembró el formulario, nunca el escrito. */
+  onNotePrefixTaken({ prefix, suggestedPrefix }: NotePrefixTaken): void {
+    const control = this.form.controls.prefix;
+    const seed = this.noteSeed;
+    if (!suggestedPrefix || seed?.prefix !== prefix || control.value !== prefix) return;
+    this.noteSeed = { ...seed, prefix: suggestedPrefix };
+    control.setValue(suggestedPrefix);
   }
 
   /**
@@ -577,7 +614,7 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
   }
 
   onSubmit(): void {
-    if (this.saving()) return;
+    if (this.saving() || this.checkingPrefix()) return;
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       return;

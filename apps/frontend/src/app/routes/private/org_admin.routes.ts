@@ -2,6 +2,10 @@ import { Routes } from '@angular/router';
 import { AuthGuard } from '../../core/guards/auth.guard';
 import { fiscalManagementGuard } from '../../core/guards/fiscal-management.guard';
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
+import {
+  MY_PROFILE_ROUTE,
+  legacyMyProfileLinkGuard,
+} from '../../shared/components/my-profile/my-profile.routes';
 import { orgPanelUiGuard } from '../../core/guards/panel-ui.guard';
 import { provideOrgTaxesApi } from '../../private/modules/store/taxes/services/taxes-api.config';
 
@@ -19,13 +23,14 @@ export const orgAdminRoutes: Routes = [
     // owner onboarding truly unavoidable, not just on hard reload.
     // orgPanelUiGuard (apps-f4 S5): access gate + ORG_ADMIN panel_ui ceiling.
     // Audit mode: it only records; it blocks only with the global flag on.
-    canActivateChild: [onboardingGuard, orgPanelUiGuard],
+    canActivateChild: [legacyMyProfileLinkGuard, onboardingGuard, orgPanelUiGuard],
     children: [
       {
         path: '',
         pathMatch: 'full',
         redirectTo: 'dashboard',
       },
+      MY_PROFILE_ROUTE,
       // Owner onboarding host — gated by `onboardingGuard` on the `admin`
       // root. Only an OWNER with `organizations.onboarding !== true` ever
       // resolves here; everyone else is bounced to the dashboard.

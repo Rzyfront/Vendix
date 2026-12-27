@@ -9,6 +9,7 @@ import {
   OrderFlowService,
 } from '../../orders/order-flow/order-flow.service';
 import { getUnpaidBalanceForFinish } from '../../orders/order-flow/order-action-policy.util';
+import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   assertWithinCreditBalance,
   withCreditReceivable,
@@ -419,9 +420,11 @@ export class PaymentValidationActionsService {
         id: true,
         store_id: true,
         grand_total: true,
+        tip_amount: true,
         total_paid: true,
         remaining_balance: true,
         payment_form: true,
+        refunds: COMPLETED_REFUNDS_NET_SELECT,
         payments: {
           select: {
             id: true,

@@ -6,10 +6,16 @@ import { OrganizationSettings } from '../../../organization/settings/interfaces/
 import { RequestContextService } from '@common/context/request-context.service';
 import { resolveUvt } from '@common/services/uvt-resolver';
 import {
+  resolveOfficialFiscalTable,
+  SALARY_TABLE_CODE,
+} from '@common/services/official-fiscal-resolver';
+import type { Art383Bracket } from './retefuente-art383';
+import {
   PayrollRules,
   PayrollUpdateAvailable,
 } from './interfaces/payroll-rules.interface';
 import { getDefaultPayrollRules } from './colombian-rules';
+import { resolveSettlementLegalValues } from '../settlements/settlement-legal-values';
 
 @Injectable()
 export class PayrollRulesService {
@@ -21,7 +27,10 @@ export class PayrollRulesService {
 
   /**
    * Resolves the effective PayrollRules for a given year.
-   * Resolution chain: store override → org override → system defaults → hardcoded
+   * Resolution chain: store override → org override → system defaults → hardcoded.
+   * The minimum wage and the transport subsidy never go below the legal ones
+   * of the year, same floor as the final settlement: many organizations have
+   * last year's figures saved (QUI-1416). Nothing saved is changed.
    */
   async getRulesForYear(year: number, store_id?: number | null): Promise<PayrollRules> {
     const store_settings = store_id
@@ -49,7 +58,50 @@ export class PayrollRulesService {
     // Base = system defaults si existen, sino hardcoded
     const base = system_rules ?? getDefaultPayrollRules(year);
 
-    return this.mergeRules(this.mergeRules(base, db_rules), store_rules);
+    const rules = this.mergeRules(
+      this.mergeRules(base, db_rules),
+      store_rules,
+    );
+    const { minimum_wage, transport_subsidy } = resolveSettlementLegalValues(
+      year,
+      rules,
+      await this.getPublishedLegalValues(year),
+    );
+    return { ...rules, minimum_wage, transport_subsidy };
+  }
+
+  /**
+   * Minimum wage and transport subsidy published by Vendix for the year, or
+   * null when nothing is published or it repeats the figures of the previous
+   * year (a copy still waiting for the decree).
+   */
+  async getPublishedLegalValues(year: number): Promise<{
+    minimum_wage: number;
+    transport_subsidy: number;
+    decree_ref: string | null;
+  } | null> {
+    const records = await this.global_prisma.payroll_system_defaults.findMany({
+      where: { year: { in: [year - 1, year] }, is_published: true },
+      select: { year: true, rules: true, decree_ref: true },
+    });
+    const figuresOf = (target_year: number) => {
+      const record = records.find((entry) => entry.year === target_year);
+      const rules = record?.rules as Partial<PayrollRules> | null | undefined;
+      const minimum_wage = Number(rules?.minimum_wage);
+      const transport_subsidy = Number(rules?.transport_subsidy);
+      return record && minimum_wage > 0 && transport_subsidy > 0
+        ? { minimum_wage, transport_subsidy, decree_ref: record.decree_ref }
+        : null;
+    };
+
+    const current = figuresOf(year);
+    const previous = figuresOf(year - 1);
+    const repeats_previous =
+      current !== null &&
+      previous !== null &&
+      (current.minimum_wage === previous.minimum_wage ||
+        current.transport_subsidy === previous.transport_subsidy);
+    return repeats_previous ? null : current;
   }
 
   /**
@@ -67,6 +119,19 @@ export class PayrollRulesService {
       accounting_entity_id,
     });
     return uvt?.value ?? null;
+  }
+
+  /**
+   * Tabla de retención sobre salarios vigente en la fecha del período
+   * (QUI-1208). `null` sin versión oficial activa: rige la del código.
+   */
+  async getSalaryTable(period_start: Date): Promise<Art383Bracket[] | null> {
+    const table = await resolveOfficialFiscalTable(this.global_prisma, {
+      kind: 'salary_table',
+      on_date: period_start.toISOString().slice(0, 10),
+      codes: [SALARY_TABLE_CODE],
+    });
+    return table.get(SALARY_TABLE_CODE)?.data.brackets ?? null;
   }
 
   private mergeRules(

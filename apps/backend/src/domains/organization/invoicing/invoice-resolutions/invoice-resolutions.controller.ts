@@ -16,6 +16,7 @@ import {
 import { ResponseService } from '../../../../common/responses/response.service';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
+import { CheckOrgNotePrefixQueryDto } from './dto/check-org-note-prefix-query.dto';
 import { CreateOrgInvoiceResolutionDto } from './dto/create-org-invoice-resolution.dto';
 import { UpdateOrgInvoiceResolutionDto } from './dto/update-org-invoice-resolution.dto';
 import { ArchiveResolutionDto } from '../../../store/invoicing/resolutions/dto/archive-resolution.dto';
@@ -48,6 +49,14 @@ export class OrgInvoiceResolutionsController {
     const storeId = storeIdRaw ? Number(storeIdRaw) : undefined;
     const result = await this.resolutionsService.findInUse(storeId);
     return this.responseService.success(result, 'Resoluciones en uso obtenidas');
+  }
+
+  /** QUI-1431 · Aviso del formulario. Declarado ANTES de `:id`, como `in-use`. */
+  @Get('note-prefix')
+  @Permissions('organization:invoicing:resolutions:read')
+  async checkNotePrefix(@Query() query: CheckOrgNotePrefixQueryDto) {
+    const result = await this.resolutionsService.checkNotePrefix(query);
+    return this.responseService.success(result, 'Prefijo de notas revisado');
   }
 
   @Get(':id')

@@ -1,0 +1,25 @@
+<span class="tile" [attr.data-tone]="tone()" [class.is-selected]="selected()" [class.is-muted]="muted()">
+  <span class="strip">
+    <span class="number" [style.--units]="label().units">{{ label().text }}</span>
+  </span>
+  <span class="info">
+    @if (label().name; as fullName) {
+      <span class="name">{{ fullName }}</span>
+    }
+    <span class="status">
+      <span>{{ status() }}</span>
+      @if (statusDetail(); as detail) {
+        <span>{{ detail }}</span>
+      }
+    </span>
+    @if (zone(); as zoneName) {
+      <span class="note">{{ zoneName }}</span>
+    }
+    @if (seats(); as seatsText) {
+      <span class="note">{{ seatsText }}</span>
+    }
+  </span>
+  @if (selected()) {
+    <span class="mark"><app-icon name="check" [size]="15"></app-icon></span>
+  }
+</span>

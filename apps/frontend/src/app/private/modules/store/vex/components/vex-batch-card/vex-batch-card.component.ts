@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -28,8 +29,11 @@ import { VexApiService } from '../../services/vex-api.service';
 import { VexChatStore } from '../../state/vex-chat.store';
 import { VexResponsibilityNoticeComponent } from '../vex-responsibility-notice/vex-responsibility-notice.component';
 import { VEX_COPY } from '../../vex-copy';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 const POLL_MS = 1000;
+/** Con más cambios en un paso, el detalle queda plegado. */
+const MAX_INLINE_CHANGES = 6;
 
 const TERMINAL_BATCH: readonly VexWriteBatchStatus[] = [
   'applied',
@@ -69,7 +73,12 @@ interface StepGroup {
 @Component({
   selector: 'vendix-vex-batch-card',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, VexResponsibilityNoticeComponent],
+  imports: [
+    ButtonComponent,
+    IconComponent,
+    NgTemplateOutlet,
+    VexResponsibilityNoticeComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section
@@ -132,14 +141,23 @@ interface StepGroup {
                         {{ step.preview.target }}
                       </p>
                     }
-                    @for (change of step.preview.changes; track change.field) {
-                      <p class="text-xs text-text-primary m-0 break-words">
-                        <span class="text-text-secondary">{{ change.label }}:</span>
-                        {{ show(change.from) }}
-                        <span aria-hidden="true">→</span>
-                        <span class="sr-only">a</span>
-                        <strong class="font-semibold">{{ show(change.to) }}</strong>
-                      </p>
+                    @if (step.preview.changes.length > MAX_INLINE_CHANGES) {
+                      <details>
+                        <summary class="cursor-pointer text-xs text-primary">
+                          {{ copy.detail(step.preview.changes.length) }}
+                        </summary>
+                        <div class="mt-1 flex max-h-64 flex-col gap-1 overflow-y-auto">
+                          <ng-container
+                            [ngTemplateOutlet]="changeList"
+                            [ngTemplateOutletContext]="{ $implicit: step.preview.changes }"
+                          ></ng-container>
+                        </div>
+                      </details>
+                    } @else {
+                      <ng-container
+                        [ngTemplateOutlet]="changeList"
+                        [ngTemplateOutletContext]="{ $implicit: step.preview.changes }"
+                      ></ng-container>
                     }
                     @if (step.preview.message) {
                       <p class="text-xs text-text-secondary m-0">
@@ -206,7 +224,7 @@ interface StepGroup {
               {{ copy.progress(done_count(), run_total()) }}
             </p>
           }
-          @if (b.summary && !is_proposed() && b.status !== 'executing') {
+          @if (b.summary && !is_proposed() && b.status !== 'executing' && b.status !== 'expired') {
             <p class="text-sm font-semibold text-text-primary m-0">
               {{ b.summary.message }}
             </p>
@@ -226,7 +244,7 @@ interface StepGroup {
             </p>
           } @else if (b.status === 'expired') {
             <p class="text-sm text-text-secondary m-0" role="note">
-              {{ copy.expired }}
+              {{ b.summary?.message || copy.expired }}
             </p>
           } @else if (b.status === 'unknown_effect') {
             <p class="text-xs text-error m-0" role="alert">
@@ -285,6 +303,17 @@ interface StepGroup {
         </p>
       }
     </section>
+    <ng-template #changeList let-changes>
+      @for (change of asChanges(changes); track change.field) {
+        <p class="text-xs text-text-primary m-0 break-words">
+          <span class="text-text-secondary">{{ change.label }}:</span>
+          {{ show(change.from) }}
+          <span aria-hidden="true">→</span>
+          <span class="sr-only">a</span>
+          <strong class="font-semibold">{{ show(change.to) }}</strong>
+        </p>
+      }
+    </ng-template>
   `,
 })
 export class VexBatchCardComponent {
@@ -296,6 +325,10 @@ export class VexBatchCardComponent {
   private observed_executing = false;
 
   protected readonly copy = VEX_COPY.blocks.write_batch;
+  protected readonly MAX_INLINE_CHANGES = MAX_INLINE_CHANGES;
+
+  /** `ng-template` no tipa su contexto; esto le devuelve el tipo. */
+  protected readonly asChanges = (changes: VexWriteBatchStep['preview']['changes']) => changes;
 
   readonly block = input.required<VexUiBlock>();
 
@@ -366,10 +399,10 @@ export class VexBatchCardComponent {
     const date = new Date(b.undo_until);
     if (Number.isNaN(date.getTime())) return '';
     return this.copy.undo_until(
-      new Intl.DateTimeFormat('es', {
+      new Intl.DateTimeFormat('es', panelHour({
         hour: '2-digit',
         minute: '2-digit',
-      }).format(date),
+      })).format(date),
     );
   });
 
@@ -455,12 +488,13 @@ export class VexBatchCardComponent {
     const id = this.batch_id();
     if (this.busy() || !id) return;
     this.busy.set(true);
+    this.chatStore?.decisionStarted(id);
     this.api
       .rejectBatch(id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ batch, replayed }) => {
-          this.busy.set(false);
+          this.finish();
           this.apply(batch);
           if (replayed) {
             this.informReplayed(batch);
@@ -469,7 +503,7 @@ export class VexBatchCardComponent {
           this.notifyDecision(batch);
         },
         error: (error: unknown) => {
-          this.busy.set(false);
+          this.finish();
           this.toast.error(
             parseApiError(error).userMessage,
             this.copy.reject_failed,
@@ -560,12 +594,16 @@ export class VexBatchCardComponent {
     if (batch.status === 'proposed' && (first || this.selected().size === 0)) {
       this.selected.set(new Set(batch.steps.map((s) => s.step_id)));
     }
-    if (TERMINAL_BATCH.includes(batch.status)) this.stop_polling.next();
+    if (TERMINAL_BATCH.includes(batch.status)) {
+      this.stop_polling.next();
+      this.chatStore?.decisionEnded(batch.id);
+    }
   }
 
   private finish(): void {
     this.stop_polling.next();
     this.busy.set(false);
+    this.chatStore?.decisionEnded(this.batch_id());
   }
 
   private refresh(): void {
@@ -594,6 +632,7 @@ export class VexBatchCardComponent {
   private startPolling(): void {
     this.stop_polling.next();
     const id = this.batch_id();
+    this.chatStore?.decisionStarted(id);
     timer(POLL_MS, POLL_MS)
       .pipe(
         exhaustMap(() => this.api.getBatch(id)),
@@ -628,7 +667,7 @@ export class VexBatchCardComponent {
 
   private informReplayed(batch: VexWriteBatch): void {
     if (batch.status === 'expired') {
-      this.toast.warning?.(this.copy.expired);
+      this.toast.warning?.(batch.summary?.message || this.copy.expired);
     } else if (batch.status === 'rejected') {
       this.toast.info?.(this.copy.rejected);
     } else if (batch.summary?.message) {

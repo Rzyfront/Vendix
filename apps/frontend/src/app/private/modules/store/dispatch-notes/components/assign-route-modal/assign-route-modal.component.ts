@@ -7,6 +7,7 @@ import {
   input,
   output,
   signal,
+  viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -23,7 +24,11 @@ import {
   CreateStopDto,
   DispatchRoute,
 } from '../../../planillas-rutas/interfaces/planilla.interface';
-import { DispatchNote } from '../../interfaces/dispatch-note.interface';
+import { RouteSerialsComponent } from '../../../planillas-rutas/components/route-serials/route-serials.component';
+import {
+  ConfirmDispatchNoteItemSerialsDto,
+  DispatchNote,
+} from '../../interfaces/dispatch-note.interface';
 
 /**
  * Assign-route modal for orphan remisiones (no active dispatch route).
@@ -45,10 +50,11 @@ type AssignMode = 'existing' | 'new';
 @Component({
   selector: 'app-assign-route-modal',
   standalone: true,
-  imports: [ModalComponent, ButtonComponent, IconComponent],
+  imports: [ModalComponent, ButtonComponent, IconComponent, RouteSerialsComponent],
   templateUrl: './assign-route-modal.component.html',
 })
 export class AssignRouteModalComponent {
+  private readonly serials = viewChild(RouteSerialsComponent);
   private readonly planillasService = inject(PlanillasRutasService);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
@@ -161,7 +167,7 @@ export class AssignRouteModalComponent {
     this.selectedRouteId.set(id);
   }
 
-  onConfirm(): void {
+  onConfirm(item_serials?: ConfirmDispatchNoteItemSerialsDto[]): void {
     if (this.mode() === 'new') {
       this.goToNewRoute();
       return;
@@ -176,7 +182,7 @@ export class AssignRouteModalComponent {
     // frontend `CreateStopDto` types it as required, so we assert the partial.
     const stops = [{ dispatch_note_id: note.id }] as CreateStopDto[];
     this.planillasService
-      .addStops(routeId, { stops })
+      .addStops(routeId, { stops, ...(item_serials ? { item_serials } : {}) })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -187,6 +193,7 @@ export class AssignRouteModalComponent {
         },
         error: (err: Error) => {
           this.submitting.set(false);
+          if (this.serials()?.ask(err, (s) => this.onConfirm(s))) return;
           this.toast.error(err?.message || 'No se pudo asignar la remisión a la ruta.');
         },
       });

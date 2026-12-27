@@ -18,6 +18,13 @@ import type { ItemListCardConfig } from '../../../../shared/components/item-list
 import type { DropdownAction, FilterConfig, FilterValues } from '../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import type { TableAction, TableColumn } from '../../../../shared/components/table/table.component';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency/currency.pipe';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied, urlOneOf } from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
+
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/orders/contracts',
+  rules: { status: urlOneOf(['draft', 'active', 'invoiced', 'cancelled']) },
+};
 
 @Component({
   selector: 'app-contracts',
@@ -156,6 +163,7 @@ export class ContractsComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly router = inject(Router);
   private readonly authFacade = inject(AuthFacade);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly queryRequests = new Subject<{ page: number; limit: number; search?: string; status?: string }>();
 
   readonly contracts = signal<Contract[]>([]);
@@ -164,7 +172,7 @@ export class ContractsComponent {
   readonly search = signal('');
   readonly statusFilter = signal('');
   readonly filterValues = signal<FilterValues>({ status: null });
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly page = computed(() => this.filters().page);
   readonly limit = computed(() => this.filters().limit);
   readonly totalItems = signal(0);
@@ -256,10 +264,21 @@ export class ContractsComponent {
         this.loadError.set(result.requestError?.message ?? 'Error al cargar los contratos');
         return;
       }
+      const last = lastPageIfEmptied(result.data?.length ?? 0, result.pagination?.total, this.page(), this.limit());
+      if (last) {
+        this.onPageChange(last);
+        return;
+      }
       this.contracts.set(result.data ?? []);
       this.totalItems.set(result.pagination?.total ?? 0);
       this.filters.update((filters) => ({ ...filters, page: result.pagination?.page ?? filters.page }));
     });
+
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.search.set(search);
+    this.statusFilter.set(String(values['status'] ?? ''));
+    this.filterValues.set({ status: values['status'] ?? null });
+    this.filters.update((filters) => ({ ...filters, page }));
     this.reload();
   }
 
@@ -270,7 +289,7 @@ export class ContractsComponent {
   onSearch(term: string): void {
     this.search.set(term ?? '');
     this.filters.update((filters) => ({ ...filters, page: 1 }));
-    this.reload();
+    this.saveAndReload();
   }
 
   onStatusChange(event: Event): void {
@@ -278,7 +297,7 @@ export class ContractsComponent {
     this.statusFilter.set(status);
     this.filterValues.set({ status: status || null });
     this.filters.update((filters) => ({ ...filters, page: 1 }));
-    this.reload();
+    this.saveAndReload();
   }
 
   onFilterChange(values: FilterValues): void {
@@ -286,7 +305,7 @@ export class ContractsComponent {
     this.statusFilter.set(status);
     this.filterValues.set({ status: status || null });
     this.filters.update((filters) => ({ ...filters, page: 1 }));
-    this.reload();
+    this.saveAndReload();
   }
 
   clearFilters(): void {
@@ -294,7 +313,7 @@ export class ContractsComponent {
     this.statusFilter.set('');
     this.filterValues.set({ status: null });
     this.filters.update((filters) => ({ ...filters, page: 1 }));
-    this.reload();
+    this.saveAndReload();
   }
 
   onActionClick(action: string): void {
@@ -311,12 +330,21 @@ export class ContractsComponent {
 
   onPageChange(page: number): void {
     this.filters.update((filters) => ({ ...filters, page }));
-    this.reload();
+    this.saveAndReload();
   }
 
   startContractQuotation(): void {
     if (!this.canCreateContractQuotation()) return;
     void this.router.navigate(['/admin/orders/quotations'], { queryParams: { destination: 'contract' } });
+  }
+
+  private saveAndReload(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.search().trim(),
+      page: this.page(),
+      values: { status: this.statusFilter() },
+    });
+    this.reload();
   }
 
   reload(): void {

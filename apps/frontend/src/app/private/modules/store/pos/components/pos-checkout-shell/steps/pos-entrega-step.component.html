@@ -20,29 +20,47 @@
     (keydown)="onKeyDown($event)"
   >
     @for (option of options(); track option.key) {
-      <button
-        type="button"
-        role="radio"
-        [attr.aria-checked]="selectedKey() === option.key"
-        [attr.tabindex]="selectedKey() === option.key || (selectedKey() === '' && $first) ? 0 : -1"
-        [attr.data-option]="option.key"
-        class="option-row"
-        [class.option-row--selected]="selectedKey() === option.key"
-        (click)="onPedidoOptionClick(option)"
-      >
-        <span class="option-row__icon">
-          <app-icon [name]="option.icon" [size]="24"></app-icon>
-        </span>
-        <span class="option-row__body">
-          <span class="option-row__title">{{ option.title }}</span>
-          <span class="option-row__desc">{{ option.desc }}</span>
-        </span>
-        <span
-          class="option-row__radio"
-          [class.option-row__radio--checked]="selectedKey() === option.key"
-          aria-hidden="true"
-        ></span>
-      </button>
+      @let withTable = option.key === 'mesa' && currentTableId() !== null;
+      <!-- Dos botones hermanos dentro de la misma tarjeta, nunca uno dentro de otro. -->
+      <div class="option-card" [class.option-card--table]="withTable">
+        <button
+          type="button"
+          role="radio"
+          [attr.aria-checked]="selectedKey() === option.key"
+          [attr.tabindex]="selectedKey() === option.key || (selectedKey() === '' && $first) ? 0 : -1"
+          [attr.data-option]="option.key"
+          class="option-row"
+          [class.option-row--selected]="selectedKey() === option.key"
+          (click)="onPedidoOptionClick(option)"
+        >
+          <span class="option-row__icon">
+            <app-icon [name]="option.icon" [size]="24"></app-icon>
+          </span>
+          <span class="option-row__body">
+            <span class="option-row__title">{{ option.title }}</span>
+            @if (withTable) {
+              <span class="option-row__table">{{ selectedTableLabel() || 'Mesa elegida' }}</span>
+            } @else {
+              <span class="option-row__desc">{{ option.desc }}</span>
+            }
+          </span>
+          <span
+            class="option-row__radio"
+            [class.option-row__radio--checked]="selectedKey() === option.key"
+            aria-hidden="true"
+          ></span>
+        </button>
+        @if (withTable && !tableLocked()) {
+          <button
+            type="button"
+            class="change-table"
+            [attr.aria-label]="'Cambiar mesa' + (selectedTableLabel() ? '. Ahora: ' + selectedTableLabel() : '')"
+            (click)="openTablePicker.set(true)"
+          >
+            Cambiar mesa
+          </button>
+        }
+      </div>
     }
   </div>
 
@@ -66,23 +84,6 @@
     </button>
   }
 
-  @if (picked() && choice() === 'mesa') {
-    <button
-      type="button"
-      class="choose-table-btn"
-      (click)="openTablePicker.set(true)"
-    >
-      <app-icon name="grid" [size]="20"></app-icon>
-      <span>Elegir mesa</span>
-    </button>
-
-    @if (hasSelectedTable()) {
-      <div class="table-pill">
-        <app-icon name="check" [size]="14"></app-icon>
-        <span>{{ tablePillText() }}</span>
-      </div>
-    }
-  }
 </div>
 
 <!-- Picker de mesa inline (selección pura QUI-535) -->
@@ -91,5 +92,6 @@
   (isOpenChange)="openTablePicker.set($event)"
   [customer]="cartState()?.customer ?? null"
   [selectOnly]="true"
+  [currentTableId]="currentTableId()"
   (tableSelected)="onTableSelected($event)"
 ></app-pos-open-table-modal>

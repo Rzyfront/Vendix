@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { RequestContext } from '../../common/context/request-context.service';
 import { safeObjectiveArtifact } from '../tasks/agent-artifact-safety';
-import { AIToolRegistry } from '../tools/ai-tool-registry';
+import { AIToolRegistry, ownParameters } from '../tools/ai-tool-registry';
 import {
   DEFAULT_TOOL_VERSION,
   RegisteredTool,
@@ -10,6 +10,7 @@ import {
 import { validateToolArgs } from '../tools/tool-args.validator';
 import {
   CodeModeAllowlistEntry,
+  codeModeCandidate,
   codeModeEntryFor,
   codeModeShapeOk,
 } from './codemode-allowlist.derive';
@@ -99,7 +100,11 @@ export class CodeModePolicyService {
       bytesOf(args) > CODEMODE_LIMITS.args_bytes
     )
       this.deny();
-    if (!validateToolArgs(name, tool!.parameters, args).ok) this.deny();
+    // A read that joined this one keeps its own rules inside a script.
+    const joined = this.registry.mergedFor(name, args);
+    if (joined && !codeModeCandidate(joined)) this.deny();
+    if (!validateToolArgs(name, ownParameters(joined ?? tool!), args).ok)
+      this.deny();
   }
 
   /**

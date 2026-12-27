@@ -27,7 +27,7 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
     const prismaMock = createPrismaMock({
       dispatch_notes: ['findFirst'],
       dispatch_route_stops: ['findFirst'],
-      payments: ['findFirst', 'create'],
+      payments: ['findFirst', 'findMany', 'create', 'updateMany'],
       orders: ['findFirst', 'updateMany'],
       store_settings: ['findUnique'],
       cash_register_sessions: ['findFirst'],
@@ -50,6 +50,7 @@ describe('OrderFlowService — standalone COD invoice collects into the invoicer
       args?.where?.gateway_reference ? null : (opts.onDeliveryPayment ?? null),
     );
     prismaMock.orders.findFirst.mockResolvedValue(order);
+    prismaMock.payments.findMany.mockResolvedValue(opts.onDeliveryPayment ? [opts.onDeliveryPayment] : []);
     prismaMock.payments.create.mockResolvedValue({ id: PAYMENT_ID });
     prismaMock.orders.updateMany.mockResolvedValue({ count: 1 });
     prismaMock.store_settings.findUnique.mockResolvedValue({

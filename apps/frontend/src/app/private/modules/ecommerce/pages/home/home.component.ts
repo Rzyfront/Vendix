@@ -37,8 +37,10 @@ import { StoreSeoService } from '../../services/store-seo';
 import {
   SliderProfileLogo,
   resolveSliderProfileLogo,
+  resolveStorefrontLogoSizes,
   resolveStorefrontLogoUrl,
 } from '../../utils/slider-profile-logo.util';
+import { ImageSizes } from '../../../../../shared/utils/image-sizes.util';
 
 interface HomeSectionConfig {
   enabled?: boolean;
@@ -185,12 +187,14 @@ export class HomeComponent implements OnInit {
   readonly show_slider = signal(false);
   /** QUI-1310: logo de la tienda (sin respaldo de Vendix) y su nombre. */
   readonly store_logo_url = signal<string | null>(null);
+  readonly store_logo_sizes = signal<ImageSizes | null>(null);
   readonly store_name = signal('');
   /** QUI-1310: logo como foto de perfil del slider (`null` = no se pinta). */
   readonly slider_profile_logo = computed<SliderProfileLogo | null>(() =>
     resolveSliderProfileLogo(
       this.slider_config()?.profile_logo,
       this.store_logo_url(),
+      this.store_logo_sizes(),
     ),
   );
   readonly slider_slides = computed<any[]>(() => {
@@ -258,8 +262,10 @@ export class HomeComponent implements OnInit {
   ) {}
 
   ngOnInit(): void {
-    this.loadFeaturedProducts();
     this.loadPublicConfig();
+    // Normalmente la configuración ya llegó y pidió los destacados con su
+    // límite; pedirlos también aquí duplicaba la consulta.
+    if (this.featured_request_key === null) this.loadFeaturedProducts();
     this.loadShippingAvailability();
 
     // Subscribe to authentication state
@@ -286,7 +292,17 @@ export class HomeComponent implements OnInit {
       });
   }
 
+  /** Con qué ajustes se pidieron los destacados (`null` = aún no se piden). */
+  private featured_request_key: string | null = null;
+
+  private featuredRequestKey(): string {
+    const { enabled, limit } = this.featured_section();
+    const isFallback = this.ordered_home_sections().length === 0;
+    return `${enabled !== false || isFallback}|${limit || 16}`;
+  }
+
   loadFeaturedProducts(limit = this.featured_section().limit || 16): void {
+    this.featured_request_key = this.featuredRequestKey();
     // Fallback: even if featured_products section is disabled, load products
     // when there are NO other sections to render — prevents blank homepage.
     const isFallback = this.ordered_home_sections().length === 0;
@@ -337,6 +353,9 @@ export class HomeComponent implements OnInit {
               this.tenant_facade.getCurrentTenantConfig()?.branding,
             ),
           );
+          this.store_logo_sizes.set(
+            resolveStorefrontLogoSizes(this.store_logo_url(), domainConfig),
+          );
           this.store_name.set(this.tenant_facade.getCurrentStore()?.name ?? '');
           const inicio = ecommerceConfig.inicio || {};
           const configuredSections = ecommerceConfig.home_sections || {};
@@ -382,7 +401,9 @@ export class HomeComponent implements OnInit {
               ...(configuredSections.menus || {}),
             },
           });
-          this.loadFeaturedProducts();
+          if (this.featured_request_key !== this.featuredRequestKey()) {
+            this.loadFeaturedProducts();
+          }
 
           // Verificar si hay fotos configuradas
           const sliderEnabled =

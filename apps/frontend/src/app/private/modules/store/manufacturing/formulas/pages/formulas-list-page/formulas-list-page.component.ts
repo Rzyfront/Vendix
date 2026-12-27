@@ -44,6 +44,14 @@ import {
   FormulaStatus,
 } from '../../../interfaces';
 import { ManufacturingFormulasService } from '../../../services';
+import { AppImageDirective } from '../../../../../../../shared/directives/app-image.directive';
+import {
+  ListUrlConfig,
+  ListUrlStateService,
+  lastPageIfEmptied,
+  urlOneOf,
+} from '../../../../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 type StatusFilter = 'all' | FormulaStatus;
 
@@ -54,10 +62,16 @@ interface FormulaRow extends Formula {
   image_url: string | null;
 }
 
+const LIST_URL: ListUrlConfig = {
+  path: '/admin/manufacturing/formulas',
+  rules: { status: urlOneOf(['draft', 'active', 'archived']) },
+};
+
 @Component({
   selector: 'app-formulas-list-page',
   standalone: true,
   imports: [
+    AppImageDirective,
     StickyHeaderComponent,
     CardComponent,
     IconComponent,
@@ -110,6 +124,7 @@ export class FormulasListPageComponent implements OnInit {
   private readonly dialogService = inject(DialogService);
   private readonly currencyService = inject(CurrencyFormatService);
   private readonly router = inject(Router);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly formulas = signal<Formula[]>([]);
@@ -140,7 +155,7 @@ export class FormulasListPageComponent implements OnInit {
     }));
   });
 
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly isLoading = signal(false);
   readonly searchTerm = signal('');
@@ -285,6 +300,10 @@ export class FormulasListPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
+    const { search, page, values } = this.listUrl.read(LIST_URL);
+    this.searchTerm.set(search);
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page }));
     this.loadFormulas();
   }
 
@@ -384,8 +403,13 @@ export class FormulasListPageComponent implements OnInit {
       .subscribe({
         next: (response) => {
           const data = response.data ?? [];
+          const last = lastPageIfEmptied(data.length, response.meta?.total, this.filters().page, this.filters().limit);
+          if (last) {
+            this.onPageChange(last);
+            return;
+          }
           this.formulas.set(data);
-          this.totalItems.set(response.meta?.pagination?.total ?? data.length);
+          this.totalItems.set(response.meta?.total ?? data.length);
           this.isLoading.set(false);
           this.loadCosts(data);
         },
@@ -420,16 +444,30 @@ export class FormulasListPageComponent implements OnInit {
   onSearch(term: string): void {
     this.searchTerm.set(term);
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadFormulas();
+    this.saveAndLoad();
   }
 
   onFilterChange(values: FilterValues): void {
+    this.applyFilterValues(values);
+    this.filters.update((f) => ({ ...f, page: 1 }));
+    this.saveAndLoad();
+  }
+
+  private applyFilterValues(values: FilterValues): void {
     this.filterValues = values;
     const raw = values['status'] as string | undefined;
     this.statusFilter.set(
       raw === 'draft' || raw === 'active' || raw === 'archived' ? raw : 'all',
     );
-    this.filters.update((f) => ({ ...f, page: 1 }));
+  }
+
+  /** Búsqueda, filtros y página en la URL: sobreviven a abrir un registro y volver. */
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, {
+      search: this.searchTerm(),
+      page: this.filters().page,
+      values: this.filterValues,
+    });
     this.loadFormulas();
   }
 
@@ -438,12 +476,12 @@ export class FormulasListPageComponent implements OnInit {
     this.statusFilter.set('all');
     this.filterValues = {};
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.loadFormulas();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
-    this.loadFormulas();
+    this.saveAndLoad();
   }
 
   onActionClick(action: string): void {

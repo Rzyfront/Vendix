@@ -6,7 +6,9 @@ import {
   HttpCode,
   HttpStatus,
   Logger,
+  UseInterceptors,
 } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { Public } from '../../auth/decorators/public.decorator';
 import { ResponseService, SuccessResponse } from '@common/responses';
 import { PublicDomainsService } from './public-domains.service';
@@ -27,6 +29,7 @@ import {
  * - GET /public/domains/check/:hostname
  */
 @Controller('public/domains')
+@UseInterceptors(ImageSizesInterceptor)
 export class PublicDomainsController {
   private readonly logger = new Logger(PublicDomainsController.name);
 

@@ -73,18 +73,11 @@
           Solo para tu usuario: elige qué eventos quieres ver en tu campana en
           tiempo real. No cambia lo que recibe el resto del equipo.
         </p>
-        <p class="section-hint flex items-start gap-1.5">
-          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
-          <span>
-            Para apagar un aviso para todo el equipo, búscalo en
-            @if (teamNoticesOnPage()) {
-              <a class="personal-link" href="#avisos-administrativos" (click)="goToTeamNotices($event)">Notificaciones administrativas</a>
-            } @else {
-              Configuración → Notificaciones → Notificaciones administrativas de la tienda
-            }
-            y apágalo allí.
-          </span>
-        </p>
+        @if (teamNoticesOnPage()) {
+          <p class="section-hint">
+            <a class="personal-link" href="#avisos-administrativos" (click)="goToTeamNotices($event)">Apagar un aviso para todo el equipo</a>
+          </p>
+        }
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
           @for (type of subscriptionTypes(); track type) {
             <app-setting-toggle

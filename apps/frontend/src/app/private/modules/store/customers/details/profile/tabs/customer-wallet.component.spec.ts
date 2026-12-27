@@ -50,6 +50,13 @@ describe('CustomerWalletComponent', () => {
     expect(fixture.nativeElement.querySelector('.bg-success\\/10')).not.toBeNull();
   });
 
+  it('filtra los movimientos por un rango con hora en una sola consulta', () => {
+    http.match(() => true).forEach((r) => r.flush({ data: null }));
+    fixture.componentInstance.onHistoryRange({ from: '2026-12-01T08:00', to: '2026-12-02T18:30' });
+    const { url } = http.expectOne((r) => r.url.includes('/history')).request;
+    expect(url).toContain('&date_from=2026-12-01T08:00&date_to=2026-12-02T18:30');
+  });
+
   it('offers to create the wallet when the customer has none', async () => {
     http.expectOne((r) => r.url.endsWith('/store/wallets/7')).flush({ data: null });
     http.expectOne((r) => r.url.includes('/history')).flush({ data: [] });

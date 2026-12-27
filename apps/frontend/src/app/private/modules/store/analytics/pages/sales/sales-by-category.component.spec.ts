@@ -20,7 +20,7 @@ const ROWS: SalesByCategory[] = [
 // Real Angular signals; no Zone/fakeAsync and no chart rendering.
 describe('SalesByCategoryComponent (QUI-612)', () => {
   let component: SalesByCategoryComponent;
-  let api: jasmine.SpyObj<Pick<AnalyticsService, 'getSalesByCategory' | 'exportSalesAnalytics'>>;
+  let api: jasmine.SpyObj<Pick<AnalyticsService, 'getSalesByCategory' | 'exportReport'>>;
 
   const build = (rows: SalesByCategory[]) => {
     api.getSalesByCategory.and.returnValue(of({ success: true, data: rows } as any));
@@ -29,7 +29,7 @@ describe('SalesByCategoryComponent (QUI-612)', () => {
   };
 
   beforeEach(() => {
-    api = jasmine.createSpyObj('AnalyticsService', ['getSalesByCategory', 'exportSalesAnalytics']);
+    api = jasmine.createSpyObj('AnalyticsService', ['getSalesByCategory', 'exportReport']);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),

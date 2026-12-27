@@ -19,6 +19,7 @@ import {
     selectProfileVersionSnapshotLoading,
     selectProfileVersionsLoading,
 } from '../../state/selectors/invoice-profile.selectors';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 /**
  * Historial de versiones con diff (E.7).
@@ -227,13 +228,13 @@ export class InvoiceProfileVersionsPanelComponent {
         const date = new Date(value);
         return Number.isNaN(date.getTime())
             ? value
-            : date.toLocaleString('es-CO', {
+            : date.toLocaleString('es-CO', panelHour({
                   day: '2-digit',
                   month: '2-digit',
                   year: 'numeric',
                   hour: '2-digit',
                   minute: '2-digit',
-              });
+              }));
     }
 
     describePath(path: string): string {

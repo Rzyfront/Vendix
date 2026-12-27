@@ -173,6 +173,9 @@ interface TableValidationContext {
 
 const PAGE = IMPORT_LIMITS.validatePageSize;
 
+/** Rows compared at once with the records of the store: each comparison reads all of them, whatever the rows are. */
+const MATCH_PAGE = PAGE * 5;
+
 /** Answer of the `document_total` card. It names the difference: another one is asked again. */
 const ACCEPT_DOCUMENT_TOTAL = 'accept:';
 
@@ -371,8 +374,8 @@ export class ImportStagingValidationService {
     //    row matched (§3.1 etapa 6 before etapa 7).
     await this.forEachPage(ctx, async (rows) => {
       await this.markExisting(ctx, rows);
-      await this.resolvePage(ctx, rows);
-    });
+      for (let i = 0; i < rows.length; i += PAGE) await this.resolvePage(ctx, rows.slice(i, i + PAGE));
+    }, MATCH_PAGE);
 
     // 4. Cards of the target, then validateRows + reactivation, page by page:
     //    the rows are told with the answers that still hold.
@@ -424,7 +427,7 @@ export class ImportStagingValidationService {
     await this.syncFileRepeats(run, ctx.table);
     await this.syncLocationCard(ctx);
     await this.syncCounts(ctx);
-    if (ctx.table.target_key === 'products' || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
+    if (['products', 'customers'].includes(ctx.table.target_key ?? '') || isInitialStockSheet(ctx.table)) await this.revalidateStockSheets(run, ctx.table);
     if (documents && isDocumentTable(ctx.table)) await this.validateDocuments(run, ctx.table.source_id);
   }
 
@@ -530,6 +533,29 @@ export class ImportStagingValidationService {
       await this.validateTable(run, sheet.id, checkpoint);
     }
     await this.revalidateOpeningBalances(run, table, checkpoint);
+    await this.revalidateSegmentSheets(run, table, checkpoint);
+  }
+
+  /**
+   * Segment sheets of the run after its customers changed or left the load
+   * (u3-22): the people they name may be the ones that sheet creates,
+   * whichever sheet comes first.
+   */
+  private async revalidateSegmentSheets(
+    run: StagingRunRecord,
+    table: Pick<StagingTableRecord, 'id' | 'target_key'> | null,
+    checkpoint?: () => Promise<void>,
+  ): Promise<void> {
+    if (table && table.target_key !== 'customers') return;
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: run.id, target_key: SEGMENT_TARGET },
+      omit: { row_ledger: true },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    for (const sheet of sheets) {
+      if (isStagingTableReplaced(sheet) || STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status)) continue;
+      await this.validateTable(run, sheet.id, checkpoint);
+    }
   }
 
   /**
@@ -743,7 +769,7 @@ export class ImportStagingValidationService {
       ...siblings.filter((r) => !ids.has(r.id.toString())),
     ].filter((r) => !seen.has(r.id.toString()) && !!seen.add(r.id.toString()));
     let personInactive = 0;
-    for (let i = 0; i < all.length; i += PAGE) await this.markExisting(ctx, all.slice(i, i + PAGE));
+    for (let i = 0; i < all.length; i += MATCH_PAGE) await this.markExisting(ctx, all.slice(i, i + MATCH_PAGE));
     for (let i = 0; i < all.length; i += PAGE) {
       const page = all.slice(i, i + PAGE);
       await this.resolvePage(ctx, page);
@@ -936,6 +962,7 @@ export class ImportStagingValidationService {
   private async forEachPage(
     ctx: TableValidationContext,
     fn: (rows: StagingRowRecord[]) => Promise<void>,
+    size: number = PAGE,
   ): Promise<void> {
     let cursor: bigint | null = null;
     for (;;) {
@@ -946,13 +973,13 @@ export class ImportStagingValidationService {
           ...(cursor !== null ? { id: { gt: cursor } } : {}),
         },
         orderBy: { id: 'asc' },
-        take: PAGE,
+        take: size,
       })) as StagingRowRecord[];
       if (rows.length === 0) return;
       await ctx.checkpoint?.();
       await fn(rows);
       cursor = rows[rows.length - 1].id;
-      if (rows.length < PAGE) return;
+      if (rows.length < size) return;
     }
   }
 
@@ -1015,9 +1042,9 @@ export class ImportStagingValidationService {
   ): Promise<void> {
     const { run, table } = ctx;
     const staying = await this.rowsThatAdd(ctx, groups);
-    // The card is only about the rows that say nothing new.
+    // The card is only about the rows that say nothing new, and the one it keeps.
     const repeated = groups
-      .map((g) => ({ ...g, count: g.count - (staying.get(g.match_key)?.size ?? 0) }))
+      .map((g) => ({ ...g, count: g.count - Math.max(0, (staying.get(g.match_key)?.size ?? 0) - 1) }))
       .filter((g) => g.count > 1);
     if (!subset) {
       if (repeated.length === 0) {
@@ -1052,11 +1079,11 @@ export class ImportStagingValidationService {
       })) as Pick<StagingRowRecord, 'id' | 'row_number' | 'match_key' | 'action' | 'errors'>[];
       for (const row of rows) {
         const group = row.match_key ? byKey.get(row.match_key) : undefined;
+        const stay = group && staying.get(group.match_key);
         const loser =
           !!group &&
-          !staying.get(group.match_key)?.has(row.id) &&
-          ((choice === 'keep_last' && row.row_number !== group.last_row) ||
-            (choice === 'keep_first' && row.row_number !== group.first_row));
+          (choice === 'keep_last' || choice === 'keep_first') &&
+          (stay ? !stay.has(row.id) : row.row_number !== (choice === 'keep_last' ? group.last_row : group.first_row));
         const derived = derivedIssues(row.errors);
         // `markExisting` runs next over these rows and says again what they repeat.
         const fresh = { existing_id: null, matched_by: null };
@@ -1070,40 +1097,45 @@ export class ImportStagingValidationService {
   }
 
   /**
-   * Rows of `groups` that add something of their own to the record they repeat
-   * (`repeatedAdds`), by key: they stay in the load next to the row the card
-   * keeps. A record the store already has is not loaded twice: its rows follow
-   * the card as they are.
+   * Rows that stay of each group of `groups` where one adds something of its
+   * own to the record it repeats (`repeatedAdds`): the one the card keeps and
+   * the ones that add. Among three or more, a row that brings nothing gives its
+   * place to the next one that does: nobody chose to lose it. A record the
+   * store already has is not loaded twice: its rows follow the card as they are.
    */
   private async rowsThatAdd(ctx: TableValidationContext, groups: readonly StagingDuplicateGroup[]): Promise<Map<string, Set<bigint>>> {
     const { handler, existing } = ctx;
     const out = new Map<string, Set<bigint>>();
     if (!handler?.repeatedAdds || !existing) return out;
-    for (let i = 0; i < groups.length; i += PAGE) {
+    for (let i = 0; i < groups.length; i += MATCH_PAGE) {
       const rows = (await this.prisma.import_staging_rows.findMany({
-        where: { run_id: ctx.run.id, table_id: ctx.table.id, match_key: { in: groups.slice(i, i + PAGE).map((g) => g.match_key) }, excluded: false },
+        where: { run_id: ctx.run.id, table_id: ctx.table.id, match_key: { in: groups.slice(i, i + MATCH_PAGE).map((g) => g.match_key) }, excluded: false },
         omit: { raw: true },
         orderBy: { row_number: ctx.decisions.duplicate === 'keep_first' ? 'asc' : 'desc' },
       })) as StagingRowRecord[];
       const saved = new Set<string>();
-      for (let j = 0; j < rows.length; j += PAGE) {
-        const page = rows.slice(j, j + PAGE);
+      for (let j = 0; j < rows.length; j += MATCH_PAGE) {
+        const page = rows.slice(j, j + MATCH_PAGE);
         const verdicts = await existing.findExisting(page.map((row) => this.stagingRow(ctx, row)), this.scopeOf(ctx));
         for (const row of page) if (verdicts.get(Number(row.id))?.kind === 'skip') saved.add(row.match_key as string);
       }
+      const many = new Set(groups.filter((g) => g.count > 2).map((g) => g.match_key));
       // The first row of each key is the one the card keeps.
-      const kept = new Map<string, { record: string; seen: Set<string> } | null>();
+      const kept = new Map<string, { record: string; seen: Set<string>; ids: Set<bigint>; moved: boolean } | null>();
       for (const row of rows) {
         const key = row.match_key as string;
         if (saved.has(key)) continue;
         const own = handler.repeatedAdds(dataOf(row.data));
         const first = kept.get(key);
-        if (first === undefined) kept.set(key, own && { record: own.record, seen: new Set([own.adds]) });
+        if (own && (first === undefined || (first === null && many.has(key)))) {
+          kept.set(key, { record: own.record, seen: new Set([own.adds]), ids: new Set([row.id]), moved: first === null });
+        } else if (first === undefined) kept.set(key, null);
         else if (first && own && own.record === first.record && !first.seen.has(own.adds)) {
           first.seen.add(own.adds);
-          out.set(key, (out.get(key) ?? new Set<bigint>()).add(row.id));
+          first.ids.add(row.id);
         }
       }
+      for (const [key, first] of kept) if (first && (first.moved || first.ids.size > 1)) out.set(key, first.ids);
     }
     return out;
   }
@@ -1136,13 +1168,14 @@ export class ImportStagingValidationService {
         status: next.action === 'error' ? ('error' as const) : ('warning' as const),
         matched_by: next.matched_by,
         existing_id: next.existing_id,
-        errors: [...derivedIssues(row.errors), next.issue],
+        // Chosen to change and out for repeating another row: it says why nothing happens with it.
+        errors: [...derivedIssues(row.errors), next.issue, ...(left_out && isChangingChoice(chosen.existing_choice) ? [DUPLICATE_ISSUE] : [])],
         ...chosen,
       };
       Object.assign(row, update);
       updates.push({ id: row.id, ...update });
     }
-    await this.repo.updateRows(ctx.tenant, ctx.run.id, updates);
+    for (let i = 0; i < updates.length; i += PAGE) await this.repo.updateRows(ctx.tenant, ctx.run.id, updates.slice(i, i + PAGE));
   }
 
   /**

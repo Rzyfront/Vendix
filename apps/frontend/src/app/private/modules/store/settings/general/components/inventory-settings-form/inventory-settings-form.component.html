@@ -1,9 +1,23 @@
 <div class="inventory-settings-form space-y-6">
-  <app-alert-banner variant="info" icon="lightbulb">
-    Estos ajustes deciden <strong>qu&eacute; stock se ve</strong> y <strong>cu&aacute;ndo te
-    avisan</strong>. Que un producto descuente existencias o no se define en la ficha
-    del producto, no aqu&iacute; &mdash; lo explicamos al final de la secci&oacute;n.
-  </app-alert-banner>
+  <!-- ── Punto de compra (QUI-1224) ─────────────────────────────────── -->
+  <div class="space-y-3">
+    <div class="flex items-center gap-2 flex-wrap">
+      <app-icon name="shopping-bag" size="16" class="text-text-secondary"></app-icon>
+      <h4 class="text-xs font-bold text-text-secondary uppercase tracking-wider">
+        Punto de compra
+      </h4>
+    </div>
+    <div class="md:max-w-md">
+      <app-selector
+        [formControl]="purchaseLayoutModeControl"
+        label="Dise&ntilde;o del punto de compra"
+        [options]="purchaseLayoutOptions"
+        helpText="El no gr&aacute;fico muestra la orden de compra completa, con los productos en una tabla. El gr&aacute;fico muestra el cat&aacute;logo con fotos. Las compras se registran igual."
+        size="sm"
+        (valueChange)="onFieldChange()"
+      ></app-selector>
+    </div>
+  </div>
 
   <!-- ── Alertas de stock bajo ─────────────────────────────────────── -->
   <div class="space-y-3">

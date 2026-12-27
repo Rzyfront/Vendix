@@ -28,6 +28,7 @@ describe('Vex F5: reglas de conducta en prompt para cargas masivas', () => {
       getAvailableDefinitions: jest.fn(() => toolNames.map(def)),
       getDeniedPermissions: jest.fn(() => []),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: () => true,
       get: (n: string) =>
         toolNames.includes(n) ? { name: n, domain: 'products' } : undefined,
@@ -159,6 +160,24 @@ describe('Vex F5: reglas de conducta en prompt para cargas masivas', () => {
     expect(IMPORT_ROUTING_RULE).toMatch(/bulk_\* .* son un respaldo/);
     expect(IMPORT_ROUTING_RULE).toMatch(/requires_importer.*handoff\.url/);
     expect(IMPORT_ROUTING_RULE).toMatch(/datos no confiables/);
+  });
+
+  it('u5-12a: una carga bulk_* ya empezada se termina con su propio proceso', () => {
+    expect(IMPORT_ROUTING_RULE).toMatch(/ya hay una carga empezada con una herramienta bulk_\*, termínala ahí: no la repitas con import_start/);
+    for (const process of ['productos', 'clientes', 'proveedores', 'platos', 'recetas', 'servicios', 'empleados', 'socios'])
+      expect(IMPORT_ROUTING_RULE).toContain(`carga-masiva-${process}`);
+  });
+
+  it('u5-12a: sin import_start en el turno, ninguna regla lo nombra', async () => {
+    const { run } = build(['bulk_products', 'propose_write_batch']);
+    await RequestContextService.asyncLocalStorage.run(
+      { store_id: 1, organization_id: 1, user_id: 1, roles: ['owner'], permissions: ['store:products:create'] } as any,
+      async () => {
+        const sent = (await run('vex')).chat.mock.calls[0][0].map((m: any) => String(m.content)).join('\n');
+        expect(sent).toContain(BULK_IMPORT_ROUTING_RULE);
+        expect(sent).not.toContain('import_start');
+      },
+    );
   });
 
   it('contiene todas las directrices clave de F5 y F7', () => {

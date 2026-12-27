@@ -498,6 +498,16 @@ export interface ProviderServiceAssignment {
   product?: { id: number; name: string; base_price?: number; service_duration_minutes?: number };
 }
 
+/** QUI-1425: result of assigning/removing several services of a provider at once. */
+export interface BulkProviderServicesResult {
+  total: number;
+  successful: number;
+  failed: number;
+  results: { product_id: number; status: 'ok' | 'error'; code?: string; message?: string }[];
+  /** Assignments of the provider after the change. */
+  services: ProviderServiceAssignment[];
+}
+
 export interface ProviderSchedule {
   id: number;
   provider_id: number;

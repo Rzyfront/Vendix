@@ -179,6 +179,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Su source_id es el asiento que reversan; la orden va en source_document.
   'credit_sale.voided': doc('Venta a crédito cancelada', null),
   'credit_sale.voided_rest': doc('Venta a crédito cancelada (reembolso fallido)', null),
+  // Su source_id es el evento del historial; la orden va en source_document.
+  'credit_sale.reduced': doc('Producto cancelado de una venta a crédito', null),
   'credit_sale.reinstated': doc('Venta a crédito reactivada', null),
   // Solo en la bandeja de fallos: el aviso falló antes de tener un asiento.
   'credit_sale.lifecycle': doc('Cancelación o reactivación de venta a crédito', 'order'),
@@ -191,11 +193,15 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'lodging.folio_payment': doc('Pago de hospedaje', 'payment'),
   installment_payment: doc('Abono a cuota', 'payment'),
   'installment_payment.unapplied': doc('Saldo a favor por pago en línea', 'payment'),
+  // Su source_id es el pago (devuelto) o el abono de cartera (aplicado).
+  'credit_surplus.returned': doc('Sobrante de pago en línea devuelto', 'payment'),
+  'credit_surplus.applied': doc('Sobrante de pago en línea aplicado', null),
   installment_withholding: doc('Retención en abono', 'payment'),
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones
   'refund.completed': doc('Devolución', 'refund'),
   'refund.reclassification': doc('Devolución', 'refund'),
+  'refund.discounted': doc('Devolución que quedó como descuento', 'refund'),
   'refund.self_withholding_reversal': doc('Reversa de autorretención (reembolso)', 'refund'),
   'return_order.refund': doc('Devolución', 'return_order'),
   'return_order.reclassification': doc('Devolución', 'return_order'),
@@ -257,12 +263,19 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'intercompany_transfer.received': doc('Traslado entre empresas', null),
   'dispatch_note.delivered': doc('Remisión', null),
   'dispatch_note.received': doc('Remisión', null),
+  'return_decision.delivered': doc('Reposición sin cobro', null),
+  'return_decision.returned': doc('Producto devuelto', null),
   'dispatch_note.void': doc('Remisión anulada', null),
   'dispatch_route.closed': doc('Ruta de despacho', null),
   'dispatch_route.settlement': doc('Liquidación de ruta', null),
   'wallet.credited': doc('Billetera', null),
   'wallet.debited': doc('Billetera', null),
   'platform_invoice.payment_received': doc('Pago de la plataforma', null),
+  'vendor_support_document.approved': doc('Documento soporte', null),
+  'vendor_support_document.paid': doc('Pago de documento soporte', null),
+  'vendor_support_document.voided': doc('Documento soporte anulado', null),
+  'vendor_support_document.payment_voided': doc('Pago de documento soporte anulado', null),
+  'vendor_support_document.adjusted': doc('Nota de ajuste a documento soporte', null),
   saas_refund: doc('Plataforma', null),
   saas_bad_debt: doc('Plataforma', null),
   saas_partner_payout: doc('Plataforma', null),
@@ -277,6 +290,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   import_opening_receivable: doc('Cartera de apertura', null),
   import_opening_payable: doc('Cartera de apertura', null),
   import_journal: doc('Asiento importado', null),
+  // Conciliación bancaria (QUI-1330)
+  bank_reconciliation: doc('Ajuste de conciliación bancaria', null),
+  'bank_reconciliation.rounding': doc('Redondeo de conciliación bancaria', null),
 };
 
 /** `source_type` de las reversiones genéricas: `source_id` = asiento original. */

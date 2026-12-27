@@ -2,7 +2,7 @@ import { Component, DestroyRef, effect, inject, input, signal, untracked } from 
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { BadgeComponent, ButtonComponent, IconComponent } from '../../../../../../shared/components/index';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { DebugEvent, InstanceDebug } from '../../interfaces/workflow-debug.interfaces';
 import { WorkflowDebugApiService } from '../../services/workflow-debug-api.service';
 import { eventLabel } from '../../utils/workflow-labels.util';
@@ -158,7 +158,7 @@ export class InstanceDebuggerComponent {
   }
 
   date(value: string): string {
-    return formatStoreDateTime(value, this.settings.timezone());
+    return formatPanelDateTime(value, this.settings.timezone());
   }
 
   captured(event: DebugEvent): boolean {

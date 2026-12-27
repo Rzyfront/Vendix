@@ -315,6 +315,26 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
     expect(money(closed.balance_due)).toMatch(/0/);
   });
 
+  it('QUI-1397: el saldo del mensaje incluye lo devuelto que el cliente sigue debiendo', async () => {
+    const refund = {
+      state: 'completed', amount: '20000', payment_id: 1, subtotal_refund: '0', tax_refund: '0', shipping_refund: '0',
+      order_effect: 'owed', order_discount_amount: null as string | null, refund_items: [],
+    };
+    const base = {
+      order_number: 'ORD-12', grand_total: '100000', tip_amount: '0', currency: 'COP', state: 'processing',
+      created_at: new Date('2026-12-01T15:00:00Z'), customer_id: null, order_items: [],
+      payments: [{ id: 1, state: 'partially_refunded', amount: '100000', withheld_amount: '0', store_payment_method: null }],
+      refunds: [refund],
+    };
+    const balance = async (row: object) => {
+      const { resolver } = build({ orders: { findFirst: jest.fn().mockResolvedValue(row) } });
+      return money(((await resolver.resolve(3, { order_id: 8 })).order as Record<string, string>).balance_due);
+    };
+    expect(await balance(base)).toMatch(/20\.000/);
+    const discounted = { ...base, grand_total: '80000', refunds: [{ ...refund, order_effect: 'discount', order_discount_amount: '20000' }] };
+    expect(await balance(discounted)).not.toMatch(/[1-9]/);
+  });
+
   it('D93 · assertOrderOfStore: an order of the store passes, any other is a 404 ORD_FIND_001', async () => {
     const found = build({ orders: { findFirst: jest.fn().mockResolvedValue({ id: 8 }) } });
     await expect(found.resolver.assertOrderOfStore(3, 8)).resolves.toBeUndefined();

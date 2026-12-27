@@ -14,6 +14,7 @@ import { RemindersModule } from '../reminders/reminders.module';
 import { RemindersService } from '../reminders/reminders.service';
 import { AIChatController } from './ai-chat.controller';
 import { AIChatService } from './ai-chat.service';
+import { ChatTurnJournalService } from './chat-turn-journal.service';
 import { ConversationTitleService } from './conversation-title.service';
 import { ConversationPurgeService } from './conversation-purge.service';
 import { ConversationPurgeS3Cleaner } from './conversation-purge-s3.cleaner';
@@ -35,6 +36,7 @@ import { VexFollowupService } from './vex-followup.service';
   controllers: [AIChatController],
   providers: [
     AIChatService,
+    ChatTurnJournalService,
     ConversationTitleService,
     ConversationPurgeService,
     ConversationPurgeS3Cleaner,

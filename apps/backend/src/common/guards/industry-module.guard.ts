@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { loadStoreIndustries } from '../access/session-store-industries';
 import { ErrorCodes, VendixHttpException } from '../errors';
 import { INDUSTRY_MODULE_KEY } from '../decorators/industry-module.decorator';
 import { AccessAuditLogger } from '../access/access-audit.logger';
@@ -45,10 +46,7 @@ export class IndustryModuleGuard implements CanActivate {
     const storeId = user?.store_id as number | null | undefined;
     if (!storeId) return true;
 
-    const store = await this.globalPrisma.stores.findUnique({
-      where: { id: storeId },
-      select: { industries: true },
-    });
+    const store = await loadStoreIndustries(this.globalPrisma, req.user, storeId);
     if (!store || industryAllowsKey(key, store.industries)) return true;
 
     const mode = await this.modeService.modeForStore(storeId);

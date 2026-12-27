@@ -22,6 +22,7 @@ import {
 } from '../badge/badge.component';
 import { IconComponent } from '../icon/icon.component';
 import { CurrencyPipe, CurrencyFormatService } from '../../pipes/currency';
+import { panelReading } from '../../utils/panel-reading.util';
 
 /**
  * Modo de presentación del stack de promos.
@@ -521,7 +522,7 @@ export class PromotionStackComponent {
   }
 
   private startAutoplay(): void {
-    if (this.autoplayInterval || this.reducedMotionQuery?.matches) return;
+    if (this.autoplayInterval || this.reducedMotionQuery?.matches || panelReading().reduced_motion) return;
     this.autoplayInterval = setInterval(() => this.advanceScroll(), this.autoplayMs());
   }
 
@@ -551,7 +552,7 @@ export class PromotionStackComponent {
    * `autoplayPaused` para no interrumpir un hover/focus manual).
    */
   private handleReducedMotionChange = (): void => {
-    if (this.reducedMotionQuery?.matches) {
+    if (this.reducedMotionQuery?.matches || panelReading().reduced_motion) {
       this.stopAutoplay();
     } else if (
       this.mode() === 'scroll-batch' &&

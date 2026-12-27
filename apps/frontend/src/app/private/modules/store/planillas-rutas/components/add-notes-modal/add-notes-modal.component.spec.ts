@@ -1,9 +1,9 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideMockStore } from '@ngrx/store/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { AddNotesModalComponent } from './add-notes-modal.component';
 import { PlanillasRutasService } from '../../services/planillas-rutas.service';
@@ -22,8 +22,10 @@ describe('AddNotesModalComponent — remisiones disponibles paginadas', () => {
   let fixture: ComponentFixture<AddNotesModalComponent>;
   let component: AddNotesModalComponent;
   let service: jasmine.SpyObj<PlanillasRutasService>;
+  let createFromOrdersBatch: jasmine.Spy;
 
   const TOTAL = 40;
+  const canCreate = signal(false);
   const note = (id: number) => ({
     id,
     dispatch_number: `REM-${id}`,
@@ -58,6 +60,8 @@ describe('AddNotesModalComponent — remisiones disponibles paginadas', () => {
       of(pageOf(q.page ?? 1, q.limit ?? 15)),
     );
 
+    createFromOrdersBatch = jasmine.createSpy('createFromOrdersBatch');
+
     TestBed.configureTestingModule({
       imports: [AddNotesModalComponent],
       providers: [
@@ -66,15 +70,16 @@ describe('AddNotesModalComponent — remisiones disponibles paginadas', () => {
         provideHttpClientTesting(),
         provideMockStore({ initialState: { tenant: {} } }),
         { provide: PlanillasRutasService, useValue: service },
-        { provide: AuthFacade, useValue: { hasPermission: () => false } },
-        { provide: OrdersService, useValue: {} },
-        { provide: DispatchNotesService, useValue: {} },
+        { provide: AuthFacade, useValue: { hasPermission: () => canCreate() } },
+        { provide: OrdersService, useValue: { getOrders: () => of({ data: [] }) } },
+        { provide: DispatchNotesService, useValue: { createFromOrdersBatch } },
         {
           provide: ToastService,
           useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'info', 'warning']),
         },
       ],
     });
+    canCreate.set(false);
     fixture = TestBed.createComponent(AddNotesModalComponent);
     component = fixture.componentInstance;
     fixture.componentRef.setInput('routeId', 7);
@@ -158,5 +163,55 @@ describe('AddNotesModalComponent — remisiones disponibles paginadas', () => {
     expect(component.notesPage()).toBe(2);
     expect(component.notesTotal()).toBe(20);
     expect(component.availableNotes().map((n) => n.id)).toEqual([16, 17, 18, 19, 20]);
+  });
+
+  it('crear desde órdenes y cancelar los números: lo creado queda elegido y no se crea otra vez', async () => {
+    canCreate.set(true);
+    createFromOrdersBatch.and.returnValue(
+      of({
+        partial: false,
+        results: [{ status: 'created', order_id: 5, dispatch_note_id: 2, dispatch_number: 'REM-2' }],
+      }),
+    );
+    const missing = Object.assign(new Error('Faltan'), {
+      details: {
+        serial_lines: [
+          {
+            dispatch_note_item_id: 1,
+            dispatch_number: 'REM-2',
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Cámara',
+            location_id: null,
+            dispatched_quantity: 1,
+          },
+        ],
+      },
+    });
+    service.addStops.and.returnValue(throwError(() => missing));
+    component.setMode('orders');
+    component.toggleOrder(5);
+    component.confirm();
+    await render();
+
+    // La captura se abre encima: su «Cancelar» es el último.
+    const cancel = Array.from(document.querySelectorAll('button'))
+      .filter((b) => b.textContent?.trim() === 'Cancelar')
+      .pop()!;
+    expect(document.body.textContent).toContain('Cámara · REM-2');
+    cancel.click();
+    await render();
+
+    const toast = TestBed.inject(ToastService) as jasmine.SpyObj<ToastService>;
+    expect(toast.info.calls.mostRecent().args[0]).toContain('no entró a la ruta');
+    expect(component.mode()).toBe('notes');
+    expect(component.selectedNotes().map((n) => n.id)).toEqual([2]);
+    expect(component.selectedOrderIds()).toEqual([]);
+
+    component.confirm();
+    expect(createFromOrdersBatch).toHaveBeenCalledTimes(1);
+    expect(service.addStops.calls.mostRecent().args[1]).toEqual({
+      stops: [{ dispatch_note_id: 2 }],
+    });
   });
 });

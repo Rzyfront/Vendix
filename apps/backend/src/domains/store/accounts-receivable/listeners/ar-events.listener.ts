@@ -129,10 +129,21 @@ export class ArEventsListener {
     user_id?: number;
     /** Route-collection withholding settled with this payment (credit orders). */
     withholding_amount?: number;
+    /** Repetido tras un reinicio: la cartera puede haber bajado ya. */
+    replayed?: boolean;
   }) {
     try {
       const source_id = event.order_id || event.credit_id;
       if (!source_id) return;
+      if (
+        event.replayed &&
+        (await this.prisma.ar_payments.findFirst({
+          where: { payment_id: event.payment_id },
+          select: { id: true },
+        }))
+      ) {
+        return;
+      }
 
       const ar = await this.prisma.accounts_receivable.findFirst({
         where: {

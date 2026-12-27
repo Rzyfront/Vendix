@@ -16,6 +16,8 @@ export interface ApiResponse<T> {
     page?: number;
     limit?: number;
     totalPages?: number;
+    /** Movimientos: cuántos hay de cada tipo con los filtros aplicados. */
+    by_type?: Record<string, number>;
     pagination?: {
       total: number;
       page: number;
@@ -321,7 +323,17 @@ export class OrgInventoryService {
   }
 
   // ─── Movements ──────────────────────────────────────────────────────────
-  getMovements(query?: { store_id?: number | string; product_id?: number | string }): Observable<ApiResponse<OrgMovementRow[]>> {
+  getMovements(query?: {
+    store_id?: number | string;
+    product_id?: number | string;
+    /** Uno o varios tipos separados por coma. */
+    movement_type?: string;
+    start_date?: string;
+    end_date?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+  }): Observable<ApiResponse<OrgMovementRow[]>> {
     return this.http.get<ApiResponse<OrgMovementRow[]>>(
       `${this.apiUrl}/organization/inventory/movements`,
       { params: this.toParams(query) },

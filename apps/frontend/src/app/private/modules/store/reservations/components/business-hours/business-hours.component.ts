@@ -15,7 +15,7 @@ import { StoreSettingsService } from '../../../settings/general/services/store-s
 
 /**
  * Agenda → Configuración → Horario de la tienda. It is the store's ONE
- * schedule (`settings.pos.business_hours`): the same one Ajustes → Venta edits
+ * schedule (`settings.pos.business_hours`): the same one Configuración → Negocio → Horarios edits
  * and the one bookings, the agenda, "open now" and every provider that works
  * the store hours read. Edited with the shared weekly editor.
  */
@@ -31,7 +31,7 @@ export class BusinessHoursComponent {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
 
-  /** Ajustes → Venta, where the same schedule (and the POS rules) live. */
+  /** Configuración → Negocio → Horarios, where the same schedule (and the POS rules) live. */
   readonly salesSettingsRoute = '/admin/settings/general/venta';
 
   readonly loading = signal(true);
@@ -93,7 +93,7 @@ export class BusinessHoursComponent {
         next: (rows) => {
           this.setSaved(Array.isArray(rows) && rows.length ? weekFromStoreRows(rows) : week);
           this.justSaved.set(true);
-          this.toast.success('Horario guardado. Ya aplica a reservas, agenda y Ajustes → Venta.');
+          this.toast.success('Horario guardado. Ya aplica a reservas, agenda y Configuración → Negocio → Horarios.');
           // The agenda grids and the POS read the schedule from the store
           // settings: refresh them so they use the new hours right away.
           this.storeSettings.getSettings({ forceRefresh: true }).subscribe({ error: () => undefined });

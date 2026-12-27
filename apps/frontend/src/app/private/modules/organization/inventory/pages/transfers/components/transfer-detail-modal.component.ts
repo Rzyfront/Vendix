@@ -1,5 +1,4 @@
 import { Component, computed, effect, input, output, signal } from '@angular/core';
-import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
 import {
@@ -25,6 +24,7 @@ import {
   TransferFlowView,
   isAdvancedTransfer,
 } from '../../../../../store/inventory/transfers/advanced/transfer-advanced';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 const STATUS_LABELS: Record<
   Exclude<OrgTransferStatus, 'draft' | 'completed'>,
@@ -69,7 +69,7 @@ const STATUS_ICONS: Record<
   selector: 'app-org-transfer-detail-modal',
   standalone: true,
   imports: [
-    DatePipe,
+    PanelDatePipe,
     FormsModule,
     ModalComponent,
     ButtonComponent,
@@ -165,7 +165,7 @@ const STATUS_ICONS: Record<
               <div class="w-2 h-2 rounded-full bg-primary"></div>
               <span class="text-text-secondary w-28">Creada</span>
               <span class="text-text-primary font-medium">
-                {{ t.created_at | date: 'short' }}
+                {{ t.created_at | panelDate: 'short' }}
               </span>
             </div>
             @if (t.approved_at) {
@@ -173,7 +173,7 @@ const STATUS_ICONS: Record<
                 <div class="w-2 h-2 rounded-full bg-blue-500"></div>
                 <span class="text-text-secondary w-28">Aprobada</span>
                 <span class="text-text-primary font-medium">
-                  {{ t.approved_at | date: 'short' }}
+                  {{ t.approved_at | panelDate: 'short' }}
                 </span>
               </div>
             }
@@ -182,7 +182,7 @@ const STATUS_ICONS: Record<
                 <div class="w-2 h-2 rounded-full bg-amber-500"></div>
                 <span class="text-text-secondary w-28">Despachada</span>
                 <span class="text-text-primary font-medium">
-                  {{ t.dispatched_at | date: 'short' }}
+                  {{ t.dispatched_at | panelDate: 'short' }}
                 </span>
               </div>
             }
@@ -191,7 +191,7 @@ const STATUS_ICONS: Record<
                 <div class="w-2 h-2 rounded-full bg-emerald-500"></div>
                 <span class="text-text-secondary w-28">Recibida</span>
                 <span class="text-text-primary font-medium">
-                  {{ t.completed_date | date: 'short' }}
+                  {{ t.completed_date | panelDate: 'short' }}
                 </span>
               </div>
             }
@@ -200,7 +200,7 @@ const STATUS_ICONS: Record<
                 <div class="w-2 h-2 rounded-full bg-red-500"></div>
                 <span class="text-text-secondary w-28">Cancelada</span>
                 <span class="text-text-primary font-medium">
-                  {{ t.cancelled_at | date: 'short' }}
+                  {{ t.cancelled_at | panelDate: 'short' }}
                 </span>
               </div>
             }
@@ -209,7 +209,7 @@ const STATUS_ICONS: Record<
                 <div class="w-2 h-2 rounded-full bg-amber-300"></div>
                 <span class="text-text-secondary w-28">Esperada</span>
                 <span class="text-text-primary font-medium">
-                  {{ t.expected_date | date: 'shortDate' }}
+                  {{ t.expected_date | panelDate: 'shortDate' }}
                 </span>
               </div>
             }

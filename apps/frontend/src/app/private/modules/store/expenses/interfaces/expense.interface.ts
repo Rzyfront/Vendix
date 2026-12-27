@@ -16,7 +16,8 @@ export interface Expense {
     | 'paid'
     | 'cancelled'
     | 'refunded';
-  receipt_url?: string;
+  /** Llave del archivo guardado, NO un enlace: se abre con `getReceipt`. */
+  receipt_url?: string | null;
   notes?: string;
   created_by_user_id?: number;
   approved_by_user_id?: number;
@@ -24,6 +25,9 @@ export interface Expense {
   refunded_at?: Date;
   refunded_by_user_id?: number;
   refund_reason?: string;
+  /** De dónde salió el dinero (QUI-1423); vacío en los pagados antes. */
+  payment_source?: ExpensePaymentSource | null;
+  bank_account?: { id: number; name: string; bank_name?: string | null } | null;
   created_at: Date;
   updated_at: Date;
 
@@ -45,6 +49,58 @@ export interface Expense {
     first_name?: string;
     last_name?: string;
   };
+}
+
+export type ExpensePaymentSource = 'cash' | 'bank' | 'other';
+
+/** Cuerpo de `POST store/expenses/:id/pay`. */
+export interface PayExpenseDto {
+  payment_source: ExpensePaymentSource;
+  cash_session_id?: number;
+  bank_account_id?: number;
+}
+
+/** `GET store/expenses/payment-sources`. */
+export interface ExpensePaymentSources {
+  cash: {
+    /** La tienda usa cajas: el pago queda como salida en una abierta. */
+    register_enabled: boolean;
+    /** Las que la persona puede usar; la suya va primero. */
+    sessions: {
+      id: number;
+      name: string;
+      opened_by_name: string;
+      is_own: boolean;
+    }[];
+  };
+  bank_accounts: {
+    id: number;
+    name: string;
+    bank_name: string | null;
+    last4: string | null;
+  }[];
+}
+
+export type ExpenseReceiptKind = 'image' | 'pdf' | 'other';
+
+/** `GET store/expenses/:id/receipt`: enlaces privados que vencen en minutos. */
+export interface ExpenseReceipt {
+  kind: ExpenseReceiptKind;
+  name: string;
+  content_type: string | null;
+  size_bytes: number | null;
+  url: string;
+  download_url: string | null;
+  /** Enlace a otro sitio guardado como comprobante: solo se puede abrir. */
+  external: boolean;
+  expires_at: string | null;
+}
+
+/** Una página del comprobante en PDF, como imagen. */
+export interface ExpenseReceiptPage {
+  page: number;
+  page_count: number;
+  image: string;
 }
 
 export interface ExpenseCategory {

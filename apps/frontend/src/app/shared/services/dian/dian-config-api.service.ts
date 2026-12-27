@@ -177,6 +177,19 @@ export interface DianNumberingRange {
    * Esta bandera es la única señal que existe para distinguirlas.
    */
   is_habilitation_numbering: boolean;
+  /**
+   * Tipo de documento con el que queda guardada al sincronizar. Lo decide el
+   * backend. `null` cuando no se puede sincronizar desde esta configuración; el
+   * motivo viene en `blocked_reason`.
+   */
+  document_type?: string | null;
+  blocked_reason?: string | null;
+  /** El prefijo ya está registrado con el mismo NIT en otra cuenta. */
+  registered_elsewhere?: {
+    ranges: Array<{ document_type: string; from: number; to: number }>;
+    /** Los números se cruzan: el backend rechazará registrarla aquí. */
+    blocks_sync: boolean;
+  } | null;
 }
 
 /** Resolución guardada que la DIAN no reporta. Nunca se borra: se señala. */
@@ -282,6 +295,14 @@ export interface DianNumberingRangeApplyReport {
   results: DianNumberingRangeApplyResult[];
 }
 
+/** QUI-1431 · Respuesta de `{rail}/resolutions/note-prefix`. */
+export interface NotePrefixCheck {
+  /** Otra cuenta con el mismo NIT ya usa el prefijo en ese tipo de nota. */
+  used_elsewhere: boolean;
+  /** Prefijo libre para proponer en su lugar. */
+  suggested_prefix: string | null;
+}
+
 /** Tope que acepta el backend en una sola petición. */
 export const DIAN_NUMBERING_RANGE_APPLY_MAX = 50;
 
@@ -334,6 +355,17 @@ export class DianConfigApiService {
   getResolutionsInUse(): Observable<ApiResponse<ResolutionsInUseResponse>> {
     return this.http.get<ApiResponse<ResolutionsInUseResponse>>(
       this.getApiUrl('resolutions/in-use'),
+    );
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el mismo NIT ya usa ese prefijo de notas? */
+  checkNotePrefix(
+    documentType: string,
+    prefix: string,
+  ): Observable<ApiResponse<NotePrefixCheck>> {
+    return this.http.get<ApiResponse<NotePrefixCheck>>(
+      this.getApiUrl('resolutions/note-prefix'),
+      { params: { document_type: documentType, prefix } },
     );
   }
 

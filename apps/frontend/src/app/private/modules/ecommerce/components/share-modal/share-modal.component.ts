@@ -4,11 +4,13 @@ import { CurrencyPipe } from '../../../../../shared/pipes/currency';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { WhatsappLogoComponent } from '../whatsapp-logo/whatsapp-logo.component';
 import { EcommerceProduct } from '../../services/catalog.service';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 @Component({
   selector: 'app-share-modal',
   standalone: true,
-  imports: [CurrencyPipe, IconComponent, WhatsappLogoComponent],
+  imports: [AppImageDirective, CurrencyPipe, IconComponent, WhatsappLogoComponent],
   template: `
     @if (isOpen() && product()) {
       <div class="modal-backdrop" (click)="close()">
@@ -24,7 +26,7 @@ import { EcommerceProduct } from '../../services/catalog.service';
           <!-- Product preview -->
           <div class="product-preview">
             @if (product()?.image_url) {
-              <img [src]="product()?.image_url" [alt]="product()?.name" />
+              <img [appImage]="product()?.image_url" [imageSizes]="product()?.image_url_sizes" [display]="thumbDisplay" [alt]="product()?.name" />
             } @else {
               <div class="no-image">
                 <app-icon name="image" [size]="24"></app-icon>
@@ -266,6 +268,7 @@ import { EcommerceProduct } from '../../services/catalog.service';
   ],
 })
 export class ShareModalComponent {
+  protected readonly thumbDisplay = IMAGE_DISPLAY.thumb;
   readonly isOpen = model<boolean>(false);
   readonly product = input<EcommerceProduct | null>(null);
   readonly closed = output<void>();

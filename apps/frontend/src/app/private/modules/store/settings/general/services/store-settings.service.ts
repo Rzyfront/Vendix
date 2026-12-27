@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, of, throwError } from 'rxjs';
 import { map, catchError, tap, finalize, shareReplay } from 'rxjs/operators';
+import { uploadCompressed } from '../../../../../../shared/utils/compress-image';
 import { environment } from '../../../../../../../environments/environment';
 import { Store } from '@ngrx/store';
 import {
@@ -38,6 +39,8 @@ export interface StoreFiscalDataRequestOptions {
 
 export interface StoreSettingsRequestOptions {
   forceRefresh?: boolean;
+  /** `false`: a failed read is an error, never the cached copy. For reads that are saved back. */
+  allowStale?: boolean;
 }
 
 @Injectable({
@@ -69,7 +72,7 @@ export class StoreSettingsService {
       return this.settings_request$;
     }
 
-    const request$ = this.http
+    const fresh$ = this.http
       .get<ApiResponse<StoreSettings>>(`${this.api_base_url}/settings`)
       .pipe(
         map((response) => response || { success: true, data: null }),
@@ -77,14 +80,21 @@ export class StoreSettingsService {
           this.cacheSettingsResponse(response);
           this.publishStoreSettings(response);
         }),
-        catchError((error) => this.handleSettingsReadError(error)),
-        finalize(() => {
-          if (this.settings_request$ === request$) {
-            this.settings_request$ = undefined;
-          }
-        }),
-        shareReplay({ bufferSize: 1, refCount: false }),
       );
+    // Not shared: who accepts the cached copy must not get this error.
+    if (options.allowStale === false) {
+      return fresh$.pipe(catchError(this.handleError));
+    }
+
+    const request$ = fresh$.pipe(
+      catchError((error) => this.handleSettingsReadError(error)),
+      finalize(() => {
+        if (this.settings_request$ === request$) {
+          this.settings_request$ = undefined;
+        }
+      }),
+      shareReplay({ bufferSize: 1, refCount: false }),
+    );
 
     this.settings_request$ = request$;
     return request$;
@@ -183,25 +193,29 @@ export class StoreSettingsService {
     thumbKey?: string;
     thumbUrl?: string;
   }> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('entityType', 'store_logos');
+    return uploadCompressed(file, 'logo', (light) => {
+      const formData = new FormData();
+      formData.append('file', light);
+      formData.append('entityType', 'store_logos');
 
-    return this.http.post<any>(`${environment.apiUrl}/upload`, formData).pipe(
-      map((response) => response.data ?? response),
-      catchError(this.handleError),
-    );
+      return this.http.post<any>(`${environment.apiUrl}/upload`, formData).pipe(
+        map((response) => response.data ?? response),
+        catchError(this.handleError),
+      );
+    });
   }
 
   uploadStoreFavicon(file: File): Observable<{ key: string; url: string }> {
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('entityType', 'store_favicons');
+    return uploadCompressed(file, 'logo', (light) => {
+      const formData = new FormData();
+      formData.append('file', light);
+      formData.append('entityType', 'store_favicons');
 
-    return this.http.post<any>(`${environment.apiUrl}/upload`, formData).pipe(
-      map((response) => response.data ?? response),
-      catchError(this.handleError),
-    );
+      return this.http.post<any>(`${environment.apiUrl}/upload`, formData).pipe(
+        map((response) => response.data ?? response),
+        catchError(this.handleError),
+      );
+    });
   }
 
   /**

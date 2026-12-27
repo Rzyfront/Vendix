@@ -51,4 +51,15 @@ describe('Superadmin StoresService · settings merge keeps the notice settings',
       branding: { name: 'A' },
     });
   });
+
+  it('QUI-1392: el orden del panel guardado se conserva y el que llega se ignora', () => {
+    const received = { STORE_ADMIN: { modules: ['inventado'], submodules: {} } };
+    const panel_order = { STORE_ADMIN: { modules: ['products'], submodules: {} } };
+    expect(merge({ panel_order }, { email: 'a@b.co' }, { panel_order: received })).toEqual({
+      panel_order,
+      email: 'a@b.co',
+    });
+    expect(merge({}, { email: 'a@b.co' }, { panel_order: received })).toEqual({ email: 'a@b.co' });
+    expect(merge(null, { email: 'a@b.co' }, { panel_order: received })).toEqual({ email: 'a@b.co' });
+  });
 });

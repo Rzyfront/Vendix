@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as factories from '../../../../ai-engine/tools';
 import { AIToolRegistry } from '../../../../ai-engine/tools/ai-tool-registry';
+import { createFiscalImportVexTools } from '../../../../ai-engine/tools/domains/fiscal-import-vex.tools';
 import { createWriteBatchTools } from '../../../../ai-engine/tools/domains/write-batch.tools';
 import { buildToolManifest, localToolScores } from '../../../../ai-engine/tools/tool-catalog';
 import { agentToolCore } from '../../../../ai-engine/tools/tool-router.service';
@@ -90,6 +91,19 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     expect(world().discover(message)).toContain('import_start');
   });
 
+  it('sin store:imports:use nadie recibe import_start ni una descripción que se lo ordene', () => {
+    const { registry } = world();
+    registry.registerMany(createFiscalImportVexTools({} as any));
+    const permissions = [...new Set(registry.getAll().flatMap((t) => t.requiredPermissions ?? []))].filter((p) => p !== 'store:imports:use');
+    const offered = registry.getAgentDefinitions(permissions, {});
+    expect(offered.map((d) => d.function.name)).toEqual(expect.arrayContaining(['bulk_products', 'prepare_fiscal_import']));
+    expect(offered.map((d) => d.function.name)).not.toContain('import_start');
+    for (const { function: tool } of offered) {
+      // Only conditional: «si tienes import_start, úsalo».
+      expect(`${tool.name}: ${tool.description.replace(/si tienes import_start/g, '')}`).not.toContain('import_start');
+    }
+  });
+
   it.each([['300 filas pegadas', PASTED_COUNT], ['un archivo', 'ajusta el inventario con el archivo que te mando']])(
     'un conteo con %s: import_start ya está en la mano, aunque el buscador solo vea ajustes de stock',
     (_, message) => {
@@ -141,7 +155,7 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
   it('la edición suelta de existencias sigue igual: su lote y sus pasos llegan completos', () => {
     const steps = world().load('ajustar-inventario-conteo', 'steps');
     expect(complete(steps)).toEqual({ steps: 0, lines: 0 });
-    expect(steps.section.steps.map((s) => s.tool)).toEqual(['find_product', 'get_stock_levels', 'propose_write_batch']);
+    expect(steps.section.steps.map((s) => s.tool)).toEqual(['find_products', 'get_stock_levels', 'propose_write_batch']);
     expect(steps.section.body.split('\n')[0]).toMatch(/`import_start` si lo tienes, no este lote/);
   });
 

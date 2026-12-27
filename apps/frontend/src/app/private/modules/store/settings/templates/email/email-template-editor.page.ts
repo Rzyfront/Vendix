@@ -92,6 +92,7 @@ import {
   writeEmailDraft,
   type EmailTemplateDraft,
 } from './email-template-draft';
+import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 
 type EditView = 'design' | 'code';
 
@@ -961,7 +962,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     const date = new Date(draft.saved_at);
     return Number.isNaN(date.getTime())
       ? 'sin fecha'
-      : date.toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      : date.toLocaleString('es-CO', panelHour({ day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }));
   }
 
   /** «Recuperar borrador»: the draft goes back to the editor as unsaved changes. */
@@ -1286,5 +1287,5 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
 
 /** `10:32 a. m.` of today's draft. */
 function formatDraftTime(date: Date): string {
-  return date.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
+  return date.toLocaleTimeString('es-CO', panelHour({ hour: '2-digit', minute: '2-digit' }));
 }

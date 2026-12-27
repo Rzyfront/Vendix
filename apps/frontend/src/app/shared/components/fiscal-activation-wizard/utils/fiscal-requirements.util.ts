@@ -225,19 +225,19 @@ export const FISCAL_RESTRICTION_MAP: Record<string, FiscalRestriction> = {
   FISCAL_RESOLUTION_MISSING: {
     label: 'Falta la resolución de numeración',
     reason:
-      'Este documento se numera contra una Autorización de Numeración de la DIAN y no hay ninguna vigente. Solicítala en MUISCA y regístrala en Resoluciones.',
+      'Este documento se numera contra una Autorización de Numeración de la DIAN y no hay ninguna vigente. Solicítala en MUISCA y regístrala en Facturación → Impuestos y numeración (en la organización, Resoluciones).',
     area: 'invoicing',
     severity: 'required',
-    action: { label: 'Ir a Resoluciones', navigate: '/admin/invoicing/resolutions' },
+    action: { label: 'Ir a las numeraciones', navigate: '/admin/invoicing/resolutions' },
   },
   // Precondicion: la numeracion autorizada esta agotada. CTA: registrar el
   // rango nuevo.
   FISCAL_RESOLUTION_EXHAUSTED: {
     label: 'Numeración autorizada agotada',
     reason:
-      'Se acabaron los consecutivos del rango que autorizó la DIAN. Solicita un rango nuevo en MUISCA y regístralo en Resoluciones: numerar fuera del rango hace que la DIAN rechace el documento.',
+      'Se acabaron los consecutivos del rango que autorizó la DIAN. Solicita un rango nuevo en MUISCA y regístralo en Facturación → Impuestos y numeración (en la organización, Resoluciones): numerar fuera del rango hace que la DIAN rechace el documento.',
     area: 'invoicing',
-    action: { label: 'Ir a Resoluciones', navigate: '/admin/invoicing/resolutions' },
+    action: { label: 'Ir a las numeraciones', navigate: '/admin/invoicing/resolutions' },
   },
   // Precondicion: tipo de documento no implementado en software propio DIAN.
   // CTA: usar otro tipo o contactar soporte.

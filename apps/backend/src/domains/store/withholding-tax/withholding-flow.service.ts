@@ -3,13 +3,23 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import {
+  localDateString,
   localYear,
   resolveStoreTimezoneOrDefault,
 } from '@common/utils/store-timezone.util';
+import { startRead } from '@common/utils/start-read.util';
+import { civilDateForYear } from '@common/services/official-fiscal-resolver';
 import { WithholdingResolverService } from './withholding-resolver.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
-import { deriveCounterpartyType } from './withholding-classification.util';
-import type { TenantFiscalProfile } from './withholding-resolver.service';
+import {
+  deriveCounterpartyType,
+  isSimpleRegime,
+} from './withholding-classification.util';
+import type {
+  OperationFallback,
+  TenantFiscalProfile,
+  WithholdingSharedReads,
+} from './withholding-resolver.service';
 import {
   WithholdingLine,
   WithholdingRoleValue,
@@ -44,7 +54,22 @@ export interface WithholdingDbClient {
   uvt_values: { findMany: (args: any) => any };
   official_uvt_values: { findFirst: (args: any) => any };
   withholding_concepts: { findMany: (args: any) => any };
+  official_fiscal_versions: { findMany: (args: any) => any };
   withholding_calculations: { createMany: (args: any) => any };
+}
+
+/** Lo que comparten los grupos (bienes y servicios) de UNA venta. */
+interface SufferedSharedReads extends WithholdingSharedReads {
+  customer?: Promise<{
+    is_withholding_agent: boolean;
+    tax_regime: string | null;
+    person_type: string | null;
+  } | null>;
+  context?: Promise<{
+    year: number;
+    on_date: string;
+    tenant: TenantFiscalProfile;
+  }>;
 }
 
 /**
@@ -57,6 +82,16 @@ export interface WithholdingResolution {
   lines: WithholdingLine[];
   uvt_value_used: number;
   counterparty_type: string | null;
+  /**
+   * Solo con `with_review`: honorarios o arriendos activos que también servían
+   * para los servicios de esta compra y no se aplicaron.
+   */
+  review_concepts?: string[];
+  /**
+   * Solo con `with_review`: la mercancía va sin retefuente porque la organización
+   * tiene otros conceptos, pero ninguno de «Compras» para este proveedor.
+   */
+  missing_purchase_concept?: boolean;
 }
 
 /**
@@ -95,6 +130,11 @@ export interface PersistWithholdingContext {
   year?: number;
   lines: WithholdingLine[];
   /**
+   * La nota de ajuste devuelve lo retenido: las filas van en negativo, así la
+   * declaración y el certificado del proveedor suman solo lo que quedó vigente.
+   */
+  reversal?: boolean;
+  /**
    * Cliente de la transacción en curso. Pasarlo cuando el llamador ya está dentro
    * de un `$transaction`: las filas deben nacer y morir con la operación que las
    * originó. Sin él la escritura queda fuera de la transacción y un rollback
@@ -102,6 +142,9 @@ export interface PersistWithholdingContext {
    */
   client?: WithholdingDbClient;
 }
+
+const roundMoney = (value: number): number =>
+  Math.round((value + Number.EPSILON) * 100) / 100;
 
 /**
  * Una línea/renglón de la venta, tal como cada llamador la tiene a mano: apenas
@@ -121,6 +164,91 @@ export interface SufferedOperationItem {
   base: number;
   /** IVA atribuible a esta línea (reteIVA del grupo se calcula sobre esto). */
   ivaAmount?: number;
+}
+
+/** Concepto que la vista previa de la compra revisa para avisar. */
+interface ReviewableConcept {
+  id: number;
+  name: string;
+  applies_to: string;
+}
+
+/** Parte de una compra que se retiene como una sola operación. */
+export interface PracticedOperation {
+  appliesTo: 'purchase' | 'service';
+  base: number;
+  ivaAmount: number;
+  fallback: OperationFallback;
+}
+
+const ANY_OPERATION = [['purchase', 'service', 'rent', 'fees', 'other']];
+
+/**
+ * QUI-1208 — separa una compra en bienes y servicios, con la misma regla que la
+ * venta (solo `service` es servicio). Sin esto competían todos los conceptos y
+ * la mercancía podía salir con la tarifa de arriendo u honorarios.
+ *
+ * Las líneas dan la proporción y los grupos suman exactamente `base` e
+ * `ivaAmount`, que ya traen el descuento general.
+ *
+ * ReteIVA y reteICA suelen ser un solo concepto para todo: si no hay uno de la
+ * operación, siguen con el que exista. La retefuente depende de la compra:
+ * - Servicio: un honorario o un arriendo también es una línea `service`, así que
+ *   sin concepto de «Servicios» usa el de honorarios o arriendo, y si no «Otros».
+ * - Mercancía: solo «Compras»; nunca la tarifa de un servicio.
+ * - Ninguna línea de bienes dice qué se compró (escrita a mano): el que exista.
+ */
+export function splitPracticedOperations(params: {
+  base: number;
+  ivaAmount?: number;
+  items: SufferedOperationItem[];
+}): PracticedOperation[] {
+  const base = Number(params.base) || 0;
+  const ivaAmount = Number(params.ivaAmount) || 0;
+  const { items } = params;
+  const isService = (item: SufferedOperationItem) =>
+    item.product_type === 'service';
+  const share = (value: (item: SufferedOperationItem) => number): number => {
+    const sum = (rows: SufferedOperationItem[]) =>
+      rows.reduce((acc, item) => acc + Math.max(value(item) || 0, 0), 0);
+    const total = sum(items);
+    return total > 0 ? sum(items.filter(isService)) / total : 0;
+  };
+
+  const common: OperationFallback = {
+    reteiva: ANY_OPERATION,
+    reteica: ANY_OPERATION,
+  };
+  const service_fallback: OperationFallback = {
+    ...common,
+    retefuente: [['fees', 'rent'], ['other']],
+  };
+  if (items.length > 0 && items.every(isService)) {
+    return [
+      { appliesTo: 'service', base, ivaAmount, fallback: service_fallback },
+    ];
+  }
+
+  const service_base = roundMoney(base * share((i) => Number(i.base)));
+  const service_iva = roundMoney(ivaAmount * share((i) => Number(i.ivaAmount)));
+  const goods: PracticedOperation = {
+    appliesTo: 'purchase',
+    base: roundMoney(base - service_base),
+    ivaAmount: roundMoney(ivaAmount - service_iva),
+    fallback: items.some((item) => item.product_type && !isService(item))
+      ? common
+      : { ...common, retefuente: ANY_OPERATION },
+  };
+  if (service_base <= 0) return [{ ...goods, ivaAmount }];
+  return [
+    goods,
+    {
+      appliesTo: 'service',
+      base: service_base,
+      ivaAmount: service_iva,
+      fallback: service_fallback,
+    },
+  ];
 }
 
 /**
@@ -223,6 +351,18 @@ export class WithholdingFlowService {
     }
   }
 
+  /**
+   * QUI-1208 — la tienda se autorretiene renta en sus ventas. Mismas puertas
+   * del caso `self` de `evaluate`: autorretenedora y fuera del régimen simple.
+   */
+  async selfWithholdsIncomeTax(
+    organization_id: number,
+    store_id?: number | null,
+  ): Promise<boolean> {
+    const tenant = await this.getTenantFiscalProfile(organization_id, store_id);
+    return tenant.is_self_withholder === true && !isSimpleRegime(tenant.tax_regime);
+  }
+
   /** True when the fiscal_data carries at least one withholding role flag. */
   private hasWithholdingFlags(fiscal: Record<string, unknown>): boolean {
     return (
@@ -286,16 +426,30 @@ export class WithholdingFlowService {
   }
 
   /**
-   * Año en curso en la zona horaria de la tienda, para los llamadores que no
-   * pasan `year` (cobros). El reloj del servidor está en UTC: el 31 de diciembre
+   * Hoy en la zona horaria de la tienda, para los llamadores que no pasan el
+   * año ni la fecha del documento (cobros). El reloj del servidor está en UTC: el 31 de diciembre
    * desde las 7 p. m. de Colombia ya usaría la UVT del año siguiente. Sin tienda
    * o si la lectura falla, usa la hora de Colombia.
    */
+  private async currentCivilDate(
+    store_id?: number | null,
+    client?: WithholdingDbClient,
+  ): Promise<string> {
+    return localDateString(new Date(), await this.timezone(store_id, client));
+  }
+
   private async currentCivilYear(
     store_id?: number | null,
     client?: WithholdingDbClient,
   ): Promise<number> {
-    const timezone = await resolveStoreTimezoneOrDefault(
+    return localYear(new Date(), await this.timezone(store_id, client));
+  }
+
+  private timezone(
+    store_id?: number | null,
+    client?: WithholdingDbClient,
+  ): Promise<string> {
+    return resolveStoreTimezoneOrDefault(
       (client ?? this.prisma) as StorePrismaService,
       store_id,
       (error) =>
@@ -305,7 +459,46 @@ export class WithholdingFlowService {
           }`,
         ),
     );
-    return localYear(new Date(), timezone);
+  }
+
+  /**
+   * Año (UVT) y fecha civil (versión de la tabla oficial, QUI-1208) del
+   * documento. Los cobros no pasan ninguno: es hoy en la zona de la tienda.
+   */
+  private async documentPeriod(params: {
+    year?: number;
+    on_date?: string;
+    store_id?: number | null;
+    client?: WithholdingDbClient;
+  }): Promise<{ year: number; on_date: string }> {
+    const on_date =
+      params.on_date ??
+      (params.year
+        ? civilDateForYear(params.year)
+        : await this.currentCivilDate(params.store_id, params.client));
+    return { year: params.year ?? Number(on_date.slice(0, 4)), on_date };
+  }
+
+  /**
+   * Fecha del documento y perfil fiscal de la tienda. Sin `client` se leen a la
+   * vez; con un `tx` van en fila, porque comparten su única conexión.
+   */
+  private async documentContext(params: {
+    organization_id: number;
+    store_id?: number | null;
+    year?: number;
+    on_date?: string;
+    client?: WithholdingDbClient;
+  }): Promise<{ year: number; on_date: string; tenant: TenantFiscalProfile }> {
+    const readTenant = () =>
+      this.getTenantFiscalProfile(
+        params.organization_id,
+        params.store_id ?? null,
+        params.client,
+      );
+    const early_tenant = params.client ? undefined : startRead(readTenant);
+    const period = await this.documentPeriod(params);
+    return { ...period, tenant: await (early_tenant ?? readTenant()) };
   }
 
   /** Resolves the UVT for the year, swallowing WHT_UVT_NOT_FOUND → 0. */
@@ -313,8 +506,11 @@ export class WithholdingFlowService {
     organization_id: number,
     year: number,
     client?: WithholdingDbClient,
+    /** La UVT que ya leyó el cálculo de estas mismas líneas. */
+    already_read?: Promise<number>,
   ): Promise<number> {
     try {
+      if (already_read) return await already_read;
       return await this.calculator.getUvtValue(organization_id, year, client);
     } catch {
       // No UVT configured for the year → withholding cannot be computed, but the
@@ -336,8 +532,17 @@ export class WithholdingFlowService {
     supplier_id?: number | null;
     base: number;
     ivaAmount?: number;
-    appliesTo?: string | string[];
+    /**
+     * Líneas de la compra: separan bienes de servicios (ver
+     * {@link splitPracticedOperations}). Solo dan la proporción; el valor
+     * retenido sale de `base` e `ivaAmount`.
+     */
+    items: SufferedOperationItem[];
     year?: number;
+    /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
+    on_date?: string;
+    /** Vista previa: informa qué conceptos conviene revisar. No cambia el valor. */
+    with_review?: boolean;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
@@ -346,6 +551,9 @@ export class WithholdingFlowService {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
+    const early_context = params.client
+      ? undefined
+      : startRead(() => this.documentContext(params));
     // Scoped read; explicit organization_id keeps the query tenant-safe even if
     // the scope context is not fully populated.
     // Sin filtro de `state` a propósito: la retención se calcula sobre la
@@ -364,43 +572,184 @@ export class WithholdingFlowService {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
-    const year =
-      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
-
-    const tenant = await this.getTenantFiscalProfile(
-      params.organization_id,
-      params.store_id ?? null,
-      params.client,
-    );
+    const { year, on_date, tenant } = await (early_context ??
+      this.documentContext(params));
+    const shared: WithholdingSharedReads = {};
 
     const counterparty_type = deriveCounterpartyType(
       supplier.tax_regime,
       supplier.person_type,
     );
 
-    const lines = await this.resolver.resolve({
-      role: 'practiced',
-      organization_id: params.organization_id,
-      base: params.base,
-      ivaAmount: params.ivaAmount,
-      year,
-      appliesTo: params.appliesTo,
-      tenant,
-      supplier: {
-        tax_regime: supplier.tax_regime,
-        person_type: supplier.person_type,
-        is_self_withholder: supplier.is_self_withholder,
-      },
-      client: params.client,
-    });
+    const operations = splitPracticedOperations(params);
+    // Secuencial a propósito: `client` suele ser un `tx` interactivo.
+    const resolveOperations = async (
+      thresholdBase?: number,
+    ): Promise<WithholdingLine[][]> => {
+      const result: WithholdingLine[][] = [];
+      for (const operation of operations) {
+        result.push(
+          await this.resolver.resolve({
+            role: 'practiced',
+            organization_id: params.organization_id,
+            base: operation.base,
+            ivaAmount: operation.ivaAmount,
+            year,
+            on_date,
+            appliesTo: operation.appliesTo,
+            fallback: operation.fallback,
+            thresholdBase,
+            tenant,
+            supplier: {
+              tax_regime: supplier.tax_regime,
+              person_type: supplier.person_type,
+              is_self_withholder: supplier.is_self_withholder,
+            },
+            client: params.client,
+            shared,
+          }),
+        );
+      }
+      return result;
+    };
+
+    let by_operation = await resolveOperations();
+    if (operations.length > 1) {
+      by_operation = this.shareMinimumBase(
+        by_operation,
+        await resolveOperations(Number(params.base) || 0),
+      );
+    }
+
+    const lines: WithholdingLine[] = [];
+    for (const resolved of by_operation) {
+      for (const line of resolved) {
+        // Un mismo concepto (reteIVA) puede cubrir bienes y servicios: una sola
+        // línea, porque el cálculo es único por compra y concepto.
+        const same = lines.find((l) => l.concept_id === line.concept_id);
+        if (same && line.concept_id !== undefined) {
+          same.base = roundMoney(same.base + line.base);
+          // Sobre la base sumada: sumar dos valores redondeados corre un centavo.
+          same.amount = roundMoney(same.base * same.rate);
+        } else {
+          lines.push({ ...line });
+        }
+      }
+    }
 
     const uvt_value_used = await this.safeUvtValue(
       params.organization_id,
       year,
       params.client,
+      shared.uvt,
     );
 
-    return { lines, uvt_value_used, counterparty_type };
+    if (!params.with_review) {
+      return { lines, uvt_value_used, counterparty_type };
+    }
+
+    // Mismas puertas legales de la retefuente practicada (`evaluate`): si no
+    // aplica ninguna, no hay concepto que revisar.
+    const may_withhold =
+      tenant.is_withholding_agent === true &&
+      supplier.is_self_withholder !== true &&
+      counterparty_type !== 'regimen_simple';
+    const usable = may_withhold
+      ? await this.usableRetefuenteConcepts(
+          params.organization_id,
+          counterparty_type,
+        )
+      : [];
+    return {
+      lines,
+      uvt_value_used,
+      counterparty_type,
+      review_concepts: params.items.some((i) => i.product_type === 'service')
+        ? this.unusedServiceConcepts(usable, lines)
+        : [],
+      missing_purchase_concept:
+        usable.length > 0 &&
+        usable.every((c) => c.applies_to !== 'purchase') &&
+        params.items.some(
+          (i) =>
+            i.product_type &&
+            i.product_type !== 'service' &&
+            Number(i.base) > 0,
+        ),
+    };
+  }
+
+  /**
+   * QUI-1208 — base mínima de una compra mixta. Si el mismo concepto cubre los
+   * bienes y los servicios (un único reteIVA o reteICA), la operación es la
+   * compra completa y rige `whole`. Con un concepto para cada parte, cada una se
+   * compara sola y rige `separate`.
+   */
+  private shareMinimumBase(
+    separate: WithholdingLine[][],
+    whole: WithholdingLine[][],
+  ): WithholdingLine[][] {
+    const [first, ...rest] = whole;
+    const shared = new Set(
+      first
+        .filter((line) =>
+          rest.every((lines) =>
+            lines.some((l) => l.concept_id === line.concept_id),
+          ),
+        )
+        .map((line) => line.withholding_type),
+    );
+    return separate.map((lines, index) => [
+      ...lines.filter((l) => !shared.has(l.withholding_type)),
+      ...whole[index].filter((l) => shared.has(l.withholding_type)),
+    ]);
+  }
+
+  /** Conceptos activos de retefuente que sirven para el tipo de proveedor. */
+  private async usableRetefuenteConcepts(
+    organization_id: number,
+    counterparty_type: string,
+  ): Promise<ReviewableConcept[]> {
+    const concepts = await this.prisma.withholding_concepts.findMany({
+      where: {
+        organization_id,
+        is_active: true,
+        withholding_type: 'retefuente',
+      },
+      select: {
+        id: true,
+        name: true,
+        applies_to: true,
+        supplier_type_filter: true,
+      },
+      orderBy: { name: 'asc' },
+    });
+    return concepts.filter(
+      (c) =>
+        c.supplier_type_filter === 'any' ||
+        c.supplier_type_filter === counterparty_type,
+    );
+  }
+
+  /**
+   * QUI-1208 — la compra no dice si un servicio es honorario o arriendo. Rige
+   * «Servicios» y, sin él, uno de los otros dos ({@link splitPracticedOperations}).
+   * Devuelve los nombres de los que quedaron por fuera, para avisar.
+   */
+  private unusedServiceConcepts(
+    concepts: ReviewableConcept[],
+    lines: WithholdingLine[],
+  ): string[] {
+    const usable = concepts.filter((c) =>
+      ['service', 'fees', 'rent'].includes(c.applies_to),
+    );
+    const operations = new Set<string>(usable.map((c) => c.applies_to));
+    if (operations.size < 2) return [];
+    const applied = operations.has('service')
+      ? 'service'
+      : usable.find((c) => lines.some((l) => l.concept_id === c.id))
+          ?.applies_to;
+    return usable.filter((c) => c.applies_to !== applied).map((c) => c.name);
   }
 
   /**
@@ -419,8 +768,12 @@ export class WithholdingFlowService {
     ivaAmount?: number;
     appliesTo?: string | string[];
     year?: number;
+    /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
+    on_date?: string;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
+    /** Lecturas que comparten los grupos de una misma venta. */
+    shared?: SufferedSharedReads;
   }): Promise<WithholdingResolution> {
     if (!params.customer_id) {
       // Anonymous / counter B2C sale → a customer can never withhold us.
@@ -429,27 +782,30 @@ export class WithholdingFlowService {
 
     // `users` getter returns the unscoped base client, so filter explicitly by
     // organization to keep the lookup tenant-safe.
-    const customer = await (params.client ?? this.prisma).users.findFirst({
-      where: { id: params.customer_id, organization_id: params.organization_id },
-      select: {
-        is_withholding_agent: true,
-        tax_regime: true,
-        person_type: true,
-      },
-    });
+    const shared = params.shared ?? {};
+    const readContext = () =>
+      (shared.context ??= startRead(() => this.documentContext(params)));
+    if (!params.client) readContext();
+    shared.customer ??= startRead(() =>
+      (params.client ?? this.prisma).users.findFirst({
+        where: {
+          id: params.customer_id,
+          organization_id: params.organization_id,
+        },
+        select: {
+          is_withholding_agent: true,
+          tax_regime: true,
+          person_type: true,
+        },
+      }),
+    );
+    const customer = await shared.customer;
 
     if (!customer) {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
-    const year =
-      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
-
-    const tenant = await this.getTenantFiscalProfile(
-      params.organization_id,
-      params.store_id ?? null,
-      params.client,
-    );
+    const { year, on_date, tenant } = await readContext();
 
     const counterparty_type = deriveCounterpartyType(
       customer.tax_regime,
@@ -462,6 +818,7 @@ export class WithholdingFlowService {
       base: params.base,
       ivaAmount: params.ivaAmount,
       year,
+      on_date,
       appliesTo: params.appliesTo,
       tenant,
       customer: {
@@ -470,12 +827,14 @@ export class WithholdingFlowService {
         person_type: customer.person_type,
       },
       client: params.client,
+      shared,
     });
 
     const uvt_value_used = await this.safeUvtValue(
       params.organization_id,
       year,
       params.client,
+      shared.uvt,
     );
 
     return { lines, uvt_value_used, counterparty_type };
@@ -507,6 +866,8 @@ export class WithholdingFlowService {
     customer_id?: number | null;
     items: SufferedOperationItem[];
     year?: number;
+    /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
+    on_date?: string;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
@@ -536,7 +897,10 @@ export class WithholdingFlowService {
     }
 
     // Secuencial a propósito: `client` suele ser un `tx` interactivo de
-    // Prisma, que no admite consultas concurrentes sobre la misma conexión.
+    // Prisma, que no admite consultas concurrentes sobre la misma conexión. El
+    // segundo grupo reutiliza lo que leyó el primero (cliente, tienda, fecha,
+    // UVT y conceptos son los mismos), así que no vuelve a consultar.
+    const shared: SufferedSharedReads = {};
     const resolutions: WithholdingResolution[] = [];
     for (const [appliesTo, group] of groups.entries()) {
       resolutions.push(
@@ -548,7 +912,9 @@ export class WithholdingFlowService {
           ivaAmount: group.ivaAmount,
           appliesTo,
           year: params.year,
+          on_date: params.on_date,
           client: params.client,
+          shared,
         }),
       );
     }
@@ -589,6 +955,8 @@ export class WithholdingFlowService {
     base: number;
     appliesTo?: string | string[];
     year?: number;
+    /** Fecha civil ('YYYY-MM-DD') del documento; sin ella se deduce de `year`. */
+    on_date?: string;
     /** Cliente de la transacción en curso; ver {@link WithholdingDbClient}. */
     client?: WithholdingDbClient;
   }): Promise<WithholdingResolution> {
@@ -605,22 +973,25 @@ export class WithholdingFlowService {
       return { lines: [], uvt_value_used: 0, counterparty_type: null };
     }
 
-    const year =
-      params.year ?? (await this.currentCivilYear(params.store_id, params.client));
+    const { year, on_date } = await this.documentPeriod(params);
+    const shared: WithholdingSharedReads = {};
 
     const lines = await this.resolver.resolveSelfWithholding({
       organization_id: params.organization_id,
       base: params.base,
       year,
+      on_date,
       appliesTo: params.appliesTo,
       tenant,
       client: params.client,
+      shared,
     });
 
     const uvt_value_used = await this.safeUvtValue(
       params.organization_id,
       year,
       params.client,
+      shared.uvt,
     );
 
     // `counterparty_type` queda en null a propósito: no hay contraparte cuya
@@ -651,6 +1022,7 @@ export class WithholdingFlowService {
     const year =
       ctx.year ?? (await this.currentCivilYear(ctx.store_id, ctx.client));
 
+    const sign = ctx.reversal ? -1 : 1;
     const rows = persistable.map((line) => ({
       organization_id: ctx.organization_id,
       store_id: ctx.store_id ?? null,
@@ -666,9 +1038,9 @@ export class WithholdingFlowService {
       role: ctx.role,
       counterparty_type: ctx.counterparty_type ?? null,
       withholding_type: line.withholding_type,
-      base_amount: new Prisma.Decimal(line.base),
+      base_amount: new Prisma.Decimal(line.base).times(sign),
       withholding_rate: new Prisma.Decimal(line.rate),
-      withholding_amount: new Prisma.Decimal(line.amount),
+      withholding_amount: new Prisma.Decimal(line.amount).times(sign),
       uvt_value_used: new Prisma.Decimal(ctx.uvt_value_used),
       year,
     }));

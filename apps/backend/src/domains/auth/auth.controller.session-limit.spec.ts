@@ -1,4 +1,5 @@
 import { HttpStatus } from '@nestjs/common';
+import { ROUTE_ARGS_METADATA } from '@nestjs/common/constants';
 import { Request } from 'express';
 import { AuthController } from './auth.controller';
 import { AllExceptionsFilter } from '@common/filters/http-exception.filter';
@@ -176,6 +177,7 @@ describe('AuthController — tope de sesiones (QUI-1093)', () => {
   describe('POST /auth/refresh', () => {
     it.each([
       ['AUTH_SESSION_CLOSED_001', HttpStatus.UNAUTHORIZED],
+      ['AUTH_SESSION_CLOSED_002', HttpStatus.UNAUTHORIZED],
       ['AUTH_SESSION_LIMIT_001', HttpStatus.FORBIDDEN],
       ['AUTH_STORE_INACTIVE_001', ErrorCodes.AUTH_STORE_INACTIVE_001.httpStatus],
     ])('%s sale con su código y status', async (code, status) => {
@@ -208,5 +210,20 @@ describe('AuthController — tope de sesiones (QUI-1093)', () => {
       expect(result.success).toBe(false);
       expect(responseService.error).toHaveBeenCalledTimes(1);
     });
+  });
+
+  // QUI-1394: el nombre del parámetro no coincidía con la ruta, así que cerrar
+  // un dispositivo propio llegaba sin id y siempre fallaba.
+  it('DELETE sessions/:sessionId lee el id de la ruta', () => {
+    const path: string = Reflect.getMetadata(
+      'path',
+      AuthController.prototype.revokeSession,
+    );
+    const args: Record<string, { index: number; data?: unknown }> =
+      Reflect.getMetadata(ROUTE_ARGS_METADATA, AuthController, 'revokeSession');
+    const id = Object.values(args).find((arg) => arg.index === 1);
+
+    expect(path).toBe('sessions/:sessionId');
+    expect(id?.data).toBe('sessionId');
   });
 });
