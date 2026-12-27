@@ -275,7 +275,7 @@ describe('tiquete de despacho · detalle de cada línea (V17)', () => {
   it('58 mm: si cantidades y títulos caben, los anchos configurados no cambian', () => {
     const html = compose(modelOf([LINES.cap], { 4: 1 }), (def) => {
       def.paper = { ...def.paper, format: 'thermal_58', width_mm: 58, is_roll: true };
-      for (const col of def.columns) if (/qty|quantity/.test(col.key)) col.label = 'Und';
+      for (const col of def.columns) if (/qty|quantity/.test(col.key)) col.label = 'Un';
     });
     expect(html).toContain('width: 62%');
     expect(html.match(/width: 15%/g)).toHaveLength(2);

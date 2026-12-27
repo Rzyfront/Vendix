@@ -76,7 +76,7 @@ interface Cell { text: string; style: string }
 function tableAfter(html: string, marker: string): { heads: Cell[]; rows: Cell[][] } {
   const table = html.slice(html.indexOf(marker)).match(/<table class="print-table">([\s\S]*?)<\/table>/)![1];
   const cells = (row: string, tag: string): Cell[] =>
-    [...row.matchAll(new RegExp(`<${tag}([^>]*)>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => ({ style: m[1], text: m[2] }));
+    [...row.matchAll(new RegExp(`<${tag}(?=[ >])([^>]*)>([\\s\\S]*?)</${tag}>`, 'g'))].map((m) => ({ style: m[1], text: m[2] }));
   const [head, body] = table.split('</thead>');
   return { heads: cells(head, 'th'), rows: [...body.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map((m) => cells(m[1], 'td')) };
 }
@@ -148,15 +148,15 @@ describe('columnas del tiquete en rollo (T150)', () => {
   });
 
   it.each([
-    ['pos_sale_ticket', ROLL_80],
-    ['pos_sale_ticket', ROLL_58],
-    ['pos_electronic_invoice', ROLL_58],
-    ['sales_order_invoice', ROLL_80],
-    ['kitchen_ticket', ROLL_80],
-    ['kitchen_ticket', ROLL_58],
-    ['dispatch_ticket', ROLL_80],
-    ['dispatch_ticket', ROLL_58],
-  ])('%s de fábrica en $format', (type, paper) => {
+    ['pos_sale_ticket', 'thermal_80', ROLL_80],
+    ['pos_sale_ticket', 'thermal_58', ROLL_58],
+    ['pos_electronic_invoice', 'thermal_58', ROLL_58],
+    ['sales_order_invoice', 'thermal_80', ROLL_80],
+    ['kitchen_ticket', 'thermal_80', ROLL_80],
+    ['kitchen_ticket', 'thermal_58', ROLL_58],
+    ['dispatch_ticket', 'thermal_80', ROLL_80],
+    ['dispatch_ticket', 'thermal_58', ROLL_58],
+  ])('%s de fábrica en %s', (type, _format, paper) => {
     const template = SYSTEM_PRINT_TEMPLATES.find((t) => String(t.format_type) === type)!.definition as any;
     const table = itemsOf(render({ type, paper, items: [line(26000, { dispatched_qty: 1 })] }));
     const keys = template.columns.filter((c: any) => c.enabled).map((c: any) => c.key);
