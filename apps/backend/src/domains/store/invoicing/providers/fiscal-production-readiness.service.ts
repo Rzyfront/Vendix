@@ -1,10 +1,14 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import {
   buildEstablishmentResolutionMissing,
   resolveEstablishmentFilter,
 } from '../utils/establishment-resolution.util';
 import { establishmentCondition } from '../utils/resolution-selection.util';
-import { currentFiscalEntityId } from '../utils/current-fiscal-entity.util';
+import {
+  currentFiscalEntityId,
+  UNTRANSLATED_ENTITY_WHERE,
+} from '../utils/current-fiscal-entity.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { certificateNitMatches } from '../dian-config/certificates/nit-match.util';
@@ -646,26 +650,43 @@ export class FiscalProductionReadinessService {
   }
 
   async resolveOwnSoftwareConfig(requested: ResolveConfigParams) {
-    const params = await this.withCurrentEntity(requested);
     const requireProduction =
-      params.requireProduction ?? this.isProductionRuntime();
+      requested.requireProduction ?? this.isProductionRuntime();
     const allowedStatuses = requireProduction
       ? (['enabled'] as const)
       : (['testing', 'test_set_passed', 'enabled'] as const);
 
-    const config = await this.prisma
-      .withoutScope()
-      .dian_configurations.findFirst({
+    const findConfig = (
+      entity: Pick<
+        Prisma.dian_configurationsWhereInput,
+        'accounting_entity_id' | 'accounting_entity'
+      >,
+    ) =>
+      this.prisma.withoutScope().dian_configurations.findFirst({
         where: {
-          organization_id: params.organization_id,
-          accounting_entity_id: params.accounting_entity_id,
-          configuration_type: params.configuration_type,
+          organization_id: requested.organization_id,
+          ...entity,
+          configuration_type: requested.configuration_type,
           operation_mode: 'own_software',
           enablement_status: { in: [...allowedStatuses] },
           ...(requireProduction && { environment: 'production' }),
         },
         orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
       });
+
+    // Casi siempre la entidad pedida es la vigente: se comprueba en la misma
+    // lectura. Solo si no sale nada se busca la entidad actual (QUI-1451).
+    let params = requested;
+    let config = await findConfig({
+      accounting_entity_id: requested.accounting_entity_id,
+      accounting_entity: UNTRANSLATED_ENTITY_WHERE,
+    });
+    if (!config) {
+      params = await this.withCurrentEntity(requested);
+      config = await findConfig({
+        accounting_entity_id: params.accounting_entity_id,
+      });
+    }
 
     if (!config) {
       throw new VendixHttpException(

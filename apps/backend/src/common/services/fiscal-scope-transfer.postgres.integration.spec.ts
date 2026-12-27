@@ -6,6 +6,7 @@ import {
   assertDisposableDatabase,
   describeDestructiveE2E,
 } from '../../testing/destructive-e2e.guard';
+import { FiscalProductionReadinessService } from '../../domains/store/invoicing/providers/fiscal-production-readiness.service';
 import { InvoiceNumberGenerator } from '../../domains/store/invoicing/utils/invoice-number-generator';
 import { FiscalScopeMigrationService } from './fiscal-scope-migration.service';
 import { FiscalScopeScheduleService } from './fiscal-scope-schedule.service';
@@ -265,6 +266,23 @@ describeDestructiveE2E(
         (await db.dian_configurations.findUniqueOrThrow({ where: { id: north.config.id } }))
           .enablement_status,
       ).toBe('enabled');
+
+      // Un documento anterior se envía con la configuración de la organización,
+      // aunque la de su tienda siga habilitada.
+      const readiness = new FiscalProductionReadinessService(
+        { withoutScope: () => db } as any,
+        {} as any,
+      );
+      for (const accounting_entity_id of [north.entity.id, entity.id]) {
+        const config = await readiness.resolveOwnSoftwareConfig({
+          organization_id: org.id,
+          store_id: north.store.id,
+          accounting_entity_id,
+          configuration_type: 'invoicing',
+          requireProduction: false,
+        });
+        expect(config.id).toBe(configs[0].id);
+      }
 
       // Primero el número liberado, luego el siguiente; cada tienda con lo suyo.
       expect((await nextNumber(org.id, north, entity.id)).invoice_number).toBe('NOR20');

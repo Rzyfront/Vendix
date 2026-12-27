@@ -1,4 +1,19 @@
+import type { Prisma } from '@prisma/client';
+
 import { sameIssuerEntityIds } from './same-issuer-numbering.util';
+
+/**
+ * Entidades que `currentFiscalEntityId` nunca traduce: las que no son de una
+ * tienda, o las de una organización que no factura con un solo NIT. Como filtro,
+ * evita leer aparte el modo de la organización.
+ */
+export const UNTRANSLATED_ENTITY_WHERE = {
+  NOT: {
+    store_id: { not: null },
+    fiscal_scope: 'STORE',
+    organization: { fiscal_scope: 'ORGANIZATION' },
+  },
+} satisfies Prisma.accounting_entitiesWhereInput;
 
 /** ¿La organización factura hoy con un solo NIT? Lectura fresca, sin caché. */
 export async function isOrganizationFiscalMode(

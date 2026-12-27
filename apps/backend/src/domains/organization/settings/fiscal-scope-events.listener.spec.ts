@@ -110,4 +110,20 @@ describe('FiscalScopeEventsListener — correo según el flujo de las tiendas', 
     expect(body).toContain('Hay 2 asientos por contabilizar.');
     expect(email.sendEmail).toHaveBeenCalledTimes(1);
   });
+
+  it('cambio programado con el correo apagado en todas las tiendas: solo campana', async () => {
+    const { listener, notifications, email, flowPolicy } = setup([
+      { id: 10, email_enabled: false },
+      { id: 11, email_enabled: false },
+    ]);
+    await listener.handleScheduleNotice({
+      kind: 'scheduled',
+      organization_id: 5,
+      scheduled_for: '2027-02-01',
+      pending: [],
+    });
+    expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(10, 'fiscal_scope_changed');
+    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(2);
+    expect(email.sendEmail).not.toHaveBeenCalled();
+  });
 });

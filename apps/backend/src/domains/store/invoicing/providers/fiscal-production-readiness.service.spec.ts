@@ -113,6 +113,30 @@ describe('FiscalProductionReadinessService', () => {
     });
   });
 
+  // QUI-1451 + QUI-1396: el modo de la organización se comprueba en la misma lectura.
+  it('si la entidad pedida es la vigente, no lee aparte el modo de la organización', async () => {
+    const { service, client } = createService(readyConfig());
+    const organizations = { findUnique: jest.fn() };
+    Object.assign(client, { organizations });
+
+    await service.resolveOwnSoftwareConfig({
+      organization_id: 1,
+      store_id: 2,
+      accounting_entity_id: 77,
+      configuration_type: 'invoicing',
+      requireProduction: false,
+    });
+
+    expect(organizations.findUnique).not.toHaveBeenCalled();
+    expect(client.dian_configurations.findFirst).toHaveBeenCalledTimes(1);
+    expect(client.dian_configurations.findFirst.mock.calls[0][0].where).toMatchObject({
+      accounting_entity_id: 77,
+      accounting_entity: {
+        NOT: { fiscal_scope: 'STORE', organization: { fiscal_scope: 'ORGANIZATION' } },
+      },
+    });
+  });
+
   it('una fila con habilitación heredada pasa el gate de producción y la prueba del set', async () => {
     process.env.NODE_ENV = 'production';
     process.env.DIAN_ENCRYPTION_KEY = 'test-key';

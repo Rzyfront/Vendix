@@ -5,8 +5,8 @@ import {
 } from '@prisma/client';
 
 import {
-  pickIdentityNit,
   readOwnerIdentityNit,
+  resolveIdentityNitWithDv,
   tryResolveTenantFiscalIdentity,
 } from '../helpers/fiscal-identity.helper';
 import {
@@ -289,8 +289,10 @@ export async function planFiscalScopeTransfer(
     ].find(Boolean);
     const nit = normalizeIssuerNit(
       by_priority?.nit ||
-        pickIdentityNit(fiscalDataOf(store.store_settings?.settings)) ||
-        store.tax_id ||
+        resolveIdentityNitWithDv(
+          fiscalDataOf(store.store_settings?.settings),
+          store,
+        ).nit ||
         own_configs[0]?.nit,
     );
     issuers.push({
