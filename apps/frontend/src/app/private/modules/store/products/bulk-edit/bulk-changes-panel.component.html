@@ -79,7 +79,7 @@
       class="w-full"
       type="search"
       size="sm"
-      placeholder="Buscar configuración: estado, precio, disponibilidad..."
+      placeholder="Buscar opción: cocina, impuestos, precio..."
       [formControl]="queryControl"
     />
 
@@ -117,8 +117,9 @@
           <app-bulk-edit-field-control
             [field]="field"
             [form]="form()"
-            [active]="isActive(field.key)"
+            [active]="isActive(field.key) && !field.lockedReason"
             [dynamicOptions]="dynamicOptionsFor(field)"
+            [uomCatalog]="uomCatalog()"
             [taxCategories]="taxCategories()"
             [priceTiersLoaded]="priceTiersLoaded()"
             [dependencyPending]="dependencyPending(field)"

@@ -24,6 +24,8 @@ import {
   ServiceModality,
   ServicePricingType,
 } from '../interfaces/product.interface';
+import type { ProductUsageNature } from '../utils/usage-nature.util';
+import type { ProductionSite } from '../../../../../shared/utils/production-site.util';
 
 /**
  * Tope duro de productos por lote. Espejo de `MAX_BULK_EDIT_IDS`
@@ -60,7 +62,10 @@ export type BulkEditServicePricingTypeValue = `${ServicePricingType}`;
  * lo declara como unión de literales en `Product.booking_mode:71`). Se replica
  * aquí igual, con los valores de `dto/product-enums.ts:44-47`.
  */
-export type BulkEditBookingModeValue = 'provider_required' | 'free_booking';
+export type BulkEditBookingModeValue =
+  | 'provider_required'
+  | 'free_booking'
+  | 'hybrid';
 
 /** Espejo del objeto `dimensions` (`bulk-edit-products.dto.ts:168-172`). */
 export interface BulkEditDimensions {
@@ -152,6 +157,12 @@ export const BULK_ADJUSTABLE_PRICE_FIELDS: readonly BulkAdjustablePriceField[] =
   'profit_margin',
 ];
 
+/** Espejo de `SaleUomDto` (QUI-978). */
+export interface BulkSaleUom {
+  uom_id: number;
+  is_principal?: boolean;
+}
+
 export interface BulkEditableChanges {
   // ===== Impuestos =====
   tax_category_action?: BulkRelationalTaxAction;
@@ -211,8 +222,15 @@ export interface BulkEditableChanges {
   dimensions?: BulkEditDimensions;
 
   // ===== UoM (FKs al catálogo global units_of_measure) =====
-  stock_uom_id?: number;
-  purchase_uom_id?: number;
+  /** `null` solo lo manda «Unidad de venta» al volver a «Pieza». */
+  stock_uom_id?: number | null;
+  purchase_uom_id?: number | null;
+  /** Unidades de inventario que cubre el precio; lo arma «Unidad de venta». */
+  price_unit_quantity?: number;
+  /** QUI-1410 — unidades en que se vende; exactamente una es la principal. */
+  sale_uoms?: BulkSaleUom[];
+  /** Permiso explícito para convertir existencias al cambiar la unidad. */
+  stock_uom_conversion?: 'convert';
   /** Entero ≥ 1. Solo para envases cuyo contenido no se deriva del catálogo. */
   purchase_to_stock_factor?: number;
 
@@ -237,6 +255,36 @@ export interface BulkEditableChanges {
 
   // ===== Ecommerce (unidad suelta) =====
   offer_loose_unit?: boolean;
+
+  // ===== QUI-1410 — uso, impuestos y dónde se produce =====
+  usage_nature?: ProductUsageNature;
+  iva_excluded?: boolean;
+  /** `null` = sin categoría fiscal. */
+  fiscal_category_code?: string | null;
+  production_site?: ProductionSite;
+  /** `null` = planta principal. */
+  production_plant_id?: number | null;
+
+  // ===== QUI-1410 — alquiler, estación y agenda =====
+  requires_station?: boolean;
+  /** `null` = no es un alquiler. */
+  rental_pricing_mode?: 'fixed_price' | 'station_rate' | null;
+  /** `null` = sin límite. */
+  booking_slot_capacity?: number | null;
+  recurrence_interval_days?: number;
+  /** `HH:mm`; `null` la quita. */
+  service_arrival_time?: string | null;
+
+  // ===== QUI-1410 — plan turístico (servicio cobrado por paquete) =====
+  plan_duration_days?: number;
+  plan_duration_nights?: number;
+  plan_departure_mode?: 'fixed' | 'on_demand' | 'both';
+  plan_price_mode?: 'per_group' | 'per_person';
+  plan_min_pax?: number | null;
+  plan_max_pax?: number | null;
+  plan_includes?: string | null;
+  plan_excludes?: string | null;
+  plan_recommendations?: string | null;
 
   // ===== Consulta =====
   is_consultation?: boolean;
@@ -450,7 +498,11 @@ export interface BulkArchiveResult {
  */
 export type BulkEditableFieldKey = Exclude<
   keyof BulkEditableChanges,
-  'price_adjustments' | 'service_duration_unit'
+  | 'price_adjustments'
+  | 'service_duration_unit'
+  // QUI-1410 — las arma el campo «Unidad de venta» (`sale_uoms`).
+  | 'price_unit_quantity'
+  | 'stock_uom_conversion'
 >;
 
 /**
@@ -486,7 +538,9 @@ export type BulkEditControlType =
   | 'price-tier-action'
   | 'category-action'
   | 'brand-action'
-  | 'account-code';
+  | 'account-code'
+  | 'time'
+  | 'sale-units';
 
 /**
  * Bloque de UI al que pertenece un campo. Cada clave replica una sección real
@@ -500,10 +554,14 @@ export type BulkEditGroupKey =
   | 'price_tiers'
   | 'availability'
   | 'replenishment'
+  | 'usage'
   | 'restaurant'
+  | 'production'
+  | 'sale_units'
   | 'uom'
   | 'physical'
   | 'service'
+  | 'plan'
   | 'consultation'
   | 'operations'
   | 'accounting';
@@ -536,7 +594,10 @@ export type BulkEditOptionsRef =
   | 'price-tiers'
   | 'categories'
   | 'brands'
-  | 'kds-stations';
+  | 'kds-stations'
+  | 'fiscal-categories'
+  | 'production-sites'
+  | 'production-plants';
 
 /**
  * Capacidad de tienda requerida por un campo, resuelta con el helper
@@ -560,7 +621,12 @@ export interface BulkEditableField {
   label: string;
   /** Texto de apoyo (description/tooltip del formulario individual). */
   description?: string;
-  /** Por qué esta persona no puede usarlo: se ve, pero no se activa. */
+  /** Otras palabras con las que la gente busca esta opción (QUI-1410). */
+  keywords?: readonly string[];
+  /**
+   * Por qué no se puede usar ahora y cómo habilitarlo: se ve, pero no se activa
+   * ni viaja (permiso, tipo de producto, industria u otra opción activa).
+   */
   lockedReason?: string;
   /** Bloque de UI al que pertenece. */
   group: BulkEditGroupKey;
@@ -577,6 +643,8 @@ export interface BulkEditableField {
    * efectivas de la tienda (semántica OR: basta que UNA la tenga).
    */
   requiresIndustry?: string;
+  /** La industria se exige siempre, aunque los productos ya sean de ese tipo. */
+  strictIndustry?: boolean;
   /**
    * Capacidad de tienda requerida. Se resuelve con el helper single-source
    * correspondiente y NO con una comparación literal contra una industria, así

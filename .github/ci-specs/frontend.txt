@@ -866,3 +866,5 @@
 **/workflows/utils/workflow-errors.util.spec.ts
 **/workflows/utils/workflow-insights.util.spec.ts
 **/workflows/utils/workflow-labels.util.spec.ts
+**/products/bulk-edit/bulk-catalog-options.spec.ts
+**/products/components/product-assignment-modal/product-assignment-modal.component.spec.ts
