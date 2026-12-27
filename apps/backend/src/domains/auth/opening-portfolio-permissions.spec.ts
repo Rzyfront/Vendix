@@ -19,7 +19,7 @@ const GRANTED = ['admin', 'fiscal_supervisor', 'owner', 'super_admin'];
 const PAIRS = GRANTED.flatMap((role) => BOTH.map((name) => `${role} ${name}`)).sort();
 
 const SQL = readFileSync(
-  resolve(__dirname, '../../../prisma/migrations/20270609120000_opening_portfolio_permissions/migration.sql'),
+  resolve(__dirname, '../../../prisma/migrations/20270612090000_opening_portfolio_permissions/migration.sql'),
   'utf8',
 );
 const executable = SQL.replace(/--[^\n]*/g, '');
