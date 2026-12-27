@@ -4,6 +4,7 @@ import { Observable, throwError } from 'rxjs';
 import { map, catchError } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { BulkUploadFileInfo } from '../../bulk-uploads/bulk-upload-log.interface';
+import type { ExpensePaymentSources } from '../../expenses/interfaces/expense.interface';
 import {
   Employee,
   PayrollRun,
@@ -353,6 +354,11 @@ export class PayrollService {
 
   getAdvanceStats(): Observable<ApiResponse<AdvanceStats>> {
     return this.http.get<ApiResponse<AdvanceStats>>(this.getApiUrl('advances/stats'));
+  }
+
+  /** Cajas abiertas y cuentas bancarias de las que puede salir un anticipo. */
+  getAdvancePaymentSources(): Observable<ApiResponse<ExpensePaymentSources>> {
+    return this.http.get<ApiResponse<ExpensePaymentSources>>(this.getApiUrl('advances/payment-sources'));
   }
 
   createAdvance(dto: CreateAdvanceDto): Observable<ApiResponse<EmployeeAdvance>> {

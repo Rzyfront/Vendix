@@ -7,8 +7,9 @@ import {
   MaxLength,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { AdvanceMoneyOriginDto } from './advance-money-origin.dto';
 
-export class ApproveAdvanceDto {
+export class ApproveAdvanceDto extends AdvanceMoneyOriginDto {
   @IsOptional()
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)

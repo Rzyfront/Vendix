@@ -7,8 +7,9 @@ import {
   IsDateString,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { AdvanceMoneyOriginDto } from './advance-money-origin.dto';
 
-export class RegisterAdvancePaymentDto {
+export class RegisterAdvancePaymentDto extends AdvanceMoneyOriginDto {
   @IsNumber({ maxDecimalPlaces: 2 })
   @Min(0.01)
   @Type(() => Number)

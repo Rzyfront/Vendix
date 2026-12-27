@@ -50,6 +50,14 @@ export class AdvancesController {
     return this.response_service.success(result);
   }
 
+  /** QUI-1399: cajas abiertas y cuentas de las que puede salir un anticipo. */
+  @Get('payment-sources')
+  @Permissions('store:payroll:advances:approve', 'store:payroll:advances:manage')
+  async getPaymentSources() {
+    const result = await this.advances_service.paymentSources();
+    return this.response_service.success(result);
+  }
+
   @Get('employee/:employeeId/summary')
   @Permissions('store:payroll:advances:read')
   async getEmployeeAdvanceSummary(@Param('employeeId') employeeId: string) {

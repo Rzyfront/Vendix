@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
@@ -10,7 +11,27 @@ import {
   QueryAdvanceDto,
   RegisterAdvancePaymentDto,
 } from './dto';
+import { AdvanceMoneyOriginDto } from './dto/advance-money-origin.dto';
 import { validateAdvanceTransition } from './utils/advance-state-machine';
+import { ExpenseFlowService } from '../../expenses/expense-flow/expense-flow.service';
+import { MovementsService } from '../../cash-registers/movements/movements.service';
+import type { EmployeeAdvanceMoneyEvent } from '../../accounting/auto-entries/auto-entry.service';
+
+/** `cash_register_movements.source_type` del dinero de un anticipo en la caja. */
+const ADVANCE_CASH_SOURCE = 'employee_advance';
+const ADVANCE_PAYMENT_CASH_SOURCE = 'employee_advance_payment';
+
+type AdvanceMoneyEventName =
+  | 'employee_advance.delivered'
+  | 'employee_advance.payment'
+  | 'employee_advance.cancelled';
+
+/** De dónde sale (o a dónde vuelve) el dinero, ya validado. */
+interface ResolvedMoneyOrigin {
+  payment_source: string | null;
+  bank_account_id: number | null;
+  cash_session_id: number | null;
+}
 
 const ADVANCE_INCLUDE = {
   employee: {
@@ -36,7 +57,12 @@ const ADVANCE_INCLUDE = {
 export class AdvancesService {
   private readonly logger = new Logger(AdvancesService.name);
 
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly event_emitter: EventEmitter2,
+    private readonly expense_flow: ExpenseFlowService,
+    private readonly movements: MovementsService,
+  ) {}
 
   private getContext() {
     const context = RequestContextService.getContext();
@@ -134,6 +160,126 @@ export class AdvancesService {
         updated_at: new Date(),
       },
     });
+  }
+
+  // ─── MONEY (QUI-1399) ────────────────────────────────
+
+  /** Cajas abiertas y cuentas bancarias: las mismas que para pagar un gasto. */
+  paymentSources() {
+    return this.expense_flow.paymentSources();
+  }
+
+  private async resolveMoneyOrigin(
+    dto: AdvanceMoneyOriginDto,
+  ): Promise<ResolvedMoneyOrigin> {
+    const payment_source = dto.payment_source ?? null;
+    return {
+      payment_source,
+      bank_account_id:
+        payment_source === 'bank'
+          ? await this.expense_flow.resolveBankAccount(dto.bank_account_id)
+          : null,
+      cash_session_id:
+        payment_source === 'cash'
+          ? await this.expense_flow.resolveCashSession(dto.cash_session_id)
+          : null,
+    };
+  }
+
+  /**
+   * Entrada o salida en la caja abierta, en la misma transacción. No emite
+   * `cash_register.movement`: el asiento es el del propio anticipo.
+   */
+  private async recordCashMovement(
+    tx: Prisma.TransactionClient,
+    session_id: number | null,
+    movement: {
+      direction: 'in' | 'out';
+      amount: number;
+      source_type: string;
+      source_id: number;
+      advance_number: string;
+      label: string;
+    },
+  ): Promise<void> {
+    if (!session_id) return;
+    const context = this.getContext();
+    await this.movements.recordModuleCashMovement(tx, {
+      store_id: context.store_id!,
+      user_id: context.user_id!,
+      direction: movement.direction,
+      amount: movement.amount,
+      payment_method: 'cash',
+      source_type: movement.source_type,
+      source_id: movement.source_id,
+      session_id,
+      reference: movement.advance_number,
+      notes: `${movement.label} ${movement.advance_number}`,
+    });
+  }
+
+  /**
+   * Cambia el anticipo solo si nadie lo cambió desde que se leyó: un doble clic
+   * no entrega, cobra ni cancela dos veces.
+   */
+  private async updateIfUnchanged(
+    tx: Prisma.TransactionClient,
+    advance: { id: number; status: string; amount_pending: Prisma.Decimal },
+    data: Prisma.employee_advancesUncheckedUpdateManyInput,
+  ): Promise<void> {
+    const { count } = await tx.employee_advances.updateMany({
+      where: {
+        id: advance.id,
+        status: advance.status as any,
+        amount_pending: advance.amount_pending,
+      },
+      data,
+    });
+    if (count === 0) {
+      throw new VendixHttpException(ErrorCodes.ADV_CHANGED_001);
+    }
+  }
+
+  /**
+   * Avisa a la contabilidad y espera a que registre: así cancelar justo después
+   * de entregar ya encuentra el asiento. Un fallo contable queda en su bandeja y
+   * no deshace la operación.
+   */
+  private async notifyAccounting(
+    name: AdvanceMoneyEventName,
+    advance: { id: number; advance_number: string; employee_id: number },
+    event: { amount: number } & Pick<
+      EmployeeAdvanceMoneyEvent,
+      'payment_id' | 'payment_date' | 'payment_source' | 'bank_account_id'
+    >,
+  ): Promise<void> {
+    try {
+      const context = this.getContext();
+      const employee = await this.prisma.employees.findFirst({
+        where: { id: advance.employee_id },
+        select: { first_name: true, last_name: true, document_number: true },
+      });
+      const payload: EmployeeAdvanceMoneyEvent = {
+        ...event,
+        advance_id: advance.id,
+        advance_number: advance.advance_number,
+        organization_id: context.organization_id!,
+        store_id: context.store_id,
+        user_id: context.user_id,
+        employee: {
+          id: advance.employee_id,
+          name: employee
+            ? `${employee.first_name} ${employee.last_name}`.trim()
+            : undefined,
+          tax_id: employee?.document_number ?? undefined,
+        },
+      };
+      await this.event_emitter.emitAsync(name, payload);
+    } catch (error) {
+      this.logger.error(
+        `Could not notify accounting of ${name} for advance #${advance.id}: ${(error as Error).message}`,
+      );
+    }
   }
 
   // ─── CRUD ────────────────────────────────────────────
@@ -276,20 +422,27 @@ export class AdvancesService {
       dto.amount_approved || Number(advance.amount_requested);
     const installments = dto.installments || advance.installments;
     const installment_value = this.round(amount_approved / installments);
+    const origin = await this.resolveMoneyOrigin(dto);
 
     await this.prisma.$transaction(async (tx: any) => {
-      await tx.employee_advances.update({
-        where: { id },
-        data: {
-          status: 'approved',
-          amount_approved: new Prisma.Decimal(amount_approved),
-          amount_pending: new Prisma.Decimal(amount_approved),
-          installments,
-          installment_value: new Prisma.Decimal(installment_value),
-          approved_by_user_id: context.user_id || null,
-          approved_at: new Date(),
-          notes: dto.notes || advance.notes,
-        },
+      await this.updateIfUnchanged(tx, advance, {
+        status: 'approved',
+        amount_approved: new Prisma.Decimal(amount_approved),
+        amount_pending: new Prisma.Decimal(amount_approved),
+        installments,
+        installment_value: new Prisma.Decimal(installment_value),
+        approved_by_user_id: context.user_id || null,
+        approved_at: new Date(),
+        notes: dto.notes || advance.notes,
+      });
+
+      await this.recordCashMovement(tx, origin.cash_session_id, {
+        direction: 'out',
+        amount: amount_approved,
+        source_type: ADVANCE_CASH_SOURCE,
+        source_id: id,
+        advance_number: advance.advance_number,
+        label: 'Entrega de anticipo',
       });
 
       await this.generateInstallmentSchedule(
@@ -305,6 +458,11 @@ export class AdvancesService {
     this.logger.log(
       `Advance #${id} approved for ${amount_approved} with ${installments} installments`,
     );
+    await this.notifyAccounting('employee_advance.delivered', advance, {
+      amount: amount_approved,
+      payment_source: origin.payment_source,
+      bank_account_id: origin.bank_account_id,
+    });
     return this.findOne(id);
   }
 
@@ -331,11 +489,48 @@ export class AdvancesService {
     if (!validateAdvanceTransition(advance.status, 'cancelled')) {
       throw new VendixHttpException(ErrorCodes.ADV_STATUS_001);
     }
+    // Ya se canceló y una nómina anulada le devolvió su descuento: esa parte se
+    // recibe como pago, porque la cancelación solo se registra una vez.
+    if (
+      advance.advance_installments?.some(({ status }) => status === 'cancelled')
+    ) {
+      throw new VendixHttpException(ErrorCodes.ADV_ALREADY_CANCELLED_001);
+    }
+
+    const delivered = advance.status !== 'pending';
+    const outstanding = Number(advance.amount_pending);
+    // El dinero vuelve a la caja de la que salió si sigue abierta, o a la que la
+    // persona tenga abierta. Sin salida de caja no hay nada que devolverle.
+    const cash_out = delivered && this.getContext().store_id
+      ? await this.prisma.cash_register_movements.findFirst({
+          where: {
+            source_type: ADVANCE_CASH_SOURCE,
+            source_id: id,
+            type: 'cash_out',
+          },
+          select: { session_id: true },
+        })
+      : null;
+    const cash_session_id = cash_out
+      ? await this.expense_flow.resolveCashSession(
+          undefined,
+          cash_out.session_id,
+        )
+      : null;
 
     await this.prisma.$transaction(async (tx: any) => {
-      await tx.employee_advances.update({
-        where: { id },
-        data: { status: 'cancelled' },
+      await this.updateIfUnchanged(tx, advance, {
+        status: 'cancelled',
+        // Lo entregado vuelve completo: el empleado ya no debe nada.
+        ...(delivered && { amount_pending: new Prisma.Decimal(0) }),
+      });
+      await this.recordCashMovement(tx, cash_session_id, {
+        direction: 'in',
+        amount: outstanding,
+        source_type: ADVANCE_CASH_SOURCE,
+        source_id: id,
+        advance_number: advance.advance_number,
+        label: 'Cancelación de anticipo',
       });
 
       await tx.employee_advance_installments.updateMany({
@@ -351,6 +546,11 @@ export class AdvancesService {
     });
 
     this.logger.log(`Advance #${id} cancelled`);
+    if (delivered && outstanding > 0) {
+      await this.notifyAccounting('employee_advance.cancelled', advance, {
+        amount: outstanding,
+      });
+    }
     return this.findOne(id);
   }
 
@@ -375,8 +575,17 @@ export class AdvancesService {
     );
     const new_amount_pending = this.round(current_pending - dto.amount);
     const new_status = new_amount_pending <= 0 ? 'paid' : 'repaying';
+    const origin = await this.resolveMoneyOrigin(dto);
 
-    await this.prisma.$transaction(async (tx: any) => {
+    const payment_id = await this.prisma.$transaction(async (tx: any) => {
+      // Update advance balances
+      await this.updateIfUnchanged(tx, advance, {
+        amount_paid: new Prisma.Decimal(new_amount_paid),
+        amount_pending: new Prisma.Decimal(new_amount_pending),
+        status: new_status as any,
+        ...(new_status === 'paid' && { completed_at: new Date() }),
+      });
+
       // Create payment record
       const payment = await tx.employee_advance_payments.create({
         data: {
@@ -388,15 +597,13 @@ export class AdvancesService {
         },
       });
 
-      // Update advance balances
-      await tx.employee_advances.update({
-        where: { id },
-        data: {
-          amount_paid: new Prisma.Decimal(new_amount_paid),
-          amount_pending: new Prisma.Decimal(new_amount_pending),
-          status: new_status as any,
-          ...(new_status === 'paid' && { completed_at: new Date() }),
-        },
+      await this.recordCashMovement(tx, origin.cash_session_id, {
+        direction: 'in',
+        amount: dto.amount,
+        source_type: ADVANCE_PAYMENT_CASH_SOURCE,
+        source_id: payment.id,
+        advance_number: advance.advance_number,
+        label: 'Pago de anticipo',
       });
 
       // Mark next pending installment as paid
@@ -425,11 +632,19 @@ export class AdvancesService {
           },
         });
       }
+      return payment.id as number;
     });
 
     this.logger.log(
       `Manual payment of ${dto.amount} registered for advance #${id}. Status: ${new_status}`,
     );
+    await this.notifyAccounting('employee_advance.payment', advance, {
+      amount: dto.amount,
+      payment_id,
+      payment_date: dto.payment_date,
+      payment_source: origin.payment_source,
+      bank_account_id: origin.bank_account_id,
+    });
     return this.findOne(id);
   }
 
@@ -670,8 +885,16 @@ export class AdvancesService {
     );
     const new_amount_pending = this.round(current_pending - payment_amount);
     const new_status = new_amount_pending <= 0 ? 'paid' : 'repaying';
+    const origin = await this.resolveMoneyOrigin(dto);
 
-    await this.prisma.$transaction(async (tx: any) => {
+    const payment_id = await this.prisma.$transaction(async (tx: any) => {
+      await this.updateIfUnchanged(tx, advance, {
+        amount_paid: new Prisma.Decimal(new_amount_paid),
+        amount_pending: new Prisma.Decimal(new_amount_pending),
+        status: new_status as any,
+        ...(new_status === 'paid' && { completed_at: new Date() }),
+      });
+
       const payment = await tx.employee_advance_payments.create({
         data: {
           advance_id,
@@ -682,14 +905,13 @@ export class AdvancesService {
         },
       });
 
-      await tx.employee_advances.update({
-        where: { id: advance_id },
-        data: {
-          amount_paid: new Prisma.Decimal(new_amount_paid),
-          amount_pending: new Prisma.Decimal(new_amount_pending),
-          status: new_status as any,
-          ...(new_status === 'paid' && { completed_at: new Date() }),
-        },
+      await this.recordCashMovement(tx, origin.cash_session_id, {
+        direction: 'in',
+        amount: payment_amount,
+        source_type: ADVANCE_PAYMENT_CASH_SOURCE,
+        source_id: payment.id,
+        advance_number: advance.advance_number,
+        label: 'Pago de anticipo',
       });
 
       await tx.employee_advance_installments.update({
@@ -701,11 +923,19 @@ export class AdvancesService {
           updated_at: new Date(),
         },
       });
+      return payment.id as number;
     });
 
     this.logger.log(
       `Installment #${installment_id} paid for advance #${advance_id}`,
     );
+    await this.notifyAccounting('employee_advance.payment', advance, {
+      amount: payment_amount,
+      payment_id,
+      payment_date: dto.payment_date,
+      payment_source: origin.payment_source,
+      bank_account_id: origin.bank_account_id,
+    });
     return this.findOne(advance_id);
   }
 

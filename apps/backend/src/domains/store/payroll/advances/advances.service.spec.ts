@@ -3,6 +3,26 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { VendixHttpException } from '../../../../common/errors';
 import { AdvancesService } from './advances.service';
 
+/** El servicio con caja, banco y avisos simulados (QUI-1399). */
+const buildService = (prisma: any) => {
+  const emitter = { emitAsync: jest.fn().mockResolvedValue([]) };
+  const flow = {
+    paymentSources: jest.fn(),
+    resolveBankAccount: jest.fn(async (id?: number) => id ?? null),
+    resolveCashSession: jest.fn(
+      async (chosen?: number, preferred?: number) => chosen ?? preferred ?? 1,
+    ),
+  };
+  const movements = { recordModuleCashMovement: jest.fn() };
+  const service = new AdvancesService(
+    prisma,
+    emitter as any,
+    flow as any,
+    movements as any,
+  );
+  return { service, emitter, flow, movements };
+};
+
 describe('AdvancesService.revertDeductionsForRun (N-08)', () => {
   const build = (payments: any[], advance: any) => {
     const tx = {
@@ -21,7 +41,7 @@ describe('AdvancesService.revertDeductionsForRun (N-08)', () => {
       },
       $transaction: jest.fn().mockImplementation(async (cb: any) => cb(tx)),
     };
-    return { service: new AdvancesService(prisma), prisma, tx };
+    return { service: buildService(prisma).service, prisma, tx };
   };
 
   it('restores the balance, reopens the installment and removes the payment', async () => {
@@ -104,7 +124,7 @@ describe('AdvancesService — filtro por empleados de la tienda', () => {
       },
       employee_advance_payments: { findMany: jest.fn().mockResolvedValue([]) },
     };
-    return { prisma, service: new AdvancesService(prisma) };
+    return { prisma, service: buildService(prisma).service };
   };
   const run = <T>(app_type: string, fn: () => Promise<T>) =>
     RequestContextService.run(
@@ -152,5 +172,206 @@ describe('AdvancesService — filtro por empleados de la tienda', () => {
     expect(
       prisma.employee_advances.findMany.mock.calls[0][0].where,
     ).not.toHaveProperty('employee');
+  });
+});
+
+/**
+ * QUI-1399 — Como dueño, quiero que al entregar un anticipo quede registrado que
+ * salió el dinero y que el empleado me lo debe.
+ */
+describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
+  const build = (
+    over: Record<string, unknown> = {},
+    opts: { changed?: boolean; cash_out?: { session_id: number } | null } = {},
+  ) => {
+    const advance = {
+      id: 3,
+      advance_number: 'ADV-2026-00003',
+      employee_id: 4,
+      status: 'approved',
+      amount_requested: new Prisma.Decimal(300_000),
+      amount_approved: new Prisma.Decimal(300_000),
+      amount_paid: new Prisma.Decimal(0),
+      amount_pending: new Prisma.Decimal(300_000),
+      installments: 2,
+      frequency: 'monthly',
+      advance_date: new Date('2026-12-01T00:00:00.000Z'),
+      notes: null,
+      advance_installments: [{ id: 8, status: 'pending' }],
+      ...over,
+    };
+    const updateMany = jest
+      .fn()
+      .mockResolvedValue({ count: opts.changed ? 0 : 1 });
+    const prisma: any = {
+      employee_advances: {
+        findFirst: jest.fn().mockResolvedValue(advance),
+        updateMany,
+      },
+      employee_advance_installments: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn(),
+        findFirst: jest
+          .fn()
+          .mockResolvedValue({ id: 8, status: 'pending', amount: 150_000 }),
+        update: jest.fn(),
+      },
+      employee_advance_payments: {
+        create: jest.fn().mockResolvedValue({ id: 71 }),
+      },
+      cash_register_movements: {
+        findFirst: jest.fn().mockResolvedValue(opts.cash_out ?? null),
+      },
+      employees: {
+        findFirst: jest.fn().mockResolvedValue({
+          first_name: 'Ana',
+          last_name: 'Ruiz',
+          document_number: '123',
+        }),
+      },
+    };
+    prisma.$transaction = jest.fn((cb: any) => cb(prisma));
+    return { prisma, updateMany, ...buildService(prisma) };
+  };
+  const run = <T>(fn: () => Promise<T>) =>
+    RequestContextService.run(
+      {
+        organization_id: 1,
+        store_id: 2,
+        user_id: 9,
+        app_type: 'STORE_ADMIN',
+      } as any,
+      fn,
+    );
+
+  it('aprobar saca el dinero de la caja elegida y avisa a la contabilidad', async () => {
+    const { service, emitter, movements } = build({ status: 'pending' });
+    await run(() =>
+      service.approve(3, { payment_source: 'cash', cash_session_id: 6 }),
+    );
+    expect(movements.recordModuleCashMovement).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        direction: 'out',
+        amount: 300_000,
+        session_id: 6,
+        source_type: 'employee_advance',
+        source_id: 3,
+      }),
+    );
+    expect(emitter.emitAsync).toHaveBeenCalledWith(
+      'employee_advance.delivered',
+      expect.objectContaining({
+        advance_id: 3,
+        store_id: 2,
+        amount: 300_000,
+        payment_source: 'cash',
+        employee: { id: 4, name: 'Ana Ruiz', tax_id: '123' },
+      }),
+    );
+  });
+
+  it('por banco no toca la caja y lleva la cuenta', async () => {
+    const { service, emitter, movements } = build({ status: 'pending' });
+    await run(() =>
+      service.approve(3, { payment_source: 'bank', bank_account_id: 5 }),
+    );
+    expect(movements.recordModuleCashMovement).not.toHaveBeenCalled();
+    expect(emitter.emitAsync.mock.calls[0][1]).toMatchObject({
+      payment_source: 'bank',
+      bank_account_id: 5,
+    });
+  });
+
+  it.each([
+    ['aprobar', 'pending', (s: AdvancesService) => s.approve(3, {})],
+    [
+      'pagar',
+      'approved',
+      (s: AdvancesService) =>
+        s.registerManualPayment(3, { amount: 1, payment_date: '2026-12-20' }),
+    ],
+    [
+      'pagar cuota',
+      'approved',
+      (s: AdvancesService) =>
+        s.payInstallment(3, 8, { amount: 1, payment_date: '2026-12-20' }),
+    ],
+    ['cancelar', 'approved', (s: AdvancesService) => s.cancel(3)],
+  ])(
+    '%s dos veces a la vez: la segunda no mueve dinero ni avisa',
+    async (_name, status, action) => {
+      const { service, emitter, movements, prisma } = build(
+        { status },
+        { changed: true },
+      );
+      await expect(run(() => action(service) as any)).rejects.toMatchObject({
+        errorCode: 'ADV_CHANGED_001',
+      });
+      expect(prisma.employee_advance_payments.create).not.toHaveBeenCalled();
+      expect(movements.recordModuleCashMovement).not.toHaveBeenCalled();
+      expect(emitter.emitAsync).not.toHaveBeenCalled();
+    },
+  );
+
+  it('el pago manual entra a la caja y se avisa con su propio id', async () => {
+    const { service, emitter, movements } = build();
+    await run(() =>
+      service.registerManualPayment(3, {
+        amount: 100_000,
+        payment_date: '2026-12-20',
+        payment_source: 'cash',
+        cash_session_id: 6,
+      }),
+    );
+    expect(movements.recordModuleCashMovement.mock.calls[0][1]).toMatchObject({
+      direction: 'in',
+      amount: 100_000,
+      source_type: 'employee_advance_payment',
+      source_id: 71,
+    });
+    expect(emitter.emitAsync).toHaveBeenCalledWith(
+      'employee_advance.payment',
+      expect.objectContaining({ amount: 100_000, payment_id: 71 }),
+    );
+  });
+
+  it('cancelar devuelve solo lo pendiente a la caja de donde salió', async () => {
+    const { service, emitter, movements, updateMany } = build(
+      {
+        status: 'repaying',
+        amount_paid: new Prisma.Decimal(100_000),
+        amount_pending: new Prisma.Decimal(200_000),
+      },
+      { cash_out: { session_id: 6 } },
+    );
+    await run(() => service.cancel(3));
+    const { data } = updateMany.mock.calls.at(-1)[0];
+    expect(data.status).toBe('cancelled');
+    expect(Number(data.amount_pending)).toBe(0);
+    expect(movements.recordModuleCashMovement.mock.calls[0][1]).toMatchObject({
+      direction: 'in',
+      amount: 200_000,
+      session_id: 6,
+    });
+    expect(emitter.emitAsync).toHaveBeenCalledWith(
+      'employee_advance.cancelled',
+      expect.objectContaining({ amount: 200_000 }),
+    );
+  });
+
+  it('cancelar una solicitud sin aprobar no mueve dinero', async () => {
+    const { service, emitter, movements } = build({ status: 'pending' });
+    await run(() => service.cancel(3));
+    expect(movements.recordModuleCashMovement).not.toHaveBeenCalled();
+    expect(emitter.emitAsync).not.toHaveBeenCalled();
+  });
+
+  it('un fallo al avisar a la contabilidad no deshace la entrega', async () => {
+    const { service, emitter } = build({ status: 'pending' });
+    emitter.emitAsync.mockRejectedValue(new Error('x'));
+    await expect(
+      run(() => service.approve(3, { payment_source: 'other' })),
+    ).resolves.toMatchObject({ id: 3 });
   });
 });

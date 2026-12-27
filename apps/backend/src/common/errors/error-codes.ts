@@ -6490,6 +6490,18 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid advance status transition',
   },
+  ADV_CHANGED_001: {
+    code: 'ADV_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  },
+  ADV_ALREADY_CANCELLED_001: {
+    code: 'ADV_ALREADY_CANCELLED_001',
+    httpStatus: 409,
+    devMessage:
+      'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
+  },
   ADV_VALIDATE_001: {
     code: 'ADV_VALIDATE_001',
     httpStatus: 400,

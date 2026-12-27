@@ -7,6 +7,9 @@ import {
   signal,
   computed,
   effect,
+  untracked,
+  viewChild,
+  ElementRef,
   DestroyRef,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -24,6 +27,9 @@ import {
   AdvanceManualPaymentDto,
   AdvanceInstallment,
 } from '../../../interfaces/payroll.interface';
+import { ExpensePaymentSourceComponent } from '../../../../expenses/components/expense-payment-source/expense-payment-source.component';
+import { PayExpenseDto } from '../../../../expenses/interfaces/expense.interface';
+import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
@@ -90,6 +96,7 @@ interface PaymentFormControls {
     InputComponent,
     BadgeComponent,
     ResponsiveDataViewComponent,
+    ExpensePaymentSourceComponent,
   ],
   template: `
     <app-modal
@@ -298,12 +305,29 @@ interface PaymentFormControls {
 
           <!-- Manual Payment Form (inline) -->
           @if (a.status === 'approved' || a.status === 'repaying') {
-            <div class="p-4 bg-background rounded-xl border border-border">
+            <div
+              #paymentSection
+              class="p-4 bg-background rounded-xl border border-border"
+            >
               <h3
                 class="text-xs font-bold text-text-primary uppercase tracking-wider mb-3"
               >
                 Registrar Pago Manual
               </h3>
+              @if (payingInstallment(); as installment) {
+                <div class="mb-3 flex items-center justify-between gap-2">
+                  <p class="text-sm text-text-primary">
+                    Pagando la cuota #{{ installment.installment_number }}
+                  </p>
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    (clicked)="payingInstallment.set(null)"
+                  >
+                    Quitar cuota
+                  </app-button>
+                </div>
+              }
               <form [formGroup]="paymentForm" class="space-y-3">
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <app-input
@@ -336,11 +360,19 @@ interface PaymentFormControls {
                     placeholder="Notas del pago (opcional)..."
                   ></textarea>
                 </div>
+                @for (key of [moneyKey()]; track key) {
+                  <vendix-expense-payment-source
+                    heading="¿A dónde entró el dinero?"
+                    [incoming]="true"
+                    [loader]="loadMoneySources"
+                    [(value)]="paymentOrigin"
+                  />
+                }
                 <app-button
                   variant="primary"
                   size="sm"
                   (clicked)="onRegisterPayment()"
-                  [disabled]="!paymentFormValid() || paymentLoading()"
+                  [disabled]="!paymentFormValid() || !paymentOrigin() || paymentLoading()"
                   [loading]="paymentLoading()"
                 >
                   <app-icon name="plus" [size]="14" slot="icon"></app-icon>
@@ -364,10 +396,18 @@ interface PaymentFormControls {
               </h3>
               <div class="space-y-2">
                 @if (a.status === 'pending') {
+                  @for (key of [moneyKey()]; track key) {
+                    <vendix-expense-payment-source
+                      heading="¿De dónde sale el dinero?"
+                      [loader]="loadMoneySources"
+                      [(value)]="approvalOrigin"
+                    />
+                  }
                   <app-button
                     variant="success"
                     [fullWidth]="true"
                     (clicked)="onApprove()"
+                    [disabled]="!approvalOrigin() || actionLoading()"
                     [loading]="actionLoading()"
                   >
                     <app-icon name="check-circle" [size]="16" slot="icon"></app-icon>
@@ -384,6 +424,10 @@ interface PaymentFormControls {
                   </app-button>
                 }
                 @if (a.status === 'approved' || a.status === 'repaying') {
+                  <p class="text-xs text-text-secondary">
+                    Cancela solo si el empleado devolvió lo pendiente: el dinero
+                    vuelve a la caja o al banco de donde salió.
+                  </p>
                   <app-button
                     variant="outline-danger"
                     [fullWidth]="true"
@@ -427,6 +471,17 @@ export class AdvanceDetailComponent {
 
   readonly actionLoading = signal(false);
   readonly paymentLoading = signal(false);
+
+  /** De dónde sale lo que se entrega y a dónde entra lo que se paga. */
+  readonly approvalOrigin = signal<PayExpenseDto | null>(null);
+  readonly paymentOrigin = signal<PayExpenseDto | null>(null);
+  /** Cambia para volver a preguntar desde cero. */
+  readonly moneyKey = signal(0);
+  readonly payingInstallment = signal<AdvanceInstallment | null>(null);
+  readonly loadMoneySources = () =>
+    this.payrollService.getAdvancePaymentSources();
+  private readonly paymentSection =
+    viewChild<ElementRef<HTMLElement>>('paymentSection');
 
   readonly employeeName = computed(() => {
     const e = this.advance()?.employee;
@@ -570,7 +625,29 @@ export class AdvanceDetailComponent {
     // Sincroniza el adelanto de entrada con el signal editable (mutado por acciones).
     effect(() => {
       const incoming = this.advanceInput();
-      if (incoming) this.advance.set(incoming);
+      if (!incoming) return;
+      untracked(() => {
+        if (this.advance()?.id !== incoming.id) {
+          this.resetMoney();
+          this.resetPaymentForm();
+        }
+        this.advance.set(incoming);
+      });
+    });
+  }
+
+  private resetMoney(): void {
+    this.approvalOrigin.set(null);
+    this.paymentOrigin.set(null);
+    this.payingInstallment.set(null);
+    this.moneyKey.update((key) => key + 1);
+  }
+
+  private resetPaymentForm(): void {
+    this.paymentForm.reset({
+      amount: null,
+      payment_date: toLocalDateString(),
+      notes: '',
     });
   }
 
@@ -584,26 +661,28 @@ export class AdvanceDetailComponent {
 
   onApprove(): void {
     const adv = this.advance();
-    if (!adv) return;
+    const origin = this.approvalOrigin();
+    if (!adv || !origin || this.actionLoading()) return;
     this.actionLoading.set(true);
     this.payrollService
-      .approveAdvance(adv.id)
+      .approveAdvance(adv.id, origin)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.advance.set(res.data);
           this.actionLoading.set(false);
+          this.resetMoney();
           this.toastService.show({
             variant: 'success',
             description: 'Adelanto aprobado',
           });
           this.updated.emit();
         },
-        error: () => {
+        error: (error: unknown) => {
           this.actionLoading.set(false);
           this.toastService.show({
             variant: 'error',
-            description: 'Error al aprobar',
+            description: parseApiError(error).userMessage,
           });
         },
       });
@@ -653,11 +732,11 @@ export class AdvanceDetailComponent {
           });
           this.updated.emit();
         },
-        error: () => {
+        error: (error: unknown) => {
           this.actionLoading.set(false);
           this.toastService.show({
             variant: 'error',
-            description: 'Error al cancelar',
+            description: parseApiError(error).userMessage,
           });
         },
       });
@@ -665,7 +744,10 @@ export class AdvanceDetailComponent {
 
   onRegisterPayment(): void {
     const adv = this.advance();
-    if (!adv || this.paymentForm.invalid) return;
+    const origin = this.paymentOrigin();
+    if (!adv || !origin || this.paymentForm.invalid || this.paymentLoading()) {
+      return;
+    }
     this.paymentLoading.set(true);
 
     const val = this.paymentForm.getRawValue();
@@ -673,67 +755,50 @@ export class AdvanceDetailComponent {
       amount: Number(val.amount),
       payment_date: val.payment_date,
       notes: val.notes || undefined,
+      ...origin,
     };
+    const installment = this.payingInstallment();
+    const request$ = installment
+      ? this.payrollService.markInstallmentPaid(adv.id, installment.id, dto)
+      : this.payrollService.registerAdvancePayment(adv.id, dto);
 
-    this.payrollService
-      .registerAdvancePayment(adv.id, dto)
+    request$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
           this.advance.set(res.data);
           this.paymentLoading.set(false);
-          this.paymentForm.reset({
-            amount: null,
-            payment_date: toLocalDateString(),
-            notes: '',
-          });
+          this.resetMoney();
+          this.resetPaymentForm();
           this.toastService.show({
             variant: 'success',
-            description: 'Pago registrado',
+            description: installment
+              ? `Cuota #${installment.installment_number} pagada`
+              : 'Pago registrado',
           });
           this.updated.emit();
         },
-        error: () => {
+        error: (error: unknown) => {
           this.paymentLoading.set(false);
           this.toastService.show({
             variant: 'error',
-            description: 'Error al registrar pago',
+            description: parseApiError(error).userMessage,
           });
         },
       });
   }
 
+  /** Lleva la cuota al formulario de pago, que pregunta a dónde entró el dinero. */
   onMarkInstallmentPaid(installment: AdvanceInstallment): void {
-    const adv = this.advance();
-    if (!adv) return;
-    this.paymentLoading.set(true);
-
-    const dto: AdvanceManualPaymentDto = {
-      amount: installment.amount,
+    this.payingInstallment.set(installment);
+    this.paymentForm.patchValue({
+      amount: Number(installment.amount),
       payment_date: toLocalDateString(),
-    };
-
-    this.payrollService
-      .markInstallmentPaid(adv.id, installment.id, dto)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (res) => {
-          this.advance.set(res.data);
-          this.paymentLoading.set(false);
-          this.toastService.show({
-            variant: 'success',
-            description: `Cuota #${installment.installment_number} pagada`,
-          });
-          this.updated.emit();
-        },
-        error: () => {
-          this.paymentLoading.set(false);
-          this.toastService.show({
-            variant: 'error',
-            description: 'Error al pagar cuota',
-          });
-        },
-      });
+    });
+    this.paymentSection()?.nativeElement.scrollIntoView?.({
+      behavior: 'smooth',
+      block: 'center',
+    });
   }
 
   onClose(): void {

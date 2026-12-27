@@ -726,6 +726,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Los usuarios con rol Cliente no pueden ser vinculados como empleados.',
 
   // Employee Advances - Installments
+  ADV_CHANGED_001:
+    'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  ADV_ALREADY_CANCELLED_001:
+    'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
   ADV_INSTALLMENT_001: 'Cuota no encontrada',
   ADV_INSTALLMENT_002: 'Esta cuota ya fue pagada',
 

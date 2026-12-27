@@ -5,11 +5,13 @@ import {
   OnInit,
   computed,
   inject,
+  input,
   model,
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
+import { Observable } from 'rxjs';
 
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
@@ -37,7 +39,7 @@ import { describeExpenseError } from '../../utils/expense-feedback.util';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="space-y-3 rounded-xl border border-border bg-surface p-3">
-      <p class="text-sm font-medium text-text-primary">¿De dónde salió el dinero?</p>
+      <p class="text-sm font-medium text-text-primary">{{ heading() }}</p>
 
       @if (loading()) {
         <div class="flex items-center gap-2 text-sm text-text-secondary" role="status">
@@ -50,7 +52,7 @@ import { describeExpenseError } from '../../utils/expense-feedback.util';
           <app-button variant="outline" size="sm" (clicked)="load()">Reintentar</app-button>
         </div>
       } @else {
-        <div class="grid grid-cols-3 gap-2" role="radiogroup" aria-label="De dónde salió el dinero">
+        <div class="grid grid-cols-3 gap-2" role="radiogroup" [attr.aria-label]="heading()">
           @for (option of options; track option.value) {
             <button
               type="button"
@@ -88,7 +90,7 @@ import { describeExpenseError } from '../../utils/expense-feedback.util';
             }
             @if (sessionOptions().length > 0) {
               <p class="text-xs text-text-secondary">
-                Quedará como salida en {{ sessionLabel() || 'la caja que elijas' }}.
+                Quedará como {{ incoming() ? 'entrada' : 'salida' }} en {{ sessionLabel() || 'la caja que elijas' }}.
               </p>
             }
           }
@@ -103,11 +105,17 @@ import { describeExpenseError } from '../../utils/expense-feedback.util';
                 (ngModelChange)="chooseBank($event)"
               ></app-selector>
             }
-            <p class="text-xs text-text-secondary">No se descuenta de la caja.</p>
+            <p class="text-xs text-text-secondary">
+              {{ incoming() ? 'No entra a la caja.' : 'No se descuenta de la caja.' }}
+            </p>
           }
           @case ('other') {
             <p class="text-xs text-text-secondary">
-              Por ejemplo, dinero propio o tarjeta de crédito. No se descuenta de la caja ni del banco.
+              @if (incoming()) {
+                No entra a la caja ni al banco.
+              } @else {
+                Por ejemplo, dinero propio o tarjeta de crédito. No se descuenta de la caja ni del banco.
+              }
             </p>
           }
         }
@@ -120,6 +128,13 @@ export class ExpensePaymentSourceComponent implements OnInit {
   private readonly destroyRef = inject(DestroyRef);
 
   readonly value = model<PayExpenseDto | null>(null);
+  readonly heading = input('¿De dónde salió el dinero?');
+  /** El dinero entra (un pago recibido) en vez de salir. */
+  readonly incoming = input(false);
+  /** De dónde leer cajas y cuentas; por defecto, las de Gastos. */
+  readonly loader = input<
+    (() => Observable<{ data: ExpensePaymentSources }>) | null
+  >(null);
 
   readonly options: {
     value: ExpensePaymentSource;
@@ -177,8 +192,9 @@ export class ExpensePaymentSourceComponent implements OnInit {
   load(): void {
     this.loading.set(true);
     this.loadError.set(null);
-    this.expensesService
-      .getPaymentSources()
+    const sources$: Observable<{ data: ExpensePaymentSources }> =
+      this.loader()?.() ?? this.expensesService.getPaymentSources();
+    sources$
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: ({ data }) => {

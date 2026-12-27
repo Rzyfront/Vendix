@@ -1,3 +1,4 @@
+import type { PayExpenseDto } from '../../expenses/interfaces/expense.interface';
 import { OrganizationOwnership } from '../../../../../shared/utils/organization-owned.util';
 export interface Employee {
   id: number;
@@ -498,13 +499,16 @@ export interface CreateAdvanceDto {
   reason?: string;
 }
 
-export interface AdvanceApproveDto {
+/** De dónde sale (o a dónde entra) el dinero de un anticipo. */
+export type AdvanceMoneyOrigin = Partial<PayExpenseDto>;
+
+export interface AdvanceApproveDto extends AdvanceMoneyOrigin {
   amount_approved?: number;
   installments?: number;
   notes?: string;
 }
 
-export interface AdvanceManualPaymentDto {
+export interface AdvanceManualPaymentDto extends AdvanceMoneyOrigin {
   amount: number;
   payment_date: string;
   notes?: string;

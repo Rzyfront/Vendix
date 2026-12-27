@@ -6,7 +6,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
-import type { CreditSaleLifecycleEvent } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -783,6 +783,56 @@ export class AccountingEventsListener {
     } catch (error) {
       this.logger.error(
         `Failed to create auto-entry for expense.paid #${event.expense_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  // QUI-1399: el dinero de un anticipo a un empleado (mismo interruptor que la
+  // nómina que lo descuenta).
+  @OnEvent('employee_advance.delivered')
+  async handleEmployeeAdvanceDelivered(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('delivered', event, () =>
+      this.auto_entry_service.onEmployeeAdvanceDelivered(event),
+    );
+  }
+
+  @OnEvent('employee_advance.payment')
+  async handleEmployeeAdvancePayment(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('payment', event, () =>
+      this.auto_entry_service.onEmployeeAdvancePayment(event),
+    );
+  }
+
+  @OnEvent('employee_advance.cancelled')
+  async handleEmployeeAdvanceCancelled(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('cancelled', event, () =>
+      this.auto_entry_service.onEmployeeAdvanceCancelled(event),
+    );
+  }
+
+  private async bookEmployeeAdvance(
+    step: 'delivered' | 'payment' | 'cancelled',
+    event: EmployeeAdvanceMoneyEvent,
+    book: () => Promise<unknown>,
+  ) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'payroll',
+          event.organization_id,
+        ))
+      )
+        return;
+      if (await book()) {
+        this.logger.log(
+          `Auto-entry created for employee_advance.${step} #${event.advance_id}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for employee_advance.${step} #${event.advance_id}: ${error.message}`,
         error.stack,
       );
     }
