@@ -258,8 +258,10 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
     await new ImportStagingRepository(client as any).updateRows(tenantOf(store), runId, updates as any);
     const [found] = await h.tx.$queryRaw<{ 'QUERY PLAN': any[] }[]>(Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${sent as Prisma.Sql}`);
     const scans: { index: string | null; read: number }[] = [];
+    let pageReads = 0;
     let written = 0;
     const walk = (node: any): void => {
+      if (node['Node Type'] === 'Function Scan') pageReads += node['Actual Loops'];
       if (node['Node Type'] === 'ModifyTable') written = node.Plans[0]['Actual Rows'];
       else if (node['Relation Name'] === 'import_staging_rows' || node['Node Type'] === 'Bitmap Index Scan') {
         const read = (node['Actual Rows'] + (node['Rows Removed by Filter'] ?? 0)) * node['Actual Loops'];
@@ -269,7 +271,7 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
       for (const child of node.Plans ?? []) walk(child);
     };
     walk(found['QUERY PLAN'][0].Plan);
-    return { scans, written };
+    return { scans, written, pageReads };
   }
 
   it('una página de 500 se busca por su llave aunque Postgres todavía crea que la tabla es pequeña (u2-14)', async () => {
@@ -295,8 +297,10 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
         (await h.tx.$queryRawUnsafe<{ id: bigint }[]>('SELECT id FROM import_staging_rows WHERE table_id = $1 ORDER BY row_number OFFSET $2 LIMIT $3', from.table_id, offset, limit)).map((r) => BigInt(r.id));
       const ids = await page(run, 30_000);
 
-      const { scans, written } = await explained(h, h.a, run.id, ids.map((id) => ({ id, status: 'warning' })));
+      const { scans, written, pageReads } = await explained(h, h.a, run.id, ids.map((id) => ({ id, status: 'warning' })));
       expect(written).toBe(500);
+      // The page itself is gone over once, not again for each of its rows.
+      expect(pageReads).toBe(1);
       expect(scans.length).toBeGreaterThan(0);
       for (const { index, read } of scans) {
         expect(['import_staging_rows_pkey', 'bitmap']).toContain(index);
@@ -318,6 +322,10 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
       expect(await repo.updateRows(tenantOf(h.a), run.id, strangers.map((id) => ({ id, status: 'error' as const })))).toBe(0);
       expect(await repo.updateRows(tenantOf(h.b), run.id, ids.slice(0, 5).map((id) => ({ id, status: 'error' as const })))).toBe(0);
       expect(await photo()).toEqual(byRun([...mine, ...untouched]));
+      // The same once Postgres knows how big the table is.
+      await h.tx.$executeRawUnsafe('ANALYZE import_staging_rows');
+      const known = await explained(h, h.a, run.id, ids.map((id) => ({ id, status: 'warning' })));
+      expect([known.written, known.pageReads, known.scans.map((s) => s.index)]).toEqual([500, 1, ['import_staging_rows_pkey']]);
       // Of a mixed page, only its own rows.
       expect(await repo.updateRows(tenantOf(h.a), run.id, [...strangers, ids[0]].map((id) => ({ id, status: 'error' as const })))).toBe(1);
     });
