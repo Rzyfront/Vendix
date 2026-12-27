@@ -4,7 +4,7 @@ import { DecimalPipe } from '@angular/common';
 import { ReactiveFormsModule, FormBuilder, FormArray, Validators } from '@angular/forms';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
-import { Observable, Subject, debounceTime, switchMap, of, catchError, map } from 'rxjs';
+import { Observable, Subject, debounceTime, switchMap, of, catchError, map, take } from 'rxjs';
 import { AccountingService } from '../../../services/accounting.service';
 
 import {
@@ -27,6 +27,7 @@ import {
   SelectorComponent,
   TextareaComponent,
   IconComponent,
+  ToastService,
 } from '../../../../../../../shared/components/index';
 import { toLocalDateString } from '../../../../../../../shared/utils/date.util';
 // F-225 (ADR-16): mismo kernel de dinero que `pos-cart.service.ts` — ver
@@ -286,6 +287,7 @@ export class JournalEntryCreateComponent {
   private store = inject(Store);
   private accountingService = inject(AccountingService);
   private destroyRef = inject(DestroyRef);
+  private toast = inject(ToastService);
 
   // FT1 · RT1.5: origen elegido de la lista (nunca texto libre).
   readonly source_type_options = signal<{ value: string; label: string }[]>([]);
@@ -308,10 +310,11 @@ export class JournalEntryCreateComponent {
   fiscal_period_options: { value: any; label: string }[] = [];
 
   // Solo los tipos que se pueden crear a mano (`EntryTypeEnum` del servidor).
-  // Un saldo inicial o un cierre se registra como «Manual», con su concepto.
   entry_type_options = [
     { value: 'manual', label: 'Manual' },
     { value: 'adjustment', label: 'Ajuste' },
+    { value: 'closing', label: 'Cierre' },
+    { value: 'opening', label: 'Apertura' },
   ];
 
   form = this.fb.group({
@@ -372,9 +375,21 @@ export class JournalEntryCreateComponent {
     actions$
       .pipe(ofType(createEntryFailure), takeUntilDestroyed())
       .subscribe(({ error }) => {
+        // Respuesta de una ventana anterior: esta no está guardando nada.
+        if (!this.is_submitting()) return;
         this.is_submitting.set(false);
         this.submit_error.set(error);
       });
+    // Si la persona sale de la página mientras se guarda, ya no hay ventana
+    // que muestre el fallo: se avisa con un mensaje emergente.
+    this.destroyRef.onDestroy(() => {
+      if (!this.is_submitting()) return;
+      actions$
+        .pipe(ofType(createEntrySuccess, createEntryFailure), take(1))
+        .subscribe((action) => {
+          if (action.type === createEntryFailure.type) this.toast.error(action.error);
+        });
+    });
 
     const today = toLocalDateString();
     this.form.patchValue({ entry_date: today });

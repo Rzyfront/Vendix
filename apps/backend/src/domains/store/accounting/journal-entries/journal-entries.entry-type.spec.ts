@@ -10,7 +10,8 @@ import {
   SourceDocumentResolverService,
 } from '../source-documents/source-document-resolver.service';
 import { CreateJournalEntryDto, EntryTypeEnum } from './dto/create-journal-entry.dto';
-import { findExistingOpenings, JournalEntriesService } from './journal-entries.service';
+import { MANUAL_ENTRY_MARKS, storedEntryType } from '../source-documents/source-document-registry';
+import { entryFilterConditions, findExistingOpenings, JournalEntriesService } from './journal-entries.service';
 
 /**
  * $6 · Como contador, quiero registrar un asiento de «Ajuste» a mano y que
@@ -84,16 +85,9 @@ describe('Asiento manual de tipo «Ajuste» ($6)', () => {
     expect(typeErrors('manual')).toHaveLength(0);
   });
 
-  it('todo tipo que acepta el servidor existe en la base', () => {
+  it('todo tipo que acepta el servidor se guarda con un valor que existe en la base', () => {
     const types = databaseTypes();
-    for (const type of Object.values(EntryTypeEnum)) expect(types).toContain(type);
-  });
-
-  it('«Apertura» y «Cierre» siguen rechazados: la base no los tiene', () => {
-    for (const type of ['opening', 'closing']) {
-      expect(databaseTypes()).not.toContain(type);
-      expect(typeErrors(type)).toHaveLength(1);
-    }
+    for (const type of Object.values(EntryTypeEnum)) expect(types).toContain(storedEntryType(type));
   });
 
   it('se guarda en borrador, como ajuste y marcado como hecho a mano', async () => {
@@ -144,5 +138,72 @@ describe('Asiento manual de tipo «Ajuste» ($6)', () => {
     const query = queryRaw.mock.calls[0][0] as Prisma.Sql;
     expect(query.sql).toMatch(/e\.source_type = \? AND e\.entry_type = 'adjustment'/);
     expect(query.values).toContain('manual_journal_entry');
+  });
+});
+
+describe.each([
+  ['opening', 'manual_opening', 'Apertura'],
+  ['closing', 'manual_closing', 'Cierre'],
+])('Asiento manual de tipo «%s» (QUI-1420)', (type, mark, label) => {
+  it('se acepta y se guarda en borrador con su marca', async () => {
+    expect(typeErrors(type)).toHaveLength(0);
+    const { create, tx } = setup();
+    await create({ entry_type: type });
+    expect(tx.accounting_entries.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        entry_type: 'manual',
+        status: 'draft',
+        source_type: mark,
+        source_id: null,
+      }),
+    });
+  });
+
+  it('exige concepto, igual que «Manual»', async () => {
+    const { create, tx } = setup();
+    const error: any = await create({ entry_type: type, description: ' ' }).catch((e) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_NOTE_CONCEPT_REQUIRED');
+    expect(tx.accounting_entries.create).not.toHaveBeenCalled();
+  });
+
+  it('se ve con su nombre y con origen «Manual»', async () => {
+    const resolver = new SourceDocumentResolverService();
+    const db = { $queryRaw: () => Promise.resolve([]) } as unknown as RawQueryClient;
+    const entry = { id: 1, entry_type: 'manual', source_type: mark, source_id: null };
+    const [shown] = await resolver.decorateEntries(db, 1, [entry]);
+    expect(shown.entry_type_label).toBe(label);
+    expect(shown.source).toEqual(expect.objectContaining({ status: 'manual', display: 'Manual' }));
+  });
+
+  it('se filtra por su nombre, y «Manual» no lo trae', async () => {
+    const resolver = new SourceDocumentResolverService();
+    const conditions = (entry_type: string) =>
+      entryFilterConditions(resolver, {} as RawQueryClient, { organization_id: 1, store_id: 70 }, {
+        entry_type,
+      } as any);
+    expect(await conditions(type)).toEqual([{ source_type: mark }]);
+    expect(await conditions('manual')).toEqual([
+      {
+        OR: [
+          { source_type: null },
+          { source_type: { notIn: Object.values(MANUAL_ENTRY_MARKS) } },
+        ],
+      },
+    ]);
+    expect(await conditions('auto_invoice')).toEqual([]);
+  });
+});
+
+describe('Saldo inicial guardado como «Apertura» (QUI-1420)', () => {
+  it('el importador lo cuenta sin mirar su forma; un «Cierre» no', async () => {
+    const queryRaw = jest.fn().mockResolvedValue([]);
+    await findExistingOpenings({ $queryRaw: queryRaw } as any, {
+      organization_id: 1,
+      accounting_entity_id: 25,
+    });
+    const query = queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(query.sql).toMatch(/HAVING e\.source_type IN \(\?, \?\)/);
+    expect(query.values.filter((v) => v === 'manual_opening')).toHaveLength(2);
+    expect(query.values).not.toContain('manual_closing');
   });
 });

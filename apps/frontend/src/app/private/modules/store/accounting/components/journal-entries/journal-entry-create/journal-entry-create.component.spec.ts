@@ -10,6 +10,7 @@ import { AccountingService } from '../../../services/accounting.service';
 import { createEntryFailure, createEntrySuccess } from '../../../state/actions/accounting.actions';
 import { entryErrorMessage } from '../../../state/effects/entry-error-message.util';
 import { selectOpenFiscalPeriods } from '../../../state/selectors/accounting.selectors';
+import { ToastService } from '../../../../../../../shared/components/index';
 import { JournalEntryCreateComponent } from './journal-entry-create.component';
 
 /** QUI-1420 · Como contador, si el asiento no se guarda, no quiero perder lo escrito. */
@@ -28,7 +29,9 @@ describe('Nuevo asiento: guardar y fallar (QUI-1420)', () => {
       ],
     });
     TestBed.overrideComponent(JournalEntryCreateComponent, { set: { template: '', imports: [] } });
-    const component = TestBed.createComponent(JournalEntryCreateComponent).componentInstance;
+    const fixture = TestBed.createComponent(JournalEntryCreateComponent);
+    const component = fixture.componentInstance;
+    const toast = spyOn(TestBed.inject(ToastService), 'error');
     const dispatch = spyOn(TestBed.inject(Store), 'dispatch');
     const open: boolean[] = [];
     component.isOpenChange.subscribe((value) => open.push(value));
@@ -40,12 +43,17 @@ describe('Nuevo asiento: guardar y fallar (QUI-1420)', () => {
     });
     component.lines.at(0).patchValue({ account_id: 1, debit_amount: 100 });
     component.lines.at(1).patchValue({ account_id: 2, credit_amount: 100 });
-    return { component, actions, dispatch, open };
+    return { component, fixture, toast, actions, dispatch, open };
   }
 
   it('solo ofrece los tipos que se pueden crear a mano', () => {
     const { component } = build();
-    expect(component.entry_type_options.map((o) => o.value)).toEqual(['manual', 'adjustment']);
+    expect(component.entry_type_options.map((o) => o.value)).toEqual([
+      'manual',
+      'adjustment',
+      'closing',
+      'opening',
+    ]);
   });
 
   it('si falla, sigue abierta con lo escrito y el motivo, y deja reintentar', () => {
@@ -77,6 +85,25 @@ describe('Nuevo asiento: guardar y fallar (QUI-1420)', () => {
     expect(component.is_submitting()).toBeFalse();
     expect(component.form.value.description).toBe('');
   });
+
+  it('si la persona sale mientras se guarda, el fallo se avisa una sola vez', () => {
+    const { component, fixture, toast, actions } = build();
+    component.onSubmit();
+    fixture.destroy();
+    expect(toast).not.toHaveBeenCalled();
+    actions.next(createEntryFailure({ error: 'El asiento no cuadra.' }));
+    actions.next(createEntryFailure({ error: 'Otro.' }));
+    expect(toast).toHaveBeenCalledOnceWith('El asiento no cuadra.');
+  });
+
+  it('con la ventana abierta no sale el mensaje emergente, y otra ventana no muestra ese fallo', () => {
+    const { component, toast, actions } = build();
+    actions.next(createEntryFailure({ error: 'De otra ventana.' }));
+    expect(component.submit_error()).toBeNull();
+    component.onSubmit();
+    actions.next(createEntryFailure({ error: 'El asiento no cuadra.' }));
+    expect(toast).not.toHaveBeenCalled();
+  });
 });
 
 describe('entryErrorMessage (QUI-1420)', () => {
@@ -95,6 +122,12 @@ describe('entryErrorMessage (QUI-1420)', () => {
       }),
     );
     expect(message).toBe('Revisa el tipo de asiento, la cuenta de la línea 1 e inténtalo de nuevo.');
+  });
+
+  it('sin respuesta del servidor, pide revisar la lista antes de repetir', () => {
+    for (const status of [0, 502, 504]) {
+      expect(entryErrorMessage(http(null, status))).toContain('no sabemos si el asiento se guardó');
+    }
   });
 
   it('muestra el motivo en español del servidor y nunca «Validation failed»', () => {

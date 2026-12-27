@@ -26,8 +26,18 @@ function invalidField(message: unknown): string | null {
   return label ? `${label} de la línea ${Number(line[1]) + 1}` : null;
 }
 
+/**
+ * Sin respuesta del servidor no se sabe si el asiento quedó guardado: repetir
+ * a ciegas puede dejarlo dos veces.
+ */
+const UNKNOWN_RESULT_STATUSES = [0, 502, 504];
+const UNKNOWN_RESULT_MESSAGE =
+  'Se perdió la conexión y no sabemos si el asiento se guardó. Antes de intentarlo de nuevo, abre Movimientos contables en otra pestaña y revisa que no esté ya en la lista.';
+
 /** Por qué no se guardó el asiento, en español y con lo que hay que corregir. */
 export function entryErrorMessage(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status;
+  if (UNKNOWN_RESULT_STATUSES.some((s) => s === status)) return UNKNOWN_RESULT_MESSAGE;
   const details = (error as { error?: { details?: { validationErrors?: unknown } } } | null)?.error
     ?.details?.validationErrors;
   const fields = Array.isArray(details)
