@@ -1103,17 +1103,23 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const cargable = await abrir(d, await productos(filas, 'DCC'));
     for (const imp of [deshacible, cargable]) {
       await analizar(imp);
-      await responder(imp, { column_movement: () => 'initial_stock' });
+      // D17: con «Sí» los productos no llevan asiento, y ni cargarlos ni deshacerlos pediría la numeración.
+      await responder(imp, { column_movement: () => 'initial_stock', opening_includes_subledgers: () => 'no' });
     }
     await deshacible.cargar({}, HORA);
-    await new Base(e, c).asentados(filas, 60_000);
+    const conAsiento = async (de: Tienda): Promise<unknown> => {
+      const asientos = await new Base(e, de).asentados(filas, 60_000);
+      if (asientos.n !== filas) throw new Error(`Se esperaban ${filas} asientos en la tienda ${de.store_id}: ${JSON.stringify(asientos)}`);
+      return asientos;
+    };
+    await conAsiento(c);
     let deshecho: Record<string, unknown> = {};
     const cruzadas = await conEsperas(entidad, () => Promise.all([
       otra.cargar({}, HORA),
       cargable.cargar({}, HORA),
       deshacer(deshacible).then((x) => (deshecho = x)),
     ]));
-    anotar('dos-cargas-reemplazar', { lineas, productos: filas, reemplazar: resumen(otra), cargar_productos: resumen(cargable), asientos: await new Base(e, d).asentados(filas, 60_000), deshacer_productos: deshecho, ...cruzadas });
+    anotar('dos-cargas-reemplazar', { lineas, productos: filas, reemplazar: resumen(otra), cargar_productos: resumen(cargable), asientos: await conAsiento(d), deshacer_productos: deshecho, ...cruzadas });
   });
 
   // ── F5b: cartera de apertura, un documento y un asiento por fila (u5-37) ──
