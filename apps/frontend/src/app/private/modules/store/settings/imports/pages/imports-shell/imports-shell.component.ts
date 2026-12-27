@@ -82,6 +82,7 @@ export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree
         [showBackButton]="true"
         [backRoute]="back().route"
         [backQueryParams]="back().queryParams"
+        [backExplicit]="backExplicit()"
         [tabs]="tabs()"
         [activeTab]="activeTab()"
         [tabsAriaLabel]="copy.tabsAriaLabel"
@@ -154,15 +155,23 @@ export class ImportsShellComponent {
    * On «Historial» itself the fallback is the settings page, so the arrow
    * never stays on the same page.
    */
-  readonly back = computed<ImportReturnTarget>(() => {
+  private readonly returnTarget = computed<ImportReturnTarget | null>(() => {
     const fromUrl = this.router.parseUrl(this.url()).queryParams['return'];
     const parse = (url: string) => this.router.parseUrl(url);
-    const fallback = this.section() === 'history' ? IMPORTS_SETTINGS_ROUTE : IMPORTS_HISTORY_ROUTE;
-    return (
-      parseImportReturn(fromUrl, parse) ??
-      parseImportReturn(this.store.returnTo(), parse) ?? { route: fallback, queryParams: {} }
-    );
+    return parseImportReturn(fromUrl, parse) ?? parseImportReturn(this.store.returnTo(), parse);
   });
+
+  readonly back = computed<ImportReturnTarget>(() => {
+    const fallback = this.section() === 'history' ? IMPORTS_SETTINGS_ROUTE : IMPORTS_HISTORY_ROUTE;
+    return this.returnTarget() ?? { route: fallback, queryParams: {} };
+  });
+
+  /**
+   * QUI-1374: «Atrás» goes to the real previous screen; a valid `return` was
+   * asked by the list that opened the importer, so it wins over that path
+   * (the steps `new` → `:public_id` are different screens of the path).
+   */
+  readonly backExplicit = computed(() => this.returnTarget() !== null);
 
   constructor() {
     effect(() => {
