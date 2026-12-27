@@ -46,6 +46,7 @@ import {
   importTableLoads,
   importTableNote,
   importVexCount as count,
+  importVexEnabled,
   type ImportVexHandoffReason,
   type ImportVexRunView as RunView,
 } from '../../../domains/store/imports/vex/import-vex-rules';
@@ -82,6 +83,8 @@ export interface ImportVexHandoff {
   message: string;
   /** Built here; the model only copies it. Absent when the person may not open the Importer. */
   url?: string;
+  /** File of the chat the person asked to load: it is analyzed with `import_start`. */
+  attachment_id?: string;
 }
 
 export interface ImportVexModuleCount {
@@ -167,12 +170,8 @@ const DECISION_LABELS: Partial<Record<ImportDecisionKind, string>> = {
 /** A file name as the run stores it: no path and masked (it may carry a NIT or a person). */
 const shownFileName = (name: string): string => maskClassifierText(name.split(/[\\/]/).pop()?.trim() || 'archivo').slice(0, 255);
 
-/**
- * Vex opens with O5, together with the classifier and the free text (§16.1,
- * §18.4: B1 has no Vex). Until that line of the scope changes, the tools are
- * registered — the playbook needs them at boot — but nobody is offered them.
- */
-export const importVexEnabled = (): boolean => IMPORT_ENABLED_SCOPE.classifier && IMPORT_ENABLED_SCOPE.free_text;
+/** Until O5 the tools are registered — the playbook needs them at boot — but nobody is offered them. */
+export { importVexEnabled };
 
 const mayUse = (held: readonly string[]): boolean => importVexEnabled() && held.includes(IMPORT_PERMISSIONS.use);
 
@@ -194,7 +193,18 @@ export const newImportHandoff = (
   message: string,
   target: ImportTargetKey | undefined,
   context: ToolExecutionContext,
-): ImportVexHandoff => (mayOpenImporter() ? { reason, message, url: newRunUrl(target, context) } : { reason, message: `${message}. ${NO_IMPORTER_ACCESS}` });
+): ImportVexHandoff => withImporterUrl(reason, message, () => newRunUrl(target, context));
+
+/** The same, to an import that already exists. */
+export const runHandoff = (
+  reason: ImportVexHandoffReason,
+  message: string,
+  publicId: string,
+  context: ToolExecutionContext,
+): ImportVexHandoff => withImporterUrl(reason, message, () => runUrl(publicId, context));
+
+const withImporterUrl = (reason: ImportVexHandoffReason, message: string, url: () => string): ImportVexHandoff =>
+  mayOpenImporter() ? { reason, message, url: url() } : { reason, message: `${message}. ${NO_IMPORTER_ACCESS}` };
 
 /** Agent and conversation of a link, from the server's context: never from the model. */
 const cameFrom = (context: Pick<ToolExecutionContext, 'agent_key' | 'conversation_id'>) => ({
@@ -207,7 +217,7 @@ const runUrl = (publicId: string, context: ToolExecutionContext): string =>
 
 /** Link to a new import; the module goes only when it is a registered one. */
 export const newRunUrl = (target: ImportTargetKey | undefined, context: ToolExecutionContext): string =>
-  buildImportHandoffUrl({ context: target, from: importHandoffFrom(context.agent_key) });
+  buildImportHandoffUrl({ context: target, ...cameFrom(context) });
 
 const noteOf = (table: StagingTableView): { note?: string } => {
   const note = importTableNote(table);
@@ -359,8 +369,9 @@ export const toImporter = (target: string, handoff: ImportVexHandoff): ToolPrevi
 const fail = (error: string, extra: Record<string, unknown> = {}): string =>
   JSON.stringify({ error, error_code: 'IMPORT_NOT_APPLIED', next_step: 'Explícalo tal cual y espera a la persona; no lo reintentes a ciegas.', ...extra });
 
-export const failToImporter = (handoff: ImportVexHandoff): string =>
+export const failToImporter = (handoff: ImportVexHandoff, extra: Record<string, unknown> = {}): string =>
   fail(handoff.message, {
+    ...extra,
     error_code: 'REQUIRES_IMPORTER',
     requires_importer: true,
     handoff,

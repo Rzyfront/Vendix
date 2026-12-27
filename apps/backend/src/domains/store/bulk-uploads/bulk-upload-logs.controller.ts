@@ -31,6 +31,7 @@ import {
   RegisterBulkUploadDto,
 } from './dto/bulk-upload-log.dto';
 import { QueryActiveBulkJobDto } from './dto/bulk-upload-job.dto';
+import { AgentImportGuard } from '../imports/vex/agent-import.guard';
 
 /**
  * QUI-1004 — historial de cargas masivas de la tienda del contexto.
@@ -147,6 +148,7 @@ export class BulkUploadLogsController {
     summary: 'Reintentar un trabajo de carga masiva que falló por un problema técnico',
   })
   @Post('jobs/:id/retry')
+  @AgentImportGuard('file')
   @HttpCode(HttpStatus.OK)
   @Permissions(...BULK_UPLOAD_ANY_PERMISSION)
   async retryJob(@Param('id', ParseIntPipe) id: number, @Req() request: any) {

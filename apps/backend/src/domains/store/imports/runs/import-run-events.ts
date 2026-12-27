@@ -7,6 +7,8 @@ export const IMPORT_RUN_FINISHED_EVENT = 'import.run.finished';
 export interface ImportVexRowReservation {
   key: string;
   reserved: number;
+  /** End (epoch ms) of the 24 h window it was taken from: another window never pays for it. */
+  until?: number;
 }
 
 /**
@@ -44,9 +46,9 @@ export function parseImportVexRowReservation(
   value: unknown,
 ): ImportVexRowReservation | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  const { key, reserved } = value as Record<string, unknown>;
+  const { key, reserved, until } = value as Record<string, unknown>;
   if (typeof key !== 'string' || key.length === 0) return null;
   const n = Number(reserved);
   if (!Number.isSafeInteger(n) || n < 0) return null;
-  return { key, reserved: n };
+  return { key, reserved: n, ...(Number.isSafeInteger(until) ? { until: until as number } : {}) };
 }

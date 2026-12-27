@@ -2,6 +2,7 @@
 import { toolPreviewHash } from '../../../../ai-engine/tools/ai-tool-registry';
 import { VexController } from '../../vex/vex.controller';
 import { VexiController } from '../../vexi/vexi.controller';
+import { VexiVoiceConfirmationService } from '../../vexi/vexi-voice-confirmation.service';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { asUser } from '../staging/testing/staging-memory.double';
 import { ANA, customers, world } from './testing/import-tools-world';
@@ -118,6 +119,34 @@ describe('300 + 300 en la misma conversación, por cualquier canal', () => {
     await expect(before()).rejects.toMatchObject({ errorCode: 'AI_AGENT_005' });
     expect(w.launcher.launch).toHaveBeenCalledTimes(1);
     expect(w.redis.values.get('import:vex:1:77')).toBe(300);
+  });
+
+  it('por voz, revisar la propuesta con el cupo lleno dice el motivo y el enlace, sin pedir el sí', async () => {
+    const w = world();
+    const { run: first } = await w.ready(customers(300));
+    const { run: second } = await w.ready(customers(300));
+    await channels(w).byVex(first);
+    const session = { conversationId: CONVERSATION, agentKey: 'vexi', objectiveId: null, stepId: null };
+    const voice: any = Object.create(VexiVoiceConfirmationService.prototype);
+    Object.assign(voice, {
+      registry: w.toolRegistry,
+      consent: { validateSession: async () => session },
+      authority: {
+        resolveAuthority: async () => ({ objective_id: null, step_id: null }), assertWritable: async () => undefined,
+        runAuthorized: (_current: unknown, run: () => unknown) => run(),
+      },
+      requireOffered: () => undefined,
+    });
+    const what = { tool: 'import_confirm', arguments: { public_id: second.public_id, revision: second.revision } };
+    // The two moments that look at the change again: opening the proposal and validating it before the «sí».
+    for (const look of [
+      () => voice.challenge({ session_id: 's', ...what }),
+      () => voice.validate({ ...session, ...what }),
+    ]) {
+      const error: any = await asUser(ANA, look).then(() => null, (e: unknown) => e);
+      expect(String(error?.message)).toContain('en esta conversación ya van 300');
+      expect(String(error?.message)).toContain(`/admin/settings/imports/${second.public_id}?from=vexi&conversation=77`);
+    }
   });
 
   it('la primera por voz también cuenta', async () => {

@@ -16,6 +16,12 @@ import { getMetadataStorage } from 'class-validator';
 import { discoveryPage } from '../discovery-pagination';
 import { callerDomainScope } from './internal-http';
 import { PERMISSIONS_KEY } from '../../../domains/auth/decorators/permissions.decorator';
+import {
+  AGENT_IMPORT_GUARD_KEY,
+  type AgentImportGuardMeta,
+} from '../../../domains/store/imports/vex/agent-import.guard';
+import { importVexEnabled } from '../../../domains/store/imports/vex/import-vex-rules';
+import type { ToolExecutionContext, ToolPreview } from '../interfaces/tool.interface';
 
 /**
  * Metadata key that `@ApiOperation` writes on the handler.
@@ -135,7 +141,38 @@ export interface CatalogEntry {
    * `NON_DEFAULT_FILE_FIELDS`.
    */
   fileField?: string;
+  /** What an assistant may do with a route that loads data (`@AgentImportGuard`). */
+  agentImport?: AgentImportGuardMeta;
 }
+
+/**
+ * Card (or refusal) of a route whose rule needs more than its mark: the rows of
+ * a session, or the import behind it. `null` = the ordinary card of the bridge.
+ */
+export type AgentImportCheck = (
+  call: { path: string; body: Record<string, unknown> },
+  context: ToolExecutionContext,
+) => Promise<ToolPreview | null>;
+
+const IMPORTER_ROUTE = /^store\/imports(\/|$)/;
+
+/** What the assistants write in the importer by its routes (§10.3, R-K20): the rest stays out of their map. */
+const IMPORTER_CHAT_ROUTES: readonly string[] = [
+  'POST store/imports/:public_id/confirm',
+  'PATCH store/imports/:public_id/decisions/:decision_id',
+];
+
+/** Offered to the assistants. The importer opens for them with O5. */
+const isListed = (entry: CatalogEntry): boolean =>
+  !IMPORTER_ROUTE.test(entry.path) ||
+  (importVexEnabled() &&
+    (entry.method === 'GET' ||
+      IMPORTER_CHAT_ROUTES.includes(`${entry.method} ${entry.path}`)));
+
+/** Found when it is named: what is only done in the Importer answers with its link, not with «no existe». */
+const isReachable = (entry: CatalogEntry): boolean =>
+  isListed(entry) ||
+  (importVexEnabled() && entry.agentImport?.mark === 'importer_only');
 
 export interface CatalogField {
   name: string;
@@ -219,10 +256,47 @@ export function holdsRoutePermission(
   return required.length === 0 || required.some((p) => held.includes(p));
 }
 
+/**
+ * Whether the handler expects `multipart/form-data`.
+ *
+ * Detected by the SOURCE of the interceptor class, never by its name. Nest's
+ * `FileInterceptor` / `FilesInterceptor` return an anonymous mixin declared as
+ * `class MixinInterceptor`, but SWC — which is what compiles this app in dev —
+ * mangles that identifier to a hash (`ab2937d75f6537ac79daa`). A `name ===
+ * 'MixinInterceptor'` gate therefore matched nothing at all and the catalog
+ * reported `multipart:0` with 36 multipart routes in the tree.
+ *
+ * The body is what stays stable across compilers: the mixin constructs `multer(...)`
+ * and its `intercept` calls `.single(fieldName)` or `.array(fieldName)`.
+ */
+export function isMultipart(
+  reflector: Reflector,
+  handler: unknown,
+  controller: unknown,
+): boolean {
+  const interceptors: unknown[] = [
+    ...(reflector.get<unknown[]>(INTERCEPTORS_METADATA, handler as any) ?? []),
+    ...(reflector.get<unknown[]>(INTERCEPTORS_METADATA, controller as any) ??
+      []),
+  ];
+
+  return interceptors.some(
+    (interceptor) =>
+      typeof interceptor === 'function' &&
+      /this\.multer\s*=\s*multer\(|\.single\(|\.array\(/.test(
+        String(interceptor),
+      ),
+  );
+}
+
 @Injectable()
 export class ApiCatalogService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ApiCatalogService.name);
   private entries: CatalogEntry[] = [];
+  private readonly agentImportChecks = new Map<
+    AgentImportGuardMeta['mark'],
+    AgentImportCheck
+  >();
 
   constructor(
     private readonly discovery: DiscoveryService,
@@ -267,9 +341,6 @@ export class ApiCatalogService implements OnApplicationBootstrap {
         // Lo que propuso una IA lo aprueba la persona, nunca otra IA (QUI-1385).
         if (NOT_FOR_AGENTS.test(fullPath)) continue;
 
-        // Importador universal: oculto para Vex/Vexi hasta la entrega B1 (D21).
-        if (/^store\/imports(\/|$)/.test(fullPath)) continue;
-
         // Permissions can sit on the handler or on the controller; the guard
         // reads both, so the catalog has to as well or it would advertise
         // endpoints as open that are not.
@@ -309,7 +380,14 @@ export class ApiCatalogService implements OnApplicationBootstrap {
           wrapper.metatype,
         );
 
-        const multipart = this.isMultipart(handler, wrapper.metatype);
+        const multipart = isMultipart(
+          this.reflector,
+          handler,
+          wrapper.metatype,
+        );
+        const agentImport = this.reflector.get<
+          AgentImportGuardMeta | undefined
+        >(AGENT_IMPORT_GUARD_KEY, handler);
 
         this.entries.push({
           path: fullPath,
@@ -326,6 +404,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
           ...(multipart
             ? { multipart: true, fileField: fileFieldFor(fullPath) }
             : {}),
+          ...(agentImport ? { agentImport } : {}),
         });
       }
     }
@@ -344,36 +423,23 @@ export class ApiCatalogService implements OnApplicationBootstrap {
     );
   }
 
-  /**
-   * Whether the handler expects `multipart/form-data`.
-   *
-   * Detected by the SOURCE of the interceptor class, never by its name. Nest's
-   * `FileInterceptor` / `FilesInterceptor` return an anonymous mixin declared as
-   * `class MixinInterceptor`, but SWC — which is what compiles this app in dev —
-   * mangles that identifier to a hash (`ab2937d75f6537ac79daa`). A `name ===
-   * 'MixinInterceptor'` gate therefore matched nothing at all and the catalog
-   * reported `multipart:0` with 36 multipart routes in the tree.
-   *
-   * The body is what stays stable across compilers: the mixin constructs `multer(...)`
-   * and its `intercept` calls `.single(fieldName)` or `.array(fieldName)`.
-   */
-  private isMultipart(handler: unknown, controller: unknown): boolean {
-    const interceptors: unknown[] = [
-      ...(this.reflector.get<unknown[]>(INTERCEPTORS_METADATA, handler as any) ??
-        []),
-      ...(this.reflector.get<unknown[]>(
-        INTERCEPTORS_METADATA,
-        controller as any,
-      ) ?? []),
-    ];
+  /** Every route the assistants are told about, in the current phase of the importer. */
+  private listed(): CatalogEntry[] {
+    return this.entries.filter(isListed);
+  }
 
-    return interceptors.some(
-      (interceptor) =>
-        typeof interceptor === 'function' &&
-        /this\.multer\s*=\s*multer\(|\.single\(|\.array\(/.test(
-          String(interceptor),
-        ),
-    );
+  /** The module that knows the rows (or the import) of a mark says what its card shows. */
+  registerAgentImportCheck(
+    mark: AgentImportGuardMeta['mark'],
+    check: AgentImportCheck,
+  ): void {
+    this.agentImportChecks.set(mark, check);
+  }
+
+  agentImportCheck(
+    entry: Pick<CatalogEntry, 'agentImport'>,
+  ): AgentImportCheck | undefined {
+    return entry.agentImport && this.agentImportChecks.get(entry.agentImport.mark);
   }
 
   /**
@@ -393,7 +459,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
      */
     options: { ignoreDomainScope?: boolean } = {},
   ): CatalogEntry[] {
-    return this.entries.filter((e) => {
+    return this.listed().filter((e) => {
       if (area && e.area !== area) return false;
       if (domain && e.domain !== domain) return false;
       if (methods && !methods.includes(e.method)) return false;
@@ -428,7 +494,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
       'health',
     ]);
     const domains = new Set<string>();
-    for (const entry of this.entries) {
+    for (const entry of this.listed()) {
       if (entry.area !== 'store' && entry.area !== 'organization') continue;
       if (!entry.domain || excluded.has(entry.domain)) continue;
       domains.add(entry.domain);
@@ -456,7 +522,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
       'health',
     ]);
     const out: Array<{ domain: string; path: string; summary: string }> = [];
-    for (const entry of this.entries) {
+    for (const entry of this.listed()) {
       if (entry.area !== 'store' && entry.area !== 'organization') continue;
       if (!entry.domain || excluded.has(entry.domain)) continue;
       out.push({
@@ -478,7 +544,9 @@ export class ApiCatalogService implements OnApplicationBootstrap {
    */
   find(path: string, method: CatalogMethod): CatalogEntry | undefined {
     const normalized = this.normalize(path);
-    const sameVerb = this.entries.filter((e) => e.method === method);
+    const sameVerb = this.entries.filter(
+      (e) => e.method === method && isReachable(e),
+    );
 
     // Literal first: a concrete segment must beat a parameter when both exist,
     // or `store/users/management` would resolve to `store/users/:id`.
@@ -491,10 +559,11 @@ export class ApiCatalogService implements OnApplicationBootstrap {
   /** Every verb catalogued for a path, so a miss can say what IS available. */
   methodsFor(path: string): CatalogMethod[] {
     const normalized = this.normalize(path);
-    const exact = this.entries.filter((e) => e.path === normalized);
+    const listed = this.listed();
+    const exact = listed.filter((e) => e.path === normalized);
     const source = exact.length
       ? exact
-      : this.entries.filter((e) => this.matchesPattern(e.path, normalized));
+      : listed.filter((e) => this.matchesPattern(e.path, normalized));
     return source.map((e) => e.method);
   }
 
@@ -531,7 +600,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
    */
   coveredPermissions(): Set<string> {
     const covered = new Set<string>();
-    for (const entry of this.entries) {
+    for (const entry of this.listed()) {
       for (const permission of entry.requiredPermissions) {
         covered.add(permission);
       }

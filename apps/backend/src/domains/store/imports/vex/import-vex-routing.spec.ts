@@ -55,6 +55,13 @@ function world() {
       const version = documents.find((d) => d.id === id)!.metadata.version;
       return service.load(newSession(), { id, version, section }) as LoadedPlaybook;
     });
+  /** Several sections in the SAME session, like the calls of one turn. */
+  const loadInTurn = (id: string, ...sections: (string | undefined)[]) =>
+    inTurn(() => {
+      const session = newSession();
+      const version = documents.find((d) => d.id === id)!.metadata.version;
+      return sections.map((section) => service.load(session, { id, version, section }));
+    });
   const search = (query: string) =>
     inTurn(() => (service.search(newSession(), { query }) as { results: { id: string }[] }).results.map((r) => r.id));
   /** Tools the router would put in hand for this message (lexical layer). */
@@ -69,7 +76,7 @@ function world() {
     const allowed = new Set(registry.getAgentDefinitions(permissions, {}).map((d) => d.function.name));
     return [...agentToolCore('vex').filter((name) => allowed.has(name)), ...discover(query)];
   };
-  return { registry, load, search, discover, inHand };
+  return { registry, load, loadInTurn, search, discover, inHand };
 }
 
 const complete = (p: LoadedPlaybook) => ({ steps: p.omitted_steps, lines: p.omitted_body_lines });
@@ -128,6 +135,36 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     const recovery = load('importar-datos', 'recovery');
     expect(complete(recovery)).toEqual({ steps: 0, lines: 0 });
     expect(recovery.section.body).toBe(bodyOf('importar-datos', 'recovery'));
+  });
+
+  /**
+   * Named limit: a playbook has 2,000 bytes per turn, and `steps` of
+   * importar-datos uses nearly all of them. `recovery` after it, in the same
+   * turn, does not fit; that is why `steps` itself says what recovery says.
+   */
+  it('importar-datos: tras los pasos, la recuperación no cabe en el mismo turno; por eso los pasos ya la resumen', () => {
+    const [steps, recovery] = world().loadInTurn('importar-datos', 'steps', 'recovery');
+    expect(recovery).toMatchObject({ error_code: 'PLAYBOOK_BUDGET_EXHAUSTED' });
+    expect(complete(steps as LoadedPlaybook)).toEqual({ steps: 0, lines: 0 });
+    const body = (steps as LoadedPlaybook).section.body;
+    for (const said of [/requires_importer: .*handoff\.url/, /Cambió la revision/, /Adjunto perdido/, /`blocked_by_permission`: .*no confirmes/, /«Aún no se importa aquí»: no se carga/]) {
+      expect(body).toMatch(said);
+    }
+    // One line of the summary for each line of recovery.
+    expect(bodyOf('importar-datos', 'recovery').split('\n').filter((line) => line.startsWith('- '))).toHaveLength(5);
+  });
+
+  it.each(LEGACY)('%s: activación y luego pasos en el mismo turno llegan completos, con todos los pasos', (id) => {
+    const [activation, steps] = world().loadInTurn(id, 'activation', 'steps') as LoadedPlaybook[];
+    for (const loaded of [activation, steps]) {
+      expect(loaded).not.toHaveProperty('error_code');
+      expect(complete(loaded)).toEqual({ steps: 0, lines: 0 });
+    }
+    expect(activation.section.body).toBe(bodyOf(id, 'activation'));
+    expect(steps.section.body).toBe(bodyOf(id, 'steps'));
+    const own = documents.find((d) => d.id === id)!.contract.steps.filter((s) => s.section === 'steps');
+    expect(own.length).toBeGreaterThan(1);
+    expect(steps.section.steps.map((s) => s.id)).toEqual(own.map((s) => s.id));
   });
 
   it.each(['subir el conteo de inventario de un archivo adjunto', 'ajustar inventario con un conteo pegado como lista'])(

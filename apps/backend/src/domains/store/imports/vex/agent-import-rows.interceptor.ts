@@ -7,7 +7,7 @@ import { VEX_CHAT_CONFIRM_MAX_ROWS } from '../contracts/import-decisions';
 import { agentCallerOf } from './agent-caller';
 import { AgentImportCounterService } from './agent-import-counter.service';
 import { AGENT_IMPORT_GUARD_KEY, importHandoffRequired, type AgentImportGuardMeta } from './agent-import.guard';
-import { rowsMessage } from './import-vex-rules';
+import { importVexEnabled, rowsMessage } from './import-vex-rules';
 
 /** Body of a `rows` route: a page of a session already validated. */
 export interface AgentImportRowsBody {
@@ -15,9 +15,10 @@ export interface AgentImportRowsBody {
   offset?: number;
   limit?: number;
   initial_load_ack?: boolean;
+  orphan_variant_policy?: string;
 }
 
-/** Rows a call is about to write. The module that owns the sessions binds it (u5-12b). */
+/** Rows a call is about to write. The module that owns the sessions binds it (`BulkImportRowsSource`). */
 export abstract class AgentImportRowsSource {
   abstract requestedRows(body: AgentImportRowsBody): Promise<number>;
 }
@@ -39,14 +40,16 @@ export class AgentImportRowsInterceptor implements NestInterceptor {
   async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<unknown>> {
     const request = context.switchToHttp().getRequest<{ headers?: Record<string, string | string[] | undefined>; body?: AgentImportRowsBody }>();
     const caller = agentCallerOf(request);
-    if (!caller) return next.handle();
+    // The old loads are held to the rule once the Importer can take what does not fit (O5).
+    if (!caller || !importVexEnabled()) return next.handle();
     const body = request.body ?? {};
     const target = this.reflector.get<AgentImportGuardMeta | undefined>(AGENT_IMPORT_GUARD_KEY, context.getHandler())?.context;
-    if (body.initial_load_ack === true) throw importHandoffRequired({ reason: 'stock', caller, context: target });
+    // Before the validation pipe, which turns «"true"» into `true`.
+    if (body.initial_load_ack) throw importHandoffRequired({ reason: 'stock', caller, context: target });
     const storeId = RequestContextService.getContext()?.store_id;
     if (!storeId) throw new VendixHttpException(ErrorCodes.IMPORT_INFRA_UNAVAILABLE);
-    // Without the session at hand, the most the call may write.
-    const rows = (await this.source?.requestedRows(body)) ?? Math.min(body.limit ?? VEX_CHAT_CONFIRM_MAX_ROWS, VEX_CHAT_CONFIRM_MAX_ROWS);
+    // Without the session at hand, the most the call may write: a page over the cap is refused, not trimmed.
+    const rows = this.source ? await this.source.requestedRows(body) : (body.limit ?? VEX_CHAT_CONFIRM_MAX_ROWS);
     const reserved = await this.counter.reserve(storeId, caller.conversation_id, rows);
     if (reserved.ok === false) {
       throw importHandoffRequired({ reason: 'rows', message: rowsMessage(rows, reserved.used), caller, context: target });

@@ -135,6 +135,9 @@ export function stampFiscalResponsibility(
     : rest;
 }
 
+/** What stands in the log for an argument that is not written there. */
+const hiddenArg = (value: unknown): string => `[${String(value).length} caracteres]`;
+
 /**
  * Signs the state the person is about to approve with the arguments of the
  * proposal, in place: every surface stores and sends back that same object.
@@ -794,11 +797,13 @@ export class AIToolRegistry {
     const validation = validateToolArgs(canonicalName, tool.parameters, args);
     if (!validation.ok)
       throw new VendixHttpException(ErrorCodes.AI_AGENT_004, validation.error);
-    const raw = await tool.preview(args, {
+    const caller = {
       ...context,
       ...(options.conversationId != null ? { conversation_id: options.conversationId } : {}),
       ...(options.invokingAgentKey ? { agent_key: options.invokingAgentKey } : {}),
-    });
+    };
+    // Like when it is proposed: what the preview asks the API says who asks.
+    const raw = await runAsAgentTool(caller, () => tool.preview!(args, caller));
     const preview = bindApprovedState(
       args,
       raw ? stampFiscalResponsibility(tool, raw) : raw,
@@ -817,26 +822,52 @@ export class AIToolRegistry {
 
   /**
    * What the person pasted never reaches the log, only its length; neither
-   * inside the steps of a batch or a plan.
+   * inside the steps of a batch or a plan, at any depth or sent as JSON text.
    */
   private loggedArgs(
     tool: Pick<RegisteredTool, 'unloggedArgs'> | undefined,
     args: Record<string, any>,
   ): Record<string, any> {
-    const step = (item: any) =>
-      typeof item?.tool === 'string' && item.arguments && typeof item.arguments === 'object'
-        ? { ...item, arguments: this.loggedArgs(this.get(this.canonicalName(item.tool)), item.arguments) }
-        : item;
+    const step = typeof args.tool === 'string' ? this.stepArguments(args.arguments) : null;
     return Object.fromEntries(
       Object.entries(args).map(([key, value]) => [
         key,
         tool?.unloggedArgs?.includes(key)
-          ? `[${String(value).length} caracteres]`
-          : Array.isArray(value)
-            ? value.map(step)
-            : value,
+          ? hiddenArg(value)
+          : step && key === 'arguments'
+            ? this.loggedArgs(this.get(this.canonicalName(args.tool)), step)
+            : key === 'arguments' && typeof args.tool === 'string' && typeof value === 'string'
+              ? hiddenArg(value)
+              : this.loggedValue(value),
       ]),
     );
+  }
+
+  private loggedValue(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map((item) => this.loggedValue(item));
+    if (value && typeof value === 'object') return this.loggedArgs(undefined, value);
+    if (typeof value !== 'string' || !/^\s*[[{]/.test(value)) return value;
+    try {
+      return this.loggedValue(JSON.parse(value));
+    } catch {
+      // Steps cut or badly written: what they carry cannot be told apart.
+      return /"(tool|arguments)"/.test(value) ? hiddenArg(value) : value;
+    }
+  }
+
+  /** Arguments of a step, also when they came as JSON text. */
+  private stepArguments(given: unknown): Record<string, any> | null {
+    let value = given;
+    if (typeof value === 'string') {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        return null;
+      }
+    }
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, any>)
+      : null;
   }
 
   /** Opt-in consumer API. Legacy handlers, aliases and MCP strings stay intact. */

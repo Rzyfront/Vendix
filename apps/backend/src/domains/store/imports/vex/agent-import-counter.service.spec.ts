@@ -23,7 +23,7 @@ describe('AgentImportCounterService', () => {
   it('300 + 300 en la misma conversación: la segunda no cabe y no deja nada reservado', async () => {
     const { redis, counter } = setup();
     expect(KEY).toBe('import:vex:1:77');
-    expect(await counter.reserve(1, 77, 300)).toEqual({ ok: true, reservation: { key: KEY, reserved: 300 } });
+    expect(await counter.reserve(1, 77, 300)).toEqual({ ok: true, reservation: { key: KEY, reserved: 300, until: expect.any(Number) } });
     expect(await counter.reserve(1, 77, 300)).toEqual({ ok: false, used: 300 });
     expect(await counter.used(1, 77)).toBe(300);
     expect(redis.ttl.get(KEY)).toBe(AGENT_IMPORT_ROWS_TTL_SECONDS);
@@ -68,6 +68,24 @@ describe('AgentImportCounterService', () => {
     await counter.reserve(1, 77, 100);
     await counter.onRunFinished(finished({ status: 'failed' }));
     expect(await counter.used(1, 77)).toBe(0);
+  });
+
+  it('una carga que termina con la ventana siguiente ya abierta no le descuenta nada; con la suya, sí', async () => {
+    const { redis, counter } = setup();
+    const taken = await counter.reserve(1, 77, 300);
+    const reservation = taken.ok ? taken.reservation : null;
+    // The 24 h end while the load is still running, and the conversation opens another window.
+    redis.expire(KEY);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + AGENT_IMPORT_ROWS_TTL_SECONDS * 1000 + 60_000);
+    try {
+      const later = await counter.reserve(1, 77, 200);
+      await counter.onRunFinished(finished({ status: 'failed', vex_row_reservation: reservation }));
+      expect(await counter.used(1, 77)).toBe(200);
+      await counter.onRunFinished(finished({ applied_rows: 150, vex_row_reservation: later.ok ? later.reservation : null }));
+      expect(await counter.used(1, 77)).toBe(150);
+    } finally {
+      now.mockRestore();
+    }
   });
 
   it('con Redis caído no se carga nada, y consultar no rompe', async () => {
@@ -124,5 +142,15 @@ const REDIS_URL = process.env.IMPORT_APPLY_REDIS_URL;
     // An expired window is not opened again.
     await counter.settle({ key, reserved: 300 }, 0);
     expect(await redis.exists(key)).toBe(0);
+  });
+
+  it('una reserva de la ventana anterior no descuenta de la nueva; la de la nueva, sí', async () => {
+    const taken = await counter.reserve(store, 77, 200);
+    const mine = taken.ok ? taken.reservation! : null;
+    expect(mine!.until! - Date.now()).toBeGreaterThan((AGENT_IMPORT_ROWS_TTL_SECONDS - 60) * 1000);
+    await counter.settle({ key, reserved: 300, until: Date.now() - 60_000 }, 0);
+    expect(await counter.used(store, 77)).toBe(200);
+    await counter.settle(mine, 150);
+    expect(await counter.used(store, 77)).toBe(150);
   });
 });

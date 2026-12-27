@@ -24,6 +24,7 @@ import {
   CommitCustomerImportDto,
   CommitCustomerImportResult,
 } from './dto/customer-ai-import.dto';
+import { AgentImportGuard } from '../../imports/vex/agent-import.guard';
 
 /** Clientes existentes a los que solo se les sumaron ubicaciones. */
 function countLocationsOnly(result: CommitCustomerImportResult): number {
@@ -61,6 +62,7 @@ export class CustomerAiImportController {
   }
 
   @Post('async')
+  @AgentImportGuard('file', { context: 'customers' })
   @HttpCode(HttpStatus.ACCEPTED)
   @Permissions('store:customers:create')
   @UseInterceptors(
@@ -94,6 +96,7 @@ export class CustomerAiImportController {
   }
 
   @Post('analyze')
+  @AgentImportGuard('pass', { reason: 'reads_only' })
   @Permissions('store:customers:create')
   async analyze(@Body() dto: AnalyzeCustomerImportDto) {
     try {
@@ -105,6 +108,7 @@ export class CustomerAiImportController {
   }
 
   @Post('commit')
+  @AgentImportGuard('ai_rows', { context: 'customers' })
   @Permissions('store:customers:create')
   async commit(@Body() dto: CommitCustomerImportDto) {
     try {
