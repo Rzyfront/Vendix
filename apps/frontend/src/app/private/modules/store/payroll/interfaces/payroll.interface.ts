@@ -1,3 +1,4 @@
+import type { PayExpenseDto } from '../../expenses/interfaces/expense.interface';
 import { OrganizationOwnership } from '../../../../../shared/utils/organization-owned.util';
 export interface Employee {
   id: number;
@@ -454,6 +455,8 @@ export interface EmployeeAdvance {
   employee?: any;
   advance_payments?: AdvancePayment[];
   advance_installments?: AdvanceInstallment[];
+  /** Solo en el detalle de uno ya entregado: el dinero salió de una caja. */
+  delivered_from_cash?: boolean;
   approved_by_user?: any;
   approved_at: string | null;
   completed_at: string | null;
@@ -498,14 +501,19 @@ export interface CreateAdvanceDto {
   reason?: string;
 }
 
-export interface AdvanceApproveDto {
+/** De dónde sale (o a dónde entra) el dinero de un anticipo. */
+export type AdvanceMoneyOrigin = Partial<PayExpenseDto>;
+
+export interface AdvanceApproveDto extends AdvanceMoneyOrigin {
   amount_approved?: number;
   installments?: number;
   notes?: string;
 }
 
-export interface AdvanceManualPaymentDto {
+export interface AdvanceManualPaymentDto extends AdvanceMoneyOrigin {
   amount: number;
+  /** Lo pendiente en pantalla: evita cobrar dos veces al repetir. */
+  expected_pending: number;
   payment_date: string;
   notes?: string;
   installment_id?: number;
