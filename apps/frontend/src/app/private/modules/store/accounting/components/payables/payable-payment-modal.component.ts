@@ -4,6 +4,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 
 import { CarteraService } from '../../services/cartera.service';
+import { PurchaseWithholdingNoticeComponent } from '../../../withholding-tax/components/purchase-withholding-notice.component';
 import { AccountPayable } from '../../interfaces/cartera.interface';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import {
@@ -25,6 +26,7 @@ import {
     InputComponent,
     SelectorComponent,
     TextareaComponent,
+    PurchaseWithholdingNoticeComponent,
   ],
   template: `
     <app-modal
@@ -57,6 +59,14 @@ import {
               }}</span>
             </div>
           </div>
+
+          <!-- QUI-1422: solo avisa; la cuenta del documento soporte ya viene neta -->
+          @if (isOpen() && payableData.source_type === 'purchase_order') {
+            <app-purchase-withholding-notice
+              [purchaseOrderId]="payableData.source_id"
+              [balance]="payableData.balance"
+            />
+          }
 
           <form [formGroup]="form" class="space-y-4">
             <!-- Amount -->

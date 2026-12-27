@@ -821,6 +821,7 @@
 **/store/vex/state/vex-suggestions.util.spec.ts
 **/store/vex/state/vex-voice-mode.spec.ts
 **/store/withholding-tax/components/official-concepts-modal.component.spec.ts
+**/store/withholding-tax/components/purchase-withholding-notice.component.spec.ts
 **/stores/components/store-create-modal/store-create-modal.component.spec.ts
 **/stores/components/store-edit-modal/store-edit-modal.component.spec.ts
 **/stores/utils/store-update-payload.util.spec.ts

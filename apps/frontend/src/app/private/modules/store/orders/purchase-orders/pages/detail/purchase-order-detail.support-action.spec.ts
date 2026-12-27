@@ -8,7 +8,6 @@ import { PurchaseOrdersService } from '../../../../inventory/services/purchase-o
 import { DispatchNotesService } from '../../../../dispatch-notes/services/dispatch-notes.service';
 import { PurchaseOrderPrintService } from '../../services/purchase-order-print.service';
 import { SupportDocumentService } from '../../../../invoicing/services/support-document.service';
-import { WithholdingTaxService } from '../../../../withholding-tax/services/withholding-tax.service';
 import { ToastService, DialogService } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import type { PurchaseOrderSupportContext } from '../../../../invoicing/interfaces/support-document.interface';
@@ -50,12 +49,7 @@ describe('StorePurchaseOrderDetailComponent — acción «Generar documento sopo
     documents: [],
   });
 
-  let preview: jasmine.Spy;
-
   const build = (support: () => unknown, order: object = {}, payments: object[] = []) => {
-    preview = jasmine
-      .createSpy('previewWithholding')
-      .and.returnValue(of({ lines: [], total_withholding: 107000 }));
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -84,7 +78,6 @@ describe('StorePurchaseOrderDetailComponent — acción «Generar documento sopo
           provide: SupportDocumentService,
           useValue: { getPurchaseOrderContext: jasmine.createSpy('ctx').and.callFake(support) },
         },
-        { provide: WithholdingTaxService, useValue: { previewWithholding: preview } },
       ],
     });
     return TestBed.runInInjectionContext(() => new StorePurchaseOrderDetailComponent());
@@ -108,51 +101,6 @@ describe('StorePurchaseOrderDetailComponent — acción «Generar documento sopo
     const forgiven = detail(60000);
     expect(forgiven.remaining()).toBe(0);
     expect(forgiven.canRegisterPayment()).toBeFalse();
-  });
-
-  describe('QUI-1422: retención sin practicar que avisa «Pagar»', () => {
-    const order = {
-      supplier_id: 5,
-      subtotal_amount: '2000000',
-      tax_amount: '380000',
-      total_amount: '2380000',
-      purchase_order_items: [
-        { id: 1, product_id: 7, quantity_ordered: 2, unit_cost: '1000000', tax_amount: '380000' },
-      ],
-    };
-    const support = (documents: object[] = []) => () =>
-      of({ success: true, data: { ...context(), documents } });
-
-    it('la estima como Confirmación y no toca el saldo que se propone', () => {
-      const c = build(support([{ id: 1, status: 'draft' }]), order);
-      expect(preview).toHaveBeenCalledOnceWith({
-        role: 'practiced',
-        supplier_id: 5,
-        base: 2000000,
-        ivaAmount: 380000,
-        items: [{ product_id: 7, base: 2000000, ivaAmount: 380000 }],
-      });
-      expect(c.pendingWithholding()).toBe(107000);
-      expect(c.remaining()).toBe(2380000);
-    });
-
-    it('sigue avisando tras un abono y sin permiso de facturación', () => {
-      const c = build(() => throwError(() => ({ status: 403 })), order, [{ id: 1, amount: '1000000' }]);
-      expect(c.pendingWithholding()).toBe(107000);
-    });
-
-    it('no avisa si el documento soporte ya fue aceptado', () => {
-      const c = build(support(), { ...order, support_document_accepted: true });
-      expect(c.pendingWithholding()).toBe(0);
-      expect(preview).not.toHaveBeenCalled();
-      TestBed.resetTestingModule();
-      expect(build(support([{ id: 1, status: 'accepted' }]), order).pendingWithholding()).toBe(0);
-    });
-
-    it('no la calcula en una compra ya pagada', () => {
-      build(support(), order, [{ id: 1, amount: '2380000' }]);
-      expect(preview).not.toHaveBeenCalled();
-    });
   });
 
   it('aparece en una OC recibida SIN factura de compra adjunta', () => {

@@ -144,7 +144,7 @@
     }
     @if (withholdingLines().length > 0) {
       <p class="cnf-withholding-review" role="note" data-testid="cnf-withholding-note">
-        Es una estimación: no se descuenta del total ni del pago. Se practica al emitir el «Documento soporte» de la compra. Si el proveedor te da factura, Vendix no la registra: revísala con tu contador.
+        Es una estimación: no se descuenta del total ni del pago. {{ withholdingWhere }}
       </p>
     }
     @if (cartState()?.summary?.withholding_missing_purchase) {

@@ -2,8 +2,9 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 
-import { Observable, Subject } from 'rxjs';
+import { Observable, Subject, of } from 'rxjs';
 
+import { WithholdingTaxService } from '../../../../withholding-tax/services/withholding-tax.service';
 import { PoPaymentModalComponent } from './po-payment-modal.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -64,6 +65,7 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
   let fixture: ComponentFixture<PoPaymentModalComponent>;
   let component: PoPaymentModalComponent;
   let http: HttpTestingController;
+  let getPurchaseNotice: jasmine.Spy;
 
   const ORDER = {
     id: 1,
@@ -83,9 +85,13 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     );
     aiScanJobsStub.resume.calls.reset();
     aiScanJobsStub.resume.and.returnValue(null);
+    getPurchaseNotice = jasmine
+      .createSpy('getPurchaseNotice')
+      .and.returnValue(of({ status: 'none', amount: 0, paid_on_document: 0, has_adjustments: false }));
     TestBed.configureTestingModule({
       imports: [PoPaymentModalComponent],
       providers: [
+        { provide: WithholdingTaxService, useValue: { getPurchaseNotice } },
         { provide: AiScanJobService, useValue: aiScanJobsStub },
         provideHttpClient(),
         provideHttpClientTesting(),
@@ -153,28 +159,31 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     expect(component.isPlanValid()).toBeTrue();
   });
 
-  it('QUI-1422: avisa la retención sin practicar y no cambia el monto propuesto', () => {
+  it('QUI-1422: avisa la retención y no cambia el monto propuesto', () => {
     const notice = () =>
-      fixture.nativeElement.querySelector('[data-testid="po-withholding-notice"]')
+      fixture.nativeElement.querySelector('[data-testid="purchase-withholding-notice"]')
         ?.textContent ?? '';
-    fixture.componentRef.setInput('view', 'pay');
-    fixture.detectChanges();
+    // En el plan solo el abono saca dinero.
     expect(notice()).toBe('');
-
-    fixture.componentRef.setInput('estimatedWithholding', 107);
+    expect(getPurchaseNotice).not.toHaveBeenCalled();
+    getPurchaseNotice.and.returnValue(
+      of({ status: 'practiced', amount: 107, paid_on_document: 0, has_adjustments: false }),
+    );
+    setMode('partial');
     fixture.detectChanges();
     expect(notice()).toContain('$107.00');
-    expect(notice()).toContain('Este pago no la descuenta');
-    expect(notice()).toContain('«Documento soporte»');
+
+    component.setView('pay');
+    fixture.detectChanges();
+    fixture.detectChanges();
+    expect(getPurchaseNotice).toHaveBeenCalledWith(1);
+    expect(notice()).toContain('págale $893.00');
     expect(component.amountValue()).toBe(1000);
     expect(component.isPayValid()).toBeTrue();
 
-    // En el plan solo el abono saca dinero.
-    component.setView('plan');
+    fixture.componentRef.setInput('isOpen', false);
     fixture.detectChanges();
     expect(notice()).toBe('');
-    setMode('partial');
-    expect(notice()).toContain('$107.00');
   });
 
   function setMode(

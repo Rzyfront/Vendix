@@ -8,7 +8,6 @@ import { PurchaseOrdersService } from '../../../../inventory/services/purchase-o
 import { DispatchNotesService } from '../../../../dispatch-notes/services/dispatch-notes.service';
 import { PurchaseOrderPrintService } from '../../services/purchase-order-print.service';
 import { SupportDocumentService } from '../../../../invoicing/services/support-document.service';
-import { WithholdingTaxService } from '../../../../withholding-tax/services/withholding-tax.service';
 import { ToastService, DialogService } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 
@@ -77,7 +76,6 @@ describe('StorePurchaseOrderDetailComponent — números de serie antes de recib
         { provide: DialogService, useValue: emptyService() },
         { provide: CurrencyFormatService, useValue: emptyService({ format: (v: number) => `$${v}` }) },
         { provide: SupportDocumentService, useValue: emptyService() },
-        { provide: WithholdingTaxService, useValue: emptyService() },
       ],
     });
     component = TestBed.runInInjectionContext(() => new StorePurchaseOrderDetailComponent());

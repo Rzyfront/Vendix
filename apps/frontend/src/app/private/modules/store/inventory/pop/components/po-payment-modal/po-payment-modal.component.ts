@@ -24,6 +24,7 @@ import {
   Validators,
 } from '@angular/forms';
 
+import { PurchaseWithholdingNoticeComponent } from '../../../../withholding-tax/components/purchase-withholding-notice.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { FileUploadDropzoneComponent } from '../../../../../../../shared/components/file-upload-dropzone/file-upload-dropzone.component';
@@ -134,6 +135,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
     InputComponent,
     InputButtonsComponent,
     AiJobProgressComponent,
+    PurchaseWithholdingNoticeComponent,
   ],
   template: `
     <app-modal
@@ -168,14 +170,10 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
 
       <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
       @if (showWithholdingNotice()) {
-        <p
-          class="text-xs text-text-primary mb-3 p-2 rounded-md border border-warning/30 bg-warning-light"
-          role="status"
-          data-testid="po-withholding-notice"
-        >
-          Retención estimada de la compra: <strong>{{ formatCurrency(estimatedWithholding()) }}</strong>. Este pago no la descuenta.
-          Se practica al emitir el «Documento soporte» de la compra. Si el proveedor te da factura, Vendix no la registra: revísala con tu contador.
-        </p>
+        <app-purchase-withholding-notice
+          [purchaseOrderId]="order()?.id ?? null"
+          [balance]="remaining()"
+        />
       }
 
       <!-- ════════ VISTA: REGISTRAR PAGO (default) ════════ -->
@@ -819,9 +817,6 @@ export class PoPaymentModalComponent {
   readonly presetDate = input<string | null>(null);
   readonly presetScheduleId = input<number | null>(null);
 
-  /** QUI-1422 — retención estimada de la compra sin practicar; 0 = no se avisa. */
-  readonly estimatedWithholding = input<number>(0);
-
   readonly close = output<void>();
   readonly saved = output<unknown>();
 
@@ -1163,7 +1158,8 @@ export class PoPaymentModalComponent {
   /** El abono del plan también es un pago; las demás opciones no sacan dinero. */
   readonly showWithholdingNotice = computed<boolean>(
     () =>
-      this.estimatedWithholding() > 0 &&
+      this.isOpen() &&
+      this.remaining() > 0 &&
       (this.activeView() === 'pay' || this.mode() === 'partial'),
   );
 

@@ -217,7 +217,6 @@ export interface PurchaseOrderItem {
   unit_cost?: number;
   discount_percentage?: number;
   tax_rate?: number;
-  tax_amount?: number | string | null;
   expected_delivery_date?: string;
   notes?: string;
   // Batch/lot tracking fields
@@ -295,8 +294,6 @@ export interface PurchaseOrder {
   // 'installments'. NULL en órdenes anteriores al ticket.
   payment_plan?: string | null;
   down_payment_amount?: number | string | null;
-  /** QUI-1422 — su documento soporte ya fue aceptado: ahí se practica la retención. */
-  support_document_accepted?: boolean;
   // Populated fields
   supplier?: Supplier;
   suppliers?: Supplier;

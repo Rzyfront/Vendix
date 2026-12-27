@@ -240,6 +240,24 @@ export class WithholdingTaxController {
     return this.response_service.success(result);
   }
 
+  // ===== Purchase payment notice (read only) =====
+
+  @Get('purchase-notice/:purchaseOrderId')
+  // QUI-1422: quien puede pagar la compra ve el aviso, aunque no tenga
+  // `withholding:read`. La guarda evalúa con OR.
+  @Permissions(
+    'withholding:read',
+    'store:orders:purchase_orders:pay',
+    'store:accounts_payable:payment',
+  )
+  async getPurchaseNotice(
+    @Param('purchaseOrderId', ParseIntPipe) purchase_order_id: number,
+  ) {
+    const result =
+      await this.withholding_tax_service.getPurchaseNotice(purchase_order_id);
+    return this.response_service.success(result);
+  }
+
   // ===== Apply to Invoice =====
 
   @Post('apply/:invoiceId')

@@ -76,3 +76,21 @@ export interface EmployeeIncomeCertificateData {
     withholding: number;
   }>;
 }
+
+/**
+ * QUI-1422 — lo que «Pagar» avisa sobre la retención de una compra. Solo
+ * informa: no cambia el valor propuesto ni el pago.
+ *  - `none`: nada que avisar. También si quedó tardía: esa la descuenta el pago
+ *    o la resolvió el contador (`late_withholdings`).
+ *  - `estimated`: aún no se practica; `amount` es la estimación de la compra.
+ *  - `practiced`: se practicó en el documento soporte; `amount` es lo guardado.
+ *  - `unknown`: el documento fue aceptado pero sus efectos siguen pendientes.
+ */
+export interface PurchaseWithholdingNotice {
+  status: 'none' | 'estimated' | 'practiced' | 'unknown';
+  amount: number;
+  /** Ya pagado en la cuenta por pagar propia del documento soporte. */
+  paid_on_document: number;
+  /** Con notas de ajuste el saldo de la compra no dice cuánto falta pagar. */
+  has_adjustments: boolean;
+}

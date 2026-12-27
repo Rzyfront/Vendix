@@ -38,6 +38,7 @@ import {
   WithholdingCertificateData,
   SufferedWithholdingCertificateData,
   EmployeeIncomeCertificateData,
+  PurchaseWithholdingNotice,
 } from './interfaces/withholding.interface';
 import {
   WithholdingLine,
@@ -817,6 +818,118 @@ export class WithholdingTaxService {
       review_concepts: resolution.review_concepts ?? [],
       missing_purchase_concept: resolution.missing_purchase_concept ?? false,
     };
+  }
+
+  /** QUI-1422 — ver {@link PurchaseWithholdingNotice}. No guarda nada. */
+  async getPurchaseNotice(
+    purchase_order_id: number,
+  ): Promise<PurchaseWithholdingNotice> {
+    const notice = (
+      status: PurchaseWithholdingNotice['status'],
+      amount = new Prisma.Decimal(0),
+      paid_on_document = new Prisma.Decimal(0),
+      has_adjustments = false,
+    ): PurchaseWithholdingNotice => ({
+      status,
+      amount: amount.toDecimalPlaces(2).toNumber(),
+      paid_on_document: paid_on_document.toDecimalPlaces(2).toNumber(),
+      has_adjustments,
+    });
+    const sum = (values: Array<Prisma.Decimal | null>) =>
+      values.reduce<Prisma.Decimal>(
+        (total, value) => total.plus(value ?? 0),
+        new Prisma.Decimal(0),
+      );
+
+    const order = await this.prisma.purchase_orders.findFirst({
+      where: { id: purchase_order_id },
+      select: {
+        supplier_id: true,
+        subtotal_amount: true,
+        tax_amount: true,
+        purchase_order_items: {
+          select: {
+            product_id: true,
+            unit_cost: true,
+            quantity_ordered: true,
+            tax_amount: true,
+          },
+        },
+      },
+    });
+    if (!order) {
+      throw new VendixHttpException(
+        ErrorCodes.PO_FIND_001,
+        `La orden de compra ${purchase_order_id} no existe.`,
+        { purchase_order_id },
+      );
+    }
+
+    const [late, documents] = await Promise.all([
+      this.prisma.late_withholdings.findFirst({
+        where: { purchase_order_id },
+        select: { id: true },
+      }),
+      this.prisma.invoices.findMany({
+        where: {
+          purchase_order_id,
+          invoice_type: 'support_document',
+          status: 'accepted',
+        },
+        select: { id: true, withholding_amount: true },
+      }),
+    ]);
+    if (late) return notice('none');
+
+    if (documents.length > 0) {
+      const ids = documents.map((document) => document.id);
+      const [payables, notes] = await Promise.all([
+        this.prisma.accounts_payable.findMany({
+          where: { source_type: 'support_document', source_id: { in: ids } },
+          select: { source_id: true, paid_amount: true },
+        }),
+        this.prisma.invoices.findMany({
+          where: {
+            related_invoice_id: { in: ids },
+            invoice_type: 'support_adjustment_note',
+            status: 'accepted',
+          },
+          select: { withholding_amount: true },
+        }),
+      ]);
+      // La cuenta nace en la misma transacción que guarda la retención: sin
+      // ella, el valor del documento todavía no es el definitivo.
+      if (ids.some((id) => !payables.some((row) => row.source_id === id))) {
+        return notice('unknown');
+      }
+      const practiced = sum(documents.map((row) => row.withholding_amount)).minus(
+        sum(notes.map((row) => row.withholding_amount)),
+      );
+      if (practiced.lessThanOrEqualTo(0)) return notice('none');
+      return notice(
+        'practiced',
+        practiced,
+        sum(payables.map((row) => row.paid_amount)),
+        notes.length > 0,
+      );
+    }
+
+    const base = Number(order.subtotal_amount ?? 0);
+    if (!order.supplier_id || base <= 0) return notice('none');
+    const { total_withholding } = await this.previewWithholding({
+      role: 'practiced',
+      supplier_id: order.supplier_id,
+      base,
+      ivaAmount: Number(order.tax_amount ?? 0),
+      items: order.purchase_order_items.map((item) => ({
+        product_id: item.product_id,
+        base: Number(item.unit_cost ?? 0) * item.quantity_ordered,
+        ivaAmount: Number(item.tax_amount ?? 0),
+      })),
+    });
+    return total_withholding > 0
+      ? notice('estimated', new Prisma.Decimal(total_withholding))
+      : notice('none');
   }
 
   /** Nombre de cada concepto, para mostrarlo en la compra. */

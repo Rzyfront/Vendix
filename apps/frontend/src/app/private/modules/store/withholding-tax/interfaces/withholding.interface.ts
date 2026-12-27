@@ -153,6 +153,15 @@ export interface WithholdingPreviewResult {
   missing_purchase_concept?: boolean;
 }
 
+/** QUI-1422 — aviso de retención al pagar una compra (`GET purchase-notice/:id`). */
+export interface PurchaseWithholdingNotice {
+  /** `unknown`: no se pudo saber; no es lo mismo que «no hay retención». */
+  status: 'none' | 'estimated' | 'practiced' | 'unknown';
+  amount: number;
+  paid_on_document: number;
+  has_adjustments: boolean;
+}
+
 // ── Calculations audit (`GET /store/withholding-tax/calculations`) ──
 
 /** One persisted withholding calculation row from the audit endpoint. */

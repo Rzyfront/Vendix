@@ -64,7 +64,6 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils/api-erro
 // QUI-684: documento soporte generado desde la OC.
 import { SupportDocumentService } from '../../../../invoicing/services/support-document.service';
 import { SupportDocumentCreateComponent } from '../../../../invoicing/components/support-documents/support-document-create.component';
-import { WithholdingTaxService } from '../../../../withholding-tax/services/withholding-tax.service';
 import type { PurchaseOrderSupportContext } from '../../../../invoicing/interfaces/support-document.interface';
 import { PurchaseOrderSupportDocumentCardComponent } from './purchase-order-support-document-card.component';
 import { PurchaseOrderLateWithholdingCardComponent } from './purchase-order-late-withholding-card.component';
@@ -796,7 +795,6 @@ interface ReceiveLine {
       [presetDate]="paymentModalPreset()?.date ?? null"
       [presetScheduleId]="paymentModalPreset()?.paymentScheduleId ?? null"
       [schedules]="paymentSchedules()"
-      [estimatedWithholding]="pendingWithholding()"
       (close)="onPaymentModalClose()"
       (saved)="onPaymentSaved()"
     />
@@ -879,17 +877,6 @@ export class StorePurchaseOrderDetailComponent {
   private readonly supportService = inject(SupportDocumentService);
   readonly supportContext = signal<PurchaseOrderSupportContext | null>(null);
   readonly showSupportModal = signal(false);
-
-  // QUI-1422 — retención que Confirmación estimó, para avisarla en «Pagar».
-  private readonly withholdingService = inject(WithholdingTaxService);
-  private readonly estimatedWithholding = signal(0);
-  /** 0 si ya se emitió el documento soporte: es donde se practica. */
-  readonly pendingWithholding = computed(() => {
-    const practiced =
-      this.po()?.support_document_accepted === true ||
-      (this.supportContext()?.documents ?? []).some((d) => d.status === 'accepted');
-    return practiced ? 0 : this.estimatedWithholding();
-  });
 
   // QUI-431 serial capture state
   readonly serialsByLine = signal<Map<number, string[]>>(new Map());
@@ -1207,7 +1194,6 @@ export class StorePurchaseOrderDetailComponent {
           this.loadCostPreview(order);
           this.loading.set(false);
           this.loadSupportContext(id);
-          this.loadEstimatedWithholding(order);
         },
         error: (err) => {
           this.errorMessage.set(typeof err === 'string' ? err : 'No se pudo cargar la orden.');
@@ -1259,31 +1245,6 @@ export class StorePurchaseOrderDetailComponent {
         },
         error: () => this.supportContext.set(null),
       });
-  }
-
-  /**
-   * QUI-1422 — el mismo cálculo del servidor que muestra Confirmación, con los
-   * valores guardados de la orden. Si falla o la tienda no retiene, queda en 0.
-   */
-  private loadEstimatedWithholding(order: PurchaseOrder | null): void {
-    this.estimatedWithholding.set(0);
-    const base = this.num(order?.subtotal_amount);
-    if (!order?.supplier_id || base <= 0) return;
-    if (order.support_document_accepted || !this.canRegisterPayment()) return;
-    this.withholdingService
-      .previewWithholding({
-        role: 'practiced',
-        supplier_id: order.supplier_id,
-        base,
-        ivaAmount: this.num(order.tax_amount),
-        items: this.orderItems().map((item) => ({
-          product_id: item.product_id,
-          base: this.num(item.unit_cost) * this.num(item.quantity_ordered),
-          ivaAmount: this.num(item.tax_amount),
-        })),
-      })
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((result) => this.estimatedWithholding.set(result.total_withholding));
   }
 
   onSupportDocumentCreated(): void {
