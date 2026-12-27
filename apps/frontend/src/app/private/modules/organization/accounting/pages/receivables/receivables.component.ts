@@ -326,8 +326,9 @@ import { NO_CUSTOMER_NAME } from '../../../../store/accounting/utils/cartera-res
                 label="Método de Pago"
                 formControlName="payment_method"
                 [options]="payment_method_options"
+                [required]="true"
                 placeholder="Seleccionar método"
-                (valueChange)="payment_form.get('payment_method')!.setValue('' + $event)"
+                [helpText]="payment_method_missing() ? 'Elige el método de pago para registrar el cobro.' : ''"
               ></app-selector>
 
               <app-input
@@ -411,7 +412,8 @@ export class OrgReceivablesComponent {
 
   payment_form = this.fb.group({
     amount: [null as number | null, [Validators.required, Validators.min(1)]],
-    payment_method: [''],
+    // Sin medio, el asiento no sabe si el dinero entró a Caja o a Bancos.
+    payment_method: ['', [Validators.required]],
     reference: [''],
     notes: [''],
   });
@@ -420,6 +422,12 @@ export class OrgReceivablesComponent {
     initialValue: this.payment_form.status,
   });
   readonly payment_form_invalid = computed(() => this.payment_status() !== 'VALID');
+
+  private readonly payment_method_value = toSignal(
+    this.payment_form.controls.payment_method.valueChanges,
+    { initialValue: this.payment_form.controls.payment_method.value },
+  );
+  readonly payment_method_missing = computed(() => !this.payment_method_value());
 
   filter_configs: FilterConfig[] = [
     {

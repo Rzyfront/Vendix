@@ -17,7 +17,10 @@ import {
   ToastService,
   CardComponent,
 } from '../../../../../../shared/components';
+import { injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { ImportButtonComponent } from '../../../settings/imports/components/import-button/import-button.component';
+import { ImportModuleNoticeComponent } from '../../../settings/imports/components/import-module-notice/import-module-notice.component';
 import { bankReconciliationPath } from './bank-reconciliation-path.util';
 import { BankReconciliationService } from '../../services/bank-reconciliation.service';
 import {
@@ -38,6 +41,8 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
     CardComponent,
     BankAccountFormModalComponent,
     StatementImportModalComponent,
+    ImportButtonComponent,
+    ImportModuleNoticeComponent,
     CurrencyPipe,
   ],
   template: `
@@ -146,14 +151,18 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
           (searchChange)="onSearch($event)"
           [showOptions]="false"
         >
+          @if (importEntry.visible()) {
+            <app-import-button (launch)="importEntry.open()" />
+          }
           @if (canImportStatements()) {
             <app-button
               variant="outline"
               size="sm"
+              ariaLabel="Carga con plantilla"
               (clicked)="openImportModal()"
             >
-              <app-icon name="upload" [size]="16" slot="icon"></app-icon>
-              <span class="hidden sm:inline">Importar</span>
+              <app-icon name="file-spreadsheet" [size]="16" slot="icon"></app-icon>
+              <span class="hidden sm:inline">Carga con plantilla</span>
             </app-button>
           }
           <app-button
@@ -184,6 +193,12 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
             </app-button>
           }
         </app-list-search-bar>
+
+        <app-import-module-notice
+          target="bank_statement"
+          [canImport]="importEntry.visible()"
+          (launch)="importEntry.open()"
+        />
 
         <!-- Data Content -->
         <div class="relative p-2 md:p-4">
@@ -412,6 +427,9 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
   `,
 })
 export class BankAccountsComponent {
+  /** «Importar» (importador); la carga del extracto de siempre es «Carga con plantilla» (D4, D11). */
+  protected readonly importEntry = injectImportEntry('bank_statement');
+
   private destroyRef = inject(DestroyRef);
   private reconciliationService = inject(BankReconciliationService);
   private dialogService = inject(DialogService);

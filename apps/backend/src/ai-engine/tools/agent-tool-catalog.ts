@@ -118,6 +118,7 @@ export const VEXI_INTERNAL_DENIED_TOOLS: readonly string[] = Object.freeze([
   'fiscal',
   'followups',
   'help',
+  'imports',
   'inventory',
   'invoicing',
   'kitchen',

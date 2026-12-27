@@ -1,0 +1,1001 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import * as fs from 'fs';
+import * as path from 'path';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import type { Prisma } from '@prisma/client';
+import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../../testing/destructive-e2e.guard';
+import { SuppliersBulkImportHandler } from '../../../bulk-import/handlers/suppliers-bulk-import.handler';
+import { BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
+import { SuppliersService } from '../../../inventory/suppliers/suppliers.service';
+import { PurchaseOrdersService } from '../../../orders/purchase-orders/purchase-orders.service';
+import { FakeRedis, FixedPermissions, ManualSignals } from '../../apply/import-apply.fakes-spec';
+import { ImportApplyLockService } from '../../apply/import-apply-lock.service';
+import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../../apply/import-apply.providers';
+import { ImportApplyRepository } from '../../apply/import-apply.repository';
+import { ImportApplyRunner } from '../../apply/import-apply.runner';
+import type { ImportApplyJobData } from '../../apply/import-apply.types';
+import { RegistryCascadeTargetCatalog } from '../../classify/cascade/target-catalog';
+import { ImportCascadeService } from '../../classify/cascade/import-cascade.service';
+import {
+  IMPORT_TARGET_PERMISSIONS,
+  importHandlerPermissionProblems,
+  type ImportRunItem,
+  type LaterActivity,
+  type RevertOutcome,
+} from '../../contracts/imports-contract';
+import type { ImportTargetHandler } from '../../contracts/import-target-handler.types';
+import { TableNormalizer } from '../../normalize/table-normalizer';
+import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { ImportRunAccessService } from '../../staging/import-run-access.service';
+import { ImportRunViewService } from '../../staging/import-run-view.service';
+import { ImportStagingDecisionsService } from '../../staging/import-staging-decisions.service';
+import { ImportStagingRepository } from '../../staging/import-staging.repository';
+import { ImportStagingService } from '../../staging/import-staging.service';
+import { ImportStagingValidationService } from '../../staging/import-staging-validation.service';
+import { ProductsImportTargetAdapter } from '../products-import-target.adapter';
+import { SuppliersImportTarget } from '../party/party-import-target.handler';
+import { SuppliersImportTargetAdapter } from '../party/suppliers-import-target.adapter';
+import {
+  PURCHASE_ORDER_REVERT_MESSAGES,
+  PurchaseOrdersImportTarget,
+  groupPurchaseDocuments,
+  purchaseTotals,
+  readPurchaseHeader,
+  readPurchaseLine,
+} from './purchase-orders.import-target';
+
+/**
+ * u4-07 · facturas de proveedor → órdenes de compra en borrador
+ * (odd/tasks/importador-universal.md §5.3.3 «Órdenes de compra», SP3, D10,
+ * D18, D2; R7, R8; S7, S8, S12, S19).
+ *
+ * Como administradora de una tienda en Vendix, quiero soltar en Compras →
+ * «Importar» las facturas de mis proveedores (PDF o foto) para revisar una
+ * orden por factura, cargarlas como borrador sin que cambie mi stock y poder
+ * deshacerlas mientras nadie las haya aprobado.
+ *
+ * Pasos en pantalla: Compras → «Importar» → soltar 2 PDF y 1 foto → Revisar
+ * (3 órdenes, cada fila con su página) → responder las tarjetas → Cargar →
+ * Compras muestra 3 órdenes «Borrador» y el stock igual → Deshacer → quedan
+ * anuladas; la que ya se aprobó queda bloqueada con su motivo.
+ *
+ * The Postgres block runs the REAL staging, runner, writer
+ * (`PurchaseOrdersService`), suppliers target and undo probe over a
+ * disposable database; the reader's answer is simulated as it lands in the
+ * staging. Rows are committed with unique tags.
+ */
+
+// ─── Pure rules ─────────────────────────────────────────────────────────────
+
+const forbidden = (name: string): never =>
+  new Proxy(
+    {},
+    {
+      get: (_t, prop) => {
+        if (prop === 'then') return undefined;
+        throw new Error(`${name}.${String(prop)} must not be used`);
+      },
+    },
+  ) as never;
+
+const pure = () => new PurchaseOrdersImportTarget({} as never, {} as never, new ImportTargetRegistry());
+const header = (values: Record<string, string>) =>
+  readPurchaseHeader(Object.entries(values).map(([key, value]) => ({ key, value })));
+
+describe('PurchaseOrdersImportTarget · contract', () => {
+  it('declares the §5.5 permissions and the registry accepts it', () => {
+    const target = pure();
+    expect(importHandlerPermissionProblems(target)).toEqual([]);
+    expect(target.requiredPermission).toEqual(IMPORT_TARGET_PERMISSIONS.purchase_orders.load);
+    expect(target.revertPermission).toEqual(['store:orders:purchase_orders:cancel']);
+    expect([target.movements, target.undo, target.atomicity, target.impact()]).toEqual([['purchase'], 'exact', 'page', 'low']);
+    const registry = new ImportTargetRegistry();
+    registry.register(target);
+    expect(registry.require('purchase_orders')).toBe(target);
+  });
+
+  it('the supplier never needs a column: it comes from «Datos del documento»', () => {
+    expect(pure().headerCoveredFields()).toEqual(['supplier']);
+    expect(pure().fields.filter((f) => f.required).map((f) => f.key)).toEqual(['quantity']);
+  });
+});
+
+describe('purchase header', () => {
+  it('reads the labels of both readers and what the person assigned wins', () => {
+    const detected = [
+      { key: 'Razón Social', value: 'Distribuidora ABC' },
+      { key: 'N.I.T.', value: '900.123.456-7' },
+      { key: 'Factura Electrónica de Venta No.', value: 'FE-1' },
+      { key: 'Fecha de Emisión', value: '05/12/2026' },
+      { key: 'Total a Pagar', value: '$ 119.000' },
+    ];
+    expect(readPurchaseHeader(detected)).toMatchObject({
+      supplier: { value: 'Distribuidora ABC' },
+      nit: { value: '900.123.456-7' },
+      invoice_number: { value: 'FE-1' },
+      date: { value: '05/12/2026' },
+      total: { value: '$ 119.000' },
+    });
+    expect(
+      readPurchaseHeader({ detected, assigned: { invoice_number: { value: 'FE-2' }, supplier: { header_key: 'N.I.T.' } } }),
+    ).toMatchObject({
+      invoice_number: { value: 'FE-2', assigned: true },
+      supplier: { value: '900.123.456-7', assigned: true },
+    });
+    expect(readPurchaseHeader(null)).toEqual({});
+  });
+
+  const table = (id: string, table_key: string, values: Record<string, string>) => ({ id, table_key, header: header(values) });
+
+  it('the pages of one invoice are one document, in page order whatever their id', () => {
+    const groups = groupPurchaseDocuments([
+      table('9', 'ai-p10', { total: '500' }),
+      table('5', 'ai-p2', {}),
+      table('7', 'ai-p1', { supplier: 'ABC', nit: '900123456-7', invoice_number: 'FE-1' }),
+      table('8', 'ai-p3', { nit: '900.123.456', invoice_number: 'fe 1' }),
+    ]);
+    expect(groups.map((g) => g.map((t) => t.id))).toEqual([['7', '5', '8', '9']]);
+  });
+
+  it('another number, NIT or supplier is another invoice; sheets without a header never join', () => {
+    const ids = (tables: Parameters<typeof groupPurchaseDocuments>[0]) => groupPurchaseDocuments(tables).map((g) => g.map((t) => t.id));
+    expect(
+      ids([
+        table('1', 'ai-p1', { supplier: 'ABC', invoice_number: 'FE-1' }),
+        table('2', 'ai-p2', { supplier: 'ABC', invoice_number: 'FE-2' }),
+        table('3', 'ai-p3', { supplier: 'XYZ' }),
+      ]),
+    ).toEqual([['1'], ['2'], ['3']]);
+    expect(ids([table('1', 'ai-p1', { supplier: 'ABC' }), table('2', 'ai-p2', { supplier: 'ABC', nit: '1', invoice_number: 'FE-9' })])).toEqual([['1', '2']]);
+    expect(ids([table('1', 'ai-p1', { nit: '900123456' }), table('2', 'ai-p2', { invoice_number: 'FE-9' })])).toEqual([['1'], ['2']]);
+    expect(ids([table('1', 's1', {}), table('2', 's2', {})])).toEqual([['1'], ['2']]);
+  });
+
+  it('two suppliers with the same number are two invoices; what the person corrected does not split its pages', () => {
+    const ids = (tables: Parameters<typeof groupPurchaseDocuments>[0]) => groupPurchaseDocuments(tables).map((g) => g.map((t) => t.id));
+    const one = { supplier: 'ABC', nit: '900123456', invoice_number: '123' };
+    expect(ids([table('1', 'ai-p1', one), table('2', 'ai-p2', { supplier: 'XYZ', nit: '800111222', invoice_number: '123' })])).toEqual([['1'], ['2']]);
+    expect(
+      ids([table('1', 'ai-p1', { supplier: 'Textiles Norte', invoice_number: '123' }), table('2', 'ai-p2', { supplier: 'Ferretería Sur', invoice_number: '123' })]),
+    ).toEqual([['1'], ['2']]);
+    // El mismo nombre escrito de otra forma sigue siendo la misma factura.
+    expect(
+      ids([table('1', 'ai-p1', { supplier: 'Textiles Norte', invoice_number: '123' }), table('2', 'ai-p2', { supplier: 'Textiles Norte S.A.S.', invoice_number: '123' })]),
+    ).toEqual([['1', '2']]);
+    // El NIT se leyó mal en las dos páginas y se corrigió en la primera.
+    const fixed = {
+      id: '1',
+      table_key: 'ai-p1',
+      header: readPurchaseHeader({ detected: Object.entries(one).map(([key, value]) => ({ key, value })), assigned: { nit: { value: '900999888' } } }),
+    };
+    expect(ids([fixed, table('2', 'ai-p2', one)])).toEqual([['1', '2']]);
+    expect(ids([fixed, table('2', 'ai-p2', { nit: '900123456', invoice_number: '124' })])).toEqual([['1'], ['2']]);
+  });
+});
+
+describe('purchase line', () => {
+  const codes = (data: Record<string, unknown>) => readPurchaseLine(data).issues.map((i) => i.code);
+
+  it('takes the unit cost from the line total when it is not printed', () => {
+    expect(readPurchaseLine({ sku: 'A', quantity: '4', amount: '$ 10.000', tax_rate: '19%' })).toMatchObject({
+      quantity: 4,
+      unit_cost: 2500,
+      tax_rate: 19,
+      issues: [],
+    });
+    expect(readPurchaseLine({ sku: 'A', quantity: 1, unit_cost: 100, tax_rate: 0.19 }).tax_rate).toBe(19);
+  });
+
+  it('a line without product, quantity or cost is an error; fractions are not accepted (the order counts whole units)', () => {
+    expect(codes({ quantity: 1, unit_cost: 1 })).toEqual(['product_required']);
+    expect(codes({ sku: 'A', unit_cost: 1 })).toEqual(['required']);
+    expect(codes({ sku: 'A', quantity: '2,5', unit_cost: 1 })).toEqual(['invalid']);
+    expect(codes({ sku: 'A', quantity: 0, unit_cost: 1 })).toEqual(['invalid']);
+    expect(codes({ sku: 'A', quantity: 1 })).toEqual(['required']);
+    expect(codes({ sku: 'A', quantity: 1, unit_cost: -5 })).toEqual(['invalid']);
+    expect(codes({ sku: 'A', quantity: 1, unit_cost: 5, tax_rate: 190 })).toEqual(['invalid']);
+  });
+
+  it('warns when quantity × cost is not the printed line total, with or without VAT', () => {
+    expect(codes({ sku: 'A', quantity: 2, unit_cost: 100, amount: 238, tax_rate: 19 })).toEqual([]);
+    expect(codes({ sku: 'A', quantity: 2, unit_cost: 100, amount: 180 })).toEqual(['line_total_mismatch']);
+  });
+
+  it('the printed total says whether the costs include the VAT', () => {
+    const lines = [{ quantity: 2, unit_cost: 11900, tax_rate: 19 }];
+    expect(purchaseTotals(lines, 23800)).toMatchObject({ includes_tax: true, matches: true });
+    expect(purchaseTotals(lines, 28322)).toMatchObject({ includes_tax: false, matches: true });
+    expect(purchaseTotals(lines, 50000)).toMatchObject({ includes_tax: false, matches: false });
+    expect(purchaseTotals(lines, null)).toMatchObject({ includes_tax: false, matches: true });
+  });
+});
+
+describe('PurchaseOrdersImportTarget · which table it takes', () => {
+  const classify = async (rows: string[][], context_hint?: 'purchase_orders') => {
+    const registry = new ImportTargetRegistry();
+    registry.register(new ProductsImportTargetAdapter({ entity: 'products' } as never, {} as never, {} as never, {} as never));
+    registry.register(pure());
+    const cascade = new ImportCascadeService(
+      new RegistryCascadeTargetCatalog(registry),
+      forbidden('classifier (AI)'),
+      forbidden('AI quota'),
+      undefined,
+      undefined,
+      {},
+    );
+    const [table] = new TableNormalizer({ today: '2026-12-25' }).normalize({ table_key: 'ai-p1', locator: 'pág. 1', rows });
+    const result = await cascade.classify({
+      run_id: 7,
+      run_public_id: 'run7',
+      revision: 1,
+      attempt: 1,
+      store_id: 11,
+      organization_id: 5,
+      user_id: 2,
+      ai_disabled: true,
+      ...(context_hint ? { context_hint } : {}),
+      tables: [{ table_id: 't', source_id: 1, table_key: 'ai-p1', locator: 'pág. 1', format: 'pdf', table }],
+    } as never);
+    return result.tables[0];
+  };
+  const invoice = [
+    ['Código', 'Descripción', 'Cantidad', 'Valor unitario', 'IVA', 'Total'],
+    ['CAM-1', 'Camisa azul', '2', '25000', '19', '50000'],
+    ['PAN-1', 'Pantalón', '1', '60000', '19', '60000'],
+  ];
+
+  it('from Compras → «Importar» the lines of an invoice are a purchase, without AI', async () => {
+    const table = await classify(invoice, 'purchase_orders');
+    expect(table.target).toMatchObject({ key: 'purchase_orders' });
+    expect(table.movement).toMatchObject({ kind: 'purchase' });
+    expect(table.column_map.map((c) => c.field)).toEqual(['sku', 'name', 'quantity', 'unit_cost', 'tax_rate', 'amount']);
+  });
+
+  it('without that context a catalogue is never taken for a purchase (D4)', async () => {
+    const table = await classify([
+      ['SKU', 'Producto', 'Cantidad', 'Costo'],
+      ['CAM-1', 'Camisa azul', '2', '25000'],
+    ]);
+    expect(table.target?.key).not.toBe('purchase_orders');
+  });
+});
+
+// ─── Postgres ───────────────────────────────────────────────────────────────
+
+const JOB = 'import-apply-u407-l1';
+const PERMISSIONS = [
+  'store:imports:use',
+  'store:imports:revert',
+  'store:orders:purchase_orders:create',
+  'store:orders:purchase_orders:cancel',
+  'store:inventory:suppliers:create',
+  'store:inventory:suppliers:update',
+];
+
+/** Partial indexes (arbiters of the items merge) live only in the migration SQL. */
+const PARTIAL_INDEXES: string[] =
+  fs
+    .readFileSync(
+      path.resolve(__dirname, '../../../../../../prisma/migrations/20270315090000_import_gateway_tables_v2/migration.sql'),
+      'utf8',
+    )
+    .match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "import_[^"]+"[^;]*WHERE[^;]*;/g) ?? [];
+
+const COLUMNS = ['sku', 'name', 'quantity', 'unit_cost', 'tax_rate', 'amount'];
+const TAG = `${process.pid}${Date.now().toString(36)}`;
+let sequence = 0;
+const uid = (): string => `${TAG}${++sequence}`;
+const nit = (): string => String(800_000_000 + ((Date.now() + ++sequence * 7919) % 99_999_999));
+
+interface Shop {
+  organization_id: number;
+  store_id: number;
+  user_id: number;
+  location_id: number;
+}
+
+/** One table as the reader leaves it: printed header and lines of one page. */
+interface Page {
+  key?: string;
+  header?: Record<string, string>;
+  lines: (string | number)[][];
+}
+
+describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer (Postgres)', () => {
+  jest.setTimeout(180_000);
+
+  let prisma: StorePrismaService;
+  let registry: ImportTargetRegistry;
+  let target: PurchaseOrdersImportTarget;
+  let validation: ImportStagingValidationService;
+  let staging: ImportStagingService;
+  let view: ImportRunViewService;
+  let runner: ImportApplyRunner;
+  let shop: Shop;
+  let other: Shop;
+  const events = { emit: jest.fn() };
+
+  const db = () => prisma.withoutScope() as unknown as Prisma.TransactionClient & { $transaction: any };
+  const as = <T>(who: Shop, fn: () => Promise<T>, permissions = PERMISSIONS): Promise<T> =>
+    RequestContextService.runIsolated(
+      { store_id: who.store_id, organization_id: who.organization_id, user_id: who.user_id, is_super_admin: false, is_owner: false, permissions } as RequestContext,
+      fn,
+    );
+
+  async function createShop(): Promise<Shop> {
+    const tag = uid().toLowerCase();
+    const organization = await db().organizations.create({
+      data: { name: `Org ${tag}`, slug: `org-${tag}`, email: `org-${tag}@harness.test` },
+    });
+    const organization_id = organization.id;
+    const store = await db().stores.create({ data: { organization_id, name: `Tienda ${tag}`, slug: `store-${tag}` } });
+    const user = await db().users.create({
+      data: { organization_id, username: `u-${tag}`, email: `u-${tag}@harness.test`, first_name: 'Ana', last_name: 'Ruiz', password: 'not-a-real-hash' },
+    });
+    const location = await db().inventory_locations.create({
+      data: { organization_id, store_id: store.id, name: 'Principal', code: `B-${tag}`.slice(0, 20) },
+    });
+    return { organization_id, store_id: store.id, user_id: user.id, location_id: location.id };
+  }
+
+  const supplier = (who: Shop, name: string, tax_id: string | null, state = 'active') =>
+    db().suppliers.create({
+      data: { organization_id: who.organization_id, store_id: who.store_id, name, code: `C-${uid()}`.slice(0, 40), tax_id, state: state as never },
+    });
+  const product = (who: Shop, sku: string, name: string) =>
+    db().products.create({ data: { store_id: who.store_id, name, slug: `p-${uid()}`, sku, base_price: 1000 } as never });
+
+  /** The files as the analysis leaves them, validated by the real staging. */
+  async function review(who: Shop, files: Page[][], permissions = PERMISSIONS) {
+    const tenant = { store_id: who.store_id, organization_id: who.organization_id };
+    const run = await db().import_runs.create({
+      data: { ...tenant, user_id: who.user_id, number: ++sequence, status: 'ready' },
+    });
+    const tables: bigint[] = [];
+    for (const [f, pages] of files.entries()) {
+      const source = await db().import_sources.create({
+        data: { ...tenant, run_id: run.id, file_name: `factura-${f + 1}.pdf`, sha256: `${f}`.repeat(64), size_bytes: 1, storage_status: 'stored' },
+      });
+      for (const [p, page] of pages.entries()) {
+        const table = await db().import_tables.create({
+          data: {
+            ...tenant,
+            run_id: run.id,
+            source_id: source.id,
+            table_key: page.key ?? `ai-p${p + 1}`,
+            locator: `pág. ${p + 1}`,
+            target_key: 'purchase_orders',
+            movement: 'purchase',
+            status: 'ready',
+            column_map: COLUMNS.map((field, column_index) => ({ column_index, header: field, field, decided_by: 'llm' })),
+            ...(page.header ? { document_header: Object.entries(page.header).map(([key, value]) => ({ key, value })) } : {}),
+          },
+        });
+        tables.push(table.id);
+        await db().import_staging_rows.createMany({
+          data: page.lines.map((cells, i) => ({
+            ...tenant,
+            run_id: run.id,
+            table_id: table.id,
+            row_ref: `${source.id}:p${p + 1}:f${i + 2}`,
+            row_number: i + 1,
+            raw: { cells: cells.map(String) },
+            action: 'create',
+            status: 'valid',
+          })),
+        });
+      }
+    }
+    const fresh = () => db().import_runs.findUniqueOrThrow({ where: { id: run.id } }) as Promise<any>;
+    await as(who, async () => {
+      for (const id of tables) await validation.revalidateTable(await fresh(), id);
+      await new ImportStagingDecisionsService(prisma).settle(await fresh());
+    }, permissions);
+    const cards = () => db().import_decisions.findMany({ where: { run_id: run.id, status: { not: 'obsolete' } }, orderBy: { id: 'asc' } });
+    const rows = () => db().import_staging_rows.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } });
+    const codes = async () => (await rows()).map((r) => [r.status, r.action, ...(r.errors as { code: string }[]).map((e) => e.code)]);
+    const answer = async (kind: string, value: string, tableId?: bigint) => {
+      const card = (await cards()).find((c) => c.kind === kind && (tableId === undefined || c.table_id === tableId))!;
+      await as(who, async () => staging.decide(run.public_id, card.id, { revision: (await fresh()).revision, value }), permissions);
+    };
+    const load = async (granted = permissions): Promise<ImportApplyJobData> => {
+      const current = await fresh();
+      await db().import_runs.update({
+        where: { id: run.id },
+        data: { status: 'queued', apply_job_id: JOB, confirmed_revision: current.revision },
+      });
+      const job: ImportApplyJobData = {
+        run_id: run.id,
+        public_id: run.public_id,
+        ...tenant,
+        user_id: who.user_id,
+        roles: [],
+        permissions: granted,
+        request_id: `import-run-${run.public_id}`,
+        kind: 'confirm',
+        queued_attempts: 0,
+        enqueued_at: new Date().toISOString(),
+      };
+      await as(who, () => runner.execute(job, JOB), granted);
+      return job;
+    };
+    const items = () => db().import_run_items.findMany({ where: { run_id: run.id }, orderBy: { id: 'asc' } });
+    const orders = async () => {
+      const ids = (await items()).filter((i) => i.entity === 'purchase_orders').map((i) => i.entity_id as number);
+      return db().purchase_orders.findMany({
+        where: { id: { in: ids } },
+        orderBy: { id: 'asc' },
+        include: { purchase_order_items: { orderBy: { id: 'asc' } } },
+      });
+    };
+    return { run, tables, fresh, cards, rows, codes, answer, load, items, orders };
+  }
+
+  /** «Deshacer», last item first, each in its Serializable transaction. */
+  async function undo(who: Shop, runId: number) {
+    const found = await db().import_run_items.findMany({ where: { run_id: runId }, orderBy: { id: 'desc' } });
+    const out: { entity: string; status: string; reason?: string; message_key?: string; blocked: string[] }[] = [];
+    for (const row of found) {
+      const item = {
+        ...row,
+        id: Number(row.id),
+        table_id: String(row.table_id),
+        applied_at: row.applied_at.toISOString(),
+      } as unknown as ImportRunItem;
+      const handler = registry.require(row.entity as never) as unknown as ImportTargetHandler;
+      const [outcome, activity] = await as<readonly [RevertOutcome, LaterActivity[]]>(who, () =>
+        db().$transaction(
+          async (tx: Prisma.TransactionClient) => {
+            const ctx = { tx, revert_public_id: crypto.randomUUID(), now: new Date() };
+            const before = await handler.laterActivity([item], ctx);
+            return [(await handler.revert([item], [], ctx))[0], before] as const;
+          },
+          { isolationLevel: 'Serializable' },
+        ),
+      );
+      if (outcome.status === 'reverted') {
+        await db().import_run_items.update({ where: { id: row.id }, data: { revert_status: 'reverted', reverted_at: new Date() } });
+      }
+      out.push({ entity: row.entity, status: outcome.status, reason: outcome.reason, message_key: outcome.message_key, blocked: activity.map((a) => a.reason) });
+    }
+    return out;
+  }
+
+  /** What an import of purchases must never write, for the whole store. */
+  const sideEffects = async (who: Shop) => ({
+    movements: await db().inventory_movements.count({ where: { organization_id: who.organization_id } }),
+    stock: await db().stock_levels.count({ where: { products: { store_id: who.store_id } } }),
+    entries: await db().accounting_entries.count({ where: { organization_id: who.organization_id } }),
+    payments: await db().purchase_order_payments.count({ where: { purchase_order: { organization_id: who.organization_id } } }),
+    schedules: await db().purchase_order_payment_schedules.count({
+      where: { purchase_orders: { organization_id: who.organization_id } },
+    }),
+  });
+  const NOTHING = { movements: 0, stock: 0, entries: 0, payments: 0, schedules: 0 };
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    prisma = new StorePrismaService();
+    await (prisma as unknown as { onModuleInit?: () => Promise<void> }).onModuleInit?.();
+    for (const sql of PARTIAL_INDEXES) await (db() as any).$executeRawUnsafe(sql);
+
+    const none = {} as never;
+    // The writer of the screen; in the `{ tx }` path it uses none of these.
+    const writer = new PurchaseOrdersService(
+      prisma, none, none, none, none, none, forbidden('audit'), none, none, none, events as never, none, none, none, none,
+    );
+    registry = new ImportTargetRegistry();
+    const suppliers = new SuppliersService(prisma, new OperatingScopeService(prisma as never), new EventEmitter2());
+    registry.register(
+      new SuppliersImportTarget(
+        new SuppliersImportTargetAdapter(new SuppliersBulkImportHandler(prisma, suppliers, new BulkColumnMapperService()), prisma),
+      ),
+    );
+    target = new PurchaseOrdersImportTarget(prisma, writer, registry);
+    registry.register(target);
+
+    const repo = new ImportStagingRepository(prisma);
+    const access = new ImportRunAccessService(prisma);
+    const decisions = new ImportStagingDecisionsService(prisma);
+    validation = new ImportStagingValidationService(prisma, repo, registry, decisions);
+    view = new ImportRunViewService(prisma, repo, registry, decisions, access, { forStore: async () => ({ ai_plan_enabled: false }) } as never);
+    staging = new ImportStagingService(prisma, repo, registry, access, view, validation, decisions);
+    runner = new ImportApplyRunner(
+      new ImportApplyRepository(),
+      new ImportApplyLockService(new FakeRedis() as never),
+      registry,
+      new PrismaImportApplyTransactions(prisma),
+      new FixedPermissions('all'),
+      new ManualSignals(),
+      new SystemImportApplyClock(),
+    );
+  });
+
+  beforeEach(async () => {
+    events.emit.mockClear();
+    shop = await createShop();
+    other = await createShop();
+  });
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+  });
+
+  const catalogue = async (who: Shop) => {
+    await product(who, 'CAM-1', 'Camisa azul');
+    await product(who, 'PAN-1', 'Pantalón negro');
+  };
+
+  it('aceptación: 2 PDF y 1 foto → 3 órdenes en Revisar, 3 borradores al cargar sin mover stock; deshacer las anula y la aprobada queda bloqueada', async () => {
+    await catalogue(shop);
+    const [n1, n2, n3] = [nit(), nit(), nit()];
+    const abc = await supplier(shop, 'Distribuidora ABC', n1);
+    await supplier(shop, 'Textiles XYZ', n2);
+    await supplier(shop, 'Insumos QRS', n3);
+    const page = (name: string, tax: string, number: string, lines: Page['lines'], total: string): Page[] => [
+      { header: { Proveedor: name, NIT: tax, 'Factura N.º': number, Fecha: '05/12/2026', Total: total }, lines },
+    ];
+    const w = await review(shop, [
+      page('Distribuidora ABC', n1, 'FE-1', [['CAM-1', 'Camisa azul', 2, '25.000', 19, '50.000'], ['PAN-1', 'Pantalón negro', 1, '60.000', 19, '60.000']], '$ 130.900'),
+      page('Textiles XYZ', n2, 'FE-2', [['CAM-1', 'Camisa azul', 10, 20000, '', 200000]], '200000'),
+      page('Insumos QRS', n3, 'FE-3', [['', 'pantalon negro', 3, 50000, '', 150000]], '150000'),
+    ]);
+
+    // Revisar: 3 encabezados con sus líneas y la página de cada fila.
+    expect(await w.cards()).toEqual([]);
+    expect((await w.fresh()).status).toBe('ready');
+    expect(await w.codes()).toEqual([
+      ['warning', 'create', 'document_folded'],
+      ['warning', 'create', 'document_line'],
+      ['valid', 'create'],
+      ['warning', 'create', 'product_by_name'],
+    ]);
+    const tables = await db().import_tables.findMany({ where: { run_id: w.run.id }, orderBy: { id: 'asc' } });
+    const headers = tables.map((t) => view.documentHeaderView(t as never)?.fields.map((f) => f.value));
+    expect(headers.map((h) => h?.[0])).toEqual(['Distribuidora ABC', 'Textiles XYZ', 'Insumos QRS']);
+    expect(tables.map((t) => t.row_count)).toEqual([2, 1, 1]);
+    expect((await w.rows()).every((r) => /:p1:f\d+$/.test(r.row_ref))).toBe(true);
+    // Lo que responde `GET …/imports/:id` con esas mismas tablas.
+    const seen = await as(shop, async () => view.view(await w.fresh()));
+    expect(seen.tables.map((t) => [t.target, t.counts.create, t.document_header?.fields[0]?.value])).toEqual([
+      ['purchase_orders', 2, 'Distribuidora ABC'],
+      ['purchase_orders', 1, 'Textiles XYZ'],
+      ['purchase_orders', 1, 'Insumos QRS'],
+    ]);
+    expect(await sideEffects(shop)).toEqual(NOTHING);
+
+    const job = await w.load();
+    expect((await w.fresh()).status).toBe('completed');
+    const orders = await w.orders();
+    expect(orders).toHaveLength(3);
+    expect(orders.every((o) => o.status === 'draft' && o.payment_status === 'unpaid' && o.location_id === shop.location_id)).toBe(true);
+    expect(orders[0]).toMatchObject({ supplier_id: abc.id, supplier_invoice_number: 'FE-1', created_by_user_id: shop.user_id });
+    expect(orders[0].supplier_invoice_date?.toISOString().slice(0, 10)).toBe('2026-12-05');
+    expect(Number(orders[0].subtotal_amount)).toBe(110000);
+    expect(Number(orders[0].total_amount)).toBe(130900);
+    expect(orders[0].purchase_order_items.map((i) => [i.quantity_ordered, Number(i.unit_cost)])).toEqual([[2, 25000], [1, 60000]]);
+    expect(await sideEffects(shop)).toEqual(NOTHING);
+    expect(await db().purchase_orders.count({ where: { organization_id: other.organization_id } })).toBe(0);
+    expect(events.emit).not.toHaveBeenCalled();
+    expect((await w.items()).map((i) => [i.entity, i.action, i.undo_mode])).toEqual(Array(3).fill(['purchase_orders', 'created', 'exact']));
+
+    // Alguien aprueba la segunda antes de deshacer.
+    await db().purchase_orders.update({ where: { id: orders[1].id }, data: { status: 'approved' } });
+    const outcomes = await undo(shop, job.run_id);
+    expect(outcomes.map((o) => [o.status, o.reason, o.message_key])).toEqual([
+      ['reverted', undefined, 'imports.revert.purchase_orders.cancelled'],
+      ['blocked', 'used_downstream', 'imports.revert.purchase_orders.approved'],
+      ['reverted', undefined, 'imports.revert.purchase_orders.cancelled'],
+    ]);
+    expect(PURCHASE_ORDER_REVERT_MESSAGES['imports.revert.purchase_orders.approved']).toContain('Ya se aprobó');
+    const after = await w.orders();
+    expect(after.map((o) => o.status)).toEqual(['cancelled', 'approved', 'cancelled']);
+    expect(after[0].internal_notes).toBe(`Anulada: Reversión de importación #${w.run.number}`);
+    expect(after[1].internal_notes).toBeNull();
+    expect(await sideEffects(shop)).toEqual(NOTHING);
+  });
+
+  it('un proveedor que no existe va a tarjeta; «Crear» lo crea con la orden y deshacer archiva los dos', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    // El mismo NIT en otra organización no cuenta.
+    await supplier(other, 'Ajeno', tax);
+    const w = await review(shop, [[{ header: { Proveedor: 'Nuevo SAS', NIT: tax, Factura: 'N-1' }, lines: [['CAM-1', 'Camisa azul', 1, 100, '', 100]] }]]);
+    const [card] = await w.cards();
+    expect(card).toMatchObject({ kind: 'supplier', status: 'open' });
+    expect((card.options as { value: string }[]).map((o) => o.value)).toEqual(['create']);
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'supplier_not_found']));
+
+    await w.answer('supplier', 'create');
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['warning', 'create', 'supplier_will_be_created']));
+    expect(await db().suppliers.count({ where: { organization_id: shop.organization_id } })).toBe(0);
+    const job = await w.load();
+    const created = await db().suppliers.findFirstOrThrow({ where: { organization_id: shop.organization_id } });
+    expect(created).toMatchObject({ name: 'Nuevo SAS', tax_id: tax, state: 'active' });
+    expect((await w.orders())[0]).toMatchObject({ supplier_id: created.id, status: 'draft' });
+    expect((await w.items()).map((i) => i.entity).sort()).toEqual(['purchase_orders', 'suppliers']);
+
+    expect((await undo(shop, job.run_id)).map((o) => [o.entity, o.status])).toEqual([
+      ['purchase_orders', 'reverted'],
+      ['suppliers', 'reverted'],
+    ]);
+    expect((await db().suppliers.findUniqueOrThrow({ where: { id: created.id } })).state).toBe('archived');
+  });
+
+  it('elegir en la tarjeta un proveedor que ya existe; el mismo nombre con otro NIT nunca se toma solo', async () => {
+    await catalogue(shop);
+    const same = await supplier(shop, 'Distribuidora ABC', nit());
+    const w = await review(shop, [[{ header: { Proveedor: 'Distribuidora ABC', NIT: nit(), Factura: 'F-1' }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
+    expect((await w.cards()).map((c) => c.kind)).toEqual(['supplier']);
+    await w.answer('supplier', String(same.id));
+    expect((await w.codes())[0][0]).not.toBe('error');
+    await w.load();
+    expect((await w.orders())[0].supplier_id).toBe(same.id);
+  });
+
+  it('sin permiso de crear proveedores, «Crear» no carga la factura', async () => {
+    await catalogue(shop);
+    const only = PERMISSIONS.filter((p) => !p.includes('suppliers'));
+    const w = await review(shop, [[{ header: { Proveedor: 'Nuevo', NIT: nit() }, lines: [['CAM-1', '', 1, 100, '', '']] }]], only);
+    await w.answer('supplier', 'create');
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'supplier_permission']));
+    // Aunque la fila llegue a la carga, el proveedor no se crea.
+    await db().import_staging_rows.updateMany({ where: { run_id: w.run.id }, data: { status: 'valid', action: 'create', errors: [] } });
+    await w.load();
+    expect(await db().suppliers.count({ where: { organization_id: shop.organization_id } })).toBe(0);
+    expect(await db().purchase_orders.count({ where: { organization_id: shop.organization_id } })).toBe(0);
+  });
+
+  it('un proveedor inactivo no se usa ni se duplica', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'Viejo', tax, 'inactive');
+    const w = await review(shop, [[{ header: { Proveedor: 'Viejo', NIT: tax }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
+    expect(await w.cards()).toEqual([]);
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'supplier_inactive']));
+  });
+
+  it('escribir el proveedor en «Datos del documento» vuelve a validar todas las páginas de la factura', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    const abc = await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [
+        { header: { 'Factura N.º': 'H-1' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { key: 'ai-p2', header: { Total: '160' }, lines: [['PAN-1', '', 1, 60, '', 60]] },
+      ],
+    ]);
+    expect((await w.codes()).map((c) => [c[0], c.includes('supplier_required')])).toEqual([['error', true], ['error', true]]);
+    await as(shop, async () =>
+      staging.setHeader(w.run.public_id, w.tables[0], { revision: (await w.fresh()).revision, fields: { nit: { value: tax } } }),
+    );
+    expect(await w.cards()).toEqual([]);
+    expect((await w.codes()).map((c) => c[1])).toEqual(['create', 'create']);
+    await w.load();
+    const [order] = await w.orders();
+    expect(order).toMatchObject({ supplier_id: abc.id, supplier_invoice_number: 'H-1' });
+    expect(order.purchase_order_items).toHaveLength(2);
+  });
+
+  it('un producto que no está va a tarjeta: corregir el SKU la cierra, o la orden carga sin esa línea', async () => {
+    await catalogue(shop);
+    await product(other, 'OTRO-1', 'De otra tienda');
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const file: Page[] = [{ header: { NIT: tax, Factura: 'P-1' }, lines: [['CAM-1', 'Camisa azul', 1, 100, '', 100], ['OTRO-1', 'Flete', 1, 50, '', 50]] }];
+
+    const fixed = await review(shop, [file]);
+    expect((await fixed.cards()).map((c) => [c.kind, (c.suggested as any).details])).toEqual([['purchase_lines', { lines: 1, message: '1 línea no está en tu catálogo' }]]);
+    expect(await fixed.codes()).toEqual([
+      expect.arrayContaining(['error', 'document_lines_invalid']),
+      expect.arrayContaining(['error', 'product_not_found']),
+    ]);
+    const [, bad] = await fixed.rows();
+    await as(shop, async () =>
+      staging.editRow(fixed.run.public_id, fixed.tables[0], bad.row_ref, { revision: (await fixed.fresh()).revision, cells: { '0': 'PAN-1' } }),
+    );
+    expect(await fixed.cards()).toEqual([]);
+    expect((await fixed.codes()).map((c) => c[1])).toEqual(['create', 'create']);
+    expect((await fixed.fresh()).status).toBe('ready');
+
+    const without = await review(shop, [file]);
+    await without.answer('purchase_lines', 'exclude');
+    expect((await without.codes()).map((c) => [c[1], c[2]])).toEqual([
+      ['create', expect.any(String)],
+      ['skip', 'line_left_out'],
+    ]);
+    await without.load();
+    const [order] = await without.orders();
+    expect(order.purchase_order_items).toHaveLength(1);
+    expect(Number(order.total_amount)).toBe(100);
+  });
+
+  it('una factura de 2 páginas es UNA orden con todas sus líneas; una página con error no deja cargar la otra', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const file: Page[] = [
+      { key: 'ai-p2', header: { Total: '160' }, lines: [['PAN-1', '', 1, 60, '', 60]] },
+      { key: 'ai-p1', header: { NIT: tax, Factura: 'M-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+    ];
+    const w = await review(shop, [file]);
+    expect(await w.codes()).toEqual([
+      ['warning', 'create', 'document_line'],
+      ['warning', 'create', 'document_folded'],
+    ]);
+    await w.load();
+    const orders = await w.orders();
+    expect(orders).toHaveLength(1);
+    expect(orders[0].purchase_order_items).toHaveLength(2);
+    expect(Number(orders[0].total_amount)).toBe(160);
+    expect(await w.items()).toHaveLength(1);
+    expect(await db().purchase_orders.count({ where: { organization_id: shop.organization_id } })).toBe(1);
+
+    file[0].lines[0][2] = 'dos';
+    file[1].header!.Factura = 'M-2';
+    const broken = await review(shop, [file]);
+    expect((await broken.codes()).map((c) => c[0])).toEqual(['error', 'error']);
+    const [bad] = await broken.rows();
+    await as(shop, async () =>
+      staging.editRow(broken.run.public_id, broken.tables[0], bad.row_ref, { revision: (await broken.fresh()).revision, cells: { '2': '2' } }),
+    );
+    // La otra página se vuelve a validar sola.
+    expect((await broken.codes()).map((c) => c[1])).toEqual(['create', 'create']);
+  });
+
+  it.each([
+    ['dejarla por fuera', null],
+    ['moverla a otro módulo', 'suppliers'],
+  ])('página 2 con un cuadro de impuestos: %s libera la página 1 sin editar nada más', async (_label, target_key) => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [
+        { header: { NIT: tax, Factura: 'T-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { lines: [['Base', 'IVA 19 %', 'n/a', 'x', '', 'x']] },
+      ],
+    ]);
+    expect((await w.codes())[0]).toEqual(['error', 'error', 'document_lines_invalid']);
+    await as(shop, async () => staging.moveTable(w.run.public_id, w.tables[1], { revision: (await w.fresh()).revision, target_key }));
+    expect((await w.codes())[0]).toEqual(['valid', 'create']);
+    if (target_key !== null) return;
+    await w.load();
+    const [order] = await w.orders();
+    expect(order.purchase_order_items).toHaveLength(1);
+  });
+
+  it('dejar por fuera la página con el proveedor: la que queda lo dice en Revisar y pregunta', async () => {
+    await catalogue(shop);
+    await supplier(shop, 'Otro', nit());
+    const w = await review(shop, [
+      [
+        { header: { Proveedor: 'Nuevo SAS', NIT: nit(), Factura: 'Q-1' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { lines: [['PAN-1', '', 1, 60, '', 60]] },
+      ],
+    ]);
+    await w.answer('supplier', 'create');
+    expect((await w.codes()).map((c) => c[1])).toEqual(['create', 'create']);
+    await as(shop, async () => staging.moveTable(w.run.public_id, w.tables[0], { revision: (await w.fresh()).revision, target_key: null }));
+    expect((await w.codes())[1]).toEqual(expect.arrayContaining(['error', 'supplier_required']));
+    expect((await w.cards()).map((c) => [c.kind, c.status, c.table_id])).toEqual([['supplier', 'open', w.tables[1]]]);
+  });
+
+  it('cambiar el número de una página la separa y vuelve a validar las que quedan sueltas', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [
+        { header: { NIT: tax, Factura: 'S-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { header: { NIT: tax, Factura: 'S-1' }, lines: [['PAN-1', '', 'dos', 60, '', 60]] },
+      ],
+    ]);
+    expect((await w.codes())[0]).toContain('document_lines_invalid');
+    await as(shop, async () =>
+      staging.setHeader(w.run.public_id, w.tables[1], { revision: (await w.fresh()).revision, fields: { invoice_number: { value: 'S-2' } } }),
+    );
+    expect(await w.codes()).toEqual([['valid', 'create'], expect.arrayContaining(['error', 'invalid'])]);
+  });
+
+  it('dos proveedores con el mismo número en un PDF son dos órdenes, cada una con el suyo', async () => {
+    await catalogue(shop);
+    const [n1, n2] = [nit(), nit()];
+    const [a, b] = [await supplier(shop, 'ABC', n1), await supplier(shop, 'XYZ', n2)];
+    const w = await review(shop, [
+      [
+        { header: { NIT: n1, Factura: '123' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { header: { NIT: n2, Factura: '123' }, lines: [['PAN-1', '', 1, 60, '', 60]] },
+      ],
+    ]);
+    await w.load();
+    expect((await w.orders()).map((o) => [o.supplier_id, o.purchase_order_items.length])).toEqual([[a.id, 1], [b.id, 1]]);
+  });
+
+  it('corregir el NIT después de elegir proveedor vuelve a preguntar; el nombre solo, no', async () => {
+    await catalogue(shop);
+    const chosen = await supplier(shop, 'Elegido', nit());
+    const w = await review(shop, [[{ header: { Proveedor: 'Nuevo', NIT: nit(), Factura: 'K-1' }, lines: [['CAM-1', '', 1, 100, '', 100]] }]]);
+    const setHeader = async (fields: Record<string, { value: string }>) =>
+      as(shop, async () => staging.setHeader(w.run.public_id, w.tables[0], { revision: (await w.fresh()).revision, fields }));
+    await w.answer('supplier', String(chosen.id));
+    await setHeader({ supplier: { value: 'Nuevo S.A.S.' } });
+    expect((await w.cards())[0].status).toBe('resolved');
+    await setHeader({ nit: { value: nit() } });
+    expect((await w.cards())[0]).toMatchObject({ kind: 'supplier', status: 'open' });
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'supplier_not_found']));
+  });
+
+  it('el NIT de la propia tienda no es el del proveedor: avisa y no ofrece crearla', async () => {
+    await catalogue(shop);
+    const own = nit();
+    await db().stores.update({ where: { id: shop.store_id }, data: { tax_id: own } });
+    await supplier(shop, 'Otro', nit());
+    const w = await review(shop, [[{ header: { Proveedor: 'Distribuidora', NIT: own, Factura: 'O-1' }, lines: [['CAM-1', '', 1, 100, '', 100]] }]]);
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'supplier_not_found', 'nit_is_own']));
+    const [card] = await w.cards();
+    expect((card.options as { value: string }[]).map((o) => o.value)).not.toContain('create');
+  });
+
+  it.each([
+    ['119', 'Puede faltar el IVA'],
+    ['90', 'Puede haber un descuento'],
+  ])('un total impreso de %s sobre 100 dice qué puede faltar', async (total, hint) => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'I-1', Fecha: '2026-12-01', Total: total }, lines: [['CAM-1', '', 1, 100, '', 100]] }]]);
+    expect(await w.codes()).toEqual([['warning', 'create', 'document_total_mismatch']]);
+    expect(JSON.stringify((await w.rows())[0].errors)).toContain(hint);
+  });
+
+  it('con varias bodegas pregunta a cuál llega; una inactiva no se ofrece', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const second = await db().inventory_locations.create({
+      data: { organization_id: shop.organization_id, store_id: shop.store_id, name: 'Norte', code: `N-${uid()}`.slice(0, 20) },
+    });
+    await db().inventory_locations.create({
+      data: { organization_id: shop.organization_id, store_id: shop.store_id, name: 'Cerrada', code: `X-${uid()}`.slice(0, 20), is_active: false },
+    });
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'B-1' }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
+    const [card] = await w.cards();
+    expect((card.options as { value: string }[]).map((o) => o.value)).toEqual([String(shop.location_id), String(second.id)]);
+    // D13: no mueve stock ni contabilidad; la factura espera en error, no la importación.
+    expect(card).toMatchObject({ impact: 'low', status: 'open' });
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'location_required']));
+    // Abren otra bodega con la importación a la vista: la tarjeta la ofrece.
+    const third = await db().inventory_locations.create({
+      data: { organization_id: shop.organization_id, store_id: shop.store_id, name: 'Sur', code: `S-${uid()}`.slice(0, 20) },
+    });
+    await as(shop, async () => staging.open(await w.fresh()));
+    expect(((await w.cards())[0].options as { value: string }[]).map((o) => o.value)).toContain(String(third.id));
+    await w.answer('location', String(second.id));
+    expect((await w.codes())[0][1]).toBe('create');
+    await w.load();
+    expect((await w.orders())[0].location_id).toBe(second.id);
+  });
+
+  it('la misma factura dos veces en la importación (PDF y foto) deja UNA orden; en otra importación avisa', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const file: Page[] = [{ header: { NIT: tax, Factura: 'R-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] }];
+    const w = await review(shop, [file, file]);
+    // Revisar ya lo dice en las dos, con el archivo que la repite.
+    expect(await w.codes()).toEqual(Array(2).fill(['warning', 'create', 'invoice_repeated_in_run']));
+    expect(JSON.stringify((await w.rows())[0].errors)).toContain('factura-2.pdf');
+    await w.load();
+    expect(await w.orders()).toHaveLength(1);
+    expect((await w.rows()).map((r) => r.status)).toEqual([expect.not.stringMatching('error'), 'error']);
+    expect(JSON.stringify((await w.rows())[1].errors)).toContain('repetida en la importación');
+    // El mismo número escrito de otra forma es la misma factura.
+    file[0].header!.Factura = 'r 1';
+    const again = await review(shop, [file]);
+    expect(await again.codes()).toEqual([['warning', 'create', 'invoice_already_loaded']]);
+    // Dejar por fuera una de las dos quita el aviso de la otra.
+    file[0].header!.Factura = 'R-2';
+    const pair = await review(shop, [file, file]);
+    await as(shop, async () => staging.moveTable(pair.run.public_id, pair.tables[1], { revision: (await pair.fresh()).revision, target_key: null }));
+    expect((await pair.codes())[0]).toEqual(['valid', 'create']);
+  });
+
+  it('una línea que dejó de ser válida después de Revisar no escribe nada', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'Z-1' }, lines: [['CAM-1', '', 1, 100, '', ''], ['PAN-1', '', 1, 100, '', '']] }]]);
+    await db().products.updateMany({ where: { store_id: shop.store_id, sku: 'PAN-1' }, data: { state: 'archived' } });
+    await w.load();
+    expect(await db().purchase_orders.count({ where: { organization_id: shop.organization_id } })).toBe(0);
+    expect((await w.rows()).every((r) => r.status === 'error')).toBe(true);
+  });
+
+  it('un producto con variantes pide el SKU de la variante, y con él compra la variante', async () => {
+    const base = await product(shop, 'ZAP', 'Zapato');
+    const variant = await db().product_variants.create({ data: { product_id: base.id, sku: 'ZAP-40', name: '40' } as never });
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'V-1' }, lines: [['ZAP', '', 1, 100, '', '']] }]]);
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'variant_required']));
+    const [row] = await w.rows();
+    await as(shop, async () =>
+      staging.editRow(w.run.public_id, w.tables[0], row.row_ref, { revision: (await w.fresh()).revision, cells: { '0': 'ZAP-40' } }),
+    );
+    await w.load();
+    expect((await w.orders())[0].purchase_order_items[0]).toMatchObject({ product_id: base.id, product_variant_id: variant.id });
+  });
+
+  it.each([
+    ['partial', 'unpaid', 'imports.revert.purchase_orders.received'],
+    ['draft', 'partial', 'imports.revert.purchase_orders.paid'],
+  ])('orden «%s» con pago «%s» → used_downstream, sin tocarla', async (status, payment_status, message) => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'U-1' }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
+    const job = await w.load();
+    const [order] = await w.orders();
+    await db().purchase_orders.update({ where: { id: order.id }, data: { status, payment_status } as never });
+    expect(await undo(shop, job.run_id)).toEqual([
+      expect.objectContaining({ status: 'blocked', reason: 'used_downstream', message_key: message, blocked: ['used_downstream'] }),
+    ]);
+    expect((await w.orders())[0]).toMatchObject({ status, payment_status, internal_notes: null });
+  });
+
+  it('una orden ya anulada desde Compras cuenta como deshecha; desde otra tienda no se toca', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'C-1' }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
+    const job = await w.load();
+    const [order] = await w.orders();
+    expect((await undo(other, job.run_id))[0].status).not.toBe('reverted');
+    expect((await w.orders())[0].status).toBe('draft');
+    await db().purchase_orders.update({ where: { id: order.id }, data: { status: 'cancelled' } });
+    expect(await undo(shop, job.run_id)).toEqual([expect.objectContaining({ status: 'reverted', reason: 'already_reverted' })]);
+  });
+
+  it('una tienda con flujo de aprobación de compras: la orden nace retenida en la misma transacción', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    await db().stores.update({ where: { id: shop.store_id }, data: { industries: ['administration'] as never } });
+    const definition = await db().workflow_definitions.create({
+      data: {
+        organization_id: shop.organization_id,
+        store_id: shop.store_id,
+        key: `po-${uid()}`,
+        name: 'Aprobar compras',
+        status: 'active',
+        created_by_user_id: shop.user_id,
+      } as never,
+    });
+    const version = await db().workflow_versions.create({
+      data: {
+        store_id: shop.store_id,
+        definition_id: definition.id,
+        version: 1,
+        published_by_user_id: shop.user_id,
+        schema_version: 'vendix.workflow/v1',
+        definition: { governs: { operation: 'purchase_order.approve', min_amount: 0 } },
+        definition_hash: 'b'.repeat(64),
+      } as never,
+    });
+    await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } as never });
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'G-1' }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
+    await w.load();
+    const [order] = await w.orders();
+    expect(order.status).toBe('draft');
+    expect(
+      await db().workflow_approval_gates.findMany({
+        where: { store_id: shop.store_id },
+        select: { operation: true, entity_id: true, status: true },
+      }),
+    ).toEqual([{ operation: 'purchase_order.approve', entity_id: order.id, status: 'pending' }]);
+  });
+});

@@ -62,6 +62,7 @@ COPY --from=builder /app/src/domains/store/subscriptions/types/ai-capabilities.t
 COPY --from=builder /app/src/ai-engine/tools/agent-tool-catalog.ts ./src/ai-engine/tools/
 COPY --from=builder /app/src/domains/store/templates/templates-permissions.constant.ts ./src/domains/store/templates/
 COPY --from=builder /app/src/domains/store/imports/contracts/imports-contract.ts ./src/domains/store/imports/contracts/
+COPY --from=builder /app/src/domains/store/payroll/calculation/payroll-legal-values.ts ./src/domains/store/payroll/calculation/
 # Environment files are NOT copied - secrets are loaded from AWS Secrets Manager in production
 EXPOSE 3000
 # Un solo entrypoint para los dos roles del backend (QUI-674). `main.ts` lee

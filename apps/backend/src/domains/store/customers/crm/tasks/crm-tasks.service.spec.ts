@@ -218,6 +218,17 @@ describe('CrmTasksService', () => {
     expect(where.AND[0]).toEqual(sellerSees(SELLER));
   });
 
+  it('brings what identifies the customer besides the personal name (QUI-1445)', async () => {
+    as('seller');
+    const { service, prisma } = setup();
+    await service.list({});
+    const { include } = prisma.crm_tasks.findMany.mock.calls[0][0];
+    expect(include.customer.select).toEqual(
+      expect.objectContaining({ legal_name: true, person_type: true, phone: true, document_number: true }),
+    );
+    expect(include.assigned_user.select).toEqual({ id: true, first_name: true, last_name: true });
+  });
+
   it('owner lists the whole store; "me" is the default filter and includes support', async () => {
     as('owner');
     const { service, prisma } = setup();

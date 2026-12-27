@@ -934,8 +934,11 @@ export const APP_MODULES: {
           label: 'Formatos de Impresi\u00f3n',
           description: 'Pesta\u00f1a de impresi\u00f3n del m\u00f3dulo Plantillas',
         },
-        // Importador universal: el interruptor `settings_imports` del editor
-        // de módulos llega en la entrega O5 (u5-01).
+        {
+          key: 'settings_imports',
+          label: 'Importación inteligente',
+          description: 'Importar datos desde Excel, CSV o texto con columnas',
+        },
         {
           key: 'settings_appearance',
           retired: true,

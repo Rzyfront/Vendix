@@ -8,6 +8,11 @@ import {
   DianEmissionStatus,
   InvoiceResolution,
 } from '../../../private/modules/store/invoicing/interfaces/invoice.interface';
+import type {
+  SupportTestNumbering,
+  SupportTestNumberingDraft,
+  SupportTestSetComposition,
+} from '../../components/dian/dian-support-test-set-panel/support-test-set.interface';
 import type { ResolutionsInUseResponse } from '../../components/dian/resolutions-in-use.util';
 
 /**
@@ -177,6 +182,19 @@ export interface DianNumberingRange {
    * Esta bandera es la única señal que existe para distinguirlas.
    */
   is_habilitation_numbering: boolean;
+  /**
+   * Tipo de documento con el que queda guardada al sincronizar. Lo decide el
+   * backend. `null` cuando no se puede sincronizar desde esta configuración; el
+   * motivo viene en `blocked_reason`.
+   */
+  document_type?: string | null;
+  blocked_reason?: string | null;
+  /** El prefijo ya está registrado con el mismo NIT en otra cuenta. */
+  registered_elsewhere?: {
+    ranges: Array<{ document_type: string; from: number; to: number }>;
+    /** Los números se cruzan: el backend rechazará registrarla aquí. */
+    blocks_sync: boolean;
+  } | null;
 }
 
 /** Resolución guardada que la DIAN no reporta. Nunca se borra: se señala. */
@@ -282,6 +300,14 @@ export interface DianNumberingRangeApplyReport {
   results: DianNumberingRangeApplyResult[];
 }
 
+/** QUI-1431 · Respuesta de `{rail}/resolutions/note-prefix`. */
+export interface NotePrefixCheck {
+  /** Otra cuenta con el mismo NIT ya usa el prefijo en ese tipo de nota. */
+  used_elsewhere: boolean;
+  /** Prefijo libre para proponer en su lugar. */
+  suggested_prefix: string | null;
+}
+
 /** Tope que acepta el backend en una sola petición. */
 export const DIAN_NUMBERING_RANGE_APPLY_MAX = 50;
 
@@ -334,6 +360,17 @@ export class DianConfigApiService {
   getResolutionsInUse(): Observable<ApiResponse<ResolutionsInUseResponse>> {
     return this.http.get<ApiResponse<ResolutionsInUseResponse>>(
       this.getApiUrl('resolutions/in-use'),
+    );
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el mismo NIT ya usa ese prefijo de notas? */
+  checkNotePrefix(
+    documentType: string,
+    prefix: string,
+  ): Observable<ApiResponse<NotePrefixCheck>> {
+    return this.http.get<ApiResponse<NotePrefixCheck>>(
+      this.getApiUrl('resolutions/note-prefix'),
+      { params: { document_type: documentType, prefix } },
     );
   }
 
@@ -441,6 +478,37 @@ export class DianConfigApiService {
    */
   runDianTestSet(config_id: number, resolution_id: number): Observable<any> {
     return this.http.post(this.getApiUrl(`dian-config/${config_id}/run-test-set`), { resolution_id });
+  }
+
+  /** Encola el set de documento soporte. Responde `job_id`, como el de facturas. */
+  runSupportTestSet(
+    config_id: number,
+    payload: SupportTestSetComposition & { resolution_id: number },
+  ): Observable<ApiResponse<{ job_id: string }>> {
+    return this.http.post<ApiResponse<{ job_id: string }>>(
+      this.getApiUrl(`dian-config/${config_id}/support-test-set`),
+      payload,
+    );
+  }
+
+  /** Registra la numeración de pruebas del portal; nunca queda activa. */
+  createSupportTestNumbering(
+    config_id: number,
+    payload: SupportTestNumberingDraft,
+  ): Observable<ApiResponse<SupportTestNumbering>> {
+    return this.http.post<ApiResponse<SupportTestNumbering>>(
+      this.getApiUrl(`dian-config/${config_id}/support-test-set/numbering`),
+      payload,
+    );
+  }
+
+  /** Envía las notas del set que esperaban la aprobación de su documento. */
+  transmitDeferredNotes(
+    config_id: number,
+  ): Observable<ApiResponse<{ still_deferred: number; message: string }>> {
+    return this.http.post<
+      ApiResponse<{ still_deferred: number; message: string }>
+    >(this.getApiUrl(`dian-config/${config_id}/transmit-deferred-notes`), {});
   }
 
   getDianTestSetJob(config_id: number, job_id: string): Observable<any> {

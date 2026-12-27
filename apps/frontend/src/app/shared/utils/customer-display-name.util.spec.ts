@@ -9,6 +9,8 @@
  * sobre un registro completo.
  */
 import {
+  UNNAMED_CUSTOMER_LABEL,
+  customerVisibleName,
   customerDisplayName,
   DEFAULT_CUSTOMER_DISPLAY_NAME_FALLBACK,
 } from './customer-display-name.util';
@@ -80,5 +82,23 @@ describe('customerDisplayName', () => {
         last_name: 'Debería verse',
       }),
     ).toBe('ÓPTICA PANORAMA SAS');
+  });
+});
+
+describe('customerVisibleName (QUI-1445)', () => {
+  it('empresa: razón social; persona natural: nombre y apellido', () => {
+    expect(
+      customerVisibleName({ legal_name: 'Acme S.A.S.', first_name: '', last_name: '', person_type: 'JURIDICA' }),
+    ).toBe('Acme S.A.S.');
+    expect(
+      customerVisibleName({ legal_name: 'Tienda Ana', first_name: 'Ana', last_name: 'Díaz', person_type: 'NATURAL' }),
+    ).toBe('Ana Díaz');
+  });
+
+  it('sin nombre: teléfono, luego correo y por último «Cliente sin nombre»', () => {
+    expect(customerVisibleName({ first_name: ' ', phone: '3000000000', email: 'a@example.com' })).toBe('3000000000');
+    expect(customerVisibleName({ first_name: '', email: 'a@example.com' })).toBe('a@example.com');
+    expect(customerVisibleName({ first_name: '' })).toBe(UNNAMED_CUSTOMER_LABEL);
+    expect(customerVisibleName(null)).toBe(UNNAMED_CUSTOMER_LABEL);
   });
 });

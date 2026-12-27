@@ -6,8 +6,14 @@ jest.mock('../providers/dian-direct/dian-numbering-range.parser', () => ({
 import { parseNumberingRangeResponse } from '../providers/dian-direct/dian-numbering-range.parser';
 
 jest.mock('../utils/cross-tenant-numbering-guard.util', () => ({
+  ...jest.requireActual('../utils/cross-tenant-numbering-guard.util'),
   assertNoCrossTenantNumberingOverlap: jest.fn(),
+  findNumberingRegisteredElsewhere: jest.fn(async () => []),
 }));
+import {
+  assertNoCrossTenantNumberingOverlap,
+  findNumberingRegisteredElsewhere,
+} from '../utils/cross-tenant-numbering-guard.util';
 
 const RANGE = {
   resolution_number: '18760000001',
@@ -56,6 +62,7 @@ describe('DianNumberingRangeService — resoluciones archivadas', () => {
       operation_description: null,
     });
     prisma = {
+      withoutScope: () => ({}),
       invoice_resolutions: {
         findMany: jest.fn().mockResolvedValue([row(ARCHIVED_AT)]),
         update: jest.fn(),
@@ -87,6 +94,34 @@ describe('DianNumberingRangeService — resoluciones archivadas', () => {
     expect(report.ranges[0].local?.id).toBe(7);
     expect(report.ranges[0].local?.archived_at).toBe(ARCHIVED_AT.toISOString());
     expect(report.local_only).toHaveLength(0);
+  });
+
+  it('una numeración marcada como de pruebas ni se cambia ni se empareja solo por número (QUI-1426)', async () => {
+    const test_row = {
+      ...row(null),
+      document_type: 'support_document',
+      is_test_numbering: true,
+    };
+    dian.getConfigById.mockResolvedValue({
+      organization_id: 1,
+      store_id: 1,
+      configuration_type: 'support_document',
+    });
+    prisma.invoice_resolutions.findMany.mockResolvedValue([test_row]);
+
+    const result = await service.applyRanges(1, {
+      ranges: [{ resolution_number: '18760000001', prefix: 'SETP' }],
+    } as any);
+    expect(result.results[0].error?.code).toBe('INVOICING_RESOLUTION_008');
+    expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
+
+    expect(
+      (service as any).matchLocal(
+        { ...RANGE, prefix: 'DSRE', technical_key: null },
+        [test_row],
+        'support_document',
+      ),
+    ).toBeNull();
   });
 
   it('aplicar sobre una fila archivada falla con INVOICING_RESOLUTION_016 sin escribir', async () => {
@@ -184,7 +219,7 @@ describe('DianNumberingRangeService — import DIAN crea el establecimiento (POR
   it('ORGANIZATION: la resolución importada queda asignada a la tienda elegida', async () => {
     const { service, tx } = build({ fiscal_scope: 'ORGANIZATION', store_id: null });
 
-    const result = await service.createFromDian(range, 1, 77, { organization_id: 9, store_id: 138 });
+    const result = await service.createFromDian(range, 1, 77, { organization_id: 9, store_id: 138 }, 'sales_invoice');
 
     expect(result).toMatchObject({ resolution_id: 501, created: true });
     expect(tx.invoice_resolutions.create.mock.calls[0][0].data).toMatchObject({
@@ -202,9 +237,200 @@ describe('DianNumberingRangeService — import DIAN crea el establecimiento (POR
   it('STORE: no crea asignación (la propiedad es el store_id de la fila)', async () => {
     const { service, tx } = build({ fiscal_scope: 'STORE', store_id: 122 });
 
-    await service.createFromDian(range, 1, 77, { organization_id: 9, store_id: 122 });
+    await service.createFromDian(range, 1, 77, { organization_id: 9, store_id: 122 }, 'sales_invoice');
 
     expect(tx.invoice_resolutions.create.mock.calls[0][0].data.store_id).toBe(122);
     expect(tx.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('DianNumberingRangeService — tipo de documento de lo sincronizado (QUI-1429)', () => {
+  const KEY = 'a'.repeat(64);
+  // Una misma respuesta de la DIAN, como en producción: factura con clave
+  // técnica y documento soporte sin ella.
+  const SALES = { ...RANGE, prefix: 'VEPR', resolution_number: '18764000000001', technical_key: KEY };
+  const SUPPORT = { ...RANGE, prefix: 'VEDS', resolution_number: '18764119870511' };
+
+  const stored = (over: Record<string, unknown>) => ({
+    ...row(null),
+    prefix: 'VEDS',
+    resolution_number: '18764119870511',
+    current_number: 0,
+    document_type: 'sales_invoice',
+    ...over,
+  });
+
+  const build = (configuration_type: string, local_rows: any[] = [], ranges: any[] = [SALES, SUPPORT]) => {
+    (parseNumberingRangeResponse as jest.Mock).mockReturnValue({
+      ranges,
+      element_names: [],
+      outcome: 'ranges',
+      operation_code: null,
+      operation_description: null,
+    });
+    const tx: any = {
+      $executeRaw: jest.fn(),
+      $executeRawUnsafe: jest.fn(),
+      invoice_resolutions: {
+        create: jest.fn(async ({ data }: any) => ({ id: 501, ...data })),
+        update: jest.fn(),
+        findFirst: jest.fn(async ({ where }: any) => {
+          const found = local_rows.find((r) => r.id === where.id);
+          return found && { accounting_entity_id: 3, store_id: 1, current_number: found.current_number };
+        }),
+      },
+      accounting_entities: {
+        findUnique: jest.fn(async () => ({ fiscal_scope: 'STORE', store_id: 1 })),
+        findFirst: jest.fn(async () => ({ organization_id: 1, tax_id: '900123456', dian_configurations: [] })),
+      },
+    };
+    const update = jest.fn();
+    const prisma: any = {
+      withoutScope: () => ({ $transaction: (cb: any) => cb(tx) }),
+      invoice_resolutions: {
+        findMany: jest.fn(async () => local_rows),
+        findFirst: jest.fn(async () => ({ id: 501 })),
+        update,
+      },
+    };
+    const dian: any = {
+      queryNumberingRange: jest.fn(async () => ({
+        raw_response: '<x/>',
+        nit: '900123456',
+        software_id: 's',
+        dian_configuration_id: 1,
+        accounting_entity_id: 3,
+        configuration_type,
+        environment: 'production',
+        config_environment: 'production',
+        queried_at: new Date().toISOString(),
+      })),
+      getConfigById: jest.fn(async () => ({ organization_id: 1, store_id: 1, configuration_type })),
+    };
+    const vault: any = {
+      reveal: (r: any) => r.technical_key,
+      sealForWrite: (technical_key: string | null) => ({ technical_key }),
+    };
+    const service = new DianNumberingRangeService(prisma, dian, vault);
+    const apply = (...items: any[]) =>
+      service.applyRanges(1, {
+        ranges: items.map(({ resolution_number, prefix }) => ({ resolution_number, prefix })),
+      } as any);
+    return { service, tx, update, apply };
+  };
+
+  beforeEach(() => {
+    (assertNoCrossTenantNumberingOverlap as jest.Mock).mockReset();
+    (findNumberingRegisteredElsewhere as jest.Mock).mockReset().mockResolvedValue([]);
+  });
+
+  it('desde facturación: guarda la factura y rechaza el documento soporte', async () => {
+    const { tx, apply } = build('invoicing');
+
+    const result = await apply(SALES, SUPPORT);
+
+    expect(result.results.map((r) => r.ok)).toEqual([true, false]);
+    expect(result.results[1].error?.code).toBe('INVOICING_RESOLUTION_008');
+    expect(tx.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+    expect(tx.invoice_resolutions.create.mock.calls[0][0].data).toMatchObject({
+      prefix: 'VEPR',
+      document_type: 'sales_invoice',
+    });
+  });
+
+  it('desde documento soporte: queda como documento soporte, y la guarda entre cuentas compara ese tipo', async () => {
+    const { tx, apply } = build('support_document');
+
+    const result = await apply(SUPPORT, SALES);
+
+    expect(result.results.map((r) => r.ok)).toEqual([true, false]);
+    expect(tx.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+    expect(tx.invoice_resolutions.create.mock.calls[0][0].data).toMatchObject({
+      prefix: 'VEDS',
+      document_type: 'support_document',
+      technical_key: null,
+    });
+    expect((assertNoCrossTenantNumberingOverlap as jest.Mock).mock.calls[0][1]).toMatchObject({
+      document_type: 'support_document',
+      prefix: 'VEDS',
+    });
+  });
+
+  it('desde nómina no se sincroniza nada', async () => {
+    const { tx, apply } = build('payroll');
+    expect((await apply(SALES, SUPPORT)).failed).toBe(2);
+    expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+  });
+
+  it('un documento soporte guardado como factura y sin usar se corrige desde documento soporte', async () => {
+    const { service, tx, apply } = build('support_document', [stored({})]);
+
+    const report = await service.queryRanges(1);
+    expect(report.ranges.find((r) => r.prefix === 'VEDS')).toMatchObject({
+      status: 'differs',
+      differences: ['document_type'],
+      document_type: 'support_document',
+    });
+
+    const result = await apply(SUPPORT);
+    expect(result.results[0]).toMatchObject({ ok: true, applied_fields: ['document_type'] });
+    expect(tx.invoice_resolutions.update).toHaveBeenCalledWith({
+      where: { id: 7 },
+      data: { document_type: 'support_document' },
+    });
+  });
+
+  it('con consecutivos usados el tipo no se cambia: se informa', async () => {
+    const { tx, update, apply } = build('support_document', [stored({ current_number: 5 })]);
+
+    const result = await apply(SUPPORT);
+
+    expect(result.results[0].skipped_fields).toEqual(['document_type']);
+    expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('un documento soporte bien guardado sigue igual al verlo desde facturación', async () => {
+    const { service } = build('invoicing', [stored({ document_type: 'support_document' })]);
+    const report = await service.queryRanges(1);
+    expect(report.ranges.find((r) => r.prefix === 'VEDS')).toMatchObject({
+      status: 'in_sync',
+      document_type: 'support_document',
+    });
+  });
+
+  it('traer el documento soporte no reescribe la factura de la misma resolución', async () => {
+    const same_number = { ...SUPPORT, resolution_number: SALES.resolution_number };
+    const invoice_row = stored({
+      prefix: 'VEPR',
+      resolution_number: SALES.resolution_number,
+      technical_key: KEY,
+    });
+    const { tx, update, apply } = build('support_document', [invoice_row], [SALES, same_number]);
+
+    const result = await apply(same_number);
+
+    expect(result.results[0]).toMatchObject({ ok: true, created: true });
+    expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('avisa que el prefijo ya está en otra cuenta, y solo bloquea si el tipo y los números chocan', async () => {
+    (findNumberingRegisteredElsewhere as jest.Mock).mockResolvedValue([
+      { prefix: 'VEPR', document_type: 'sales_invoice', range_from: 50, range_to: 60 },
+      { prefix: 'veds', document_type: 'sales_invoice', range_from: 1, range_to: 100 },
+    ]);
+    const { service } = build('support_document');
+    const { ranges } = await service.queryRanges(1);
+    const by_prefix = (prefix: string) => ranges.find((r) => r.prefix === prefix)!;
+
+    expect(by_prefix('VEDS').registered_elsewhere).toEqual({
+      ranges: [{ document_type: 'sales_invoice', from: 1, to: 100 }],
+      blocks_sync: false,
+    });
+
+    const { service: invoicing } = build('invoicing');
+    const report = await invoicing.queryRanges(1);
+    expect(report.ranges.find((r) => r.prefix === 'VEPR')?.registered_elsewhere?.blocks_sync).toBe(true);
   });
 });

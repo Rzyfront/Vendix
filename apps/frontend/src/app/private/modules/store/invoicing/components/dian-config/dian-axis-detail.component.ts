@@ -4,14 +4,16 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Actions, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
-import { map } from 'rxjs';
+import { Subscription, map } from 'rxjs';
 
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DianConfig } from '../../interfaces/invoice.interface';
 import {
@@ -33,11 +35,14 @@ import type { DianTechnicalResponseData } from '../../../../../../shared/compone
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
   DIAN_CONFIGURATION_TYPE_LABELS,
-  DIAN_ENABLEMENT_STATUS_LABELS,
+  dianAxisStatusLabel,
   DIAN_ENVIRONMENT_LABELS,
+  INHERITANCE_CONFIGURATION_TYPES,
   DianCertificatePanelComponent,
+  DianEnablementInheritancePanelComponent,
   DianNumberingRangePanelComponent,
   DianResolutionFormComponent,
+  DianSupportTestSetPanelComponent,
   DianTestSetPanelComponent,
   findNoteSeriesConflicts,
   isNoteSeriesType,
@@ -101,7 +106,9 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     ConfirmationModalComponent,
     IconComponent,
     DianCertificatePanelComponent,
+    DianSupportTestSetPanelComponent,
     DianTestSetPanelComponent,
+    DianEnablementInheritancePanelComponent,
     DianNumberingRangePanelComponent,
     DianResolutionFormComponent,
     DianSetupGuideComponent,
@@ -333,14 +340,31 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
             (uploaded)="reload()"
           ></app-dian-certificate-panel>
 
+          <!-- Heredar va antes del set: si se puede heredar, no hay que enviarlo. -->
+          @if (offersInheritance()) {
+            <app-dian-enablement-inheritance-panel
+              [configId]="id"
+              (inherited)="onInherited()"
+            ></app-dian-enablement-inheritance-panel>
+          }
+
           <!-- Set de pruebas -->
-          <app-dian-test-set-panel
-            [configId]="id"
-            [enablementStatus]="axis()?.enablement_status ?? null"
-            [resolutions]="resolutions()"
-            [lastResult]="lastTestResult()"
-            (changed)="reload()"
-          ></app-dian-test-set-panel>
+          @if (configurationType() === 'support_document') {
+            <app-dian-support-test-set-panel [configId]="id" (changed)="reload()">
+              <app-button nextStep size="sm" variant="outline" (clicked)="openCreate()">
+                Registrar numeración real
+              </app-button>
+            </app-dian-support-test-set-panel>
+          } @else {
+            <app-dian-test-set-panel
+              [configId]="id"
+              [configurationType]="configurationType() ?? 'invoicing'"
+              [enablementStatus]="axis()?.enablement_status ?? null"
+              [resolutions]="resolutions()"
+              [lastResult]="lastTestResult()"
+              (changed)="reload()"
+            ></app-dian-test-set-panel>
+          }
 
           <!--
             Numeración registrada en la DIAN.
@@ -431,12 +455,16 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                             resolution.range_to
                           }}
                         </span>
-                        <app-badge
-                          [variant]="resolution.is_active ? 'success' : 'neutral'"
-                          size="xs"
-                        >
-                          {{ resolution.is_active ? 'Activa' : 'Inactiva' }}
-                        </app-badge>
+                        @if (resolution.is_test_numbering) {
+                          <app-badge variant="warning" size="xs">Pruebas</app-badge>
+                        } @else {
+                          <app-badge
+                            [variant]="resolution.is_active ? 'success' : 'neutral'"
+                            size="xs"
+                          >
+                            {{ resolution.is_active ? 'Activa' : 'Inactiva' }}
+                          </app-badge>
+                        }
                         <app-badge variant="neutral" badgeStyle="outline" size="xs">
                           {{ documentLabel(resolution) }}
                         </app-badge>
@@ -466,19 +494,21 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
                         <app-icon slot="icon" name="edit" [size]="14"></app-icon>
                         Editar
                       </app-button>
-                      <app-button
-                        size="sm"
-                        [variant]="resolution.is_active ? 'outline-danger' : 'outline'"
-                        customClasses="w-full sm:w-auto"
-                        (clicked)="pendingToggle.set(resolution)"
-                      >
-                        <app-icon
-                          slot="icon"
-                          [name]="resolution.is_active ? 'toggle-left' : 'toggle-right'"
-                          [size]="14"
-                        ></app-icon>
-                        {{ resolution.is_active ? 'Desactivar' : 'Activar' }}
-                      </app-button>
+                      @if (!resolution.is_test_numbering) {
+                        <app-button
+                          size="sm"
+                          [variant]="resolution.is_active ? 'outline-danger' : 'outline'"
+                          customClasses="w-full sm:w-auto"
+                          (clicked)="pendingToggle.set(resolution)"
+                        >
+                          <app-icon
+                            slot="icon"
+                            [name]="resolution.is_active ? 'toggle-left' : 'toggle-right'"
+                            [size]="14"
+                          ></app-icon>
+                          {{ resolution.is_active ? 'Desactivar' : 'Activar' }}
+                        </app-button>
+                      }
                     </div>
                   </div>
                 }
@@ -537,6 +567,8 @@ export class DianAxisDetailComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly actions$ = inject(Actions);
   private readonly store = inject(Store);
+  private readonly auth = inject(AuthFacade);
+  private readonly supportSetPanel = viewChild(DianSupportTestSetPanelComponent);
 
   /**
    * El eje viene del path. Se lee por `paramMap` y no del snapshot para que
@@ -553,10 +585,13 @@ export class DianAxisDetailComponent {
     return CONFIGURATION_TYPES.find((type) => type === raw) ?? null;
   });
 
+  private readinessSubscription: Subscription | null = null;
+
   readonly loading = signal(true);
   readonly loadError = signal<string | null>(null);
   readonly axis = signal<FiscalReadinessAxis | null>(null);
   readonly config = signal<DianConfig | null>(null);
+  private readonly fiscalScope = signal<string | null>(null);
   readonly lastTestResult = signal<DianTechnicalResponseData | null>(null);
   readonly promoting = signal(false);
   readonly promoteConfirmVisible = signal(false);
@@ -572,6 +607,18 @@ export class DianAxisDetailComponent {
   });
 
   readonly configId = computed(() => this.axis()?.config_id ?? null);
+
+  /**
+   * La factura de venta hereda desde su asistente de activación, y aquí rige su
+   * misma condición de solo lectura: sin permiso de escritura, o si la
+   * habilitación la lleva la organización, no se ofrece.
+   */
+  readonly offersInheritance = computed(
+    () =>
+      INHERITANCE_CONFIGURATION_TYPES.includes(this.configurationType() ?? 'invoicing') &&
+      this.fiscalScope() !== 'ORGANIZATION' &&
+      this.auth.hasPermission('invoicing:write'),
+  );
 
   readonly summary = computed(() => summarizeReadiness(this.axis()?.readiness));
 
@@ -600,10 +647,7 @@ export class DianAxisDetailComponent {
     return resolutionDocumentTypesFor(type).length > 0;
   });
 
-  readonly statusLabel = computed(() => {
-    const status = this.axis()?.enablement_status ?? 'not_started';
-    return DIAN_ENABLEMENT_STATUS_LABELS[status] ?? status;
-  });
+  readonly statusLabel = computed(() => dianAxisStatusLabel(this.axis()));
 
   readonly statusVariant = computed<BadgeVariant>(
     () => STATUS_BADGE[this.axis()?.enablement_status ?? 'not_started'] ?? 'neutral',
@@ -660,15 +704,26 @@ export class DianAxisDetailComponent {
     // creyendo que falló dos veces.
   }
 
+  /** El panel del set guarda su propio estado: sin esto seguiría ofreciendo enviarlo. */
+  onInherited(): void {
+    this.reload();
+    this.supportSetPanel()?.reload();
+  }
+
   reload(): void {
     const type = this.configurationType();
+    this.readinessSubscription?.unsubscribe();
     if (!type) {
       this.loading.set(false);
       return;
     }
 
-    this.loading.set(true);
-    this.api
+    // Con la habilitación ya en pantalla se recarga en silencio: quitarla
+    // destruye los paneles, y con ellos el motivo de un envío que falló y lo que
+    // la persona lleva escrito.
+    const silent = this.axis()?.configuration_type === type;
+    if (!silent) this.loading.set(true);
+    this.readinessSubscription = this.api
       .getFiscalReadiness()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -680,6 +735,7 @@ export class DianAxisDetailComponent {
               (candidate) => candidate.configuration_type === type,
             ) ?? null;
           this.axis.set(axis);
+          this.fiscalScope.set(payload?.fiscal_scope ?? null);
           this.loadError.set(null);
           this.loading.set(false);
 
@@ -693,11 +749,15 @@ export class DianAxisDetailComponent {
           this.loadTestResults(configId);
         },
         error: (err: any) => {
-          this.axis.set(null);
-          this.loadError.set(
+          const message =
             extractApiErrorMessage(err) ||
-              'No se pudo leer el estado de esta habilitación.',
-          );
+            'No se pudo leer el estado de esta habilitación.';
+          if (silent) {
+            this.toast.error(message);
+            return;
+          }
+          this.axis.set(null);
+          this.loadError.set(message);
           this.loading.set(false);
         },
       });

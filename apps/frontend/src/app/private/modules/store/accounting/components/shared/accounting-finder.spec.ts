@@ -337,6 +337,7 @@ describe('accounting-finder · mapeos', () => {
     expect(mappingGroupFor('vat.declaration.settled.vat_payable')?.label).toBe('Liquidación de IVA');
     expect(mappingGroupFor('inventory.initial_load.equity')?.key).toBe('inventory');
     expect(mappingGroupFor('withholding.late_absorbed.expense')?.key).toBe('withholding');
+    expect(mappingGroupFor('opening_balance.equity')?.label).toBe('Saldos y cartera de apertura');
     expect(mappingGroupFor('order_item.prepared_waste.shrinkage.extra')).toBeNull();
     expect(new Set(MAPPING_GROUP_DEFINITIONS.map((d) => d.key)).size).toBe(MAPPING_GROUP_DEFINITIONS.length);
   });

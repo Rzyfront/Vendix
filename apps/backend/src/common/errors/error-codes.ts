@@ -6143,6 +6143,67 @@ export const ErrorCodes = {
       route: '/admin/invoicing/activation',
     },
   },
+  /** Otra configuración con el mismo NIT, software y tipo ya lo aprobó: se hereda. */
+  DIAN_TEST_SET_ALREADY_APPROVED: {
+    code: 'DIAN_TEST_SET_ALREADY_APPROVED',
+    httpStatus: 409,
+    devMessage:
+      'DIAN already approved this test set for the same NIT, software and document type; inherit the enablement instead of sending it',
+  },
+  /** The DIAN configuration type has no test set in Vendix yet (QUI-1426). */
+  DIAN_TEST_SET_011: {
+    code: 'DIAN_TEST_SET_011',
+    httpStatus: 422,
+    devMessage:
+      'There is no test set for this DIAN configuration type; nothing was sent to DIAN',
+  },
+  /**
+   * The numbering is not a TEST range of the document the set sends. Rejected
+   * even when unused: a real consecutive spent on a test is not recoverable.
+   */
+  DIAN_TEST_SET_012: {
+    code: 'DIAN_TEST_SET_012',
+    httpStatus: 422,
+    devMessage:
+      'The numbering resolution is not a test range of the document type this test set sends',
+  },
+  /** Set de pruebas del documento soporte (QUI-1426). */
+  DIAN_SUPPORT_SET_001: {
+    code: 'DIAN_SUPPORT_SET_001',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test set quantities',
+  },
+  DIAN_SUPPORT_SET_002: {
+    code: 'DIAN_SUPPORT_SET_002',
+    httpStatus: 422,
+    devMessage:
+      'The support-document test set has no single-document diagnostic lane',
+  },
+  DIAN_SUPPORT_SET_003: {
+    code: 'DIAN_SUPPORT_SET_003',
+    httpStatus: 409,
+    devMessage:
+      'Held adjustment notes cannot be sent until DIAN accepts their support documents',
+  },
+  DIAN_SUPPORT_SET_004: {
+    code: 'DIAN_SUPPORT_SET_004',
+    httpStatus: 400,
+    devMessage:
+      'Invalid support-document test numbering',
+  },
+  DIAN_SUPPORT_SET_005: {
+    code: 'DIAN_SUPPORT_SET_005',
+    httpStatus: 422,
+    devMessage:
+      'The test set id belongs to another electronic document of the company',
+  },
+  DIAN_SUPPORT_SET_006: {
+    code: 'DIAN_SUPPORT_SET_006',
+    httpStatus: 409,
+    devMessage:
+      'Test numbering can never be activated or used for real documents',
+  },
   DIAN_TEST_SET_009: {
     code: 'DIAN_TEST_SET_009',
     httpStatus: 422,

@@ -325,10 +325,13 @@ describe('Default mappings point to auxiliary accounts (C1)', () => {
     );
     // The self-withholding keys were born after this migration with the code
     // that creates their rows, so no row can carry them when it runs: they
-    // are defaults step 3 does not need to mirror. Same for the expenses paid
-    // by other means (QUI-1423).
+    // are defaults step 3 does not need to mirror. Same for the opening equity
+    // key (u3-10), whose rows start with its own migration, and for the
+    // expenses paid by other means (QUI-1423).
     const bornLater = (key: string) =>
-      key.startsWith('withholding.self.') || key === 'expense.paid.other';
+      key.startsWith('withholding.self.') ||
+      key === 'opening_balance.equity' ||
+      key === 'expense.paid.other';
     expect(key_default).toEqual(
       Object.fromEntries(
         Object.entries(DEFAULT_ACCOUNT_MAPPINGS)

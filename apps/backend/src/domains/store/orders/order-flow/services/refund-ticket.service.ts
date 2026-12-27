@@ -535,12 +535,13 @@ export class RefundTicketService {
     const titleFontPx = isNarrow ? 13 : 15;
     // Monoespaciada ≈ 0,6 em por carácter: con estos anchos un monto de 13
     // caracteres («$1.234.567,89») cabe en su columna en 48 y 72 mm, también
-    // en la fila del total. Si algo no cabe, parte línea: nunca se corta.
+    // en la fila del total; en rollo caben además «Cant.» y «12,5x».
+    // Si algo no cabe, parte línea: nunca se corta.
     const totalFontPx = isNarrow ? 10.5 : 14;
     const subFontPx = isNarrow ? 9 : 11;
     const col = isNarrow
-      ? { qty: 14, prod: 42, amt: 44, lbl: 52, totalAmt: 48 }
-      : { qty: 14, prod: 46, amt: 40, lbl: 55, totalAmt: 45 };
+      ? { qty: 20, prod: 36, amt: 44, lbl: 52, totalAmt: 48 }
+      : { qty: geo.is_roll ? 16 : 14, prod: geo.is_roll ? 44 : 46, amt: 40, lbl: 55, totalAmt: 45 };
     const { top, right, bottom, left } = geo.margins;
 
     const moneyRow = (label: string, amount: number, cls = ''): string =>

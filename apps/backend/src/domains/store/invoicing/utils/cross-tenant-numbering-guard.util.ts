@@ -159,6 +159,97 @@ export async function lockIssuerNumbering(
   }
 }
 
+/** Ids de las entidades de TODA la plataforma que emiten con alguno de `nits`. */
+async function entityIdsSharingNits(
+  prisma: any,
+  nits: Set<string>,
+): Promise<number[]> {
+  if (nits.size === 0) return [];
+  // Candidatos crudos: el valor guardado puede traer DV (`900123456-7`), por eso
+  // `startsWith`. La confirmación exacta se hace en memoria tras normalizar.
+  const candidates: Array<{ id: number } & IssuerNitSource> =
+    (await prisma.accounting_entities.findMany({
+      where: {
+        OR: [...nits]
+          .sort()
+          .flatMap((d) => [d, withThousandsDots(d)])
+          .flatMap((v) => [
+            { tax_id: { startsWith: v } },
+            { dian_configurations: { some: { nit: { startsWith: v } } } },
+          ]),
+      },
+      select: {
+        id: true,
+        tax_id: true,
+        dian_configurations: { select: { nit: true } },
+      },
+    })) ?? [];
+  return candidates.filter((c) => sharesIssuerNit(c, nits)).map((c) => c.id);
+}
+
+/** Numeración ya registrada con el mismo NIT en OTRA entidad contable. */
+export interface NumberingRegisteredElsewhere {
+  prefix: string;
+  document_type: string;
+  range_from: number;
+  range_to: number;
+}
+
+/**
+ * Qué prefijos de la lista ya tiene registrados otra cuenta con el mismo NIT, de
+ * cualquier tipo de documento. Solo informa (el rechazo es de la guarda 017).
+ * Como la guarda, cruza cuentas y por eso no devuelve ids ni nombres.
+ */
+export async function findNumberingRegisteredElsewhere(
+  prisma: any,
+  params: { accounting_entity_id: number; prefixes: string[] },
+): Promise<NumberingRegisteredElsewhere[]> {
+  if (params.prefixes.length === 0) return [];
+  const { nits } = await loadIssuerNits(prisma, params.accounting_entity_id);
+  const entity_ids = (await entityIdsSharingNits(prisma, nits)).filter(
+    (id) => id !== params.accounting_entity_id,
+  );
+  if (entity_ids.length === 0) return [];
+  return prisma.invoice_resolutions.findMany({
+    where: {
+      accounting_entity_id: { in: entity_ids },
+      prefix: {
+        in: params.prefixes.map((prefix) => prefix.trim()),
+        mode: 'insensitive',
+      },
+    },
+    select: {
+      prefix: true,
+      document_type: true,
+      range_from: true,
+      range_to: true,
+    },
+  });
+}
+
+/**
+ * Prefijos (en mayúsculas) que ya tiene registrados cualquier OTRA entidad
+ * contable de la plataforma con el mismo NIT emisor, de cualquier tipo y también
+ * archivados: su numeración pudo salir ya a nombre de ese NIT (QUI-1431).
+ * Cruza cuentas: devuelve solo prefijos, nunca de quién son.
+ */
+export async function issuerPrefixesElsewhere(
+  prisma: any,
+  accounting_entity_id: number,
+): Promise<Set<string>> {
+  const { nits } = await loadIssuerNits(prisma, accounting_entity_id);
+  const entity_ids = (await entityIdsSharingNits(prisma, nits)).filter(
+    (id) => id !== accounting_entity_id,
+  );
+  if (entity_ids.length === 0) return new Set();
+  const rows: Array<{ prefix: string | null }> =
+    await prisma.invoice_resolutions.findMany({
+      where: { accounting_entity_id: { in: entity_ids } },
+      select: { prefix: true },
+    });
+  return new Set(rows.map((row) => normalizePrefix(row.prefix).toUpperCase()));
+}
+
 export async function assertNoCrossTenantNumberingOverlap(
   prisma: any,
   params: CrossTenantNumberingParams,
@@ -192,32 +283,10 @@ export async function assertNoCrossTenantNumberingOverlap(
       document_type: params.document_type,
     });
   }
-  // Candidatos crudos: el valor guardado puede traer DV (`900123456-7`), por eso
-  // `startsWith`. La confirmación exacta se hace en memoria tras normalizar.
-  const candidates: Array<{
-    id: number;
-    tax_id: string | null;
-    dian_configurations: Array<{ nit: string | null }>;
-  }> = await prisma.accounting_entities.findMany({
-    where: {
-      OR: digit_list
-        .flatMap((d) => [d, withThousandsDots(d)])
-        .flatMap((v) => [
-          { tax_id: { startsWith: v } },
-          { dian_configurations: { some: { nit: { startsWith: v } } } },
-        ]),
-    },
-    select: {
-      id: true,
-      tax_id: true,
-      dian_configurations: { select: { nit: true } },
-    },
-  });
-
-  const entity_ids = new Set<number>([params.accounting_entity_id]);
-  for (const c of candidates) {
-    if (sharesIssuerNit(c, nits)) entity_ids.add(c.id);
-  }
+  const entity_ids = new Set<number>([
+    params.accounting_entity_id,
+    ...(await entityIdsSharingNits(prisma, nits)),
+  ]);
 
   const wanted_prefix = normalizePrefix(params.prefix);
   const rows: Array<{

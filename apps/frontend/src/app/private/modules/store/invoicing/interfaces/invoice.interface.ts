@@ -867,6 +867,8 @@ export interface InvoiceResolution {
   valid_from: string;
   valid_to: string;
   is_active: boolean;
+  /** Numeración de pruebas: nunca se activa ni numera documentos reales. */
+  is_test_numbering?: boolean;
   /**
    * ISO. No nulo = resolución ARCHIVADA: inactiva, solo lectura y oculta por
    * defecto en los listados. Las resoluciones DIAN nunca se borran.

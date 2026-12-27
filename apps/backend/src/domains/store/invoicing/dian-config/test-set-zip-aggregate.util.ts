@@ -109,6 +109,8 @@ export interface TestSetZipAggregate {
   success: boolean;
   pending: boolean;
   rejected: boolean;
+  /** Respuesta con la que la DIAN dice que el set ya está aceptado. */
+  closure?: { status_code: string; status_message: string; raw_response?: string };
 }
 
 /**

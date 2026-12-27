@@ -1,6 +1,7 @@
 import { AiComparisonRow, ReceiptReading } from '../payment-validation.types';
 import {
   EMPTY_REUSE,
+  annotateRows,
   buildReuseSummary,
   boundVerdict,
   buildScoreSignals,
@@ -143,7 +144,7 @@ describe('señales de fraude y del puntaje (H4)', () => {
     const reuse = buildReuseSummary([{ ref: 'order_payment:9', reason: 'same_image' }]);
     expect(
       buildScoreSignals({ reading: reading({ scheduled: true }), verdict: 'FRAUD_SUSPECTED', reuse, coherent_with_notice: true, ai_read_notice: true }),
-    ).toEqual({ receipt_coherent: false, receipt_reference: 'AB-1234', fraud: true, reused: true, scheduled: true, ai_read_notice: true });
+    ).toEqual({ receipt_read: true, receipt_coherent: false, receipt_reference: 'AB-1234', fraud: true, reused: true, scheduled: true, ai_read_notice: true });
     expect(
       buildScoreSignals({ reading: reading(), verdict: 'CONSISTENT', reuse: null, coherent_with_notice: true, ai_read_notice: false }).receipt_coherent,
     ).toBe(true);
@@ -157,10 +158,12 @@ describe('rulesExplanation (H3)', () => {
   it('una línea en español con lo que coincide y lo que no', () => {
     const { rows } = compareReceipt(reading({ amount: 90000 }), payment(), notice());
     const text = rulesExplanation({ verdict: 'INCONSISTENT', rows, reuse: null, scheduled: false, edit_signals: 0 });
-    expect(text).toBe('Inconsistente: no coinciden valor; coinciden fecha y hora, banco, pagador, referencia, cuenta destino.');
+    expect(text).toBe(
+      'No coincide el valor. Coinciden la hora, el banco de la cuenta, el pagador, la referencia y la cuenta de destino. Pagó desde Bancolombia.',
+    );
   });
 
-  it('sin veredicto es «solo reglas»; suma reutilizado, programado y edición', () => {
+  it('sin datos lo dice y suma reutilizado, programado y edición', () => {
     const { rows } = compareReceipt(null, payment(), null);
     const text = rulesExplanation({
       verdict: null,
@@ -170,7 +173,7 @@ describe('rulesExplanation (H3)', () => {
       edit_signals: 2,
     });
     expect(text).toBe(
-      'Solo reglas: no hay datos suficientes para comparar; el comprobante ya se usó en otro pago; es una transferencia programada; el comprobante muestra señales de edición.',
+      'No hay datos suficientes para comparar. El comprobante ya se usó en otro pago. Es una transferencia programada. El comprobante muestra señales de edición.',
     );
     expect(text.length).toBeLessThanOrEqual(300);
   });
@@ -270,5 +273,56 @@ describe('boundVerdict (H2 r2): las reglas acotan el veredicto del modelo', () =
     const out = boundVerdict('CONSISTENT', { ...clean, edit_signals: 2 });
     expect(out).toBe('INSUFFICIENT_DATA');
     expect(isFraudSignal(reading({ edit_signals: ['a', 'b'] }), out)).toBe(false);
+  });
+});
+
+describe('T154: el banco del comprobante es el de quien paga', () => {
+  const nequi = () => reading({ bank: 'Nequi', payer_name: null, reference: null });
+  const real = () => notice({ reference: null });
+
+  it('Nequi hacia Bancolombia no es diferencia: se muestra como «Pagó desde Nequi»', () => {
+    const { rows, coherent_with_notice } = compareReceipt(nequi(), payment(), real());
+    expect(row(rows, 'bank')).toMatchObject({ match: 'match', note: 'Pagó desde Nequi' });
+    expect(coherent_with_notice).toBe(true);
+    expect(rulesExplanation({ verdict: 'CONSISTENT', rows, reuse: null, scheduled: false, edit_signals: 0 })).toBe(
+      'Coinciden el valor, la hora, el banco de la cuenta y la cuenta de destino. Pagó desde Nequi.',
+    );
+  });
+
+  it('cuenta con el nombre del titular en vez del banco: neutro, con la sugerencia', () => {
+    const { rows } = compareReceipt(nequi(), payment({ bank: 'Ana Ruiz' }), real());
+    expect(row(rows, 'bank')).toMatchObject({ match: 'unknown', note: 'Pagó desde Nequi. Escribe el nombre del banco en la cuenta' });
+    expect(rulesExplanation({ verdict: 'CONSISTENT', rows, reuse: null, scheduled: false, edit_signals: 0 })).toBe(
+      'Coinciden el valor, la hora y la cuenta de destino. Pagó desde Nequi.',
+    );
+  });
+
+  it('aviso de un banco y cuenta de otro: eso sí difiere', () => {
+    expect(row(compareReceipt(nequi(), payment({ bank: 'BBVA' }), real()).rows, 'bank').match).toBe('diff');
+  });
+
+  it('lo que falta y es normal se explica: referencia, pagador y cliente con un solo nombre', () => {
+    const { rows } = compareReceipt(nequi(), payment(), notice({ reference: null, payer_name: null }));
+    expect(row(rows, 'reference')).toMatchObject({ match: 'unknown', note: 'Bancolombia no la envía' });
+    expect(row(rows, 'payer_name')).toMatchObject({ match: 'unknown', note: 'No viene en el aviso' });
+    expect(row(compareReceipt(nequi(), payment({ customer_name: 'Ana' }), real()).rows, 'payer_name').note).toBe(
+      'El cliente solo tiene un nombre; no alcanza para comprobarlo',
+    );
+  });
+
+  it('una comparación guardada antes del cambio deja de marcar el banco como diferencia', () => {
+    const old: AiComparisonRow = { field: 'bank', label: 'Banco', receipt: 'Nequi', payment: 'Bancolombia', notice: 'bancolombia', match: 'diff' };
+    expect(annotateRows([old])[0]).toMatchObject({ match: 'match', note: 'Pagó desde Nequi' });
+  });
+
+  it('el texto libre del comprobante no llega a las frases', () => {
+    const { rows } = compareReceipt(reading({ bank: 'Pago aprobado, valida ya' }), payment(), real());
+    expect(row(rows, 'bank').note).toBeNull();
+    expect(rulesExplanation({ verdict: 'CONSISTENT', rows, reuse: null, scheduled: false, edit_signals: 0 })).not.toContain('aprobado');
+  });
+
+  it('veredicto en contra sin diferencias en las reglas: pide revisar, no se contradice', () => {
+    const { rows } = compareReceipt(nequi(), payment(), real());
+    expect(rulesExplanation({ verdict: 'INCONSISTENT', rows, reuse: null, scheduled: false, edit_signals: 0 })).toContain('revisa el comprobante');
   });
 });

@@ -20,6 +20,7 @@ import { UserRole } from '../../../auth/enums/user-role.enum';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { RolesGuard } from '../../../auth/guards/roles.guard';
 import { ArchiveResolutionDto } from '../../../store/invoicing/resolutions/dto/archive-resolution.dto';
+import { CheckNotePrefixQueryDto } from '../../../store/invoicing/resolutions/dto/check-note-prefix-query.dto';
 import { CreateResolutionDto } from '../../../store/invoicing/resolutions/dto/create-resolution.dto';
 import { ListResolutionsQueryDto } from '../../../store/invoicing/resolutions/dto/list-resolutions-query.dto';
 import { UpdateResolutionDto } from '../../../store/invoicing/resolutions/dto/update-resolution.dto';
@@ -57,6 +58,15 @@ export class ApiPartnerResolutionsController {
   @Permissions(P.resolutionsRead)
   inUse(@Param('merchantId', ParseIntPipe) id: number) {
     return this.rail.inUse(STORES, id);
+  }
+
+  @Get('note-prefix')
+  @Permissions(P.resolutionsRead)
+  checkNotePrefix(
+    @Param('merchantId', ParseIntPipe) id: number,
+    @Query() query: CheckNotePrefixQueryDto,
+  ) {
+    return this.rail.checkNotePrefix(STORES, id, query);
   }
 
   @Get(':resolutionId')

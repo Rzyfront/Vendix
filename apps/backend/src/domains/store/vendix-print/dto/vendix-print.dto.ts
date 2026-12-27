@@ -44,6 +44,11 @@ export class UpdatePrintPrinterDto {
   @Max(300)
   paper_width_mm?: number;
 
+  /** Resolución del cabezal. `null` vuelve a «Automática». */
+  @IsOptional()
+  @IsIn([180, 203])
+  dpi?: number | null;
+
   @IsOptional()
   @IsBoolean()
   is_active?: boolean;
