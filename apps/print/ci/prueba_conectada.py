@@ -15,6 +15,7 @@ import threading
 import time
 
 from impresora_falsa import CUT, RASTER, draw
+from rollo_falso import NARROW, ROLL_58, ROLL_80, only_long_rolls, read_pdf, set_paper
 from vendix_falso import STORE, TOKEN, Vendix
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -24,6 +25,10 @@ SAMPLES = ROOT.parent / "backend/src/domains/store/print-formats/services/__test
 API, PAPER = 8099, 9101
 NET = f"127.0.0.1:{PAPER}"
 RAW, DRIVER, STUCK = "Prueba rapida", "Prueba diseno", "Prueba atascada"
+# De rollo, con un controlador que ignora la medida pedida y usa su hoja.
+EPSON, POS58, BY_HAND, UNKNOWN = "EPSON TM-T88V Receipt", "POS-58 barra", "TM-T88V a mano", "Tirilla sin marca"
+TEXT, PDF = "Generic / Text Only", "Microsoft Print To PDF"
+ROLLS = {EPSON: (TEXT, ROLL_80), POS58: (TEXT, ROLL_58), BY_HAND: (PDF, NARROW), UNKNOWN: (PDF, NARROW)}
 log = []
 
 
@@ -94,6 +99,16 @@ def height(data):
     return total
 
 
+def blank(data):
+    """Milímetros sin tinta antes del primer punto y después del último."""
+    rows, at = [], 0
+    while (at := data.find(RASTER, at)) >= 0:
+        stride, count = data[at + 4] | data[at + 5] << 8, data[at + 6] | data[at + 7] << 8
+        rows += [any(data[at + 8 + stride * y : at + 8 + stride * (y + 1)]) for y in range(count)]
+        at += 8 + stride * count
+    return rows.index(True) / 8, rows[::-1].index(True) / 8
+
+
 def main():
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir(parents=True)
@@ -102,7 +117,7 @@ def main():
     data.mkdir(parents=True)
     settings = {
         "network": [f"red:{NET}"],
-        "choices": {f"win:{RAW}": {"direct": True}},
+        "choices": {f"win:{RAW}": {"direct": True}, f"win:{BY_HAND}": {"driver": True}},
         "server": f"http://127.0.0.1:{API}/api",
     }
     (data / "ajustes.json").write_text(json.dumps(settings), "utf-8")
@@ -111,6 +126,14 @@ def main():
         "Add-PrinterPort -Name muerta -PrinterHostAddress 127.0.0.1 -PortNumber 9199;"
         f"Add-Printer -Name '{STUCK}' -DriverName 'Microsoft Print To PDF' -PortName muerta"
     )
+    only_long_rolls()
+    for name, (driver, paper) in ROLLS.items():
+        port = OUT / f"{name}.prn"
+        powershell(
+            f"Add-PrinterPort -Name '{port}';"
+            f"Add-Printer -Name '{name}' -DriverName '{driver}' -PortName '{port}'"
+        )
+        set_paper(name, paper)
     vendix, printer = Vendix(API), Printer()
 
     def start():
@@ -262,6 +285,60 @@ def main():
             shutil.copy(folder / file, OUT / file)
         assert (OUT / "windows-rapida.bin").read_bytes().endswith(CUT)
         say("Imprime en las de Windows, con su controlador y directo")
+
+        # Controladores que ignoran la medida pedida: el tiquete empieza arriba y sale una vez
+        def printed_jobs(name):
+            query = f"Get-CimInstance Win32_PerfRawData_Spooler_PrintQueue -Filter \"Name='{name}'\""
+            return int(powershell(f"({query}).TotalJobsPrinted") or 0)
+
+        def through(name, label, lines, end, **more):
+            port = OUT / f"{name}.prn"
+            port.unlink(missing_ok=True)
+            finished(vendix.send(simple(lines), name, **more), "printed", 60)
+            until(lambda: port.exists() and end in port.read_bytes()[-32:], 15, f"{name}: no salió completa")
+            data = port.read_bytes()
+            (OUT / f"rollo-{name}-{label}.{'bin' if end == CUT else 'pdf'}").write_bytes(data)
+            return data
+
+        sizes = {"muy corto": 1, "corto": 12, "largo": 90}
+        for name, paper in ((EPSON, 80), (POS58, 58)):
+            before, tall = printed_jobs(name), []
+            for label, lines in sizes.items():
+                raw = through(name, label, lines, CUT, paper=paper)
+                assert raw.endswith(CUT) and raw.count(CUT) == 1, f"{name}: debía cortar una vez, al final"
+                top, bottom = blank(raw)
+                assert top <= 4 and bottom == 0, f"{name}, {label}: {top:.1f} mm en blanco antes y {bottom:.1f} después"
+                tall.append(height(raw))
+            assert tall == sorted(set(tall)) and tall[2] > 85 * tall[0] / 2, f"{name}: salió incompleta: {tall}"
+            assert printed_jobs(name) == before + 3, f"{name}: cada hoja debía salir una vez"
+        say("Con un controlador que usa su propia hoja, el tiquete va directo: empieza arriba, corta al final y sale una vez")
+
+        for name in (BY_HAND, UNKNOWN):
+            for label, lines in sizes.items():
+                size, pages, top = read_pdf(through(name, label, lines, b"%%EOF"))
+                assert size == (76, 127), f"{name}: papel de {size}"
+                assert top < 10, f"{name}, {label}: empieza a {top:.0f} mm"
+                assert (pages > 1) == (label == "largo"), f"{name}, {label}: {pages} páginas"
+        say("Por el controlador, elegido a mano o sin saber la marca, también empieza arriba")
+
+        # En carta nada cambia: el tiquete sigue donde WebView2 lo pone, en el centro.
+        letter = folder / "windows-diseno.pdf"
+        letter.unlink(missing_ok=True)
+        finished(vendix.send(simple(1), DRIVER), "printed", 60)
+        until(lambda: letter.exists() and b"%%EOF" in letter.read_bytes()[-32:], 15, "no salió en carta")
+        size, pages, top = read_pdf(letter.read_bytes())
+        assert size == (216, 279) and pages == 1 and 95 < top < 115, (size, pages, top)
+        say(f"En carta sigue igual: WebView2 centra la hoja y empieza a {top:.0f} mm")
+
+        journal = (data / "registro.txt").read_text("utf-8")
+        for name, way in (
+            (EPSON, "directo, sin controlador, elegido por la app"),
+            (BY_HAND, "con su controlador, elegido a mano"),
+            (UNKNOWN, "con su controlador"),
+        ):
+            assert f"{name} · Vía: {way}. La hoja mide" in journal, f"{name}: el registro no dice su vía"
+        assert "el controlador aceptó 80 × 297 mm" in journal, "el registro no dice el papel aceptado"
+        say("El registro dice por qué vía salió y qué papel aceptó el controlador")
 
         slow_job = vendix.send(kitchen, STUCK)
         until(lambda: slow_job["started"], 20, "no empezó")

@@ -108,6 +108,7 @@ mod tests {
             roll: Default::default(),
             charset: Default::default(),
             target: network("10.0.0.5", "9100").unwrap(),
+            way: Default::default(),
             date: "hoy".into(),
         };
         let mut good = Record::new(

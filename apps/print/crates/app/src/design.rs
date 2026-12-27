@@ -82,6 +82,16 @@ pub struct Engine {
 pub struct Page {
     pub width_mm: f64,
     pub height_mm: f64,
+    /// Lo que ocupa el contenido, que puede ser menos.
+    pub content_mm: f64,
+}
+
+/// Qué hizo el controlador con el papel a la medida.
+pub enum Printed {
+    Fitted,
+    OwnPaper,
+    /// Lo rechazó y no se imprimió nada.
+    Refused,
 }
 
 impl Engine {
@@ -170,11 +180,13 @@ impl Engine {
             .map_err(explain)?
             .parse()
             .map_err(|_| "WebView2 no midió el documento".to_owned())?;
+        // Holgura para que el redondeo no abra una segunda página.
+        let content_mm = height_mm(px) + 2.0;
         Ok(Page {
             width_mm,
-            // Holgura para que el redondeo no abra una segunda página, y nunca más
-            // baja que ancha: algunos controladores la girarían.
-            height_mm: (height_mm(px) + 2.0).max(width_mm + 1.0),
+            content_mm,
+            // Nunca más baja que ancha: algunos controladores la girarían.
+            height_mm: content_mm.max(width_mm + 1.0),
         })
     }
 
@@ -223,17 +235,20 @@ impl Engine {
         }
     }
 
-    /// Devuelve `false` si el controlador no aceptó un papel a la medida y se usó el suyo.
-    pub fn print(&self, printer: &str, page: Page) -> Result<bool, Fault> {
-        let mut custom = true;
+    /// `custom`: con papel a la medida; si no, con el que el controlador tiene puesto.
+    /// Con `own_paper`, si rechaza la medida se usa el suyo.
+    pub fn print(&self, printer: &str, page: Page, mut custom: bool, own_paper: bool) -> Result<Printed, Fault> {
         let mut result = self.print_once(printer, page, custom)?;
         // Solo se reintenta cuando rechazó los ajustes: en ese caso no imprimió nada.
-        if matches!(&result, Err(e) if e.code() == E_INVALIDARG) {
+        if custom && matches!(&result, Err(e) if e.code() == E_INVALIDARG) {
+            if !own_paper {
+                return Ok(Printed::Refused);
+            }
             custom = false;
             result = self.print_once(printer, page, custom)?;
         }
         match result.map_err(explain)? {
-            COREWEBVIEW2_PRINT_STATUS_SUCCEEDED => Ok(custom),
+            COREWEBVIEW2_PRINT_STATUS_SUCCEEDED => Ok(if custom { Printed::Fitted } else { Printed::OwnPaper }),
             COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE => {
                 Err("La impresora no está disponible: apagada, desconectada o con error en Windows.".into())
             }

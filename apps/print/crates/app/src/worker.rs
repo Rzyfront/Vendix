@@ -1,16 +1,17 @@
 //! El único que imprime: un hilo que hace un trabajo a la vez, por cualquiera de
 //! las dos vías. Cambiar de vía es cambiar `Job::via`, nada más.
 
-use crate::design::{Engine, pump, rasterize};
-use crate::spooler;
+use crate::design::{Engine, Page, Printed, pump, rasterize};
+use crate::spooler::{self, WinPrinter};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 use vendix_print_core::api::{Outcome, Sheet};
 use vendix_print_core::job::{Fault, Job, Measures, Record, Target, Via};
-use vendix_print_core::layout::{PageLayout, page_layout, paper_layout, paper_warning};
+use vendix_print_core::layout::{DriverPage, page_layout, paper_layout, paper_warning};
 use vendix_print_core::mono::Mono;
 use vendix_print_core::paper::{DOTS_PER_MM, printable_mm};
+use vendix_print_core::route::{self, Height, Route, Way, speaks_escpos};
 use vendix_print_core::{escpos, html, net};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
@@ -28,8 +29,8 @@ const MAX_COPIES: u32 = 20;
 pub struct SheetOrder {
     pub sheet: Sheet,
     pub target: Target,
-    /// Sin pasar por el controlador de Windows.
-    pub direct: bool,
+    /// Lo elegido en «Cómo imprime» para esa impresora.
+    pub way: Way,
     pub allowed_at: SystemTime,
 }
 
@@ -43,6 +44,17 @@ pub enum Reply {
     /// La impresora ya tiene la hoja (`claim_id`); falta ver si sale de la cola.
     Sent(String),
     Done(String, Outcome),
+    /// Por dónde salió la última hoja de esa impresora (`Target::id`), para el reporte.
+    Route(String, String),
+}
+
+/// Lo que quedó entregado.
+struct Handed {
+    /// Trabajos en la cola de Windows, si la impresora es de Windows.
+    jobs: Vec<u32>,
+    /// Los que se enviaron: directo va todo en uno; por el controlador, uno por copia.
+    sent: usize,
+    note: Option<String>,
 }
 
 pub fn spawn(data: PathBuf, reply: impl Fn(Reply) + Clone + Send + 'static) -> Sender<Order> {
@@ -114,26 +126,29 @@ impl Worker {
                 }
                 reply(Reply::Done(claim, fault.into()));
             }
-            Ok(jobs) => match &o.target {
-                Target::Windows(name) if !jobs.is_empty() => {
-                    reply(Reply::Sent(claim.clone()));
-                    let (name, reply) = (name.clone(), reply.clone());
-                    // Directo va todo en un trabajo; por el controlador, uno por copia.
-                    let sent = if o.direct { 1 } else { copies(&o.sheet) as usize };
-                    std::thread::spawn(move || {
-                        let outcome =
-                            spooler::settle(&name, &jobs, sent).map_or_else(Outcome::from, |()| Outcome::Impreso);
-                        reply(Reply::Done(claim, outcome));
-                    });
+            Ok(handed) => {
+                let Handed { jobs, sent, note } = handed;
+                if let Some(note) = note {
+                    reply(Reply::Route(o.target.id(), note));
                 }
-                _ => reply(Reply::Done(claim, Outcome::Impreso)),
-            },
+                match &o.target {
+                    Target::Windows(name) if !jobs.is_empty() => {
+                        reply(Reply::Sent(claim.clone()));
+                        let (name, reply) = (name.clone(), reply.clone());
+                        std::thread::spawn(move || {
+                            let outcome =
+                                spooler::settle(&name, &jobs, sent).map_or_else(Outcome::from, |()| Outcome::Impreso);
+                            reply(Reply::Done(claim, outcome));
+                        });
+                    }
+                    _ => reply(Reply::Done(claim, Outcome::Impreso)),
+                }
+            }
         }
     }
 
-    /// Entrega todas las copias. Devuelve los trabajos que quedaron en la cola de
-    /// Windows, si la impresora es de Windows.
-    fn put(&mut self, o: &SheetOrder) -> Result<Vec<u32>, Fault> {
+    /// Entrega todas las copias.
+    fn put(&mut self, o: &SheetOrder) -> Result<Handed, Fault> {
         self.suspect = false;
         // Un reloj que retrocede no cuenta como espera.
         if o.allowed_at.elapsed().is_ok_and(|t| t > STALE) {
@@ -141,35 +156,45 @@ impl Worker {
         }
         let s = &o.sheet;
         let copies = copies(s);
-        let driver = match &o.target {
-            Target::Windows(name) => spooler::ready(name)?.page,
+        let printer = match &o.target {
+            Target::Windows(name) => Some(spooler::ready(name)?),
             Target::Network(..) => None,
         };
         let document = s.document();
-        let layout = paper_layout(s.paper_width_mm, driver.filter(|_| !o.direct));
         self.suspect = true;
         self.open_engine()?;
         let engine = self.engine.as_ref().expect("se acaba de abrir");
-        let page = engine.load(&s.html, layout.page_width_mm, &html::fit_js(layout, &document))?;
-        match &o.target {
-            Target::Windows(name) if !o.direct => {
-                for done in 0..copies {
-                    engine.print(name, page).map_err(|f| partial(f, done, copies))?;
-                }
+        let load = |driver: Option<DriverPage>| {
+            let layout = paper_layout(s.paper_width_mm, driver);
+            engine.load(&s.html, layout.page_width_mm, &html::fit_js(layout, &document))
+        };
+        let mut page = load(printer.as_ref().and_then(|p| p.page).filter(|_| o.way != Way::Direct))?;
+        let mut note = None;
+        if let Some(p) = &printer {
+            let mut plan = Plan::new(p, o.way, s.paper_width_mm, page);
+            if plan.print(engine, &p.name, page, copies)?.is_some() {
                 self.suspect = false;
-                spooler::jobs_named(name, &document)
+                return Ok(Handed {
+                    jobs: spooler::jobs_named(&p.name, &document)?,
+                    sent: copies as usize,
+                    note: Some(plan.note),
+                });
             }
-            target => {
-                let image = rasterize(engine.pdf(page)?, s.paper_width_mm * DOTS_PER_MM)?
-                    .crop_center(printable_mm(s.paper_width_mm) * DOTS_PER_MM);
-                let bytes = escpos::render_image(&image).repeat(copies as usize);
-                self.suspect = false;
-                match target {
-                    Target::Windows(name) => Ok(vec![spooler::send_raw(name, &document, &bytes)?]),
-                    Target::Network(ip, port) => net::send(*ip, *port, &bytes).map(|_| Vec::new()),
-                }
+            note = Some(plan.note);
+            // Directo no usa el papel del controlador: se maqueta al del rollo.
+            if o.way != Way::Direct {
+                page = load(None)?;
             }
         }
+        let image = rasterize(engine.pdf(page)?, s.paper_width_mm * DOTS_PER_MM)?
+            .crop_center(printable_mm(s.paper_width_mm) * DOTS_PER_MM);
+        let bytes = escpos::render_image(&image).repeat(copies as usize);
+        self.suspect = false;
+        let jobs = match &o.target {
+            Target::Windows(name) => vec![spooler::send_raw(name, &document, &bytes)?],
+            Target::Network(ip, port) => net::send(*ip, *port, &bytes).map(|_| Vec::new())?,
+        };
+        Ok(Handed { jobs, sent: 1, note })
     }
 
     /// `true` si hubo que abrir WebView2.
@@ -206,48 +231,118 @@ impl Worker {
     fn design(&mut self, job: &Job) -> Result<Measures, Fault> {
         let start = Instant::now();
         let mut m = Measures::default();
-        let driver = match &job.target {
-            Target::Windows(name) => spooler::find(name)?.page,
+        let printer = match &job.target {
+            Target::Windows(name) => Some(spooler::find(name)?),
             Target::Network(..) => None,
         };
+        let paper_mm = job.roll.paper_mm();
+        let driver = printer.as_ref().and_then(|p| p.page);
         if let Some(d) = driver {
             m.notes.push(format!(
-                "El controlador declara papel de {:.0} mm e imprime {:.0} mm",
-                d.paper_width_mm, d.printable_width_mm
+                "El controlador declara papel de {:.0} × {:.0} mm e imprime {:.0} mm",
+                d.paper_width_mm, d.paper_height_mm, d.printable_width_mm
             ));
-            m.notes.extend(paper_warning(d, job.roll.paper_mm()));
         }
-        let layout: PageLayout = page_layout(job.roll, driver);
-        let html = html::render(&job.document(), job.roll, layout, LOGO)?;
         if self.open_engine()? {
             m.notes
                 .push(format!("Incluye {} ms de abrir WebView2 por primera vez", ms(start)));
         }
         let engine = self.engine.as_ref().expect("se acaba de abrir");
-        let page = engine.load(&html, layout.page_width_mm, html::MEASURE_JS)?;
+        let load = |driver: Option<DriverPage>| {
+            let layout = page_layout(job.roll, driver);
+            let html = html::render(&job.document(), job.roll, layout, LOGO)?;
+            engine.load(&html, layout.page_width_mm, html::MEASURE_JS)
+        };
+        let mut page = load(driver.filter(|_| job.way != Way::Direct))?;
         m.notes.push(format!(
-            "Página pedida de {:.0} × {:.0} mm, contenido de {:.0} mm",
-            page.width_mm, page.height_mm, layout.content_width_mm
+            "Página pedida de {:.0} × {:.0} mm",
+            page.width_mm, page.height_mm
         ));
-        match &job.target {
-            Target::Windows(name) => {
-                m.prepare_ms = ms(start);
-                let start = Instant::now();
-                if !engine.print(name, page)? {
+        if let Some(p) = &printer {
+            m.prepare_ms = ms(start);
+            let handing = Instant::now();
+            let mut plan = Plan::new(p, job.way, paper_mm, page);
+            let printed = plan.print(engine, &p.name, page, 1)?;
+            m.notes.push(plan.note);
+            if let Some(printed) = printed {
+                if let Printed::OwnPaper = printed {
                     m.notes
                         .push("El controlador no aceptó papel a la medida; se usó el suyo".into());
                 }
-                m.send_ms = ms(start);
-                watch_queue(name, &mut m);
-                Ok(m)
+                m.notes.extend(driver.and_then(|d| paper_warning(d, paper_mm)));
+                m.send_ms = ms(handing);
+                watch_queue(&p.name, &mut m);
+                return Ok(m);
             }
-            Target::Network(..) => {
-                let image = rasterize(engine.pdf(page)?, job.roll.paper_dots())?.crop_center(job.roll.printable_dots());
-                let bytes = escpos::render_image(&image);
-                m.prepare_ms = ms(start);
-                deliver(job, &bytes, m)
+            if job.way != Way::Direct {
+                page = load(None)?;
             }
         }
+        let image = rasterize(engine.pdf(page)?, job.roll.paper_dots())?.crop_center(job.roll.printable_dots());
+        let bytes = escpos::render_image(&image);
+        m.prepare_ms = ms(start);
+        deliver(job, &bytes, m)
+    }
+}
+
+/// Por dónde sale una hoja ya medida en una impresora de Windows. Se decide antes de
+/// mandar nada y no se cambia después: así nunca sale dos veces.
+struct Plan {
+    route: Route,
+    /// Si el controlador rechaza la hoja se puede mandar directo.
+    may_go_direct: bool,
+    /// Para el reporte.
+    note: String,
+}
+
+impl Plan {
+    fn new(p: &WinPrinter, way: Way, paper_mm: u32, page: Page) -> Self {
+        let height = Height {
+            content_mm: page.content_mm,
+            page_mm: page.height_mm,
+        };
+        let accepted = if way == Way::Direct {
+            None
+        } else {
+            spooler::accepted(p, page.width_mm, page.height_mm)
+        };
+        let known = way == Way::Auto && speaks_escpos(&p.driver, &p.name, paper_mm, p.page);
+        let escpos = known && spooler::passes_raw(&p.name);
+        let route = route::choose(way, escpos, height, paper_mm, p.page, accepted);
+        let mut note = route::explain(route, way, page.width_mm, height, accepted);
+        if known && !escpos {
+            note.push_str(". Este controlador no deja pasar la vía directa");
+        }
+        Self {
+            route,
+            may_go_direct: escpos,
+            note,
+        }
+    }
+
+    /// Imprime por el controlador. `None`: no se mandó nada y va directo.
+    fn print(&mut self, engine: &Engine, name: &str, mut page: Page, copies: u32) -> Result<Option<Printed>, Fault> {
+        let custom = match self.route {
+            Route::Direct => return Ok(None),
+            Route::DriverSheet(height_mm) => {
+                page.height_mm = height_mm;
+                false
+            }
+            Route::Fitted => true,
+        };
+        let mut last = Printed::Fitted;
+        for done in 0..copies {
+            // Con una copia afuera ya no se cambia de vía.
+            let own_paper = done > 0 || !self.may_go_direct;
+            last = engine
+                .print(name, page, custom, own_paper)
+                .map_err(|f| partial(f, done, copies))?;
+            if let Printed::Refused = last {
+                self.note = "Vía: directo, sin controlador, elegido por la app. El controlador rechazó la hoja".into();
+                return Ok(None);
+            }
+        }
+        Ok(Some(last))
     }
 }
 

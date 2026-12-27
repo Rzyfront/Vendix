@@ -50,6 +50,7 @@ pub fn run(args: &[String]) -> i32 {
                     roll,
                     charset: Default::default(),
                     target: target.clone(),
+                    way: Default::default(),
                     date: system::now(),
                 }));
             }

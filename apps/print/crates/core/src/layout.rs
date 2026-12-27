@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DriverPage {
     pub paper_width_mm: f64,
+    pub paper_height_mm: f64,
     pub printable_width_mm: f64,
     pub left_offset_mm: f64,
 }
@@ -45,7 +46,7 @@ pub fn paper_layout(paper_mm: u32, driver: Option<DriverPage>) -> PageLayout {
     }
 }
 
-fn matches_paper(d: DriverPage, paper_mm: u32) -> bool {
+pub(crate) fn matches_paper(d: DriverPage, paper_mm: u32) -> bool {
     let printable = f64::from(printable_mm(paper_mm));
     d.paper_width_mm >= printable - 8.0 && d.paper_width_mm <= f64::from(paper_mm) + 4.0 && d.printable_width_mm > 30.0
 }
@@ -76,6 +77,7 @@ mod tests {
     fn driver(paper: f64, printable: f64, left: f64) -> Option<DriverPage> {
         Some(DriverPage {
             paper_width_mm: paper,
+            paper_height_mm: 297.0,
             printable_width_mm: printable,
             left_offset_mm: left,
         })

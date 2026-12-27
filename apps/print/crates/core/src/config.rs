@@ -4,6 +4,7 @@ use crate::escpos::Charset;
 use crate::job::{Record, Target};
 use crate::paper::Roll;
 use crate::queue::write_file;
+use crate::route::Way;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -19,6 +20,19 @@ pub struct Choice {
     /// Impresora de Windows a la que se le mandan los puntos directo, sin su
     /// controlador. Para térmicas cuyo controlador no corta o cambia el papel.
     pub direct: bool,
+    /// Siempre por su controlador, aunque la app escogería otra cosa. Sin `direct`
+    /// ni `driver` decide la app en cada hoja.
+    pub driver: bool,
+}
+
+impl Choice {
+    pub fn way(self) -> Way {
+        match self {
+            Choice { direct: true, .. } => Way::Direct,
+            Choice { driver: true, .. } => Way::Driver,
+            _ => Way::Auto,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,11 +111,14 @@ mod tests {
             roll: Roll::Mm58,
             charset: Charset::Wpc1252,
             direct: false,
+            driver: true,
         };
         s.choices.insert(t.id(), narrow);
         assert_eq!(s.next_number(), 1);
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
+
+        assert_eq!(Settings::load(&path).choice(&t.id()).way(), Way::Driver);
 
         std::fs::write(&path, b"{ roto").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
@@ -112,6 +129,14 @@ mod tests {
         let old: Settings = serde_json::from_str(old).unwrap();
         assert!(old.autostart_done && old.installation_id.is_empty());
         assert_eq!((old.choice("win:A").roll, old.last_number), (Roll::Mm58, 4));
+
+        // Quien ya había puesto «Directo» lo conserva; lo demás pasa a automático.
+        let old = r#"{"choices":{"win:A":{"direct":true},"win:B":{"roll":"58","charset":"pc850","direct":false}}}"#;
+        let old: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            (old.choice("win:A").way(), old.choice("win:B").way()),
+            (Way::Direct, Way::Auto)
+        );
 
         s.remove_network(&t.id());
         assert!(s.network.is_empty() && s.choice(&t.id()) == Choice::default());

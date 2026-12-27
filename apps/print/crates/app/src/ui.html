@@ -123,7 +123,7 @@
   const LETRAS = { pc850: 'Normal', wpc1252: 'Alternativa 1', pc858: 'Alternativa 2' };
   let anterior = { impresoras: '', pruebas: '', registro: '' };
   const abiertas = new Set(); // pruebas desplegadas, por impresora
-  const PASO = { false: 'Con su controlador', true: 'Directo, sin controlador' };
+  const PASO = { auto: 'Automático', driver: 'Con su controlador', direct: 'Directo, sin controlador' };
   let ultimo = null;
 
   // Todo entra como texto: un nombre de impresora nunca se interpreta como HTML.
@@ -141,7 +141,7 @@
   }
 
   function impresora(p, ocupado) {
-    const ajustar = (cambio) => pedir('ajustar', { id: p.id, ajuste: { roll: p.roll, charset: p.charset, direct: p.direct, ...cambio } });
+    const ajustar = (cambio) => pedir('ajustar', { id: p.id, ajuste: { roll: p.roll, charset: p.charset, direct: p.direct, driver: p.driver, ...cambio } });
     const pruebas = el('div', { className: 'tests' });
     for (const [doc, nombre] of Object.entries(DOCS)) {
       const caja = el('div', {}, el('p', { textContent: `Imprimir ${nombre.toLowerCase()}` }));
@@ -155,10 +155,10 @@
     const detalles = el('details', { open: abiertas.has(p.id) },
       el('summary', { textContent: 'Pruebas y ajustes' }),
       el('div', { className: 'row' },
-        p.red ? null : lista('Cómo imprime', PASO, String(p.direct), (v) => ajustar({ direct: v === 'true' })),
+        p.red ? null : lista('Cómo imprime', PASO, p.direct ? 'direct' : p.driver ? 'driver' : 'auto', (v) => ajustar({ direct: v === 'direct', driver: v === 'driver' })),
         lista('Rollo de la prueba', ROLLOS, p.roll, (roll) => ajustar({ roll })),
         lista('Letras (solo Rápida)', LETRAS, p.charset, (charset) => ajustar({ charset }))),
-      p.red ? null : el('p', { className: 'muted', textContent: 'Usa «Directo» solo con impresoras de tickets, si no cortan o sacan papel de más.' }),
+      p.red ? null : el('p', { className: 'muted', textContent: '«Automático» manda directo a las impresoras de tickets conocidas cuando su controlador saca papel de más. Usa «Directo» solo con impresoras de tickets.' }),
       pruebas);
     detalles.ontoggle = () => (detalles.open ? abiertas.add(p.id) : abiertas.delete(p.id));
     return el('div', { className: 'item' },

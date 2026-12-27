@@ -34,6 +34,7 @@ use vendix_print_core::journal::Journal;
 use vendix_print_core::layout::{paper_warning, roll_of};
 use vendix_print_core::mono::png_rgba;
 use vendix_print_core::report::{self, Machine};
+use vendix_print_core::route::Way;
 use vendix_print_core::server::Server;
 use worker::{Order, Reply, SheetOrder};
 use wry::{WebContext, WebView, WebViewBuilder};
@@ -48,6 +49,7 @@ enum Signal {
     Quit,
     Page(String),
     Tested(Record),
+    Route(String, String),
     Survey(Survey),
     Link(State, Vec<Note>),
 }
@@ -146,15 +148,14 @@ struct Screen {
 /// estar detenida en un cuadro de «Guardar como».
 struct Wiring {
     networks: Vec<String>,
-    direct: Vec<String>,
+    ways: BTreeMap<String, Way>,
 }
 
 impl From<&Settings> for Wiring {
     fn from(s: &Settings) -> Self {
-        let direct = s.choices.iter().filter(|(_, c)| c.direct);
         Self {
             networks: s.network.clone(),
-            direct: direct.map(|(id, _)| id.clone()).collect(),
+            ways: s.choices.iter().map(|(id, c)| (id.clone(), c.way())).collect(),
         }
     }
 }
@@ -173,6 +174,8 @@ struct App {
     settings: Settings,
     printers: Vec<spooler::WinPrinter>,
     health: BTreeMap<String, (bool, String)>,
+    /// Por dónde salió la última hoja en cada impresora de Windows.
+    routes: BTreeMap<String, String>,
     pending: usize,
     autostart: bool,
     notice: String,
@@ -256,6 +259,7 @@ fn connect(
         move |reply| {
             let message = match reply {
                 Reply::Tested(record) => return send(Signal::Tested(record)),
+                Reply::Route(id, note) => return send(Signal::Route(id, note)),
                 Reply::Sent(claim) => link::Msg::Sent(claim),
                 Reply::Done(claim, outcome) => link::Msg::Done(claim, outcome),
             };
@@ -275,7 +279,7 @@ fn connect(
                 let w = wiring.lock().unwrap_or_else(PoisonError::into_inner);
                 let target = Target::from_key(&sheet.printer_key, &w.networks);
                 let _ = orders.send(Order::Sheet(SheetOrder {
-                    direct: w.direct.contains(&target.id()),
+                    way: w.ways.get(&target.id()).copied().unwrap_or_default(),
                     target,
                     sheet,
                     allowed_at: SystemTime::now(),
@@ -346,6 +350,7 @@ fn run(instance: system::SingleInstance, data: PathBuf, background: bool) -> ! {
         data,
         printers: Vec::new(),
         health: BTreeMap::new(),
+        routes: BTreeMap::new(),
         pending: 0,
         autostart: false,
         notice: String::new(),
@@ -378,6 +383,7 @@ fn run(instance: system::SingleInstance, data: PathBuf, background: bool) -> ! {
             }
             Event::UserEvent(Signal::Page(message)) => app.on_page(&message),
             Event::UserEvent(Signal::Tested(record)) => app.on_tested(record),
+            Event::UserEvent(Signal::Route(id, note)) => app.on_route(id, note),
             Event::UserEvent(Signal::Survey(survey)) => app.on_survey(survey),
             Event::UserEvent(Signal::Link(state, notes)) => {
                 app.on_link(state, notes);
@@ -555,6 +561,7 @@ impl App {
                         roll: choice.roll,
                         charset: choice.charset,
                         target,
+                        way: choice.way(),
                         date: system::now(),
                     };
                     self.save();
@@ -615,6 +622,18 @@ impl App {
         self.settings.add_record(record);
         self.save();
         self.refresh();
+    }
+
+    /// Al registro solo va cuando cambia de vía: con cada hoja lo llenaría.
+    fn on_route(&mut self, id: String, note: String) {
+        let way = |n: &str| n.split(". ").next().unwrap_or_default().to_owned();
+        if self.routes.get(&id).is_none_or(|last| way(last) != way(&note)) {
+            let name = id.strip_prefix("win:").unwrap_or(&id);
+            let text = format!("{name} · {note}");
+            self.journal.add(&system::now(), Note { bad: false, text });
+            self.refresh();
+        }
+        self.routes.insert(id, note);
     }
 
     fn on_survey(&mut self, survey: Survey) {
@@ -787,9 +806,17 @@ impl App {
             .iter()
             .map(|p| {
                 let page = p.page.map_or("sin medidas".into(), |g| {
-                    format!("papel {} mm, imprime {} mm", g.paper_width_mm, g.printable_width_mm)
+                    format!(
+                        "papel {} × {} mm, imprime {} mm",
+                        g.paper_width_mm, g.paper_height_mm, g.printable_width_mm
+                    )
                 });
-                format!("{} | {} | {} | {} | {page}", p.name, p.driver, p.port, p.status)
+                let last = self.routes.get(&Target::Windows(p.name.clone()).id());
+                let last = last.map_or("sin hojas desde que abrió".into(), |n| format!("última hoja: {n}"));
+                format!(
+                    "{} | {} | {} | {} | {page} | {last}",
+                    p.name, p.driver, p.port, p.status
+                )
             })
             .collect();
         for id in &self.settings.network {
