@@ -40,5 +40,7 @@ Rules:
 - Create two posted accounting entries, one for the source store entity and one for the destination store entity.
 - Link them through `intercompany_transactions` with `origin='stock_transfer'`, `source_type='stock_transfer'`, and `source_id=transfer_id`.
 - If fiscal scope is ORGANIZATION or source/destination stores are the same/missing, fall back to the normal stock-transfer entry.
+- The event carries no `store_id` when the stores differ: the flow switch is read per store (never with a null store, which fails closed under `fiscal_scope=STORE`), and each entry posts inside its own store context (`runIsolated`), because the scoped client reads periods, accounts and duplicates of the store in context.
+- A store that cannot post never stops the other one: it leaves a pending row with its own `store_id` (none when neither store keeps accounting). Retrying it calls `linkIntercompanyTransfer`, which registers the balance once both entries exist.
 - Log when stock-transfer auto-entry flow is disabled or when a transfer is not intercompany; silent skips make accounting diagnosis difficult.
 

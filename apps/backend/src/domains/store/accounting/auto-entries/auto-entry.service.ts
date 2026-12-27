@@ -7,6 +7,7 @@ import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
 import { Prisma, invoice_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
 import { TaxBreakdownItem } from '@common/interfaces/tax-breakdown.interface';
@@ -716,6 +717,10 @@ export function suspenseNoticeType(source_type: string, key: string): string {
   if (full.length <= 50) return full;
   return `${full.slice(0, 41)}~${createHash('sha1').update(full).digest('hex').slice(0, 8)}`;
 }
+
+/** The two entries of a transfer between stores with separate books. */
+export const INTERCOMPANY_SHIPPED_SOURCE = 'intercompany_transfer.shipped';
+export const INTERCOMPANY_RECEIVED_SOURCE = 'intercompany_transfer.received';
 
 export interface AutoEntryEventData {
   /** Replanned under a per-account lock, including retry-queue replay. */
@@ -15905,17 +15910,10 @@ export class AutoEntryService {
     total_cost: number;
     user_id?: number;
   }) {
-    if (data.total_cost <= 0) return; // Skip zero-cost transfers
-
-    const isIntercompany =
-      await this.fiscal_scope_service.isIntercompanyTransfer({
-        organization_id: data.organization_id,
-        from_store_id: data.from_store_id,
-        to_store_id: data.to_store_id,
-      });
-    if (isIntercompany) {
+    if (await this.isIntercompanyStockTransfer(data)) {
       return this.onIntercompanyStockTransferCompleted(data);
     }
+    if (data.total_cost <= 0) return; // Skip zero-cost transfers
 
     const fiscalScope = await this.fiscal_scope_service.getFiscalScope(
       data.organization_id,
@@ -15974,6 +15972,24 @@ export class AutoEntryService {
     });
   }
 
+  /** Transfer between two stores that keep separate books (QUI-1400). */
+  async isIntercompanyStockTransfer(data: {
+    organization_id: number;
+    from_store_id?: number;
+    to_store_id?: number;
+  }): Promise<boolean> {
+    return this.fiscal_scope_service.isIntercompanyTransfer({
+      organization_id: data.organization_id,
+      from_store_id: data.from_store_id,
+      to_store_id: data.to_store_id,
+    });
+  }
+
+  /**
+   * One entry per store, each decided and posted on its own: a store with its
+   * accounting off, or a failed entry, never stops the other store's entry and
+   * leaves a pending row in the tray of ITS store only.
+   */
   private async onIntercompanyStockTransferCompleted(data: {
     transfer_id: number;
     transfer_number: string;
@@ -15983,111 +15999,263 @@ export class AutoEntryService {
     total_cost: number;
     user_id?: number;
   }) {
-    if (!data.from_store_id || !data.to_store_id) {
+    const { from_store_id, to_store_id, organization_id, transfer_id } = data;
+    if (!from_store_id || !to_store_id) {
       throw new Error(
         'Intercompany transfer requires source and destination store ids',
       );
     }
 
-    const shipped_lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'intercompany_transfer.shipped.receivable',
-        `Cuenta por cobrar intercompany (${data.transfer_number})`,
-        data.total_cost,
-        0,
-        data.from_store_id,
-      ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'intercompany_transfer.shipped.inventory',
-        `Inventario transferido (${data.transfer_number})`,
-        0,
-        data.total_cost,
-        data.from_store_id,
-      ),
-    ]);
-
-    const received_lines = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        'intercompany_transfer.received.inventory',
-        `Inventario recibido (${data.transfer_number})`,
-        data.total_cost,
-        0,
-        data.to_store_id,
-      ),
-      this.resolveAccountLine(
-        data.organization_id,
-        'intercompany_transfer.received.payable',
-        `Cuenta por pagar intercompany (${data.transfer_number})`,
-        0,
-        data.total_cost,
-        data.to_store_id,
-      ),
-    ]);
-
-    const shipped_entry = await this.createAutoEntry({
-      source_type: 'intercompany_transfer.shipped',
-      source_id: data.transfer_id,
-      organization_id: data.organization_id,
-      store_id: data.from_store_id,      description: `Transferencia intercompany enviada ${data.transfer_number}`,
-      lines: shipped_lines,
-      user_id: data.user_id,
-    });
-
-    const received_entry = await this.createAutoEntry({
-      source_type: 'intercompany_transfer.received',
-      source_id: data.transfer_id,
-      organization_id: data.organization_id,
-      store_id: data.to_store_id,      description: `Transferencia intercompany recibida ${data.transfer_number}`,
-      lines: received_lines,
-      user_id: data.user_id,
-    });
-
-    if (!shipped_entry || !received_entry) return null;
-
-    // r2 H5 — the receivable is READ from the shipped entry (its debit line),
-    // never re-resolved: a Mapeos or chart edit between the posting and this
-    // read, or a suspense account that could not be created, would otherwise
-    // point the intercompany balance at an account the entry did not use.
-    const receivableLine = await this.prisma
-      .withoutScope()
-      .accounting_entry_lines.findFirst({
-        where: { entry_id: shipped_entry.id, debit_amount: { gt: 0 } },
-        select: { account_id: true },
-        orderBy: { id: 'asc' },
-      });
-    if (!receivableLine) {
-      throw new Error(
-        `Intercompany receivable line not found in entry #${shipped_entry.id}`,
+    // The event brings no single store, so each store's own switch decides.
+    const shipped_enabled = await this.fiscal_gate.isSubflowEnabled(
+      organization_id,
+      from_store_id,
+      'stock_transfers',
+    );
+    const received_enabled = await this.fiscal_gate.isSubflowEnabled(
+      organization_id,
+      to_store_id,
+      'stock_transfers',
+    );
+    if (!shipped_enabled && !received_enabled) {
+      this.logger.debug(
+        `Skipping intercompany transfer #${transfer_id}: neither store posts stock transfers`,
       );
+      return null;
     }
-    const receivableAccount = { id: receivableLine.account_id };
 
-    const intercompany_transaction = await this.prisma
-      .withoutScope()
-      .intercompany_transactions.create({
-        data: {
-          organization_id: data.organization_id,
+    const amount = Math.round(data.total_cost * 100) / 100;
+    const base = { ...data, amount };
+    const shipped = await this.postIntercompanyLeg({
+      ...base,
+      enabled: shipped_enabled,
+      store_id: from_store_id,
+      source_type: INTERCOMPANY_SHIPPED_SOURCE,
+      description: `Transferencia intercompany enviada ${data.transfer_number}`,
+      debit: {
+        key: 'intercompany_transfer.shipped.receivable',
+        description: `Cuenta por cobrar intercompany (${data.transfer_number})`,
+      },
+      credit: {
+        key: 'intercompany_transfer.shipped.inventory',
+        description: `Inventario transferido (${data.transfer_number})`,
+      },
+    });
+    const received = await this.postIntercompanyLeg({
+      ...base,
+      enabled: received_enabled,
+      store_id: to_store_id,
+      source_type: INTERCOMPANY_RECEIVED_SOURCE,
+      description: `Transferencia intercompany recibida ${data.transfer_number}`,
+      debit: {
+        key: 'intercompany_transfer.received.inventory',
+        description: `Inventario recibido (${data.transfer_number})`,
+      },
+      credit: {
+        key: 'intercompany_transfer.received.payable',
+        description: `Cuenta por pagar intercompany (${data.transfer_number})`,
+      },
+    });
+
+    const error = shipped.error ?? received.error;
+    if (error) throw error;
+    if (!shipped.entry || !received.entry) return null;
+
+    try {
+      return {
+        shipped_entry: shipped.entry,
+        received_entry: received.entry,
+        intercompany_transaction: await this.linkIntercompanyTransfer({
+          organization_id,
+          transfer_id,
+        }),
+      };
+    } catch (link_error) {
+      // Both entries exist: retrying this row only completes the link.
+      await this.entry_failure_service.recordFailure(
+        received.event_data,
+        link_error as Error,
+      );
+      throw link_error;
+    }
+  }
+
+  /** Posts one store's entry inside that store's context; never throws. */
+  private async postIntercompanyLeg(leg: {
+    organization_id: number;
+    transfer_id: number;
+    transfer_number: string;
+    user_id?: number;
+    amount: number;
+    enabled: boolean;
+    store_id: number;
+    source_type: string;
+    description: string;
+    debit: { key: string; description: string };
+    credit: { key: string; description: string };
+  }): Promise<{
+    event_data: AutoEntryEventData;
+    entry?: { id: number } | null;
+    error?: Error;
+  }> {
+    const { organization_id, store_id, amount } = leg;
+    const event_data: AutoEntryEventData = {
+      source_type: leg.source_type,
+      source_id: leg.transfer_id,
+      organization_id,
+      store_id,
+      description: leg.description,
+      lines: [],
+      user_id: leg.user_id,
+    };
+    // The scoped client reads periods, accounts and existing entries of the
+    // store in context, and the event runs in the context of whoever completed
+    // the transfer (the other store, or the organization with no store).
+    const context = {
+      is_super_admin: false,
+      is_owner: false,
+      store_id,
+      organization_id,
+      user_id: leg.user_id,
+      request_id: RequestContextService.getRequestId(),
+    };
+    return RequestContextService.runIsolated(context, async () => {
+      try {
+        if (amount <= 0) {
+          if (leg.enabled) {
+            await this.entry_failure_service.recordSkip({
+              organization_id,
+              store_id,
+              source_type: leg.source_type,
+              source_id: leg.transfer_id,
+              cause: 'SKIPPED_ZERO_AMOUNT',
+              detail:
+                `El traslado ${leg.transfer_number} entre tiendas no tiene costo: ` +
+                `sus productos no tienen costo registrado y no quedó en la contabilidad.`,
+              event_payload: event_data,
+            });
+          }
+          return { event_data, entry: null };
+        }
+
+        event_data.lines = await Promise.all([
+          this.resolveAccountLine(
+            organization_id,
+            leg.debit.key,
+            leg.debit.description,
+            amount,
+            0,
+            store_id,
+          ),
+          this.resolveAccountLine(
+            organization_id,
+            leg.credit.key,
+            leg.credit.description,
+            0,
+            amount,
+            store_id,
+          ),
+        ]);
+
+        if (!leg.enabled) {
+          await this.entry_failure_service.recordSkip({
+            organization_id,
+            store_id,
+            source_type: leg.source_type,
+            source_id: leg.transfer_id,
+            cause: 'SKIPPED_FLOW_DISABLED',
+            detail:
+              `El traslado ${leg.transfer_number} con otra tienda no quedó registrado: ` +
+              `esta tienda tiene apagada la contabilidad o el flujo de transferencias.`,
+            event_payload: event_data,
+          });
+          return { event_data, entry: null };
+        }
+
+        return { event_data, entry: await this.createAutoEntry(event_data) };
+      } catch (cause) {
+        const error = cause instanceof Error ? cause : new Error(String(cause));
+        if (!this.errors_in_tray.has(error)) {
+          await this.entry_failure_service.recordFailure(event_data, error);
+        }
+        return { event_data, error };
+      }
+    });
+  }
+
+  /**
+   * Balance between the two stores of a transfer, once both entries are posted.
+   * Idempotent: also called when a pending entry is retried. Returns null while
+   * one of the entries is missing.
+   */
+  async linkIntercompanyTransfer(params: {
+    organization_id: number;
+    transfer_id: number;
+  }) {
+    const { organization_id, transfer_id } = params;
+    return this.prisma.withoutScope().$transaction(async (tx) => {
+      // Two retries at once must not register the balance twice.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(471400, ${transfer_id}::integer)`;
+      const linked = await tx.intercompany_transactions.findFirst({
+        where: {
+          organization_id,
           origin: 'stock_transfer',
           source_type: 'stock_transfer',
-          source_id: data.transfer_id,
-          status: 'open',
-          from_store_id: data.from_store_id,
-          to_store_id: data.to_store_id,
-          entry_id: shipped_entry.id,
-          counterpart_entry_id: received_entry.id,
-          account_id: receivableAccount.id,
-          amount: new Prisma.Decimal(data.total_cost),
+          source_id: transfer_id,
         },
       });
+      if (linked) return linked;
 
-    return {
-      shipped_entry,
-      received_entry,
-      intercompany_transaction,
-    };
+      const entries = await tx.accounting_entries.findMany({
+        where: {
+          organization_id,
+          source_type: {
+            in: [INTERCOMPANY_SHIPPED_SOURCE, INTERCOMPANY_RECEIVED_SOURCE],
+          },
+          source_id: transfer_id,
+          status: 'posted',
+        },
+        select: { id: true, source_type: true, store_id: true },
+      });
+      const shipped = entries.find(
+        (entry) => entry.source_type === INTERCOMPANY_SHIPPED_SOURCE,
+      );
+      const received = entries.find(
+        (entry) => entry.source_type === INTERCOMPANY_RECEIVED_SOURCE,
+      );
+      if (!shipped?.store_id || !received?.store_id) return null;
+
+      // r2 H5 — the receivable is READ from the shipped entry (its debit line),
+      // never re-resolved: a Mapeos or chart edit between the posting and this
+      // read, or a suspense account that could not be created, would otherwise
+      // point the intercompany balance at an account the entry did not use.
+      const receivable = await tx.accounting_entry_lines.findFirst({
+        where: { entry_id: shipped.id, debit_amount: { gt: 0 } },
+        select: { account_id: true, debit_amount: true },
+        orderBy: { id: 'asc' },
+      });
+      if (!receivable) {
+        throw new Error(
+          `Intercompany receivable line not found in entry #${shipped.id}`,
+        );
+      }
+
+      return tx.intercompany_transactions.create({
+        data: {
+          organization_id,
+          origin: 'stock_transfer',
+          source_type: 'stock_transfer',
+          source_id: transfer_id,
+          status: 'open',
+          from_store_id: shipped.store_id,
+          to_store_id: received.store_id,
+          entry_id: shipped.id,
+          counterpart_entry_id: received.id,
+          account_id: receivable.account_id,
+          amount: receivable.debit_amount,
+        },
+      });
+    });
   }
 
   /**

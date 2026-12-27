@@ -3,7 +3,13 @@ import { Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Job } from 'bullmq';
 import { RequestContextService } from '../../../../../common/context/request-context.service';
-import { AutoEntryService, AutoEntryEventData, CREDIT_SALE_LIFECYCLE_SOURCE } from '../auto-entry.service';
+import {
+  AutoEntryService,
+  AutoEntryEventData,
+  CREDIT_SALE_LIFECYCLE_SOURCE,
+  INTERCOMPANY_RECEIVED_SOURCE,
+  INTERCOMPANY_SHIPPED_SOURCE,
+} from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
   ACCOUNTING_ENTRY_RETRY_QUEUE,
@@ -187,6 +193,18 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           }
           if (posted && payload.expense_kind === 'vendor_support_document') {
             await this.auto_entry_service.settleSupportDocumentEntry(payload);
+          }
+          // QUI-1400: the late entry of a transfer between stores completes the
+          // balance between them.
+          if (
+            posted &&
+            (payload.source_type === INTERCOMPANY_SHIPPED_SOURCE ||
+              payload.source_type === INTERCOMPANY_RECEIVED_SOURCE)
+          ) {
+            await this.auto_entry_service.linkIntercompanyTransfer({
+              organization_id: payload.organization_id,
+              transfer_id: payload.source_id,
+            });
           }
           return posted;
         },
