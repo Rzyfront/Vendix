@@ -1,4 +1,4 @@
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, DeferBlockState, TestBed } from '@angular/core/testing';
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal, type WritableSignal } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
@@ -7,6 +7,9 @@ import { NEVER, of, throwError } from 'rxjs';
 import { ReportDownloadService } from '../../../../../../shared/services/report-download.service';
 import { OrdersListComponent } from './orders-list.component';
 import { StoreOrdersService } from '../../services/store-orders.service';
+import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
+import { RepartosService } from '../../../../store-delivery/services/repartos.service';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { OrderPrintService } from '../../services/order-print.service';
 import { OrdersListSseService } from '../../services/orders-list-sse.service';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
@@ -19,6 +22,8 @@ import { DialogService, ToastService, ResponsiveDataViewComponent, TableAction }
 import { ItemListComponent } from '../../../../../../shared/components/item-list/item-list.component';
 import { TableComponent } from '../../../../../../shared/components/table/table.component';
 import { Order, OrderState } from '../../interfaces/order.interface';
+import { OrderDispatchFlowComponent } from '../order-dispatch-flow/order-dispatch-flow.component';
+import type { DispatchMethod } from '../dispatch-method-selector-modal/dispatch-method-selector-modal.component';
 
 describe('OrdersListComponent semantic mobile actions', () => {
   let fixture: ComponentFixture<OrdersListComponent>, component: OrdersListComponent;
@@ -44,6 +49,9 @@ describe('OrdersListComponent semantic mobile actions', () => {
       imports: [OrdersListComponent], providers: [
         provideZonelessChangeDetection(),
         { provide: StoreOrdersService, useValue: service },
+        // Los inyecta el flujo de «Enviar» al abrirse.
+        { provide: RepartosService, useValue: {} }, { provide: DispatchNotesService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { dispatch: signal(null) } },
         { provide: OrderPrintService, useValue: print },
         { provide: KitchenTicketsService, useValue: { fireOrderItems: jasmine.createSpy('fireOrderItems').and.returnValue(NEVER) } },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: jasmine.createSpy('printAfterFire') } },
@@ -59,6 +67,8 @@ describe('OrdersListComponent semantic mobile actions', () => {
           hydrationEvents: signal([]), recoveredConnection: signal(0), connect() {}, disconnect() {},
         } },
       ],
+    }).overrideComponent(OrderDispatchFlowComponent, {
+      set: { imports: [], schemas: [NO_ERRORS_SCHEMA] },
     }).overrideComponent(OrdersListComponent, {
       set: { imports: [ResponsiveDataViewComponent], schemas: [NO_ERRORS_SCHEMA] },
     }).compileComponents();
@@ -67,7 +77,7 @@ describe('OrdersListComponent semantic mobile actions', () => {
   });
   afterEach(() => TestBed.resetTestingModule());
 
-  function core(): TableAction[] { return [component.viewAction, component.printAction, component.cancelAction]; }
+  function core(): TableAction[] { return [component.sendAction, component.printAction, component.cancelAction]; }
   async function render(): Promise<void> { component.orders.set([order()]); await fixture.whenStable(); }
 
   it('V8: los títulos de la tabla están en español', () => {
@@ -106,9 +116,9 @@ describe('OrdersListComponent semantic mobile actions', () => {
   });
   it('selects by object identity even when desktop is reordered and labels/icons collide', () => {
     const kitchen = extra('Cancelar orden'); kitchen.icon = 'x-circle';
-    component.viewAction.label = () => 'Traducido'; component.printAction.label = 'Traducido';
+    component.sendAction.label = () => 'Traducido'; component.printAction.label = 'Traducido';
     component.cancelAction.label = 'Traducido';
-    component.actions = [kitchen, component.cancelAction, component.printAction, component.viewAction];
+    component.actions = [kitchen, component.cancelAction, component.printAction, component.sendAction];
     expect(component.mobileActions()).toEqual([...core(), kitchen]);
     expect(component.actions[0]).toBe(kitchen);
   });
@@ -130,9 +140,9 @@ describe('OrdersListComponent semantic mobile actions', () => {
     expect(dialog.prompt).not.toHaveBeenCalled(); expect(service.updateOrderStatus).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalledTimes(1);
   });
-  it('view callback emits once and never changes order status', () => {
+  it('tocar la fila abre el detalle una vez y no cambia el estado', () => {
     const emitted = jasmine.createSpy('viewOrder'); component.viewOrder.subscribe(emitted);
-    component.viewAction.action(order());
+    component.handleViewOrder('12');
     expect(emitted).toHaveBeenCalledOnceWith('12'); expect(service.updateOrderStatus).not.toHaveBeenCalled();
   });
   it('print callback invokes the original printer exactly once', async () => {
@@ -218,14 +228,78 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const cards = fixture.debugElement.query(By.directive(ItemListComponent)).componentInstance as ItemListComponent;
     expect(table.actions()).toBe(component.actions);
     expect(cards.actions()).toBe(component.mobileActions()); expect(cards.directActionsCount()).toBe(4);
-    expect(cards.getDirectActions(order())).toEqual([...core(), kitchen]);
+    // «Enviar» se oculta: esta orden no es despachable.
+    expect(cards.getDirectActions(order())).toEqual([component.printAction, component.cancelAction, kitchen]);
   });
   it('production card cancel click does not also trigger view and preserves single PATCH', async () => {
     const viewed = jasmine.createSpy('viewed'); component.viewOrder.subscribe(viewed); await render();
     const cards = fixture.debugElement.query(By.directive(ItemListComponent));
-    const button = cards.queryAll(By.css('.footer-action-btn'))[2];
+    const button = cards.queryAll(By.css('.footer-action-btn'))[1];
     button.triggerEventHandler('click', new MouseEvent('click')); await fixture.whenStable();
     expect(service.updateOrderStatus).toHaveBeenCalledOnceWith('12', 'cancelled', 'Demora: esperó mucho'); expect(viewed).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1460 — «Enviar» en el listado', () => {
+    const sendable = (over: Partial<Order> = {}): Order => ({ ...order('processing'), can_send: true, ...over });
+    const cardButton = (label: string) => fixture.debugElement.query(By.directive(ItemListComponent))
+      .queryAll(By.css('.footer-action-btn'))
+      .find((button) => button.nativeElement.getAttribute('aria-label')?.startsWith(label));
+    async function show(row: Order, methods: DispatchMethod[] = ['with-note']): Promise<void> {
+      fixture.componentRef.setInput('dispatchMethods', methods);
+      component.orders.set([row]);
+      await fixture.whenStable();
+    }
+
+    it('sale con su texto en órdenes despachables, y el ojito ya no está', async () => {
+      await show(sendable());
+      expect(cardButton('Enviar')!.nativeElement.textContent).toContain('Enviar');
+      // El cuerpo de la tabla espera a entrar en pantalla (`@defer (on viewport)`).
+      for (const block of await fixture.getDeferBlocks()) await block.render(DeferBlockState.Complete);
+      const table = fixture.debugElement.query(By.directive(TableComponent)).nativeElement as HTMLElement;
+      expect(table.querySelector('.action-labeled')?.textContent).toContain('Enviar');
+      expect(fixture.nativeElement.textContent).not.toContain('Ver detalle');
+    });
+
+    it('no sale si el servidor dice que no, si ya cambió de estado o sin forma de despacho', async () => {
+      await show(sendable({ can_send: false }));
+      expect(cardButton('Enviar')).toBeUndefined();
+      await show(sendable({ state: 'shipped' }));
+      expect(cardButton('Enviar')).toBeUndefined();
+      await show(sendable(), []);
+      expect(cardButton('Enviar')).toBeUndefined();
+    });
+
+    it('un doble toque abre un solo envío; al terminar relee la página en silencio', async () => {
+      // La orden ya no se puede enviar: el flujo avisa y se cierra solo.
+      const getOrderById = jasmine.createSpy('getOrderById').and.returnValue(of(sendable({ can_send: false })));
+      Object.assign(service, { getOrderById });
+      const stats = jasmine.createSpy('stats'); component.statsChanged.subscribe(stats);
+      const viewed = jasmine.createSpy('viewed'); component.viewOrder.subscribe(viewed);
+      await show(sendable());
+      const closed = new Promise<void>((resolve) => component.statsChanged.subscribe(() => resolve()));
+      void component.sendOrder(sendable());
+      void component.sendOrder(sendable());
+      expect(component.sendAction.disabled!(sendable())).toBeTrue();
+      await closed;
+      expect(getOrderById).toHaveBeenCalledTimes(1);
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      expect(component.loadOrders).toHaveBeenCalledOnceWith({ silent: true });
+      expect(stats).toHaveBeenCalledTimes(1);
+      expect(component.sendingOrderId()).toBeNull();
+      expect(viewed).not.toHaveBeenCalled();
+    });
+
+    it('la tarjeta se abre también con Tab y Enter', async () => {
+      const viewed = jasmine.createSpy('viewed'); component.viewOrder.subscribe(viewed);
+      await show(sendable());
+      const card = (fixture.nativeElement as HTMLElement).querySelector<HTMLElement>('.item-card')!;
+      expect(card.tabIndex).toBe(0);
+      card.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(viewed).toHaveBeenCalledOnceWith('12');
+      // Enter sobre un botón de adentro es del botón, no de la tarjeta.
+      cardButton('Enviar')!.nativeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(viewed).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('QUI-1386: el filtro «Mesa» conserva el orden que manda el servidor', () => {

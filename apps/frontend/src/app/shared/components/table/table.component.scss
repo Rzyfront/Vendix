@@ -133,6 +133,11 @@
         cursor: pointer;
       }
 
+      &:focus-visible {
+        outline: 2px solid var(--color-primary);
+        outline-offset: -2px;
+      }
+
       // Celdas de datos
       td {
         padding: var(--table-cell-padding, var(--control-padding));
@@ -586,6 +591,13 @@
     opacity: 0.8;
     position: relative;
     overflow: hidden;
+
+    &.action-labeled {
+      width: auto;
+      gap: 4px;
+      padding: 0 8px;
+      white-space: nowrap;
+    }
 
     // Efecto ripple sutil
     &::before {
@@ -1046,6 +1058,10 @@
 
       span {
         display: none;
+      }
+
+      &.action-labeled span {
+        display: inline;
       }
     }
   }
