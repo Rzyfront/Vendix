@@ -5,7 +5,10 @@
  * transaction snapshots it and restores it on error, like a real rollback.
  * The PUC, opening balance, journal and receivable adapters (u3-09…u3-12)
  * are FAKE handlers declared here: u3-13 depends on their contract only. */
+import { readFileSync, readdirSync } from 'fs';
+import { join } from 'path';
 import type { Redis } from 'ioredis';
+import { Workbook } from 'exceljs';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { VendixHttpException } from '@common/errors';
 import {
@@ -38,6 +41,7 @@ import type { ImportTargetRegistry } from '../registry/import-target-registry';
 import type { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from './import-revert-interrupted';
 import { importRevertRecordRows, importRevertRecords } from './import-revert-records';
+import { IMPORT_REVERT_REASONS, importRevertMessageText } from './import-revert-words';
 import { ImportRevertsController } from './import-reverts.controller';
 import type { RevertItemReference } from './posterior-activity.probe';
 import {
@@ -159,9 +163,9 @@ class MemoryRevertStore extends ImportRevertStore {
       .map((i) => structuredClone(i));
   }
 
-  async allItems(_db: ImportApplyDb, run: ImportRevertRunRow) {
+  async allItems(_db: ImportApplyDb, run: ImportRevertRunRow, options: { settled?: boolean } = {}) {
     return [...this.state.items.values()]
-      .filter((i) => i.run_id === run.id && i.store_id === run.store_id)
+      .filter((i) => i.run_id === run.id && i.store_id === run.store_id && !(options.settled && LIVE.has(i.revert_status)))
       .sort((a, b) => a.id - b.id)
       .map((i) => structuredClone(i));
   }
@@ -220,6 +224,26 @@ class MemoryRevertStore extends ImportRevertStore {
   async latestRevert(_db: ImportApplyDb, run: ImportRevertRunRow) {
     const rows = this.revertsOf(run.id).sort((a, b) => b.id - a.id);
     return rows[0] ? structuredClone(rows[0]) : null;
+  }
+
+  /** Catalog names of the store: `products:1`, `product_variants:2`. */
+  catalog: { products: Record<number, string>; sizes: Record<number, string> } = { products: {}, sizes: {} };
+  /** Who closed each request, by gate. */
+  closed: Record<number, { by: string | null; reason: string | null }> = {};
+  written: { kind: 'adjustment' | 'entry'; total: number; first: { id: number; number: string | null }[] }[] = [];
+
+  async names(_db: ImportApplyDb, _run: ImportRevertRunRow, products: readonly number[], sizes: readonly number[]) {
+    const pick = (from: Record<number, string>, ids: readonly number[]) =>
+      new Map(ids.flatMap((id): [number, string][] => (from[id] ? [[id, from[id]]] : [])));
+    return { products: pick(this.catalog.products, products), sizes: pick(this.catalog.sizes, sizes) };
+  }
+
+  async rejections(_db: ImportApplyDb, _run: ImportRevertRunRow, gateIds: readonly number[]) {
+    return new Map(gateIds.flatMap((id) => (this.closed[id] ? [[id, this.closed[id]] as const] : [])));
+  }
+
+  async documents(_db: ImportApplyDb, _run: ImportRevertRunRow, kinds: readonly ('adjustment' | 'entry')[]) {
+    return this.written.filter(({ kind }) => kinds.includes(kind));
   }
 
   async handOver(_db: ImportApplyDb, run: ImportRevertRunRow, fromJobId: string | null, toJobId: string, now: Date) {
@@ -457,6 +481,7 @@ class FakeHandler implements ImportRevertHandler {
   /** Own items of the run that use the key item: like `own_items`, one left blocked or failed keeps it. */
   readonly usedBy = new Map<number, number[]>();
   revertApprovalState?: ImportRevertHandler['revertApprovalState'];
+  revertRejections?: ImportRevertHandler['revertRejections'];
   requestRevertApprovals?: (items: ImportRunItem[]) => Promise<{ required: number; approved: number; rejected: number; pending: number }>;
 
   constructor(
@@ -993,6 +1018,390 @@ describe('records as the person counts them (u5-06a)', () => {
     const seen = await see(h);
     expect(seen.records).toEqual([row('products', { sizes: true, blocked: 1 }), row('inventory_adjustments', { reverted: 1 })]);
     expect(seen.blocked_records?.map((b) => b.label)).toEqual(['XL']);
+  });
+});
+
+/**
+ * Como dueño de una tienda, quiero descargar lo que no se pudo deshacer y
+ * saber quién rechazó la reversión, para resolverlo sin preguntar.
+ */
+describe('what stays, and who said no (u5-22)', () => {
+  const ALL = { scope: 'all' } as const;
+  const none = { reverted: 0, blocked: 0, approval: 0, failed: 0, gone: 0, with_stock: 0 };
+  const HEADERS = ['Módulo', 'Archivo', 'Hoja', 'Fila', 'Nombre', 'Motivo'];
+  const sheetOf = async (file: { buffer: Buffer }): Promise<unknown[][]> => {
+    const book = new Workbook();
+    await book.xlsx.load(file.buffer as never);
+    const out: unknown[][] = [];
+    book.worksheets[0].eachRow((r) => void out.push((r.values as unknown[]).slice(1)));
+    return out;
+  };
+  /** 398 products (or `total`), `sold` of them used in an order. */
+  const loaded = (total: number, sold: number): Harness => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    for (let id = 1; id <= total; id++) h.addItem(products, id, 'products', 1000 + id, { after: { name: `Camisa ${id}` } });
+    for (let id = 1; id <= sold; id++) {
+      h.handler('products').blocked.set(id, { reason: 'used_downstream', ref: { ref_table: 'order_items', ref_id: id } });
+    }
+    return h;
+  };
+  const see = async (h: Harness, request: Parameters<ImportRevertService['preview']>[1] = ALL) =>
+    (await h.admin(() => h.service.preview(RUN_UUID, request))).preview;
+  const latest = (h: Harness) => h.admin(() => h.service.latest(RUN_UUID));
+
+  it('134 blocked: 100 in the preview, 134 in the file, before and after undoing', async () => {
+    const h = loaded(200, 134);
+    expect((await see(h)).blocked_records).toHaveLength(100);
+    const before = h.store.snapshot();
+    const file = await h.admin(() => h.service.blockedFile(RUN_UUID, ALL));
+    expect(file.filename).toMatch(/^importacion-42-bloqueados.*\.xlsx$/);
+    const rows = await sheetOf(file);
+    expect(rows[0]).toEqual(HEADERS);
+    expect(rows).toHaveLength(135);
+    expect(rows[1]).toEqual(['Productos', 'carga.xlsx', 'Hoja1', 2, 'Camisa 1', 'Ya se usa en otros registros']);
+    expect(rows.slice(1).every((r) => typeof r[5] === 'string' && r[5] !== '')).toBe(true);
+    expect(h.store.snapshot()).toEqual(before);
+
+    await h.undo(ALL);
+    // Out of time there is no preview any more, but the file is still there.
+    h.clock.advance(10 * DAY);
+    expect(await sheetOf(await h.admin(() => h.service.latestBlockedFile(RUN_UUID)))).toEqual(rows);
+  });
+
+  it('only the blocked of the chosen modules', async () => {
+    const h = loaded(3, 1);
+    h.addItem(h.table('customers'), 50, 'customers', 1, { after: { name: 'Ana' } });
+    h.handler('customers').blocked.set(50, { reason: 'changed_after_import' });
+    const rows = await sheetOf(await h.admin(() => h.service.blockedFile(RUN_UUID, { scope: 'modules', modules: ['customers'] })));
+    expect(rows.slice(1).map((r) => [r[0], r[4], r[5]])).toEqual([['Clientes', 'Ana', 'Cambió después de la carga']]);
+  });
+
+  it('a name that starts with = is text, never a formula', async () => {
+    const h = loaded(1, 1);
+    h.store.item(1).after = { name: '=HYPERLINK("http://x")' };
+    const [, row] = await sheetOf(await h.admin(() => h.service.blockedFile(RUN_UUID, ALL)));
+    expect(row[4]).toBe('\'=HYPERLINK("http://x")');
+  });
+
+  it('another store 404; without the permission of the module, or of the load of somebody else, 403', async () => {
+    const h = loaded(2, 1);
+    await h.undo(ALL);
+    const files = [() => h.service.blockedFile(RUN_UUID, ALL), () => h.service.latestBlockedFile(RUN_UUID)];
+    const own = [IMPORT_PERMISSIONS.revert, ...(importRevertPermissions('products', 'created') ?? [])];
+    for (const file of files) {
+      const status = async (user: Parameters<Harness['as']>[0]) => (await failure(h.as(user, file))).getStatus();
+      expect(await status({ permissions: [IMPORT_PERMISSIONS.revert] })).toBe(403);
+      expect(await status({ id: OTHER, permissions: own })).toBe(403);
+      // The module cannot be read: its place and its reason, without the name, as in the preview.
+      const [, row] = await sheetOf(await h.as({ permissions: own }, file));
+      expect(row[4]).toBe('Productos #1001');
+      expect(await sheetOf(await h.as({ id: OTHER, permissions: [...own, IMPORT_PERMISSIONS.read] }, file))).toHaveLength(2);
+    }
+    h.store.run().store_id = STORE + 1;
+    for (const file of [...files, () => h.service.latest(RUN_UUID)]) {
+      expect((await failure(h.admin<unknown>(file))).getStatus()).toBe(404);
+    }
+  });
+
+  it('the door of the files is the one of the preview', () => {
+    const asked = (name: 'preview' | 'blocked' | 'latestBlocked') =>
+      Reflect.getMetadata('permissions', ImportRevertsController.prototype[name]);
+    expect(asked('preview')).toEqual([IMPORT_PERMISSIONS.revert]);
+    expect(asked('blocked')).toEqual(asked('preview'));
+    expect(asked('latestBlocked')).toEqual(asked('preview'));
+  });
+
+  /** Two adjustments over products of the store: the first one rejected, the second one waiting. */
+  function approvals(h: Harness) {
+    h.addRun();
+    const stock = h.table('inventory_adjustments');
+    h.addItem(stock, 1, 'inventory_adjustments', 600, { after: null });
+    h.effect(1, { product_id: 300, variant_id: 301 });
+    h.addItem(stock, 2, 'inventory_adjustments', 601, { after: null });
+    h.effect(2, { product_id: 700 });
+    h.store.catalog = { products: { 300: 'Camiseta', 700: 'Gorra' }, sizes: { 301: 'XL' } };
+    h.store.closed = { 9: { by: 'Marta Ruiz', reason: 'El conteo ya se cerró' } };
+    const handler = h.handler('inventory_adjustments');
+    handler.blocked.set(1, { reason: 'approval_required' });
+    handler.blocked.set(2, { reason: 'approval_required' });
+    const askedBy: unknown[] = [];
+    const rejections = (items: ImportRunItem[]) => (items.some((i) => i.id === 1) ? [{ item_id: 1, gate_id: 9 }] : []);
+    handler.revertApprovalState = async (items) => ({
+      required: items.length, approved: 0, rejected: 1, pending: items.length - 1, rejections: rejections(items),
+    });
+    handler.revertRejections = async (items, _db, closed) => {
+      askedBy.push([RequestContextService.getUserId(), closed]);
+      return rejections(items);
+    };
+    return { handler, askedBy };
+  }
+
+  it('a rejected approval says who and why, and no longer waits: before, after and in the file', async () => {
+    const h = new Harness();
+    const { askedBy } = approvals(h);
+    const seen = await see(h);
+    expect(seen.approval).toEqual({
+      required: 2, requested: 2, approved: 0, rejected: 1, pending: 1, unrequested: 0,
+      rejections: [{ by: 'Marta Ruiz', reason: 'El conteo ya se cerró', count: 1 }],
+    });
+    expect(seen.records).toEqual([{ ...none, target: 'inventory_adjustments', blocked: 1, approval: 1 }]);
+    const line = { label: 'Camiseta · XL', revert_reason: 'approval_required', message: 'Rechazada por Marta Ruiz: El conteo ya se cerró' };
+    expect(seen.blocked_records).toEqual([expect.objectContaining(line)]);
+    expect((await sheetOf(await h.admin(() => h.service.blockedFile(RUN_UUID, ALL)))).slice(1).map((r) => [r[4], r[5]])).toEqual([
+      [line.label, line.message],
+    ]);
+
+    await h.undo(ALL);
+    // The request belongs to who asked for it: the result is the same for whoever looks.
+    askedBy.length = 0;
+    const view = await h.as({ id: OTHER, permissions: [IMPORT_PERMISSIONS.read] }, () => h.service.latest(RUN_UUID));
+    expect(view?.so_far).toEqual(seen.records);
+    expect(askedBy.length).toBeGreaterThan(0);
+    for (const asked of askedBy) expect(asked).toEqual([AUTHOR, false]);
+    // Out of time nobody can approve it any more: both simply stay, and it is still said who said no.
+    h.clock.advance(10 * DAY);
+    askedBy.length = 0;
+    expect((await latest(h))?.so_far).toEqual([{ ...none, target: 'inventory_adjustments', blocked: 2 }]);
+    expect(askedBy).toEqual([[AUTHOR, true]]);
+    expect((await sheetOf(await h.admin(() => h.service.latestBlockedFile(RUN_UUID)))).slice(1).map((r) => [r[4], r[5]])).toEqual([
+      [line.label, line.message],
+      ['Gorra', 'Necesita aprobación antes de deshacerse'],
+    ]);
+  });
+
+  it('sold while it waited: the list, the figures and the file say it stays, and why (u5-22)', async () => {
+    const h = new Harness();
+    const { handler } = approvals(h);
+    handler.revertRejections = async () => [];
+    handler.revertApprovalState = async (items) => ({ required: items.length, approved: 0, rejected: 0, pending: items.length });
+    const file = async () => (await sheetOf(await h.admin(() => h.service.latestBlockedFile(RUN_UUID)))).slice(1).map((r) => [r[4], r[5]]);
+    await h.undo(ALL);
+    expect((await see(h)).so_far).toEqual([{ ...none, target: 'inventory_adjustments', approval: 2 }]);
+    expect(await file()).toEqual([]);
+
+    handler.blocked.set(1, { reason: 'stock_moved_after' });
+    const seen = await see(h);
+    expect(seen.blocked_records?.map((r) => r.label)).toEqual(['Camiseta · XL']);
+    expect(seen.so_far).toEqual([{ ...none, target: 'inventory_adjustments', blocked: 1, approval: 1 }]);
+    expect(await file()).toEqual([['Camiseta · XL', 'El inventario tuvo movimientos después (ventas, traslados o ajustes)']]);
+    // Who may only look has no preview: the last undo already says the same.
+    const looked = () => h.as({ id: OTHER, permissions: [IMPORT_PERMISSIONS.read] }, () => h.service.latest(RUN_UUID));
+    expect((await looked())?.so_far).toEqual(seen.so_far);
+
+    // The other one is approved: it can be undone, so it is not among the ones that stay.
+    handler.blocked.delete(2);
+    expect((await see(h)).so_far).toEqual(seen.so_far);
+    expect(await file()).toHaveLength(1);
+    // Out of time nothing is calculated again: both stay.
+    h.clock.advance(10 * DAY);
+    expect(await file()).toHaveLength(2);
+    expect((await looked())?.so_far).toEqual([{ ...none, target: 'inventory_adjustments', blocked: 2 }]);
+  });
+
+  it('a product kept by its stock says the cause its stock left written, in the list and in the file', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    h.addItem(products, 1, 'products', 100, { group_key: 'p', after: { name: 'Camisa' } });
+    h.addItem(products, 2, 'inventory_adjustments', 600, { group_key: 'p', after: null });
+    h.effect(2, { product_id: 100 });
+    Object.assign(h.store.item(1), {
+      revert_status: 'blocked', revert_reason: 'used_downstream', revert_message: 'imports.revert.blocked.used_downstream',
+      revert_ref: { ref_table: 'import_run_items', ref_id: 2 },
+    });
+    Object.assign(h.store.item(2), {
+      revert_status: 'blocked', revert_reason: 'changed_after_import', revert_message: 'imports.revert.stock.entry_without_entity',
+    });
+    h.handler('inventory_adjustments').blocked.set(2, { reason: 'changed_after_import' });
+    const cause = 'Su asiento no se puede anular desde aquí; revísalo en Contabilidad';
+    expect((await see(h)).blocked_records).toEqual([
+      expect.objectContaining({ label: 'Camisa', revert_reason: 'changed_after_import', message: cause }),
+    ]);
+    for (const file of [() => h.service.blockedFile(RUN_UUID, ALL), () => h.service.latestBlockedFile(RUN_UUID)]) {
+      expect((await sheetOf(await h.admin(file))).slice(1).map((r) => [r[4], r[5]])).toEqual([['Camisa', cause]]);
+    }
+  });
+
+  it('a product stays blocked, not waiting, when the approval of its stock was rejected', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    h.addItem(products, 1, 'products', 100, { group_key: 'p', after: { name: 'Camisa' } });
+    h.addItem(products, 2, 'inventory_adjustments', 600, { group_key: 'p', after: null });
+    h.effect(2, { product_id: 100 });
+    const stock = h.handler('inventory_adjustments');
+    stock.blocked.set(2, { reason: 'approval_required' });
+    stock.revertApprovalState = async () => ({ required: 1, approved: 0, rejected: 1, pending: 0, rejections: [{ item_id: 2, gate_id: 9 }] });
+    const seen = await see(h);
+    expect(seen.records).toEqual([{ ...none, target: 'products', blocked: 1 }]);
+    // Nobody could be named: it is still said that it was rejected.
+    expect(seen.blocked_records).toEqual([expect.objectContaining({ label: 'Camisa', message: 'La aprobación fue rechazada' })]);
+    expect(seen.approval?.rejections).toEqual([{ by: null, reason: null, count: 1 }]);
+  });
+
+  it('two undos from two tabs: the last one speaks, for whoever opens the import, also out of time', async () => {
+    const h = loaded(398, 14);
+    expect(await latest(h)).toBeNull();
+    await h.undo({ scope: 'items', item_ids: [398] });
+    const first = lastRevert(h).public_id;
+    await h.undo(ALL);
+    const second = lastRevert(h);
+    second.scope_detail.stop = 'lock_lost';
+    expect(second.public_id).not.toBe(first);
+    h.clock.advance(10 * DAY);
+    const view = await h.as({ permissions: [IMPORT_PERMISSIONS.use] }, () => h.service.latest(RUN_UUID));
+    expect(view).toMatchObject({ public_id: second.public_id, stop: 'lock_lost' });
+    expect(view?.so_far).toEqual([{ ...none, target: 'products', reverted: 384, blocked: 14 }]);
+  });
+
+  it('the compensating adjustments and reversal entries, only for who can open them', async () => {
+    const h = loaded(1, 0);
+    await h.undo(ALL);
+    h.store.written = [
+      { kind: 'adjustment', total: 7, first: [{ id: 91, number: null }] },
+      { kind: 'entry', total: 1, first: [{ id: 55, number: 'AC-55' }] },
+    ];
+    const seen = async (...permissions: string[]) =>
+      (await h.as({ permissions: [IMPORT_PERMISSIONS.use, ...permissions] }, () => h.service.latest(RUN_UUID)))?.documents;
+    expect(await seen()).toEqual([]);
+    expect(await seen('store:inventory:adjustments:read')).toEqual([h.store.written[0]]);
+    expect(await seen('store:accounting:journal_entries:read')).toEqual([h.store.written[1]]);
+    expect((await latest(h))?.documents).toEqual(h.store.written);
+  });
+
+  it('an added size is named with its product and says what happened to it', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('products'), 1, 'product_variants', 301, { after: { name: null, sku: 'T-XL', attributes: { Talla: 'XL' } } });
+    h.ref(1, 'products', 300);
+    h.store.catalog.products = { 300: 'Camiseta' };
+    h.handler('products').blocked.set(1, { reason: 'used_downstream' });
+    const line = async () => (await see(h)).blocked_records?.[0];
+    expect(await line()).toMatchObject({ label: 'Camiseta · XL' });
+    expect(await line()).not.toHaveProperty('message');
+
+    Object.assign(h.store.item(1), {
+      revert_status: 'blocked', revert_reason: 'used_downstream', revert_message: 'imports.revert.products.variant_zeroed',
+    });
+    expect(await line()).toMatchObject({
+      label: 'Camiseta · XL', message: 'XL quedó en 0; elimínala desde el producto si ya no la necesitas',
+    });
+    // Seven days later the row is purged: the names come from the store.
+    h.store.item(1).after = null;
+    h.store.catalog.sizes = { 301: 'XL' };
+    expect(await line()).toMatchObject({ label: 'Camiseta · XL', message: expect.stringMatching(/^XL quedó en 0/) });
+    // Without the permission of the module, neither name.
+    const { preview } = await h.as({ permissions: [IMPORT_PERMISSIONS.revert] }, () => h.service.preview(RUN_UUID, ALL));
+    expect(preview.blocked_records?.[0]).toMatchObject({ label: 'Productos #301', message: expect.stringMatching(/^Quedó en 0/) });
+    // Now it stays for another reason: the old text says nothing of it.
+    h.handler('products').blocked.set(1, { reason: 'changed_after_import' });
+    expect(await line()).not.toHaveProperty('message');
+  });
+
+  it('the file and the screen use the same words', () => {
+    const read = (path: string) => readFileSync(join(__dirname, path), 'utf8');
+    const screen = read('../../../../../../frontend/src/app/private/modules/store/settings/imports/constants/copy/revert.ts');
+    for (const [reason, text] of Object.entries(IMPORT_REVERT_REASONS)) expect(screen).toContain(`${reason}: '${text}'`);
+    const adapters = read('../adapters/purchases/purchase-orders.import-target.ts') + read('../adapters/expenses/expenses.import-target.ts');
+    const texts = [...adapters.matchAll(/'(imports\.revert\.(?:purchase_orders|expenses)\.\w+)': '([^']+)'/g)].filter(([, key]) => !key.endsWith('.cancelled'));
+    expect(texts).toHaveLength(6);
+    for (const [, key, text] of texts) expect(importRevertMessageText(key, null)).toBe(text);
+  });
+
+  it('every key an adapter stores has its text, or says nothing its reason does not', () => {
+    const files = (dir: string): string[] =>
+      readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+        entry.isDirectory() ? files(join(dir, entry.name)) : /(?<!\.spec)\.ts$/.test(entry.name) ? [join(dir, entry.name)] : [],
+      );
+    const keys = new Set(
+      files(join(__dirname, '../adapters')).flatMap((file) =>
+        [...readFileSync(file, 'utf8').matchAll(/'(imports\.revert\.[a-z_.]+)'/g)].map(([, key]) => key),
+      ),
+    );
+    const said = [...keys].filter((key) => importRevertMessageText(key, 'XL') === undefined && !key.startsWith('imports.revert.blocked.'));
+    expect(said.sort()).toEqual([
+      // Undone or failed: they are never in the list of what stays.
+      'imports.revert.bank_statement.removed',
+      'imports.revert.crm_segment_members.removed',
+      'imports.revert.employees.restored',
+      'imports.revert.employees.reverted',
+      'imports.revert.expenses.cancelled',
+      'imports.revert.failed',
+      'imports.revert.price_tier_overrides.removed',
+      'imports.revert.price_tier_overrides.restored',
+      'imports.revert.product_images_zip.removed',
+      'imports.revert.products.archived',
+      'imports.revert.products.reference_archived',
+      'imports.revert.products.restored',
+      'imports.revert.products.variant_deleted',
+      'imports.revert.products.variant_with_parent',
+      'imports.revert.purchase_orders.cancelled',
+      'imports.revert.rooms.deactivated',
+      'imports.revert.serial_numbers.removed',
+      'imports.revert.stock.no_entry',
+      'imports.revert.stock.skipped_entry_resolved',
+      // They stay, and the key is the reason with another name.
+      'imports.revert.products.changed_after_import',
+      'imports.revert.products.used_downstream',
+      'imports.revert.products.variant_used',
+      'imports.revert.stock.entry_pending',
+      'imports.revert.stock.request_approval',
+    ].sort());
+    expect(importRevertMessageText('imports.revert.stock.entry_without_entity', null)).toContain('Contabilidad');
+  });
+
+  it('a preview of a large load is read in pages of 500; the undo keeps its own of 100 (u5-22)', async () => {
+    const h = loaded(1_200, 2);
+    const read = jest.spyOn(h.handler('products'), 'laterActivity');
+    const sizes = () => read.mock.calls.map(([items]) => items.length);
+    expect((await see(h)).to_revert).toBe(1_198);
+    expect(sizes()).toEqual([500, 500, 200]);
+    read.mockClear();
+    await h.undo({ scope: 'all' });
+    expect(Math.max(...sizes())).toBe(100);
+  });
+
+  it('the pages of one preview share what is the same for all of them; another preview and the undo read it again (u5-22)', async () => {
+    const h = loaded(1_200, 2);
+    const read = jest.spyOn(h.handler('products'), 'laterActivity');
+    const shared = () => read.mock.calls.map(([, ctx]) => (ctx as ImportRevertProbeCtx).shared);
+    await see(h);
+    const [first, ...others] = shared();
+    expect(first).toBeDefined();
+    expect(others.map((s) => s === first)).toEqual([true, true]);
+    read.mockClear();
+    await see(h);
+    expect(shared().every((s) => s !== undefined && s !== first)).toBe(true);
+    read.mockClear();
+    await h.undo({ scope: 'all' });
+    expect(new Set(shared())).toEqual(new Set([undefined]));
+  });
+
+  it('a preview after an undo reads the records of the import once, not once more to tell how it was left (u5-22)', async () => {
+    const h = loaded(30, 4);
+    await h.undo({ scope: 'items', item_ids: [1, 2, 10, 11] });
+    const all = jest.spyOn(h.store, 'allItems');
+    const effects = jest.spyOn(h.store, 'effects');
+    const seen = await see(h);
+    expect(seen.so_far).toEqual((await latest(h))?.so_far);
+    expect(all.mock.calls[0][2]).toEqual({ settled: true });
+    expect(effects.mock.calls.slice(0, 2).map(([, , ids]) => ids.length)).toEqual([28, 2]);
+  });
+
+  it('one preview says what can be tried again: no need to ask three times', async () => {
+    const h = loaded(6, 2);
+    h.handler('products').errors.set(3, [new Error('boom')]);
+    expect(await see(h)).not.toHaveProperty('retryable');
+    await h.undo({ scope: 'items', item_ids: [1, 2, 3] });
+    expect((await see(h)).retryable).toEqual({ blocked: 0, failed: 1 });
+    h.handler('products').blocked.delete(1);
+    const seen = await see(h);
+    expect([seen.to_revert, seen.retryable]).toEqual([5, { blocked: 1, failed: 1 }]);
+    // The same figures each retry gives on its own.
+    expect((await see(h, { scope: 'all', retry: 'blocked' })).to_revert).toBe(1);
+    expect((await see(h, { scope: 'all', retry: 'failed' })).to_revert).toBe(1);
   });
 });
 
@@ -2010,7 +2419,7 @@ describe('phase without undo (§18.5)', () => {
     const routes = Object.getOwnPropertyNames(ImportRevertsController.prototype).filter(
       (name) => name !== 'constructor' && Reflect.hasMetadata('path', routesOf[name]),
     );
-    expect(routes.sort()).toEqual(['preview', 'requestApproval', 'start', 'status']);
+    expect(routes.sort()).toEqual(['blocked', 'latest', 'latestBlocked', 'preview', 'requestApproval', 'start', 'status']);
     const before = h.store.snapshot();
     scopeOfPhase.undo = false;
     for (const route of routes) {

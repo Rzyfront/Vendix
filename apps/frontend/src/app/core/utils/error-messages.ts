@@ -2028,6 +2028,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'La orden de compra tiene un documento soporte asociado y no se puede eliminar; cancélala si ya no la necesitas.',
   API_V1_XML_NOT_AVAILABLE:
     'Este documento todavía no tiene XML: aún no se ha enviado a la DIAN.',
+  DIAN_TEST_SET_011:
+    'Vendix todavía no puede enviar el set de pruebas de este tipo de documento. No se envió nada a la DIAN ni se gastó numeración.',
+  DIAN_TEST_SET_012:
+    'El set de pruebas solo usa numeración de pruebas del mismo tipo de documento. No se envió nada a la DIAN ni se gastó numeración; elige la numeración de pruebas que muestra el portal de la DIAN.',
   DIAN_TEST_SET_009:
     'El NIT del emisor para el set de pruebas es distinto al NIT de la configuración DIAN. No se reservó numeración ni se llamó a la DIAN; corrige el NIT e inténtalo de nuevo.',
   DISPATCH_NOTE_VOID_RETURN_CREDITED:

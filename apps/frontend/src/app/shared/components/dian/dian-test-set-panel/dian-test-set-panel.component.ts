@@ -32,7 +32,15 @@ import { PendingItem, readPendingFromDetails } from '../../../../core/models/fis
 import { FiscalPendingService } from '../../../../core/services/fiscal-pending.service';
 
 import { FiscalPendingListComponent } from '../../fiscal-pending-list/fiscal-pending-list.component';
-import { requirementsFor } from '../fiscal-document-requirements';
+import {
+  requirementsFor,
+  type DianConfigurationType,
+} from '../fiscal-document-requirements';
+import {
+  testSetBlockedReason,
+  testSetNumberingMissingMessage,
+  testSetNumberings,
+} from '../dian-test-set-rules';
 import {
   DIAN_ENABLEMENT_STATUS_LABELS,
   type FiscalReadinessResolution,
@@ -130,6 +138,17 @@ export const NO_DIAN_CONFIG_ITEM: PendingItem = {
           }
         </div>
 
+        @if (canRun() && !closedByDian() && blockedReason(); as reason) {
+          <p
+            class="text-xs text-[var(--color-text-secondary)] flex items-start gap-1.5"
+            role="status"
+            data-testid="dian-test-set-blocked"
+          >
+            <app-icon name="lock" [size]="14" class="shrink-0 mt-0.5"></app-icon>
+            <span>{{ reason }}</span>
+          </p>
+        }
+
         @if (!configId()) {
           <p class="text-xs text-[var(--color-text-secondary)]">
             Este eje todavía no tiene configuración DIAN. El set de pruebas se
@@ -141,7 +160,7 @@ export const NO_DIAN_CONFIG_ITEM: PendingItem = {
               <app-button
                 size="sm"
                 variant="primary"
-                [disabled]="busy()"
+                [disabled]="!canSubmitRun()"
                 (clicked)="askRunConfirmation()"
               >
                 <app-icon slot="icon" name="play" [size]="14"></app-icon>
@@ -177,13 +196,22 @@ export const NO_DIAN_CONFIG_ITEM: PendingItem = {
           <!-- Envío -->
           @if (canRun() && !closedByDian()) {
             <div class="flex flex-col gap-3">
-              <app-selector
-                label="Resolución contra la que se numera el set"
-                placeholder="Elige la resolución"
-                helpText="Los consecutivos que consuma este envío salen de esta resolución y no se recuperan."
-                [options]="resolutionOptions()"
-                [formControl]="resolutionControl"
-              ></app-selector>
+              @if (resolutionOptions().length) {
+                <app-selector
+                  label="Resolución contra la que se numera el set"
+                  placeholder="Elige la resolución"
+                  helpText="Los consecutivos que consuma este envío salen de esta resolución y no se recuperan."
+                  [options]="resolutionOptions()"
+                  [formControl]="resolutionControl"
+                ></app-selector>
+              } @else if (!blockedReason()) {
+                <p
+                  class="text-xs text-[var(--color-text-secondary)]"
+                  data-testid="dian-test-set-no-numbering"
+                >
+                  {{ missingNumberingMessage() }}
+                </p>
+              }
 
               <div class="flex flex-wrap items-center gap-2">
                 <app-button
@@ -360,10 +388,13 @@ export class DianTestSetPanelComponent {
   /** Configuración sobre la que opera. `null` deshabilita todo el panel. */
   readonly configId = input.required<number | null>();
 
+  /** Tipo de la configuración: decide si hay set y qué numeración sirve. */
+  readonly configurationType = input.required<DianConfigurationType>();
+
   /** Estado de habilitación del eje, para no ofrecer un envío que la DIAN ya cerró. */
   readonly enablementStatus = input<string | null>(null);
 
-  /** Resoluciones del eje. El envío numera contra la que se elija. */
+  /** Resoluciones del eje. Solo se ofrecen las de pruebas de su documento. */
   readonly resolutions = input<FiscalReadinessResolution[]>([]);
 
   /**
@@ -442,8 +473,21 @@ export class DianTestSetPanelComponent {
     () => this.freshResult() ?? this.lastResult(),
   );
 
+  /** Por qué este tipo todavía no tiene set en Vendix; `null` si lo tiene. */
+  readonly blockedReason = computed(() =>
+    testSetBlockedReason(this.configurationType()),
+  );
+
+  readonly missingNumberingMessage = computed(() =>
+    testSetNumberingMissingMessage(this.configurationType()),
+  );
+
+  private readonly testNumberings = computed(() =>
+    testSetNumberings(this.configurationType(), this.resolutions()),
+  );
+
   readonly resolutionOptions = computed<SelectorOption[]>(() =>
-    this.resolutions().map((resolution) => ({
+    this.testNumberings().map((resolution) => ({
       value: resolution.id,
       label: `${resolution.prefix ?? ''}${resolution.range_from}–${resolution.range_to} · ${requirementsFor(resolution.document_type).label}`,
       description: `Va por ${resolution.current_number} · vigente hasta ${formatDateOnlyUTC(resolution.valid_to)}${resolution.is_active ? '' : ' · INACTIVA'}`,
@@ -456,7 +500,11 @@ export class DianTestSetPanelComponent {
    * si faltan, el backend responde la lista sin llamar a la DIAN y se muestra.
    */
   readonly canSubmitRun = computed(
-    () => this.canRun() && !this.closedByDian() && !this.busy(),
+    () =>
+      this.canRun() &&
+      !this.closedByDian() &&
+      !this.busy() &&
+      !this.blockedReason(),
   );
 
   /** Pendientes que devolvió el backend al intentar correr el set. */
@@ -502,7 +550,10 @@ export class DianTestSetPanelComponent {
     const raw = this.resolutionValue();
     if (raw === null || raw === undefined || raw === '') return null;
     const parsed = Number(raw);
-    return Number.isFinite(parsed) ? parsed : null;
+    // La elección puede quedar vieja: cambió el eje o la lista de numeraciones.
+    return this.testNumberings().some((row) => row.id === parsed)
+      ? parsed
+      : null;
   });
 
   askRunConfirmation(): void {
@@ -564,7 +615,11 @@ export class DianTestSetPanelComponent {
       return;
     }
     if (resolutionId === null) {
-      this.errorText.set('Elige la resolución contra la que se numera el set.');
+      this.errorText.set(
+        this.resolutionOptions().length
+          ? 'Elige la resolución contra la que se numera el set.'
+          : this.missingNumberingMessage(),
+      );
       return;
     }
 

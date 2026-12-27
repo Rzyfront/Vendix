@@ -109,6 +109,19 @@ export function isHabilitationNumbering(
   // sólo la roza no es la numeración de habilitación sino una anomalía, y
   // tratarla como prueba escondería el problema real detrás de una etiqueta que
   // parece explicarlo.
+  return isWithinHabilitationRange(candidate);
+}
+
+/**
+ * `true` cuando TODO el rango cae en la ventana de pruebas de la DIAN.
+ *
+ * Más estricto que `isHabilitationNumbering`: no le basta el número de
+ * resolución. Es el criterio para GASTAR consecutivos (set de pruebas), donde el
+ * sesgo se invierte: ante un dato incompleto hay que negarse.
+ */
+export function isWithinHabilitationRange(
+  candidate: Pick<HabilitationNumberingCandidate, 'range_from' | 'range_to'>,
+): boolean {
   return (
     isWithinHabilitationWindow(candidate.range_from) &&
     isWithinHabilitationWindow(candidate.range_to)

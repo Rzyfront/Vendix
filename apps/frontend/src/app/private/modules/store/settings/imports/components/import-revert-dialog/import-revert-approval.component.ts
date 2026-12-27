@@ -32,14 +32,19 @@ import { importRevertErrorText, importRevertTally } from './import-revert-model'
       <div class="flex items-start gap-2 text-sm text-text-primary" data-testid="approval">
         <app-icon name="shield-alert" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
         <div class="flex min-w-0 flex-col items-start gap-1.5">
-          <p>{{ copy.approvalNeeded(state.required) }}</p>
+          @if (needed() > 0) {
+            <p>{{ copy.approvalNeeded(needed()) }}</p>
+          }
           @if (holds(); as text) {
             <p class="text-text-secondary" data-testid="approval-holds">{{ text }}</p>
           }
           @if (state.pending > 0) {
             <p class="text-text-secondary">{{ copy.approvalWaiting(state.approved, state.requested) }}</p>
           }
-          @if (state.rejected > 0) {
+          @for (rejection of state.rejections ?? []; track $index) {
+            <p class="break-words" data-testid="approval-rejected">{{ copy.approvalRejectedBy(rejection) }}</p>
+          }
+          @if (state.rejected > 0 && !state.rejections) {
             <p class="text-text-secondary">{{ copy.approvalRejected(state.rejected) }}</p>
           }
           @if (unasked()) {
@@ -77,6 +82,12 @@ export class ImportRevertApprovalComponent {
   readonly sending = signal(false);
   readonly error = signal('');
   readonly approval = computed(() => this.preview().approval ?? null);
+  /** The rejected ones no longer wait: they have their own line. */
+  readonly needed = computed(() => {
+    const state = this.approval();
+    if (!state) return 0;
+    return state.required - (state.rejections ?? []).reduce((sum, { count }) => sum + count, 0);
+  });
   readonly unasked = computed(() => {
     const state = this.approval();
     if (!state) return false;

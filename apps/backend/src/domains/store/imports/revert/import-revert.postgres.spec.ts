@@ -1,10 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 jest.mock('bullmq', () => jest.requireActual('../apply/import-apply.fakes-spec').bullmqDouble());
 
+import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { TestingModule } from '@nestjs/testing';
 import type { Prisma } from '@prisma/client';
+import { Workbook } from 'exceljs';
 import { RequestContextService } from '@common/context/request-context.service';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -32,7 +34,7 @@ import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from './import-revert-interrupted';
 import { ImportRevertRunner } from './import-revert.runner';
-import { PosteriorActivityProbe } from './posterior-activity.probe';
+import { PosteriorActivityProbe, PosteriorProbeShared } from './posterior-activity.probe';
 import {
   ImportRevertEngine,
   ImportRevertQueuePort,
@@ -304,6 +306,14 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     });
     await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } });
   }
+  /** Name and reason of each row of the file of what stays. */
+  const reasonsInFile = async (who: SpecStore, job: ImportApplyJobData): Promise<[string, string][]> => {
+    const book = new Workbook();
+    await book.xlsx.load((await inStore(who, () => service.latestBlockedFile(job.public_id))).buffer as never);
+    const out: [string, string][] = [];
+    book.worksheets[0].eachRow((row, n) => void (n > 1 && out.push([row.getCell(5).text, row.getCell(6).text])));
+    return out;
+  };
   const failure = async (promise: Promise<unknown>): Promise<any> =>
     promise.then(
       () => {
@@ -588,6 +598,28 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       Object.fromEntries((await itemsOf(job)).filter((i) => i.revert_status !== 'reverted').map((i) => [i.entity, i.revert_reason]));
     expect(await reasons()).toMatchObject({ products: 'changed_after_import', categories: 'used_downstream', brands: 'used_downstream' });
 
+    // What «Listo» offers is what each retry answers, also with its category and brand held by a product that failed (u5-22).
+    const offered = async (): Promise<unknown> => {
+      const each: Record<string, number> = {};
+      for (const retry of ['blocked', 'failed'] as const) {
+        each[retry] = (await preview(a, job, { scope: 'all', retry })).preview.to_revert;
+      }
+      expect((await preview(a, job)).preview.retryable).toEqual(each);
+      return each;
+    };
+    const kept: any[] = await db().import_run_items.findMany({ where: { run_id: job.run_id, revert_status: 'blocked' }, select: { id: true, entity: true } });
+    const mark = (ids: unknown[], revert_status: 'blocked' | 'failed') =>
+      db().import_run_items.updateMany({ where: { id: { in: ids } }, data: { revert_status } });
+    expect(await offered()).toEqual({ blocked: 0, failed: 0 });
+    const held = kept.filter((i) => i.entity === 'products').map((i) => i.id);
+    await mark(held, 'failed');
+    await offered();
+    await mark(held, 'blocked');
+    const loose = kept.filter((i) => i.entity === 'categories' || i.entity === 'brands').map((i) => i.id);
+    await mark(loose, 'failed');
+    await offered();
+    await mark(loose, 'blocked');
+
     await db().products.updateMany({ where, data: { name: rows[0].name as string } });
     const before = await itemsOf(job);
     const seen = await preview(a, job, { scope: 'all', retry: 'blocked' });
@@ -646,6 +678,28 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await read([1])).toEqual([...chain, [Number(items[1].id), 2_000_000_000]]);
     expect(await read()).toEqual(await read([1]));
     expect(await read([])).toEqual([]);
+    // A preview already has the effects of what is left: it answers the same as the database, also of what was undone.
+    const sameAsRead = async () => {
+      const run = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+      const data = await inStore(who, () => engine.planData(db(), run));
+      const live = [...data.live, ...data.unavailable];
+      const shared = new PosteriorProbeShared();
+      shared.know(live.map((i) => i.id), data.effects);
+      const [known, fresh] = await Promise.all([shared, undefined].map((s) => PosteriorActivityProbe.open(live, { tx: db(), now: new Date(), shared: s })));
+      let costs = 0;
+      for (const list of [live, ...live.map((i) => [i])]) {
+        expect(await known!.loadEffects(list)).toEqual(await fresh!.loadEffects(list));
+        const expected = await fresh!.loadCostEffects(list);
+        expect(await known!.loadCostEffects(list)).toEqual(expected);
+        costs += expected.length;
+      }
+      return costs;
+    };
+    expect(await sameAsRead()).toBeGreaterThan(0);
+    // One already undone: its costs are not among the live ones, and still count for the other.
+    await db().import_run_items.update({ where: { id: items[0].id }, data: { revert_status: 'reverted' } });
+    expect(await sameAsRead()).toBeGreaterThan(0);
+    await db().import_run_items.update({ where: { id: items[0].id }, data: { revert_status: 'pending' } });
     expect((await preview(who, job, chosen)).preview).toMatchObject({
       to_revert: 2, blocked_total: 0, dragged: [{ target: 'inventory_adjustments', count: 1 }],
     });
@@ -691,6 +745,12 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       expect(await db().product_variants.count({ where: { id: size.id } })).toBe(1);
       expect(await db().products.findUnique({ where: { id: old.id } })).toMatchObject({ state: 'active' });
       expect(await sizeItem()).toMatchObject(ZEROED);
+      const zeroed = { label: `${old.name} · XL`, message: 'XL quedó en 0; elimínala desde el producto si ya no la necesitas' };
+      expect((await preview(who, job)).preview.blocked_records).toEqual([expect.objectContaining(zeroed)]);
+      // The compensating adjustment, which its screen opens.
+      const view = await inStore(who, () => service.latest(job.public_id));
+      const out = await db().inventory_adjustments.findFirstOrThrow({ where: { product_variant_id: size.id }, orderBy: { id: 'desc' } });
+      expect(view?.documents).toContainEqual({ kind: 'adjustment', total: 1, first: [{ id: out.id, number: null }] });
       // Trying again neither moves stock nor loses the text.
       await undo(who, job, { scope: 'all', retry: 'blocked' });
       expect(await stock()).toBe(0);
@@ -752,6 +812,173 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await db().inventory_adjustments.count({ where: { product_id: product.id } })).toBe(2);
     expect((await gates()).map((g: any) => [g.status, g.consumed_at !== null])).toEqual([['approved', true]]);
     expect((await failure(undo(who, job))).getStatus()).toBe(409);
+  });
+
+  it('a rejected approval: who, why and the name of the product, for whoever looks; it does not wait any more (u5-22)', async () => {
+    const who = await createStore('K');
+    const tag = uid();
+    const product = await db().products.create({
+      data: { store_id: who.store_id, name: `Gorra ${tag}`, slug: `gorra-${tag}`, sku: `K-${tag}`, base_price: 100, cost_price: 5, state: 'active', track_inventory: true },
+    });
+    const { id: location_id } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: who.store_id, is_default: true } });
+    await db().stock_levels.create({ data: { product_id: product.id, location_id, quantity_on_hand: 0, quantity_available: 0 } });
+    const job = await createRun(who, 'inventory_adjustments', [{ sku: `K-${tag}`, quantity: 10 }], 'stock_count');
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    await govern(who, tag);
+    await inStore(who, () => service.requestApproval(job.public_id));
+    await undo(who, job);
+    const latest = (as: SpecStore = who) => inStore(as, () => service.latest(job.public_id));
+    expect((await latest())?.so_far).toEqual([expect.objectContaining({ approval: 1, blocked: 0 })]);
+
+    // Somebody of the store says no.
+    const gate = await db().workflow_approval_gates.findFirstOrThrow({ where: { store_id: who.store_id } });
+    const version = await db().workflow_versions.findFirstOrThrow({ where: { store_id: who.store_id } });
+    const boss = await db().users.create({
+      data: { organization_id: who.organization_id, username: `marta-${tag}`, email: `marta-${tag}@harness.test`.toLowerCase(), first_name: 'Marta', last_name: 'Ruiz', password: 'not-a-real-hash' },
+    });
+    const tenant = { store_id: who.store_id, organization_id: who.organization_id };
+    const instance = await db().workflow_instances.create({
+      data: { ...tenant, definition_id: gate.definition_id, version_id: version.id, reference: `F-${tag}`.slice(0, 30), title: 'Ajuste', status: 'completed', current_stage_key: 'fin', stage_entered_at: new Date(), started_by_type: 'system' },
+    });
+    const event = (seq: number, type: string, actor: object, payload: object) =>
+      db().workflow_instance_events.create({ data: { store_id: who.store_id, instance_id: instance.id, seq, type, ...actor, payload } });
+    await event(1, 'task_completed', { actor_type: 'user', actor_id: who.user_id }, { outcome: 'approve', comment: 'Por mí, sí' });
+    await event(2, 'task_completed', { actor_type: 'user', actor_id: boss.id }, { outcome: 'reject', comment: 'El conteo ya se cerró' });
+    await event(3, 'stage_entered', { actor_type: 'system' }, {});
+    await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { status: 'rejected', reason: 'El conteo ya se cerró', instance_id: instance.id } });
+
+    const seen = (await preview(who, job)).preview;
+    expect(seen.approval).toMatchObject({ required: 1, rejected: 1, rejections: [{ by: 'Marta Ruiz', reason: 'El conteo ya se cerró', count: 1 }] });
+    expect(seen.blocked_records).toEqual([
+      expect.objectContaining({ label: `Gorra ${tag}`, message: 'Rechazada por Marta Ruiz: El conteo ya se cerró' }),
+    ]);
+    expect(seen.records).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
+    // Another person of the store did not ask for it, sees the same, and could still ask on their own.
+    const colleague = { ...who, user_id: boss.id };
+    expect((await latest(colleague))?.so_far).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
+    const theirs = (await preview(colleague, job)).preview;
+    expect(theirs.blocked_records).toEqual(seen.blocked_records);
+    expect(theirs.records).toEqual(seen.records);
+    expect(theirs.approval).toEqual({
+      required: 1, requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 1, rejections: seen.approval?.rejections,
+    });
+    // Closed by an automatic step after somebody said yes: that person is not who rejected it, nor is their comment the reason.
+    const said = async (...answers: object[]) => {
+      await db().workflow_instance_events.deleteMany({ where: { instance_id: instance.id } });
+      for (const [k, payload] of answers.entries()) await event(k + 1, 'task_completed', { actor_type: 'user', actor_id: boss.id }, payload);
+      await event(answers.length + 1, 'transitioned', { actor_type: 'system' }, { outcome: 'rejected' });
+      return (await preview(who, job)).preview.approval?.rejections;
+    };
+    await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { reason: null } });
+    expect(await said({ outcome: 'approve', comment: 'Por mí, sí' })).toEqual([{ by: null, reason: null, count: 1 }]);
+    expect(await said({ outcome: 'reject', comment: 'No' }, { outcome: 'submit' })).toEqual([{ by: null, reason: null, count: 1 }]);
+    expect(await said({ outcome: 'approve' }, { outcome: 'reject', comment: 'El conteo ya se cerró' })).toEqual([
+      { by: 'Marta Ruiz', reason: 'El conteo ya se cerró', count: 1 },
+    ]);
+    await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { reason: 'El conteo ya se cerró' } });
+
+    // Sold since, with the window still open: it does not go back to waiting, for either of them.
+    await db().stock_levels.updateMany({ where: { product_id: product.id }, data: { quantity_on_hand: 4 } });
+    const rejected = [[`Gorra ${tag}`, 'Rechazada por Marta Ruiz: El conteo ya se cerró']];
+    for (const as of [who, colleague]) {
+      expect((await latest(as))?.so_far).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
+      expect(await reasonsInFile(as, job)).toEqual(rejected);
+    }
+    // Eight days later the file still says who and why.
+    await db().import_runs.update({ where: { id: job.run_id }, data: { undo_until: new Date(Date.now() - HOUR) } });
+    expect(await reasonsInFile(who, job)).toEqual(rejected);
+    expect((await latest())?.so_far).toEqual([expect.objectContaining({ approval: 0, blocked: 1 })]);
+    expect((await failure(latest(b))).getStatus()).toBe(404);
+  });
+
+  it('one person undoes and another asks for the approval: the rejection is found, and a new request reopens the wait', async () => {
+    const who = await createStore('L');
+    const tag = uid();
+    const rows = products(tag);
+    const job = await createRun(who, 'products', rows);
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    await govern(who, tag);
+    await undo(who, job);
+    const other = await db().users.create({
+      data: { organization_id: who.organization_id, username: `luis-${tag}`, email: `luis-${tag}@harness.test`.toLowerCase(), first_name: 'Luis', last_name: 'Mora', password: 'not-a-real-hash' },
+    });
+    const colleague = { ...who, user_id: other.id };
+    await inStore(colleague, () => service.requestApproval(job.public_id));
+    const gates = await db().workflow_approval_gates.findMany({ where: { store_id: who.store_id }, orderBy: { id: 'asc' } });
+    // Two products and a size; one of the three is rejected.
+    expect(gates).toHaveLength(3);
+    const states = async () => (await inStore(who, () => service.latest(job.public_id)))?.so_far?.find((r) => r.target === 'products');
+    expect(await states()).toMatchObject({ approval: 3, blocked: 0 });
+    await db().workflow_approval_gates.update({ where: { id: gates[0].id }, data: { status: 'rejected', reason: 'No se toca' } });
+    expect(await states()).toMatchObject({ approval: 2, blocked: 1 });
+    expect((await reasonsInFile(who, job)).filter(([, reason]) => reason === 'La aprobación fue rechazada: No se toca')).toHaveLength(1);
+    expect((await preview(who, job)).preview.records).toEqual(expect.arrayContaining([expect.objectContaining({ target: 'products', approval: 2, blocked: 1 })]));
+
+    // The one who undid asks too: theirs is open, so it waits again.
+    await inStore(who, () => service.requestApproval(job.public_id));
+    expect(await states()).toMatchObject({ approval: 3, blocked: 0 });
+  });
+
+  it('a preview, «Listo» and the approvals of a large import are read together: as many reads for 30 products as for 3 (u5-22)', async () => {
+    const who = await createStore('N');
+    realCosting();
+    const many = (n: number): Data[] => {
+      const tag = uid();
+      return Array.from({ length: n }, (_, k) => ({ name: `Taza ${tag} ${k}`, sku: `T-${tag}-${k}`, base_price: 100, cost_price: 40, stock_quantity: 5 }));
+    };
+    const jobs: ImportApplyJobData[] = [];
+    for (const n of [3, 30]) {
+      jobs.push(await createRun(who, 'products', many(n)));
+      expect(await load(who, jobs[jobs.length - 1])).toBe('completed');
+    }
+    await govern(who, uid());
+    /** Reads of `fn` over the unscoped client. */
+    const readsOf = async (fn: (client: any) => Promise<unknown>): Promise<number> => {
+      let reads = 0;
+      const counted = (target: any): any =>
+        new Proxy(target, {
+          get: (from, key) => {
+            const value = from[key];
+            if (typeof value === 'function') {
+              return (...args: unknown[]) => {
+                reads += 1;
+                return value.apply(from, args);
+              };
+            }
+            return value && typeof value === 'object' && typeof key === 'string' && !/^[$_]/.test(key) ? counted(value) : value;
+          },
+        });
+      await fn(counted(db()));
+      return reads;
+    };
+    const seen: number[] = [];
+    const listo: number[] = [];
+    const asked: number[] = [];
+    for (const job of jobs) {
+      const whole = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+      seen.push(await inStore(who, () => readsOf(async (client) => {
+        const data = await engine.planData(client, whole);
+        const { scope } = engine.plan(data, { scope: 'all' });
+        const base = { revert_public_id: randomUUID(), now: new Date(), kept_item_ids: [], shared: new PosteriorProbeShared() };
+        await engine.probe(whole, scope, base, true, client);
+      })));
+      await undo(who, job);
+      await inStore(who, () => service.requestApproval(job.public_id));
+      const ids = (await db().import_run_items.findMany({ where: { run_id: job.run_id, entity: 'inventory_adjustments' }, select: { id: true } })).map((i: any) => Number(i.id));
+      const gate = await db().workflow_approval_gates.findFirstOrThrow({ where: { store_id: who.store_id, status: 'pending' }, orderBy: { id: 'desc' } });
+      await db().workflow_approval_gates.update({ where: { id: gate.id }, data: { status: 'rejected', reason: 'No' } });
+      const run = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+      const items = ids.map((id: number) => ({ id, target: 'inventory_adjustments' as const }));
+      listo.push(await inStore(who, () => readsOf((client) => engine.outcome(client, run))));
+      asked.push(await inStore(who, () => readsOf(async (client) => {
+        expect((await engine.approvals(client, run, items)).counts).toMatchObject({ requested: ids.length, rejected: 1 });
+      })));
+    }
+    expect(seen[1]).toBe(seen[0]);
+    expect(listo[1]).toBe(listo[0]);
+    expect(asked[1]).toBe(asked[0]);
   });
 
   it('two adjustments of one product and warehouse: one round of approvals is enough to undo both', async () => {
@@ -1060,6 +1287,42 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
         expect((await states())[0]).toBe('blocked:used_downstream');
         await store.reopenItems(h.tx, row, ids, current);
         expect(await states()).toEqual(['pending:-', 'blocked:used_downstream', 'reverted:-']);
+      });
+    });
+
+    it('names, documents and rejections never leave the store of the run (u5-22)', async () => {
+      await withTwoStores(async (h) => {
+        const own = await h.createRun(h.a);
+        const run = await rowOf(h, own);
+        const row: Record<string, { product: number; size: number; adjustment: number; entry: number }> = {};
+        for (const [key, s] of [['a', h.a], ['b', h.b]] as const) {
+          const { store_id, organization_id } = s;
+          const tag = `u522-${key}-${uid()}`;
+          const product = (await h.insert('products', { store_id, name: `Camiseta ${key}`, slug: tag, base_price: 1 })) as number;
+          const size = (await h.insert('product_variants', { product_id: product, sku: tag, attributes: { Talla: 'XL' } })) as number;
+          const location = await h.insert('inventory_locations', { organization_id, store_id, name: tag, code: tag.slice(0, 20), type: 'store' });
+          const adjustment = (await h.insert('inventory_adjustments', {
+            organization_id, product_id: product, location_id: location, adjustment_type: 'count_variance',
+            quantity_before: 1, quantity_after: 0, quantity_change: -1,
+          })) as number;
+          const period = await h.insert('fiscal_periods', { organization_id, name: tag, start_date: new Date(), end_date: new Date() });
+          const entry = (await h.insert('accounting_entries', { organization_id, store_id, fiscal_period_id: period, entry_number: tag.slice(0, 50) })) as number;
+          row[key] = { product, size, adjustment, entry };
+          const at = await item(h, own, { entity: 'inventory_adjustments', entity_id: adjustment, revert_status: 'reverted' });
+          const effect = { store_id: own.store_id, organization_id: own.organization_id, run_id: own.id, item_id: at, ref_id: 1 };
+          await h.insert('import_run_effects', { ...effect, kind: 'inventory_adjustment', ref_table: 'inventory_adjustments', compensated_by_ref_id: adjustment });
+          await h.insert('import_run_effects', { ...effect, kind: 'accounting_entry', ref_table: 'accounting_entries', compensated_by_ref_id: entry });
+        }
+        const names = await store.names(h.tx, run, [row.a.product, row.b.product], [row.a.size, row.b.size]);
+        expect([[...names.products], [...names.sizes]]).toEqual([[[row.a.product, 'Camiseta a']], [[row.a.size, 'XL']]]);
+        const documents = await store.documents(h.tx, run, ['adjustment', 'entry']);
+        expect(documents.map((d) => [d.kind, d.total, d.first.map((f) => f.id)])).toEqual([
+          ['adjustment', 1, [row.a.adjustment]],
+          ['entry', 1, [row.a.entry]],
+        ]);
+        expect(documents[1].first[0].number).toContain('u522-a');
+        expect(await store.documents(h.tx, run, ['entry'])).toHaveLength(1);
+        expect([...(await store.rejections(h.tx, run, [2_000_000_000]))]).toEqual([]);
       });
     });
 
