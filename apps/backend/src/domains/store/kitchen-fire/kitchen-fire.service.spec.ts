@@ -397,8 +397,9 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
 
     expect(tx.audit_logs.findFirst).toHaveBeenCalledWith({
       where: {
-        action: 'order_item.prepared_disposition',
+        resource: 'orders',
         resource_id: 100,
+        action: 'order_item.prepared_disposition',
         AND: [
           { metadata: { path: ['order_item_id'], equals: 77 } },
           { metadata: { path: ['ticket_id'], equals: 55 } },
@@ -3421,8 +3422,9 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       expect(err).toMatchObject({ errorCode: 'KITCHEN_TICKET_CANNOT_REVERT' });
       expect(prismaMock.audit_logs.findMany).toHaveBeenCalledWith({
         where: {
-          action: 'order_item.prepared_disposition',
+          resource: 'orders',
           resource_id: 100,
+          action: 'order_item.prepared_disposition',
           OR: [{ metadata: { path: ['order_item_id'], equals: 77 } }],
         },
         select: { metadata: true },
