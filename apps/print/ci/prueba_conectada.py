@@ -307,6 +307,15 @@ def main():
             (OUT / f"rollo-{name}-{label}.{'bin' if end == CUT else 'pdf'}").write_bytes(data)
             return data
 
+        # La misma plantilla que en el navegador: mismo ancho, misma letra, nada cortado
+        for line in compare(
+            ticket,
+            OUT / "comparacion",
+            direct=lambda html, dpi: timed(html, dpi=dpi)[1],
+            driver=lambda html: through_html(UNKNOWN, html, b"%%EOF"),
+        ):
+            say(line)
+
         sizes = {"muy corto": 1, "corto": 12, "largo": 90}
         for name, paper in ((EPSON, 80), (POS58, 58)):
             before, tall = printed_jobs(name), []
@@ -327,15 +336,6 @@ def main():
                 assert top < 10, f"{name}, {label}: empieza a {top:.0f} mm"
                 assert (pages > 1) == (label == "largo"), f"{name}, {label}: {pages} páginas"
         say("Por el controlador, elegido a mano o sin saber la marca, también empieza arriba")
-
-        # La misma plantilla que en el navegador: mismo ancho, misma letra, nada cortado
-        for line in compare(
-            ticket,
-            OUT / "comparacion",
-            direct=lambda html, dpi: timed(html, dpi=dpi)[1],
-            driver=lambda html: through_html(UNKNOWN, html, b"%%EOF"),
-        ):
-            say(line)
 
         # En carta nada cambia: el tiquete sigue donde WebView2 lo pone, en el centro.
         letter = folder / "windows-diseno.pdf"

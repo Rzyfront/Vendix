@@ -732,7 +732,10 @@ impl App {
 
     /// Lo que se usaría ahora con el papel de la prueba.
     fn head(&self, target: &Target) -> String {
-        let installed = self.printers.iter().find(|p| Target::Windows(p.name.clone()) == *target);
+        let installed = self
+            .printers
+            .iter()
+            .find(|p| Target::Windows(p.name.clone()) == *target);
         let paper_mm = self.choice(&target.id()).roll.paper_mm();
         worker::head_of(paper_mm, self.dpi(target), installed).label()
     }

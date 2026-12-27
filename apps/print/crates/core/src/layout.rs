@@ -135,7 +135,11 @@ mod tests {
         // Sin tocar nada, las de 203 siguen igual.
         assert_eq!(head(80, None, 203, driver(80.0, 72.0, 4.0)), Head::full(80, Dpi::D203));
         // De red, o con un controlador que no dice nada útil.
-        for (dpi, page) in [(0, None), (600, driver(80.0, 72.0, 4.0)), (96, driver(215.9, 203.0, 6.0))] {
+        for (dpi, page) in [
+            (0, None),
+            (600, driver(80.0, 72.0, 4.0)),
+            (96, driver(215.9, 203.0, 6.0)),
+        ] {
             assert_eq!(head(80, None, dpi, page), Head::full(80, Dpi::D203));
             assert_eq!(head(80, Some(Dpi::D180), dpi, page), Head::full(80, Dpi::D180));
         }

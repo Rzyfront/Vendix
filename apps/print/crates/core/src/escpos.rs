@@ -427,7 +427,11 @@ mod tests {
             }
             let amounts: Vec<_> = lines.iter().filter(|(t, _)| t.contains("9.999.999")).collect();
             assert_eq!(amounts.len(), 4);
-            assert!(amounts.iter().all(|(t, _)| t.ends_with("$9.999.999") && len(t) == columns));
+            assert!(
+                amounts
+                    .iter()
+                    .all(|(t, _)| t.ends_with("$9.999.999") && len(t) == columns)
+            );
         }
     }
 

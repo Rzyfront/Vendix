@@ -169,9 +169,7 @@ impl Worker {
         let head = head_of(s.paper_width_mm, o.dpi, printer.as_ref());
         // Directo no usa el papel del controlador: se maqueta al del rollo.
         let direct = direct_layout(s.paper_width_mm, head);
-        let load = |layout: PageLayout| {
-            engine.load(&s.html, layout.page_width_mm, &html::fit_js(layout, &document))
-        };
+        let load = |layout: PageLayout| engine.load(&s.html, layout.page_width_mm, &html::fit_js(layout, &document));
         let mut page = load(match &printer {
             Some(p) if o.way != Way::Direct => paper_layout(s.paper_width_mm, p.page),
             _ => direct,
