@@ -1748,6 +1748,12 @@ export interface RefundTicketResponse {
   html: string;
   copies: number;
   paper_format: string;
+  geometry?: {
+    paper_width_mm: number;
+    printable_width_mm: number;
+    content_width_mm: number;
+    is_roll: boolean;
+  };
 }
 
 export interface RefundRecord {

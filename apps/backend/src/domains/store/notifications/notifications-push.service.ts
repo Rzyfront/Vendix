@@ -4,6 +4,9 @@ const webpush = require('web-push');
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { NoticeSilenceService } from './silence/notice-silence.service';
 
+/** Push services reject messages over 4 KB. */
+const MAX_PUSH_BODY = 2000;
+
 @Injectable()
 export class NotificationsPushService implements OnModuleInit {
   private readonly logger = new Logger(NotificationsPushService.name);
@@ -146,7 +149,8 @@ export class NotificationsPushService implements OnModuleInit {
   ): Promise<void> {
     const payload = JSON.stringify({
       title,
-      body,
+      // The bell keeps the whole text; a longer push would be rejected.
+      body: body.length > MAX_PUSH_BODY ? `${body.slice(0, MAX_PUSH_BODY - 1)}…` : body,
       data: { ...data, type },
     });
 

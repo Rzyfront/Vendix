@@ -1,6 +1,10 @@
 import { BookingProximityJob } from './booking-proximity.job';
 
 describe('BookingProximityJob', () => {
+  // En un minuto exacto: la ventana es de ±30 s y la cita guarda solo hh:mm.
+  beforeEach(() => jest.useFakeTimers({ now: new Date('2026-12-02T15:00:00.000Z') }));
+  afterEach(() => jest.useRealTimers());
+
   function buildJob(opts: {
     stores?: any[];
     bookings?: any[];
@@ -35,6 +39,7 @@ describe('BookingProximityJob', () => {
     return {
       id,
       is_active: true,
+      timezone: 'UTC',
       store_settings: { settings },
     };
   }
@@ -73,6 +78,34 @@ describe('BookingProximityJob', () => {
     });
     await job.handleBookingProximity();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('sin citas hoy no lee los ajustes de ninguna tienda (QUI-1439)', async () => {
+    const { job, prisma } = buildJob({ stores: [makeStore(1, {})] });
+    await job.handleBookingProximity();
+    expect(prisma.stores.findMany).not.toHaveBeenCalled();
+  });
+
+  it('cada tienda solo avisa sus propias citas (QUI-1439)', async () => {
+    const start = new Date(Date.now() + 5 * 60_000);
+    const at = start.toISOString().slice(11, 16);
+    const date = new Date(`${start.toISOString().slice(0, 10)}T00:00:00Z`);
+    const settings = { appointments: { proximity_minutes: [5] } };
+    const { job, eventEmitter, prisma } = buildJob({
+      stores: [
+        makeStore(1, settings),
+        makeStore(2, settings),
+      ],
+      bookings: [
+        makeBooking(1, at, { date }),
+        makeBooking(2, at, { date, store_id: 2 }),
+      ],
+    });
+    await job.handleBookingProximity();
+    expect(prisma.stores.findMany.mock.calls[0][0].where).toEqual({ id: { in: [1, 2] } });
+    expect(
+      eventEmitter.emit.mock.calls.map(([, e]: any) => [e.store_id, e.booking_id]),
+    ).toEqual([[1, 1], [2, 2]]);
   });
 
   it('skips cancelled bookings', async () => {

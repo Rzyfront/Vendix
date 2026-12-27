@@ -475,6 +475,24 @@ export class NotificationsService {
     );
   }
 
+  /**
+   * QUI-1439 — filas que ve la persona, para CONTARLAS. Es el mismo filtro de
+   * `findAll` partido en dos ramas que no se cruzan (avisos de la tienda y avisos
+   * dirigidos a ella): cada una usa su índice parcial de `notifications`. Con un
+   * solo `OR` había que abrir todos los avisos de la tienda para contarlos.
+   * El destinatario se compara como texto porque así está en el índice.
+   */
+  private visibleRowsSql(filters: string[], user_param: number): string {
+    const rows = (audience: string) =>
+      `SELECT n.is_read FROM notifications n WHERE ${[...filters, audience].join(' AND ')}`;
+    const targeted = rows(
+      `(n.data->>'target_user_id') = ($${user_param}::int)::text`,
+    );
+    return this.isStaffContext()
+      ? `${rows(`(n.data->>'target_user_id') IS NULL`)} UNION ALL ${targeted}`
+      : targeted;
+  }
+
   async findAll(user_id: number, query_dto: NotificationQueryDto) {
     const { page = 1, limit = 20, type, is_read } = query_dto;
     const skip = (page - 1) * limit;
@@ -490,41 +508,34 @@ export class NotificationsService {
     }
 
     // Prisma 7 Json path filter with `equals: null` is broken — use raw SQL.
-    const conditions: string[] = [`n.store_id = $${1}`];
+    const filters: string[] = [`n.store_id = $${1}`];
     const params: any[] = [store_id];
     let idx = 2;
 
     if (type) {
-      conditions.push(`n.type = $${idx++}`);
+      filters.push(`n.type = $${idx++}`);
       params.push(type);
     }
     if (is_read !== undefined) {
-      conditions.push(`n.is_read = $${idx++}`);
+      filters.push(`n.is_read = $${idx++}`);
       params.push(is_read);
     }
 
-    if (this.isStaffContext()) {
-      // Staff: show broadcast OR self-targeted notifications.
-      conditions.push(`(
+    const user_param = idx++;
+    params.push(user_id);
+    // Staff: show broadcast OR self-targeted notifications.
+    // Cliente: SOLO notificaciones dirigidas a él (/ecommerce uso legítimo:
+    // booking reschedule, llamadas de mesa). Nunca broadcasts de la tienda.
+    const audience = this.isStaffContext()
+      ? `(
         n.data IS NULL
         OR n.data->>'target_user_id' IS NULL
-        OR (n.data->>'target_user_id')::int = $${idx++}
-      )`);
-      params.push(user_id);
-    } else {
-      // Cliente: SOLO notificaciones dirigidas a él (/ecommerce uso legítimo:
-      // booking reschedule, llamadas de mesa). Nunca broadcasts de la tienda.
-      conditions.push(`(n.data->>'target_user_id')::int = $${idx++}`);
-      params.push(user_id);
-    }
+        OR (n.data->>'target_user_id')::int = $${user_param}
+      )`
+      : `(n.data->>'target_user_id')::int = $${user_param}`;
+    const where = `WHERE ${[...filters, audience].join(' AND ')}`;
 
-    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-
-    // Unread count: same filter + is_read = false
-    const unreadConditions = [...conditions, `n.is_read = false`];
-    const unreadWhere = `WHERE ${unreadConditions.join(' AND ')}`;
-
-    const [data, totalResult, unreadResult] = await Promise.all([
+    const [data, counts] = await Promise.all([
       this.prisma.$queryRawUnsafe<any>(
         `SELECT n.* FROM notifications n ${where} ORDER BY n.created_at DESC LIMIT $${idx++} OFFSET $${idx++}`,
         ...params,
@@ -532,17 +543,14 @@ export class NotificationsService {
         skip,
       ),
       this.prisma.$queryRawUnsafe<any>(
-        `SELECT COUNT(*)::int as total FROM notifications n ${where}`,
-        ...params,
-      ),
-      this.prisma.$queryRawUnsafe<any>(
-        `SELECT COUNT(*)::int as total FROM notifications n ${unreadWhere}`,
+        `SELECT COUNT(*)::int AS total, (COUNT(*) FILTER (WHERE NOT v.is_read))::int AS unread
+         FROM (${this.visibleRowsSql(filters, user_param)}) v`,
         ...params,
       ),
     ]);
 
-    const total = totalResult?.[0]?.total ?? 0;
-    const unread_count = unreadResult?.[0]?.total ?? 0;
+    const total = counts?.[0]?.total ?? 0;
+    const unread_count = counts?.[0]?.unread ?? 0;
 
     return {
       data,
@@ -567,27 +575,11 @@ export class NotificationsService {
     if (!store_id) {
       return { count: 0 };
     }
-    // Prisma 7 Json path filter with `equals: null` is broken — use raw SQL.
-    const conditions: string[] = ['n.is_read = false', `n.store_id = $${1}`];
-    const params: any[] = [store_id];
-    let idx = 2;
-
-    if (this.isStaffContext()) {
-      conditions.push(`(
-        n.data IS NULL
-        OR n.data->>'target_user_id' IS NULL
-        OR (n.data->>'target_user_id')::int = $${idx++}
-      )`);
-      params.push(user_id);
-    } else {
-      conditions.push(`(n.data->>'target_user_id')::int = $${idx++}`);
-      params.push(user_id);
-    }
-
-    const where = `WHERE ${conditions.join(' AND ')}`;
+    const filters = [`n.store_id = $${1}`, 'n.is_read = false'];
     const result = await this.prisma.$queryRawUnsafe<any>(
-      `SELECT COUNT(*)::int as total FROM notifications n ${where}`,
-      ...params,
+      `SELECT COUNT(*)::int AS total FROM (${this.visibleRowsSql(filters, 2)}) v`,
+      store_id,
+      user_id,
     );
 
     return { count: result?.[0]?.total ?? 0 };

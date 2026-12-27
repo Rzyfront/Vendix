@@ -151,6 +151,8 @@
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/item-picker-step.component.import-run.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
+**/dispatch-notes/pages/dispatch-note-detail-page/dispatch-note-detail-page.component.spec.ts
+**/dispatch-notes/services/dispatch-note-print.service.spec.ts
 **/dispatch-notes/services/dispatch-note-wizard.service.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
 **/dispatch-notes/utils/receipt-in-progress.util.spec.ts
@@ -275,6 +277,7 @@
 **/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts
 **/orders/bulk/orders-bulk-confirm-modal.component.spec.ts
 **/orders/bulk/orders-bulk-invoice.util.spec.ts
+**/orders/bulk/orders-bulk-print.service.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
 **/orders/components/order-coupon-section/order-coupon-section.component.spec.ts
@@ -498,6 +501,7 @@
 **/public/tools/margin-calculator/margin-calculator-page.component.spec.ts
 **/public/tools/margin-calculator/margin-calculator.spec.ts
 **/public/vendix-whatsapp.spec.ts
+**/quotations/pages/quotation-detail/quotation-detail.component.spec.ts
 **/rack-page/rack-page.memory.spec.ts
 **/reports/components/report-viewer/report-viewer.component.spec.ts
 **/reports/components/reports-catalog/reports-catalog.component.spec.ts
@@ -656,6 +660,7 @@
 **/shared/components/module-card/module-card.component.spec.ts
 **/shared/components/multi-selector/multi-selector.search.spec.ts
 **/shared/components/my-profile/*.spec.ts
+**/shared/components/notifications-dropdown/notifications-dropdown.component.spec.ts
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts

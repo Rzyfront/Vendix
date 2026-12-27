@@ -17,6 +17,9 @@ const TIME_BEFORE_MS: Record<string, number> = {
   '1w': 7 * 24 * 60 * 60 * 1000,
 };
 
+/** Margen al buscar qué tiendas tienen reservas: el filtro exacto va después. */
+const WINDOW_MARGIN_MS = 60 * 60 * 1000;
+
 @Injectable()
 export class BookingRemindersJob {
   private readonly logger = new Logger(BookingRemindersJob.name);
@@ -32,10 +35,31 @@ export class BookingRemindersJob {
     this.logger.log('Running booking reminders...');
 
     try {
-      // Get all stores with their settings
+      // QUI-1439: solo las tiendas con reservas confirmadas dentro del alcance
+      // de alguna regla. Antes se leían los ajustes completos de todas.
+      const windowEdge = (ms: number) =>
+        new Date(
+          new Date(Date.now() + ms).toISOString().split('T')[0],
+        );
+      const reach = Object.values(TIME_BEFORE_MS);
+      const withBookings = await this.prisma.bookings.groupBy({
+        by: ['store_id'],
+        where: {
+          status: 'confirmed',
+          date: {
+            gte: windowEdge(Math.min(...reach) - WINDOW_MARGIN_MS),
+            lte: windowEdge(Math.max(...reach) + WINDOW_MARGIN_MS),
+          },
+        },
+      });
+      if (withBookings.length === 0) return;
+
       const stores = await this.prisma.stores.findMany({
-        where: { is_active: true },
-        include: { store_settings: true },
+        where: {
+          is_active: true,
+          id: { in: withBookings.map((row) => row.store_id) },
+        },
+        select: { id: true, store_settings: { select: { settings: true } } },
       });
 
       let total_sent = 0;

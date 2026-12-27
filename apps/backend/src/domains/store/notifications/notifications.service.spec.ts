@@ -202,6 +202,34 @@ describe('NotificationsService — QUI-854 multi-tenant fail-closed', () => {
     expect(sql).not.toMatch(/OR \(n\.data->>'target_user_id'\)::int/);
   });
 
+  it('cuenta total y sin leer en una sola consulta, sin mezclar lo de otra persona (QUI-1439)', async () => {
+    const { service, queryRawUnsafe } = buildService(null);
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(42);
+    const context = jest.spyOn(RequestContextService, 'getContext');
+    queryRawUnsafe.mockImplementation(async (sql: string) =>
+      sql.includes('COUNT') ? [{ total: 9, unread: 4 }] : [],
+    );
+
+    context.mockReturnValue({ store_id: 42, app_type: 'STORE_ADMIN' } as any);
+    const result = await service.findAll(7, { type: 'new_order' } as any);
+    expect(result).toMatchObject({ unread_count: 4, meta: { total: 9 } });
+    expect(queryRawUnsafe).toHaveBeenCalledTimes(2);
+    const [staff, ...params] = queryRawUnsafe.mock.calls[1];
+    expect(params).toEqual([42, 'new_order', 7]);
+    expect(staff.match(/n\.store_id = \$1/g)).toHaveLength(2);
+    expect(staff.match(/n\.type = \$2/g)).toHaveLength(2);
+    expect(staff).toContain(`(n.data->>'target_user_id') IS NULL`);
+    expect(staff).toContain(`(n.data->>'target_user_id') = ($3::int)::text`);
+
+    // El cliente de la tienda en línea solo cuenta lo dirigido a él.
+    context.mockReturnValue({ store_id: 42, app_type: 'STORE_ECOMMERCE' } as any);
+    await service.getUnreadCount(7);
+    const [customer, ...own] = queryRawUnsafe.mock.calls[2];
+    expect(own).toEqual([42, 7]);
+    expect(customer).not.toContain('IS NULL');
+    expect(customer).toContain(`(n.data->>'target_user_id') = ($2::int)::text`);
+  });
+
   it('markAllRead without store_id touches nothing (fail-closed)', async () => {
     const { service, executeRawUnsafe } = buildService(null);
     jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(undefined);
