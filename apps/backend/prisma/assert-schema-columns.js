@@ -632,7 +632,7 @@ const REQUIRED_TABLES = [
   // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
   'late_withholdings',
   'fiscal_scope_audit_log',
-  // QUI-1451 (20270609170000): la pantalla de modo fiscal la lee al abrir.
+  // QUI-1451 (20270610100000): la pantalla de modo fiscal la lee al abrir.
   'fiscal_scope_scheduled_changes',
   // F8 (migración 20270204100000): sin la tabla, toda emisión de factura,
   // documento soporte o POS en modo ORGANIZATION revienta con 500.
