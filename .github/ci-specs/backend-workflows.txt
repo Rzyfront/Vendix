@@ -520,5 +520,6 @@ src/email/outbound-log/email-send-sites.audit.spec.ts
 src/email/outbound-log/outbound-email-recorder.service.spec.ts
 src/jobs/booking-proximity.job.spec.ts
 src/jobs/booking-reminders.job.spec.ts
+src/jobs/membership-aforo.job.spec.ts
 src/jobs/payment-timeout-cleanup.job.spec.ts
 src/prisma/services/store-prisma.workflows.spec.ts
