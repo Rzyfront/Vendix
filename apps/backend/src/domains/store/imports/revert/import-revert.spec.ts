@@ -66,6 +66,7 @@ import {
   type ImportRevertTableInfo,
   type ImportRevertProbeCtx,
   type ImportRevertTxCtx,
+  REVERT_NUMBERING_BACKOFF_MS,
 } from './import-revert.service';
 import { IMPORT_REVERT_MAX_ATTEMPTS, ImportRevertRecovery, ImportRevertRunner, type ImportRevertOutcome } from './import-revert.runner';
 
@@ -1840,6 +1841,34 @@ describe('job: transactions, retries and pages', () => {
     expect(await h.undo({ scope: 'all' })).toBe('reverted');
     expect(h.statuses([1])).toEqual(['1:reverted']);
     expect(h.handler('journal_entries').calls.map((c) => c.attempt)).toEqual([1, 2]);
+  });
+
+  it('entries of another store that keep taking the number: short retries first, then the usual three (u5-37)', async () => {
+    const attempts = REVERT_NUMBERING_BACKOFF_MS.length + IMPORT_LIMITS.p2034MaxRetries;
+    const undo = async (errors: () => Error[]) => {
+      const h = new Harness();
+      h.addRun();
+      h.addItem(h.table('journal_entries'), 1, 'journal_entries', 800);
+      h.handler('journal_entries').errors.set(1, errors());
+      await h.undo({ scope: 'all' });
+      return { h, calls: h.handler('journal_entries').calls.length, waited: h.clock.now() - NOW };
+    };
+    const sum = (ms: readonly number[]) => ms.reduce((a, b) => a + b, 0);
+
+    const busy = await undo(() => Array.from({ length: attempts }, numberingError));
+    expect(busy.h.statuses([1])).toEqual(['1:reverted']);
+    expect(busy.calls).toBe(attempts + 1);
+    expect(busy.waited).toBe(sum(REVERT_NUMBERING_BACKOFF_MS) + 2000 + 4000 + 8000);
+
+    const never = await undo(() => Array.from({ length: attempts + 1 }, numberingError));
+    expect(never.h.statuses([1])).toEqual(['1:failed']);
+    expect(never.h.store.item(1).revert_message).toBe(IMPORT_REVERT_MESSAGE_KEYS.retries_exhausted);
+    expect(never.calls).toBe(attempts + 1);
+
+    // A serialization conflict in between keeps its own three.
+    const mixed = await undo(() => [serializationError(), numberingError(), serializationError(), serializationError(), serializationError()]);
+    expect(mixed.h.statuses([1])).toEqual(['1:failed']);
+    expect(mixed.waited).toBe(2000 + REVERT_NUMBERING_BACKOFF_MS[0] + 4000 + 8000);
   });
 
   it('a rollback error with a typed reason blocks the item (u3-05) without touching the rest', async () => {

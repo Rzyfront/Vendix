@@ -792,6 +792,33 @@ export class ImportApplyRepository {
     );
   }
 
+  /** Rows of `rowIds` that still say their stock was not loaded, locked until the end of `db` (u5-37). */
+  async rowsWithoutStock(db: ImportApplyDb, storeId: number, runId: number, rowIds: readonly number[]): Promise<Set<number>> {
+    if (rowIds.length === 0) return new Set();
+    const rows = await importScopedQueryRaw<{ id: unknown }[]>(
+      db,
+      importScopedSql`SELECT s."id" FROM "import_staging_rows" s
+        WHERE s."id" = ANY(${rowIds.map((id) => BigInt(id))}::bigint[]) AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}
+          AND s."errors" @> ${JSON.stringify([{ code: IMPORT_STOCK_NOT_LOADED }])}::jsonb
+        ORDER BY s."id" FOR UPDATE`,
+    );
+    return new Set(rows.map((row) => Number(row.id)));
+  }
+
+  /** Takes out the notice of {@link addStockNotices}; the other issues of the row stay in their order. */
+  async clearStockNotices(db: ImportApplyDb, storeId: number, runId: number, rowIds: readonly number[]): Promise<void> {
+    if (rowIds.length === 0) return;
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows" AS s
+        SET "errors" = (
+          SELECT COALESCE(jsonb_agg(i.issue ORDER BY i.n), '[]'::jsonb)
+          FROM jsonb_array_elements(s."errors") WITH ORDINALITY AS i(issue, n)
+          WHERE i.issue ->> 'code' IS DISTINCT FROM ${IMPORT_STOCK_NOT_LOADED})
+        WHERE s."id" = ANY(${rowIds.map((id) => BigInt(id))}::bigint[]) AND s."run_id" = ${runId} AND ${tenantSql(store(storeId), 's')}`,
+    );
+  }
+
   /** Adds a notice to rows that did load; what «Revisar» told them stays. */
   async addRowNotices(
     db: ImportApplyDb,

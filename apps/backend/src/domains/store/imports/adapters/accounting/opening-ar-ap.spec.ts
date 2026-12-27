@@ -14,7 +14,8 @@ import {
   type OpeningPlanInput,
 } from './opening-balances.plan';
 import { PAYABLES_OPENING_FIELDS } from './payables-opening.import-target';
-import { RECEIVABLES_OPENING_FIELDS, partyTaxId, planPortfolio, type PortfolioParty, type PortfolioPlanInput } from './receivables-opening.import-target';
+import { recordTriggerEvent } from '../../../workflows/engine/workflow-trigger.outbox';
+import { RECEIVABLES_OPENING_FIELDS, groupedEvents, partyTaxId, planPortfolio, type PortfolioParty, type PortfolioPlanInput } from './receivables-opening.import-target';
 
 /**
  * u3-12 · cartera de apertura y doble conteo, sin base de datos
@@ -358,5 +359,55 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
       expect(fields.filter((f) => f.required).map((f) => f.key)).toEqual(['due_date', 'balance']);
       expect(new Set(fields.map((f) => f.key)).size).toBe(fields.length);
     }
+  });
+});
+
+describe('groupedEvents (u5-37)', () => {
+  const fakeTx = (active: boolean) => {
+    const calls: string[] = [];
+    const written: object[] = [];
+    const tx = {
+      calls,
+      written,
+      $queryRaw(this: unknown) {
+        return this === tx;
+      },
+      workflow_definitions: { findFirst: async () => (calls.push('findFirst'), active ? { id: 1 } : null) },
+      workflow_outbox: {
+        create: async ({ data }: { data: object }) => (calls.push('create'), written.push(data)),
+        createMany: async ({ data }: { data: object[] }) => (calls.push('createMany'), written.push(...data)),
+      },
+    };
+    return tx;
+  };
+  const post = async (tx: any, ids: number[], store_id = 7) => {
+    for (const id of ids) {
+      await recordTriggerEvent(tx, 'journal_entry.posted', { store_id, journal_entry_id: id, entry_number: `AJ-2026-${id}`, entry_type: 'adjustment', total_debit: 10 });
+    }
+  };
+  const same = (rows: any[]) => rows.map(({ available_at, ...row }) => ({ ...row, dated: available_at instanceof Date }));
+
+  it('pregunta una sola vez por tienda y escribe juntos los mismos avisos, en su orden', async () => {
+    const one_by_one = fakeTx(true);
+    await post(one_by_one, [1, 2, 3]);
+    await post(one_by_one, [4], 8);
+
+    const tx = fakeTx(true);
+    const grouped = groupedEvents(tx as never);
+    await post(grouped.tx, [1, 2, 3]);
+    await post(grouped.tx, [4], 8);
+    expect(tx.calls).toEqual(['findFirst', 'findFirst']);
+    await grouped.save();
+    expect(tx.calls).toEqual(['findFirst', 'findFirst', 'createMany']);
+    expect(same(tx.written)).toEqual(same(one_by_one.written));
+  });
+
+  it('sin flujos activos no escribe nada, y lo demás sigue siendo la misma transacción', async () => {
+    const tx = fakeTx(false);
+    const grouped = groupedEvents(tx as never);
+    await post(grouped.tx, [1, 2]);
+    await grouped.save();
+    expect(tx.calls).toEqual(['findFirst']);
+    expect((grouped.tx as any).$queryRaw()).toBe(true);
   });
 });

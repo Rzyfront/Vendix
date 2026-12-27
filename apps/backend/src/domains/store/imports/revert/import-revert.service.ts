@@ -961,7 +961,8 @@ const GROUP_ITEM_MS = 1_000;
 export function importRevertTxOptions(unit: Pick<ImportRevertUnit, 'items' | 'kind'>): ImportTransactionOptions {
   const { accountingTable, revertItem } = IMPORT_LIMITS.tx;
   // Undoing the last historical entry also brings back up to 500 initial loads (§6.5.1).
-  if (unit.kind === 'target' || unit.items.some((i) => i.target === 'journal_entries')) return accountingTable;
+  // One opening balance is one record with every line of its entry, up to 50,000 (u5-37).
+  if (unit.kind === 'target' || unit.items.some((i) => i.target === 'journal_entries' || i.target === 'opening_balances')) return accountingTable;
   return {
     ...revertItem,
     timeout: Math.min(accountingTable.timeout, revertItem.timeout + (unit.items.length - 1) * GROUP_ITEM_MS),
@@ -1311,6 +1312,31 @@ export function isRevertSerializationFailure(error: unknown): boolean {
     return SERIALIZATION_MESSAGE.test(String((error as { message?: unknown }).message ?? ''));
   }
   return false;
+}
+
+/**
+ * `P2028`: the transaction ran out of time (it waited for somebody else) or
+ * could not start, and nothing of it stayed. The load repeats it too
+ * (`TRANSIENT_PRISMA_CODES`). The new attempt reads the items again, so one
+ * that did get undone is not undone twice.
+ */
+const isExpiredTransaction = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === 'P2028';
+
+/**
+ * Waits of the numbering conflict (`P2002`) before the ones of
+ * `IMPORT_LIMITS` (u5-37). Automatic entries of the same books take their
+ * number without the lock: while another store loads products they come in
+ * bursts about every 2 s, and an item that always waited 2, 4 and 8 s met one
+ * each time and stayed `failed`. Short and uneven, to land between bursts.
+ */
+export const REVERT_NUMBERING_BACKOFF_MS: readonly number[] = [100, 250, 600, 1_200, 2_500];
+
+/** The unit has no retries left: `original` is the last failure. Not retryable, so it ends the loop. */
+class ImportRevertRetriesExhaustedError extends Error {
+  constructor(readonly original: unknown) {
+    super((original as Error)?.message ?? String(original));
+    this.name = 'ImportRevertRetriesExhaustedError';
+  }
 }
 
 const unwrapHandlerError = (error: unknown): { target: ImportTargetKey | null; cause: unknown } =>
@@ -1885,7 +1911,8 @@ export class ImportRevertEngine {
 
   /**
    * Undoes one unit in its own Serializable transaction (§9.3), retried on
-   * `P2034` / numbering `P2002` with the backoff of `IMPORT_LIMITS` through
+   * `P2034` / `P2028` / numbering `P2002` with the backoff of `IMPORT_LIMITS`
+   * (a numbering conflict has {@link REVERT_NUMBERING_BACKOFF_MS} first) through
    * the ONE retry loop of u3-02 (`withEntryReversalRetry`, which also mints
    * the proof accounting handlers need). Never throws for an item: a rollback
    * leaves it `blocked` with its reason, anything else `failed`. Only a lost
@@ -1893,25 +1920,33 @@ export class ImportRevertEngine {
    */
   async revertUnit(unit: ImportRevertUnit, c: ImportRevertUnitContext): Promise<ImportRevertItemMark[]> {
     const options = importRevertTxOptions(unit);
-    const backoff = IMPORT_LIMITS.p2034Backoff;
+    const waits = { numbering: [...REVERT_NUMBERING_BACKOFF_MS], other: [...IMPORT_LIMITS.p2034Backoff].slice(0, IMPORT_LIMITS.p2034MaxRetries) };
+    const budget = waits.numbering.length + waits.other.length;
+    let wait = 0;
     try {
       return await withEntryReversalRetry(
         async (proof) => {
           // The wait lives here (injectable clock): the loop's own delays are 0.
-          if (proof.attempt > 1) await this.clock.sleep(backoff[Math.min(proof.attempt - 2, backoff.length - 1)]);
+          if (proof.attempt > 1) await this.clock.sleep(wait);
           try {
             return await this.tx.serializable((tx) => this.revertInTx(tx, unit.items, { ...c, attempt: proof }), options);
-          } catch (error) {
-            const { cause } = unwrapHandlerError(error);
-            if (!isEntryReversalRetryable(error) && isRevertSerializationFailure(cause)) {
-              throw new ImportRevertSerializationError(cause);
-            }
+          } catch (caught) {
+            const { cause } = unwrapHandlerError(caught);
+            const error = !isEntryReversalRetryable(caught) && (isRevertSerializationFailure(cause) || isExpiredTransaction(cause))
+              ? new ImportRevertSerializationError(cause)
+              : caught;
+            if (!isEntryReversalRetryable(error)) throw error;
+            const numbering = (error as { code?: unknown }).code === 'P2002';
+            const next = (numbering ? waits.numbering.shift() : undefined) ?? waits.other.shift();
+            if (next === undefined) throw new ImportRevertRetriesExhaustedError(error);
+            wait = next;
             throw error;
           }
         },
-        { delays_ms: Array.from({ length: IMPORT_LIMITS.p2034MaxRetries }, () => 0), logger: this.logger },
+        { delays_ms: Array.from({ length: budget }, () => 0), logger: this.logger },
       );
-    } catch (error) {
+    } catch (caught) {
+      const error = caught instanceof ImportRevertRetriesExhaustedError ? caught.original : caught;
       if (error instanceof ImportRevertOwnershipLostError) throw error;
       const marks = this.failureMarks(unit, error);
       this.logger.warn(

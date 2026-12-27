@@ -29,7 +29,7 @@ import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
 import type { ImportApplyHandler, ImportApplyJobData } from '../apply/import-apply.types';
-import { IMPORT_ENABLED_SCOPE, type ImportTransactionOptions } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, type ImportTransactionOptions } from '../contracts/import-decisions';
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from './import-revert-interrupted';
@@ -41,6 +41,7 @@ import {
   ImportRevertService,
   PrismaImportRevertStore,
   PrismaImportRevertTransactions,
+  importRevertTxOptions,
   isRevertSerializationFailure,
   type ImportRevertJobData,
   type ImportRevertRequest,
@@ -1165,6 +1166,62 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect(await undo(a, job)).toBe('reverted');
     expect(calls).toEqual([1, 2]);
     expect(await shown(a, 'suppliers', rows)).toBe(0);
+  });
+
+  /**
+   * Como dueño de una tienda, quiero que «Deshacer» termine aunque otra tienda
+   * esté cargando su contabilidad, sin que un producto quede a medias.
+   */
+  it('a transaction that expired (P2028), before or after its commit, is repeated and each product goes out once (u5-37)', async () => {
+    const tag = uid();
+    const rows: Data[] = [1, 2].map((n) => ({ name: `Producto ${tag} ${n}`, sku: `P-${tag}-${n}`, base_price: 10_000, cost_price: 4_000, stock_quantity: 5 }));
+    const job = await createRun(a, 'products', rows);
+    expect(await load(a, job)).toBe('completed');
+    const expired = () => Object.assign(new Error('Transaction already closed: a query cannot be executed on an expired transaction.'), { code: 'P2028' });
+    const tx = (engine as any).tx as PrismaImportRevertTransactions;
+    const serializable = tx.serializable.bind(tx);
+    let calls = 0;
+    jest.spyOn(tx, 'serializable').mockImplementation(async (fn: any, options: any) => {
+      calls += 1;
+      const call = calls;
+      const out = await serializable(async (client: any) => {
+        const done = await fn(client);
+        // Everything of the product is written when the time ends.
+        if (call === 1) throw expired();
+        return done;
+      }, options);
+      // The answer of a commit that did happen is lost.
+      if (call === 3) throw expired();
+      return out;
+    });
+    expect(await undo(a, job)).toBe('reverted');
+    expect(calls).toBe(4);
+    const items = await itemsOf(job);
+    expect(items.map((i) => i.revert_status)).toEqual(items.map(() => 'reverted'));
+    expect(await shown(a, 'products', rows)).toBe(0);
+    const saved = await db().products.findMany({ where: { store_id: a.store_id, sku: { in: rows.map((r) => r.sku) } }, include: { stock_levels: true } });
+    expect(saved.map((p: any) => p.stock_levels.reduce((n: number, s: any) => n + Number(s.quantity_on_hand), 0))).toEqual([0, 0]);
+    // The stock in and the stock out of each one, once.
+    expect(await db().inventory_adjustments.count({ where: { product_id: { in: saved.map((p: any) => p.id) } } })).toBe(4);
+  });
+
+  it('a P2028 that repeats leaves the item failed, asking to try again, and nothing half undone', async () => {
+    const rows = suppliers(uid()).slice(0, 1);
+    const job = await createRun(a, 'suppliers', rows);
+    expect(await load(a, job)).toBe('completed');
+    const tx = (engine as any).tx as PrismaImportRevertTransactions;
+    const spy = jest.spyOn(tx, 'serializable').mockRejectedValue(Object.assign(new Error('expired'), { code: 'P2028' }));
+    jest.spyOn((engine as any).clock, 'sleep').mockResolvedValue(undefined);
+    await undo(a, job);
+    expect(spy).toHaveBeenCalledTimes(4);
+    expect(await itemsOf(job)).toEqual([expect.objectContaining({ revert_status: 'failed', revert_message: 'imports.revert.failed.retries_exhausted' })]);
+    expect(await shown(a, 'suppliers', rows)).toBe(1);
+  });
+
+  it('an opening balance is one record with its whole entry: its undo has the time of an accounting table (u5-37)', () => {
+    const unit = (target: ImportTargetKey) => ({ kind: 'item' as const, items: [{ target }] as never });
+    expect(importRevertTxOptions(unit('opening_balances'))).toEqual(IMPORT_LIMITS.tx.accountingTable);
+    expect(importRevertTxOptions(unit('products'))).toEqual(IMPORT_LIMITS.tx.revertItem);
   });
 
   it('the query after a conflict somebody caught is recognised as retryable (25P02 in a model query)', async () => {

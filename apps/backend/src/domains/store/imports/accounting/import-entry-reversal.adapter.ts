@@ -109,6 +109,16 @@ const PLACEMENT_BLOCKS: Record<string, RevertBlockReason> = {
 /** Prisma errors after which the whole item transaction is retried. */
 const RETRYABLE_CODES = new Set(['P2002', 'P2034']);
 
+/**
+ * Most lines of an entry this adapter reads into memory. A bigger one (an
+ * opening balance goes up to 50,000) is reversed the same way, but the
+ * database copies its lines ({@link copyReversedLines}): reading them three
+ * times and sending them back took hundreds of MiB and several seconds with
+ * the numbering lock taken, which every other load and undo of the entity
+ * waits for (u5-37).
+ */
+export const REVERSAL_LINES_IN_MEMORY = 1_000;
+
 const ENTRY_SELECT = {
   id: true,
   organization_id: true,
@@ -144,6 +154,8 @@ const ENTRY_SELECT = {
       cost_center_id: true,
     },
     orderBy: { id: 'asc' as const },
+    // One more than the limit: enough to know that it is a big one.
+    take: REVERSAL_LINES_IN_MEMORY + 1,
   },
 } as const;
 
@@ -327,6 +339,42 @@ export async function lockEntryRow(
   return rows > 0;
 }
 
+/** What `String.prototype.trim` takes off, for the `btrim` of Postgres. */
+const JS_WHITESPACE =
+  '\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+/**
+ * Lines of the reversal of a big entry, written by the database in the same
+ * transaction. They are the ones `voidEntryWithReversal` writes, column by
+ * column and in the same order: debit and credit swapped, third party, cost
+ * center and store of each line (`entryLineStoreId`). A spec compares both on
+ * the same entry: whoever changes one has to change the other.
+ */
+async function copyReversedLines(
+  tx: Prisma.TransactionClient,
+  organization_id: number,
+  entry_id: number,
+  reversal_entry_id: number,
+): Promise<void> {
+  const org = { organization_id };
+  const copied = await importScopedExecuteRaw(
+    tx,
+    importScopedSql`INSERT INTO accounting_entry_lines (entry_id, account_id, description, debit_amount, credit_amount,
+        third_party_id, third_party_type, third_party_name, third_party_tax_id, third_party_dv, third_party_document_type,
+        store_id, cost_center_id, created_at)
+      SELECT r.id, l.account_id, btrim('Reversal: ' || COALESCE(l.description, ''), ${JS_WHITESPACE}::text), l.credit_amount, l.debit_amount,
+        l.third_party_id, l.third_party_type, l.third_party_name, l.third_party_tax_id, l.third_party_dv, l.third_party_document_type,
+        COALESCE(l.store_id, e.store_id), l.cost_center_id, (now() AT TIME ZONE 'UTC')
+      FROM accounting_entries e
+      JOIN accounting_entries r ON r.id = ${reversal_entry_id} AND r.reversal_of_entry_id = e.id AND ${tenantSql(org, 'r')}
+      JOIN accounting_entry_lines l ON l.entry_id = e.id
+      WHERE e.id = ${entry_id} AND ${tenantSql(org, 'e')}
+      ORDER BY l.id`,
+  );
+  // The caller saw more than these: a reversal without its lines never stays.
+  if (copied <= REVERSAL_LINES_IN_MEMORY) throw new Error(`import entry reversal: only ${copied} lines of entry #${entry_id} copied`);
+}
+
 @Injectable()
 export class ImportEntryReversalAdapter {
   private readonly logger = new Logger(ImportEntryReversalAdapter.name);
@@ -471,13 +519,16 @@ export class ImportEntryReversalAdapter {
     }
     if (!entry) return { status: 'not_applicable', reason: 'not_found' };
 
+    const big = (entry.accounting_entry_lines?.length ?? 0) > REVERSAL_LINES_IN_MEMORY;
     const { reversal_entry } = await voidEntryWithReversal(
       tx,
-      { ...entry, accounting_entity_id: decision.accounting_entity_id },
+      // Only a big entry goes without its lines: they are copied right below.
+      { ...entry, accounting_entity_id: decision.accounting_entity_id, ...(big ? { accounting_entry_lines: [] } : {}) },
       { organization_id: input.organization_id, user_id: input.user_id ?? null },
       decision.placement,
       input.reason?.trim() || `Reversión de importación #${input.run_number}`,
     );
+    if (big) await copyReversedLines(tx, input.organization_id, entry.id, reversal_entry.id);
     this.logger.log(
       `import ${goal} ${ctx.revert_public_id}: entry #${entry.id} voided, reversal #${reversal_entry.id}`,
     );

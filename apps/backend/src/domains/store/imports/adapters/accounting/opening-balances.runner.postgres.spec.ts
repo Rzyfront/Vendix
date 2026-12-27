@@ -12,7 +12,8 @@ import { GlobalPrismaService } from '../../../../../prisma/services/global-prism
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../../testing/destructive-e2e.guard';
 import { AccountMappingService } from '../../../accounting/account-mappings/account-mapping.service';
-import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
+import { ImportEntryReversalAdapter, REVERSAL_LINES_IN_MEMORY, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
+import { voidEntryWithReversal } from '../../../accounting/journal-entries/journal-entry-flow.service';
 import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
 import { ChartOfAccountsService } from '../../../accounting/chart-of-accounts/chart-of-accounts.service';
 import { FiscalPeriodLifecycleService } from '../../../accounting/fiscal-periods/fiscal-period-lifecycle.service';
@@ -856,6 +857,239 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await entriesOf(store)).toHaveLength(1);
   });
 
+  // u5-37 · Como contador de dos tiendas que llevan una sola contabilidad,
+  // quiero corregir un balance grande sin que la otra tienda se quede esperando.
+  //
+  // Pasos en pantalla: en la tienda A, Importador → subir el balance corregido →
+  // «Reemplazar» → Cargar; a la vez, en la tienda B, Importador → una carga
+  // anterior → «Deshacer» → las dos terminan completas.
+  describe('contabilidad grande sin frenar a las otras tiendas (u5-37)', () => {
+    /** Only a balance of more lines than the adapter reads in memory goes through the copy in SQL. */
+    const LINES = REVERSAL_LINES_IN_MEMORY + 200;
+    const big = (amount: number): Sheet => balance([
+      ...Array.from({ length: LINES - 1 }, (_, i) =>
+        dc('130505', amount, null, { description: `Factura ${i + 1}`, third_party_tax_id: String(60_000_000 + i), third_party_name: `Cliente ${i + 1}` })),
+      dc('310505', null, amount * (LINES - 1)),
+    ]);
+    const numberingKey = (entity: number) => `je-number:${entity}`;
+    /** Whether another connection gets the numbering of the entity right now. */
+    const numberingFree = async (entity: number): Promise<boolean> => {
+      const [row] = await db().$queryRawUnsafe(`SELECT pg_try_advisory_xact_lock(hashtext($1::text)) AS free`, numberingKey(entity));
+      return row.free;
+    };
+    /** A second store of the same organization, with one accounting for both. */
+    async function sharedStores(): Promise<[SpecStore, SpecStore]> {
+      const store = await createStore({ puc: false });
+      await db().organizations.update({ where: { id: store.organization_id }, data: { operating_scope: 'ORGANIZATION', fiscal_scope: 'ORGANIZATION', tax_id: `6${Date.now() % 100_000_000}` } });
+      const { id: entity } = await module.get(FiscalScopeService).resolveAccountingEntityForFiscal({ organization_id: store.organization_id, store_id: store.store_id });
+      const slug = `u537-${tag}-${++sequence}`;
+      const second = await db().stores.create({ data: { organization_id: store.organization_id, name: slug, slug: `s-${slug}` } });
+      const one = { ...store, entity };
+      await inStore(one, () => module.get(DefaultChartOfAccountsSeederService).seed({ organization_id: one.organization_id, store_id: one.store_id }));
+      await december(one);
+      return [one, { ...one, store_id: second.id }];
+    }
+    /** Final numbers without gaps nor repeated ones, and every entry squared with its lines. */
+    async function checkBooks(store: SpecStore, count: number): Promise<any[]> {
+      const all = await entriesOf(store);
+      expect(all).toHaveLength(count);
+      expect(all.map((e) => Number(/^AE-\d{4}-(\d+)$/.exec(e.entry_number)?.[1])).sort((x, y) => x - y)).toEqual(Array.from({ length: count }, (_, i) => i + 1));
+      for (const e of all) {
+        const sum = (side: 'debit_amount' | 'credit_amount') => e.accounting_entry_lines.reduce((n: number, l: any) => n + Number(l[side]), 0);
+        expect([sum('debit_amount'), sum('credit_amount')]).toEqual([Number(e.total_debit), Number(e.total_credit)]);
+      }
+      return all;
+    }
+
+    it('«Reemplazar» toma la numeración solo al final: con el asiento nuevo ya escrito, otra carga la consigue enseguida', async () => {
+      const store = await createStore();
+      await load(store, [big(100)]);
+      const job = await createRun(store, [big(200)]);
+      expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+      const write = entries.importEntries.bind(entries);
+      const seen: [boolean, number, boolean][] = [];
+      jest.spyOn(entries, 'importEntries').mockImplementation(async (list, options) => {
+        const before = await numberingFree(store.entity);
+        const out = await write(list, options);
+        const lines = await options!.tx!.accounting_entry_lines.count({ where: { entry_id: out[0].entry_id } });
+        seen.push([before, lines, await numberingFree(store.entity)]);
+        return out;
+      });
+      await execute(store, job);
+      expect(await errorsOf(job)).toEqual([]);
+      expect(seen).toEqual([[true, LINES, true]]);
+      const [old, reversal, live] = (await checkBooks(store, 3)).sort((x, y) => x.entry_number.localeCompare(y.entry_number));
+      // The same numbers as ever: the reversal first, then the new balance.
+      expect([old.status, reversal.reversal_of_entry_id, live.source_id]).toEqual(['voided', old.id, job.run_id]);
+      expect((await openingsOf(store)).map((e) => e.id)).toEqual([live.id]);
+    });
+
+    it.each([
+      ['a la vez', false],
+      ['mientras la primera escribe su asiento nuevo, sin esperarla', true],
+    ])('dos tiendas de la misma contabilidad, una reemplaza y la otra deshace %s: las dos completas, sin huecos ni números repetidos', async (_when, inside) => {
+      const [one, two] = await sharedStores();
+      const before = await load(one, [big(100)], {}, {}, SHARED);
+      const { customer } = await people(two);
+      const cartera = await run(two, [receivables(Array.from({ length: 8 }, (_, i) => doc(`FV-${i + 1}`, customer.document_number, 1_000 + i)))], 'no', SHARED.permissions);
+      expect(await errorsOf(cartera)).toEqual([]);
+      const job = await createRun(one, [big(200)]);
+      expect(await respond(one, job, { opening_exists: first, opening_double_count: 'load_anyway', opening_overlap: 'load_anyway' }, SHARED)).toEqual([]);
+
+      let undone: Promise<unknown> | undefined;
+      let waited = false;
+      if (inside) {
+        const write = entries.importEntries.bind(entries);
+        jest.spyOn(entries, 'importEntries').mockImplementationOnce(async (list, options) => {
+          const out = await write(list, options);
+          // The new balance is written and not committed: the other store has to finish meanwhile.
+          undone = undo(two, cartera);
+          let timer: NodeJS.Timeout | undefined;
+          waited = await Promise.race([
+            undone.then(() => false, () => false),
+            new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), 5_000); }),
+          ]);
+          clearTimeout(timer);
+          return out;
+        });
+      }
+      const loading = execute(one, job, SHARED.permissions);
+      if (!inside) undone = undo(two, cartera);
+      await loading;
+      expect(await undone).toBe('reverted');
+      expect(waited).toBe(false);
+      expect(await errorsOf(job)).toEqual([]);
+      expect([await statusOf(before), await statusOf(job), await statusOf(cartera)]).toEqual(['reverted', 'completed', 'reverted']);
+      expect((await itemsOf(cartera)).map((i) => i.revert_status)).toEqual(Array(8).fill('reverted'));
+      // 1 balance + 8 documents, their 9 reversals and the new balance.
+      await checkBooks(one, 19);
+      expect((await openingsOf(one)).map((e) => e.source_id)).toEqual([job.run_id]);
+    });
+
+    it('«Reemplazar» que falla en el último paso, con el anterior ya anulado: vuelve todo atrás', async () => {
+      const store = await createStore();
+      const before = await load(store, [big(100)]);
+      const [old] = await openingsOf(store);
+      const job = await createRun(store, [big(200)]);
+      expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+      let voided: string | undefined;
+      jest.spyOn(entries, 'renumberProvisionalEntries').mockImplementation(async (tx) => {
+        voided = (await tx.accounting_entries.findFirst({ where: { id: old.id } }))?.status;
+        throw new Error('se cortó');
+      });
+      await execute(store, job);
+      expect(voided).toBe('voided');
+      expect([await statusOf(before), (await itemsOf(before))[0].revert_status]).toEqual(['completed', 'pending']);
+      const [kept, ...others] = await entriesOf(store);
+      expect(others).toEqual([]);
+      expect([kept.id, kept.status, kept.accounting_entry_lines.length]).toEqual([old.id, 'posted', LINES]);
+      expect(await itemsOf(job)).toEqual([]);
+    });
+
+    it('otro balance que aparece mientras se escribe el nuevo: no quedan dos, y el anterior sigue vigente', async () => {
+      const store = await createStore();
+      const before = await load(store, [balance(SQUARE)]);
+      const job = await createRun(store, [balance(NEW)]);
+      expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+      const wide = await wideBalance(store, 10);
+      const write = entries.importEntries.bind(entries);
+      jest.spyOn(entries, 'importEntries').mockImplementation(async (list, options) => {
+        const out = await write(list, options);
+        await manual(store, wide);
+        return out;
+      });
+      await execute(store, job);
+      expect((await errorsOf(job))[0]).toMatchObject({ code: 'IMPORT_TABLE_OPENING_EXISTS' });
+      expect(await statusOf(before)).toBe('completed');
+      expect((await openingsOf(store)).map((e) => e.source_id)).toEqual([before.run_id]);
+    });
+
+    it('dos contabilidades distintas no se esperan: una carga y deshace con la numeración de la otra tomada', async () => {
+      const [busy, store] = [await createStore(), await createStore()];
+      await db().$transaction(
+        async (tx: any) => {
+          await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1::text))`, numberingKey(busy.entity));
+          const job = await load(store, [balance(SQUARE)]);
+          await load(store, [balance(NEW)], { opening_exists: first });
+          expect(await statusOf(job)).toBe('reverted');
+        },
+        { timeout: 60_000 },
+      );
+      await checkBooks(store, 3);
+    });
+
+    it('un asiento grande se revierte igual que con «Anular»: las mismas líneas, columna por columna y en el mismo orden', async () => {
+      const store = await createStore();
+      const slug = `u537-${tag}-${++sequence}`;
+      const other = await db().stores.create({ data: { organization_id: store.organization_id, name: slug, slug: `s-${slug}` } });
+      const center = await db().cost_centers.create({ data: { organization_id: store.organization_id, store_id: store.store_id, code: 'CC1', name: 'Sede' } });
+      const { customer } = await people(store);
+      await load(store, [big(100)]);
+      const [original] = await openingsOf(store);
+      const lines = original.accounting_entry_lines;
+      // What a balance does not bring, and texts the void trims.
+      const odd: [number, Row][] = [
+        [0, { description: null }],
+        [1, { description: '  con espacios \u00a0\t' }],
+        [2, { description: '' }],
+        [3, { store_id: other.id }],
+        [4, { store_id: null }],
+        [5, { third_party_id: customer.id, third_party_type: 'customer', third_party_dv: '7', third_party_document_type: 'NIT' }],
+        [6, { cost_center_id: center.id }],
+      ];
+      for (const [i, data] of odd) await db().accounting_entry_lines.update({ where: { id: lines[i].id }, data });
+
+      class Undo extends Error {}
+      const reversed = async (write: (tx: any) => Promise<number>): Promise<any[]> => {
+        let found: any[] = [];
+        await db().$transaction(async (tx: any) => {
+          const entry_id = await write(tx);
+          found = await tx.accounting_entry_lines.findMany({ where: { entry_id }, orderBy: { id: 'asc' } });
+          throw new Undo();
+        }, { timeout: 60_000 }).catch((error: unknown) => {
+          if (!(error instanceof Undo)) throw error;
+        });
+        return found.map(({ id: _id, entry_id: _entry, created_at, ...rest }) => ({
+          ...rest, debit_amount: rest.debit_amount.toFixed(2), credit_amount: rest.credit_amount.toFixed(2),
+          recent: Math.abs(Date.now() - created_at.getTime()) < 120_000,
+        }));
+      };
+      const by_hand = await reversed(async (tx) => {
+        const entry = await tx.accounting_entries.findFirst({ where: { id: original.id }, include: { accounting_entry_lines: { orderBy: { id: 'asc' } } } });
+        return (await voidEntryWithReversal(tx, entry, { organization_id: store.organization_id, user_id: store.user_id })).reversal_entry.id;
+      });
+      const create = jest.fn();
+      const by_import = await reversed(async (tx) => {
+        const watched = new Proxy(tx, { get: (t, key) => (key === 'accounting_entry_lines' ? { ...t[key], createMany: create } : typeof t[key] === 'function' ? t[key].bind(t) : t[key]) });
+        const done = await inStore(store, () => withEntryReversalRetry((attempt) =>
+          new ImportEntryReversalAdapter().revert(
+            { entry_id: original.id, organization_id: store.organization_id, accounting_entity_id: store.entity, user_id: store.user_id, run_number: 1 },
+            { tx: watched, revert_public_id: 'spec', attempt } as never,
+          )));
+        return (done as { compensation: { ref_id: number } }).compensation.ref_id;
+      });
+      // The lines never travel to the worker and back.
+      expect(create).not.toHaveBeenCalled();
+      expect(by_import).toHaveLength(LINES);
+      expect(by_import).toEqual(by_hand);
+    });
+
+    it('deshacer un balance grande lo revierte completo, y la contabilidad queda en cero', async () => {
+      const store = await createStore();
+      const job = await load(store, [big(100)]);
+      expect(await undo(store, job)).toBe('reverted');
+      await checkBooks(store, 2);
+      const net = new Map<string, number>();
+      for (const e of await entriesOf(store)) {
+        for (const l of e.accounting_entry_lines) {
+          const key = `${l.account.code}|${l.third_party_tax_id}`;
+          net.set(key, (net.get(key) ?? 0) + Number(l.debit_amount) - Number(l.credit_amount));
+        }
+      }
+      expect([net.size, [...net.values()].filter((n) => n !== 0)]).toEqual([LINES, []]);
+    });
+  });
+
   it('contabilidad por organización: el balance de una tienda cuenta para la otra, que no lo puede reemplazar', async () => {
     const store = await createStore({ puc: false });
     await db().organizations.update({ where: { id: store.organization_id }, data: { fiscal_scope: 'ORGANIZATION', tax_id: `8${Date.now() % 100_000_000}` } });
@@ -1131,6 +1365,40 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       ...ap.map((d, i) => ({ ap_id: d.id, opening_entry_id: entries_[i + 2].id })),
     ]);
     expect([await booked(store, '2205'), await booked(store, '1305')]).toEqual([-(await owed(store, 'accounts_payable')), await owed(store, 'accounts_receivable')]);
+  });
+
+  it('una cartera larga: cada documento con su único asiento, por su valor y su número; si el último paso falla, no queda ninguno (u5-37)', async () => {
+    const { store, customer } = await ready();
+    const COUNT = 120;
+    const sheet = receivables(Array.from({ length: COUNT }, (_, i) => doc(`FV-${i + 1}`, customer.document_number, 1_000 + i)));
+    const left = async () => [(await documents(store, 'accounts_receivable')).length, (await entriesOf(store)).length];
+    const cut = jest.spyOn(entries, 'renumberProvisionalEntries').mockRejectedValue(new Error('se cortó'));
+    await run(store, [sheet]);
+    expect(await left()).toEqual([0, 0]);
+    cut.mockRestore();
+
+    // With an active workflow, every entry is announced with its final number.
+    const scope = { store_id: store.store_id };
+    const flow = await db().workflow_definitions.create({ data: { ...scope, organization_id: store.organization_id, key: 'cartera', name: 'Cartera', status: 'active', created_by_user_id: store.user_id } });
+    const version = await db().workflow_versions.create({
+      data: { ...scope, definition_id: flow.id, version: 1, schema_version: 'vendix.workflow/v1', definition: {}, definition_hash: '0'.repeat(64), published_by_user_id: store.user_id },
+    });
+    await db().workflow_definitions.update({ where: { id: flow.id }, data: { published_version_id: version.id } });
+
+    expect(await errorsOf(await run(store, [sheet]))).toEqual([]);
+    const docs = await documents(store, 'accounts_receivable');
+    const booked_ = await entriesOf(store);
+    expect(docs).toHaveLength(COUNT);
+    const events_ = await db().workflow_outbox.findMany({ where: scope, orderBy: { id: 'asc' } });
+    expect(events_.map((e: any) => [e.kind, e.status, e.payload.event, e.payload.business_id])).toEqual(
+      booked_.map((e) => ['business_event', 'pending', 'journal_entry.posted', String(e.id)]),
+    );
+    expect(events_.map((e: any) => e.payload.context)).toEqual(booked_.map((e) => expect.objectContaining({ entry_number: e.entry_number })));
+    // In the order of the file, with neither a document nor an entry on its own.
+    expect(booked_.map((e) => [e.source_id, Number(e.total_debit), Number(e.entry_number.split('-')[2])])).toEqual(
+      docs.map((d, i) => [d.id, Number(d.original_amount), i + 1]),
+    );
+    expect(booked_.every((e) => e.status === 'posted' && e.accounting_entry_lines.length === 2)).toBe(true);
   });
 
   it('los documentos quedan en la moneda de la tienda', async () => {

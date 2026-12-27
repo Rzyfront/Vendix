@@ -1047,14 +1047,15 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       free();
       await sale;
     }
-    expect(Date.now() - started).toBeLessThan(15_000);
+    // The page and, once it commits, a single new try of what is still held (u5-37): each one under its 15 s.
+    expect(Date.now() - started).toBeLessThan(30_000);
     const notices = (await rowsOf(job)).map((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
     expect(notices).toEqual([[], ...Array.from({ length: 11 }, () => ['stock_busy'])]);
     expect(await itemsOf(job, 'products')).toHaveLength(12);
     expect(await itemsOf(job, 'inventory_adjustments')).toHaveLength(1);
   });
 
-  it('many short waits do not add up past the 15 s of the page either', async () => {
+  it('many short waits do not add up past the 15 s of the page either: what did not fit goes in right after it (u5-37)', async () => {
     const tag = uid();
     const rows = Array.from({ length: 12 }, (_, i) => ({ name: `Lento ${tag} ${i}`, sku: `L-${tag}-${i}`, base_price: 1_000, stock_quantity: 2 }));
     const job = await createRun(a, [{ target: 'products', rows }]);
@@ -1067,15 +1068,14 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
     });
     const started = Date.now();
     expect(await execute(a, job)).toBe('completed');
-    // Past its 15 s the transaction dies and the page is tried again: twice the time.
-    expect(Date.now() - started).toBeLessThan(20_000);
+    // Past its 15 s the transaction would die and the whole page would be tried again: 15 s more.
+    expect(Date.now() - started).toBeLessThan(30_000);
     expect(await itemsOf(job, 'products')).toHaveLength(12);
+    // Two transactions, none cut: the page and the stock it had no time for, each product once.
     const loaded = await itemsOf(job, 'inventory_adjustments');
-    const notices = (await rowsOf(job)).flatMap((r) => ((r.errors as any[]) ?? []).map((e) => e.reason));
-    // Nobody held them: what ran out was the time (u6-33).
-    expect(loaded.length).toBeGreaterThan(0);
-    expect(notices).toEqual(Array.from({ length: 12 - loaded.length }, () => 'stock_no_time'));
-    expect(notices.length).toBeGreaterThan(0);
+    expect(loaded).toHaveLength(12);
+    expect(new Set(loaded.map((item) => item.row_ref)).size).toBe(12);
+    expect((await rowsOf(job)).flatMap((r) => (r.errors as any[]) ?? [])).toEqual([]);
   });
 
   // ─── Nobody presses «Continuar» (u6-32) ───────────────────────────────────
