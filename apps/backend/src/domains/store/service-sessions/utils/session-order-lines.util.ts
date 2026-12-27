@@ -218,7 +218,7 @@ export function priceRentalBlocks(
  * la cuenta ya tenga un pago registrado (lo cobrado no se reescribe) o la línea esté
  * anulada. Sin producto ni inventario. El impuesto es el configurado en la estación
  * (`rental_tax_category_id` + `rental_tax_is_inclusive`), resuelto con la misma regla que
- * la tarifa de envío y reaplicado en cada recálculo; sin configuración la línea sale sin
+ * la tarifa de envío y reaplicado en cada recálculo (el de la reserva, si lo congeló); sin configuración la línea sale sin
  * impuesto. El llamador garantiza la orden en borrador. Devuelve si creó o cambió la
  * línea; el llamador recalcula los totales.
  */
@@ -237,11 +237,13 @@ export async function ensureSessionRentalLine(
     plannedMinutes?: number | null;
     /** Store timezone, required only when the snapshot has windows. */
     tz?: string | null;
+    /** QUI-1413: conditions the booking was made with (`station_terms`): the rental keeps their tax. */
+    terms?: unknown;
   },
   taxes: Pick<ShippingTaxService, 'taxRowsForCategory'>,
 ): Promise<boolean> {
-  const { storeId, sessionId, orderId, stationId, openedAt, now, snapshot = null, plannedMinutes = null, tz = null } = args;
-  const station = await tx.service_stations.findFirst({
+  const { storeId, sessionId, orderId, stationId, openedAt, now, snapshot = null, plannedMinutes = null, tz = null, terms } = args;
+  const live = await tx.service_stations.findFirst({
     where: { id: stationId, store_id: storeId },
     select: {
       name: true,
@@ -251,6 +253,7 @@ export async function ensureSessionRentalLine(
       rental_tax_is_inclusive: true,
     },
   });
+  const station = live && withStationTerms(live, terms);
   // A snapshot freezes the rate: a later change of the station never reprices a session already open.
   const blockMinutes = snapshot ? snapshot.block_minutes ?? 0 : station?.rental_block_minutes ?? 0;
   const blockPrice = snapshot ? snapshot.block_price ?? 0 : Number(station?.rental_block_price ?? 0);

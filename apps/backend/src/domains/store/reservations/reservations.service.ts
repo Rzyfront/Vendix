@@ -42,6 +42,7 @@ import {
 import { TablesService } from '../tables/tables.service';
 import { TableSessionsService } from '../tables/table-sessions.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import { STATION_CHARGES_ONLINE_WHERE } from '../service-stations/station-online-charge.util';
 import { ServiceAllocationCoordinator } from './service-allocation-coordinator.service';
 import { BookingRequestValidator, SLOT_UNAVAILABLE_MESSAGE } from './booking-request-validator';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -441,6 +442,9 @@ export class ReservationsService {
 
     if (product.requires_station && !this.allocationCoordinator) {
       throw new VendixHttpException(ErrorCodes.STATION_012, 'No se pudo validar la asignación requerida para este servicio.');
+    }
+    if (options.storefrontDirect && product.requires_station) {
+      await this.assertStationTakesUnpaidBooking(store_id, dto);
     }
     // S14: a deposit received at the desk is cash flow of the user who registers it. Creating the booking
     // alone needs no session; only the in-person deposit does, checked before anything is written.
@@ -1662,6 +1666,34 @@ export class ReservationsService {
     const storeToday = localDateString(new Date(), await resolveStoreTimezone(this.prisma, storeId));
     if (date.slice(0, 10) < storeToday) {
       throw new VendixHttpException(ErrorCodes.SERVICE_BOOKING_PAST_DATE_001);
+    }
+  }
+
+  /**
+   * QUI-1413: the storefront's direct booking has no payment step, so a station that asks for money to book is
+   * refused before any write (it may have started asking after the customer saw the hours). Same reading as the
+   * checkout: the named station, or any active one that offers the service.
+   */
+  private async assertStationTakesUnpaidBooking(
+    storeId: number,
+    dto: { product_id: number; station_id?: number },
+  ): Promise<void> {
+    const charging = await this.prisma.service_stations.findFirst({
+      where: {
+        store_id: storeId,
+        status: 'active',
+        ...STATION_CHARGES_ONLINE_WHERE,
+        ...(dto.station_id
+          ? { id: dto.station_id }
+          : { service_station_services_station_fkey: { some: { product_id: dto.product_id } } }),
+      },
+      select: { id: true },
+    });
+    if (charging) {
+      throw new VendixHttpException(
+        ErrorCodes.STATION_BOOKING_010,
+        'Este horario ahora pide un pago para reservar. Vuelve a elegir la fecha para continuar.',
+      );
     }
   }
 

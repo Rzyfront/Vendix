@@ -1,5 +1,5 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
-import { stationChargesOnline } from '../service-stations/station-online-charge.util';
+import { stationChargesOnline, stationPaysAtStore } from '../service-stations/station-online-charge.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { Prisma, booking_mode_enum } from '@prisma/client';
 import { BusinessHoursService } from './business-hours/business-hours.service';
@@ -81,6 +81,8 @@ export interface AvailabilitySlot {
   station_name?: string;
   /** The station requires a deposit or a payment to book: online, it is booked by hold + payment page. */
   charges_online?: boolean;
+  /** QUI-1413: the station's own service without a charge to book: online, it is booked without the checkout. */
+  pays_at_store?: boolean;
   /** QUI-1090 (B6): hora de llegada de un servicio de días (solo en esos servicios). */
   arrival_time?: string | null;
 }
@@ -769,7 +771,7 @@ export class AvailabilityService {
             .filter((id) => !station_id || id === station_id),
         },
       },
-      select: { id: true, name: true, capacity: true, deposit_policy: true, booking_prepay_mode: true },
+      select: { id: true, name: true, capacity: true, deposit_policy: true, booking_prepay_mode: true, is_bookable: true, booking_product_id: true },
       orderBy: { id: 'asc' },
     });
     if (!stations.length) return [];
@@ -935,6 +937,7 @@ export class AvailabilityService {
               station_id: station.id,
               station_name: station.name,
               charges_online: stationChargesOnline(station),
+              ...(stationPaysAtStore(station, product.id) ? { pays_at_store: true } : {}),
               ...expanded,
               available_providers: [],
               total_available: 0,

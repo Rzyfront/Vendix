@@ -138,6 +138,31 @@ describe('ensureSessionRentalLine — billing mode (S10)', () => {
   });
 });
 
+describe('ensureSessionRentalLine — tax of the booking (QUI-1413)', () => {
+  const taxed = { ...station, rental_block_minutes: 60, rental_block_price: 50000, rental_tax_category_id: 3, rental_tax_is_inclusive: false };
+  const hour = snapshot({ block_minutes: 60, block_price: 50000 });
+  const byCategory = {
+    taxRowsForCategory: jest.fn((_tx: unknown, args: { tax_category_id: number | null; tax_is_inclusive: boolean }) =>
+      Promise.resolve(args.tax_category_id ? [{ tax_rate_id: 30, name: 'IVA 19%', rate: 0.19, tax_type: 'iva', is_inclusive: args.tax_is_inclusive }] : []),
+    ),
+  };
+  const charge = async (terms?: unknown) => {
+    const tx = buildTx();
+    tx.service_stations.findFirst.mockResolvedValue(taxed);
+    await ensureSessionRentalLine(tx, { ...base, now: at(60), snapshot: hour, plannedMinutes: 60, terms }, byCategory as any);
+    return Number(tx.order_items.create.mock.calls[0][0].data.final_unit_price);
+  };
+
+  it('a booking made without tax is charged without it, although the station adds 19 % today', async () => {
+    const rules = { rental_block_minutes: 60, rental_block_price: '50000', rental_tax_category_id: null, rental_tax_is_inclusive: true };
+    await expect(charge({ product_id: 5, manual_service: true, rules })).resolves.toBe(50000);
+  });
+
+  it('without frozen conditions (walk-in) the station tax applies, as before', async () => {
+    await expect(charge()).resolves.toBe(59500);
+  });
+});
+
 describe('ensureSessionRentalLine — double-charge guard', () => {
   it('returns false when the order already has a rental line (booking paid online, rental product)', async () => {
     const tx = buildTx({ foreignRental: true });

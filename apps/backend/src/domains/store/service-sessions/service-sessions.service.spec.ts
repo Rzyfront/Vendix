@@ -526,6 +526,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         order_items: { findMany: jest.fn().mockResolvedValue([]) },
         service_budgets: { findFirst: jest.fn().mockResolvedValue(budget), create: jest.fn() },
         service_stations: { findFirst: jest.fn().mockResolvedValue(null) },
+        service_allocations: { findFirst: jest.fn().mockResolvedValue(null) },
       };
       prisma.$transaction.mockImplementation((fn: any) => fn({ $queryRaw: jest.fn().mockResolvedValue([{ id: 88, state: 'draft' }]), service_sessions: prisma.service_sessions, ...tx }));
       return tx;
@@ -1051,7 +1052,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         $queryRaw: jest.fn().mockResolvedValue([{ id: 149, state: 'draft' }]),
         orders: { findFirst: jest.fn() },
         service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-        service_allocations: { updateMany: jest.fn() },
+        service_allocations: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
         service_session_tokens: { updateMany: jest.fn() },
         service_budgets: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn() },
         service_progress_events: { create: jest.fn() },
@@ -1236,6 +1237,17 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
         // La línea se carga en una transacción propia: el 409 del cierre no la revierte.
         expect(prisma.$transaction).toHaveBeenCalledTimes(2);
         await expect(prisma.$transaction.mock.results[0].value).resolves.toBeUndefined();
+      });
+
+      it('QUI-1413: al cerrar, el alquiler de una reserva lleva el impuesto con que se reservó', async () => {
+        withTariff();
+        tx.service_stations.findFirst.mockResolvedValue({
+          name: 'Sala 1', rental_block_minutes: 30, rental_block_price: 20000, rental_tax_category_id: 3, rental_tax_is_inclusive: false,
+        });
+        tx.service_allocations.findFirst.mockResolvedValue({ station_terms: { product_id: 5, manual_service: true, rules: { rental_tax_category_id: null, rental_tax_is_inclusive: true } } });
+        await service.transition(21, { action: 'close' } as any).catch(() => undefined);
+        expect(tx.service_allocations.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { store_id: 1, session_id: 21 } }));
+        expect(shippingTax.taxRowsForCategory).toHaveBeenCalledWith(tx, { tax_category_id: null, tax_is_inclusive: true, store_id: 1 });
       });
 
       it('la línea de alquiler toma el impuesto configurado en la estación', async () => {
@@ -3905,7 +3917,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         },
         order_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(), update: jest.fn() },
         service_sessions: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-        service_allocations: { updateMany: jest.fn() },
+        service_allocations: { findFirst: jest.fn().mockResolvedValue(null), updateMany: jest.fn() },
         service_session_tokens: { updateMany: jest.fn() },
         service_budgets: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn() },
         service_progress_events: { create: jest.fn() },

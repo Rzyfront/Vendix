@@ -2120,6 +2120,7 @@ export class ServiceSessionsService {
       else if (snapshot.billing_mode === 'planned') plannedMinutes = await this.plannedBaseMinutes(tx, storeId, session.id);
       if (snapshot.windows.length) tz = await resolveStoreTimezone(this.prisma, storeId);
     }
+    const terms = await this.sessionTerms(tx, storeId, session.id);
     const changed = await ensureSessionRentalLine(tx, {
       storeId,
       sessionId: session.id,
@@ -2130,6 +2131,7 @@ export class ServiceSessionsService {
       snapshot,
       plannedMinutes,
       tz,
+      terms,
     }, this.shippingTax);
     if (changed) await this.recalcOrderTotals(tx, orderId, now);
   }
@@ -3771,12 +3773,17 @@ export class ServiceSessionsService {
   /** QUI-1413: the station as the booking behind this session accepted it; a walk-in has no frozen terms. */
   private async withSessionTerms<T extends object>(tx: Prisma.TransactionClient, storeId: number, sessionId: number, station: T | null | undefined): Promise<T | null> {
     if (!station) return null;
+    return withStationTerms(station, await this.sessionTerms(tx, storeId, sessionId));
+  }
+
+  /** Conditions frozen by the booking behind this session; undefined or null when there are none. */
+  private async sessionTerms(tx: Prisma.TransactionClient, storeId: number, sessionId: number): Promise<unknown> {
     const allocation = await tx.service_allocations.findFirst({
       where: { store_id: storeId, session_id: sessionId },
       orderBy: { id: 'desc' },
       select: { station_terms: true },
     });
-    return withStationTerms(station, allocation?.station_terms);
+    return allocation?.station_terms;
   }
 
   /**

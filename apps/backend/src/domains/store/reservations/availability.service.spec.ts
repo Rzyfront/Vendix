@@ -1435,6 +1435,22 @@ describe('AvailabilityService — horarios nocturnos (S21)', () => {
       expect(slots.find((s) => s.start_time === '23:00')?.charges_online).toBe(charges);
     });
 
+    it.each([
+      ['its own service without a charge', {}, true],
+      ['its own service with a charge to book', { booking_prepay_mode: 'partial' }, undefined],
+      ['another service it offers', { booking_product_id: 77 }, undefined],
+      ['a station that stopped being booked', { is_bookable: false }, undefined],
+    ])('QUI-1413: tells the online booking what is booked without the checkout (%s)', async (_label, rules, paysAtStore) => {
+      const { service } = buildService({
+        product: stationProduct,
+        storeHours: nightStore,
+        stations: [{ ...station, is_bookable: true, booking_product_id: 10, deposit_policy: 'none', booking_prepay_mode: 'none', ...rules }],
+        stationSchedules: stationNight,
+      });
+      const slots = await service.getAvailableSlots(10, FRIDAY, FRIDAY);
+      expect(slots.find((s) => s.start_time === '23:00')?.pays_at_store).toBe(paysAtStore);
+    });
+
     it('marks a slot busy from the station allocation and drops it when include_booked is false', async () => {
       const allocation = {
         station_id: 3,

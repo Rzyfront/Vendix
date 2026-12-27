@@ -98,7 +98,7 @@ export class StationQuickSetupComponent {
           { value: 'consumable', label: 'Anticipo consumible', hint: 'Ej. paga $200.000 y los gasta en lo que pida.' },
         ]
       : [
-          { value: 'none', label: 'Sin costo de reserva', hint: 'Reserva gratis y paga al llegar.' },
+          { value: 'none', label: 'Sin costo de reserva', hint: this.bookedByHand() ? 'No pide anticipo.' : 'Reserva gratis y paga al llegar.' },
           { value: 'partial', label: 'Reserva con un abono', hint: 'Paga una parte y se descuenta del alquiler.' },
           { value: 'full', label: 'Reserva con pago completo', hint: 'Paga todo el alquiler al reservar.' },
         ],
