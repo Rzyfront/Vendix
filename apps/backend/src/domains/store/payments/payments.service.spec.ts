@@ -1394,6 +1394,11 @@ describe('PaymentsService', () => {
       expect((await quoted({ order_id: 41 })).items[0].category_ids).toEqual([9]);
     });
 
+    it('en una venta nueva no gasta la consulta de categorías', async () => {
+      await (service as any).calculatePosPromotionQuote({ items: [line] });
+      expect(findCategories).not.toHaveBeenCalled();
+    });
+
     it('un código de categoría llega al motor con la categoría de cada producto', async () => {
       (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 7 });
       (promotionEngine.quoteWithPromotionCode as jest.Mock).mockResolvedValue({ quote: { total_discount: 10 } });

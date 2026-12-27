@@ -4841,11 +4841,12 @@ export class PaymentsService {
   ): Promise<PromotionQuoteResult> {
     // Las líneas de una orden guardada llegan sin categorías: sin completarlas,
     // una promoción de categoría no encontraba sus productos al cobrar.
+    // En una venta nueva las manda la caja: no se gasta la consulta.
     const hasCategories = (item: { category_id?: number; category_ids?: number[] }) =>
       (item.category_ids?.length ?? 0) > 0 || item.category_id != null;
     const loadedCategoryIds = await loadCategoryIdsByProduct(
       this.prisma,
-      (dto.items || [])
+      (existingOrderId != null ? dto.items || [] : [])
         .filter((item) => item.product_id && !hasCategories(item))
         .map((item) => Number(item.product_id)),
     ).catch(() => new Map<number, number[]>());
