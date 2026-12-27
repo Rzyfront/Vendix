@@ -207,8 +207,8 @@ Usar cuando la persona quiera subir o importar un listado de clientes desde Exce
 Requiere permiso `store:customers:create`. Pasar el `attachment_id` directo a `bulk_map_columns` y `bulk_customers`.
 
 ## steps
-Si tienes `import_start`, usa `importar-datos`, no estos pasos.
-Repetidos: pregunta; no inventes. Qué decirle: sección `approvals`.
+Si tienes `import_start`, usa `importar-datos`, no estos pasos, salvo una carga ya empezada.
+Da el informe, pregunta por repetidos (no inventes) y luego la tarjeta.
 
 ## approvals
 Toda escritura pasa por `write_endpoint` con aprobación explícita.

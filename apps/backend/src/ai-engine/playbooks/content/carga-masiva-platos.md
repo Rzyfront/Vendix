@@ -207,8 +207,8 @@ Usar cuando la persona quiera subir platos, ítems de menú y secciones de resta
 Requiere permiso `store:menus:update`. Nunca crear productos automáticamente sin confirmación (`create_missing_dishes: true`).
 
 ## steps
-Si tienes `import_start`, usa `importar-datos`, no estos pasos.
-Platos que falten: pregunta antes de crearlos. Qué decirle: sección `approvals`.
+Si tienes `import_start`, usa `importar-datos`, no estos pasos, salvo una carga ya empezada.
+Da el informe, pregunta antes de crear platos nuevos y luego la tarjeta.
 
 ## approvals
 Toda escritura requiere aprobación explícita en la tarjeta de `write_endpoint`.

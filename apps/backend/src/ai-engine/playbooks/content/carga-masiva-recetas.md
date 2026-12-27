@@ -208,8 +208,8 @@ Usar cuando la persona quiera subir recetas o fichas técnicas con sus ingredien
 Requiere permiso `store:recipes:create`. Tanto el producto final como los insumos deben existir previamente en el catálogo.
 
 ## steps
-Si tienes `import_start`, usa `importar-datos`, no estos pasos.
-Insumos que falten: dilos; no los inventes. Qué decirle: sección `approvals`.
+Si tienes `import_start`, usa `importar-datos`, no estos pasos, salvo una carga ya empezada.
+Da el informe con los insumos que falten, pregunta y luego la tarjeta.
 
 ## approvals
 Toda escritura pasa por `write_endpoint` tras aprobación explícita.
