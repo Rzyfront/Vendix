@@ -25,6 +25,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ContractsService } from '../../../contracts/services/contracts.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
+import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { AppImageDirective } from '../../../../../../shared/directives/app-image.directive';
 import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
 
@@ -810,9 +811,12 @@ export class QuotationDetailComponent {
     }
     try {
       await this.orderPrintService.printOrder(order);
-    } catch {
+    } catch (error) {
       this.toastService.error(
-        `No se pudo imprimir la orden de venta: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
+        printFailureMessage(
+          error,
+          `No se pudo imprimir la orden de venta: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
+        ),
       );
     }
   }

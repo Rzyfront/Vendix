@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { computed, DestroyRef, Directive, effect, inject, signal, untracked } from '@angular/core';
 import { Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
@@ -764,7 +765,7 @@ export abstract class TableAccountActions {
       await this.posTicket.printOrderTicket(orderId);
     } catch (error) {
       console.error('Error al imprimir el ticket de la mesa:', error);
-      this.toastService.error('No se pudo imprimir el ticket');
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el ticket'));
     } finally {
       this.ticketPrinting.set(false);
     }

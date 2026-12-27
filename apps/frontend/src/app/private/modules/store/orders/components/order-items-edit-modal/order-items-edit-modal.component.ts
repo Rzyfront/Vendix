@@ -41,7 +41,10 @@ import {
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { formatStockWarningSummary } from '../../../../../../core/utils/stock-shortage.util';
-import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import {
+  KitchenTicketPrintService,
+  kitchenPrintFailureText,
+} from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import {
   ItemCancellationType,
   ItemChangesDto,
@@ -788,11 +791,14 @@ export class OrderItemsEditModalComponent {
     if (ticketIds.length > 0) {
       let printFailureReported = false;
       // No-op en cocina virtual; en física imprime la comanda. Una falla es solo un aviso.
-      this.kitchenTicketPrint.printAfterFire(ticketIds, () => {
+      this.kitchenTicketPrint.printAfterFire(ticketIds, (_ticketId, error) => {
         if (printFailureReported) return;
         printFailureReported = true;
         this.toastService.warning(
-          'Los cambios se guardaron, pero no se pudo imprimir la comanda. Imprímela desde el detalle de la orden.',
+          kitchenPrintFailureText(
+            error,
+            'Los cambios se guardaron, pero no se pudo imprimir la comanda. Imprímela desde el detalle de la orden.',
+          ),
         );
       });
     }

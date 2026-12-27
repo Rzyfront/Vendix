@@ -10,7 +10,7 @@ import {
   StartPrintJobDto,
   SyncPrintersDto,
 } from './dto/print-agent.dto';
-import { CreatePrintJobDto, UpdatePrintPrinterDto } from './dto/vendix-print.dto';
+import { CreateLocalPrintJobDto, CreatePrintJobDto, UpdatePrintPrinterDto } from './dto/vendix-print.dto';
 import { ErrorCodes } from '../../../common/errors';
 
 /**
@@ -67,9 +67,18 @@ describe('Vendix Print — contrato v1 con la app instalada', () => {
       { format_type: 'pos_sale_ticket', document_id: '81', trigger: 'auto', request_id },
       { format_type: 'pos_sale_ticket', document_id: '81', trigger: 'manual', request_id, notices: ['fe_pending', 'pre_bill'] },
       { format_type: 'pos_electronic_invoice', document_id: '5', trigger: 'manual', request_id },
+      { format_type: 'dispatch_note', document_id: '6', trigger: 'manual', request_id },
+      { format_type: 'cash_session_close', document_id: '7', trigger: 'manual', request_id },
     ];
     for (const body of bodies) expect(await accept(CreatePrintJobDto, body)).toMatchObject(body);
     await expect(accept(CreatePrintJobDto, { ...bodies[3], notices: ['otro'] })).rejects.toThrow();
+
+    const local = {
+      document: 'pre_bill', document_id: 'cart', title: 'Ticket', html: '<html></html>', copies: 1,
+      width_mm: 80, printable_width_mm: 72, content_width_mm: 69.5, request_id, order_id: 50,
+    };
+    expect(await accept(CreateLocalPrintJobDto, local)).toMatchObject(local);
+    await expect(accept(CreateLocalPrintJobDto, { ...local, width_mm: 216 })).rejects.toThrow();
   });
 
   it('responde todo lo que la app lee, en el recorrido completo', async () => {

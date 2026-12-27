@@ -552,8 +552,13 @@ describe('OrdersService — contrato titular (BE-2)', () => {
       const where = prisma.orders.findMany.mock.calls[0][0].where;
       expect(where.OR).toEqual(
         expect.arrayContaining([
-          { users: { legal_name: { contains: 'Cascada', mode: 'insensitive' } } },
-          { users: { phone: { contains: 'Cascada', mode: 'insensitive' } } },
+          {
+            users: {
+              OR: ['first_name', 'last_name', 'email', 'legal_name', 'phone'].map((field) => ({
+                [field]: { contains: 'Cascada', mode: 'insensitive' },
+              })),
+            },
+          },
         ]),
       );
     });

@@ -739,6 +739,7 @@ model order_events {
 
   @@index([order_id, created_at])
   @@index([store_id, created_at])
+  @@index([payment_id])
 }
 
 model organizations {
@@ -2398,6 +2399,7 @@ model orders {
   // QUI-995: production orders created for this sale's `production` lines.
   production_orders production_orders[]
   @@index([store_id, created_at])
+  // Además, solo en SQL: orders_store_pos_sequence_idx, el último número POS (QUI-1439).
 }
 
 model order_installments {
@@ -6407,6 +6409,9 @@ model notifications {
   @@index([store_id])
   @@index([store_id, is_read])
   @@index([store_id, created_at(sort: Desc)])
+  @@index([store_id, type, created_at(sort: Desc)])
+  // Además, solo en SQL (Prisma no los expresa): notifications_store_broadcast_idx
+  // y notifications_store_target_user_idx, que cuentan los avisos (QUI-1439).
   @@index([store_id, severity, is_read])
   @@index([created_at(sort: Desc)])
   @@index([scope, is_read])
@@ -12195,6 +12200,7 @@ model cash_register_movements {
   @@index([session_id, type])
   @@index([store_id])
   @@index([order_id])
+  @@index([payment_id])
 }
 
 // ===== KDS (ESTACIONES DE PREPARACIÓN) =====
@@ -13692,6 +13698,7 @@ model bookings {
   @@unique([store_id, id])
   @@index([store_id, date])
   @@index([store_id, status])
+  @@index([date, status])
   @@index([store_id, product_id, product_variant_id, date])
   @@index([customer_id])
   @@index([provider_id])
@@ -16571,6 +16578,7 @@ model kitchen_tickets {
   @@unique([store_id, kds_id, business_date, daily_number])
   @@index([store_id, status])
   @@index([store_id, order_id])
+  @@index([order_id])
   @@index([store_id, fired_at])
   @@index([store_id, business_date])
   @@index([kds_id, status])
