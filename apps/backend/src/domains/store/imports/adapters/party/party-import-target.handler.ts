@@ -34,6 +34,7 @@ import type {
 import type { RevertItemReference } from '../../revert/posterior-activity.probe';
 import type {
   FieldSpec,
+  ImportRowIssue,
   ImportRowValidation,
   ImportRunEffect,
   ImportRunItem,
@@ -86,6 +87,19 @@ import {
 } from './memberships-import-target.adapter';
 import { CUSTOMER_ADDRESS, hasIncompleteAddress, SUPPLIER_ADDRESS, withoutIncompleteAddress } from './party-existing-address';
 import type { PartyImportTargetAdapter } from './party-import-target.adapter';
+import {
+  cellText,
+  type CustomerStart,
+  customerStarts,
+  CustomerTraces,
+  moveSupplier,
+  startOf,
+  startsToOriginals,
+  supplierAddressOf,
+  supplierAddressTooLong,
+  suppliersToMove,
+  type WrittenAddress,
+} from './party-written-address';
 import { SuppliersExistingWriter } from './suppliers-existing.writer';
 import { SUPPLIER_DOCUMENT, supplierDocument, type SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
 
@@ -150,15 +164,6 @@ const rowError = (
   status: 'error',
   error: { code, message, ...(field ? { field } : {}) },
 });
-
-/** Staging value as the legacy mapper hands it to the writers (text). */
-function cellText(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === 'boolean') return value ? 'Sí' : 'No';
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
-}
 
 /**
  * v2 handler of the party targets (§3.5, §18.4) over the adapter that knows
@@ -631,7 +636,7 @@ function pageOptions(ctx: ApplyCtx): PageOptions {
 
 /** Columns the writers fill from other cells of the row, or on their own. */
 const WRITER_DERIVED_COLUMNS: ReadonlySet<string> = new Set([
-  'first_name', 'last_name', 'legal_name', 'person_type', 'document_type', 'verification_digit', 'address_id',
+  'first_name', 'last_name', 'legal_name', 'person_type', 'document_type', 'verification_digit',
 ]);
 
 /**
@@ -691,7 +696,7 @@ abstract class MatchedPartyImportTarget<
   async adoptUpdated(rows: InterruptedUpdates, originals: ImportOriginals, ctx: ApplyCtx): Promise<AdoptedRows> {
     this.assertTenant(ctx);
     const now = await this.adapter.captureAfter(rows.map(({ record_id }) => record_id), [...this.adapter.trackedColumns], ctx);
-    const whole = await this.wholeRecords(rows, ctx);
+    const { whole, unsaved } = await this.updatedRecords(rows, ctx);
     const out: AdoptedRows = new Map();
     for (const { row, record_id } of rows) {
       const before = originals[this.key]?.[record_id];
@@ -707,14 +712,25 @@ abstract class MatchedPartyImportTarget<
       const brings = (column: string) => (column === 'state' ? this.bringsState(row.data) : !isEmptyValue(row.data[column]) || WRITER_DERIVED_COLUMNS.has(column));
       // Somebody turned the record off, or on, after the cut: not a change of the file.
       const foreign = changed.some((column) => !brings(column));
+      const notice = unsaved.get(row.id);
+      // The page stopped before it: the record is as it was, and the row is not loaded.
+      if (notice && changed.length === 0) continue;
       if (reactivated || (whole.has(row.id) && !foreign)) {
         const after = Object.fromEntries(columns.map((column) => [column, saved[column] ?? null]));
         const item = { entity: this.key, entity_id: record_id, action: 'updated' as const, before, after, after_hash: computeImportAfterHash(after, columns) };
-        const result: ImportApplyRowResult = { row_id: BigInt(row.id), status: 'updated', entity_id: record_id, items: [item] };
+        const result: ImportApplyRowResult = { row_id: BigInt(row.id), status: 'updated', entity_id: record_id, items: [item], ...(notice && !reactivated ? { notices: [notice] } : {}) };
         out.set(row.id, result);
       } else if (changed.length > 0) out.set(row.id, null);
     }
     return out;
+  }
+
+  /**
+   * Rows whose record a cut page changed whole, and what of a row it could
+   * not get to save although the rest is there.
+   */
+  protected async updatedRecords(rows: InterruptedUpdates, ctx: ApplyCtx): Promise<{ whole: Set<number>; unsaved: Map<number, ImportRowIssue> }> {
+    return { whole: await this.wholeRecords(rows, ctx), unsaved: new Map() };
   }
 
   /** The row says whether the record is active. */
@@ -777,6 +793,27 @@ function customerBatches(rows: readonly ImportStagingRow[]): ImportStagingRow[][
   // A row that repeats another one takes no turn of its own.
   return batches.filter((batch) => batch !== undefined);
 }
+
+/** What a page of customers knows of the ones that were there before it. */
+interface CustomersPage {
+  /** The customer before the first attempt of the page. */
+  startOf(id: number): CustomerStart;
+  /** Last user of the organization: a higher one is of the page. */
+  user_id: number;
+  /** An earlier attempt was cut: what it saved is there, without an item. */
+  retried: boolean;
+  /** Customers whose link already has its item. */
+  linked: Set<number>;
+  /** What the rows already answered added. */
+  effects: ImportApplyRowEffect[];
+}
+
+const CONSENTS_NOT_SAVED: ImportRowIssue = {
+  field: 'contact_consent',
+  code: 'interrupted_consent',
+  message: 'La carga se interrumpió y los permisos de contacto de la fila no coinciden con los del cliente. Revísalos en su ficha.',
+  severity: 'warning',
+};
 
 /** Customers (writer `CustomersBulkService.uploadCustomers`). */
 export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImportTargetAdapter> {
@@ -895,6 +932,77 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     return out;
   }
 
+  /**
+   * Of an active customer the writer changes no column, so the mark keeps what
+   * tells what the page adds to it: the last ids there were before it.
+   */
+  async originalsOf(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportOriginals> {
+    const ids = rows.flatMap((row) => (row.existing_id ? [Number(row.existing_id)] : []));
+    const before = (await this.snapshotBefore(ids, [], ctx)) as Record<number, Record<string, unknown>>;
+    return { [this.key]: before, ...startsToOriginals(await customerStarts(ids, ctx)) };
+  }
+
+  /**
+   * The writer saves the link with the store and the address together, and the
+   * permissions afterwards. What the page added since its mark gives the item
+   * its effects, as when it is written in one go; nothing added = not written.
+   */
+  override async adoptUpdated(rows: InterruptedUpdates, originals: ImportOriginals, ctx: ApplyCtx): Promise<AdoptedRows> {
+    this.assertTenant(ctx);
+    // Of an inactive customer the page only changes its state.
+    const inactive = (id: number) => originals[this.key]?.[id] !== undefined;
+    const out = await super.adoptUpdated(rows.filter(({ record_id }) => inactive(record_id)), originals, ctx);
+    const own = rows.filter(({ record_id }) => !inactive(record_id));
+    const starts = new Map<number, CustomerStart>();
+    for (const { row, record_id } of own) {
+      const start = startOf(originals, record_id);
+      if (start) starts.set(record_id, start);
+      else out.set(row.id, null);
+    }
+    const records = await this.savedCustomers([...starts.keys()], ctx);
+    const traces = await CustomerTraces.read(starts, ctx);
+    const linked = new Set<number>();
+    for (const { row, record_id } of own) {
+      const start = starts.get(record_id);
+      if (!start) continue;
+      const record = records.get(record_id);
+      if (!record) {
+        // It was not here before the page either: nothing was written.
+        if (start.linked) out.set(row.id, null);
+        continue;
+      }
+      const { effects, address } = traces.take(record_id, row.data, 'exact');
+      const links = !start.linked && !linked.has(record_id);
+      // Linked without the address of the row, nor one it already had: somebody else brought it.
+      const alone = links && address === 'none' && !record.addresses.some((saved) => savedAddress(row.data, saved, 'place'));
+      if (address === 'changed' || alone) out.set(row.id, null);
+      else if (links || effects.length > 0) {
+        if (links) linked.add(record_id);
+        const result: ImportApplyRowResult = {
+          row_id: BigInt(row.id),
+          status: 'updated',
+          entity_id: record_id,
+          ...(links ? { item_action: 'linked' as const } : {}),
+          effects,
+          ...(savedConsents(row.data, record) ? {} : { notices: [CONSENTS_NOT_SAVED] }),
+        };
+        out.set(row.id, result);
+      }
+    }
+    return out;
+  }
+
+  /** Of `ids`, the customers this run created: what else it gives them goes with their own item. */
+  private async createdByRun(ids: readonly number[], ctx: ApplyCtx): Promise<Set<number>> {
+    if (ids.length === 0) return new Set();
+    const { run_id, store_id } = ctx.snapshot;
+    const found = await ctx.tx.import_run_items.findMany({
+      where: { run_id, store_id, entity: this.key, action: 'created', entity_id: { in: [...ids] } },
+      select: { entity_id: true },
+    });
+    return new Set(found.flatMap(({ entity_id }) => entity_id ?? []));
+  }
+
   private async savedCustomers(ids: readonly number[], ctx: ApplyCtx): Promise<Map<number, SavedCustomer>> {
     if (ids.length === 0) return new Map();
     const { store_id, organization_id } = ctx.snapshot;
@@ -916,10 +1024,25 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     results: RowResults,
   ): Promise<void> {
     const asSaved = rows.map((row) => withoutIncompleteAddress(row, CUSTOMER_ADDRESS));
+    const page = await this.openPage(asSaved, ctx);
     for (const [index, batch] of customerBatches(asSaved).entries()) {
       if (index > 0 && this.outOfTime(ctx)) this.leaveForRetry(batch, results);
-      else await this.writeBatch(batch, options, ctx, results);
+      else await this.writeBatch(batch, options, ctx, results, page);
     }
+  }
+
+  /** How the customers of `rows` were before the first attempt of the page. */
+  private async openPage(rows: readonly ImportStagingRow[], ctx: ApplyCtx): Promise<CustomersPage> {
+    const originals = (ctx as Partial<ImportApplyPageCtx>).options?.originals;
+    const now = await customerStarts([...rows.flatMap((row) => (row.existing_id ? [Number(row.existing_id)] : [])), 0], ctx);
+    const { user_id } = await this.watermark(ctx);
+    return {
+      startOf: (id) => startOf(originals, id) ?? now.get(id) ?? { ...(now.get(0) as CustomerStart), linked: true },
+      user_id,
+      retried: (await pageAttempts(rows[0].table_id, ctx)).length > 1,
+      linked: new Set(),
+      effects: [],
+    };
   }
 
   private async writeBatch(
@@ -927,6 +1050,7 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
     options: PageOptions,
     ctx: ApplyCtx,
     results: RowResults,
+    page: CustomersPage,
   ): Promise<void> {
     // Canonical document: the form customers are stored in and matched by.
     const { ready } = await this.prepare(
@@ -956,6 +1080,14 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
       before.link_id,
       ctx,
     );
+    const touched = ready.flatMap(({ row, prepared }) => {
+      const result = written.get(prepared.row_number);
+      const id = result && result.status !== 'failed' && result.status !== 'created' ? (result.id ?? row.existing_id) : null;
+      return id && id <= page.user_id ? [Number(id)] : [];
+    });
+    const ofRun = await this.createdByRun(touched, ctx);
+    const starts = new Map(touched.filter((id) => !ofRun.has(id)).map((id) => [id, page.startOf(id)]));
+    const traces = await CustomerTraces.read(starts, ctx, page.effects);
     const reported = new Set<number>();
     for (const { row, prepared } of ready) {
       const result = written.get(prepared.row_number);
@@ -990,19 +1122,26 @@ export class CustomersImportTarget extends MatchedPartyImportTarget<CustomersImp
       }
       const id = result.id ?? row.existing_id ?? null;
       const out: PartyApplyRowResult[] = [];
-      // The link of a customer this page created goes with its own item.
-      if (id !== null && linked.has(id) && !reported.has(id)) {
+      const start = id === null ? undefined : starts.get(id);
+      // The address and the permissions are not columns of the customer: without
+      // their effects the undo would leave them there (u6-35).
+      const { effects } =
+        id !== null && start ? traces.take(id, row.data, result.status === 'updated' ? 'added' : page.retried ? 'exact' : 'none') : { effects: [] };
+      page.effects.push(...effects);
+      const added = effects.length > 0 ? { effects } : {};
+      // The link of a customer this page created goes with its own item. One a
+      // cut attempt made is not seen after it: the start of the page tells it.
+      const links = id !== null && !reported.has(id) && (linked.has(id) || (page.retried && start?.linked === false && !page.linked.has(id)));
+      if (id !== null && links) {
         reported.add(id);
-        out.push({ row_id, status: 'updated', entity_id: id, item_action: 'linked' });
+        page.linked.add(id);
+        out.push({ row_id, status: 'updated', entity_id: id, item_action: 'linked', ...added });
       }
+      const warnings = result.status === 'skipped' && result.message ? { warnings: [result.message] } : {};
       out.push(
-        result.status === 'updated' && id !== null
-          ? { row_id, status: 'updated', entity_id: id }
-          : {
-              row_id,
-              status: 'skipped',
-              ...(result.message ? { warnings: [result.message] } : {}),
-            },
+        id !== null && (result.status === 'updated' || (effects.length > 0 && !links))
+          ? { row_id, status: 'updated', entity_id: id, ...(links ? {} : added), ...warnings }
+          : { row_id, status: 'skipped', ...(result.message ? { warnings: [result.message] } : {}) },
       );
       results.set(row.id, out);
     }
@@ -1043,11 +1182,19 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
 
   /**
    * Compared with what the writer's own dry run makes of the row («5.0» days
-   * are 5, «Bienes» is `goods`), not with its cells. The writer saves the
+   * are 5, «Bienes» is `goods`), not with its cells. The writer creates the
    * supplier and its address together.
    */
   protected async wholeRecords(matched: InterruptedRows['matched'], ctx: ApplyCtx): Promise<Set<number>> {
-    if (matched.length === 0) return new Set();
+    const { whole, unsaved } = await this.updatedRecords(matched, ctx);
+    return new Set([...whole].filter((id) => !unsaved.has(id)));
+  }
+
+  /** Of a supplier the store had, the address goes after the writer, in the page: a cut one never saved it. */
+  protected override async updatedRecords(matched: InterruptedUpdates, ctx: ApplyCtx): Promise<{ whole: Set<number>; unsaved: Map<number, ImportRowIssue> }> {
+    const whole = new Set<number>();
+    const unsaved = new Map<number, ImportRowIssue>();
+    if (matched.length === 0) return { whole, unsaved };
     const { store_id, organization_id } = ctx.snapshot;
     const { output } = await this.prepare(
       matched.map(({ row }) => withoutIncompleteAddress(row, SUPPLIER_ADDRESS)),
@@ -1065,15 +1212,15 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
     const has = (saved: object | null | undefined, values: object): boolean =>
       !!saved &&
       Object.entries(values).every(([key, value]) => value === undefined || nameKey((saved as Record<string, unknown>)[key]) === nameKey(value));
-    return new Set(
-      matched.flatMap(({ row, record_id }, index) => {
-        const data = sent.get(index + 1);
-        if (!data) return [];
-        const { address, ...fields } = data as { address?: object };
-        const record = byId.get(record_id);
-        return has(record, fields) && (!address || has(record?.addresses, address)) ? [row.id] : [];
-      }),
-    );
+    for (const [index, { row, record_id }] of matched.entries()) {
+      const data = sent.get(index + 1);
+      if (!data) continue;
+      const { address, ...fields } = data as { address?: object };
+      const record = byId.get(record_id);
+      if (has(record, fields)) whole.add(row.id);
+      if (address && !has(record?.addresses, address)) unsaved.set(row.id, ADDRESS_NOT_SAVED);
+    }
+    return { whole, unsaved };
   }
 
   protected async write(
@@ -1102,19 +1249,57 @@ export class SuppliersImportTarget extends MatchedPartyImportTarget<SuppliersImp
       ]);
       return false;
     });
-    if (same.length === 0) return;
-    const written = await this.callApply(same, ctx, results);
-    for (const { row, prepared } of same) {
+    // The writer edits the address of a supplier where it is, and nothing would
+    // give the previous one back: it only gets the address of the new ones.
+    const addresses = new Map<number, WrittenAddress>();
+    const writable = same.filter(({ row, prepared }) => {
+      const address = prepared.existing_id ? supplierAddressOf(row.data) : null;
+      if (!address) return true;
+      const tooLong = supplierAddressTooLong(address);
+      if (tooLong) {
+        results.set(row.id, [rowError(row, 'writer_rejected', tooLong.message, tooLong.field)]);
+        return false;
+      }
+      addresses.set(row.id, address);
+      delete (prepared.data as { address?: unknown }).address;
+      return true;
+    });
+    if (writable.length === 0) return;
+    const written = await this.callApply(writable, ctx, results);
+    // After the writer: it commits on its own and would wait for a supplier this page holds.
+    const effects = await this.moveSuppliers(
+      writable.flatMap(({ row, prepared }) => {
+        const address = addresses.get(row.id);
+        const result = written.get(prepared.row_number);
+        return address && result?.status === 'updated' && result.id ? [{ row_id: row.id, supplier_id: Number(result.id), address }] : [];
+      }),
+      ctx,
+    );
+    for (const { row, prepared } of writable) {
       const result = written.get(prepared.row_number);
       if (!result) continue;
+      const effect = effects.get(row.id);
       results.set(row.id, [
         (result.status === 'created' || result.status === 'updated') && result.id
-          ? { row_id: BigInt(row.id), status: result.status, entity_id: result.id }
+          ? { row_id: BigInt(row.id), status: result.status, entity_id: result.id, ...(effect ? { effects: [effect] } : {}) }
           : rowError(row, result.code ?? 'writer_rejected', result.message ?? 'No se pudo guardar el proveedor.'),
       ]);
     }
   }
+  /** Another address for each supplier whose row brings one it does not have, by row. */
+  private async moveSuppliers(wanted: readonly { row_id: number; supplier_id: number; address: WrittenAddress }[], ctx: ApplyCtx): Promise<Map<number, ImportApplyRowEffect>> {
+    const out = new Map<number, ImportApplyRowEffect>();
+    for (const { row_id, supplier_id, address } of await suppliersToMove(wanted, ctx)) out.set(row_id, await moveSupplier(supplier_id, address, ctx));
+    return out;
+  }
 }
+
+const ADDRESS_NOT_SAVED: ImportRowIssue = {
+  field: SUPPLIER_ADDRESS.line,
+  code: 'interrupted_address',
+  message: 'La carga se interrumpió antes de guardar la dirección de la fila: el proveedor conserva la que tenía. Escríbela en su ficha si la necesitas.',
+  severity: 'warning',
+};
 
 /** What the page made besides the memberships. */
 interface MembershipCollaterals {
