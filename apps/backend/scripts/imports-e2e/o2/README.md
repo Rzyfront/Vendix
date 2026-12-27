@@ -29,7 +29,7 @@ export PATH=$HOME/.nvm/versions/node/v24.21.0/bin:$PATH
 `foto()` (en `repetidos.ts`) lee de la base, por tienda: productos con sus tallas,
 categorías e impuestos; existencias por bodega; capas de costo; saldo de cada
 cuenta contable; clientes con sus roles y direcciones; proveedores con su
-dirección. El registro va completo, con todas sus columnas.
+dirección; y las categorías y marcas de la tienda. El registro va completo, con todas sus columnas.
 
 Quedan fuera solo:
 
@@ -40,6 +40,13 @@ Quedan fuera solo:
 
 El asiento de una carga deshecha no se borra: queda anulado con su reversión, y
 los dos suman cero. Por eso la contabilidad se compara por saldo de cuenta.
+
+Cuando algo se usó después, `fotoMixta()` arma lo que debe quedar: lo usado como
+estaba al pedir deshacer y lo demás como antes de importar.
+`asientosDelInventario()` comprueba, ajuste por ajuste, cuál asiento se revirtió.
+
+Un caso `it.failing` es un defecto conocido y pasa mientras siga ahí. Al
+corregirlo se pone en rojo y se le quita `.failing`.
 
 ## Pantalla
 
