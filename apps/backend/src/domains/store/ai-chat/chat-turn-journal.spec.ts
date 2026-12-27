@@ -951,7 +951,8 @@ describe('Vex keeps working when the person leaves (two API processes)', () => {
         await jest.advanceTimersByTimeAsync(120_000);
         expect(world.agent).toHaveBeenCalledTimes(4);
         expect(answers(world.messages).at(-1)).toContain('Escribe «sigue»');
-        expect(await blue.listTurns()).toMatchObject([{ status: 'done' }]);
+        // QUI-1446: the task is still open, so the panel never says «¡Listo!».
+        expect(await blue.listTurns()).toMatchObject([{ status: 'failed' }]);
       });
     });
 
