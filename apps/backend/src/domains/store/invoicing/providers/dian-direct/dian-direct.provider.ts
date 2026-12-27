@@ -116,6 +116,11 @@ import {
   DIAN_FINAL_CONSUMER_TYPE_CODE,
 } from '../../validators/customer-fiscal-identity.validator';
 import {
+  ESTABLISHMENT_ADDRESS_SELECT,
+  ESTABLISHMENT_ADDRESS_WHERE,
+  pickEstablishmentAddress,
+} from '../../utils/establishment-address.util';
+import {
   DEFAULT_STORE_TIMEZONE,
   localOffsetString,
   resolveOrganizationTimezone,
@@ -286,7 +291,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
 
     try {
       // Build issuer data from the fiscal accounting entity.
-      const issuer = await this.loadIssuerData(config);
+      const issuer = await this.loadIssuerData(
+        config,
+        invoice_data.issuing_store_id,
+      );
 
       // Build customer data
       const customer = await this.buildCustomerData(invoice_data, 'adquiriente', {
@@ -542,7 +550,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     this.validateCertificateExpiry(config);
 
     try {
-      const issuer = await this.loadIssuerData(config);
+      const issuer = await this.loadIssuerData(
+        config,
+        credit_note_data.issuing_store_id,
+      );
       const customer = await this.buildCustomerData(
         credit_note_data,
         'adquiriente',
@@ -708,7 +719,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
     this.validateCertificateExpiry(config);
 
     try {
-      const issuer = await this.loadIssuerData(config);
+      const issuer = await this.loadIssuerData(
+        config,
+        debit_note_data.issuing_store_id,
+      );
       const customer = await this.buildCustomerData(
         debit_note_data,
         'adquiriente',
@@ -1218,7 +1232,10 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       : 'pos_equivalent_document';
 
     try {
-      const issuer = await this.loadIssuerData(config);
+      const issuer = await this.loadIssuerData(
+        config,
+        document_data.issuing_store_id,
+      );
       const customer = await this.buildCustomerData(
         document_data,
         'adquiriente',
@@ -2653,6 +2670,8 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
    */
   private async loadIssuerData(
     config: DianConfigDecrypted,
+    /** Tienda que vende. No se pasa en documentos soporte (son compras). */
+    issuing_store_id?: number,
   ): Promise<DianIssuerData> {
     if (!config.accounting_entity_id) {
       throw new Error(
@@ -2819,7 +2838,19 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       );
     }
 
-    return identity;
+    if (entity.fiscal_scope !== 'ORGANIZATION' || !issuing_store_id) {
+      return identity;
+    }
+    const store_addresses = await this.prisma.withoutScope().addresses.findMany({
+      where: {
+        ...ESTABLISHMENT_ADDRESS_WHERE,
+        store_id: issuing_store_id,
+        stores: { organization_id: config.organization_id },
+      },
+      select: ESTABLISHMENT_ADDRESS_SELECT,
+    });
+    const physical_address = pickEstablishmentAddress(store_addresses);
+    return physical_address ? { ...identity, physical_address } : identity;
   }
 
   /**

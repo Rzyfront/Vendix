@@ -57,9 +57,9 @@ type StepState = 'done' | 'current' | 'pending';
                 Ten a la mano el certificado y los datos de la DIAN.
               </li>
               <li>
-                Por ahora la organización solo puede activar la factura
-                electrónica. Si alguna tienda ya emite documento soporte o
-                nómina electrónica, no hagas el cambio todavía.
+                Si alguna tienda ya emite documento soporte o nómina
+                electrónica, tampoco pasan solos: actívalos aquí después del
+                cambio, igual que la factura.
               </li>
               <li>
                 El cambio solo se puede hacer al inicio del mes, antes de emitir
@@ -129,7 +129,7 @@ type StepState = 'done' | 'current' | 'pending';
               </p>
               <p class="text-sm text-[var(--color-text-secondary)]">
                 Esto se hace a mano: los datos de la empresa, el certificado, la
-                habilitación de la factura y la numeración de cada tienda.
+                habilitación de cada documento y la numeración de cada tienda.
               </p>
               @if (steps()[2] === 'current') {
                 <ul class="space-y-1">
@@ -162,7 +162,10 @@ export class SameNitGuideComponent {
   readonly guideParams = SAME_NIT_GUIDE_PARAMS;
   readonly manualLinks = [
     { label: 'Activar la factura electrónica', route: '/admin/invoicing/activation' },
-    { label: 'Dar a cada tienda su numeración', route: '/admin/invoicing/resolutions' },
+    {
+      label: 'Activar los demás documentos y dar a cada tienda su numeración',
+      route: '/admin/invoicing/establishments',
+    },
   ];
 
   readonly steps = computed<[StepState, StepState, StepState]>(() => {

@@ -202,6 +202,8 @@ export interface Product {
   stock_levels?: StockLevel[];
   inventory_batches?: InventoryBatch[];
   total_stock_available?: number;
+  /** List flag (GET /store/products): el producto tiene una receta activa. */
+  has_active_recipe?: boolean;
   total_stock_reserved?: number;
   image_url?: string; // Main thumbnail URL from API
   /**
