@@ -94,6 +94,14 @@ export function isRereadablePage(source: RereadSource, n: number): boolean {
   return batchesOf(source).length > 0 || failedAiPages(source).length > 0 || (source.pages_pending ?? []).length > 0;
 }
 
+/** Pages left out or written by hand: «Mejorar con IA» of a whole table skips them. */
+export function fixedPages(source: RereadSource): number[] {
+  const marked = batchesOf(source).filter((b) => b?.status === 'excluded' && Array.isArray(b.pages)).flatMap((b) => b.pages);
+  return [...new Set([...marked, ...(source.handwritten ?? [])])]
+    .filter((n) => source.handwritten?.has(n) || isExcludedPage(source, n))
+    .sort((a, b) => a - b);
+}
+
 /** Pages with native text nobody has read with AI yet (`selector: 'improvable'`). */
 export function improvablePages(source: RereadSource): number[] {
   if (source.format_class !== 'pdf') return [];

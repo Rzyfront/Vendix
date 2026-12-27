@@ -44,7 +44,11 @@ const FILTER_QUERIES: Readonly<Record<ImportRowFilter, ImportRowsQuery>> = {
   excluded: { status: 'excluded' },
 };
 
-export const importFilterQuery = (filter: ImportRowFilter): ImportRowsQuery => FILTER_QUERIES[filter];
+/** «Con dudas» of a document are the rows read with doubt; of a sheet, the ones with a warning. */
+export const importFilterQuery = (filter: ImportRowFilter, table?: ImportReviewTable | null): ImportRowsQuery =>
+  filter === 'warning' && importDoubtfulRows(table) > 0 ? { doubtful: true } : FILTER_QUERIES[filter];
+
+const importDoubtfulRows = (table?: ImportReviewTable | null): number => table?.document_check?.doubtful_rows ?? 0;
 
 /** Recognized, but it does not load: totals, hidden, deferred, unsupported or left out by the person. */
 export const importTableStaysOut = (table: ImportReviewTable): boolean =>
@@ -55,8 +59,39 @@ export const importTableRows = (table: ImportReviewTable): number => table.recei
 
 /** Name of a table as its file says it; the file name stands in for a CSV without sheets. */
 export function importTableName(table: ImportReviewTable, sources: readonly ImportSourceView[]): string {
-  return table.locator || sources.find((source) => source.source_id === table.source_id)?.file_name || '';
+  const file = sources.find((source) => source.source_id === table.source_id)?.file_name ?? '';
+  // «conteo.jpg · a mano»: a table written by hand has no name of its own in the file.
+  if (table.extracted_by === 'manual') return [file, table.locator].filter(Boolean).join(' · ');
+  return table.locator || file;
 }
+
+/** It is loaded here: not handed to an assistant nor registered as an electronic document. */
+export const importTableLoads = (table: ImportReviewTable): boolean =>
+  !importTableStaysOut(table) && !table.delivery && !table.received_document;
+
+/** Page a row was read from (`<file>:p<page>:f<row>`); `null` in a sheet. */
+export function importRowPage(rowRef: string): number | null {
+  const page = /:p(\d+)(?::|$)/.exec(rowRef)?.[1];
+  return page ? Number(page) : null;
+}
+
+/** Page of a table by its place in the file («pág. 3», «págs. 3–5»): the first one. */
+export function importTablePage(table: Pick<ImportReviewTable, 'locator'>): number | null {
+  const page = /págs?\.\s*(\d+)/i.exec(table.locator)?.[1];
+  return page ? Number(page) : null;
+}
+
+/** The table was read from, or written for, that page of its file; a photo is one page. */
+export function importTableHasPage(table: ImportReviewTable, source: ImportSourceView, page: number): boolean {
+  if (table.source_id !== source.source_id) return false;
+  const [, first, last] = /págs?\.\s*(\d+)(?:\s*[–-]\s*(\d+))?/i.exec(table.locator) ?? [];
+  if (!first) return source.format === 'image' && table.extracted_by !== 'manual';
+  return page >= Number(first) && page <= Number(last ?? first);
+}
+
+/** A file with pages to look at: a PDF, a scan or a photo. */
+export const importHasPages = (source: ImportSourceView | undefined): boolean =>
+  !!source && (source.format === 'pdf' || source.format === 'image');
 
 const EXISTING_GROUPS: readonly ImportExistingGroup[] = ['existing', 'possible', 'other_store'];
 
@@ -78,7 +113,7 @@ export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
   const repeated = repeatedBy(table, 'keep') + repeatedBy(table, 'update') + replaced;
   const byFilter: [ImportRowFilter, number][] = [
     ['error', counts.error],
-    ['warning', Math.max(0, counts.warning - repeated)],
+    ['warning', importDoubtfulRows(table) || Math.max(0, counts.warning - repeated)],
     ['create', counts.create],
     ['update', counts.update],
     ['existing', existing?.existing ?? 0],
@@ -144,7 +179,8 @@ export function importReviewSummary(
       continue;
     }
     // Nobody said yet what this table is: its rows are a pending decision, not a result.
-    if (!table.target) continue;
+    // An assistant or «Documentos recibidos» takes the rest: they are not loaded here either.
+    if (!table.target || !importTableLoads(table)) continue;
     const { counts, existing } = table;
     sum.create += counts.create;
     const replaced = importReplacedRows(table);
@@ -159,8 +195,12 @@ export function importReviewSummary(
 }
 
 /** Files waiting for «Analizar» (one was removed because it did not fit). */
-export const importPendingAnalysis = (sources: readonly ImportSourceView[]): ImportSourceView[] =>
-  sources.filter((source) => source.status === 'pending_analysis' && !source.row_limit);
+export const importPendingAnalysis = (sources: readonly ImportSourceView[], divided = false): ImportSourceView[] =>
+  sources.filter((source) => source.status === 'pending_analysis' && (divided || !source.row_limit));
+
+/** A table written by hand for a page that has nothing yet: its data would be left out in silence. */
+export const importEmptyManual = (table: ImportReviewTable): boolean =>
+  table.extracted_by === 'manual' && (table.counts.total === 0 || !!table.unwritten) && importTablePage(table) !== null;
 
 /** «Detectado: exportación de Siigo · Productos». */
 export function importDetectedText(table: ImportReviewTable): string | null {
@@ -206,6 +246,7 @@ export function importDecisionTextOf(
   return importDecisionText(decision, {
     sheet: table ? importTableName(table, view.sources) : '',
     column: decision.column ? importColumnHeader(decision.column, columns) : '',
+    target: table?.target ?? null,
   });
 }
 
