@@ -256,6 +256,7 @@ import {
   buildTaxBreakdown,
   scaleBreakdownToTotal,
 } from '../../../../common/interfaces/tax-breakdown.interface';
+import { isAddiReturnAsking } from '../../payments/utils/addi-attempt.util';
 import { bookEmptiedOrderPayment } from '../../payments/utils/emptied-order-payment.util';
 import { PaymentError, LEGACY_TO_NEW } from '../../payments/utils/payment-errors';
 import {
@@ -630,6 +631,16 @@ export function isManualConfirmationPending(
   const system = payment.store_payment_method?.system_payment_method;
   if (!system || system.processing_mode === 'ON_DELIVERY') return false;
   return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
+}
+
+/**
+ * QUI-1406 — Vendix le está pidiendo a Addi que cancele una compra de este pedido: hasta
+ * que responda, ese dinero no paga nada y el pedido no se vuelve a abrir.
+ */
+function assertNotReturningAddi(order: { payments?: ReadonlyArray<{ gateway_response?: unknown }> }): void {
+  if (isAddiReturnAsking(order.payments)) {
+    throw new VendixHttpException(ErrorCodes.PAY_ADDI_RETURNING_001);
+  }
 }
 
 /** QUI-1351 — pago manual pendiente que pidió el comensal desde su mesa. */
@@ -4843,6 +4854,7 @@ export class OrderFlowService {
         );
       }
       // QUI-1406: same for Addi, which leaves no `payment_type`.
+      if (opts?.source !== 'webhook') assertNotReturningAddi(order);
       if (opts?.source !== 'webhook' && order.payments.some((payment) =>
         payment.state === 'pending' &&
         payment.store_payment_method?.system_payment_method?.type === 'addi')) {
@@ -13377,6 +13389,7 @@ export class OrderFlowService {
         where: { id: orderId },
         include: {
           stores: { select: { industries: true } },
+          payments: { select: { gateway_response: true } },
           order_items: {
             include: {
               products: {
@@ -13426,6 +13439,8 @@ export class OrderFlowService {
             `Reactivation is only allowed from 'cancelled'.`,
         );
       }
+
+      assertNotReturningAddi(order);
 
       // QUI-1341 — otra venta la reemplazó: reactivarla reviviría la deuda anulada.
       if (order.payment_form === '2' && (await findOrderLinks(tx, orderId)).continues_in) {
@@ -15508,6 +15523,7 @@ export class OrderFlowService {
     // QUI-1361 — sacar un crédito de «Cancelada» por aquí dejaría la orden
     // cobrando una deuda que Cartera, las cuotas y los libros ya no tienen.
     assertNotCancelledCreditSale(order);
+    if (from === 'cancelled') assertNotReturningAddi(order);
 
     const kitchenReversal = from === 'delivered' && target === 'processing';
     const reason = opts.reason?.trim();

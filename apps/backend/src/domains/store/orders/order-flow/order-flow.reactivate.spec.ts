@@ -142,6 +142,32 @@ describe('OrderFlowService.reactivateOrder — una sola transacción', () => {
     expect(JSON.parse(data.internal_notes)._flow_metadata.coupon_use_released).toBe(false);
   });
 
+  it('QUI-1406: mientras se le pide a Addi cancelar la compra, no se reactiva ni aparta stock', async () => {
+    const { service, tx, stock } = build();
+    const order = await tx.orders.findFirst();
+    tx.orders.findFirst.mockResolvedValue({
+      ...order, payments: [{ gateway_response: { late_return: { status: 'asking' } } }],
+    });
+
+    await expect(service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)).rejects.toMatchObject({
+      errorCode: 'PAY_ADDI_RETURNING_001',
+    });
+    expect(stock.reserveStock).not.toHaveBeenCalled();
+    expect(tx.orders.update).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1406: cuando Addi ya respondió, sí se reactiva', async () => {
+    const { service, tx } = build();
+    const order = await tx.orders.findFirst();
+    tx.orders.findFirst.mockResolvedValue({
+      ...order, payments: [{ gateway_response: { late_return: { status: 'returned' } } }],
+    });
+
+    await expect(service.reactivateOrder(ORDER_ID, { reason: 'cliente volvió' } as any)).resolves.toMatchObject({
+      state: 'processing',
+    });
+  });
+
   it('QUI-1311) una línea ya cancelada no vuelve a apartar stock', async () => {
     const { service, tx, stock } = build();
     const order = await tx.orders.findFirst();

@@ -6974,6 +6974,23 @@ describe('OrderFlowService.confirmPayment — B8 (release-855) settles the balan
     expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
   });
 
+  it('QUI-1406: no confirma un pago que se le está pidiendo a Addi cancelar', async () => {
+    const grandTotal = new Prisma.Decimal('59.50');
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(buildOrder({
+      id: ORDER_ID,
+      state: 'pending_payment',
+      grand_total: grandTotal,
+      payments: [{
+        ...buildPayment({ id: 5006, state: 'succeeded', amount: grandTotal }),
+        gateway_response: { late_return: { status: 'asking' } },
+        store_payment_method: { system_payment_method: { type: 'addi' } },
+      }],
+    }));
+
+    await expect(service.confirmPayment(ORDER_ID)).rejects.toMatchObject({ errorCode: 'PAY_ADDI_RETURNING_001' });
+    expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+  });
+
   it('never marks the ON_DELIVERY promise succeeded without selecting the actual tender', async () => {
     const grandTotal = new Prisma.Decimal('59.50');
     const order = buildOrder({

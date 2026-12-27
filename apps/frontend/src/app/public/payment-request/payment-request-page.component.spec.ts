@@ -57,6 +57,18 @@ async function render(
   return fixture.nativeElement as HTMLElement;
 }
 
+describe('PaymentRequestPageComponent — Addi (QUI-1406)', () => {
+  it('con Addi ya aprobado dice que está en proceso y no ofrece otro cobro', async () => {
+    const page = await render('pending', null, {
+      methods: [{ kind: 'wompi', name: 'Wompi', logo_url: null }],
+      addi: { waiting: true, approved: true, message: null, checkout_url: null },
+    });
+    expect(page.textContent).toContain('Pago en proceso');
+    expect(page.textContent).toContain('No pagues de nuevo');
+    expect(page.querySelector('app-button')).toBeNull();
+  });
+});
+
 describe('PaymentRequestPageComponent — «Ver mi reserva» (QUI-1063)', () => {
   for (const status of ['paid', 'awaiting_confirmation', 'expired', 'cancelled'] as const) {
     it(`en «${status}» el viajero puede volver a su reserva`, async () => {

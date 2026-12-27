@@ -87,7 +87,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
   let handler: { applyAddiPayment: jest.Mock; cancelUnpaidAddiOrder: jest.Mock; bookKeptAddiPayment: jest.Mock };
   let refund: any;
   let otherPayments: any[];
-  let events: { emit: jest.Mock };
+  let events: { emit: jest.Mock; emitAsync: jest.Mock };
   let service: AddiPaymentsService;
 
   beforeEach(() => {
@@ -171,7 +171,9 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         }),
         findUnique: jest.fn(async () => payment),
         findMany: jest.fn(async ({ where }: any) => {
-          if (where.order_id) return [payment, ...otherPayments];
+          if (where.order_id) {
+            return [payment, ...otherPayments].filter((row) => !where.state || where.state.in.includes(row.state));
+          }
           const states = where.state.in ?? [where.state];
           if (!states.includes(payment.state)) return [];
           if (where.created_at && !(payment.created_at < where.created_at.lt)) return [];
@@ -203,7 +205,9 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         findFirst: jest.fn(async () => request),
         updateMany: jest.fn(async ({ where, data }: any) => {
           const open = where.OR[0].status.in.includes(request.status);
-          if (!open && request.payment_link_id !== where.OR[1].payment_link_id) return { count: 0 };
+          const mine =
+            request.payment_link_id === where.OR[1].payment_link_id && request.status !== where.OR[1].status?.not;
+          if (!open && !mine) return { count: 0 };
           Object.assign(request, data);
           return { count: 1 };
         }),
@@ -238,7 +242,14 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         Object.assign(payment, { state, gateway_response, ...(transaction_id ? { transaction_id } : {}) });
       }),
     };
-    events = { emit: jest.fn() };
+    // As `PaymentRequestsService.onPaymentLinkPaid`.
+    events = {
+      emit: jest.fn(),
+      emitAsync: jest.fn(async () => {
+        if (request.status !== 'cancelled') request.status = 'paid';
+        return [];
+      }),
+    };
     service = new AddiPaymentsService(
       prisma, encryption, handler as any, { get: () => 'https://api.vendix.test' } as any, events as any,
     );
@@ -457,7 +468,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
     expect(payment.state).toBe('pending');
     payment.created_at = new Date(0);
     await expect(service.expireUnfinished(Date.now() + 10 * ADDI_REQUEST_LIFE_MS)).resolves.toBe(0);
-    await expect(service.abandonOrder(40)).rejects.toMatchObject({ errorCode: 'PAY_ADDI_CLOSED_001' });
+    await expect(service.abandonOrder(40)).rejects.toMatchObject({ errorCode: 'PAY_ADDI_REVIEW_001' });
     // The store is told, and only once.
     await notice('APPROVED', { approvedAmount: '1000.0' });
     expect(told()).toEqual([expect.objectContaining({ reason: 'addi_amount_mismatch', order_id: 40 })]);
@@ -561,6 +572,50 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       expect(CASH_INCOME_PAYMENT_STATES).not.toContain(payment.state);
     });
 
+    describe('si el pedido se abre mientras Addi responde', () => {
+      const whileAsking = (change: () => void) => {
+        const answer = addi.fetch;
+        jest.spyOn(global, 'fetch').mockImplementation((async (url: string, init: any) => {
+          if (url.endsWith('/cancellations')) {
+            expect(payment.gateway_response.late_return.status).toBe('asking');
+            change();
+          }
+          return answer(url, init);
+        }) as any);
+      };
+
+      it('y Addi la cancela, el saldo vuelve a deberse y la tienda se entera de que quedó sin pago', async () => {
+        whileAsking(() => Object.assign(order, { state: 'processing', total_paid: 200_000, remaining_balance: 0 }));
+        await service.returnLateApprovals();
+        expect(payment.state).toBe('cancelled');
+        expect(order).toMatchObject({ state: 'processing', total_paid: 0, remaining_balance: 200_000 });
+        expect(told()).toEqual([
+          expect.objectContaining({ reason: 'addi_late_unpaid', body: expect.stringContaining('quedó sin pago') }),
+        ]);
+      });
+
+      it('y otro pago ya lo cubre, no dice que quedó sin pago', async () => {
+        whileAsking(() => {
+          order.state = 'processing';
+          otherPayments.push({ id: 71, state: 'succeeded', amount: 200_000, withheld_amount: 0, paid_at: new Date() });
+        });
+        await service.returnLateApprovals();
+        expect(order).toMatchObject({ total_paid: 200_000, remaining_balance: 0 });
+        expect(told()).toEqual([expect.objectContaining({ reason: 'addi_late_returned' })]);
+      });
+
+      it('y el servidor se reinició a la mitad, se le vuelve a pedir: nunca se conserva como pago', async () => {
+        payment.gateway_response.late_return = {
+          status: 'asking', at: new Date(Date.now() - 11 * 60_000).toISOString(), message: '',
+        };
+        order.state = 'processing';
+        await service.returnLateApprovals();
+        expect(addi.cancellations).toHaveLength(1);
+        expect(payment.state).toBe('cancelled');
+        expect(handler.bookKeptAddiPayment).not.toHaveBeenCalled();
+      });
+    });
+
     it('un aviso repetido, también de otro valor, no cambia lo que Addi ya canceló', async () => {
       await service.returnLateApprovals();
       const saved = JSON.stringify(payment);
@@ -638,7 +693,8 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       await approve();
       expect(links[0].status).toBe('paid');
       expect(request.payment_link_id).toBe(links[0].id);
-      expect(events.emit).toHaveBeenCalledWith('payment_link.paid', { payment_link_id: links[0].id, store_id: STORE });
+      expect(request.status).toBe('paid');
+      expect(events.emitAsync).toHaveBeenCalledWith('payment_link.paid', { payment_link_id: links[0].id, store_id: STORE });
     });
 
     it.each(['paid', 'cancelled', 'awaiting_confirmation'])(
@@ -650,6 +706,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         await approve();
         await approve();
         expect(events.emit).not.toHaveBeenCalled();
+        expect(events.emitAsync).not.toHaveBeenCalled();
         await service.returnLateApprovals();
         await approve();
         await service.returnLateApprovals();
@@ -661,6 +718,40 @@ describe('AddiPaymentsService (QUI-1406)', () => {
         ]);
       },
     );
+
+    describe('si no se alcanza a marcar pagada la solicitud', () => {
+      beforeEach(async () => {
+        await open();
+        events.emitAsync.mockImplementationOnce(async () => []);
+        await expect(approve()).rejects.toThrow('was not settled');
+      });
+
+      it('el aviso falla, no se ofrece otro cobro y el aviso repetido la paga una sola vez', async () => {
+        expect(links[0].status).toBe('paid');
+        await expect(service.paymentRequestAttempt(STORE, 5)).resolves.toEqual({
+          waiting: true, approved: true, message: null, checkout_url: null,
+        });
+        await expect(open()).rejects.toMatchObject({ errorCode: 'PAY_ADDI_APPROVED_001' });
+        expect(addi.applications).toHaveLength(1);
+
+        await expect(approve()).resolves.toBe('applied');
+        expect(request).toMatchObject({ status: 'paid', payment_link_id: links[0].id });
+        const saved = JSON.stringify([request, links[0].status, links[0].transaction_id]);
+        await expect(approve()).resolves.toBe('applied');
+        expect(JSON.stringify([request, links[0].status, links[0].transaction_id])).toBe(saved);
+        await service.returnLateApprovals();
+        expect(addi.cancellations).toEqual([]);
+        expect(told()).toEqual([]);
+      });
+
+      it('si la tienda la cancela antes del aviso repetido, Addi cancela la compra', async () => {
+        request.status = 'cancelled';
+        await expect(approve()).resolves.toBe('applied');
+        await service.returnLateApprovals();
+        expect(addi.cancellations).toHaveLength(1);
+        expect(told()).toEqual([expect.objectContaining({ reason: 'addi_late_returned' })]);
+      });
+    });
 
     const wompi = (status: string) => {
       links.push({ id: 90, store_id: STORE, wompi_link_id: 'wompi-b', status, wompi_response: {} });
@@ -684,7 +775,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       wompi('paid');
       await approve();
       expect(request.payment_link_id).toBe(90);
-      expect(events.emit).not.toHaveBeenCalledWith('payment_link.paid', expect.anything());
+      expect(events.emitAsync).not.toHaveBeenCalled();
       await service.returnLateApprovals();
       expect(addi.cancellations).toHaveLength(1);
     });
@@ -698,7 +789,7 @@ describe('AddiPaymentsService (QUI-1406)', () => {
       await service.expireUnfinished(Date.now() + 2 * ADDI_REQUEST_LIFE_MS);
       expect(links.map(({ status }) => status)).toEqual(['active', 'expired']);
       links.pop();
-      await expect(open()).rejects.toMatchObject({ errorCode: 'PAY_ADDI_CLOSED_001' });
+      await expect(open()).rejects.toMatchObject({ errorCode: 'PAY_ADDI_REVIEW_001' });
     });
 
     it('rechazada: deja de esperar y permite otra solicitud', async () => {

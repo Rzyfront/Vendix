@@ -53,9 +53,14 @@ export class PaymentRequestsPublicService {
 
   async get(token: string) {
     const row = await this.load(token);
-    const status = this.effectiveStatus(row);
-    const addi =
-      status === 'pending' ? await this.addi.paymentRequestAttempt(row.store_id, row.id) : null;
+    const effective = this.effectiveStatus(row);
+    const attempt = ['pending', 'expired'].includes(effective)
+      ? await this.addi.paymentRequestAttempt(row.store_id, row.id)
+      : null;
+    // Approved by Addi and about to be settled: in process, also past its expiry. Nobody
+    // is told to ask for another link to pay.
+    const status = attempt?.approved ? 'pending' : effective;
+    const addi = status === 'pending' ? attempt : null;
     // The page asks often while it waits for Addi: its limits do not matter then.
     const methods = status === 'pending' ? await this.listMethods(row, !addi?.waiting) : [];
     // The page prints the hold expiry and the payment date in the store's clock, not the visitor's.
@@ -129,6 +134,8 @@ export class PaymentRequestsPublicService {
     // A concurrent call attached its own link first: use that one.
     await this.paymentLinks.deactivate(link.id).catch(() => undefined);
     const fresh = await this.load(token);
+    // Addi approved it meanwhile: its link is not a page to pay.
+    await this.assertNotWaitingAddi(fresh);
     const winner = fresh.payment_link_id
       ? await this.prisma.payment_links.findFirst({ where: { id: fresh.payment_link_id } })
       : null;

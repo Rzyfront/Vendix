@@ -1084,18 +1084,27 @@ export class CheckoutComponent implements OnInit {
       untracked(() => this.addiAvailability.set(null));
       if (!(total > 0)) return;
       let request: Subscription | undefined;
-      const timer = setTimeout(() => {
+      let timer: ReturnType<typeof setTimeout>;
+      const ask = (retries: number) => {
+        // Without limits Addi did not answer: it is asked again a few times.
+        const show = (answer: AddiAvailability) => {
+          this.addiAvailability.set(answer);
+          if (!answer.available && answer.max_amount === null && retries > 0) {
+            timer = setTimeout(() => ask(retries - 1), 15_000);
+          }
+        };
         request = this.checkout_service.addiAvailability(total).subscribe({
-          next: ({ data }) => this.addiAvailability.set(data),
+          next: ({ data }) => show(data),
           error: () =>
-            this.addiAvailability.set({
+            show({
               available: false,
               message: 'Addi no está disponible en este momento. Elige otro medio de pago.',
               min_amount: null,
               max_amount: null,
             }),
         });
-      }, 400);
+      };
+      timer = setTimeout(() => ask(4), 400);
       onCleanup(() => {
         clearTimeout(timer);
         request?.unsubscribe();
@@ -5820,6 +5829,9 @@ export class CheckoutComponent implements OnInit {
     const order = this.addiOrder;
     const page = order.token ? ['/pedido', order.token] : ['/account/orders', order.orderId];
     try {
+      // Before asking Addi: if it does not answer and the guest reloads, buying again
+      // closes this order instead of leaving its inventory apart.
+      this.cart_service.keepCartForAddi(order.token ?? String(order.orderId));
       const { data } = await firstValueFrom(
         this.checkout_service.startAddi(
           { orderId: order.orderId, publicOrderToken: order.token },
@@ -5827,7 +5839,6 @@ export class CheckoutComponent implements OnInit {
           `${window.location.origin}${page.join('/')}`,
         ),
       );
-      this.cart_service.keepCartForAddi(order.token ?? String(order.orderId));
       await this.router.navigate(page);
       window.location.assign(data.checkout_url);
     } catch (err) {
@@ -5864,7 +5875,7 @@ export class CheckoutComponent implements OnInit {
         error: (err) => {
           this.is_submitting.set(false);
           const code = parseApiError(err).errorCode;
-          if (code === 'PAY_FIND_001' || (order.earlier && code === 'PAY_ADDI_CLOSED_001')) {
+          if (code === 'PAY_FIND_001' || (order.earlier && code === 'PAY_ADDI_REVIEW_001')) {
             this.forgetAddiOrder();
             this.placeOrder();
             return;

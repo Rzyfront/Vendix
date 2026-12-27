@@ -62,6 +62,15 @@ export function readAddiLateReturn(response: unknown): AddiLateReturn | null {
   return typeof saved?.status === 'string' ? (saved as unknown as AddiLateReturn) : null;
 }
 
+/** Addi is being asked to cancel one of these payments: until it answers, nobody counts on it. */
+export function isAddiReturnAsking(
+  payments: ReadonlyArray<{ gateway_response?: unknown }> | null | undefined,
+): boolean {
+  return (payments ?? []).some(
+    ({ gateway_response }) => readAddiLateReturn(gateway_response)?.status === 'asking',
+  );
+}
+
 /** Whether nobody has taken care of it yet; an answer that never came is asked again. */
 export function isLateReturnDue(response: unknown, now = Date.now()): boolean {
   const saved = readAddiLateReturn(response);

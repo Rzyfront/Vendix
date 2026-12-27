@@ -107,6 +107,31 @@ describe('PaymentRequestsPublicService', () => {
       expect(paymentLinks.create).not.toHaveBeenCalled();
       expect((await service.get('t')).addi).toEqual(WAITING);
     });
+
+    it.each([['vigente', future()], ['vencido', past()]])(
+      'con Addi ya aprobado, un enlace %s dice que está en proceso y no ofrece otro cobro',
+      async (_case, expires_at) => {
+        const approved = { waiting: true, message: null, checkout_url: null, approved: true };
+        prisma.payment_requests.findFirst.mockResolvedValue(baseRow({ expires_at }));
+        addi.paymentRequestAttempt.mockResolvedValue(approved);
+        await expect(service.get('t')).resolves.toMatchObject({ status: 'pending', addi: approved });
+        await expect(service.startWompi('t', {})).rejects.toBeDefined();
+        await expect(service.submitTransfer('t', file(), {})).rejects.toBeDefined();
+        expect(paymentLinks.create).not.toHaveBeenCalled();
+        expect(prisma.payment_requests.updateMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it('si Addi aprueba mientras se abre Wompi, no devuelve ninguna página de cobro', async () => {
+      addi.paymentRequestAttempt
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ waiting: true, message: null, checkout_url: null, approved: true });
+      paymentLinks.create.mockResolvedValue({ data: { id: 9, checkout_url: 'https://wompi.test/9' } });
+      paymentLinks.deactivate.mockResolvedValue(undefined);
+      prisma.payment_requests.updateMany.mockResolvedValue({ count: 0 });
+      await expect(service.startWompi('t', {})).rejects.toMatchObject({ errorCode: 'PAY_ADDI_WAITING_001' });
+      expect(paymentLinks.deactivate).toHaveBeenCalledWith(9);
+    });
   });
 
   describe('get', () => {

@@ -99,7 +99,7 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
               @if (depositLegend(); as legend) {
                 <app-station-deposit-legend class="mt-3" [legend]="legend" />
               }
-              @if (req.status === 'pending' && req.expires_at) {
+              @if (req.status === 'pending' && req.expires_at && !req.addi?.approved) {
                 <p class="mt-2 text-xs text-text-secondary">Disponible hasta {{ dateTime(req.expires_at) }}</p>
               }
             </section>
@@ -186,7 +186,14 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                 }
 
                 @if (req.addi; as addi) {
-                  @if (addi.waiting) {
+                  @if (addi.approved) {
+                    <section class="rounded-2xl border border-warning/25 bg-warning/10 p-4" role="status">
+                      <h2 class="text-base font-bold">Pago en proceso</h2>
+                      <p class="mt-1 text-sm text-text-secondary">
+                        Addi ya aprobó tu compra y la estamos registrando. No pagues de nuevo.
+                      </p>
+                    </section>
+                  } @else if (addi.waiting) {
                     <section class="rounded-2xl border border-warning/25 bg-warning/10 p-4" role="status">
                       <h2 class="text-base font-bold">Esperando a Addi</h2>
                       <p class="mt-1 text-sm text-text-secondary">
@@ -213,7 +220,7 @@ const INSTRUCTION_LABELS: Array<[string, string]> = [
                   }
                 }
 
-                @if (req.methods.length === 0) {
+                @if (req.methods.length === 0 && !req.addi?.approved) {
                   <section class="rounded-2xl border border-border bg-surface p-4 text-sm text-text-secondary">
                     La tienda no tiene medios de pago en línea disponibles para este valor. Contáctala para pagar.
                   </section>
@@ -388,7 +395,7 @@ export class PaymentRequestPageComponent implements OnInit {
 
   readonly statusLabel = computed(() => {
     const labels: Record<PaymentRequestStatus, string> = {
-      pending: 'Pendiente',
+      pending: this.request()?.addi?.approved ? 'En proceso' : 'Pendiente',
       awaiting_confirmation: 'En revisión',
       paid: 'Pagado',
       expired: 'Vencido',

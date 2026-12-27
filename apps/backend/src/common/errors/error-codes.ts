@@ -888,6 +888,16 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Addi acaba de aprobar tu compra anterior. Revisa tus pedidos antes de comprar de nuevo.',
   },
+  PAY_ADDI_REVIEW_001: {
+    code: 'PAY_ADDI_REVIEW_001',
+    httpStatus: 409,
+    devMessage: 'Addi aprobó un valor distinto al de la compra y la tienda lo está revisando. No pagues de nuevo.',
+  },
+  PAY_ADDI_RETURNING_001: {
+    code: 'PAY_ADDI_RETURNING_001',
+    httpStatus: 409,
+    devMessage: 'Se le está pidiendo a Addi que cancele la compra de este pedido. Espera su respuesta e intenta de nuevo en unos minutos.',
+  },
   PAY_ADDI_WAITING_001: {
     code: 'PAY_ADDI_WAITING_001',
     httpStatus: 409,
