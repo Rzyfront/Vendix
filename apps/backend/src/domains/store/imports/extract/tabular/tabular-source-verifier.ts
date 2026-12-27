@@ -6,6 +6,7 @@ import {
   normalizeUploadFileName,
   sha256Hex,
 } from '../../../bulk-uploads/bulk-file-fingerprint.util';
+import { IMPORT_SPLIT_MAX_ROWS } from '../../contracts/import-decisions';
 import type { ImportSourceMeta } from '../../contracts/import-target-handler.types';
 import type {
   ImportFormatClass,
@@ -24,7 +25,7 @@ import {
 } from './tabular-limits';
 import { TabularExtractorRegistry } from './tabular-extractors';
 import { countWorkbookRows, fingerprintInWorker } from './xlsx.extractor';
-import { zipTabularEntries } from './zip.extractor';
+import { productImagesTable, zipTabularEntries } from './zip.extractor';
 
 /** Same extension rule as `computeBulkFileFingerprint` (C4). */
 const SPREADSHEET_EXTENSION = /\.(xlsx|xlsm|xls|csv|ods)$/i;
@@ -69,6 +70,19 @@ export interface VerifyImportSourceOptions {
   semaphore?: ImportParseSemaphore;
 }
 
+/**
+ * Rows to keep of a file read while its run is still `uploaded` (§12.1 point
+ * 1). `null` when nothing counted them, or when the read stopped at its cap
+ * below what two parts hold: that number is not a count, and only the analysis
+ * says what is wrong with the file.
+ */
+export function countedImportRows(
+  read: Pick<ImportSourceVerification, 'row_count_estimate' | 'row_count_lower_bound'>,
+): number | null {
+  const rows = read.row_count_estimate;
+  return rows !== null && read.row_count_lower_bound && rows <= IMPORT_SPLIT_MAX_ROWS ? null : rows;
+}
+
 /** Classes whose rows are counted now; the rest are known after reading. */
 const COUNTED_BY_EXTRACTION = new Set(['sheet', 'json', 'docx', 'xml']);
 
@@ -76,14 +90,12 @@ const COUNTED_BY_EXTRACTION = new Set(['sheet', 'json', 'docx', 'xml']);
  * Verifies one stored source while the run stays `uploaded`. Workbooks are
  * counted (and fingerprinted) in the parse thread; delimited text, JSON,
  * Word, XML and ZIP are counted by streaming their extractor without keeping
- * rows. Above `IMPORT_MAX_ROWS` it returns `row_limit` with `can_split: null`
- * (≤ 100.000) or `false` (more): the offer «Dividir en 2 importaciones» runs
- * in u2-10.
+ * rows. Above `IMPORT_MAX_ROWS` it returns `row_limit` with its message.
  *
  * Wiring (outside this unit's files): u2-03 calls it from the short
  * `import-analyze` job with the source in `uploaded` and persists
  * `detected_type`, `row_count_estimate` and `content_fingerprint`; u2-04
- * publishes `row_limit` in `ImportSourceView` and u2-10 sets `can_split`.
+ * publishes `row_limit` in `ImportSourceView`.
  * The caller must not start another workbook parse while iterating an
  * extractor: the parse semaphore has capacity 1 and would wait on itself.
  */
@@ -236,6 +248,15 @@ async function countZip(
   buffer: Buffer,
   options: VerifyImportSourceOptions,
 ): Promise<{ tables: VerifiedTable[]; rows: number | null; lowerBound: boolean }> {
+  const images = productImagesTable(buffer);
+  if (images) {
+    const { table_key, locator, rows } = images;
+    return {
+      tables: [{ table_key, locator, rows: rows.length }],
+      rows: rows.length,
+      lowerBound: false,
+    };
+  }
   const tables: VerifiedTable[] = [];
   let rows = 0;
   let counted = false;

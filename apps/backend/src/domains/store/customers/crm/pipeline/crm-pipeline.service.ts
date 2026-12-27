@@ -34,7 +34,13 @@ const BOARD_LIMIT = 500;
 
 const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
 /** QUI-1220: the customer also tells its natural/legal person type. */
-const CUSTOMER_SELECT = { ...PERSON_SELECT, person_type: true } as const;
+const CUSTOMER_SELECT = {
+  ...PERSON_SELECT,
+  person_type: true,
+  legal_name: true,
+  phone: true,
+  email: true,
+} as const;
 
 export const CRM_OPPORTUNITY_ASSIGNED_NOTIFICATION = 'crm_opportunity_assigned';
 export const CRM_PIPELINE_ROUTE = '/admin/customers/pipeline';

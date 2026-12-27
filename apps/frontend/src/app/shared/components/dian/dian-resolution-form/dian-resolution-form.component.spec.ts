@@ -6,6 +6,7 @@ import { of } from 'rxjs';
 import { DianResolutionFormComponent, DianResolutionFormValue } from './dian-resolution-form.component';
 import { DianConfigApiService } from '../../../services/dian';
 import { CurrencyFormatService } from '../../../pipes/currency/currency.pipe';
+import { toLocalDateString } from '../../../utils/date.util';
 import type { FiscalReadinessResolution } from '../fiscal-readiness.interface';
 
 describe('DianResolutionFormComponent submit (serie interna)', () => {
@@ -58,7 +59,6 @@ describe('DianResolutionFormComponent submit (serie interna)', () => {
       spyOn(TestBed.inject(DianConfigApiService), 'checkNotePrefix').and.returnValue(
         of({ success: true, data: { used_elsewhere: false, suggested_prefix: null } } as any),
       );
-      fixture.componentInstance.form.controls.resolution_date.setValue('2026-01-01');
       fixture.detectChanges();
       // QUI-1431: guardar antes de que llegue el aviso no emite.
       fixture.componentInstance.submit();
@@ -69,7 +69,26 @@ describe('DianResolutionFormComponent submit (serie interna)', () => {
       fixture.componentInstance.submit();
       expect(emitted.length).toBe(1);
       expect(emitted[0].resolution_number).toBe('');
+      // QUI-1432: nadie llenó la fecha; viaja la de hoy.
+      expect(emitted[0].resolution_date).toBe(toLocalDateString());
     });
+  });
+
+  it('QUI-1432: la serie interna trae la fecha de hoy y la resolucion DIAN la sigue pidiendo', () => {
+    const { fixture } = mount(null);
+    const { document_type, resolution_date } = fixture.componentInstance.form.controls;
+    expect(resolution_date.value).toBe(toLocalDateString());
+
+    document_type.setValue('sales_invoice');
+    fixture.detectChanges();
+    expect(resolution_date.value).toBe('');
+    expect(resolution_date.hasError('required')).toBeTrue();
+
+    // Lo que escribió la persona no se pisa al cambiar de tipo.
+    resolution_date.setValue('2025-03-04');
+    document_type.setValue('credit_note');
+    fixture.detectChanges();
+    expect(resolution_date.value).toBe('2025-03-04');
   });
 
   it('QUI-1431: cambia el prefijo sembrado si otra cuenta del NIT lo usa, pero no el escrito a mano', () => {

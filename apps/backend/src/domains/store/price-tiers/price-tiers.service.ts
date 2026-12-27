@@ -18,6 +18,34 @@ import {
 } from '../products/services/tier-adjustment.util';
 
 /**
+ * Options of the override writers (`upsertProductOverride`,
+ * `removeProductOverride`). Additive (odd/tasks/importador-universal.md
+ * §5.3.1, H13): without `tx` they behave exactly as before.
+ */
+export interface PriceTierOverrideWriteOptions {
+  /**
+   * The caller's transaction (the universal importer's Serializable item
+   * transaction). It is an UNSCOPED client, so every read and write made
+   * through it carries the store of the request context explicitly
+   * (`product: { store_id }`, `price_tiers.store_id`); without a store in the
+   * context the call fails closed. No nested `$transaction` is opened.
+   */
+  tx?: Prisma.TransactionClient;
+  /**
+   * `removeProductOverride` with `tx` only: delete exactly this override row
+   * (the one the importer created), never another row with the same
+   * (product, variant, list) key. Ignored without `tx`.
+   */
+  overrideId?: number;
+}
+
+/** Delegates the override writers read through (scoped client or `tx`). */
+type OverrideDb = Pick<
+  Prisma.TransactionClient,
+  'price_tiers' | 'products' | 'product_variants' | 'product_price_tier_overrides'
+>;
+
+/**
  * PriceTiersService
  *
  * Store-scoped CRUD for `price_tiers` and `product_price_tier_overrides`.
@@ -355,11 +383,23 @@ export class PriceTiersService {
     productId: number,
     tierId: number,
     dto: UpsertProductPriceTierOverrideDto,
+    options: PriceTierOverrideWriteOptions = {},
   ) {
-    const tier = await this.findOne(tierId);
+    const { tx: callerTx } = options;
+    const db = (callerTx ?? this.prisma) as unknown as OverrideDb;
+    // With the caller's (unscoped) tx the store goes explicit; without it the
+    // scoped client filters by store as always.
+    const storeId = callerTx ? this.requireContextStoreId() : null;
+    const inStore = storeId !== null ? { store_id: storeId } : {};
+    const overrideInStore =
+      storeId !== null ? { product: { store_id: storeId } } : {};
 
-    const product = await this.prisma.products.findFirst({
-      where: { id: productId },
+    const tier = callerTx
+      ? await this.findTierInStore(db, tierId, storeId as number)
+      : await this.findOne(tierId);
+
+    const product = await db.products.findFirst({
+      where: { id: productId, ...inStore },
       select: {
         id: true,
         store_id: true,
@@ -376,7 +416,7 @@ export class PriceTiersService {
     // Multi-tarifa ⊕ variantes: habilitar una presentación sobre un producto
     // con variantes queda prohibido en el punto de escritura, no solo en la UI.
     if (tier.kind === 'sale_unit') {
-      await assertTiersAllowed(this.prisma as any, productId, {
+      await assertTiersAllowed((callerTx ?? this.prisma) as any, productId, {
         action: 'upsert_sale_unit_override',
       });
     }
@@ -394,14 +434,14 @@ export class PriceTiersService {
 
     // Avoid using the named unique because nullable columns inside unique
     // constraints can produce P2009 with Prisma. Use findFirst + update/create.
-    const existing =
-      await this.prisma.product_price_tier_overrides.findFirst({
-        where: {
-          product_id: productId,
-          variant_id: variantId,
-          price_tier_id: tierId,
-        },
-      });
+    const existing = await db.product_price_tier_overrides.findFirst({
+      where: {
+        product_id: productId,
+        variant_id: variantId,
+        price_tier_id: tierId,
+        ...overrideInStore,
+      },
+    });
 
     // El costo de referencia es el de la variante cuando la hay; si no, el del
     // producto. Sin costo el margen no es calculable y queda null.
@@ -409,7 +449,7 @@ export class PriceTiersService {
     // quedaba atado a la variante de otro producto.
     let unitCost = Number(product.cost_price ?? 0);
     if (variantId != null) {
-      const variant = await this.prisma.product_variants.findFirst({
+      const variant = await db.product_variants.findFirst({
         where: { id: variantId, product_id: productId },
         select: { cost_price: true },
       });
@@ -440,7 +480,7 @@ export class PriceTiersService {
       });
     const overrideUnitsPerPackage = dto.override_units_per_package ?? null;
 
-    return this.prisma.$transaction(async (tx) => {
+    const write = async (tx: Prisma.TransactionClient) => {
       const row = existing
         ? await tx.product_price_tier_overrides.update({
             where: { id: existing.id },
@@ -483,14 +523,41 @@ export class PriceTiersService {
       );
 
       return row;
-    });
+    };
+
+    // The caller's tx already wraps the write (Prisma does not nest).
+    return callerTx ? write(callerTx) : this.prisma.$transaction(write);
   }
 
   async removeProductOverride(
     productId: number,
     tierId: number,
     variantId?: number,
+    options: PriceTierOverrideWriteOptions = {},
   ) {
+    const { tx: callerTx, overrideId } = options;
+    if (callerTx) {
+      // Unscoped tx: the override only counts when its product is of the
+      // request store, so another store's row with the same ids is never
+      // deleted.
+      const storeId = this.requireContextStoreId();
+      const owned = await callerTx.product_price_tier_overrides.findFirst({
+        where: {
+          product_id: productId,
+          variant_id: variantId ?? null,
+          price_tier_id: tierId,
+          product: { store_id: storeId },
+          ...(overrideId !== undefined ? { id: overrideId } : {}),
+        },
+        select: { id: true },
+      });
+      if (!owned) return { deleted: false };
+      const { count } = await callerTx.product_price_tier_overrides.deleteMany({
+        where: { id: owned.id, product: { store_id: storeId } },
+      });
+      return { deleted: count > 0 };
+    }
+
     const existing =
       await this.prisma.product_price_tier_overrides.findFirst({
         where: {
@@ -513,6 +580,31 @@ export class PriceTiersService {
   }
 
   // ---------------------------------------------------------- Internals
+
+  /**
+   * Store of the request context, read from the AsyncLocalStorage only (the
+   * importer's worker sets it with `runIsolated`; never the static fallback of
+   * `getContext`). Used when a caller hands an unscoped `tx`: without a store
+   * the write fails closed.
+   */
+  private requireContextStoreId(): number {
+    const storeId = RequestContextService.asyncLocalStorage.getStore()?.store_id;
+    if (typeof storeId !== 'number' || !Number.isSafeInteger(storeId) || storeId <= 0) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    return storeId;
+  }
+
+  /** `findOne` through an unscoped client, with the store explicit. */
+  private async findTierInStore(db: OverrideDb, id: number, storeId: number) {
+    const tier = await db.price_tiers.findFirst({
+      where: { id, store_id: storeId },
+    });
+    if (!tier) {
+      throw new VendixHttpException(ErrorCodes.PRICE_TIER_FIND_001);
+    }
+    return tier;
+  }
 
   /**
    * Escribe la presentación por defecto del producto dentro de una transacción.

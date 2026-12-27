@@ -5,7 +5,9 @@
  * handed to `parseMoneyCell` as a number, the same call the writer makes,
  * so `0.125` stays 0.125 instead of being re-read as «0.125» (thousands).
  * A figure rendered by SheetJS in en-US (column `decimal_separator: '.'`)
- * is turned into its number first and takes the same path.
+ * is turned into its number first and takes the same path; so is a figure
+ * of a column whose system declares `,` as decimal (`decimal_separator: ','`,
+ * D19): «320,125» is 320.125, never 320125.
  */
 import type { NormalizedCell, NormalizedColumn } from './normalize.types';
 import { parseMoneyCell } from '@common/money-kernel/parse-money-cell';
@@ -17,6 +19,7 @@ import {
   parsePhoneCell,
   parseQuantityCell,
   parseRenderedNumber,
+  parseCommaDecimalNumber,
   isEmailText,
   hasTwoDigitYear,
   pastCenturyDate,
@@ -39,7 +42,11 @@ export function readCell(
 ): NormalizedCell {
   if (text === '') return { raw: '', value: null };
   const rendered =
-    column.decimal_separator === '.' ? parseRenderedNumber(text) : null;
+    column.decimal_separator === '.'
+      ? parseRenderedNumber(text)
+      : column.decimal_separator === ','
+        ? parseCommaDecimalNumber(text)
+        : null;
   const native =
     typeof source === 'number' && Number.isFinite(source)
       ? parseMoneyCell(source)

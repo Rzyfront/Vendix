@@ -1114,6 +1114,7 @@ import {
   safeTaxType,
   toFiscalDocumentType,
 } from '../../components/invoice-create/invoice-dian-catalogs';
+import { customerContactLabel, customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
 
 /**
  * Centinela de «sin perfil» del selector, o sea el flujo manual.
@@ -1656,14 +1657,9 @@ export function customerInvoiceAddress(
   return customer.billing_address ?? customer.addresses?.[0] ?? null;
 }
 
-/** Nombre legible de la ficha: razón social, o nombres, o correo, o id. */
+/** Nombre legible de la ficha: razón social, o nombres, o teléfono o correo. */
 export function customerLegalDisplayName(customer: Customer): string {
-  return (
-    customer.legal_name ||
-    [customer.first_name, customer.last_name].filter(Boolean).join(' ') ||
-    customer.email ||
-    'Cliente #' + customer.id
-  );
+  return customerDisplayName(customer, customerContactLabel(customer));
 }
 
 /**
@@ -1692,7 +1688,9 @@ export function customerToAcquirerPrefill(customer: Customer): AcquirerPrefill {
     : '';
   return {
     customer_id: customer.id,
-    customer_name: customerLegalDisplayName(customer),
+    // Va en la factura: sin nombre queda el correo (como siempre) o vacío, nunca
+    // un teléfono, «Cliente sin nombre» ni el número interno (QUI-1445).
+    customer_name: customerDisplayName(customer, customer.email ?? ''),
     customer_document_type: documentType,
     customer_tax_id: customer.document_number ?? '',
     customer_verification_digit: customer.verification_digit ?? '',

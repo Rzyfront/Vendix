@@ -5,6 +5,7 @@
 **/accounting/components/collection-activities/ar-collection-panel.component.spec.ts
 **/address-form-fields/address-form-fields.component.spec.ts
 **/address-map-picker/address-map-picker.component.spec.ts
+**/adjustment-list/adjustment-list.component.spec.ts
 **/analytics/components/analytics-shell/analytics-shell.component.spec.ts
 **/analytics/config/analytics-registry.spec.ts
 **/analytics/pages/customers/state/customer-acquisition.effects.spec.ts
@@ -17,6 +18,7 @@
 **/api-partner/documents/documents-page.component.spec.ts
 **/app/app-init-boot.spec.ts
 **/apps/landing-builder/landing-builder-page.component.spec.ts
+**/bank-reconciliation/bank-accounts.import.spec.ts
 **/bulk-uploads/pages/bulk-upload-history-page.component.spec.ts
 **/bulk-uploads/services/bulk-upload-job.service.spec.ts
 **/core/app-update/*.spec.ts
@@ -79,9 +81,11 @@
 **/core/utils/vendix-document-title.util.spec.ts
 **/credit-invoice-modal/credit-invoice-modal.component.spec.ts
 **/crm/pages/crm-main-page/crm-main-page.component.spec.ts
+**/crm/segments/segment-members-modal.component.spec.ts
 **/customer-holder-completion-modal/holder-issue.model.spec.ts
 **/customers/components/bulk-upload-modal/bulk-upload-modal.component.spec.ts
 **/customers/components/customer-list/crm-filters.util.spec.ts
+**/customers/components/customer-list/customer-list.component.spec.ts
 **/customers/components/customer-modal/customer-document-error.spec.ts
 **/customers/components/customer-modal/customer-modal.component.spec.ts
 **/customers/crm/inbox/chat-order/chat-order-lines.utils.spec.ts
@@ -136,8 +140,10 @@
 **/dian-config/dian-config-wizard.component.identity.spec.ts
 **/dian-config/dian-config-wizard.component.inheritance.spec.ts
 **/dian-test-set-panel/dian-test-set-panel.component.spec.ts
+**/dispatch-note-list/dispatch-note-list.import.spec.ts
 **/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
+**/dispatch-notes/components/wizard/item-picker-step.component.import-run.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
 **/dispatch-notes/services/dispatch-note-wizard.service.spec.ts
 **/dispatch-notes/utils/active-route-stop.util.spec.ts
@@ -187,6 +193,8 @@
 **/ecommerce/utils/service-booking-cta.util.spec.ts
 **/ecommerce/utils/slider-profile-logo.util.spec.ts
 **/employees/bulk-upload-modal/employee-bulk-upload-modal.component.spec.ts
+**/employees/employee-list/employee-list.component.spec.ts
+**/expenses-list/expenses-list.component.spec.ts
 **/expenses/components/expense-payment-source/expense-payment-source.component.spec.ts
 **/expenses/components/expense-receipt/expense-receipt.spec.ts
 **/expenses/expense-register.spec.ts
@@ -252,6 +260,7 @@
 **/manufacturing/services/plant-selection.util.spec.ts
 **/manufacturing/settings/components/plant-form-modal/plant-form.util.spec.ts
 **/marketing/anuncios/services/ad-reference-images.spec.ts
+**/members-list-page/members-list-page.component.spec.ts
 **/memberships/access/components/access-settings-forms.spec.ts
 **/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts
 **/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts
@@ -311,6 +320,7 @@
 **/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts
 **/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts
 **/organization/accounting/pages/receivables/receivables.component.spec.ts
+**/organization/inventory/pages/adjustments/**/*.spec.ts
 **/organization/inventory/pages/adjustments/org-adjustment-stock-wording.spec.ts
 **/organization/inventory/pages/movements/movements.server-filters.spec.ts
 **/organization/inventory/services/org-adjustments.service.spec.ts
@@ -345,6 +355,7 @@
 **/planillas-rutas/pages/planilla-detail-page/planilla-detail-page.not-found.spec.ts
 **/planillas-rutas/utils/dispatchable-orders-picker.spec.ts
 **/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts
+**/pop/components/pop-product-selection.import.spec.ts
 **/pop/utils/receipt-uom-block.util.spec.ts
 **/pos/cart/pos-cart.component.spec.ts
 **/pos/components/cash-session-reversals.component.spec.ts
@@ -559,12 +570,14 @@
 **/restaurant-ops/tables/utils/table-actions.util.spec.ts
 **/restaurant-ops/tables/utils/table-search.util.spec.ts
 **/reviews/review-summary.component.spec.ts
+**/rooms-page/rooms-page.component.spec.ts
 **/routes/private/api_partner.routes.spec.ts
 **/routes/private/route-gate-coverage.spec.ts
 **/routes/private/store-admin-rutas-routes.spec.ts
 **/routes/private/ui-scale-shells.spec.ts
 **/scheduled-orders/pages/production-list-page/production-list-page.notes.spec.ts
 **/selector/selector.ui-scale.spec.ts
+**/serial-numbers-list-page/serial-numbers-list-page.component.spec.ts
 **/service-stations/catalog-search.util.spec.ts
 **/service-stations/checkin-draft.util.spec.ts
 **/service-stations/session-page/service-session-page.component.spec.ts
@@ -593,10 +606,12 @@
 **/shared/components/button/button.component.icon-slot.spec.ts
 **/shared/components/button/button.component.spec.ts
 **/shared/components/confirmation-modal/confirmation-modal.component.spec.ts
+**/shared/components/customer-select/customer-select.component.spec.ts
 **/shared/components/date-range-filter/date-range-calendar.component.spec.ts
 **/shared/components/date-range-filter/date-range-filter.component.spec.ts
 **/shared/components/date-range-picker/date-range-picker.component.spec.ts
 **/shared/components/dialog/dialog.service.confirm-choice.spec.ts
+**/shared/components/dian/dian-document-type-card/dian-document-type-card.component.spec.ts
 **/shared/components/dian/dian-numbering-range-panel/dian-numbering-range-panel.component.spec.ts
 **/shared/components/dian/dian-resolution-form/dian-resolution-form.component.spec.ts
 **/shared/components/dian/note-prefix-notice/note-prefix-notice.component.spec.ts
@@ -653,6 +668,8 @@
 **/shared/services/account-mapping-defaults.service.spec.ts
 **/shared/services/dian-municipality-lookup.service.spec.ts
 **/shared/services/image-upload.service.spec.ts
+**/shared/services/import-entry.spec.ts
+**/shared/services/import-launcher.service.spec.ts
 **/shared/services/list-url-state.service.spec.ts
 **/shared/services/panel-history.service.spec.ts
 **/shared/services/pricing/price-resolver.service.spec.ts
@@ -668,6 +685,7 @@
 **/shared/utils/booking-price-edit.util.spec.ts
 **/shared/utils/compact-money.util.spec.ts
 **/shared/utils/compress-image.spec.ts
+**/shared/utils/customer-display-name.util.spec.ts
 **/shared/utils/customer-establishment-rows.util.spec.ts
 **/shared/utils/free-service.util.spec.ts
 **/shared/utils/home-delivery-location.util.spec.ts
@@ -698,6 +716,7 @@
 **/store/dashboard/components/fiscal-setup-banner/fiscal-setup-banner.component.spec.ts
 **/store/dashboard/dashboard.component.spec.ts
 **/store/dashboard/utils/auto-rotator.util.spec.ts
+**/store/dispatch-notes/dispatch-notes.component.spec.ts
 **/store/ecommerce/slider-profile-logo-save.spec.ts
 **/store/exogenous/exogenous.component.spec.ts
 **/store/integrations/connectors/*.spec.ts

@@ -1,4 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { MemberBulkScannerService } from '../../memberships/member-bulk-scanner.service';
 import type {
   CommitMemberDto,
@@ -18,6 +20,25 @@ import {
 } from '../bulk-import.types';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 
+/**
+ * Row result of `applyPage`. Additive over the legacy shape (the legacy path
+ * reads only the base keys): `customer_id` is the member's customer and
+ * `customer_created` says whether this row created it; `plan_id` is the
+ * membership's plan and `plan_created` says whether this page created it
+ * (several rows may share it); both also travel on a failed row, because the
+ * plan is written before the members. `customer_linked` says whether this
+ * page linked an existing customer to the store (`store_users`), also on a
+ * failed row: the link is written before the membership. The universal
+ * importer undoes what the run created with them (u3-04, D2).
+ */
+export interface MembershipsApplyRowResult extends BulkImportApplyRowResult {
+  customer_id?: number;
+  customer_created?: boolean;
+  customer_linked?: boolean;
+  plan_id?: number;
+  plan_created?: boolean;
+}
+
 @Injectable()
 export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
   readonly entity = 'memberships' as const;
@@ -25,9 +46,13 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
   readonly defaultApplyEndpoint = 'store/bulk-import/memberships/apply';
   readonly requiredPermission = 'store:memberships:bulk_import';
 
+  private readonly logger = new Logger(MembershipsBulkImportHandler.name);
+
   constructor(
     private readonly memberScanner: MemberBulkScannerService,
     private readonly mapper: BulkColumnMapperService,
+    /** Only reads `store_users` to report `customer_linked`. */
+    @Optional() private readonly prisma?: StorePrismaService,
   ) {}
 
   async dryRun(
@@ -261,12 +286,21 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
     session: BulkImportSessionRecord,
     rows: BulkPreparedRow[],
     _options: BulkImportApplyOptions,
-  ): Promise<BulkImportApplyRowResult[]> {
+  ): Promise<MembershipsApplyRowResult[]> {
     const commitPlans = (session.handler_meta?.commit_plans ??
       []) as CommitPlanDto[];
     const members: CommitMemberDto[] = rows.map(
       (r) => r.data as unknown as CommitMemberDto,
     );
+
+    const reusedIds = [
+      ...new Set(
+        rows
+          .map((r) => Number(r.data?.existing_customer_id))
+          .filter((id) => Number.isSafeInteger(id) && id > 0),
+      ),
+    ];
+    const linkedBefore = await this.customersOfStore(reusedIds);
 
     const commitRes = await this.memberScanner.commitRoster({
       plans: commitPlans,
@@ -291,14 +325,41 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
       }));
     }
 
+    // Plan behind each `ref_index` and the ones this call created (status
+    // `new` in the commit plans).
+    const planByRef = new Map<number, number>(
+      (commitRes.plans_resolved ?? []).map((p) => [p.ref_index, p.plan_id]),
+    );
+    const newPlanRefs = new Set(
+      commitPlans.filter((p) => p.status === 'new').map((p) => p.ref_index),
+    );
+
+    const linkedAfter = await this.customersOfStore(reusedIds);
+    /** Link of the row's existing customer, when this call created it. */
+    const linkOf = (
+      prepared: BulkPreparedRow,
+    ): Pick<MembershipsApplyRowResult, 'customer_id' | 'customer_linked'> => {
+      const id = Number(prepared.data?.existing_customer_id);
+      return linkedBefore && linkedAfter && linkedAfter.has(id) && !linkedBefore.has(id)
+        ? { customer_id: id, customer_linked: true }
+        : {};
+    };
+
     const byRow = new Map<number, (typeof commitRes.results)[number]>();
     for (const item of commitRes.results ?? []) {
       byRow.set(item.row_number, item);
     }
 
-    const out: BulkImportApplyRowResult[] = [];
+    const out: MembershipsApplyRowResult[] = [];
     for (const prepared of rows) {
       const item = byRow.get(prepared.row_number);
+      const planRef = (prepared.data as { plan_ref_index?: number } | undefined)
+        ?.plan_ref_index;
+      const planId = planRef != null ? planByRef.get(planRef) : undefined;
+      const plan: Pick<MembershipsApplyRowResult, 'plan_id' | 'plan_created'> =
+        planId != null
+          ? { plan_id: planId, plan_created: newPlanRefs.has(planRef as number) }
+          : {};
       if (!item) {
         out.push({
           row: prepared.row_number,
@@ -306,6 +367,8 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
           label: rowLabel(prepared),
           code: 'MEMBER_NO_RESULT',
           message: 'Sin respuesta del servicio de membresías.',
+          ...plan,
+          ...linkOf(prepared),
         });
         continue;
       }
@@ -319,6 +382,11 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
           message: reuse
             ? 'Membresía registrada para el socio existente.'
             : undefined,
+          ...(item.customer_id != null
+            ? { customer_id: item.customer_id, customer_created: !reuse }
+            : {}),
+          ...linkOf(prepared),
+          ...plan,
         });
       } else if (item.status === 'skipped') {
         out.push({
@@ -326,6 +394,8 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
           status: 'skipped',
           label: rowLabel(prepared),
           message: item.error,
+          ...plan,
+          ...linkOf(prepared),
         });
       } else {
         out.push({
@@ -334,11 +404,35 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
           label: rowLabel(prepared),
           code: 'MEMBER_COMMIT_FAILED',
           message: item.error ?? 'Error al registrar socio.',
+          ...plan,
+          ...linkOf(prepared),
         });
       }
     }
 
     return out;
+  }
+
+  /**
+   * Customers among `ids` linked to the request's store. `null` when it could
+   * not be read: the load goes on and no row claims it created a link.
+   */
+  private async customersOfStore(ids: number[]): Promise<Set<number> | null> {
+    if (ids.length === 0) return new Set();
+    const storeId = RequestContextService.getContext()?.store_id;
+    if (!this.prisma || !storeId) return null;
+    try {
+      const links = await this.prisma.withoutScope().store_users.findMany({
+        where: { store_id: storeId, user_id: { in: ids } },
+        select: { user_id: true },
+      });
+      return new Set(links.map((link) => link.user_id));
+    } catch (error) {
+      this.logger.warn(
+        `store links of ${ids.length} members could not be read: ${(error as Error)?.message ?? String(error)}`,
+      );
+      return null;
+    }
   }
 }
 
