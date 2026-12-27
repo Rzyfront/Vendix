@@ -24,9 +24,16 @@ describe('fecha de los asientos de gastos y nómina', () => {
     };
     const db = {
       stores: { findUnique: jest.fn().mockResolvedValue({ timezone: opts.timezone ?? null }) },
-      accounting_entries: { findFirst: jest.fn().mockResolvedValue(opts.approval ?? null) },
+      accounting_entries: {
+        findFirst: jest.fn().mockResolvedValue(opts.approval ?? null),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       payroll_runs: { findFirst: jest.fn().mockResolvedValue(run) },
-      accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
+      accounting_entry_failures: {
+        findMany: jest.fn().mockResolvedValue(
+          opts.accrual_error ? [{ source_type: 'payroll.approved', source_id: 50, event_payload: {} }] : [],
+        ),
+      },
     };
     const tx = { ...db, $executeRaw: jest.fn() };
     const line = { account_code: '1', debit_amount: 1, credit_amount: 0 };
@@ -150,8 +157,10 @@ describe('fecha de los asientos de gastos y nómina', () => {
       expect(dated()).toEqual(day('2026-12-05'));
     });
 
-    it('con el mes de la causación cerrado, el pago tampoco se pierde: espera en la bandeja', async () => {
-      const closed = new VendixHttpException(ErrorCodes.FISCAL_PERIOD_CLOSED, 'noviembre está cerrado');
+    it.each([
+      ['el mes cerrado', new VendixHttpException(ErrorCodes.FISCAL_PERIOD_CLOSED, 'noviembre está cerrado')],
+      ['otra falla', new Error('Subcuenta PUC ausente')],
+    ])('con la causación en la bandeja por %s, el pago tampoco se pierde: la espera ahí', async (_cause, closed) => {
       const { service } = build({
         run: { accounting_entry_id: null, payment_date: new Date('2026-12-05T15:00:00.000Z') },
         accrual_error: closed,
@@ -163,9 +172,26 @@ describe('fecha de los asientos de gastos y nómina', () => {
         [expect.objectContaining({ source_type: 'payroll.approved', entry_date: day('2026-11-30') }), closed],
         [
           expect.objectContaining({ source_type: 'payroll.paid', entry_date: day('2026-12-05') }),
-          expect.objectContaining({ errorCode: 'FISCAL_PERIOD_CLOSED' }),
+          expect.objectContaining({ message: expect.stringMatching(/^WAITS_FOR_ENTRY: espera a la causación de la nómina/) }),
         ],
       ]);
+    });
+
+    it('la liquidación de un retiro queda el día del retiro, no el de su aprobación', async () => {
+      const { service, dated } = build();
+      service.getProvisionAvailableBalance = jest.fn().mockResolvedValue(0);
+      const listener = Object.create(AccountingEventsListener.prototype);
+      Object.assign(listener, {
+        logger: { log: jest.fn(), error: jest.fn() },
+        auto_entry_service: service,
+        isFlowEnabled: jest.fn().mockResolvedValue(true),
+      });
+      await listener.handleSettlementApproved({
+        settlement_id: 80, organization_id: 1, store_id: 3, severance: 1000,
+        termination_date: day('2026-11-30'),
+      });
+      expect(listener.logger.error).not.toHaveBeenCalled();
+      expect(dated()).toEqual(day('2026-11-30'));
     });
   });
 });

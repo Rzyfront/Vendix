@@ -23,6 +23,7 @@ src/domains/store/orders/item-changes/emptied-order.postgres.integration.spec.ts
 src/domains/store/orders/order-flow/services/refund-restock-cost.postgres.integration.spec.ts
 src/domains/store/orders/order-flow/services/return-decision.postgres.integration.spec.ts
 src/domains/store/orders/purchase-orders/purchase-orders.partial-receipt.postgres.integration.spec.ts
+src/domains/store/payroll/payroll-runs/payroll-reapproval.postgres.integration.spec.ts
 src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
 src/domains/store/tables/floor-map-lines.postgres.integration.spec.ts
 src/domains/store/tables/table-charge-lock.postgres.integration.spec.ts

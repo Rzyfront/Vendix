@@ -219,6 +219,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'purchase_order.advance_payment': doc('Anticipo de compra', 'purchase_order', 'purchase_order_payment'),
   // Nómina
   'payroll.approved': doc('Nómina', 'payroll_run'),
+  // Su source_id es la causación anulada que reemplaza; la nómina va en source_document.
+  'payroll.reapproved': doc('Nómina', null),
   'payroll.paid': doc('Pago de nómina', 'payroll_run'),
   // En el mapa de tipos de asiento; sin documento navegable propio.
   payroll_item: doc('Nómina', null),

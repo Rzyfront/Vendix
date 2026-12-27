@@ -412,6 +412,8 @@ export interface PayrollSettlement {
   notes: string | null;
   employee?: any;
   approved_by_user?: any;
+  /** Al aprobar o pagar: el asiento quedó pendiente por un mes cerrado. */
+  accounting_warnings?: string[];
   created_at: string;
 }
 

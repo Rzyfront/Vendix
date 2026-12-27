@@ -64,7 +64,7 @@ describe('ExpenseFlowService · fecha del asiento y mes cerrado', () => {
     const { service, as } = build(waiting, 'approved', approval);
     const paid = await as(() => service.pay(7));
     expect((paid as any).accounting_warnings).toEqual([
-      expect.stringMatching(/quedó pagado, pero noviembre de 2026 está cerrado.*o pide a tu contador que lo registre en un mes abierto/),
+      expect.stringMatching(/quedó pagado, pero noviembre de 2026 está cerrado.*o pide a tu contador que lo registre en un mes abierto.*quedaría dos veces/),
     ]);
   });
 

@@ -20,6 +20,11 @@ import {
 } from '@common/interfaces/withholding-breakdown.interface';
 import { AccountingEntryFailureService, WAITS_FOR_ENTRY } from './accounting-entry-failure.service';
 import {
+  PAYROLL_REAPPROVED_SOURCE,
+  livePayrollAccrualWhere,
+  payrollRunDocument,
+} from './payroll-accrual.util';
+import {
   MappingOrigin,
   RETEFUENTE_PRACTICED_KEY,
   decideMappingAccount,
@@ -655,12 +660,14 @@ const ENTRY_WAITS_FOR: Record<string, readonly string[]> = {
   'expense.refunded': ['expense.approved', 'expense.paid'],
   'expense.cancelled': ['expense.approved'],
   'payroll.paid': ['payroll.approved'],
+  'settlement.paid': ['settlement.approved'],
 };
 
 const AWAITED_ENTRY_NAME: Record<string, string> = {
   'expense.approved': 'la aprobación del gasto',
   'expense.paid': 'el pago del gasto',
   'payroll.approved': 'la causación de la nómina',
+  'settlement.approved': 'la causación de la liquidación',
 };
 
 type ExpenseRefundData = {
@@ -2174,6 +2181,13 @@ export class AutoEntryService {
     const source = { source_type: { in: [...awaited] }, source_id: event.source_id };
     const pending = await this.pendingEntries(event.organization_id, source);
     if (pending.length === 0) return null;
+    // La causación de una nómina aprobada de nuevo tiene otro origen.
+    if (
+      event.source_type === 'payroll.paid' &&
+      (await this.findPayrollAccrualEntryId(event.source_id, this.prisma.withoutScope()))
+    ) {
+      return null;
+    }
     const posted = await this.prisma.withoutScope().accounting_entries.findMany({
       where: { organization_id: event.organization_id, status: { not: 'voided' }, ...source },
       select: { source_type: true },
@@ -5197,12 +5211,28 @@ export class AutoEntryService {
               accounting_entity_id: accounting_entity.id,
             },
           });
-    if (existing_entry) {
+    // QUI-1419: una nómina revertida deja su causación anulada; aprobarla de nuevo
+    // contabiliza otra, que reemplaza a la última anulada.
+    const revoked_accrual =
+      source_type === 'payroll.approved' && existing_entry?.status === 'voided';
+    const last_reapproval = revoked_accrual
+      ? await db.accounting_entries.findFirst({
+          where: {
+            organization_id,
+            accounting_entity_id: accounting_entity.id,
+            source_type: PAYROLL_REAPPROVED_SOURCE,
+            ...payrollRunDocument(source_id),
+          },
+          orderBy: { id: 'desc' },
+        })
+      : null;
+    const posted_entry = last_reapproval ?? existing_entry;
+    if (posted_entry && !(revoked_accrual && posted_entry.status === 'voided')) {
       this.logger.warn(
         `Skipping duplicate auto-entry for ${source_type}#${source_id} ` +
-          `(entry #${existing_entry.id})`,
+          `(entry #${posted_entry.id})`,
       );
-      return existing_entry;
+      return posted_entry;
     }
 
     // FT1 · RT1.6: documento origen y tercero completo (DV, tipo de documento)
@@ -5239,6 +5269,11 @@ export class AutoEntryService {
           source_type,
           source_id,
           ...source_document,
+          ...(revoked_accrual && {
+            source_type: PAYROLL_REAPPROVED_SOURCE,
+            source_id: posted_entry!.id,
+            ...payrollRunDocument(source_id),
+          }),
           total_debit: new Prisma.Decimal(total_debit),
           total_credit: new Prisma.Decimal(total_credit),
           created_by_user_id: user_id || null,
@@ -10656,11 +10691,7 @@ export class AutoEntryService {
     const entry = await (db as any).accounting_entries.findFirst({
       // FQ3 r2 · P2-2: an accrual voided by «Revertir aprobación» no longer
       // counts — re-approving the run books a fresh one.
-      where: {
-        source_type: 'payroll.approved',
-        source_id: payroll_run_id,
-        status: { not: 'voided' },
-      },
+      where: livePayrollAccrualWhere(payroll_run_id),
       select: { id: true },
     });
     return entry?.id ?? null;
@@ -10691,7 +10722,6 @@ export class AutoEntryService {
     const result = { created: 0, failed: 0, errors: [] as string[] };
 
     // 1) Causación (idempotente por run_id): asegura que exista antes del pago.
-    let accrual_error: Error | undefined;
     try {
       await this.postPayrollAccrual({
         payroll_run_id: data.payroll_run_id,
@@ -10700,7 +10730,6 @@ export class AutoEntryService {
         user_id: data.user_id,
       });
     } catch (err) {
-      accrual_error = err as Error;
       result.errors.push(`Causación: ${(err as Error).message}`);
       this.logger.error(
         `Payroll paid #${data.payroll_run_id}: fallo asegurando causación: ${(err as Error).message}`,
@@ -10725,18 +10754,20 @@ export class AutoEntryService {
       // guarda el pago dejaría 2505/2370/2380 con saldo débito huérfano sin
       // el gasto contrapartida. Si la causación existe, accounting_entry_id
       // está seteado (writeback de createAutoEntry para source 'payroll.approved').
-      const accrual_entry_id =
-        run?.accounting_entry_id ??
-        (await this.findPayrollAccrualEntryId(
-          data.payroll_run_id,
-          this.prisma.withoutScope(),
-        ));
-      // QUI-1419: con el mes de la causación cerrado, ambos asientos esperan en
-      // la bandeja: el pago se arma igual y se guarda sin contabilizar.
+      const findAccrual = () =>
+        this.findPayrollAccrualEntryId(data.payroll_run_id, this.prisma.withoutScope());
+      let accrual_entry_id = run?.accounting_entry_id ?? (await findAccrual());
+      // QUI-1419: mientras la causación siga en la bandeja (mes cerrado u otra falla),
+      // el pago se arma igual y la espera ahí, sin contabilizar.
       const waits_for_accrual =
         !accrual_entry_id &&
-        accrual_error instanceof VendixHttpException &&
-        accrual_error.errorCode === ErrorCodes.FISCAL_PERIOD_CLOSED.code;
+        !!(await this.awaitedEntryReason({
+          source_type: 'payroll.paid',
+          source_id: data.payroll_run_id,
+          organization_id: data.organization_id,
+        }));
+      // Su reintento pudo entrar entre las dos lecturas.
+      if (!accrual_entry_id && !waits_for_accrual) accrual_entry_id = await findAccrual();
       if (!accrual_entry_id && !waits_for_accrual) {
         const msg =
           `Payroll paid #${data.payroll_run_id}: causación ausente; ` +
@@ -10809,17 +10840,9 @@ export class AutoEntryService {
         lines,
         user_id: data.user_id,
       };
-      if (waits_for_accrual) {
-        const error = new VendixHttpException(
-          ErrorCodes.FISCAL_PERIOD_CLOSED,
-          `${WAITS_FOR_ENTRY}: FISCAL_PERIOD_CLOSED: el pago espera la causación de la nómina ` +
-            `${run?.payroll_number ?? data.payroll_run_id}, cuyo mes está cerrado. ` +
-            `Reabre el mes y reintenta la causación; este pago entra después.`,
-        );
-        await this.entry_failure_service.recordFailure(event_data, error);
-        throw error;
-      }
-      await this.createAutoEntry(event_data);
+      await (waits_for_accrual
+        ? this.createEntryInOrder(event_data)
+        : this.createAutoEntry(event_data));
       result.created++;
     } catch (err) {
       result.failed++;
@@ -14995,6 +15018,8 @@ export class AutoEntryService {
     pending_salary: number;
     pending_transport_subsidy?: number;
     indemnification: number;
+    /** QUI-1419: fecha de retiro (solo día); sin ella, el asiento queda con la de hoy. */
+    termination_date?: Date | null;
     user_id?: number;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
@@ -15141,6 +15166,7 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: data.store_id,
       accounting_entity_id: data.accounting_entity_id,
+      entry_date: dateOnlyEntryDate(data.termination_date),
       description: `Liquidación causada ${data.settlement_number} - ${data.employee_name}`,
       lines,
       user_id: data.user_id,
@@ -15250,7 +15276,7 @@ export class AutoEntryService {
       );
     }
 
-    return this.createAutoEntry({
+    return this.createEntryInOrder({
       source_type: 'settlement.paid',
       source_id: data.settlement_id,
       organization_id: data.organization_id,

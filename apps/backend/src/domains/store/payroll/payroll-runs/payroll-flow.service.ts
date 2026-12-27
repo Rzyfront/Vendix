@@ -33,7 +33,11 @@ import {
 } from '../../workflows/gates/approval-gate';
 import { AuditResource, AuditService } from '../../../../common/audit/audit.service';
 import { voidEntryWithReversal } from '../../accounting/journal-entries/journal-entry-flow.service';
-import { closedMonthOfPendingEntry } from '../../accounting/auto-entries/closed-month-warning.util';
+import { livePayrollAccrualWhere } from '../../accounting/auto-entries/payroll-accrual.util';
+import {
+  MANUAL_ENTRY_NO_RETRY,
+  closedMonthOfPendingEntry,
+} from '../../accounting/auto-entries/closed-month-warning.util';
 import { ensureFiscalMonthPeriodInTx } from '../../accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import {
   localDateString,
@@ -1255,7 +1259,7 @@ export class PayrollFlowService {
       ...(closed_month
         ? [
             `La nómina quedó aprobada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
-              `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente el asiento, o pide a tu contador que registre el gasto en un mes abierto.`,
+              `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente el asiento, o pide a tu contador que registre el gasto en un mes abierto. ${MANUAL_ENTRY_NO_RETRY}`,
           ]
         : []),
     ];
@@ -1402,7 +1406,7 @@ export class PayrollFlowService {
       ...(closed_month
         ? [
             `La nómina quedó pagada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
-              `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de esta nómina, o pide a tu contador que lo registre en un mes abierto.`,
+              `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de esta nómina, o pide a tu contador que lo registre en un mes abierto. ${MANUAL_ENTRY_NO_RETRY}`,
           ]
         : []),
     ];
@@ -1786,11 +1790,7 @@ export class PayrollFlowService {
       const entry = await tx.accounting_entries.findFirst({
         where: current.accounting_entry_id
           ? { id: current.accounting_entry_id }
-          : {
-              source_type: 'payroll.approved',
-              source_id: run.id,
-              status: { not: 'voided' },
-            },
+          : livePayrollAccrualWhere(run.id),
         include: {
           accounting_entry_lines: true,
           fiscal_period: { select: { status: true } },

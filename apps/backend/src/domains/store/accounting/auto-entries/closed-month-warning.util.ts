@@ -4,6 +4,10 @@ import { WAITS_FOR_ENTRY } from './accounting-entry-failure.service';
 /** Lo que escribe `AutoEntryService` al rechazar un mes o un año cerrado. */
 const CLOSED_MONTH = /FISCAL_PERIOD_(CLOSED|YEAR_LOCKED)|Fiscal period .* is closed/;
 
+/** El pendiente no se puede descartar: registrarlo a mano y reintentarlo lo duplica. */
+export const MANUAL_ENTRY_NO_RETRY =
+  'Si lo registra a mano, no reintentes después el pendiente: quedaría dos veces.';
+
 /**
  * QUI-1419 — mes («noviembre de 2026») por el que el asiento de un documento quedó
  * en la bandeja: ya está cerrado en Contabilidad. `null` si no espera por eso. Solo

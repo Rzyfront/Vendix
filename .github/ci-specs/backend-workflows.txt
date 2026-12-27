@@ -92,6 +92,7 @@ src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
+src/domains/organization/payroll/org-payroll.service.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts
 src/domains/platform-crm/platform-crm-links.service.spec.ts
@@ -103,11 +104,13 @@ src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spe
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.document-date.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.entry-order.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.payroll-subaccount-drain.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-restocked.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
+src/domains/store/accounting/auto-entries/auto-entry.service.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
 src/domains/store/accounting/auto-entries/sale-return-union.util.spec.ts

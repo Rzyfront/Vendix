@@ -8,6 +8,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 
 import { PayrollService } from '../services/payroll.service';
+import { warnPendingSettlementEntry } from '../utils/settlement-feedback.util';
 import {
   PayrollSettlement,
   SettlementStats } from '../interfaces/payroll.interface';
@@ -239,10 +240,11 @@ export class PayrollSettlementsPageComponent {
       .approveSettlement(settlement.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.toastService.show({
             variant: 'success',
             description: 'Liquidación aprobada' });
+          warnPendingSettlementEntry(this.toastService, res.data);
           this.onSettlementUpdated();
         },
         error: (error: unknown) =>
@@ -256,10 +258,11 @@ export class PayrollSettlementsPageComponent {
       .paySettlement(settlement.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.toastService.show({
             variant: 'success',
             description: 'Liquidación pagada' });
+          warnPendingSettlementEntry(this.toastService, res.data);
           this.onSettlementUpdated();
         },
         error: () =>

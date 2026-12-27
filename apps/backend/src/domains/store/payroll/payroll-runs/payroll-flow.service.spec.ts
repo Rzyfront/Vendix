@@ -1009,7 +1009,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
 
       expect(paid.accounting_warnings).toEqual([
         expect.stringMatching(
-          /quedó pagada, pero noviembre de 2026 está cerrado.*o pide a tu contador que lo registre en un mes abierto/,
+          /quedó pagada, pero noviembre de 2026 está cerrado.*o pide a tu contador que lo registre en un mes abierto.*quedaría dos veces/,
         ),
       ]);
     });

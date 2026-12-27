@@ -3,7 +3,10 @@ import { validate } from 'class-validator';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { COLOMBIAN_PAYROLL_DEFAULTS_2026 } from '../calculation/colombian-rules';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
-import { SettlementCalculationService } from './settlement-calculation.service';
+import {
+  SETTLEMENT_CALCULATION_VERSION,
+  SettlementCalculationService,
+} from './settlement-calculation.service';
 import { CreateSettlementDto } from './dto/create-settlement.dto';
 import { SettlementFlowService } from './settlement-flow.service';
 
@@ -27,6 +30,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       items?: any[];
       settlement?: any;
       other_store?: { id: number } | null;
+      pending?: object;
     } = {},
   ) => {
     let stored: any = options.settlement ?? null;
@@ -37,8 +41,15 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     const other_store = jest
       .fn()
       .mockResolvedValue(options.other_store ?? null);
+    const tray = {
+      findFirst: jest.fn().mockResolvedValue(options.pending ?? null),
+      updateMany: jest.fn(),
+    };
     const prisma: any = {
-      withoutScope: () => ({ employee_stores: { findFirst: other_store } }),
+      withoutScope: () => ({
+        employee_stores: { findFirst: other_store },
+        accounting_entry_failures: tray,
+      }),
       employees: {
         findFirst: jest
           .fn()
@@ -69,7 +80,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
         .mockResolvedValue(COLOMBIAN_PAYROLL_DEFAULTS_2026),
       getPublishedLegalValues: jest.fn().mockResolvedValue(null),
     };
-    const events = { emit: jest.fn() };
+    const events = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     const fiscalScope = {
       resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 10 }),
       getFiscalScope: jest.fn().mockResolvedValue('STORE'),
@@ -84,7 +95,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       events as any,
       fiscalScope as any,
     );
-    return { service, prisma, rules, events, write, other_store };
+    return { service, prisma, rules, events, write, other_store, tray };
   };
 
   beforeEach(() => {
@@ -555,7 +566,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       errorCode: 'SETTLEMENT_STATUS_002',
     });
     expect(write).not.toHaveBeenCalled();
-    expect(events.emit).not.toHaveBeenCalled();
+    expect(events.emitAsync).not.toHaveBeenCalled();
   });
 
   it('pagar una aprobada antes del cambio usa sus valores guardados', async () => {
@@ -564,7 +575,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     });
     await service.pay(80);
     expect(saved(write)).toEqual({ status: 'paid' });
-    expect(events.emit).toHaveBeenCalledWith(
+    expect(events.emitAsync).toHaveBeenCalledWith(
       'settlement.paid',
       expect.objectContaining({
         severance: 1_500_000,
@@ -575,6 +586,40 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       }),
     );
     expect(prisma.payroll_novelties.findMany).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1419: con el mes del retiro cerrado, aprobar avisa y dice que no se registre dos veces', async () => {
+    const { service, events } = build({
+      settlement: {
+        ...old_settlement,
+        status: 'calculated',
+        termination_date: day('2026-11-30'),
+        calculation_detail: { calculation_version: SETTLEMENT_CALCULATION_VERSION },
+      },
+      pending: {
+        error_message: "Fiscal period '2026-11' (id 4) covering 2026-11-30 is closed; auto-entry rejected.",
+        event_payload: { entry_date: '2026-11-30T00:00:00.000Z' },
+      },
+    });
+    const approved: any = await service.approve(80);
+    expect(events.emitAsync).toHaveBeenCalledWith(
+      'settlement.approved',
+      expect.objectContaining({ termination_date: day('2026-11-30') }),
+    );
+    expect(approved.accounting_warnings).toEqual([
+      expect.stringMatching(/quedó aprobada, pero noviembre de 2026 está cerrado.*quedaría dos veces/),
+    ]);
+  });
+
+  it('QUI-1419: cancelar una aprobada retira de la bandeja el asiento que esperaba', async () => {
+    const { service, tray } = build({
+      settlement: { ...old_settlement, organization_id: 1, status: 'approved' },
+    });
+    await service.cancel(80);
+    expect(tray.updateMany).toHaveBeenCalledWith({
+      where: { organization_id: 1, source_type: 'settlement.approved', source_id: 80, resolved_at: null },
+      data: { resolved_at: expect.any(Date) },
+    });
   });
 
   it.each([
@@ -599,7 +644,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       await service.pay(80);
 
       const payload = (name: string) =>
-        events.emit.mock.calls.find(([event]) => event === name)![1];
+        events.emitAsync.mock.calls.find(([event]) => event === name)![1];
       const auto: any = Object.create(AutoEntryService.prototype);
       auto.getProvisionAvailableBalance = jest.fn().mockResolvedValue(500_000);
       auto.resolveAccountLine = jest.fn(
@@ -616,6 +661,11 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
         }),
       );
       auto.createAutoEntry = jest.fn(async (entry: any) => entry);
+      auto.prisma = {
+        withoutScope: () => ({
+          accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
+        }),
+      };
 
       const accrual = await auto.onSettlementApproved(
         payload('settlement.approved'),

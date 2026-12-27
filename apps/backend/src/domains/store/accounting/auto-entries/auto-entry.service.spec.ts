@@ -1420,12 +1420,15 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
         findFirst: jest.fn(async ({ where }: any) =>
           db.entries.find(
             (e) =>
-              e.source_type === where.source_type &&
-              e.source_id === where.source_id &&
+              (where.OR ?? [where]).some(
+                (origin: any) =>
+                  e.source_type === origin.source_type && e.source_id === origin.source_id,
+              ) &&
               (!where.status?.not || e.status !== where.status.not),
           ) ?? null,
         ),
       },
+      accounting_entry_failures: { findMany: jest.fn(async () => []) },
       payroll_items: {
         findMany: jest.fn(async () => [
           {

@@ -15,7 +15,10 @@ import {
   peekApproval,
 } from '../../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from '../expense-approval-gate';
-import { closedMonthOfPendingEntry } from '../../accounting/auto-entries/closed-month-warning.util';
+import {
+  MANUAL_ENTRY_NO_RETRY,
+  closedMonthOfPendingEntry,
+} from '../../accounting/auto-entries/closed-month-warning.util';
 import type { ExpenseWriteOptions } from '../expenses.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { bankAccountAvailableInStoreWhere } from '../../../../common/helpers/bank-account-availability.helper';
@@ -428,7 +431,7 @@ export class ExpenseFlowService {
       ...(closed_month && {
         accounting_warnings: [
           `El gasto quedó pagado, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
-            `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de este gasto, o pide a tu contador que lo registre en un mes abierto.`,
+            `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de este gasto, o pide a tu contador que lo registre en un mes abierto. ${MANUAL_ENTRY_NO_RETRY}`,
         ],
       }),
     };

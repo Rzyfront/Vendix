@@ -22,6 +22,10 @@ import {
   countVacationDaysTaken,
 } from './settlement-vacation-days';
 import { SettlementsService } from './settlements.service';
+import {
+  MANUAL_ENTRY_NO_RETRY,
+  closedMonthOfPendingEntry,
+} from '../../accounting/auto-entries/closed-month-warning.util';
 import { CreateSettlementDto } from './dto/create-settlement.dto';
 import { ApproveSettlementDto } from './dto/approve-settlement.dto';
 
@@ -423,6 +427,38 @@ export class SettlementFlowService {
     return settlement;
   }
 
+  /** Avisa y espera a quien contabiliza. Si algo falla, la liquidación ya quedó. */
+  private async announce(event: string, payload: object): Promise<void> {
+    try {
+      await this.event_emitter.emitAsync(event, payload);
+    } catch (error) {
+      this.logger.error(`A listener of ${event} failed: ${(error as Error).message}`);
+    }
+  }
+
+  /** QUI-1419: el mes del retiro está cerrado y el asiento quedó en la bandeja. */
+  private async withPendingEntryWarning<
+    T extends { id: number; organization_id: number },
+  >(settlement: T, source_type: string, state: 'aprobada' | 'pagada') {
+    const closed_month = await closedMonthOfPendingEntry(
+      this.prisma,
+      {
+        organization_id: settlement.organization_id,
+        source_type,
+        source_id: settlement.id,
+      },
+      'settlement.approved',
+    );
+    if (!closed_month) return settlement;
+    return {
+      ...settlement,
+      accounting_warnings: [
+        `La liquidación quedó ${state}, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+          `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de esta liquidación, o pide a tu contador que lo registre en un mes abierto. ${MANUAL_ENTRY_NO_RETRY}`,
+      ],
+    };
+  }
+
   /**
    * Approve a calculated settlement.
    * Transitions: calculated -> approved
@@ -457,7 +493,8 @@ export class SettlementFlowService {
       include: SETTLEMENT_DETAIL_INCLUDE,
     });
 
-    this.event_emitter.emit('settlement.approved', {
+    // QUI-1419: se espera el asiento para avisar si quedó pendiente por un mes cerrado.
+    await this.announce('settlement.approved', {
       settlement_id: id,
       settlement_number: settlement.settlement_number,
       organization_id: settlement.organization_id,
@@ -479,12 +516,14 @@ export class SettlementFlowService {
       ),
       indemnification: Number(settlement.indemnification),
       net_settlement: Number(settlement.net_settlement),
+      // El costo del retiro es del día en que la persona se retiró.
+      termination_date: settlement.termination_date,
       approved_by: context.user_id,
     });
 
     this.logger.log(`Settlement #${id} approved by user #${context.user_id}`);
 
-    return updated;
+    return this.withPendingEntryWarning(updated, 'settlement.approved', 'aprobada');
   }
 
   /**
@@ -521,7 +560,7 @@ export class SettlementFlowService {
       return updated_settlement;
     });
 
-    this.event_emitter.emit('settlement.paid', {
+    await this.announce('settlement.paid', {
       settlement_id: id,
       settlement_number: settlement.settlement_number,
       organization_id: settlement.organization_id,
@@ -547,7 +586,7 @@ export class SettlementFlowService {
       `Settlement #${id} paid. Employee #${settlement.employee_id} terminated.`,
     );
 
-    return updated;
+    return this.withPendingEntryWarning(updated, 'settlement.paid', 'pagada');
   }
 
   /**
@@ -629,6 +668,18 @@ export class SettlementFlowService {
       },
       include: SETTLEMENT_DETAIL_INCLUDE,
     });
+    // QUI-1419: un asiento que esperaba en la bandeja ya no corresponde.
+    if (settlement.status === 'approved') {
+      await this.prisma.withoutScope().accounting_entry_failures.updateMany({
+        where: {
+          organization_id: settlement.organization_id,
+          source_type: 'settlement.approved',
+          source_id: id,
+          resolved_at: null,
+        },
+        data: { resolved_at: new Date() },
+      });
+    }
 
     this.logger.log(`Settlement #${id} cancelled`);
 
