@@ -3,6 +3,58 @@ import { HttpClient } from '@angular/common/http';
 import { Observable, share } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 
+/** Venta sobre la que se calcula un código, con los mismos valores que usará el cobro. */
+export interface DiscountCodeRequest {
+  code: string;
+  cart_subtotal: number;
+  customer_id?: number;
+  product_ids: number[];
+  category_ids: number[];
+  /** Orden guardada que se edita: su propio uso del cupón no cuenta. */
+  order_id?: number;
+  items: Array<{
+    product_id: number;
+    category_ids: number[];
+    line_total: number;
+    /** Si el código es de una promoción, el motor necesita cantidad, precio y caja. */
+    quantity: number;
+    unit_price: number;
+    applied_price_tier_id?: number;
+    stock_units_consumed?: number;
+    /** Línea de balanza: el precio es por kilo y esto es lo que pesó. */
+    weight?: number;
+  }>;
+}
+
+/** Venta nueva sobre la que el servidor calcula las promociones automáticas. */
+export type AutomaticPromotionsRequest = Pick<DiscountCodeRequest, 'customer_id' | 'items'>;
+
+/** Promoción automática como la calculó el servidor. */
+export interface ServerPromotion {
+  promotion_id: number;
+  name: string;
+  type: string;
+  value: number;
+  scope: string;
+  priority: number;
+  discount_amount: number;
+  /** Productos que la recibieron; vacío si es de toda la orden. */
+  product_ids: number[];
+}
+
+/** Montos de una venta según el servidor, sin envío ni propina. */
+export interface ServerSaleTotals {
+  total: number;
+  subtotal: number;
+  tax_amount: number;
+  discount_amount: number;
+  promotions: ServerPromotion[];
+  /** Todas las que descontó, también las puestas a mano o con código. */
+  applied_promotion_ids?: number[];
+  /** Orden guardada que se cobraba; sin ella, la venta era nueva. */
+  order_id?: number;
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -176,29 +228,17 @@ export class PosApiService {
       .pipe(share()));
   }
 
-  validateCoupon(
-    code: string,
-    cartSubtotal?: number,
-    customerId?: number,
-    productIds?: number[],
-    categoryIds?: number[],
-    items?: Array<{
-      product_id?: number;
-      category_ids?: number[];
-      line_total: number;
-      quantity?: number;
-      unit_price?: number;
-    }>,
-  ): Observable<any> {
-    // Casilla única: valida un cupón o, si no hay cupón con ese código, una
-    // promoción con ese código (mismo permiso y mismo cuerpo que cupones).
-    return this.http.post(`${this.apiUrl}/store/promotions/discount-code/validate`, {
-      code,
-      cart_subtotal: cartSubtotal,
-      customer_id: customerId,
-      product_ids: productIds,
-      category_ids: categoryIds,
-      items,
-    });
+  /** Promociones automáticas que el cobro le aplicará a una venta nueva. */
+  quoteAutomaticPromotions(request: AutomaticPromotionsRequest): Observable<any> {
+    return this.http.post(`${this.apiUrl}/store/promotions/quote-automatic`, request);
+  }
+
+  /**
+   * Casilla única: valida un cupón o, si no hay cupón con ese código, una
+   * promoción con ese código (mismo permiso y mismo cuerpo que cupones). No
+   * consume usos.
+   */
+  validateCoupon(request: DiscountCodeRequest): Observable<any> {
+    return this.http.post(`${this.apiUrl}/store/promotions/discount-code/validate`, request);
   }
 }

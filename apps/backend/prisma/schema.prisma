@@ -5213,6 +5213,14 @@ model purchase_orders {
   /// NULL en órdenes anteriores al ticket, que se comportan como el checkbox
   /// binario `ackPay` que existía antes.
   payment_plan            String?                            @db.VarChar(20)
+  /// QUI-1453 — cuándo vence si se paga a cuotas: `next_installment` |
+  /// `last_installment` | `days`. NULL = la de siempre, 30 días. Se guarda al
+  /// crear la compra; una fecha escogida (`payment_due_date`) manda sobre ella.
+  payment_due_rule        String?                            @db.VarChar(20)
+  /// Días desde que nace la deuda; solo con la regla `days`.
+  payment_due_days        Int?
+  /// La regla se cambió solo para esta compra: la configuración no la toca.
+  payment_due_rule_custom Boolean                            @default(false)
   /// Monto abonado en el acto cuando `payment_plan = 'partial'`.
   down_payment_amount     Decimal?                           @default(0.00) @db.Decimal(12, 2)
   /// F1 IVA lifecycle: dominant tax mode for the whole invoice. When true,

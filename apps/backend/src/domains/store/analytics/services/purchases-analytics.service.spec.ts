@@ -323,6 +323,109 @@ describe('PurchasesAnalyticsService - Payable Aging (QUI-542)', () => {
   });
 });
 
+/**
+ * QUI-1453 — como dueño, el reporte de compras por edades me dice lo mismo que
+ * Cuentas por Pagar sobre una compra a cuotas.
+ */
+describe('PurchasesAnalyticsService - compras a cuotas por edades (QUI-1453)', () => {
+  const day = (d: string) => new Date(`${d}T00:00:00.000Z`);
+  const cuota = (d: string, over: Record<string, unknown> = {}) => ({
+    scheduled_date: day(d), amount: '300000', paid_amount: '0', status: 'planned', ...over,
+  });
+  const CUOTAS = [cuota('2026-02-20'), cuota('2026-03-20'), cuota('2026-04-20')];
+
+  const read = async (
+    order: Record<string, unknown>,
+    payables: Array<{ due_date: Date; status: string }> = [],
+    as_of = '2026-01-15',
+  ) => {
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 1, organization_id: 10 } as any);
+    const accounts_payable = {
+      findMany: jest.fn().mockResolvedValue(payables.map((p) => ({ source_id: 9, ...p }))),
+    };
+    const service = new PurchasesAnalyticsService({
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
+      accounts_payable,
+      purchase_order_payments: { findMany: jest.fn().mockResolvedValue([]) },
+      purchase_orders: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 9, total_amount: '900000', order_date: day('2026-01-05'), created_at: day('2026-01-05'),
+            payment_due_date: null, payment_due_rule: null, payment_schedules: CUOTAS, payments: [],
+            supplier_id: 1, suppliers: { id: 1, name: 'Proveedor', code: 'P', tax_id: null },
+            ...order,
+          },
+        ]),
+      },
+    } as any);
+    const { rows } = await service.getPayableAgingForExport({ as_of });
+    return { row: rows[0], accounts_payable };
+  };
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('sin regla guardada usa la fecha de la cuenta: al día hasta el 4 de febrero', async () => {
+    const { row } = await read({}, [{ due_date: day('2026-02-04'), status: 'open' }]);
+    expect(row).toMatchObject({ current: 900000, days_1_30: 0, due_date: day('2026-02-04'), due_in_days: 20 });
+  });
+
+  it('con regla usa la fecha de la cuenta', async () => {
+    const { row } = await read(
+      { payment_due_rule: 'next_installment' },
+      [{ due_date: day('2026-02-20'), status: 'overdue' }],
+      '2026-02-25',
+    );
+    expect(row).toMatchObject({ current: 0, days_1_30: 900000, due_in_days: -5 });
+  });
+
+  it.each([
+    ['next_installment', '2026-02-20'],
+    ['last_installment', '2026-04-20'],
+  ])('sin recibir y con «%s», vence con esa cuota', async (payment_due_rule, due) => {
+    const { row } = await read({ payment_due_rule });
+    expect(row).toMatchObject({ current: 900000, days_1_30: 0, due_date: day(due) });
+  });
+
+  it('sin recibir, una cuota ya pagada no cuenta y una pasada sí está vencida', async () => {
+    const { row } = await read(
+      {
+        payment_due_rule: 'next_installment',
+        payment_schedules: [cuota('2026-02-20', { status: 'paid' }), ...CUOTAS.slice(1)],
+      },
+      [],
+      '2026-03-25',
+    );
+    expect(row).toMatchObject({ days_1_30: 900000, due_date: day('2026-03-20'), due_in_days: -5 });
+  });
+
+  it.each([null, 'days'])('sin recibir y con regla %s, el plazo no ha empezado', async (payment_due_rule) => {
+    const { row } = await read({ payment_due_rule }, [], '2026-06-01');
+    expect(row).toMatchObject({ current: 900000, due_date: null, due_in_days: null });
+  });
+
+  it('con una cuenta castigada y otra que se debe, manda la que se debe', async () => {
+    const { row } = await read({}, [
+      { due_date: day('2026-02-04'), status: 'open' },
+      { due_date: day('2025-11-01'), status: 'written_off' },
+    ]);
+    expect(row).toMatchObject({ current: 900000, due_date: day('2026-02-04') });
+  });
+
+  it('lo que vence hoy está al día; mañana, un día de mora', async () => {
+    const open = [{ due_date: day('2026-02-04'), status: 'open' }];
+    expect((await read({}, open, '2026-02-04')).row).toMatchObject({ current: 900000, due_in_days: 0 });
+    expect((await read({}, open, '2026-02-05')).row).toMatchObject({ days_1_30: 900000, due_in_days: -1 });
+  });
+
+  it('una compra de contado se mide como siempre, desde la fecha de la orden', async () => {
+    const { row, accounts_payable } = await read({ payment_schedules: [] });
+    expect(row).toMatchObject({ days_1_30: 900000, due_date: null });
+    expect(accounts_payable.findMany).not.toHaveBeenCalled();
+  });
+});
+
 type MockTrendsPrismaService = {
   purchase_orders: { findMany: jest.Mock };
   store_settings: { findFirst: jest.Mock };

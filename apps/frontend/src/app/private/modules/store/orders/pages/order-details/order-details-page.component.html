@@ -3492,15 +3492,15 @@
                         </span>
                       </div>
                       <span class="font-semibold text-green-600 whitespace-nowrap"
-                        >-{{ promo.discount_amount | currency }}</span
+                        >-{{ discountRows().promotions[$index] | currency }}</span
                       >
                     </div>
                   }
                 </div>
               }
 
-              <!-- Applied coupons (persisted snapshot; editable orders use the interactive block below) -->
-              @if (appliedCoupons().length > 0 && !canEditCoupon()) {
+              <!-- Applied coupons (persisted snapshot) -->
+              @if (appliedCoupons().length > 0) {
                 <div class="pt-1 space-y-1.5">
                   @for (cp of appliedCoupons(); track cp.id) {
                     <div
@@ -3530,7 +3530,7 @@
                         </span>
                       </div>
                       <span class="font-semibold text-green-600 whitespace-nowrap"
-                        >-{{ cp.discount_applied | currency }}</span
+                        >-{{ discountRows().coupons[$index] | currency }}</span
                       >
                     </div>
                   }
@@ -3545,18 +3545,19 @@
                     [disabled]="isProcessingAction()"
                     [isLoading]="isApplyingCoupon()"
                     [errorMessage]="couponError()"
+                    [showAmount]="false"
                     (applyCoupon)="onApplyOrderCoupon($event)"
                     (removeCoupon)="onRemoveOrderCoupon()"
                   />
                 </div>
               }
 
-              <!-- Total discount (always shown when > 0; aggregates snapshot or legacy discount_amount) -->
-              @if (orderData.discount_amount && orderData.discount_amount > 0) {
+              <!-- Descuento que no es de promociones ni cupones (o el único dato en órdenes antiguas) -->
+              @if (discountRows().other > 0) {
                 <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Descuento</span>
+                  <span class="text-text-secondary">{{ hasDiscountSnapshot() ? 'Otro descuento' : 'Descuento' }}</span>
                   <span class="font-semibold text-green-600"
-                    >-{{ orderData.discount_amount || 0 | currency }}</span
+                    >-{{ discountRows().other | currency }}</span
                   >
                 </div>
               }

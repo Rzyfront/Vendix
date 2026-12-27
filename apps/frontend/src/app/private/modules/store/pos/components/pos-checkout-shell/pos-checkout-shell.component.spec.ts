@@ -409,6 +409,7 @@ const cashierSeesPanel = (shell: PosCheckoutShellComponent): void => {
 describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBOARD)', () => {
   let fixture: ComponentFixture<PosCheckoutShellComponent>;
   let component: PosCheckoutShellComponent;
+  const couponChecking = signal(false);
   let integrationMock: {
     isRestaurantMode: () => boolean;
     currentTableSession: () => null;
@@ -581,7 +582,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           },
         },
         { provide: StoreSettingsFacade, useValue: settingsMock },
-        { provide: PosCartService, useValue: {} },
+        { provide: PosCartService, useValue: { couponChecking, couponBlocksCharge: () => false } },
         { provide: PosPaymentService, useValue: {} },
         { provide: PosSellerCodeService, useValue: sellerCodeMock },
         { provide: PosRestaurantIntegrationService, useValue: integrationMock },
@@ -764,6 +765,15 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     const confirm = spyOn(component, 'onPrimaryConfirm');
     component.onShellKeydown(keyEvent('Enter'));
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('V12: el botón Cobrar espera a que se recalcule el cupón', () => {
+    component.currentStep.set(2);
+    couponChecking.set(true);
+    fixture.detectChanges();
+    expect(component.confirmDisabled()).toBeTrue();
+    couponChecking.set(false);
+    expect(component.confirmDisabled()).toBeFalse();
   });
 
   it('Enter en terminal con gate cerrado destella y no cobra', () => {
@@ -4766,6 +4776,33 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     }
   });
 
+  // QUI-1435 — «Actualizar» → cambiar cliente → «Cobrar» cobraba lo guardado antes del cambio.
+  for (const [label, total] of [['el cupón se cae y sube el total', 1200], ['el total queda igual', 1000]] as const) {
+    it(`si después de «Actualizar» cambia el cliente y ${label}, vuelve a pedir «Actualizar»`, async () => {
+      const { state, update } = prepareShippingEdit();
+      update.and.returnValue(of({ id: 700, order_number: 'POS-7', state: 'created', payments: [] }));
+      component.onPrimaryConfirm();
+      await Promise.resolve();
+      fixture.detectChanges();
+      expect(component.effectiveMode()).toBe('create-payment');
+
+      const changed = { ...state, customer: { id: 5, first_name: 'Otro' }, summary: { total }, hasUnsavedChanges: true };
+      fixture.componentRef.setInput('cartState', changed);
+      fixture.detectChanges();
+      expect(component.effectiveMode()).toBe('edit');
+
+      const pay = spyOn(payStub(), 'requestSubmit');
+      component.onPrimaryConfirm();
+      await Promise.resolve();
+      expect(pay).not.toHaveBeenCalled();
+      expect(update).toHaveBeenCalledTimes(2);
+
+      fixture.componentRef.setInput('cartState', { ...changed, hasUnsavedChanges: false });
+      fixture.detectChanges();
+      expect(component.effectiveMode()).toBe('create-payment');
+    });
+  }
+
   it('QUI-1224: al guardar una orden modificada, la caja conserva su presentación', () => {
     const { state, update } = prepareShippingEdit();
     const base = { itemType: 'product', quantity: 1, taxAmount: 0 };
@@ -4784,6 +4821,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     const items = update.calls.mostRecent().args[1].items;
     expect(items.map((item: any) => item.applied_price_tier_id ?? null)).toEqual([5, null]);
     expect(items.map((item: any) => item.scanned_barcode ?? null)).toEqual(['7700000000066', null]);
+    // QUI-1435 — sin código puesto lo dice: omitirlo le devolvía a la orden el que se quitó.
+    expect(update.calls.mostRecent().args[1].coupon_code).toBeNull();
   });
 
   it('QUI-1357: el editor recibe el motivo solo en la línea con precio cambiado', () => {
@@ -5316,7 +5355,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           useValue: { planSwitch: (key: string) => (key === 'electronic_emission_enabled' ? emission() : null) },
         },
         { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
-        { provide: PosCartService, useValue: {} },
+        { provide: PosCartService, useValue: { couponChecking: () => false, couponBlocksCharge: () => false } },
         { provide: PosPaymentService, useValue: {} },
         // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
         { provide: PosSellerCodeService, useValue: { ready: () => true, payload: () => ({}), clear: () => {} } },
@@ -5492,7 +5531,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
             tipPolicy: signal({ manualEnabled: false, suggested: null }),
           },
         },
-        { provide: PosCartService, useValue: {} },
+        { provide: PosCartService, useValue: { couponChecking: () => false, couponBlocksCharge: () => false } },
         {
           provide: PosPaymentService,
           useValue: { getPaymentMethods: () => methods$, processSaleWithPayment: sale },

@@ -71,6 +71,7 @@ import {
   formatUnitCost,
   resolveUnitCost,
 } from '../../utils/unit-cost.util';
+import { resolveProductStockDisplay } from '../../utils/product-stock-display.util';
 
 // Import styles
 import './product-list.component.css';
@@ -187,11 +188,15 @@ export class ProductListComponent {
     return nature === ALL_NATURES_TAB ? undefined : nature;
   }
 
-  /** Filas con la naturaleza efectiva para el badge (insumo heredado = Insumo). */
+  /**
+   * Filas con la naturaleza efectiva para el badge (insumo heredado = Insumo)
+   * y las existencias ya rotuladas en su unidad (QUI-1459).
+   */
   readonly rows = computed(() =>
     this.products().map((p) => ({
       ...p,
       usage_nature_effective: effectiveUsageNature(p),
+      stock_display: resolveProductStockDisplay(p),
     })),
   );
 
@@ -378,15 +383,6 @@ export class ProductListComponent {
       width: '250px',
       priority: 1,
     },
-    {
-      key: 'brand',
-      label: 'Marca',
-      sortable: true,
-      width: '120px',
-      priority: 2,
-      transform: (value: Brand) => value?.name || '-',
-    },
-
     { key: 'sku', label: 'SKU', sortable: true, width: '120px', priority: 2 },
     {
       key: 'base_price',
@@ -396,6 +392,15 @@ export class ProductListComponent {
       align: 'right',
       priority: 1,
       transform: (value: number, item?: Product) => this.formatListPrice(value, item),
+    },
+    {
+      key: 'stock_display.label',
+      label: 'Existencias',
+      sortable: false,
+      width: '110px',
+      align: 'right',
+      priority: 1,
+      cellStyle: (_value: string, item) => item.stock_display.style,
     },
     {
       key: 'pricing_type',
@@ -516,8 +521,6 @@ export class ProductListComponent {
   // Card Config
   private readonly baseCardConfig: ItemListCardConfig = {
     titleKey: 'name',
-    subtitleKey: 'brand',
-    subtitleTransform: (item: any) => item?.brand?.name || '-',
     avatarKey: 'image_url',
     avatarClick: (item: Product, event: MouseEvent) =>
       this.openImagePreview(item, event),
@@ -538,6 +541,11 @@ export class ProductListComponent {
     footerStyle: 'prominent', // Large price display
     footerTransform: (val: any, item?: Product) =>
       this.formatListPrice(val, item),
+    footerSecondary: {
+      key: 'stock_display.label',
+      label: 'Existencias',
+      valueStyle: (item) => item.stock_display.style,
+    },
     detailKeys: [
       {
         key: 'sku',

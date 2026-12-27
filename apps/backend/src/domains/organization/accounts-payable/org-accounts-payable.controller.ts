@@ -132,6 +132,30 @@ export class OrgAccountsPayableController {
     return this.responseService.success(result);
   }
 
+  // ─── WITHHOLDING NOTICE ────────────────────────────────────
+  // QUI-1422: lo ve quien puede registrar el pago. Solo lectura.
+  @Get('purchase-notice/:purchaseOrderId')
+  @Permissions('organization:accounts_payable:payment')
+  async getPurchaseNotice(
+    @Param('purchaseOrderId', ParseIntPipe) purchase_order_id: number,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const result = await this.ap.getPurchaseNotice(purchase_order_id, store_id);
+    return this.responseService.success(result);
+  }
+
+  @Get('support-document-notice/:invoiceId')
+  @Permissions('organization:accounts_payable:payment')
+  async getSupportDocumentNotice(
+    @Param('invoiceId', ParseIntPipe) invoice_id: number,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const result = await this.ap.getSupportDocumentNotice(invoice_id, store_id);
+    return this.responseService.success(result);
+  }
+
   // ─── REGISTER PAYMENT ──────────────────────────────────────
   @Post(':id/payment')
   @Permissions('organization:accounts_payable:payment')
