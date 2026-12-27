@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Prisma } from '@prisma/client';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { RecipesService, BomExplosionLine } from '../recipes/recipes.service';
 import {
@@ -17,6 +17,10 @@ import {
   StockDemandLine,
   type InsufficientStockItem,
 } from '../inventory/shared/services/stock-validator.service';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  type StoreSettingsUpdatedEvent,
+} from '../../../common/constants/store-settings-events';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { S3Service } from '../../../common/services/s3.service';
 import { signProductImageUrls } from '../../../common/helpers/sign-product-images.helper';
@@ -37,6 +41,7 @@ import { AuditResource } from '../../../common/audit/audit.service';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import {
+  confirmsKdsStatusChange,
   type HybridPrintPolicy,
   resolveHybridPrintPolicy,
   resolveKitchenMode,
@@ -462,7 +467,10 @@ export interface KdsSseEvent {
     | 'ticket.delivered'
     | 'ticket.cancelled'
     | 'ticket.reverted'
+    | 'settings.updated'
     | 'ping';
+  /** QUI-1457 — solo en `settings.updated`. */
+  confirm_status_change?: boolean;
   ticket?: any;
   tickets?: any[];
   ts?: number;
@@ -582,10 +590,40 @@ export class KitchenFireService {
 
   /** Fecha de negocio 'YYYY-MM-DD' en tz de la tienda, desplazada por la hora de corte (default 3 AM → un ticket a la 1 AM cuenta para el día anterior). Configurable vía store_settings.settings.operations.ticket_closing_hour (con fallback legado a restaurant_ops.business_day_cutoff_hour). */
   private async getBusinessDate(store_id: number): Promise<string> {
+    return resolveKitchenBusinessDate(await this.readStoreSettings(store_id), new Date());
+  }
+
+  private async readStoreSettings(store_id: number): Promise<unknown> {
     const row = await this.prisma.store_settings.findUnique({
       where: { store_id }, select: { settings: true },
     });
-    return resolveKitchenBusinessDate(row?.settings, new Date());
+    return row?.settings;
+  }
+
+  /**
+   * QUI-1457 — los tableros abiertos aplican el ajuste sin recargar. Sin alcance de
+   * tienda a propósito: también guardan los ajustes la organización y Vendix, y
+   * `store_id` viene del propio guardado. Un guardado masivo (`lazy`) no se avisa:
+   * cada tablero lo toma en su próxima foto.
+   */
+  @OnEvent(STORE_SETTINGS_UPDATED_EVENT)
+  async onStoreSettingsUpdated(event: StoreSettingsUpdatedEvent): Promise<void> {
+    if (!event?.store_id || event.lazy) return;
+    try {
+      const row = await this.prisma.withoutScope().store_settings.findUnique({
+        where: { store_id: event.store_id },
+        select: { settings: true },
+      });
+      this.pushKitchenEvent(event.store_id, {
+        type: 'settings.updated',
+        confirm_status_change: confirmsKdsStatusChange(row?.settings),
+        ts: Date.now(),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `KDS settings of store ${event.store_id} not announced: ${(err as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -6078,6 +6116,8 @@ export class KitchenFireService {
     data: any[];
     total: number;
     server_ts: number;
+    /** QUI-1457 — la ventana de confirmación de la tienda. */
+    confirm_status_change: boolean;
     closed?: KdsClosedTicketRef[];
   }> {
     const context = RequestContextService.getContext();
@@ -6086,7 +6126,8 @@ export class KitchenFireService {
       throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     }
     const now = new Date();
-    const businessDate = await this.getBusinessDate(store_id);
+    const settings = await this.readStoreSettings(store_id);
+    const businessDate = resolveKitchenBusinessDate(settings, now);
 
     const day = {
       store_id,
@@ -6113,6 +6154,7 @@ export class KitchenFireService {
       data,
       total: data.length,
       server_ts: now.getTime(),
+      confirm_status_change: confirmsKdsStatusChange(settings),
       ...(closed && { closed }),
     };
   }
