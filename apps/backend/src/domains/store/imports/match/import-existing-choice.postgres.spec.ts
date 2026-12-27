@@ -1895,7 +1895,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   it('u6-18 · los totales de Revisar cuentan cada opción y la carga da lo mismo: crear 51, actualizar 28, dejar 1', async () => {
     const a = await createStore('A');
     const name = `Pan ${uid()}`;
-    const known = [];
+    const known: Awaited<ReturnType<typeof product>>[] = [];
     for (let i = 0; i < 29; i += 1) known.push(await product(a));
     await product(a, { name });
     const p = await preview(a, 'products', ['sku', 'name', 'base_price'], [
