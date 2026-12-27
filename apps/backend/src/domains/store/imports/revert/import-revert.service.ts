@@ -3297,7 +3297,13 @@ export function normalizeRequest(request: ImportRevertRequest): ImportRevertRequ
 const canRead = (target: ImportTargetKey | undefined, { granted }: Pick<Caller, 'granted'>): boolean =>
   importCanReadTarget(target, granted === 'all' ? [] : granted, granted === 'all');
 
-const LABEL_FIELDS = ['name', 'sku', 'code', 'account_code', 'document_number', 'number', 'email', 'title'];
+const LABEL_FIELDS = ['sku', 'code', 'account_code', 'document_number', 'number', 'email', 'title'];
+
+/** Name of a record as its module keeps it: whole, the one of a company, or the first and last names of a person. */
+function recordName(source: Record<string, unknown>): string | null {
+  const text = (field: string): string => (typeof source[field] === 'string' ? (source[field] as string).trim() : '');
+  return text('name') || text('legal_name') || [text('first_name'), text('last_name')].filter(Boolean).join(' ') || null;
+}
 
 /**
  * Readable label of an item: its name (or code) as loaded, else module + id.
@@ -3310,6 +3316,8 @@ function itemLabel(
 ): string {
   if (!item) return '';
   const source = canRead(target, caller) ? (item.after ?? item.before ?? null) : null;
+  const name = source ? recordName(source) : null;
+  if (name) return name.slice(0, 120);
   for (const field of LABEL_FIELDS) {
     const value = source?.[field];
     if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120);
