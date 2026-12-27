@@ -637,9 +637,9 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
       }
     });
 
-    it('un servicio de uso interno sí cambia de costo: no es un cambio de unidades', async () => {
+    it('un servicio marcado como insumo sí cambia de costo: no es un cambio de unidades', async () => {
       const { saved } = await run(
-        { product_type: 'service', track_inventory: false, usage_nature: 'internal_use' },
+        { product_type: 'service', track_inventory: false, usage_nature: 'supply' },
         { cost_price: 9000 },
       );
       expect(saved.cost_price).toBe(9000);
