@@ -21,7 +21,7 @@ import {
 } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { interval, firstValueFrom, map, of, switchMap } from 'rxjs';
+import { interval, firstValueFrom, map, of, switchMap, timeout } from 'rxjs';
 import {
   AlertBannerComponent,
   BadgeComponent,
@@ -51,6 +51,7 @@ import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { formatStockShortageSummary } from '../../../../../../../core/utils/stock-shortage.util';
 import { DianConfigApiService } from '../../../../../../../shared/services/dian';
 import { DocumentPrintService } from '../../../../../../../shared/services/print';
+import { PrintGatewayClientService } from '../../../../../../../shared/services/print/print-gateway-client.service';
 import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import type { TicketData } from '../../../../pos/models/ticket.model';
 import { InvoicingService } from '../../../../invoicing/services/invoicing.service';
@@ -964,9 +965,11 @@ export class SplitAccountsPanelComponent {
     try {
       const ticketService = this.injector.get(PosTicketService);
       const documentPrint = this.injector.get(DocumentPrintService);
-      const body = await ticketService.generateTicketHTML(
-        this.buildAccountTicketData(account),
-      );
+      const rnt = await this.readTicketRnt();
+      const body = await ticketService.generateTicketHTML({
+        ...this.buildAccountTicketData(account),
+        rnt,
+      });
       await documentPrint.print({
         document: 'pos_ticket',
         body,
@@ -983,6 +986,26 @@ export class SplitAccountsPanelComponent {
     } catch (error) {
       console.error('Error generating split account ticket:', error);
       this.toast.error(printFailureMessage(error, 'Error al generar el ticket'));
+    }
+  }
+
+  /** QUI-1441 — RNT según la plantilla del ticket. Si no se puede leer, el ticket sale igual, sin él. */
+  private async readTicketRnt(): Promise<string | null> {
+    // Ocupado mientras lee: un segundo toque no imprime dos tickets.
+    this.busy.set(true);
+    try {
+      const format = await firstValueFrom(
+        this.injector
+          .get(PrintGatewayClientService)
+          .getFormatDetail('pos_sale_ticket')
+          .pipe(timeout(4000)),
+      );
+      return format.printed_rnt ?? null;
+    } catch (error) {
+      console.warn('No se pudo leer el RNT del ticket:', error);
+      return null;
+    } finally {
+      this.busy.set(false);
     }
   }
 

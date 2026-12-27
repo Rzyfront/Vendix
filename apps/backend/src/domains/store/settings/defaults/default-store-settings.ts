@@ -576,6 +576,8 @@ export function getDefaultStoreSettings(): StoreSettings {
       // todas las estaciones imprimen cuando se pide.
       hybrid_printing: { print_trigger: 'manual', screen_only_kds_ids: [] },
       kds_voice_enabled: false,
+      // QUI-1457 — encendido: «Iniciar» y «Listo» abren la ventana de confirmación.
+      kds_confirm_status_change: true,
       kds_delivery_mode: 'off',
       // QUI-1313 — apagado: cerrar/liberar una mesa con saldo sigue como hoy.
       block_close_without_payment: false,

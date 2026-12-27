@@ -60,6 +60,12 @@ describe('DianAxisDetailComponent — heredar habilitación', () => {
       expect(guide).not.toBeNull();
       return (guide as unknown as { offersInheritance: boolean }).offersInheritance;
     }
+    if (fiscal_scope === 'ORGANIZATION') {
+      // QUI-1451: la tienda ve su estado en solo lectura, sin pasos que ejecutar.
+      expect(root.querySelector('app-managed-invoicing')).not.toBeNull();
+      expect(root.querySelector('app-dian-support-test-set-panel')).toBeNull();
+      return false;
+    }
     expect(root.querySelector(
         type === 'support_document'
           ? 'app-dian-support-test-set-panel'

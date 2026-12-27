@@ -138,7 +138,7 @@ let department_code_by_name: Map<string, string> | null = null;
  * de 33 valores del anexo. No es adivinar: o el nombre está en la lista oficial
  * o la función devuelve `undefined`.
  */
-function findDianDepartmentCodeByName(
+export function findDianDepartmentCodeByName(
   name: string | null | undefined,
 ): string | undefined {
   const key = normalizeGeoName(name || '');
@@ -725,7 +725,7 @@ export class UblCommonBuilder {
     // Physical location
     UblCommonBuilder.buildAddress(
       party.ele(UBL_NAMESPACES.CAC, 'PhysicalLocation'),
-      issuer,
+      issuer.physical_address ?? issuer,
       address_role,
     );
 

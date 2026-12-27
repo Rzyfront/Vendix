@@ -15,6 +15,8 @@ describe('orgInvoicingRoutes (F6-R4)', () => {
       'support-documents',
       'received-documents',
       'resolutions',
+      'establishments',
+      'dian-config/payroll',
       'dian-config',
     ]);
   });

@@ -1,7 +1,7 @@
 /**
  * Hospitality Suite (H4.3) — the hotel's Registro Nacional de Turismo (RNT):
  * where it is printed and the yearly renewal reminder. Pure pieces, shared by
- * the guest documents, the booking engine, the invoice footer and the
+ * the guest documents, the booking engine, printed tickets and invoices and the
  * compliance reports that need it (exemption H3.9, TRA H4.1).
  *
  * D14: a missing RNT never blocks the hotel. It only explains why a legal
@@ -36,14 +36,6 @@ export function storeRnt(hospitality: RntSettings | null | undefined): string | 
 export function rntLine(rnt: string | null | undefined): string | null {
   const value = rnt?.trim();
   return value ? `RNT ${value}` : null;
-}
-
-/** Invoice "Observaciones" with the RNT appended; untouched without an RNT. */
-export function notesWithRnt(notes: string | null | undefined, rnt: string | null | undefined): string | undefined {
-  const line = rntLine(rnt);
-  const base = notes?.trim() || '';
-  if (!line || base.includes(line)) return base || undefined;
-  return base ? `${base} · ${line}` : line;
 }
 
 export interface RntRenewalNotice {

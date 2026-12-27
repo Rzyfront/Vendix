@@ -116,6 +116,7 @@ const MODEL_ENTRIES: Entry[] = [
     address: 'Calle 10 # 5-20',
     city: 'Bogotá D.C.',
   }, true),
+  entry('store', 'store.rnt', 'RNT de la tienda', '12345', 'Registro Nacional de Turismo; vacío si la tienda no lo registró'),
   ...party('customer', 'customer', 'del cliente', {
     name: 'María García',
     legal_name: 'María García',
@@ -321,7 +322,9 @@ interface FilledFields {
 
 const STORE_IDENTITY = ['name', 'legal_name', 'tax_id', 'phone', 'email', 'address', 'city'] as const;
 const STORE_WITH_LOGO = [...STORE_IDENTITY, 'logo_url'] as const;
-const STORE_FISCAL_ISSUER = [...STORE_WITH_LOGO, 'fiscal_qualities', 'fiscal_responsibilities'] as const;
+/** Sale tickets, orders, invoices and notes also print the RNT (QUI-1441, `print-rnt.ts`). */
+const STORE_WITH_RNT = [...STORE_WITH_LOGO, 'rnt'] as const;
+const STORE_FISCAL_ISSUER = [...STORE_WITH_RNT, 'fiscal_qualities', 'fiscal_responsibilities'] as const;
 const withFormatted = (...keys: string[]) => keys.flatMap((key) => [key, `${key}_formatted`]);
 const STANDARD_TOTALS = withFormatted('subtotal', 'discount_total', 'shipping_total', 'tax_total', 'grand_total');
 const DOCUMENT_BASE = ['number', 'date', 'date_formatted', 'state', 'state_label', 'notes'] as const;
@@ -361,7 +364,7 @@ const WITHHOLDING_CERTIFICATE: FilledFields = {
 
 const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
   pos_sale_ticket: {
-    store: STORE_WITH_LOGO,
+    store: STORE_WITH_RNT,
     document: [
       ...DOCUMENT_BASE,
       'time',
@@ -407,7 +410,7 @@ const FORMAT_FILLED_FIELDS: Record<string, FilledFields> = {
   credit_note: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'reference_document_number'] },
   fiscal_credit_note: { ...FISCAL_MAPPER, document: [...FISCAL_MAPPER.document, 'reference_document_number'] },
   sales_order_invoice: {
-    store: STORE_WITH_LOGO,
+    store: STORE_WITH_RNT,
     document: [...DOCUMENT_BASE, 'channel', 'internal_notes'],
     totals: [...STANDARD_TOTALS, ...withFormatted('tip_amount')],
     items: PRICED_ROW,

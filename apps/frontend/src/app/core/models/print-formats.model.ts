@@ -279,6 +279,8 @@ export interface StorePrintFormatDetail {
   available_tokens: PrintTokenDefinition[];
   /** QUI-1443: the store still prints its previous kitchen ticket and may switch to the new one. */
   new_design_available?: boolean;
+  /** QUI-1441: RNT this format prints; `null` when the store has none or turned it off here. */
+  printed_rnt?: string | null;
 }
 
 export interface PrintTemplate {

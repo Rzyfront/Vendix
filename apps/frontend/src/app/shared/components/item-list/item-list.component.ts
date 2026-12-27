@@ -59,6 +59,8 @@ export class ItemListComponent {
    * repetido quince veces no dice qué se elimina.
    */
   readonly rowLabelKey = input<string | null>(null);
+  /** Opt-in: la tarjeta recibe foco con Tab y Enter emite `itemClick`. */
+  readonly rowFocusable = input<boolean>(false);
   /**
    * Two-way selection state owned by the PARENT, so it survives pagination and
    * the desktop/mobile switch. Never mutated in place — a NEW Set is published
@@ -303,6 +305,13 @@ export class ItemListComponent {
   }
 
   onItemClick(item: any): void {
+    this.itemClick.emit(item);
+  }
+
+  /** Enter sobre la tarjeta, no sobre un botón de adentro. */
+  onItemEnter(item: any, event: Event): void {
+    if (!this.rowFocusable() || event.target !== event.currentTarget) return;
+    event.preventDefault();
     this.itemClick.emit(item);
   }
 

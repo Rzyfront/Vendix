@@ -24,6 +24,11 @@ export interface InvoicePdfData {
   // Emisor
   company_name: string;
   company_nit: string;
+  /**
+   * QUI-1441 — Registro Nacional de Turismo de la tienda, bajo el NIT. Solo en
+   * el papel: el XML no lo lleva. Ausente = no se imprime nada.
+   */
+  company_rnt?: string;
   company_address?: string;
   company_phone?: string;
   company_email?: string;
@@ -863,6 +868,10 @@ export class InvoicePdfBuilder {
         .fontSize(this.fs(L, 8))
         .text(`NIT: ${data.company_nit}`, L.margin, doc.y + 2, center);
 
+      if (data.company_rnt) {
+        doc.text(`RNT ${data.company_rnt}`, L.margin, doc.y + 1, center);
+      }
+
       this.drawIssuerFiscalLines(doc, L, data, L.margin, center);
 
       if (data.company_address) {
@@ -943,6 +952,12 @@ export class InvoicePdfBuilder {
       .text(`NIT: ${data.company_nit}`, text_x, doc.y + 2, {
         width: text_width,
       });
+
+    if (data.company_rnt) {
+      doc.text(`RNT ${data.company_rnt}`, text_x, doc.y + 1, {
+        width: text_width,
+      });
+    }
 
     this.drawIssuerFiscalLines(doc, L, data, text_x, { width: text_width });
 
