@@ -3958,7 +3958,7 @@
                         class="px-2 py-0.5 text-[10px] font-black uppercase rounded-md"
                         [ngClass]="getPaymentStateClass(payment.state)"
                       >
-                        {{ getPaymentStateLabel(payment.state) }}
+                        {{ payment.state === 'pending' && payment.store_payment_method?.system_payment_method?.type === 'addi' ? 'Esperando a Addi' : getPaymentStateLabel(payment.state) }}
                       </span>
                     </div>
                     @if (paymentCollectorLabel(payment); as collectedBy) {
@@ -4948,7 +4948,7 @@
             }
             @if (cancelWompiMoney() > 0) {
               <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-wompi-money">
-                Le pediremos a Wompi que devuelva {{ cancelWompiMoney() | currency }} al cliente. Si no
+                Le pediremos a {{ cancelGatewayName() }} que devuelva {{ cancelWompiMoney() | currency }} al cliente. Si no
                 lo confirma, queda pendiente y te avisamos.
               </p>
             }

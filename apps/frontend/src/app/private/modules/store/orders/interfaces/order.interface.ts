@@ -176,6 +176,8 @@ export interface Order {
   retained_money?: number;
   /** Solo en el listado: lo que cancelar le pedirá devolver a Wompi. */
   wompi_money?: number;
+  /** Igual, para lo pagado con Addi. */
+  addi_money?: number;
   /** QUI-578 — detail only; null when the order was never forced. */
   forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */

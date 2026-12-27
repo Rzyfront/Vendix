@@ -82,7 +82,7 @@ export interface PosWithholdingCollectInput {
   method?: PosWithholdingMethod | null;
 }
 
-const NON_DIRECT_METHOD_TYPES = new Set(['wompi', 'wallet', 'cash_on_delivery']);
+const NON_DIRECT_METHOD_TYPES = new Set(['wompi', 'wallet', 'cash_on_delivery', 'addi']);
 
 function isNonDirectMethod(method: PosWithholdingMethod | null | undefined): boolean {
   if (!method) return false;

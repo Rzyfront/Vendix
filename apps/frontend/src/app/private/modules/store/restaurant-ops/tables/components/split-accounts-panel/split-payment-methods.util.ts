@@ -16,6 +16,7 @@ const SPLIT_ALLOWED_TYPES = new Set([
   'bank_transfer',
   'voucher',
   'wompi',
+  'addi',
 ]);
 
 export function selectChargeableSplitMethods(

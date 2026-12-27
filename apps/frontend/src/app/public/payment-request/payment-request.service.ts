@@ -2,6 +2,7 @@ import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
+import type { AddiCustomer } from '../../shared/utils/addi-customer.util';
 import { environment } from '../../../environments/environment';
 
 export type PaymentRequestStatus =
@@ -11,7 +12,7 @@ export type PaymentRequestStatus =
   | 'expired'
   | 'cancelled';
 
-export type PaymentMethodKind = 'wompi' | 'transfer' | 'info';
+export type PaymentMethodKind = 'wompi' | 'addi' | 'transfer' | 'info';
 
 export interface PaymentInstructions {
   bank_name?: string;
@@ -31,6 +32,8 @@ export interface PublicPaymentMethod {
   name: string;
   logo_url: string | null;
   payment_instructions?: PaymentInstructions;
+  /** Addi: why it cannot take this amount now. */
+  unavailable_reason?: string | null;
 }
 
 /** Bank account the store curated for a transfer method (same list as the checkout, QUI-728). */
@@ -54,6 +57,8 @@ export interface PublicPaymentRequest {
   rejection_reason: string | null;
   has_receipt: boolean;
   methods: PublicPaymentMethod[];
+  /** QUI-1406: last Addi request of this payment; while it waits, nothing else is charged. */
+  addi?: { waiting: boolean; message: string | null; checkout_url: string | null } | null;
   /** QUI-1283: how the station treats this money; null or absent for any other request. */
   station_deposit?: PublicStationDeposit | null;
 }
@@ -91,6 +96,26 @@ export class PaymentRequestService {
       .post<Envelope<{ checkout_url: string }>>(`${this.apiUrl}/${token}/wompi`, {
         return_url: returnUrl,
       })
+      .pipe(map((res) => res.data));
+  }
+
+  startAddi(
+    token: string,
+    returnUrl: string,
+    customer: AddiCustomer,
+  ): Observable<{ checkout_url: string }> {
+    return this.http
+      .post<Envelope<{ checkout_url: string }>>(`${this.apiUrl}/${token}/addi`, {
+        return_url: returnUrl,
+        customer,
+      })
+      .pipe(map((res) => res.data));
+  }
+
+  /** «Pagar de otra forma»: the Addi request stops blocking the other methods. */
+  abandonAddi(token: string): Observable<PublicPaymentRequest> {
+    return this.http
+      .post<Envelope<PublicPaymentRequest>>(`${this.apiUrl}/${token}/addi/abandon`, {})
       .pipe(map((res) => res.data));
   }
 

@@ -1,3 +1,4 @@
+import type { AddiCustomer } from '../../../../shared/utils/addi-customer.util';
 import { Injectable, signal } from '@angular/core';
 import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { Observable, of } from 'rxjs';
@@ -294,6 +295,26 @@ export interface AddressScope {
   postal_code_relevant: boolean;
 }
 
+/** QUI-1406: whether an amount can be paid with Addi, and why not. */
+export interface AddiAvailability {
+  available: boolean;
+  message: string | null;
+  min_amount: number | null;
+  max_amount: number | null;
+}
+
+export interface AddiOrderStatus {
+  status: 'waiting' | 'approved' | 'closed';
+  message: string | null;
+  checkout_url: string | null;
+}
+
+/** A guest's order is found by its public token. */
+export interface AddiOrderReference {
+  orderId?: number | null;
+  publicOrderToken?: string | null;
+}
+
 export interface WompiWidgetConfig {
   public_key: string;
   currency: string;
@@ -546,6 +567,52 @@ export class CheckoutService {
             this.last_placed_order.set(response.data);
         }),
       );
+  }
+
+  addiAvailability(amount: number): Observable<{ success: boolean; data: AddiAvailability }> {
+    return this.http.get<{ success: boolean; data: AddiAvailability }>(
+      `${this.api_url}/addi/availability`,
+      { headers: this.getHeaders(), params: { amount } },
+    );
+  }
+
+  /** Opens the Addi request of an order; asking again returns the same one. */
+  startAddi(
+    order: AddiOrderReference,
+    customer: AddiCustomer,
+    redirectUrl: string,
+  ): Observable<{ success: boolean; data: { checkout_url: string; expires_at: string } }> {
+    return this.http.post<{ success: boolean; data: { checkout_url: string; expires_at: string } }>(
+      `${this.api_url}/addi/start`,
+      { ...this.addiOrder(order), redirect_url: redirectUrl, customer },
+      { headers: this.getHeaders() },
+    );
+  }
+
+  addiStatus(order: AddiOrderReference): Observable<{ success: boolean; data: AddiOrderStatus | null }> {
+    return this.http.get<{ success: boolean; data: AddiOrderStatus | null }>(
+      `${this.api_url}/addi/status`,
+      { headers: this.getHeaders(), params: this.addiOrder(order) },
+    );
+  }
+
+  /** «Pagar de otra forma»: closes the order that waits for Addi. */
+  abandonAddi(order: AddiOrderReference): Observable<{ success: boolean; data: AddiOrderStatus | null }> {
+    return this.http.post<{ success: boolean; data: AddiOrderStatus | null }>(
+      `${this.api_url}/addi/abandon`,
+      this.addiOrder(order),
+      { headers: this.getHeaders() },
+    );
+  }
+
+  private addiOrder({ orderId, publicOrderToken }: AddiOrderReference): {
+    order_id?: number;
+    public_order_token?: string;
+  } {
+    return {
+      ...(orderId ? { order_id: orderId } : {}),
+      ...(publicOrderToken ? { public_order_token: publicOrderToken } : {}),
+    };
   }
 
   prepareWompiPayment(

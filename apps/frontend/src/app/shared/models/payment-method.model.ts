@@ -18,7 +18,7 @@
  */
 
 /**
- * Canonical backend enum `payment_methods_type_enum` (8 values).
+ * Canonical backend enum `payment_methods_type_enum` (9 values).
  * Mirrors the Prisma enum exactly.
  */
 export enum PaymentMethodType {
@@ -28,6 +28,7 @@ export enum PaymentMethodType {
   BANK_TRANSFER = 'bank_transfer',
   VOUCHER = 'voucher',
   WOMPI = 'wompi',
+  ADDI = 'addi',
   WALLET = 'wallet',
   CASH_ON_DELIVERY = 'cash_on_delivery',
 }

@@ -1541,7 +1541,7 @@ export class PosPaymentService {
         if (blocker) return throwError(() => new Error(blocker));
         const pendingDigital = !hasNewTip && order.payments?.find((payment) =>
           payment.state === 'pending' &&
-          ['wallet', 'wompi'].includes(
+          ['wallet', 'wompi', 'addi'].includes(
             payment.store_payment_method?.system_payment_method?.type ?? '',
           ));
         if (pendingDigital) {

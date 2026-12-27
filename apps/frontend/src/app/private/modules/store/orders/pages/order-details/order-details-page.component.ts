@@ -711,7 +711,7 @@ export function isManualPaymentPending(
     if (!payment || payment.state !== 'pending') return false;
     const system = payment.store_payment_method?.system_payment_method;
     if (!system || system.processing_mode === 'ON_DELIVERY') return false;
-    return !['wallet', 'wompi'].includes(system.type ?? '');
+    return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
   });
 }
 
@@ -1315,13 +1315,13 @@ export function orderStateLabel(status: string | null | undefined): string {
   return labels[status] || status;
 }
 
-/** Pagos por Wompi vigentes: cancelar la orden le pide a Wompi devolverlos completos. */
+/** Pagos por Wompi o Addi vigentes: cancelar la orden les pide devolverlos completos. */
 export function wompiMoneyToReturn(order: Pick<Order, 'payments'> | null | undefined): number {
   return (order?.payments ?? [])
     .filter(
       (p) =>
         (p.state === 'succeeded' || p.state === 'captured') &&
-        p.store_payment_method?.system_payment_method?.type === 'wompi',
+        ['wompi', 'addi'].includes(p.store_payment_method?.system_payment_method?.type ?? ''),
     )
     .reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
 }
@@ -2619,7 +2619,7 @@ export class OrderDetailsPageComponent {
           | null
           | undefined;
         if (!system || system.processing_mode === 'ON_DELIVERY') return false;
-        return !['wallet', 'wompi'].includes(system.type ?? '');
+        return !['wallet', 'wompi', 'addi'].includes(system.type ?? '');
       });
       if (!pending) return null;
       const rawMethodId =
@@ -5924,7 +5924,18 @@ export class OrderDetailsPageComponent {
     this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
   );
 
-  /** Lo cobrado por Wompi que al cancelar se le pide que devuelva completo. */
+  /** A quién se le pide devolver el dinero al cancelar. */
+  readonly cancelGatewayName = computed(() =>
+    this.order()?.payments?.some(
+      (payment) =>
+        payment.state === 'succeeded' &&
+        payment.store_payment_method?.system_payment_method?.type === 'addi',
+    )
+      ? 'Addi'
+      : 'Wompi',
+  );
+
+  /** Lo cobrado por Wompi o Addi que al cancelar se le pide que devuelva completo. */
   readonly cancelWompiMoney = computed(() =>
     this.isEmptied() ? 0 : wompiMoneyToReturn(this.order()),
   );

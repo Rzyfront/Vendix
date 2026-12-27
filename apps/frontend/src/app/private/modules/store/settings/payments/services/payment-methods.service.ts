@@ -11,7 +11,17 @@ import {
   ReorderPaymentMethodsDto,
   PaymentMethodsQueryParams,
   PaginatedPaymentMethods,
+  PaymentMethodState,
 } from '../interfaces/payment-methods.interface';
+
+/** The list comes alone or inside `data`. */
+function withoutAddi<T>(result: T): T {
+  const direct = (rows: StorePaymentMethod[]) =>
+    rows.filter((row) => String(row.system_payment_method?.type) !== 'addi');
+  if (Array.isArray(result)) return direct(result) as T;
+  const data = (result as { data?: unknown } | null)?.data;
+  return Array.isArray(data) ? { ...result, data: direct(data) } : result;
+}
 
 @Injectable({
   providedIn: 'root',
@@ -21,6 +31,10 @@ export class PaymentMethodsService {
 
   constructor(private http: HttpClient) { }
 
+  /**
+   * With `state: enabled` or `is_active` it is the list to charge with in the store:
+   * without Addi, which only charges in its own page (QUI-1406).
+   */
   getStorePaymentMethods(
     params?: PaymentMethodsQueryParams,
   ): Observable<PaginatedPaymentMethods> {
@@ -46,6 +60,7 @@ export class PaymentMethodsService {
           }
           return response;
         }),
+        map((result) => (params?.state === PaymentMethodState.ENABLED || (params as { is_active?: boolean } | undefined)?.is_active ? withoutAddi(result) : result)),
         catchError(this.handleError)
       );
   }

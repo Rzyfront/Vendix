@@ -2242,7 +2242,9 @@ export class OrdersListComponent {
             } Si a su factura le falta nota crédito, puedes cancelar y te decimos el valor pendiente.`
           : (order.wompi_money ?? 0) > 0
             ? ` Le pediremos a Wompi que devuelva ${this.currencyService.format(order.wompi_money ?? 0)} al cliente.`
-            : ''
+            : (order.addi_money ?? 0) > 0
+              ? ` Le pediremos a Addi que devuelva ${this.currencyService.format(order.addi_money ?? 0)} al cliente.`
+              : ''
       }`,
       placeholder: 'Describe el motivo (mínimo 3 caracteres)',
       maxLength: 500,
