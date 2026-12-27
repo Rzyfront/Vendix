@@ -238,6 +238,19 @@ export class ValidateCouponDto {
   items?: ValidateCouponItemDto[];
 }
 
+/** Venta nueva de la caja: qué promociones automáticas le tocan. */
+export class QuoteAutomaticPromotionsDto {
+  @IsOptional()
+  @IsInt()
+  @Type(() => Number)
+  customer_id?: number;
+
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ValidateCouponItemDto)
+  items: ValidateCouponItemDto[];
+}
+
 /** Casilla de código del POS: el mismo cuerpo, más la orden que se edita. */
 export class ValidateDiscountCodeDto extends ValidateCouponDto {
   @IsOptional()

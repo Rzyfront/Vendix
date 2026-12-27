@@ -2671,6 +2671,41 @@ describe('PromotionEngineService - auditoría y días de la semana', () => {
       });
     });
 
+    describe('QUI-1435: promociones automáticas que la caja no puede calcular sola', () => {
+      const cart = [
+        { product_id: 1, category_ids: [5], line_total: 10000, quantity: 1, unit_price: 10000 },
+        { product_id: 2, category_ids: [6], line_total: 10000, quantity: 1, unit_price: 10000 },
+      ];
+      const byProduct = [
+        buildPromotion({ id: 1, name: 'A', scope: 'product', value: 10, promotion_products: [{ product_id: 1 }] }),
+        buildPromotion({ id: 2, name: 'B', scope: 'product', value: 20, promotion_products: [{ product_id: 2 }] }),
+      ];
+      const settings = (promotions: object) => {
+        (prisma as any).store_settings = { findFirst: jest.fn().mockResolvedValue({ settings: { promotions } }) };
+      };
+
+      it('«Se acumulan»: devuelve la de cada producto, $1.000 y $2.000', async () => {
+        settings({ evaluation_strategy: 'stacking_groups' });
+        prisma.promotions.findMany.mockResolvedValue(byProduct);
+        const { promotions } = await service.previewAutomaticPromotions({ items: cart });
+        expect(promotions.map((p) => [p.promotion_id, p.discount_amount, p.product_ids])).toEqual([
+          [1, 1000, [1]],
+          [2, 2000, [2]],
+        ]);
+      });
+
+      it('el cliente que ya agotó su límite no la recibe; otro sí', async () => {
+        settings({});
+        prisma.promotions.findMany.mockResolvedValue([buildPromotion({ id: 9, per_customer_limit: 1 })]);
+        const amount = async (customer_id: number) =>
+          (await service.previewAutomaticPromotions({ customer_id, items: cart })).promotions
+            .reduce((sum, p) => sum + p.discount_amount, 0);
+        expect(await amount(70)).toBe(2000);
+        prisma.order_promotions.groupBy.mockResolvedValue([{ promotion_id: 9, _count: { _all: 1 } }]);
+        expect(await amount(77)).toBe(0);
+      });
+    });
+
     it('la vista previa cotiza una caja por caja, igual que el cobro', async () => {
       prisma.promotions.findMany.mockImplementation(async ({ where }: any) =>
         JSON.stringify(where).includes('"in":[800]')

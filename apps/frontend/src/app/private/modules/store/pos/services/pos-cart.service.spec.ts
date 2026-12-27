@@ -4127,6 +4127,125 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     localStorage.clear();
   });
 
+  describe('promociones automáticas que solo el servidor sabe calcular', () => {
+    let quote: jasmine.Spy;
+    let settings: jasmine.Spy;
+    const promo = (id: number, value: number, extra: object = {}) => ({
+      id, name: `Promo ${id}`, type: 'percentage', value, priority: 0, is_auto_apply: true,
+      scope: 'product', promotion_products: [{ product_id: id }], ...extra,
+    });
+    const served = (id: number, value: number, discount_amount: number, extra: object = {}) => ({
+      promotion_id: id, name: `Promo ${id}`, type: 'percentage', value, scope: 'product',
+      priority: 0, discount_amount, product_ids: [id], ...extra,
+    });
+    const answer = (...promotions: object[]) => quote.and.callFake(() => of({ data: { promotions } }));
+    const load = (promotions: any[]) => {
+      service.applyPromotions(promotions).subscribe();
+      TestBed.tick();
+    };
+    const amounts = () => service.getCurrentState().appliedDiscounts.map((d) => d.amount);
+    const both = () => [line(1, 10000), line(2, 10000)];
+
+    beforeEach(() => {
+      quote = jasmine.createSpy('quoteAutomaticPromotions');
+      Object.assign(posApi, { quoteAutomaticPromotions: quote });
+      settings = spyOn(TestBed.inject(StoreSettingsFacade) as any, 'settings').and.returnValue({
+        promotions: { evaluation_strategy: 'stacking_groups' },
+      });
+    });
+
+    it('«Se acumulan»: A 10 % y B 20 % suman; con cupón del 10 % cobra 15.300, no 17.100', () => {
+      answer(served(1, 10, 1000), served(2, 20, 2000));
+      setItems(both());
+      applyTen();
+      load([promo(1, 10), promo(2, 20)]);
+      expect(service.couponBlocksCharge()).toBeTrue();
+      settle();
+      settle();
+      expect(quote.calls.mostRecent().args[0].items.length).toBe(2);
+      expect(lastRequest().cart_subtotal).toBe(17000);
+      expect(summary().total).toBe(15300);
+      expect(service.couponBlocksCharge()).toBeFalse();
+    });
+
+    it('límite por cliente: al que ya la usó no se le muestra; al quitar el cliente vuelve', () => {
+      settings.and.returnValue({ promotions: {} });
+      setItems([line(1, 10000)]);
+      load([promo(1, 10, { per_customer_limit: 1 })]);
+      expect(summary().total).toBe(9000);
+      expect(quote).not.toHaveBeenCalled();
+
+      answer();
+      setItems([line(1, 10000)], { customer: { id: 77 } });
+      expect(service.couponChecking()).toBeTrue();
+      settle();
+      expect(quote.calls.mostRecent().args[0].customer_id).toBe(77);
+      expect(summary().total).toBe(10000);
+
+      setItems([line(1, 10000)], { customer: null });
+      settle();
+      expect(summary().total).toBe(9000);
+    });
+
+    it('tope de descuento de la tienda: una del 60 % con tope de 50 % pregunta; una del 40 % no', () => {
+      settings.and.returnValue({ promotions: { max_combined_discount_percentage: 50 } });
+      answer(served(1, 60, 5000));
+      setItems([line(1, 10000)]);
+      load([promo(1, 40)]);
+      expect(service.couponChecking()).toBeFalse();
+      load([promo(1, 60)]);
+      settle();
+      expect(summary().total).toBe(5000);
+    });
+
+    it('si el servidor no responde, no traba la caja: queda su cuenta y el cobro la compara', () => {
+      quote.and.returnValue(throwError(() => new HttpErrorResponse({ status: 0 })));
+      setItems(both());
+      load([promo(1, 10), promo(2, 20)]);
+      settle();
+      expect(service.couponBlocksCharge()).toBeFalse();
+      expect(amounts()).toEqual([1000]);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('una orden guardada conserva las suyas: no pregunta', () => {
+      setItems(both(), { linkedOrderId: 41 });
+      load([promo(1, 10), promo(2, 20)]);
+      settle();
+      expect(quote).not.toHaveBeenCalled();
+    });
+
+    describe('el servidor rechazó el cobro porque vale otra cosa', () => {
+      const totals = { total: 8550, subtotal: 10000, tax_amount: 0, discount_amount: 1450, promotions: [served(1, 5, 500)] };
+
+      it('muestra sus montos y se quedan hasta que cambie la venta', () => {
+        settings.and.returnValue({ promotions: {} });
+        setItems([line(1, 10000)]);
+        applyTen();
+        service.showServerTotals(totals);
+        TestBed.tick();
+        settle();
+        // 10.000 − 500 de la promoción − 10 % del cupón sobre 9.500.
+        expect(summary().total).toBe(8550);
+        expect(service.couponBlocksCharge()).toBeFalse();
+
+        setItems([line(1, 20000)]);
+        settle();
+        expect(amounts()).toEqual([2000]);
+        expect(summary().total).toBe(18000);
+      });
+
+      it('aunque la caja no sepa explicar la diferencia, el segundo cobro lleva el total del servidor', () => {
+        settings.and.returnValue({ promotions: {} });
+        setItems([line(1, 10000)]);
+        service.showServerTotals({ ...totals, total: 9200, discount_amount: 800, promotions: [] });
+        TestBed.tick();
+        settle();
+        expect(summary()).toEqual(jasmine.objectContaining({ total: 9200, discountAmount: 800 }));
+      });
+    });
+  });
+
   it('agregar un producto después del cupón: 6.000 → 17.900 descuenta 1.790 y cobra 16.110', () => {
     setItems([line(1, 6000)]);
     applyTen();

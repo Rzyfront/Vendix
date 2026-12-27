@@ -367,6 +367,7 @@ src/domains/store/payments/services/credit-online-leg-settlement.spec.ts
 src/domains/store/payments/services/direct-refund-accounting.spec.ts
 src/domains/store/payments/services/payment-gateway-pos-reserved.spec.ts
 src/domains/store/payments/services/payment-gateway.bank-account.spec.ts
+src/domains/store/payments/utils/pos-sale-total-guard.util.spec.ts
 src/domains/store/payments/services/payment-gateway.history.spec.ts
 src/domains/store/payments/services/store-payment-methods.service.spec.ts
 src/domains/store/payments/services/webhook-credit-table.spec.ts

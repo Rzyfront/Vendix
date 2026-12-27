@@ -42,7 +42,7 @@ import {
   PosShippingSaleData,
   posShippingRateIdForPayload,
 } from '../models/shipping.model';
-import { PosApiService } from './pos-api.service';
+import { PosApiService, ServerSaleTotals } from './pos-api.service';
 import { PosScheduledOrderService } from './pos-scheduled-order.service';
 import { PosSellerCodeService } from './pos-seller-code.service';
 import { PosSaleReplacementService, REPLACED_SALE_UNREAD_MESSAGE } from './pos-sale-replacement.service';
@@ -198,6 +198,9 @@ function rethrowApiError<T = never>(error: unknown): Observable<T> {
  */
 const CASH_SESSION_REQUIRED_CODE = 'CASH_SESSION_REQUIRED_001';
 
+/** 409: una venta nueva no vale en el servidor lo que mostraba la pantalla. */
+const SALE_TOTAL_CHANGED_CODE = 'POS_SALE_TOTAL_CHANGED_001';
+
 @Injectable({
   providedIn: 'root',
 })
@@ -217,6 +220,13 @@ export class PosPaymentService {
    */
   private readonly _savedTotalDiffers = new Subject<Order>();
   readonly savedTotalDiffers$ = this._savedTotalDiffers.asObservable();
+
+  /**
+   * QUI-1435 — el servidor no registró una venta nueva porque para él vale otra
+   * cosa. La caja muestra estos montos y el cajero vuelve a cobrar.
+   */
+  private readonly _saleTotalChanged = new Subject<ServerSaleTotals>();
+  readonly saleTotalChanged$ = this._saleTotalChanged.asObservable();
 
   /** Whether require_session_for_sales is active (set from store settings) */
   private _requireSessionForSales = false;
@@ -328,9 +338,23 @@ export class PosPaymentService {
     }
     // Con `order_id` cobra o fía una orden que ya existe.
     const { order_id } = body as { order_id?: number | null };
+    // Una venta nueva dice cuánto valen los productos en la pantalla: si para el
+    // servidor es otro total, no la registra.
+    const shown = Number(Number(cartState.summary.total).toFixed(2));
     return this.whenOrderSaved(cartState, order_id, () => this.http
-      .post<any>(this.apiUrl, { ...body, ...this.saleReplacement?.payload(cartState) })
+      .post<any>(this.apiUrl, {
+        ...body,
+        ...(order_id == null ? { expected_total: shown } : {}),
+        ...this.saleReplacement?.payload(cartState),
+      })
       .pipe(
+        catchError((error) => {
+          const { errorCode, details } = parseApiError(error);
+          if (errorCode === SALE_TOTAL_CHANGED_CODE && details?.sale) {
+            this._saleTotalChanged.next(details.sale);
+          }
+          return throwError(() => error);
+        }),
         tap((response) => {
           const data = response?.data || response;
           if (data?.success) this.saleReplacement?.finish(data.replaced_order);

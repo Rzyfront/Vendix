@@ -254,6 +254,7 @@ import {
   staleTableOrderId,
   tableBalanceChangedText,
 } from '../tables/utils/table-charge-guard.util';
+import { assertSaleTotalShown } from './utils/pos-sale-total-guard.util';
 import { kitchenPendingItemsWhere } from '../scheduled-orders/scheduled-orders.service';
 import {
   GATE_RETRY_BY_REQUESTER,
@@ -7292,6 +7293,16 @@ export class PaymentsService {
     );
     const newTax = retaxResult.tax_amount;
     const totalDiscount = retaxResult.discount_amount_base;
+    // Mesa elegida en la caja: la cuenta es solo esta venta. Si ya tenía
+    // productos, la pantalla de la caja no los suma y no hay qué comparar.
+    if (existingItems.length === 0 && newItems.length > 0) {
+      assertSaleTotalShown(
+        dto,
+        newItems,
+        { subtotal: newSubtotal, tax: newTax, discount: totalDiscount },
+        promotionQuote,
+      );
+    }
     const grandTotal = this.roundMoney(
       Math.max(0, newSubtotal + newTax - totalDiscount + shippingCost + tip),
     );
@@ -8739,6 +8750,19 @@ export class PaymentsService {
         const totalDiscount = retaxResult
           ? retaxResult.discount_amount_base
           : totalGrossDiscount;
+        // Una orden adoptada ya se comparó en la caja contra lo guardado.
+        if (!existingOrder) {
+          assertSaleTotalShown(
+            dto,
+            orderItems,
+            {
+              subtotal: calculatedSubtotal,
+              tax: calculatedTaxAmount,
+              discount: totalDiscount,
+            },
+            promotionQuote,
+          );
+        }
         const requestedShippingCost = this.roundMoney(dto.shipping_cost || 0);
         // Impuesto por tarifa de envío: la tarifa validada gobierna también
         // el precio manual explícito (inclusive=bruto, additive=base). El

@@ -2733,6 +2733,33 @@ describe('PaymentsService', () => {
         expect(client.orders.update.mock.calls[0][0].data).toMatchObject({ coupon_id: null, coupon_code: 'MARTES10' });
       });
 
+      describe('una venta nueva no se cobra por un total distinto al de la pantalla', () => {
+        const sale = (expected_total?: number) => {
+          tenPercentOff();
+          jest.spyOn(service as any, 'assertPosTipPolicy').mockResolvedValue(undefined);
+          return createdOrder(
+            { ...row(), order_item_taxes: { create: [{ ...tax }] } },
+            { is_draft: false, requires_payment: true, items: [sold], tip_amount: 1000, expected_total },
+          );
+        };
+
+        it('la pantalla mostraba $11.900 y vale $10.710: no la crea y responde el total', async () => {
+          const error: any = await sale(11900).catch((e) => e);
+          expect(error).toMatchObject({ errorCode: 'POS_SALE_TOTAL_CHANGED_001' });
+          expect(error.getStatus()).toBe(409);
+          expect(error.getResponse().details.sale).toMatchObject({
+            total: 10710, subtotal: 10000, tax_amount: 1710, discount_amount: 1000,
+          });
+        });
+
+        it.each([['con el total correcto', 10710], ['sin decir qué mostraba (app móvil)', undefined]])(
+          '%s la registra, con la propina aparte',
+          async (_name, expected) => {
+            expect((await sale(expected)).grand_total).toBe(11710);
+          },
+        );
+      });
+
       it('un código de promoción guarda la orden sin cupón, aunque la caja mande el id 0', async () => {
         (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 800 });
         (promotionEngine.quoteWithPromotionCode as jest.Mock).mockResolvedValue({

@@ -5411,6 +5411,10 @@ export class PosComponent {
           );
         }
       });
+    // Venta nueva: el aviso con los dos totales lo da el error del cobro.
+    this.paymentService.saleTotalChanged$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((sale) => this.cartService.showServerTotals(sale));
   }
 
   /**

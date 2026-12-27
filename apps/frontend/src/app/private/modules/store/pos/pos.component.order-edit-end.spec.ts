@@ -24,6 +24,8 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
     const tableSession = signal<any>(session);
     const cancelOrder = jasmine.createSpy('cancelOrder');
     const savedTotalDiffers$ = new Subject<any>();
+    const saleTotalChanged$ = new Subject<any>();
+    const showServerTotals = jasmine.createSpy('showServerTotals');
     const syncWithSavedOrder = jasmine.createSpy('sync').and.returnValue(false);
     let params: Record<string, string> = { editOrder: '22' };
     const navigate = jasmine.createSpy('navigate').and.callFake(() => {
@@ -54,9 +56,11 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
         },
         addToCart: () => of(cart()),
         syncWithSavedOrder,
+        showServerTotals,
       },
       paymentService: {
         savedTotalDiffers$,
+        saleTotalChanged$,
         whenOrderSaved: (_cart: unknown, _id: unknown, pay: () => unknown) => pay(),
       },
       cartState: cart,
@@ -116,7 +120,7 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
       component.setupSavedOrderGuard();
     });
     TestBed.tick();
-    return { component, cart, cancelOrder, navigate, tableSession, savedTotalDiffers$, syncWithSavedOrder };
+    return { component, cart, cancelOrder, navigate, tableSession, savedTotalDiffers$, syncWithSavedOrder, saleTotalChanged$, showServerTotals };
   };
 
   /** Agrega un producto y pulsa el botón grande: abre un cobro nuevo, no una edición. */
@@ -308,6 +312,13 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
       pos.syncWithSavedOrder.and.returnValue(true);
       pos.savedTotalDiffers$.next(saved);
       expect(pos.component.toastService.warning).toHaveBeenCalledTimes(1);
+    });
+
+    it('venta nueva: si para el servidor vale otra cosa, la caja muestra sus montos', () => {
+      const pos = editing();
+      const sale = { total: 15300 };
+      pos.saleTotalChanged$.next(sale);
+      expect(pos.showServerTotals).toHaveBeenCalledOnceWith(sale);
     });
 
     it('si otra persona cambió la orden, la recarga y no abre el cobro', () => {

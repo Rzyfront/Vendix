@@ -4,6 +4,7 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveTimezoneCascade } from 'src/common/utils/store-timezone.util';
 import { resolveLinePackSize } from '../../products/services/packaging.util';
 import { resolvePriceUnits } from '../../products/services/price-unit.util';
+import { AutomaticPromotion, automaticPromotionsOf } from '../automatic-promotions.util';
 import { loadCategoryIdsByProduct } from '../open-order-promotion.util';
 import {
   PromotionClock,
@@ -44,6 +45,19 @@ type ScalableLine = {
   applied_price_tier_id?: unknown;
   weight?: unknown;
 };
+
+/** Línea del carrito de la caja en una vista previa de descuentos. */
+interface CartQuoteLine {
+  product_id?: number;
+  category_id?: number;
+  category_ids?: number[];
+  line_total: number;
+  quantity?: number;
+  unit_price?: number;
+  applied_price_tier_id?: number;
+  stock_units_consumed?: number;
+  weight?: number;
+}
 
 /** Tier row resolved from DB; `type` and `value` mirror a flattened promotion. */
 interface PromotionQuantityTierRecord {
@@ -428,53 +442,10 @@ export class PromotionEngineService {
       customer_id?: number;
       /** Orden guardada que se edita: su propio uso no cuenta. */
       order_id?: number;
-      items?: Array<{
-        product_id?: number;
-        category_id?: number;
-        category_ids?: number[];
-        line_total: number;
-        quantity?: number;
-        unit_price?: number;
-        applied_price_tier_id?: number;
-        stock_units_consumed?: number;
-        weight?: number;
-      }>;
+      items?: CartQuoteLine[];
     },
   ) {
-    const lines = (dto.items ?? []).filter(
-      (item) => Number(item.product_id) > 0,
-    );
-    // Las líneas de una orden guardada llegan sin categorías: sin completarlas,
-    // un código de categoría se rechazaría sobre una venta que sí cumple.
-    const categoryIds = await loadCategoryIdsByProduct(
-      this.prisma,
-      lines
-        .filter((item) => this.getItemCategoryIds(item).length === 0)
-        .map((item) => Number(item.product_id)),
-    );
-    const items = lines
-      .map((item, index) => {
-        const quantity = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
-        const weight = Number(item.weight) > 0 ? Number(item.weight) : null;
-        const unitPrice =
-          item.unit_price != null
-            ? Number(item.unit_price)
-            : Number(item.line_total || 0) / (weight ?? quantity);
-        return {
-          line_id: index,
-          product_id: Number(item.product_id),
-          category_id: item.category_id ?? null,
-          category_ids:
-            categoryIds.get(Number(item.product_id)) ??
-            item.category_ids ??
-            null,
-          unit_price: unitPrice,
-          quantity,
-          weight,
-          applied_price_tier_id: item.applied_price_tier_id ?? null,
-          stock_units_consumed: item.stock_units_consumed ?? null,
-        };
-      });
+    const items = await this.cartQuoteItems(dto.items);
     const { code_discount, applied } = await this.quoteWithPromotionCode(
       {
         items,
@@ -495,6 +466,61 @@ export class PromotionEngineService {
       discount_value: Number(applied.value),
       discount_amount: code_discount,
     };
+  }
+
+  /**
+   * QUI-1435 — promociones automáticas de una venta nueva, con el mismo cálculo
+   * del cobro. La caja lo pide cuando no puede saberlo sola: promociones que se
+   * acumulan, límite por cliente o tope de descuento.
+   */
+  async previewAutomaticPromotions(dto: {
+    customer_id?: number;
+    items?: CartQuoteLine[];
+  }): Promise<{ promotions: AutomaticPromotion[] }> {
+    const quote = await this.quoteDiscounts({
+      items: await this.cartQuoteItems(dto.items),
+      customer_id: dto.customer_id ?? null,
+    });
+    return { promotions: automaticPromotionsOf(quote) };
+  }
+
+  /** Líneas del carrito de la caja como las recibe el motor. */
+  private async cartQuoteItems(
+    cartItems?: CartQuoteLine[],
+  ): Promise<PromotionQuoteItemInput[]> {
+    const lines = (cartItems ?? []).filter(
+      (item) => Number(item.product_id) > 0,
+    );
+    // Las líneas de una orden guardada llegan sin categorías: sin completarlas,
+    // un código de categoría se rechazaría sobre una venta que sí cumple.
+    const categoryIds = await loadCategoryIdsByProduct(
+      this.prisma,
+      lines
+        .filter((item) => this.getItemCategoryIds(item).length === 0)
+        .map((item) => Number(item.product_id)),
+    );
+    return lines.map((item, index) => {
+      const quantity = Number(item.quantity) > 0 ? Number(item.quantity) : 1;
+      const weight = Number(item.weight) > 0 ? Number(item.weight) : null;
+      const unitPrice =
+        item.unit_price != null
+          ? Number(item.unit_price)
+          : Number(item.line_total || 0) / (weight ?? quantity);
+      return {
+        line_id: index,
+        product_id: Number(item.product_id),
+        category_id: item.category_id ?? null,
+        category_ids:
+          categoryIds.get(Number(item.product_id)) ??
+          item.category_ids ??
+          null,
+        unit_price: unitPrice,
+        quantity,
+        weight,
+        applied_price_tier_id: item.applied_price_tier_id ?? null,
+        stock_units_consumed: item.stock_units_consumed ?? null,
+      };
+    });
   }
 
   /** Igual que `validatePromotion`, resolviendo la promoción por su código. */

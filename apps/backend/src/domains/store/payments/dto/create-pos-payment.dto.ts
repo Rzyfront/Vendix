@@ -572,6 +572,18 @@ export class CreatePosPaymentDto {
   @Type(() => Number)
   expected_amount_due?: number;
 
+  /**
+   * QUI-1435 — venta nueva: lo que valen los productos en la pantalla, con
+   * descuentos e impuestos, sin envío ni propina. Si el servidor calcula otro
+   * total, se rechaza con 409 y responde el suyo. Sin el campo (app móvil) se
+   * registra como siempre.
+   */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Type(() => Number)
+  expected_total?: number;
+
   @IsOptional()
   @IsString()
   @MaxLength(3)

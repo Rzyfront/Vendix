@@ -132,6 +132,45 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(await codes(null)).toEqual([undefined, undefined, undefined]);
   });
 
+  describe('QUI-1435: la venta nueva dice cuánto valen los productos en la pantalla', () => {
+    const credit = { num_installments: 1, frequency: 'monthly', first_installment_date: '2026-01-01' } as any;
+    const cash = { paymentMethod: { id: '1', type: 'cash' }, cashReceived: 2000, isAnonymousSale: true } as any;
+    const sales = (id: number | null): Array<Observable<unknown>> => [
+      service.processShippingSale(cart(id), shipping, null, 'current_user'),
+      service.processCreditSale(cart(id), 'current_user'),
+      service.processCreditSaleWithTerms(cart(id), credit, 'current_user'),
+    ];
+    const sale = { total: 900, subtotal: 1000, tax_amount: 0, discount_amount: 100, promotions: [] };
+    const rejected = () => throwError(() => new HttpErrorResponse({
+      status: 409,
+      error: {
+        error_code: 'POS_SALE_TOTAL_CHANGED_001',
+        message: 'No se cobró: los productos valen $900 y la pantalla mostraba $1.000.',
+        details: { sale },
+      },
+    }));
+
+    it('de contado, a crédito y con envío (sin sumarlo); una orden guardada no lo lleva', async () => {
+      for (const request of [service.processSaleWithPayment(cart(null), cash, 'current_user'), ...sales(null)]) {
+        await firstValueFrom(request);
+      }
+      expect(post.calls.allArgs().map(([, body]) => body.expected_total)).toEqual([1000, 1000, 1000, 1000]);
+      for (const request of sales(41)) {
+        await firstValueFrom(request);
+        expect('expected_total' in post.calls.mostRecent().args[1]).toBeFalse();
+      }
+    });
+
+    it('si el servidor calcula otro total, no se cobra, lo explica y entrega sus montos', async () => {
+      const received: unknown[] = [];
+      service.saleTotalChanged$.subscribe((totals) => received.push(totals));
+      post.and.callFake(rejected);
+      await expectAsync(firstValueFrom(service.processSaleWithPayment(cart(null), cash, 'current_user')))
+        .toBeRejectedWithError(/los productos valen \$900/);
+      expect(received).toEqual([sale]);
+    });
+  });
+
   it('omits order_id for a fresh cart', async () => {
     await firstValueFrom(service.processShippingSale(cart(null), shipping, null, 'current_user'));
     expect(Object.prototype.hasOwnProperty.call(post.calls.mostRecent().args[1], 'order_id')).toBeFalse();

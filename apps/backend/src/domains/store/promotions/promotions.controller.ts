@@ -18,7 +18,11 @@ import { PromotionsService } from './promotions.service';
 import { PromotionEngineService } from './promotion-engine/promotion-engine.service';
 import { ResponseService } from '../../../common/responses/response.service';
 import { CouponsService } from '../coupons/coupons.service';
-import { ValidateCouponDto, ValidateDiscountCodeDto } from '../coupons/dto';
+import {
+  QuoteAutomaticPromotionsDto,
+  ValidateCouponDto,
+  ValidateDiscountCodeDto,
+} from '../coupons/dto';
 import {
   CreatePromotionDto,
   UpdatePromotionDto,
@@ -97,6 +101,16 @@ export class PromotionsController {
       code: promotion.code,
       discount,
     });
+  }
+
+  /** Promociones automáticas de una venta nueva, como las aplicará el cobro. */
+  @Post('quote-automatic')
+  @Permissions('store:promotions:read')
+  @HttpCode(HttpStatus.OK)
+  async quoteAutomatic(@Body() dto: QuoteAutomaticPromotionsDto) {
+    const result =
+      await this.promotion_engine_service.previewAutomaticPromotions(dto);
+    return this.response_service.success(result);
   }
 
   /**

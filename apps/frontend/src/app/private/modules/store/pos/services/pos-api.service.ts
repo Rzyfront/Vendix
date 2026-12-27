@@ -26,6 +26,31 @@ export interface DiscountCodeRequest {
   }>;
 }
 
+/** Venta nueva sobre la que el servidor calcula las promociones automáticas. */
+export type AutomaticPromotionsRequest = Pick<DiscountCodeRequest, 'customer_id' | 'items'>;
+
+/** Promoción automática como la calculó el servidor. */
+export interface ServerPromotion {
+  promotion_id: number;
+  name: string;
+  type: string;
+  value: number;
+  scope: string;
+  priority: number;
+  discount_amount: number;
+  /** Productos que la recibieron; vacío si es de toda la orden. */
+  product_ids: number[];
+}
+
+/** Montos de una venta nueva según el servidor, sin envío ni propina. */
+export interface ServerSaleTotals {
+  total: number;
+  subtotal: number;
+  tax_amount: number;
+  discount_amount: number;
+  promotions: ServerPromotion[];
+}
+
 @Injectable({
   providedIn: 'root',
 })
@@ -197,6 +222,11 @@ export class PosApiService {
     return (this.activePromotions$ ??= this.http
       .get(`${this.apiUrl}/store/promotions/active`)
       .pipe(share()));
+  }
+
+  /** Promociones automáticas que el cobro le aplicará a una venta nueva. */
+  quoteAutomaticPromotions(request: AutomaticPromotionsRequest): Observable<any> {
+    return this.http.post(`${this.apiUrl}/store/promotions/quote-automatic`, request);
   }
 
   /**
