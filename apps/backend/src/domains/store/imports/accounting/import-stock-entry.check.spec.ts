@@ -319,6 +319,8 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     expect(before.stock_entry?.debit_account).toEqual({ code: expect.any(String), name: expect.any(String) });
     expect(before.stock_entry?.credit_account).toEqual({ code: expect.any(String), name: expect.any(String) });
     expect(before.stock_entry).not.toHaveProperty('created');
+    // Five of the six rows bring stock, with a cost or without it (u5-04).
+    expect(before.stock_entry?.initial_lines).toEqual({ [String(run.tables[0])]: 5 });
 
     await confirm(a, run);
     // Nothing written yet: the three are in process.
@@ -327,6 +329,7 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
 
     expect((await see(a, run)).stock_entry).toEqual({
       ...before.stock_entry,
+      initial_lines: undefined,
       created: 3,
       in_process: 0,
       missing: 0,

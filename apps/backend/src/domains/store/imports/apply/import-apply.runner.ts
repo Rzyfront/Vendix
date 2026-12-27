@@ -42,7 +42,6 @@ import {
   isChosenRow,
   mappedFields,
   shownChanges,
-  shownCountRow,
   type ImportChosenRow,
 } from '../match/import-existing-choice';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -61,6 +60,14 @@ import {
   type ImportApplyRunRow,
   type ImportApplyTableRow,
 } from './import-apply.repository';
+import {
+  STOCK_MOVEMENTS,
+  STOCK_TARGET,
+  askImportApprovals,
+  importApprovalRequest,
+  importStockHandler,
+  writesColumnStock,
+} from './import-apply-approvals';
 import {
   ImportApplyClock,
   ImportApplyPermissionsReader,
@@ -243,15 +250,6 @@ const isLockTimeout = (error: unknown): boolean => {
  */
 const TARGETS_WITHOUT_UNIQUE_KEY: ReadonlySet<ImportTargetKey> = new Set<ImportTargetKey>(['suppliers']);
 
-const STOCK_MOVEMENTS: ReadonlySet<MovementKind> = new Set([
-  'initial_stock',
-  'stock_count',
-  'stock_adjustment',
-]);
-
-/** Target of the rows a page derives (`stockRows`, §5.4). */
-const STOCK_TARGET: ImportTargetKey = 'inventory_adjustments';
-
 /** Savepoint of each part of the derived stock, inside the page transaction. */
 const STOCK_SAVEPOINT = 'import_apply_stock';
 
@@ -303,10 +301,6 @@ const STOCK_NO_TIME: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
 
 /** How the try of a part of the stock ended; `rejected` = the target threw over its data. */
 type StockAttempt = 'written' | 'busy' | 'deadlock' | 'no_time' | 'rejected';
-
-/** A quantity column of the table writes stock. */
-const writesColumnStock = (table: ImportApplyTableRow): boolean =>
-  table.column_movements.some((m) => STOCK_MOVEMENTS.has(m));
 
 const isFormatClass = (value: unknown): value is ImportFormatClass =>
   typeof value === 'string' && (IMPORT_FORMAT_CLASSES as readonly string[]).includes(value);
@@ -933,8 +927,7 @@ export class ImportApplyRunner {
 
   /** Handler of the rows a page derives; `null` when it is not registered. */
   private stockHandler(): ImportApplyHandler | null {
-    const handler = this.registry.has(STOCK_TARGET) ? this.registry.get(STOCK_TARGET) : null;
-    return isApplyCapableHandler(handler) ? handler : null;
+    return importStockHandler(this.registry);
   }
 
   private async afterCommit(handler: ImportApplyHandler, state: LoadState): Promise<void> {
@@ -993,7 +986,7 @@ export class ImportApplyRunner {
       if (unprepared) return unprepared;
       const ungrouped = await this.fixGroups(plan, state);
       if (ungrouped) return ungrouped;
-      const approval = (await this.requestApprovals(plan, decisions, state)) ?? (await this.requestCountApprovals(plan, decisions, state));
+      const approval = await this.requestApprovals(plan, decisions, state);
       if (approval) return approval;
       if (plan.table.status !== 'applying') {
         await this.repo.saveTable(db, run.store_id, run.id, plan.table.id, { status: 'applying' });
@@ -1046,75 +1039,19 @@ export class ImportApplyRunner {
   }
 
   /**
-   * SP21: before the first transaction of a table, a handler with
-   * `requestApprovals` opens the approval requests of the rows still ahead
-   * (pages of 500, idempotent). Any pending one → `needs_input(approval)`.
+   * SP21: before the first transaction of a table, opens the approval requests
+   * of the rows still ahead (idempotent). Any pending one →
+   * `needs_input(approval)`; the reconciler asks for the same ones.
    */
   private async requestApprovals(
     plan: ImportApplyTablePlan,
     decisions: Partial<Record<string, string>>,
     state: LoadState,
   ): Promise<LoopStop | null> {
-    const handler = plan.handler;
-    if (!handler?.requestApprovals) return null;
-    const scope = { movement: plan.table.movement ?? undefined, decisions };
-    return this.waitForApprovals(plan, state, (rows) => handler.requestApprovals!(rows, scope));
-  }
-
-  /**
-   * The same for the counts of a Products table (§18.4.3): the quantity of
-   * the products the store already had, as the preview showed them. Their
-   * page writes them with the approved requests.
-   */
-  private async requestCountApprovals(
-    plan: ImportApplyTablePlan,
-    decisions: Partial<Record<string, string>>,
-    state: LoadState,
-  ): Promise<LoopStop | null> {
-    if (!hasChoiceHooks(plan.handler) || !writesColumnStock(plan.table) || decisions.approval === 'exclude') return null;
-    const stock = this.stockHandler();
-    if (!stock?.requestApprovals) return null;
-    const scope = { movement: IMPORT_CHOSEN_STOCK_MOVEMENT, decisions };
-    return this.waitForApprovals(plan, state, async (rows) => {
-      const counts = rows.flatMap((row) => {
-        const shown = isChosenRow(row) && row.status !== 'error' ? shownChanges(row.raw)?.stock : undefined;
-        return shown ? [shownCountRow(row, shown)] : [];
-      });
-      if (counts.length > 0) await stock.requestApprovals!(counts, scope);
-    });
-  }
-
-  /** Asks for the approvals of the rows still ahead, in pages of 500; `null` when none is left to wait for. */
-  private async waitForApprovals(
-    plan: ImportApplyTablePlan,
-    state: LoadState,
-    request: (rows: ImportMatchRow[]) => Promise<unknown>,
-  ): Promise<LoopStop | null> {
-    const db = this.tx.base();
-    const { run } = state;
-    let after = plan.table.cursor.last_row_id;
-    let required = 0;
-    let approved = 0;
-    let waiting = false;
-    const held: ImportStagingRow[] = [];
-    for (;;) {
-      const rows = await this.repo.pageRows(db, run.store_id, run.id, plan.table.id, after, IMPORT_LIMITS.validatePageSize);
-      if (rows.length === 0) break;
-      try {
-        await request(rows);
-      } catch (error) {
-        if (!isImportApprovalRequiredError(error)) throw error;
-        if (error.status === 'pending') {
-          waiting = true;
-          required += error.required;
-          approved += error.approved;
-          if (held.length < APPROVAL_ROW_IDS_CAP) held.push(...rows);
-        }
-      }
-      after = maxId(rows);
-      if (rows.length < IMPORT_LIMITS.validatePageSize) break;
-    }
-    return waiting ? approvalStop(plan.table.id, { required, approved }, held) : null;
+    const request = importApprovalRequest(this.registry, plan.handler, plan.table, decisions);
+    if (!request) return null;
+    const asked = await askImportApprovals(this.repo, this.tx.base(), state.run, plan.table, request, APPROVAL_ROW_IDS_CAP);
+    return asked.waiting ? approvalStop(plan.table.id, asked, asked.held) : null;
   }
 
   /**

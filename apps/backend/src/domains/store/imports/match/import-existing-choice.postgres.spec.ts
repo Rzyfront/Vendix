@@ -20,6 +20,7 @@ import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
 import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../apply/import-apply.providers';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
+import { IMPORT_APPROVAL_IDLE_MS, ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
 import { IMPORT_ENABLED_SCOPE, type ImportExistingChoice } from '../contracts/import-decisions';
 import type { ImportTargetKey } from '../contracts/imports-contract';
@@ -943,6 +944,51 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await load(a, q)).counters).toMatchObject({ updated: 1, errors: 0 });
     expect([Number((await db().products.findUnique({ where: { id: old.id } })).base_price), await stockOf(old.id)]).toEqual([1_800, 12]);
     expect(await db().workflow_approval_gates.count({ where: { store_id: a.store_id } })).toBe(1);
+  });
+
+  /**
+   * Como dueño que actualiza cantidades en una tienda que exige aprobarlas,
+   * quiero que la carga siga sola cuando las aprueban, para no quedarme
+   * esperando una importación que nadie retoma (u5-04).
+   */
+  it('los conteos de Productos los retoma el reconciliador: cuenta las aprobadas y sigue sola, con el destino real', async () => {
+    const a = await createStore('A');
+    const items = [await product(a), await product(a)];
+    for (const r of items) await stocked(a, r.id, 7);
+    await governed(a);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], items.map((r, i) => [r.sku, r.name, 1_000, 12 + i]));
+    await chooseAll(a, p, 'update');
+    await db().import_decisions.updateMany({ where: { run_id: p.run.id, kind: 'approval' }, data: { status: 'resolved', chosen: { value: 'request' } } });
+    expect(registry.get('products')).not.toHaveProperty('requestApprovals');
+    expect((await load(a, p)).run.status).toBe('needs_input');
+
+    const launcher = { launch: jest.fn(async () => undefined) };
+    const locks = new ImportApplyLockService(new FakeRedis() as any);
+    const reconciler = new ImportApplyReconciler(
+      new PrismaImportApplyTransactions(prisma), new ImportApplyRepository(), locks, { state: async () => null } as any,
+      new FakeRedis() as any, registry, launcher as any,
+    );
+    let at = Date.now();
+    const pass = async () => {
+      at += IMPORT_APPROVAL_IDLE_MS;
+      await reconciler.reconcile(new Date(at));
+      return runOf(p);
+    };
+    const asked = await db().workflow_approval_gates.findMany({ where: { store_id: a.store_id }, orderBy: { id: 'asc' } });
+    expect(asked).toHaveLength(2);
+    await db().workflow_approval_gates.update({ where: { id: asked[0].id }, data: { status: 'approved' } });
+    const half = await pass();
+    expect(half.status).toBe('needs_input');
+    expect(half.error_detail.approval).toMatchObject({ required: 2, approved: 1, pending: 1 });
+    expect(launcher.launch).not.toHaveBeenCalled();
+    // The same requests, not new ones.
+    expect(await db().workflow_approval_gates.count({ where: { store_id: a.store_id } })).toBe(2);
+
+    await db().workflow_approval_gates.update({ where: { id: asked[1].id }, data: { status: 'approved' } });
+    expect((await pass()).status).toBe('queued');
+    expect(launcher.launch).toHaveBeenCalledWith(expect.objectContaining({ public_id: p.run.public_id }), 'continue');
+    expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+    expect([await stockOf(items[0].id), await stockOf(items[1].id)]).toEqual([12, 13]);
   });
 
   // ─── Pendientes antes de encenderlo (u6-34) ─────────────────────────────

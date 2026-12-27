@@ -1972,6 +1972,11 @@ export interface ImportStockEntryView {
    * active warehouse (`path` null and no keys: `message` says what to do).
    */
   block: { message: string; mapping_keys: string[]; path: string | null } | null;
+  /**
+   * Before loading: products or variants whose initial stock is written, by
+   * `table_id`, whatever their entries. A table that is not here writes none.
+   */
+  initial_lines?: Record<string, number>;
   created?: number;
   /** Still to be answered by the accounting engine. */
   in_process?: number;

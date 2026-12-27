@@ -185,8 +185,12 @@ export class ImportStockEntryCheck {
     const [lines, changes] = [await this.plan(run), await this.countPlan(run)];
     if (lines.length === 0 && changes.length === 0) return null;
     const without_location = lines.filter((line) => line.location_id === null).length;
+    const initial_lines: Record<string, number> = {};
+    for (const { table_id, location_id } of lines) {
+      if (location_id !== null) initial_lines[table_id] = (initial_lines[table_id] ?? 0) + 1;
+    }
     const place = without_location > 0 && !(await this.hasWarehouse(run)) ? NO_WAREHOUSE : null;
-    if (!(await this.applies(run))) return { ...NOT_APPLIES, without_location, block: place };
+    if (!(await this.applies(run))) return { ...NOT_APPLIES, without_location, block: place, initial_lines };
     const amounts = lines.filter((line) => line.emits && line.location_id !== null).map(amountOf);
     const posted = amounts.filter((amount) => amount.gt(0));
     const counted = changes.map((line) => ({ side: sideOf(line.change), amount: countAmountOf(line) }));
@@ -212,6 +216,7 @@ export class ImportStockEntryCheck {
       without_cost: amounts.length - posted.length,
       without_location,
       block: accounts?.block ?? place,
+      initial_lines,
       ...(counted.length > 0
         ? { counts: { surplus: entriesOf('surplus'), shrinkage: entriesOf('shrinkage'), without_cost: counted.length - valued.length } }
         : {}),
