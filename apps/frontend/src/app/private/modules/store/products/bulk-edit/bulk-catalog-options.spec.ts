@@ -302,5 +302,32 @@ describe('Edición masiva completa (QUI-1410)', () => {
         ]),
       ).toBe('Kilogramo (principal), Gramo');
     });
+
+    it('los productos que ya tenían el valor se cuentan aparte de los que cambian', () => {
+      TestBed.configureTestingModule({
+        providers: [
+          { provide: ProductsBulkEditService, useValue: { progress: signal({}), resetProgress: () => undefined } },
+          { provide: CurrencyFormatService, useValue: { currentCurrency: signal(null) } },
+        ],
+      });
+      TestBed.overrideComponent(BulkConfirmModalComponent, {
+        set: { template: '', imports: [] },
+      });
+      const modal = TestBed.createComponent(BulkConfirmModalComponent).componentInstance;
+      const row = { name: 'Cerveza', sku: null };
+      const kds = { field: 'kds_delivery', current: null, next: true };
+      const [changes, same, notice] = [
+        { ...row, id: 1, status: 'ok' as const, changes: [kds] },
+        { ...row, id: 2, status: 'ok' as const, changes: [] },
+        { ...row, id: 3, status: 'warning' as const, changes: [], message: 'Aviso' },
+      ];
+      modal.previewResult.set({
+        total: 3, ok: 2, warnings: 1, errors: 0, items: [changes, same, notice],
+      });
+      expect(modal.unchangedCount()).toBe(1);
+      expect(modal.statusLabel(changes)).toBe('Se aplicará');
+      expect(modal.statusLabel(same)).toBe('Ya estaba así');
+      expect(modal.statusLabel(notice)).toBe('Se aplicará con ajustes');
+    });
   });
 });

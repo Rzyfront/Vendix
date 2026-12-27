@@ -89,6 +89,11 @@ export type BulkConfirmStage =
   | 'applying'
   | 'done';
 
+/** Fila aplicable sin diferencias ni avisos. */
+function isUnchanged(item: BulkEditPreviewItem): boolean {
+  return item.status === 'ok' && item.changes.length === 0;
+}
+
 @Component({
   selector: 'app-bulk-confirm-modal',
   standalone: true,
@@ -145,6 +150,11 @@ export class BulkConfirmModalComponent {
     }
     return preview.ok + preview.warnings;
   });
+
+  /** Ya tenían el valor pedido: se envían, pero nada cambia en ellos. */
+  readonly unchangedCount = computed<number>(
+    () => (this.previewResult()?.items ?? []).filter(isUnchanged).length,
+  );
 
   readonly canConfirm = computed<boolean>(
     () => this.stage() === 'ready' && this.applicableCount() > 0,
@@ -297,10 +307,10 @@ export class BulkConfirmModalComponent {
     return describeBulkFailure(code, message);
   }
 
-  statusLabel(status: BulkEditItemStatus): string {
-    switch (status) {
+  statusLabel(item: BulkEditPreviewItem): string {
+    switch (item.status) {
       case 'ok':
-        return 'Se aplicará';
+        return isUnchanged(item) ? 'Ya estaba así' : 'Se aplicará';
       case 'warning':
         return 'Se aplicará con ajustes';
       default:

@@ -4903,7 +4903,9 @@ export class ProductsService {
             existing_stock_uom_id: existingProduct.stock_uom_id,
             new_stock_uom_id: effectiveStockUomId,
             existing_scale: existingProduct.price_unit_quantity,
-            pricing_type: existingProduct.pricing_type,
+            existing_pricing_type: existingProduct.pricing_type,
+            new_pricing_type:
+              sanitizedDto.pricing_type ?? existingProduct.pricing_type,
           })
         : null;
     const carriesPrice =
@@ -4919,6 +4921,24 @@ export class ProductsService {
         existing_stock_uom_id: existingProduct.stock_uom_id,
         new_stock_uom_id: effectiveStockUomId,
       });
+      // Los apartados (también los de variantes) guardan su cantidad en la
+      // unidad vieja y la conversión no los toca: al entregarlos se liberaría
+      // otra cantidad.
+      if (stockCarry !== null && stockCarry.stock_ratio !== 1) {
+        const reservation = await this.prisma
+          .withoutScope()
+          .stock_reservations.findFirst({
+            where: { product_id: id, status: 'active' },
+            select: { id: true },
+          });
+        if (reservation) {
+          throw new VendixHttpException(
+            ErrorCodes.PROD_HAS_RESERVATIONS_001,
+            RESERVED_INVENTORY_CHANGE_MESSAGE,
+            { reserved_inventory_fields: ['stock_uom_id'] },
+          );
+        }
+      }
       if (carriesPrice) {
         if (
           stockCarry.price_scale === null &&
@@ -5117,7 +5137,7 @@ export class ProductsService {
   private async describePriceUnit(
     carry: StockUomCarry,
   ): Promise<{ from: string; to: string; kept: boolean }> {
-    const { price_unit, to } = carry;
+    const { price_unit, next_price_unit } = carry;
     const factor = Number(price_unit.factor_to_base);
     const named =
       price_unit.dimension === 'count' && factor === 1
@@ -5133,7 +5153,7 @@ export class ProductsService {
     const base = baseUnitCodeFor(price_unit.dimension) ?? price_unit.code;
     return {
       from: named?.name ?? (factor === 1 ? 'Unidad' : `${factor} ${base}`),
-      to: to.name ?? to.code,
+      to: next_price_unit.name ?? next_price_unit.code,
       kept: carry.same_price_unit,
     };
   }

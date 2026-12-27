@@ -30,6 +30,14 @@ const PIECE_UNIT: UomRef = {
   factor_to_base: 1,
 };
 
+/** Un producto por peso se cobra siempre por kilo. */
+const KILO_UNIT: UomRef = {
+  code: 'kg',
+  name: 'Kilogramo',
+  dimension: 'mass',
+  factor_to_base: 1000,
+};
+
 interface UomCatalogRow extends UomRef {
   id: number;
   code: string;
@@ -400,10 +408,12 @@ export interface StockUomCarry {
    * `null` si no da un entero (precio por gramo con el inventario en kilos).
    */
   price_scale: number | null;
-  /** `false`: otra dimensión (pieza → kg); el precio pasa a leerse por la nueva. */
+  /** `false`: el precio pasa a leerse por otra unidad (pieza → kg). */
   same_price_unit: boolean;
   /** Unidad por la que valía el precio. */
   price_unit: UomRef;
+  /** Unidad por la que valdrá. */
+  next_price_unit: UomRef;
   /** Cuántas unidades nuevas hay en una vieja; `null` entre dimensiones. */
   stock_ratio: number | null;
   to: UomRef;
@@ -414,7 +424,8 @@ export interface StockUomCarry {
  * el inventario pasa de kg a g y la escala se queda en 1, los $12.000 por kilo
  * se cobrarían por gramo. Sin una unidad de venta principal que la fije, la
  * escala se lleva a la unidad nueva. Los productos por peso se cobran siempre
- * por kg, diga lo que diga su escala guardada.
+ * por kg, diga lo que diga su escala guardada; cuenta el tipo de venta que
+ * QUEDA, que puede venir en el mismo cambio (pieza → peso + gramo = 1.000).
  */
 export async function resolveStockUomCarry(
   prisma: UomCatalogReader,
@@ -422,7 +433,8 @@ export async function resolveStockUomCarry(
     existing_stock_uom_id: number | null | undefined;
     new_stock_uom_id: number | null | undefined;
     existing_scale: number | null | undefined;
-    pricing_type: string | null | undefined;
+    existing_pricing_type: string | null | undefined;
+    new_pricing_type: string | null | undefined;
   },
 ): Promise<StockUomCarry | null> {
   const fromId = params.existing_stock_uom_id ?? null;
@@ -438,19 +450,29 @@ export async function resolveStockUomCarry(
   if (!from || !to) return null;
 
   const price_unit: UomRef =
-    params.pricing_type === 'weight'
-      ? { code: 'kg', dimension: 'mass', factor_to_base: 1000 }
+    params.existing_pricing_type === 'weight'
+      ? KILO_UNIT
       : {
           code: from.code,
           dimension: from.dimension,
           factor_to_base:
             Number(from.factor_to_base) * (Number(params.existing_scale) || 1),
         };
-  const priceRatio = uomRatio(price_unit, to);
+  const keptRatio = uomRatio(price_unit, to);
+  const next_price_unit: UomRef =
+    params.new_pricing_type === 'weight' && to.dimension === 'mass'
+      ? KILO_UNIT
+      : keptRatio != null
+        ? price_unit
+        : to;
+  // Un precio por gramo no cabe en un inventario por kilos, tampoco si pasa a
+  // venderse por peso: quedaría mil veces más barato.
+  const fits = keptRatio == null || asIntegerRatio(keptRatio) != null;
   return {
-    price_scale: priceRatio == null ? 1 : asIntegerRatio(priceRatio),
-    same_price_unit: priceRatio != null,
+    price_scale: fits ? asIntegerRatio(uomRatio(next_price_unit, to)!) : null,
+    same_price_unit: uomRatio(price_unit, next_price_unit) === 1,
     price_unit,
+    next_price_unit,
     stock_ratio: uomRatio(from, to),
     to,
   };

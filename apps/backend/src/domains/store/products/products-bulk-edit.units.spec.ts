@@ -394,6 +394,61 @@ describe('Edición masiva: «Unidad de venta» (QUI-1410)', () => {
     expect(toKilos.preview.message).toContain('sigue siendo por Kilogramo');
   });
 
+  it('pieza → «Tipo de Venta: por peso» + inventario en gramos: igual que elegir kilogramo', async () => {
+    const change = { pricing_type: 'weight', stock_uom_id: 1 };
+    const { preview, saved, tables } = await run({}, change, {
+      product_variants: [{ id: 7, product_id: 1, name: 'Curado', sku: 'C', cost_price: 9000 }],
+      stock_levels: [level({ cost_per_unit: 8000 })],
+    });
+    expect(saved).toMatchObject({ cost_price: 8, price_unit_quantity: 1000, base_price: 12000 });
+    expect(tables.product_variants[0].cost_price).toBe(9);
+    expect(tables.stock_levels[0].cost_per_unit).toBe(8);
+    expect(preview.changes).toContainEqual({ field: 'cost_price', current: 8000, next: 8 });
+    expect(preview.message).toContain('12.000 por Unidad pasa a ser 12.000 por Kilogramo');
+    expect((await run({}, { ...change, cost_price: 10000 })).saved.cost_price).toBe(10);
+
+    const inKilos = await run({}, { ...change, stock_uom_id: 2 });
+    expect(inKilos.saved).toMatchObject({ cost_price: 8000, price_unit_quantity: 1 });
+  });
+
+  it('pasar a peso lo que ya se contaba en masa: conserva el precio por kilo y rechaza el precio por gramo', async () => {
+    const byKilo = await run({ stock_uom_id: 2 }, { pricing_type: 'weight', stock_uom_id: 1 });
+    expect(byKilo.saved).toMatchObject({ cost_price: 8, price_unit_quantity: 1000 });
+    expect(byKilo.preview.message).toContain('Su precio sigue siendo por Kilogramo');
+    const byGram = await run(
+      { stock_uom_id: 1, base_price: 12, cost_price: 8 },
+      { pricing_type: 'weight', stock_uom_id: 2 },
+    );
+    expect(byGram.preview.message).toContain('quedaría mal cobrado');
+  });
+
+  it('peso en gramos → «por unidad» y contado en unidades: el costo vuelve a ser por unidad', async () => {
+    const { preview, saved } = await run(inGrams, { pricing_type: 'unit', stock_uom_id: 3 });
+    expect(saved).toMatchObject({ cost_price: 8000, price_unit_quantity: 1 });
+    expect(preview.message).toContain('por Kilogramo pasa a ser 12.000 por Unidad');
+  });
+
+  it('una variante apartada: no cambia la unidad hasta entregar o liberar el apartado', async () => {
+    const reserved = (status: string) => ({
+      stock_reservations: [
+        { id: 4, product_id: 1, product_variant_id: 7, status, quantity: 2 },
+      ],
+      stock_levels: [
+        level({ product_variant_id: 7, quantity_on_hand: 5, quantity_reserved: 2, quantity_available: 3 }),
+      ],
+    });
+    const kilos = { stock_uom_id: 2 };
+    for (const change of [{ stock_uom_id: 1, ...CONVERT }, { ...KG, ...CONVERT }]) {
+      const { preview } = await run(kilos, change, reserved('active'));
+      expect(preview).toMatchObject({ status: 'error', code: 'PROD_HAS_RESERVATIONS_001' });
+    }
+    const released = await run(kilos, { stock_uom_id: 1, ...CONVERT }, reserved('consumed'));
+    expect(released.tables.stock_levels[0].quantity_on_hand).toBe(5000);
+    // De «Pieza» a «Unidad» no cambia ninguna cantidad.
+    const sameCount = await run({}, { stock_uom_id: 3 }, reserved('active'));
+    expect(sameCount.saved.stock_uom_id).toBe(3);
+  });
+
   it('pieza → kg sin elegir unidad de venta: avisa que el precio y los mínimos cambian de unidad', async () => {
     const { preview, saved } = await run({ min_stock_level: 5 }, { stock_uom_id: 2 });
     expect(saved).toMatchObject({ price_unit_quantity: 1, min_stock_level: 5 });
