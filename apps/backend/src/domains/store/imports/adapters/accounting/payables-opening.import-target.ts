@@ -1,4 +1,5 @@
 import { Injectable, type OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { FiscalProcessReadinessService } from '../../../../../common/services/fiscal-process-readiness.service';
 import { FiscalScopeService } from '../../../../../common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -9,7 +10,7 @@ import { AccountsPayableService } from '../../../accounts-payable/accounts-payab
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
-import { query, type Db, type Tenant } from './accounting-table-reader';
+import { query, storedDigitsWanted, type Db, type Tenant } from './accounting-table-reader';
 import { ChartOfAccountsImportTarget } from './chart-of-accounts.import-target';
 import { OpeningBalancesImportTarget, PAYABLES_KEY } from './opening-balances.import-target';
 import {
@@ -61,7 +62,7 @@ export class PayablesOpeningImportTarget extends OpeningPortfolioImportTarget {
         SELECT s."id", s."tax_id", s."name" FROM "suppliers" s
         WHERE ${tenantSql({ organization_id: tenant.organization_id }, 's')} AND s."state"::text <> 'archived'
           AND (s."store_id" = ${tenant.store_id} OR s."store_id" IS NULL)
-          AND (EXISTS (SELECT 1 FROM wanted w WHERE starts_with(regexp_replace(COALESCE(s."tax_id", ''), '\\D', '', 'g'), w.digits))
+          AND (${storedDigitsWanted(Prisma.sql`s."tax_id"`)}
             OR lower(regexp_replace(btrim(s."name"), '\\s+', ' ', 'g')) = ANY(${[...names]}::text[]))
         ORDER BY s."id"`,
     );
@@ -75,6 +76,9 @@ export class PayablesOpeningImportTarget extends OpeningPortfolioImportTarget {
   protected createDocument(tx: Db, { party_id, ...document }: NewPortfolioDocument): Promise<{ id: number }> {
     return this.payables.createFromEvent({ ...document, supplier_id: party_id }, tx);
   }
+
+  /** Its payments lock the row and read it again: the `FOR UPDATE` of the undo is enough. */
+  protected async lockPayments(): Promise<void> {}
 
   /** `accounts_payable` has no columns for the cancellation: the reason goes to its notes. */
   protected async cancelDocument(tx: Db, scope: { store_id: number }, id: number, reason: string): Promise<void> {

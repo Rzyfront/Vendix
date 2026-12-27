@@ -14,7 +14,7 @@ import {
   type OpeningPlanInput,
 } from './opening-balances.plan';
 import { PAYABLES_OPENING_FIELDS } from './payables-opening.import-target';
-import { RECEIVABLES_OPENING_FIELDS, planPortfolio, type PortfolioParty, type PortfolioPlanInput } from './receivables-opening.import-target';
+import { RECEIVABLES_OPENING_FIELDS, partyTaxId, planPortfolio, type PortfolioParty, type PortfolioPlanInput } from './receivables-opening.import-target';
 
 /**
  * u3-12 · cartera de apertura y doble conteo, sin base de datos
@@ -128,6 +128,9 @@ describe('u3-12 · doble conteo del balance que llega después (§6.4)', () => {
     expect(card.column).toBe(doubleCountColumn('1435'));
     expect(card.message).toContain('¿En qué subcuenta del archivo está esto?');
     expect(card.options.map((o) => o.value)).toEqual(['143505', '143510', NOT_IN_FILE]);
+    // The difference is only of the missing answer: nobody is asked to square it.
+    expect(open.cards.map((c) => c.kind)).not.toContain('opening_plug');
+    expect(open.table_errors).toEqual([]);
 
     const extra = { ...base, decisions: { ...base.decisions, [`${DOUBLE}:${doubleCountColumn('1435')}`]: '143505' } };
     expect(plan(file, extra).pending?.message).toBe('Ya registraste más de lo que trae el balance: 143505 carga 40.000.000 al crédito');
@@ -267,6 +270,17 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     expect([p.cards, p.pending, p.table_errors, said(p)]).toEqual([[], null, [], []]);
     expect(p.rows.get(1)?.document).toMatchObject({ document_number: 'FV-1', party_id: 5, issue_date: '2026-11-01', due_date: '2026-12-01' });
     expect(p.total.toNumber()).toBe(M);
+  });
+
+  it('NIT con el dígito de verificación pegado: es el mismo cliente, venga así en el archivo o en Vendix', () => {
+    const stuck = { ...DOC, party_tax_id: '9001234568' };
+    expect(portfolio([stuck]).rows.get(1)?.document?.party_id).toBe(5);
+    expect(portfolio([stuck], { parties: [{ ...ANA, tax_id: '900123456' }] }).rows.get(1)?.document?.party_id).toBe(5);
+    expect(portfolio([DOC], { parties: [{ ...ANA, tax_id: '9001234568' }] }).rows.get(1)?.document?.party_id).toBe(5);
+    expect(partyTaxId('9001234568')).toEqual({ digits: '900123456', dv: '8' });
+    // Another digit is another document, and a cédula of ten digits is never cut.
+    expect(portfolio([{ ...DOC, party_tax_id: '9001234567' }]).pending?.kind).toBe('relation');
+    expect(partyTaxId('1020304050').digits).toBe('1020304050');
   });
 
   it('sin fecha de emisión usa el corte; un documento ya vencido, su vencimiento', () => {

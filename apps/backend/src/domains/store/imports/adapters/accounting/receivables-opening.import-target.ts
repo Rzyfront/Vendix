@@ -8,14 +8,14 @@ import type { AccountMappingService } from '../../../accounting/account-mappings
 import type { FiscalPeriodsService } from '../../../accounting/fiscal-periods/fiscal-periods.service';
 import {
   ENTRY_TOTAL_MAX,
-  OPENING_SOURCE_TYPE,
   findExistingOpenings,
   isEntryNumberConflict,
   type ImportedJournalLine,
   type JournalEntriesService,
 } from '../../../accounting/journal-entries/journal-entries.service';
+import { computeNitDv } from '../../../../../common/utils/nit.util';
 import { splitStoredTaxId } from '../../../accounting/third-parties/third-party-search';
-import type { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
+import { lockArPayments, type AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
 import { ImportTableError, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowEffect, type ImportApplyRowResult } from '../../apply/import-apply.types';
@@ -56,6 +56,7 @@ import {
   provisionalPrefix,
   query,
   refusal,
+  storedDigitsWanted,
   type ComingChartReader,
   type Db,
   type Granted,
@@ -75,6 +76,7 @@ import {
   openingHeaderDate,
   type SubledgersCard,
 } from './opening-balances.import-target';
+import { discountedByOpening } from './opening-discount';
 import { OPENING_VALUES, formatDay, isIsoDay, mappingError, monthPeriodOf, type OpeningCutoff } from './opening-balances.plan';
 
 /**
@@ -227,13 +229,20 @@ const chosenIn = (card: ImportTargetCard, value: string | undefined): boolean =>
 const list = (names: readonly string[], max = 5): string => `${names.slice(0, max).join(', ')}${names.length > max ? ` y ${names.length - max} más` : ''}`;
 
 /** The party a row names: by its tax id, else by its exact name when nobody else has it. */
+/** Number and check digit, also when it comes stuck to it («9001234568»): only for a company NIT whose digit is right. */
+export function partyTaxId(tax_id: string | null): { digits: string; dv: string | null } {
+  const { digits, dv } = splitStoredTaxId(tax_id);
+  const number = digits.slice(0, 9);
+  return dv === null && /^[89]\d{9}$/.test(digits) && computeNitDv(number) === digits[9] ? { digits: number, dv: digits[9] } : { digits, dv };
+}
+
 function matchParty(tax_id: string | null, name: string | null, byDigits: ReadonlyMap<string, PortfolioParty[]>, byName: ReadonlyMap<string, PortfolioParty[]>): PortfolioParty[] {
-  const { digits } = splitStoredTaxId(tax_id);
+  const { digits } = partyTaxId(tax_id);
   const own = digits ? byDigits.get(digits) ?? [] : [];
   if (own.length > 0 || !name) return own;
   const named = byName.get(partyNameKey(name)) ?? [];
   // Somebody with that name and ANOTHER document is another person.
-  return digits ? named.filter((p) => !splitStoredTaxId(p.tax_id).digits) : named;
+  return digits ? named.filter((p) => !partyTaxId(p.tax_id).digits) : named;
 }
 
 export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
@@ -283,7 +292,7 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
     else if (!known.includes(party)) known.push(party);
   };
   for (const party of input.parties) {
-    const { digits } = splitStoredTaxId(party.tax_id);
+    const { digits } = partyTaxId(party.tax_id);
     if (digits) put(byDigits, digits, party);
     for (const name of party.names) if (name.trim()) put(byName, partyNameKey(name), party);
   }
@@ -324,7 +333,7 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
     if (!tax_id && !name) issues.push(issue('party_tax_id', 'required', `Falta ${texts.party.the}: escribe su NIT o su nombre.`));
     else if (found.length > 1) issues.push(issue('party_name', 'party_ambiguous', `Hay ${found.length} ${texts.party.many} con ese dato: escribe el NIT o el documento.`));
     else if (found.length === 0) {
-      const key = splitStoredTaxId(tax_id).digits || partyNameKey(name ?? '');
+      const key = partyTaxId(tax_id).digits || partyNameKey(name ?? '');
       const known = missing.get(key) ?? { label: name ?? (tax_id as string), rows: [] };
       known.rows.push(row.id);
       missing.set(key, known);
@@ -472,6 +481,8 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
   /** A person of the sheet of customers or suppliers of this import. */
   protected abstract comingParty(data: Record<string, unknown>): Omit<PortfolioParty, 'id'>;
   protected abstract createDocument(tx: Db, document: NewPortfolioDocument): Promise<{ id: number }>;
+  /** Makes the undo and a payment of the same document take turns. */
+  protected abstract lockPayments(tx: Db, id: number): Promise<void>;
   /** Cancels the document without touching what was owed at first. */
   protected abstract cancelDocument(tx: Db, scope: { store_id: number; organization_id: number }, id: number, reason: string): Promise<void>;
 
@@ -519,7 +530,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const digits = new Set<string>();
     const names = new Set<string>();
     for (const { data } of rows) {
-      const tax_id = splitStoredTaxId(text(data?.party_tax_id)).digits;
+      const tax_id = partyTaxId(text(data?.party_tax_id)).digits;
       const name = text(data?.party_name);
       if (tax_id) digits.add(tax_id);
       if (name) names.add(partyNameKey(name));
@@ -536,13 +547,13 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
           AND r."excluded" = false AND r."status" NOT IN ('excluded', 'error') AND r."action" NOT IN ('skip', 'error')
         ORDER BY r."id"`,
     );
-    const known = new Set(stored.map((p) => splitStoredTaxId(p.tax_id).digits).filter(Boolean));
+    const known = new Set(stored.map((p) => partyTaxId(p.tax_id).digits).filter(Boolean));
     return [
       ...stored,
       ...coming
         .map(({ data }): PortfolioParty => ({ id: null, ...this.comingParty(data ?? {}) }))
         // A record of the store that this import updates is one person.
-        .filter((p) => !known.has(splitStoredTaxId(p.tax_id).digits)),
+        .filter((p) => !known.has(partyTaxId(p.tax_id).digits)),
     ];
   }
 
@@ -760,7 +771,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
 
   private linesOf(document: PortfolioDocument, accounts: { portfolio: number; equity: number }): ImportedJournalLine[] {
     const amount = document.balance.toNumber();
-    const { digits, dv } = splitStoredTaxId(document.party_tax_id);
+    const { digits, dv } = partyTaxId(document.party_tax_id);
     const line = (account_id: number, side: 'debit' | 'credit'): ImportedJournalLine => ({
       account_id,
       description: document.document_number,
@@ -851,24 +862,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
 
   async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
     const shared = await sharedRevertNotices(db, run, undoing);
-    return (await this.wasDiscounted(db, run, undoing)) ? [...shared, DISCOUNTED_NOTICE] : shared;
-  }
-
-  /** Whether a live opening balance was loaded later without what these entries already had (§6.4). */
-  private async wasDiscounted(db: Db, run: { id: number; store_id: number }, item_ids: readonly number[]): Promise<boolean> {
-    if (item_ids.length === 0) return false;
-    const [found] = await query<{ discounted: boolean }>(
-      db,
-      importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_run_items" i
-          JOIN "accounting_entries" e ON e."organization_id" = i."organization_id" AND e."id" = (i."receipt" ->> 'opening_entry_id')::int
-          JOIN "accounting_entries" b ON b."organization_id" = e."organization_id" AND b."accounting_entity_id" = e."accounting_entity_id"
-            AND b."source_type" = ${OPENING_SOURCE_TYPE} AND b."status" = 'posted' AND b."id" > e."id"
-          JOIN "import_decisions" d ON d."organization_id" = b."organization_id" AND d."run_id" = b."source_id"
-            AND d."kind" = 'opening_double_count' AND d."status" = 'resolved' AND d."chosen" ->> 'value' = ${OPENING_VALUES.discount}
-          WHERE i."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'i')}
-            AND i."id" = ANY(${item_ids.map(BigInt)}::bigint[])) AS discounted`,
-    );
-    return !!found?.discounted;
+    return (await discountedByOpening(db, run, undoing)) ? [...shared, DISCOUNTED_NOTICE] : shared;
   }
 
   async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<RevertOutcome[]> {
@@ -884,6 +878,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     });
     const store = { store_id: item.store_id };
     // Locked: a payment that is being registered goes first, or finds it cancelled.
+    await this.lockPayments(ctx.tx, Number(item.entity_id));
     const [document] = await query<{ status: string; paid: boolean; organization_id: number; number: number }>(
       ctx.tx,
       importScopedSql`SELECT d."status", d."paid_amount" > 0 AS paid, d."organization_id", r."number"
@@ -965,7 +960,7 @@ export class ReceivablesOpeningImportTarget extends OpeningPortfolioImportTarget
             AND EXISTS (SELECT 1 FROM "store_users" su WHERE su."user_id" = u."id" AND su."store_id" = ${tenant.store_id})
             AND EXISTS (SELECT 1 FROM "user_roles" ur JOIN "roles" r ON r."id" = ur."role_id" WHERE ur."user_id" = u."id" AND r."name" = 'customer'))
         SELECT p.* FROM people p
-        WHERE EXISTS (SELECT 1 FROM wanted w WHERE starts_with(regexp_replace(COALESCE(p.tax_id, ''), '\\D', '', 'g'), w.digits))
+        WHERE ${storedDigitsWanted(Prisma.sql`p.tax_id`)}
           OR lower(regexp_replace(btrim(COALESCE(p."legal_name", '')), '\\s+', ' ', 'g')) = ANY(${[...names]}::text[])
           OR lower(regexp_replace(p.name, '\\s+', ' ', 'g')) = ANY(${[...names]}::text[])
         ORDER BY p."id"`,
@@ -982,6 +977,11 @@ export class ReceivablesOpeningImportTarget extends OpeningPortfolioImportTarget
 
   protected createDocument(tx: Db, { party_id, ...document }: NewPortfolioDocument): Promise<{ id: number }> {
     return this.receivables.createFromEvent({ ...document, customer_id: party_id }, tx);
+  }
+
+  /** Payments and write-offs read the receivable without locking its row. */
+  protected async lockPayments(tx: Db, id: number): Promise<void> {
+    await lockArPayments(tx, id);
   }
 
   protected async cancelDocument(tx: Db, scope: { store_id: number }, id: number, reason: string): Promise<void> {

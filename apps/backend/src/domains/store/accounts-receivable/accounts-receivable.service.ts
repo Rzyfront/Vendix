@@ -41,6 +41,13 @@ const AR_PAYMENT_CUSTOMER_SELECT = {
  */
 export const AR_INITIAL_PAYMENT_REFERENCE = 'CREDIT_SALE_INITIAL_PAYMENT';
 
+/**
+ * Candado de una CxC: abonos, castigos y el deshacer del importador lo toman
+ * antes de leerla, porque la leen sin bloquear la fila.
+ */
+export const lockArPayments = (tx: Prisma.TransactionClient, ar_id: number) =>
+  tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock(hashtext($1))', `ar_payment:${ar_id}`);
+
 @Injectable()
 export class AccountsReceivableService {
   private readonly logger = new Logger(AccountsReceivableService.name);
@@ -355,10 +362,7 @@ export class AccountsReceivableService {
       }
     }
 
-    await tx.$executeRawUnsafe(
-      'SELECT pg_advisory_xact_lock(hashtext($1))',
-      `ar_payment:${ar_id}`,
-    );
+    await lockArPayments(tx, ar_id);
 
     const currentAr = await tx.accounts_receivable.findFirst({
       where: { id: ar_id, store_id: ar.store_id },
@@ -638,10 +642,7 @@ export class AccountsReceivableService {
         if (ar.source_id && (ar.source_type === 'credit_sale' || ar.source_type === 'order')) {
           await lockOrderLifecycle(tx, ar.source_id, ar.store_id);
         }
-        await tx.$executeRawUnsafe(
-          'SELECT pg_advisory_xact_lock(hashtext($1))',
-          `ar_payment:${ar_id}`,
-        );
+        await lockArPayments(tx, ar_id);
         const current = await tx.accounts_receivable.findFirst({
           where: { id: ar_id, store_id: ar.store_id },
         });

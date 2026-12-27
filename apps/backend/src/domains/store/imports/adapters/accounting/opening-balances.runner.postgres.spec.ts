@@ -21,6 +21,8 @@ import { JournalEntriesService, openingLockKey } from '../../../accounting/journ
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AccountsPayableService } from '../../../accounts-payable/accounts-payable.service';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
+import { ApSchedulingService } from '../../../accounts-payable/services/ap-scheduling.service';
+import { PaymentAgreementService } from '../../../accounts-receivable/services/payment-agreement.service';
 import { MovementsService } from '../../../cash-registers/movements/movements.service';
 import { SessionsService } from '../../../cash-registers/sessions/sessions.service';
 import { FakeRedis, FixedPermissions, ManualSignals } from '../../apply/import-apply.fakes-spec';
@@ -1192,6 +1194,106 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(events.emit.mock.calls.some(([name]: any) => String(name).includes('written_off'))).toBe(false);
   });
 
+  const lockNumbers = (tx: any, store: SpecStore) => tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(hashtext($1::text))`, `je-number:${store.entity}`);
+  const receivablesOf = () => module.get(AccountsReceivableService);
+  const PAY = { amount: 300_000, payment_method: 'cash', payment_date: '2026-12-31' } as never;
+
+  it.each([
+    ['un abono', (id: number, store: SpecStore) => receivablesOf().registerPayment(id, PAY, store.user_id)],
+    ['un castigo', (id: number, store: SpecStore) => receivablesOf().writeOff(id, store.user_id)],
+  ])('%s que llega mientras se deshace la CxC espera y se rechaza: queda «Cancelada», sin saldo ni evento', async (_name, act) => {
+    const { store, customer } = await ready();
+    const job = await run(store, [receivables([doc('FV-1', customer.document_number, 1_000_000)])]);
+    const [ar] = await documents(store, 'accounts_receivable');
+    events.emit.mockClear();
+    let undoing: Promise<unknown> | undefined;
+    let acting: Promise<unknown> | undefined;
+    await db().$transaction(
+      async (tx: any) => {
+        // The undo stops at the number of the reversal, with the receivable already in its hands.
+        await lockNumbers(tx, store);
+        undoing = undo(store, job);
+        await until(() => waitingOn('%pg_advisory_xact_lock%'));
+        acting = inStore(store, () => act(ar.id, store)).then(() => 'done', (error) => error.getStatus?.() ?? error);
+        await until(() => waitingOn('%', 2));
+      },
+      { timeout: 60_000 },
+    );
+    await undoing;
+    expect(await acting).toBe(409);
+    const [after] = await documents(store, 'accounts_receivable');
+    expect(after.status).toBe('cancelled');
+    expect([Number(after.balance), Number(after.paid_amount), Number(after.cancelled_amount)]).toEqual([0, 0, 1_000_000]);
+    expect(await db().ar_payments.count({ where: { accounts_receivable_id: ar.id } })).toBe(0);
+    expect(await booked(store, '1305')).toBe(0);
+    expect(events.emit.mock.calls.filter(([name]: any) => ['ar.payment_registered', 'ar.written_off'].includes(name))).toEqual([]);
+  });
+
+  it('un abono que ya empezó gana: el deshacer espera, y la CxC queda con su abono y su asiento', async () => {
+    const { store, customer } = await ready();
+    const job = await run(store, [receivables([doc('FV-1', customer.document_number, 1_000_000)])]);
+    const [ar] = await documents(store, 'accounts_receivable');
+    let undoing: Promise<unknown> | undefined;
+    await db().$transaction(
+      async (tx: any) => {
+        await inStore(store, () => receivablesOf().registerPaymentInTx(tx, ar, PAY, store.user_id));
+        undoing = undo(store, job);
+        await until(() => waitingOn('%pg_advisory_xact_lock%'));
+      },
+      { timeout: 60_000 },
+    );
+    await undoing;
+    const [after] = await documents(store, 'accounts_receivable');
+    expect([after.status, Number(after.balance)]).toEqual(['partial', 700_000]);
+    expect((await itemsOf(job)).map((i) => [i.revert_status, i.revert_reason])).toEqual([['blocked', 'payment_registered']]);
+    expect(await booked(store, '1305')).toBe(1_000_000);
+  });
+
+  it('acuerdo de pago y pago programado: el que llega mientras se deshace se rechaza; el que ya empezó bloquea', async () => {
+    const { store, customer, supplier } = await ready();
+    const agreement = { num_installments: 2, start_date: '2027-01-15', frequency: 'monthly' } as never;
+    const agree = (id: number, prisma_: any = prisma) => new PaymentAgreementService(prisma_).create(id, agreement, store.user_id);
+    const schedule = (id: number, prisma_: any = prisma) => new ApSchedulingService(prisma_).schedulePayment(id, { scheduled_date: '2027-01-15', amount: 100 } as never);
+    for (const [kind, sheet, act, count] of [
+      ['accounts_receivable', () => receivables([doc(`FV-${++sequence}`, customer.document_number, 1_000)]), agree, (id: number) => db().payment_agreements.count({ where: { accounts_receivable_id: id } })],
+      ['accounts_payable', () => payables([doc(`FC-${++sequence}`, supplier.tax_id, 1_000)]), schedule, (id: number) => db().ap_payment_schedules.count({ where: { accounts_payable_id: id } })],
+    ] as const) {
+      const late = await run(store, [sheet()]);
+      const cancelled = (await documents(store, kind)).at(-1);
+      let undoing: Promise<unknown> | undefined;
+      let acting: Promise<unknown> | undefined;
+      await db().$transaction(
+        async (tx: any) => {
+          await lockNumbers(tx, store);
+          undoing = undo(store, late);
+          await until(() => waitingOn('%pg_advisory_xact_lock%'));
+          acting = inStore(store, () => act(cancelled.id)).then(() => 'done', (error) => error.getStatus?.() ?? error);
+          await until(() => waitingOn('%', 2));
+        },
+        { timeout: 60_000 },
+      );
+      await undoing;
+      expect(await acting).toBe(400);
+      expect([(await documents(store, kind)).at(-1).status, await count(cancelled.id)]).toEqual(['cancelled', 0]);
+
+      const early = await run(store, [sheet()]);
+      const kept = (await documents(store, kind)).at(-1);
+      await db().$transaction(
+        async (tx: any) => {
+          // The same service, inside this transaction, which has not ended yet.
+          const inside = new Proxy(prisma as any, { get: (t, k) => (k === '$transaction' ? (fn: any) => fn(tx) : t[k]) });
+          await inStore(store, () => act(kept.id, inside));
+          undoing = undo(store, early);
+          await until(() => waitingOn('%FOR UPDATE%'));
+        },
+        { timeout: 60_000 },
+      );
+      await undoing;
+      expect([(await documents(store, kind)).at(-1).status, await count(kept.id)]).toEqual(['open', 1]);
+      expect((await itemsOf(early)).map((i) => i.revert_status)).toEqual(['blocked']);
+    }
+  });
+
   it('el asiento que ya no se puede revertir deja su documento como estaba', async () => {
     const { store, supplier } = await ready();
     const job = await run(store, [payables([doc('FC-1', supplier.tax_id, 400_000)])]);
@@ -1253,14 +1355,31 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await ask()).toBeNull();
   });
 
-  /** Balance, stock of a product the run created, and portfolio, in one import. */
-  async function everything(d17: 'yes' | 'no', inventory: number) {
-    const { store, customer } = await ready();
+  /** A product to load stock of; `created` makes it one that the import created. */
+  async function stockable(store: SpecStore) {
     await db().inventory_locations.create({
       data: { organization_id: store.organization_id, store_id: store.store_id, name: 'Bodega', code: `B-${tag}-${++sequence}`, type: 'store', is_active: true, is_default: true },
     });
     const sku = `S-${tag}-${++sequence}`;
     const product = await db().products.create({ data: { store_id: store.store_id, name: 'Café', slug: sku.toLowerCase(), sku, base_price: 10, state: 'active', track_inventory: true } });
+    const created = async (job: ImportApplyJobData) => {
+      const { id: table_id } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'inventory_adjustments' } });
+      await db().import_run_items.create({
+        data: { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id, table_id, entity: 'products', entity_id: product.id, action: 'created' },
+      });
+    };
+    return { sku, product, created };
+  }
+  /** The real accounting engine answers the events of the stock. */
+  function postStockEntries() {
+    const engine = new AutoEntryService(prisma, module.get(AccountMappingService), module.get(FiscalScopeService), { isSubflowEnabled: async () => true, isAreaEnabled: async () => true } as never, { recordSkip: jest.fn(), recordFailure: jest.fn(), resolveFor: jest.fn() } as never);
+    jest.spyOn(events, 'emitAsync').mockImplementation(async (name, event) => (name === 'inventory.adjusted' ? [await engine.onInventoryAdjusted(event)] : []));
+  }
+
+  /** Balance, stock of a product the run created, and portfolio, in one import. */
+  async function everything(d17: 'yes' | 'no', inventory: number) {
+    const { store, customer } = await ready();
+    const { sku, product, created } = await stockable(store);
     const job = await createRun(store, [
       stock([{ sku, quantity: 6, unit_cost: 10 }]),
       balance(d17 === 'yes'
@@ -1268,14 +1387,10 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         : [dc('110505', 500), dc('370505', null, 500)]),
       receivables([doc('FV-1', customer.document_number, 100)]),
     ]);
-    const { id: table_id } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'inventory_adjustments' } });
-    await db().import_run_items.create({
-      data: { run_id: job.run_id, store_id: store.store_id, organization_id: store.organization_id, table_id, entity: 'products', entity_id: product.id, action: 'created' },
-    });
+    await created(job);
     expect((await preview(store, job)).cards.map((c) => c.kind)).toEqual([]);
     await answer({ id: job.run_id, ...store }, null, 'opening_includes_subledgers', d17);
-    const engine = new AutoEntryService(prisma, module.get(AccountMappingService), module.get(FiscalScopeService), { isSubflowEnabled: async () => true, isAreaEnabled: async () => true } as never, { recordSkip: jest.fn(), recordFailure: jest.fn(), resolveFor: jest.fn() } as never);
-    jest.spyOn(events, 'emitAsync').mockImplementation(async (name, event) => (name === 'inventory.adjusted' ? [await engine.onInventoryAdjusted(event)] : []));
+    postStockEntries();
     await execute(store, job);
     expect(await errorsOf(job)).toEqual([]);
     expect(await statusOf(job)).toBe('completed');
@@ -1328,6 +1443,25 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect(await notices()).not.toContain('descontando esta cartera');
     await load(store, [balance([dc('110505', 50), dc('130505', 100), dc('370505', null, 150)])], discount);
     expect(await notices()).toContain('descontando esta cartera');
+  });
+
+  it('stock con el asiento del motor y balance después: «Descontar» deja 1435 y 3705 como el archivo, y deshacer el stock avisa', async () => {
+    const { store } = await ready();
+    const { sku, created } = await stockable(store);
+    const loaded = await createRun(store, [stock([{ sku, quantity: 6, unit_cost: 10 }])]);
+    await created(loaded);
+    postStockEntries();
+    await execute(store, loaded);
+    expect(await errorsOf(loaded)).toEqual([]);
+    expect((await entriesOf(store)).map((e) => e.source_type)).toEqual(['inventory.adjusted']);
+    expect(await booked(store, '1435')).toBe(60);
+    const notices = async () => JSON.stringify(await inStore(store, () => reverts.preview(loaded.public_id, { scope: 'all' }), { is_super_admin: true }));
+    expect(await notices()).not.toContain('descontando este inventario');
+
+    const job = await load(store, [balance([dc('110505', 50), dc('143505', 60), dc('370505', null, 110)])], { ...discount, opening_overlap: 'load_anyway' });
+    expect(await errorsOf(job)).toEqual([]);
+    expect([await booked(store, '1105'), await booked(store, '1435'), await booked(store, '3705')]).toEqual([50, 60, -110]);
+    expect(await notices()).toContain('descontando este inventario');
   });
 
   it('el balance llega después de la cartera: pregunta, y «Descontar» deja 1305 como dice el archivo', async () => {

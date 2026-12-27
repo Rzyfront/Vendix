@@ -37,6 +37,15 @@ export const record = (value: unknown): Record<string, unknown> =>
 export const isoDay = (date: Date): string => date.toISOString().slice(0, 10);
 export const query = <T>(db: Pick<Db, '$queryRaw'>, sql: ImportScopedSql): Promise<T[]> => importScopedQueryRaw<T[]>(db, sql);
 
+/**
+ * A stored document that is one of `wanted(digits)`, with or without its check
+ * digit. By equality: thousands of documents against thousands of people.
+ */
+export const storedDigitsWanted = (column: Prisma.Sql): Prisma.Sql => {
+  const digits = Prisma.sql`regexp_replace(COALESCE(${column}, ''), '\\D', '', 'g')`;
+  return Prisma.sql`(${digits} IN (SELECT w.digits FROM wanted w) OR left(${digits}, -1) IN (SELECT w.digits FROM wanted w))`;
+};
+
 /** Message of a refusal of a writer, as the person reads it. */
 export function refusal(error: unknown): ImportTableError | null {
   if (!(error instanceof HttpException) || error.getStatus() >= 500) return null;
@@ -289,12 +298,12 @@ export class AccountingTableReader {
           WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'u')} AND u."document_number" IS NOT NULL
             AND EXISTS (SELECT 1 FROM "store_users" su WHERE su."user_id" = u."id" AND su."store_id" = ${tenant.store_id})
             AND EXISTS (SELECT 1 FROM "user_roles" ur JOIN "roles" r ON r."id" = ur."role_id" WHERE ur."user_id" = u."id" AND r."name" = 'customer')
-            AND EXISTS (SELECT 1 FROM wanted w WHERE starts_with(regexp_replace(u."document_number", '\\D', '', 'g'), w.digits))
+            AND ${storedDigitsWanted(Prisma.sql`u."document_number"`)}
         UNION ALL
         SELECT s."id", 'supplier', s."tax_id" FROM "suppliers" s
           WHERE ${tenantSql({ organization_id: tenant.organization_id }, 's')} AND s."tax_id" IS NOT NULL
             AND (s."store_id" = ${tenant.store_id} OR s."store_id" IS NULL)
-            AND EXISTS (SELECT 1 FROM wanted w WHERE starts_with(regexp_replace(s."tax_id", '\\D', '', 'g'), w.digits))`,
+            AND ${storedDigitsWanted(Prisma.sql`s."tax_id"`)}`,
     );
     for (const { id, type, tax_id } of found) {
       const { digits } = splitStoredTaxId(tax_id);

@@ -72,6 +72,7 @@ import type { ImportExistingVerdict } from '../match/import-existing.types';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import { STAGING_IGNORED_TABLE_STATUSES, STAGING_REPLACED_BY_KEY, isStagingTableReplaced } from '../staging/staging.types';
 import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
+import { discountedByOpening } from './accounting/opening-discount';
 import type { ImportRunStockPreview, RunStockCatalog, RunStockOwner } from './import-run-stock.preview';
 
 /**
@@ -168,6 +169,8 @@ export const INVENTORY_NO_ENTRY_DECISION = {
 } as const;
 
 /** An opening balance appeared after the review and D17 has no answer. */
+const STOCK_DISCOUNTED_NOTICE =
+  'Tus saldos iniciales se cargaron descontando este inventario: si lo deshaces, contabilidad quedará con menos de lo que trae tu balance. Ajústalo con un asiento o reemplaza los saldos iniciales.';
 export const INVENTORY_OPENING_UNANSWERED = 'opening_unanswered';
 const OPENING_UNANSWERED_MESSAGE =
   'Se publicaron saldos iniciales después de revisar esta carga y falta decir si ya incluyen el inventario: vuelve a intentar esta fila y responde la pregunta';
@@ -2682,6 +2685,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       await this.costRule(probe, probed, costEffects, ctx),
     );
     return { probed, effects, signals };
+  }
+
+  /** The balance that loaded later already took this stock out of itself (§6.4). */
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+    return (await discountedByOpening(db, run, undoing)) ? [STOCK_DISCOUNTED_NOTICE] : [];
   }
 
   /**

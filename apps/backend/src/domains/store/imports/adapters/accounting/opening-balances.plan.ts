@@ -635,7 +635,7 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     }
   }
   if (live.length > 0 && brought.length === 0) table_errors.push('Tu balance no trae ningún saldo para cargar');
-  plug(lines, input, counted.absent, add, table_errors);
+  if (!counted.waiting) plug(lines, input, counted.absent, add, table_errors);
   // Also with a balance that squares: the portfolio and the next opening post against it.
   if (!input.equity.account && !input.not_ready.some((m) => m.code === 'CHART_OF_ACCOUNTS')) table_errors.push(mappingError('Apertura: patrimonio', input.equity.configured_code));
   const { debits, credits } = totals(lines);
@@ -1047,6 +1047,8 @@ interface Counted {
   lines: OpeningLine[];
   /** Recorded accounts the person said the file does not bring. */
   absent: RecordedAccount[];
+  /** An account still waits for its answer: what the entry carries is not known yet. */
+  waiting: boolean;
 }
 
 /** Rows at zero whose account could take what is recorded out of it. */
@@ -1064,7 +1066,7 @@ function usableEmpty(rows: readonly Parsed[], input: OpeningPlanInput): Parsed[]
  */
 function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPlanInput, add: AddCard, skip: (p: Parsed, code: string, message: string) => void): Counted {
   const recorded = (input.recorded ?? []).filter((r) => !r.net.isZero());
-  if (recorded.length === 0 || rows.length === 0) return { rows, lines: [], absent: [] };
+  if (recorded.length === 0 || rows.length === 0) return { rows, lines: [], absent: [], waiting: false };
   const { accounts, decisions } = input;
   const of = new Map(rows.map((p) => [p, { code: p.code as string, net: p.net, third_party_tax_id: p.tax_id, parsed: p }]));
   const balance: (BalanceRow & { parsed: Parsed })[] = [...of.values()];
@@ -1095,7 +1097,7 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
     leaves: leaves.slice(0, 50).map((l) => ({ code: l.code, file: l.file.toFixed(2), recorded: l.recorded.toFixed(2), loads: l.loads.toFixed(2), from: l.from })),
   });
   const chosen = chosenIn(card, decisions[DOUBLE_COUNT]) ? decisions[DOUBLE_COUNT] : null;
-  if (chosen === OPENING_VALUES.load_anyway) return { rows, lines: [], absent: [] };
+  if (chosen === OPENING_VALUES.load_anyway) return { rows, lines: [], absent: [], waiting: false };
 
   for (const account of attributed) {
     if (account.how !== 'asks' && account.how !== 'chosen' && account.how !== 'absent') continue;
@@ -1109,7 +1111,7 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
       subtree_options: options.map(({ value, label }) => ({ key: value, label })),
     }, doubleCountColumn(account.code));
   }
-  if (chosen === null) return { rows, lines: [], absent: [] };
+  if (chosen === null) return { rows, lines: [], absent: [], waiting: false };
 
   const contrary = leaves.filter((l) => l.contrary);
   if (contrary.length > 0) {
@@ -1154,7 +1156,7 @@ function doubleCount(rows: Parsed[], empty: readonly Parsed[], input: OpeningPla
     kept.push(head);
   }
   for (const p of emptied) skip(p, 'already_recorded', `Ya está registrado (${signed(p.net)}): no se vuelve a cargar.`);
-  return { rows: kept, lines, absent: attributed.filter((a) => a.how === 'absent') };
+  return { rows: kept, lines, absent: attributed.filter((a) => a.how === 'absent'), waiting: attributed.some((a) => a.how === 'asks') };
 }
 
 /** «Al no descontar 1435 (120.000.000, que no está en el archivo) el balance queda descuadrado por…». */
