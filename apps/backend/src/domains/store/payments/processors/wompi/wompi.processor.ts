@@ -9,6 +9,13 @@ import {
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { PaymentEncryptionService } from '../../services/payment-encryption.service';
 import { readCreditOnlineNextStep } from '../../utils/credit-payment-legs.util';
+import {
+  type WompiLookup,
+  assertNotPaidInPreviousAccount,
+  wompiAccounts,
+  wompiLookup,
+  wompiOwner,
+} from './wompi-accounts';
 import { WompiClientFactory } from './wompi.factory';
 import { WompiClient, WompiInvalidAcceptanceTokenError } from './wompi.client';
 import {
@@ -311,14 +318,29 @@ export class WompiProcessor extends BasePaymentProcessor {
     }
   }
 
+  /** QUI-1405 · Rechaza repetir un cobro que puede seguir vivo en la cuenta anterior. */
+  assertRetryable(payment: {
+    store_id: number;
+    gateway_reference: string;
+    created_at: Date | null;
+    custom_config: unknown;
+  }): Promise<void> {
+    return assertNotPaidInPreviousAccount(
+      this.factory,
+      `store-${payment.store_id}`,
+      wompiAccounts(payment.custom_config, this.encryption),
+      payment,
+    );
+  }
+
   // ── Reembolso (void) ────────────────────────
 
   /** Espera entre consultas mientras Wompi confirma una anulación. */
   private readonly voidConfirmDelayMs: number = 1500;
   private static readonly VOID_CONFIRM_ATTEMPTS = 4;
   /**
-   * Límite de cada llamada. En el peor caso son 5 consultas, la anulación y las
-   * pausas: 44,5 s, por debajo de los 60 s que espera el proxy.
+   * Límite de cada llamada. En el peor caso son 7 consultas, la anulación y las
+   * pausas: 54,5 s, por debajo de los 60 s que espera el proxy.
    */
   private static readonly REFUND_QUERY_TIMEOUT_MS = 5_000;
   private static readonly REFUND_VOID_TIMEOUT_MS = 15_000;
@@ -359,10 +381,17 @@ export class WompiProcessor extends BasePaymentProcessor {
         return rejected('No se encontró el método de pago de esta venta.');
       }
 
-      const config = this.resolveDecryptedConfig(
-        payment.store_payment_method.custom_config,
+      client = await wompiOwner(
+        this.factory,
+        `store-${payment.store_id}`,
+        wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
+        {
+          transaction_id: paymentId,
+          gateway_reference: payment.gateway_reference,
+          created_at: payment.created_at,
+        },
+        queryTimeoutMs,
       );
-      client = this.factory.getClient(`store-${payment.store_id}`, config);
       current = (await client.getTransaction(paymentId, queryTimeoutMs)).data;
     } catch (error) {
       // Todavía no se ha pedido nada: reintentar es seguro.
@@ -472,12 +501,11 @@ export class WompiProcessor extends BasePaymentProcessor {
         return { status: 'failed', transactionId };
       }
 
-      const config = this.resolveDecryptedConfig(
-        payment.store_payment_method.custom_config,
-      );
-      const client = this.factory.getClient(
+      const client = wompiLookup(
+        this.factory,
         `store-${payment.store_id}`,
-        config,
+        wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
+        payment.created_at,
       );
 
       const response = await client.getTransaction(transactionId, timeoutMs);
@@ -516,12 +544,11 @@ export class WompiProcessor extends BasePaymentProcessor {
       });
 
       if (payment?.store_payment_method) {
-        const config = this.resolveDecryptedConfig(
-          payment.store_payment_method.custom_config,
-        );
-        const client = this.factory.getClient(
+        const client = wompiLookup(
+          this.factory,
           `store-${payment.store_id}`,
-          config,
+          wompiAccounts(payment.store_payment_method.custom_config, this.encryption),
+          payment.created_at,
         );
         return this.fetchLatestByReference(client, reference);
       }
@@ -699,21 +726,6 @@ export class WompiProcessor extends BasePaymentProcessor {
     };
   }
 
-  private resolveDecryptedConfig(rawConfig: any): WompiConfig {
-    const decrypted = this.encryption.decryptConfig(
-      (rawConfig || {}) as Record<string, any>,
-      'wompi',
-    );
-    return {
-      public_key: decrypted.public_key || '',
-      private_key: decrypted.private_key || '',
-      events_secret: decrypted.events_secret || '',
-      integrity_secret: decrypted.integrity_secret || '',
-      environment:
-        (decrypted.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-  }
-
   private mapWompiStatus(
     status: WompiTransactionStatus,
   ): PaymentResult['status'] {
@@ -787,7 +799,7 @@ export class WompiProcessor extends BasePaymentProcessor {
   }
 
   private fetchLatestByReference(
-    client: import('./wompi.client').WompiClient,
+    client: WompiLookup,
     reference: string,
   ): Promise<WompiTransactionData | null> {
     return client
