@@ -72,6 +72,7 @@ import {
   transmissionStatusLabel,
 } from '../../platform-invoicing.constants';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 /** Una línea ya normalizada para la tabla del modal. */
 interface NormalizedLine {
@@ -97,6 +98,7 @@ interface NormalizedWithholding {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    PanelDatePipe,
     FormsModule,
     DatePipe,
     VendixCurrencyPipe,
@@ -317,7 +319,7 @@ interface NormalizedWithholding {
 
                 <dt class="text-text-secondary">Fecha Emisión</dt>
                 <dd class="text-text-primary">
-                  {{ (transmission()?.created_at ?? d.invoice.issued_at) | date: 'medium' }}
+                  {{ (transmission()?.created_at ?? d.invoice.issued_at) | panelDate: 'medium' }}
                 </dd>
 
                 <dt class="text-text-secondary">Forma de Pago</dt>

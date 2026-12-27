@@ -1,0 +1,262 @@
+<app-modal
+  [isOpen]="isOpen()"
+  (isOpenChange)="isOpen.set($event)"
+  (cancel)="isOpen.set(false)"
+  [title]="
+    document()?.fiscal_transmission?.document_number ?? 'Documento soporte'
+  "
+  [subtitle]="document() ? statusLabels[document()!.status] : ''"
+  size="lg"
+  [fullScreenOnMobile]="true"
+>
+  @if (document(); as doc) {
+    <div class="space-y-5 text-sm">
+      @if (showsDianReason() && doc.fiscal_transmission; as sent) {
+        <app-alert-banner
+          [variant]="doc.fiscal_outcome === 'uncertain' ? 'warning' : 'danger'"
+          [heading]="'DIAN: ' + outcomeLabels[doc.fiscal_outcome]"
+        >
+          <span class="break-words">{{ sent.error_message }}</span>
+        </app-alert-banner>
+      }
+
+      @if (doc.actions.can_post_entry) {
+        <app-alert-banner variant="warning" heading="Falta en la contabilidad">
+          @if (doc.status === 'void') {
+            El documento quedó anulado, pero su asiento no se reversó.
+          } @else {
+            El documento quedó {{ doc.status === 'paid' ? 'pagado' : 'aprobado' }},
+            pero su asiento no se registró.
+          }
+          Toca «Contabilizar».
+        </app-alert-banner>
+      }
+
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <p class="text-text-secondary">Proveedor</p>
+          <p class="font-medium text-text-primary">{{ doc.vendor_name }}</p>
+          <p>{{ identification() }}</p>
+          @if (location()) {
+            <p>{{ location() }}</p>
+          }
+          @if (doc.vendor_email) {
+            <p class="break-all">{{ doc.vendor_email }}</p>
+          }
+        </div>
+        <dl class="space-y-1">
+          <div class="flex justify-between gap-3">
+            <dt class="text-text-secondary">Referencia</dt>
+            <dd class="text-right">{{ doc.invoice_number }}</dd>
+          </div>
+          <div class="flex justify-between gap-3">
+            <dt class="text-text-secondary">Fecha</dt>
+            <dd>{{ date(doc.issue_date) }}</dd>
+          </div>
+          @if (doc.due_date) {
+            <div class="flex justify-between gap-3">
+              <dt class="text-text-secondary">Vence</dt>
+              <dd>{{ date(doc.due_date) }}</dd>
+            </div>
+          }
+          <div class="flex justify-between gap-3">
+            <dt class="text-text-secondary">Cuenta contable</dt>
+            <dd>{{ doc.account_code }}</dd>
+          </div>
+          @if (doc.status !== 'pending') {
+            <div class="flex justify-between gap-3">
+              <dt class="text-text-secondary">DIAN</dt>
+              <dd>{{ outcomeLabels[doc.fiscal_outcome] }}</dd>
+            </div>
+          }
+        </dl>
+      </div>
+
+      @if (doc.items?.length) {
+        <ul class="divide-y divide-border rounded-xl border border-border">
+          @for (item of doc.items; track $index) {
+            <li class="flex justify-between gap-3 px-3 py-2">
+              <span class="min-w-0">{{ item.quantity }} × {{ item.description }}</span>
+              <span class="whitespace-nowrap">
+                {{ lineAmount(item) | currency }}
+              </span>
+            </li>
+          }
+        </ul>
+      }
+
+      <dl class="ml-auto w-full space-y-1 sm:max-w-xs">
+        <div class="flex justify-between">
+          <dt class="text-text-secondary">IVA</dt>
+          <dd>{{ amounts().tax | currency }}</dd>
+        </div>
+        <div class="flex justify-between font-semibold">
+          <dt>Total</dt>
+          <dd>{{ amounts().total | currency }}</dd>
+        </div>
+        @for (line of doc.withholdings ?? []; track line.concept_id) {
+          <div class="flex justify-between">
+            <dt class="text-text-secondary">{{ line.name ?? 'Retención' }}</dt>
+            <dd>−{{ line.amount | currency }}</dd>
+          </div>
+        }
+        @if (adjustedNet() && doc.status === 'approved') {
+          <div class="flex justify-between">
+            <dt class="text-text-secondary">Notas de ajuste</dt>
+            <dd>−{{ adjustedNet() | currency }}</dd>
+          </div>
+          <div class="flex justify-between font-semibold">
+            <dt>Por pagar</dt>
+            <dd>{{ +adjustments()!.remaining.net_amount | currency }}</dd>
+          </div>
+        }
+      </dl>
+
+      @if (adjustments()?.notes?.length) {
+        <section class="space-y-2">
+          <h4 class="font-semibold text-text-primary">Notas de ajuste</h4>
+          <ul class="divide-y divide-border rounded-xl border border-border">
+            @for (note of adjustments()!.notes; track note.id) {
+              <li class="space-y-2 px-3 py-2">
+                <div class="flex justify-between gap-3">
+                  <span class="min-w-0">
+                    <span class="font-medium">{{ note.document_number }}</span>
+                    · {{ note.outcome === 'cancelled' ? 'Descartada' : outcomeLabels[note.outcome] }}
+                  </span>
+                  <span class="whitespace-nowrap">−{{ +note.total | currency }}</span>
+                </div>
+                <p class="break-words text-text-secondary">
+                  {{ note.type === 'void' ? 'Anulación' : 'Corrección' }}: {{ note.reason }}
+                </p>
+                @if (noteRejected(note) && note.error_message) {
+                  <p class="break-words" [class.text-destructive]="note.outcome !== 'uncertain'" [class.text-warning]="note.outcome === 'uncertain'">
+                    {{ note.error_message }}
+                  </p>
+                }
+                @if (note.refund_due) {
+                  <p class="font-medium">
+                    El proveedor debe devolver {{ +note.refund_due | currency }}
+                  </p>
+                }
+                @if (note.entry_missing) {
+                  <p class="text-warning">Falta registrarla en la contabilidad.</p>
+                }
+                @if (note.moved_entry_date) {
+                  <p class="break-words text-warning">
+                    La contabilidad de {{ date(note.issue_date) }} ya estaba cerrada: el asiento quedó con fecha {{ date(note.moved_entry_date) }}.
+                  </p>
+                }
+                @if (missedWarning(note); as warning) {
+                  <p class="break-words text-warning">{{ warning }}</p>
+                }
+                @if (noteAccepted(note) || noteRejected(note)) {
+                  <div class="flex flex-wrap gap-2">
+                    @if (noteAccepted(note)) {
+                      <app-button variant="outline" size="sm" [ariaLabel]="'Descargar PDF de ' + note.document_number" [disabled]="!!busy()" [loading]="busy() === 'note-pdf' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'note-pdf', note })">
+                        PDF
+                      </app-button>
+                    }
+                    @if (note.outcome === 'uncertain') {
+                      <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'confirm' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'confirm', note })">
+                        Confirmar con la DIAN
+                      </app-button>
+                    }
+                    @if (note.outcome === 'rejected' || note.outcome === 'failed') {
+                      <app-button variant="outline" size="sm" [ariaLabel]="'Descartar ' + note.document_number" [disabled]="!!busy()" [loading]="busy() === 'discard-note' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'discard-note', note })">
+                        Descartar
+                      </app-button>
+                    }
+                    @if (note.can_post_entry) {
+                      <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'post-note' && busyNote() === note.id" (clicked)="noteAction.emit({ action: 'post-note', note })">
+                        Contabilizar
+                      </app-button>
+                    }
+                  </div>
+                }
+              </li>
+            }
+          </ul>
+        </section>
+      }
+
+      @if (isAccepted() && doc.fiscal_transmission?.cuds) {
+        <p class="break-all text-xs text-text-secondary">
+          CUDS {{ doc.fiscal_transmission?.cuds }}
+        </p>
+      }
+      @if (canVoid() && doc.actions.void_blocked_reason; as reason) {
+        <p id="void-reason" class="text-xs text-text-secondary">
+          No se puede anular. {{ reason }}
+        </p>
+      }
+      @if (canVoid() && isAccepted() && adjustments()?.blocked_reason; as reason) {
+        <p class="text-xs text-text-secondary">Nota de ajuste: {{ reason }}</p>
+      }
+    </div>
+  }
+
+  <div slot="footer" class="flex flex-wrap justify-end gap-2">
+    @if (document(); as doc) {
+      @if (doc.has_pdf) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'attachment'" (clicked)="action.emit('attachment')">
+          <app-icon slot="icon" name="paperclip" [size]="14"></app-icon>
+          Adjunto
+        </app-button>
+      }
+      @if (isAccepted()) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'pdf'" (clicked)="action.emit('pdf')">
+          <app-icon slot="icon" name="download" [size]="14"></app-icon>
+          Descargar PDF
+        </app-button>
+      }
+      @if (canVoid()) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy() || !!doc.actions.void_blocked_reason" [loading]="busy() === 'void'" (clicked)="action.emit('void')">
+          <app-icon slot="icon" name="ban" [size]="14"></app-icon>
+          Anular
+        </app-button>
+      }
+      @if (canVoid() && isAccepted()) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy() || !adjustments() || !!adjustments()?.blocked_reason" (clicked)="action.emit('adjust')">
+          <app-icon slot="icon" name="file-minus" [size]="14"></app-icon>
+          {{ adjustments()?.open_note_id ? 'Corregir nota de ajuste' : 'Nota de ajuste' }}
+        </app-button>
+      }
+      @if (doc.actions.can_edit) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'delete'" (clicked)="action.emit('delete')">
+          <app-icon slot="icon" name="trash-2" [size]="14"></app-icon>
+          Eliminar
+        </app-button>
+      }
+      @if (doc.actions.can_edit || doc.actions.can_correct) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" (clicked)="action.emit('edit')">
+          <app-icon slot="icon" name="pencil" [size]="14"></app-icon>
+          {{ doc.actions.can_edit ? 'Editar' : 'Corregir' }}
+        </app-button>
+      }
+      @if (doc.actions.can_post_entry) {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'post-entry'" (clicked)="action.emit('post-entry')">
+          <app-icon slot="icon" name="book-open" [size]="14"></app-icon>
+          Contabilizar
+        </app-button>
+      }
+      @if (doc.status === 'approved') {
+        <app-button variant="outline" size="sm" [disabled]="!!busy()" [loading]="busy() === 'mark-paid'" (clicked)="action.emit('mark-paid')">
+          <app-icon slot="icon" name="dollar-sign" [size]="14"></app-icon>
+          Marcar pagado
+        </app-button>
+      }
+      @if (doc.status === 'pending') {
+        <app-button variant="primary" size="sm" [disabled]="!!busy()" [loading]="busy() === 'approve'" (clicked)="action.emit('approve')">
+          <app-icon slot="icon" name="check" [size]="14"></app-icon>
+          Aprobar
+        </app-button>
+      }
+      @if (doc.actions.can_transmit) {
+        <app-button variant="primary" size="sm" [disabled]="!!busy()" [loading]="busy() === 'transmit'" (clicked)="action.emit('transmit')">
+          <app-icon slot="icon" name="send" [size]="14"></app-icon>
+          {{ doc.fiscal_outcome === 'none' ? 'Enviar a la DIAN' : 'Reenviar a la DIAN' }}
+        </app-button>
+      }
+    }
+  </div>
+</app-modal>

@@ -89,7 +89,9 @@ import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert
 import { AccountingModule } from '../accounting/accounting.module';
 import { OpeningBalancesImportTargetsRegistrar } from './adapters/accounting/opening-balances.import-target';
 import { ImportStockEntryCheck } from './accounting/import-stock-entry.check';
+import { AgentImportCounterService } from './vex/agent-import-counter.service';
 import { ImportToolsRegistrar } from './vex/import-tools.registrar';
+import { ImportVexEligibility } from './vex/import-vex-eligibility';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -148,6 +150,9 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
  *   (`IMPORT_DEFERRED_KINDS`) until O5.
  * - u5-11: the Vex tools (`vex/`). The playbook `importar-datos.md` names them,
  *   so the backend does not boot without this provider; they stay hidden until O5.
+ * - u5-12a: what an assistant may load from the chat (`ImportVexEligibility`)
+ *   and its rows per conversation (`AgentImportCounterService`, exported for
+ *   the legacy loads of u5-12b).
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -237,6 +242,8 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ImportDuplicateFileCheck,
     InventoryAdjustmentsImportTargetsRegistrar,
     OpeningBalancesImportTargetsRegistrar,
+    AgentImportCounterService,
+    ImportVexEligibility,
     ImportToolsRegistrar,
     ImportSplitService,
     { provide: ImportSplitStage, useExisting: ImportSplitService },
@@ -249,6 +256,7 @@ import { ImportToolsRegistrar } from './vex/import-tools.registrar';
     ...IMPORT_STAGING_EXPORTS,
     ImportApplyLockService,
     ImportRunControlService,
+    AgentImportCounterService,
   ],
 })
 export class ImportsModule {}

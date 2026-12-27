@@ -448,7 +448,7 @@ export const ANALYTICS_VIEWS: AnalyticsView[] = [
     icon: 'trending-up',
   },
 
-  // Financial (3)
+  // Financial (4)
   {
     key: 'financial_profit_loss',
     title: 'Estado de Resultados',
@@ -475,6 +475,15 @@ export const ANALYTICS_VIEWS: AnalyticsView[] = [
     route: '/admin/analytics/financial/refunds',
     category: 'financial',
     icon: 'rotate-ccw',
+  },
+  {
+    key: 'financial_sale_reversals',
+    title: 'Devoluciones y cancelaciones',
+    description: 'Qué se canceló y qué se devolvió en cada venta',
+    detailedDescription: 'Revisa venta por venta qué se canceló o se devolvió, cuándo, por cuánto, por qué y quién lo hizo.',
+    route: '/admin/analytics/financial/reversals',
+    category: 'financial',
+    icon: 'undo-2',
   },
 
   // Dispatch (3)

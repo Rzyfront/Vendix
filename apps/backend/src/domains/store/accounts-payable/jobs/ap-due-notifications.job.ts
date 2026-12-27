@@ -5,6 +5,7 @@ import { PrismaClient } from '@prisma/client';
 
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { mergeStoreSettingsWithDefaults } from '../../settings/defaults/default-store-settings';
+import { pendingInstallments } from '../utils/ap-pending-installments.util';
 
 /** Anticipación por defecto del aviso, en días. Configurable por tienda. */
 const DEFAULT_DUE_SOON_DAYS = 1;
@@ -97,6 +98,17 @@ export class ApDueNotificationsJob {
 
       if (schedules.length === 0) return;
 
+      // Lo que de verdad se debe de cada cuota, igual que en Cartera.
+      const pending = new Map(
+        (
+          await pendingInstallments(client, {
+            ap_payment_schedules: {
+              some: { status: 'scheduled', scheduled_date: { lte: maxHorizon } },
+            },
+          })
+        ).map((s) => [s.id, s.pending_amount]),
+      );
+
       // Única lectura de settings por corrida: Map<store_id, días de
       // anticipación>. El deep-merge con defaults (`mergeStoreSettingsWithDefaults`)
       // inyecta `ap_due_soon_days` aunque la tienda nunca haya persistido la
@@ -134,6 +146,10 @@ export class ApDueNotificationsJob {
         // organización no tiene bandeja propia. Se omite en vez de adivinar.
         if (!ap?.store_id) continue;
 
+        // Cuenta castigada, pagada o cuota sin mercancía recibida: no se debe.
+        const amount = pending.get(schedule.id);
+        if (!amount) continue;
+
         const scheduledDate = new Date(schedule.scheduled_date);
         scheduledDate.setUTCHours(0, 0, 0, 0);
         const isOverdue = scheduledDate.getTime() < today.getTime();
@@ -154,10 +170,7 @@ export class ApDueNotificationsJob {
           supplier_name: ap.supplier?.name ?? 'Proveedor',
           document_number: ap.document_number,
           // QUI-714 — una cuota con abono avisa solo lo que falta.
-          amount: Math.max(
-            Number(schedule.amount) - Number(schedule.paid_amount ?? 0),
-            0,
-          ),
+          amount,
           scheduled_date: schedule.scheduled_date,
         };
 

@@ -15,7 +15,7 @@ import {
 import {
   FilterConfig,
   FilterValues,
-  DropdownAction } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+} from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
   CurrencyPipe,
   CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
@@ -33,13 +33,15 @@ import { AnalyticsCardComponent } from '../../components/analytics-card/analytic
 import { getViewsByCategory, AnalyticsView } from '../../config/analytics-registry';
 import { DateRangeFilter } from '../../interfaces/analytics.interface';
 import { comparisonLabelFor } from '../../utils/comparison-label.util';
-import { queryParamsToDateRange } from '../../../shared/utils/date-range-params.util';
 import { truncateLabel, compactCountAxis } from '../../../../../../shared/utils/chart-labels.util';
+import { DateRangeSyncService } from '../../../shared/services/date-range-sync.service';
+import { ExportButtonComponent } from '../../components/export-button/export-button.component';
 
 @Component({
   selector: 'vendix-customer-summary',
   standalone: true,
   imports: [
+    ExportButtonComponent,
     CommonModule,
     CardComponent,
     StatsComponent,
@@ -52,6 +54,7 @@ import { truncateLabel, compactCountAxis } from '../../../../../../shared/utils/
   templateUrl: './customer-summary.component.html',
   styleUrls: ['./customer-summary.component.scss'] })
 export class CustomerSummaryComponent implements OnInit, OnDestroy {
+  private readonly dateRangeSync = inject(DateRangeSyncService);
   private destroyRef = inject(DestroyRef);
   private store = inject(Store);
   private currencyService = inject(CurrencyFormatService);
@@ -100,16 +103,18 @@ export class CustomerSummaryComponent implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.currencyService.loadCurrency();
 
-    const urlRange = queryParamsToDateRange(this.route.snapshot.queryParamMap);
+    const urlRange = this.dateRangeSync.initialRange(this.route.snapshot.queryParamMap);
     if (urlRange) {
       this.dateRange.set(urlRange);
       this.store.dispatch(CustomersActions.setDateRange({ dateRange: urlRange }));
     }
 
-    // Dispatch initial loads
-    this.store.dispatch(CustomersActions.loadCustomersSummary());
-    this.store.dispatch(CustomersActions.loadCustomersTrends());
-    this.store.dispatch(CustomersActions.loadTopCustomers());
+    // Cambiar el rango ya recarga todo; sin rango elegido se carga aquí.
+    if (!urlRange) {
+      this.store.dispatch(CustomersActions.loadCustomersSummary());
+      this.store.dispatch(CustomersActions.loadCustomersTrends());
+      this.store.dispatch(CustomersActions.loadTopCustomers());
+    }
 
     // Subscribe to trends to build chart options
     combineLatest([this.trends$, this.granularity$])
@@ -135,19 +140,11 @@ this.store.dispatch(CustomersActions.clearCustomersAnalyticsState());
     this.store.dispatch(CustomersActions.exportCustomersReport());
   }
 
-  readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      action: 'export-xlsx',
-      label: 'Exportar XLSX',
-      icon: 'download',
-    },
-  ]);
-
   readonly filterConfigs: FilterConfig[] = [
     {
       key: 'date_range',
       label: 'Período',
-      type: 'date-range',
+      type: 'date-range', calendar: true, withTime: true,
     },
   ];
 
@@ -164,12 +161,6 @@ this.store.dispatch(CustomersActions.clearCustomersAnalyticsState());
       date_range_preset: range.preset || null,
     };
   });
-
-  onActionsDropdownClick(action: string): void {
-    if (action === 'export-xlsx') {
-      this.exportReport();
-    }
-  }
 
   onFilterChange(values: FilterValues): void {
     const start = values['date_range_start'] as string;

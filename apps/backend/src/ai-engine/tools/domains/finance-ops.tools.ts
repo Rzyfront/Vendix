@@ -1,3 +1,4 @@
+import { readBack } from './read-back';
 import {
   RegisteredTool,
   ToolExecutionContext,
@@ -9,6 +10,8 @@ import { ReconciliationService } from '../../../domains/store/accounting/bank-re
 import { ReconciliationMatchingService } from '../../../domains/store/accounting/bank-reconciliation/reconciliation-matching.service';
 import { ConsolidationService } from '../../../domains/store/accounting/consolidation/consolidation.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { toolErrorMessage, toolFailure } from '../tool-error-guide';
+import { pageInfo, pageParameters, pageRows } from '../tool-page';
 
 /**
  * Familia finance-ops de Vexi (paso 12, track B). 4 reads (`readOnly: true`)
@@ -53,11 +56,6 @@ const CONSOLIDATION_STATUSES = [
   'cancelled',
 ] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -72,9 +70,75 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'finance-ops'));
     }
   };
+
+const BUDGET_NEXT_STEP =
+  'Busca el presupuesto con list_budgets.';
+
+const CONSOLIDATION_NEXT_STEP =
+  'La consolidación solo existe en organizaciones con varias tiendas; se administra en Organización → Contabilidad → Consolidación.';
+
+/** Copies only the named keys that exist in the row. */
+function pick(
+  row: Record<string, any> | null | undefined,
+  keys: readonly string[],
+): Record<string, any> | null {
+  if (!row) return null;
+  return Object.fromEntries(
+    keys.filter((key) => row[key] !== undefined).map((key) => [key, row[key]]),
+  );
+}
+
+function fixedAssetRow(row: Record<string, any>) {
+  const cost = Number(row.acquisition_cost);
+  const accumulated = Number(row.accumulated_depreciation);
+  return {
+    ...pick(row, [
+      'id',
+      'asset_number',
+      'name',
+      'status',
+      'acquisition_date',
+      'acquisition_cost',
+      'accumulated_depreciation',
+      'useful_life_months',
+      'depreciation_start_date',
+      'owner_label',
+    ]),
+    category: row.category?.name,
+    book_value:
+      row.book_value ??
+      (Number.isFinite(cost) && Number.isFinite(accumulated)
+        ? Math.round((cost - accumulated) * 100) / 100
+        : undefined),
+  };
+}
+
+/** Without account numbers, chart links or the user who created it. */
+function reconciliationRow(row: Record<string, any>) {
+  return {
+    ...pick(row, [
+      'id',
+      'bank_account_id',
+      'period_start',
+      'period_end',
+      'status',
+      'completed_at',
+      'opening_balance',
+      'statement_balance',
+      'reconciled_balance',
+      'difference',
+      'difference_to_explain',
+      'book_balance',
+      'can_operate',
+      'previous_method',
+      '_count',
+    ]),
+    bank_account: pick(row.bank_account, ['id', 'name', 'bank_name']) ?? undefined,
+  };
+}
 
 function previewError(
   target: string,
@@ -133,26 +197,27 @@ export function createFinanceOpsTools(
       domain: 'finance-ops',
       readOnly: true,
       description:
-        'Lista los activos fijos con filtros opcionales (search, status, category_id) y paginación (page, limit máx 100). Úsala para "qué activos tenemos", "valor en libros" o como lectura habilitante (F-95) antes de proponer run_depreciation.',
+        'Muestra los activos fijos con su valor en libros. Úsala para «¿qué activos tenemos?» o «¿cuánto vale en libros el computador?», y antes de proponer run_depreciation. No la uses para depreciar (run_depreciation) ni para registrar, vender o dar de baja un activo, que se hace en Contabilidad → Activos fijos. No tiene requisitos. Devuelve por activo número, nombre, estado, categoría, costo, depreciación acumulada y valor en libros, de a 20 (máximo 100 con limit; sigue con page), y el total.',
       parameters: {
         type: 'object',
         properties: {
           search: {
             type: 'string',
-            description: 'Texto a buscar (código, nombre, placa).',
+            description: 'Texto a buscar en el nombre, el número o la descripción.',
           },
           status: {
             type: 'string',
-            description: 'Estado del activo, ej. active, retired, disposed.',
+            description:
+              'Estado del activo: active, fully_depreciated, retired o disposed.',
           },
           category_id: {
             type: 'number',
-            description: 'ID de la categoría de activo.',
+            description: 'Categoría de activo (sale de list_fixed_asset_categories).',
           },
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
-            description: 'Filas por página (por defecto 20, máx 100).',
+            description: 'Filas por página (por defecto 20, máximo 100).',
           },
         },
       },
@@ -171,8 +236,22 @@ export function createFinanceOpsTools(
         if (isValidId(Number(args.category_id))) {
           query.category_id = Number(args.category_id);
         }
-        const result = await deps.fixedAssetsService.findAll(query as any);
-        return result as unknown as Record<string, any>;
+        const result = (await deps.fixedAssetsService.findAll(
+          query as any,
+        )) as unknown as Record<string, any>;
+        const rows = (result?.data ?? []) as Array<Record<string, any>>;
+        const total = Number(result?.meta?.total ?? rows.length);
+        return {
+          data: rows.map(fixedAssetRow),
+          meta: result?.meta ?? null,
+          ...pageInfo({
+            shown: rows.length,
+            total,
+            offset: (query.page - 1) * query.limit,
+            next: `page=${query.page + 1}`,
+          }),
+          summary: { total_assets: total },
+        };
       }),
     },
 
@@ -183,17 +262,17 @@ export function createFinanceOpsTools(
       domain: 'finance-ops',
       irreversible: true,
       description:
-        'Corre la depreciación mensual de todos los activos activos para un año+mes: crea el asiento por activo y acumula depreciación (los periodos ya corridos se omiten sin duplicar). Cadena: list_fixed_assets (F-95) para confirmar activos depreciables. Irreversible en la práctica: exige confirmación.',
+        'Registra la depreciación de un mes: un asiento por cada activo activo. Úsala para «corre la depreciación de marzo», después de confirmar con list_fixed_assets qué se deprecia; exige confirmación porque en la práctica es irreversible. No la uses para consultar valores en libros (list_fixed_assets) ni para asientos manuales (create_journal_entry). Requiere que el mes no esté cerrado ni en cierre, y solo entran activos cuya depreciación ya había empezado. Devuelve cuántos activos se depreciaron, el total y el detalle; los meses ya corridos se omiten sin duplicar.',
       parameters: {
         type: 'object',
         properties: {
           year: {
             type: 'number',
-            description: 'Año del periodo, ej. 2026.',
+            description: 'Año a depreciar, entre 2000 y 2100.',
           },
           month: {
             type: 'number',
-            description: 'Mes del periodo (1-12).',
+            description: 'Mes a depreciar (1 a 12).',
           },
         },
         required: ['year', 'month'],
@@ -207,11 +286,12 @@ export function createFinanceOpsTools(
         if (!isValidYear(year) || !isValidMonth(month)) {
           return previewError(
             'Depreciación mensual',
-            'Periodo inválido: year entre 2000 y 2100, month entre 1 y 12.',
+            'Periodo inválido: el año va entre 2000 y 2100 y el mes entre 1 y 12. Pregunta a la persona qué mes quiere depreciar.',
             'finance-ops',
           );
         }
         let active: Array<Record<string, any>>;
+        let total = 0;
         try {
           const result = (await deps.fixedAssetsService.findAll({
             status: 'active',
@@ -222,24 +302,25 @@ export function createFinanceOpsTools(
             Record<string, any>
           >;
           if (!Array.isArray(active)) active = [];
+          total = Number(result?.meta?.total ?? active.length);
         } catch (error: any) {
           return previewError(
             `Depreciación ${year}-${String(month).padStart(2, '0')}`,
-            `No se pudo leer los activos activos: ${describeError(error)}.`,
+            `No se pudo leer los activos activos: ${toolErrorMessage(error)}. Revísalos con list_fixed_assets.`,
             'finance-ops',
           );
         }
         if (active.length === 0) {
           return previewError(
             `Depreciación ${year}-${String(month).padStart(2, '0')}`,
-            'No hay activos activos que depreciar: nada que correr.',
+            'No hay activos activos que depreciar: nada que correr. Revisa los activos con list_fixed_assets; se registran en Contabilidad → Activos fijos.',
             'finance-ops',
           );
         }
         const shown = active.slice(0, 10);
         return {
           status: 'warning',
-          target: `Depreciación ${year}-${String(month).padStart(2, '0')} — ${active.length} activo(s)`,
+          target: `Depreciación ${year}-${String(month).padStart(2, '0')} — ${total} activo(s)`,
           changes: [
             {
               field: 'period',
@@ -251,10 +332,10 @@ export function createFinanceOpsTools(
               field: 'assets',
               label: 'Activos a depreciar',
               from: 0,
-              to: active.length,
+              to: total,
             },
           ],
-          message: `Se deprecian: ${shown.map((a) => a.asset_number ?? a.name ?? `#${a.id}`).join(', ')}${active.length > 10 ? ` y ${active.length - 10} más` : ''}. Los periodos ya corridos se omiten sin duplicar.`,
+          message: `Se deprecian: ${shown.map((a) => a.asset_number ?? a.name ?? `#${a.id}`).join(', ')}${total > 10 ? ` y ${total - 10} más` : ''}. Los periodos ya corridos se omiten sin duplicar.`,
           domain: 'finance-ops',
         };
       },
@@ -263,15 +344,61 @@ export function createFinanceOpsTools(
         const month = Number(args?.month);
         if (!isValidYear(year) || !isValidMonth(month)) {
           return {
-            error: 'Periodo inválido: year entre 2000 y 2100, month entre 1 y 12.',
-            next_step: 'Reintenta con un periodo válido.',
+            error:
+              'Periodo inválido: el año va entre 2000 y 2100 y el mes entre 1 y 12.',
+            next_step: 'Pregunta a la persona qué mes quiere depreciar.',
           };
         }
         const result = await deps.fixedAssetsService.runMonthlyDepreciation({
           year,
           month,
         } as any);
-        return { ...(result as Record<string, any>), period: { year, month } };
+        const run = result as unknown as Record<string, any>;
+        const details = run?.details;
+        return {
+          ...run,
+          ...(Array.isArray(details) && details.length > 30
+            ? {
+                details: details.slice(0, 30),
+                has_more: true,
+                aviso: `Se muestran 30 de ${details.length} activos depreciados; el resto se ve en Contabilidad → Activos fijos.`,
+              }
+            : {}),
+          period: { year, month },
+          ...(Array.isArray(details) && details.length > 0
+            ? await readBack(
+                () =>
+                  Promise.all(
+                    details
+                      .slice(0, 25)
+                      .map((d: any) =>
+                        deps.fixedAssetsService.getDepreciationHistory(
+                          d.asset_id,
+                        ),
+                      ),
+                  ),
+                (histories: any[][]) => {
+                  const period = `${year}-${String(month).padStart(2, '0')}`;
+                  const entries = histories
+                    .flat()
+                    .filter(
+                      (e) =>
+                        new Date(e.period_date).toISOString().slice(0, 7) ===
+                        period,
+                    );
+                  return {
+                    comprobados: entries.length,
+                    de: details.length,
+                    total_comprobado: entries.reduce(
+                      (sum, e) => sum + Number(e.depreciation_amount),
+                      0,
+                    ),
+                  };
+                },
+                'list_fixed_assets',
+              )
+            : {}),
+        };
       }),
     },
 
@@ -282,19 +409,20 @@ export function createFinanceOpsTools(
       domain: 'finance-ops',
       readOnly: true,
       description:
-        'Lee el reporte de variación presupuestal de un presupuesto: por línea, presupuestado vs ejecutado real (de asientos contables) con varianza, en un mes (1-12) o acumulado anual si se omite month. Úsala para "cómo vamos contra el presupuesto".',
+        'Compara lo presupuestado con lo ejecutado según los asientos, cuenta por cuenta. Úsala para «¿cómo vamos contra el presupuesto?» o «¿en qué nos pasamos en marzo?». No la uses para el resultado del negocio sin presupuesto (get_income_statement) ni para crear o cambiar presupuestos (save_budgets). Requiere un presupuesto que ya exista (list_budgets). Devuelve presupuesto, ejecutado y diferencia por cuenta, del mes pedido o del año si omites month, de a 50 cuentas con el total.',
       parameters: {
         type: 'object',
         properties: {
           budget_id: {
             type: 'number',
-            description: 'ID del presupuesto.',
+            description: 'Presupuesto (sale de list_budgets).',
           },
           month: {
             type: 'number',
             description:
-              'Mes a evaluar (1-12). Omitido devuelve el acumulado anual.',
+              'Mes a evaluar (1 a 12). Si lo omites devuelve el acumulado del año.',
           },
+          ...pageParameters(50),
         },
         required: ['budget_id'],
       },
@@ -304,7 +432,7 @@ export function createFinanceOpsTools(
         if (!Number.isInteger(budget_id) || budget_id <= 0) {
           return {
             error: `budget_id inválido: ${String(args?.budget_id)}.`,
-            next_step: 'Pasa el ID numérico del presupuesto.',
+            next_step: `Se necesita el número del presupuesto. ${BUDGET_NEXT_STEP}`,
           };
         }
         if (args?.month !== undefined && !isValidMonth(Number(args.month))) {
@@ -313,11 +441,35 @@ export function createFinanceOpsTools(
             next_step: 'Usa un mes entre 1 y 12, u omítelo para el acumulado.',
           };
         }
-        const report = await deps.budgetVarianceService.getVarianceReport(
-          budget_id,
-          args?.month !== undefined ? Number(args.month) : undefined,
+        let report: Record<string, any>;
+        try {
+          report = (await deps.budgetVarianceService.getVarianceReport(
+            budget_id,
+            args?.month !== undefined ? Number(args.month) : undefined,
+          )) as unknown as Record<string, any>;
+        } catch (error) {
+          const failure = toolFailure(error, 'finance-ops');
+          return failure.error_code
+            ? { ...failure, next_step: BUDGET_NEXT_STEP }
+            : { ...failure };
+        }
+        const { rows, page } = pageRows<Record<string, any>>(
+          report?.lines,
+          args,
+          50,
         );
-        return report as unknown as Record<string, any>;
+        return {
+          budget: pick(report?.budget, [
+            'id',
+            'name',
+            'status',
+            'fiscal_period_id',
+          ]),
+          month: report?.month ?? null,
+          lines: rows,
+          ...page,
+          summary: { total_lines: page.total },
+        };
       }),
     },
 
@@ -328,17 +480,18 @@ export function createFinanceOpsTools(
       domain: 'finance-ops',
       readOnly: true,
       description:
-        'Lista las conciliaciones bancarias con filtros opcionales (bank_account_id, status). Úsala para "qué conciliaciones hay pendientes" o como lectura habilitante (F-98) antes de proponer auto_match_bank.',
+        'Lista las conciliaciones bancarias con su saldo de extracto, saldo conciliado y diferencia. Úsala para «¿qué conciliaciones hay pendientes?» y antes de proponer auto_match_bank. No la uses para cruzar los movimientos (auto_match_bank) ni para el libro de la cuenta del banco (get_subsidiary_ledger). No tiene requisitos. Devuelve todas las que coincidan, con la cuenta bancaria (sin su número), el periodo, el estado y los saldos.',
       parameters: {
         type: 'object',
         properties: {
           bank_account_id: {
             type: 'number',
-            description: 'ID de la cuenta bancaria.',
+            description: 'Número interno de la cuenta bancaria.',
           },
           status: {
             type: 'string',
-            description: 'Estado de la conciliación, ej. draft, completed.',
+            description:
+              'Estado de la conciliación: draft, in_progress o completed.',
           },
         },
       },
@@ -351,8 +504,11 @@ export function createFinanceOpsTools(
         if (typeof args?.status === 'string' && args.status.trim()) {
           query.status = args.status.trim();
         }
-        const result = await deps.reconciliationService.findAll(query);
-        return result as unknown as Record<string, any>;
+        const result = (await deps.reconciliationService.findAll(
+          query,
+        )) as unknown as Record<string, any>;
+        // Stays a flat array: the «conciliar-banco» playbook verifier reads it.
+        return Array.isArray(result) ? result.map(reconciliationRow) : result;
       }),
     },
 
@@ -362,13 +518,13 @@ export function createFinanceOpsTools(
       version: '1',
       domain: 'finance-ops',
       description:
-        'Corre el cruce automático de una conciliación bancaria: empareja movimientos del extracto con asientos contables (exactos, por monto+fecha y aproximados). Cadena: list_reconciliations (F-98) para elegir una conciliación no completada. Una conciliación completed no se puede cruzar.',
+        'Cruza automáticamente los movimientos del extracto con los registros de una conciliación (exactos, por monto y fecha, y aproximados). Úsala para «cruza el banco» o «concilia el extracto», después de elegir la conciliación con list_reconciliations. No la uses para ver saldos o diferencias (list_reconciliations) ni para cerrar la conciliación o cruzar a mano, que se hace en Contabilidad → Conciliación bancaria. Requiere una conciliación que no esté completada, de una cuenta que tu tienda pueda operar. Devuelve cuántos cruces hizo por tipo y su detalle.',
       parameters: {
         type: 'object',
         properties: {
           reconciliation_id: {
             type: 'number',
-            description: 'ID de la conciliación (ver F-98).',
+            description: 'Número de la conciliación (sale de list_reconciliations).',
           },
         },
         required: ['reconciliation_id'],
@@ -381,7 +537,7 @@ export function createFinanceOpsTools(
         if (!Number.isInteger(reconciliation_id) || reconciliation_id <= 0) {
           return previewError(
             'Cruce bancario',
-            'reconciliation_id inválido: consíguelo con list_reconciliations (F-98).',
+            'Falta el número de la conciliación o no es válido: consíguelo con list_reconciliations.',
             'finance-ops',
           );
         }
@@ -393,21 +549,21 @@ export function createFinanceOpsTools(
         } catch (error: any) {
           return previewError(
             `Conciliación #${reconciliation_id}`,
-            `No se pudo leer la conciliación: ${describeError(error)}.`,
+            `No se pudo leer la conciliación: ${toolErrorMessage(error)}. Elige una con list_reconciliations.`,
             'finance-ops',
           );
         }
         if (!reconciliation) {
           return previewError(
             `Conciliación #${reconciliation_id}`,
-            'La conciliación no existe.',
+            'La conciliación no existe. Elige una con list_reconciliations.',
             'finance-ops',
           );
         }
         if (reconciliation.status === 'completed') {
           return previewError(
             `Conciliación #${reconciliation_id}`,
-            'La conciliación ya está completada: no se puede cruzar.',
+            'La conciliación ya está completada: no se puede cruzar. Elige una pendiente con list_reconciliations.',
             'finance-ops',
           );
         }
@@ -434,8 +590,8 @@ export function createFinanceOpsTools(
         const reconciliation_id = Number(args?.reconciliation_id);
         if (!Number.isInteger(reconciliation_id) || reconciliation_id <= 0) {
           return {
-            error: 'reconciliation_id inválido.',
-            next_step: 'Consíguelo con list_reconciliations (F-98).',
+            error: 'El número de la conciliación no es válido.',
+            next_step: 'Consíguelo con list_reconciliations.',
           };
         }
         const reconciliation = (await deps.reconciliationService.findOne(
@@ -444,21 +600,40 @@ export function createFinanceOpsTools(
         if (!reconciliation) {
           return {
             error: `La conciliación #${reconciliation_id} no existe.`,
-            next_step: 'Elige una conciliación existente con F-98.',
+            next_step: 'Elige una conciliación existente con list_reconciliations.',
           };
         }
         if (reconciliation.status === 'completed') {
           return {
             error: `La conciliación #${reconciliation_id} ya está completada.`,
-            next_step: 'Elige una conciliación pendiente con F-98.',
+            next_step: 'Elige una conciliación pendiente con list_reconciliations.',
           };
         }
         const result =
           await deps.reconciliationMatchingService.autoMatch(reconciliation_id);
+        const match = result as unknown as Record<string, any>;
+        const details = match?.details;
         return {
           matched: true,
           reconciliation_id,
-          ...(result as unknown as Record<string, any>),
+          ...(await readBack(
+            () => deps.reconciliationService.findOne(reconciliation_id),
+            (fresh: any) => ({
+              estado: fresh.status,
+              cruces: fresh.matches?.length ?? null,
+              diferencia:
+                fresh.difference == null ? null : Number(fresh.difference),
+            }),
+            'list_reconciliations',
+          )),
+          ...match,
+          ...(Array.isArray(details) && details.length > 30
+            ? {
+                details: details.slice(0, 30),
+                has_more: true,
+                aviso: `Se muestran 30 de ${details.length} cruces; el resto se ve en Contabilidad → Conciliación bancaria.`,
+              }
+            : {}),
         };
       }),
     },
@@ -469,25 +644,35 @@ export function createFinanceOpsTools(
       version: '1',
       domain: 'finance-ops',
       readOnly: true,
+      orgPanelOnly: true,
       description:
-        'Lee el estado de la consolidación contable multi-tienda: con session_id devuelve el detalle de la sesión (periodo, estado, ajustes, intercompany); sin él lista las sesiones recientes con su estado. Solo aplica en organizaciones multi-tienda. Úsala para "en qué va la consolidación".',
+        'Muestra en qué va la consolidación contable entre tiendas. Úsala para «¿en qué va la consolidación?» o «¿qué ajustes tiene la sesión 3?». No la uses para los estados financieros de una sola tienda (get_balance_sheet) ni para crear o cerrar sesiones, que se hace en Organización → Contabilidad → Consolidación. Requiere entrar desde el panel de la organización y que tenga varias tiendas. Devuelve con session_id el estado, el periodo y los ajustes de esa sesión; sin él, las 5 sesiones más recientes (máximo 100 con limit; sigue con page) y el total.',
       parameters: {
         type: 'object',
         properties: {
           session_id: {
             type: 'number',
             description:
-              'ID de la sesión a detallar. Omitido lista las recientes.',
+              'Número de la sesión a detallar. Si lo omites lista las recientes.',
           },
           status: {
             type: 'string',
             enum: [...CONSOLIDATION_STATUSES],
-            description: 'Filtra el listado por estado (solo sin session_id).',
+            description: 'Filtra la lista por estado (solo sin session_id).',
           },
           limit: {
             type: 'number',
             description:
-              'Sesiones a listar (por defecto 5, máx 100; solo sin session_id).',
+              'Sesiones a listar (por defecto 5) o ajustes de la sesión (por defecto 30); máximo 100.',
+          },
+          page: {
+            type: 'number',
+            description: 'Página de sesiones (por defecto 1; solo sin session_id).',
+          },
+          offset: {
+            type: 'number',
+            description:
+              'Desde qué ajuste seguir (por defecto 0; solo con session_id).',
           },
         },
       },
@@ -507,12 +692,26 @@ export function createFinanceOpsTools(
           if (!Number.isInteger(session_id) || session_id <= 0) {
             return {
               error: `session_id inválido: ${String(args.session_id)}.`,
-              next_step: 'Pasa el ID numérico de la sesión.',
+              next_step:
+                'Lista las sesiones sin session_id y usa el número de una.',
             };
           }
-          const session = (await deps.consolidationService.findOneSession(
-            session_id,
-          )) as unknown as Record<string, any>;
+          let session: Record<string, any>;
+          try {
+            session = (await deps.consolidationService.findOneSession(
+              session_id,
+            )) as unknown as Record<string, any>;
+          } catch (error) {
+            const failure = toolFailure(error, 'finance-ops');
+            return failure.error_code
+              ? { ...failure, next_step: CONSOLIDATION_NEXT_STEP }
+              : { ...failure };
+          }
+          const adjustments = pageRows<Record<string, any>>(
+            session.adjustments,
+            args,
+            30,
+          );
           return {
             session: {
               id: session.id,
@@ -520,10 +719,24 @@ export function createFinanceOpsTools(
               fiscal_period: session.fiscal_period ?? null,
               adjustments_count: session._count?.adjustments ?? null,
               intercompany_count: session._count?.intercompany_txns ?? null,
-              adjustments: session.adjustments ?? [],
+              adjustments: adjustments.rows.map((row) => ({
+                ...pick(row, [
+                  'id',
+                  'type',
+                  'debit',
+                  'credit',
+                  'debit_amount',
+                  'credit_amount',
+                  'description',
+                  'created_at',
+                ]),
+                account: pick(row.account, ['code', 'name']) ?? undefined,
+                store: row.store?.name,
+              })),
               created_at: session.created_at ?? null,
               created_by: session.created_by ?? null,
             },
+            ...adjustments.page,
           };
         }
         if (
@@ -535,11 +748,21 @@ export function createFinanceOpsTools(
             next_step: `Usa uno válido: ${CONSOLIDATION_STATUSES.join(', ')}.`,
           };
         }
-        const result = (await deps.consolidationService.findAllSessions({
-          ...(args?.status ? { status: args.status } : {}),
-          page: 1,
-          limit: clampLimit(args?.limit, 5),
-        } as any)) as unknown as Record<string, any>;
+        const page = clampPage(args?.page);
+        const limit = clampLimit(args?.limit, 5);
+        let result: Record<string, any>;
+        try {
+          result = (await deps.consolidationService.findAllSessions({
+            ...(args?.status ? { status: args.status } : {}),
+            page,
+            limit,
+          } as any)) as unknown as Record<string, any>;
+        } catch (error) {
+          const failure = toolFailure(error, 'finance-ops');
+          return failure.error_code
+            ? { ...failure, next_step: CONSOLIDATION_NEXT_STEP }
+            : { ...failure };
+        }
         const sessions = (result?.data ?? []) as Array<Record<string, any>>;
         return {
           sessions: sessions.map((s) => ({
@@ -552,6 +775,12 @@ export function createFinanceOpsTools(
             created_by: s.created_by ?? null,
           })),
           meta: result?.meta ?? null,
+          ...pageInfo({
+            shown: sessions.length,
+            total: Number(result?.meta?.total ?? sessions.length),
+            offset: (page - 1) * limit,
+            next: `page=${page + 1}`,
+          }),
         };
       }),
     },

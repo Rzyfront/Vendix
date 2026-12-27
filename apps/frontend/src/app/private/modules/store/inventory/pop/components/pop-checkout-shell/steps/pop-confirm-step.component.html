@@ -132,6 +132,24 @@
       <span class="cnf-total-label">Total</span>
       <span class="cnf-total-grand">{{ orderTotal() | currency }}</span>
     </div>
+    <!-- QUI-1208 — qué concepto retiene la compra. Informa; no cambia el total. -->
+    @for (line of withholdingLines(); track line.concept_code) {
+      <div class="cnf-total-row">
+        <span class="cnf-total-label">
+          Retención estimada
+          <small class="cnf-total-note">({{ line.concept_name || line.concept_code }}, {{ formatRate(line.rate) }})</small>
+        </span>
+        <span class="cnf-total-value">{{ line.amount | currency }}</span>
+      </div>
+    }
+    @if (cartState()?.summary?.withholding_missing_purchase) {
+      <p class="cnf-withholding-review" role="status">
+        La mercancía va sin retención en la fuente: no hay un concepto de «Compras» activo para este proveedor. Revísalo con tu contador.
+      </p>
+    }
+    @if (withholdingReview()) {
+      <p class="cnf-withholding-review" role="status">{{ withholdingReview() }}</p>
+    }
   </section>
 
   <!-- Plan de pago: cuánto hoy, cuánto queda y en qué fechas -->

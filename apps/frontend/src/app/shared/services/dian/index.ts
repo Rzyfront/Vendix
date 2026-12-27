@@ -19,4 +19,5 @@ export type {
   DianNumberingRangeLocalOnly,
   DianNumberingRangeStatus,
   DianNumberingRangesResponse,
+  NotePrefixCheck,
 } from './dian-config-api.service';

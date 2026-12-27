@@ -23,6 +23,7 @@ import { AllExceptionsFilter } from '@common/filters/http-exception.filter';
 import { PlatformAlertService } from './common/platform-alerts/platform-alert.service';
 import { DomainConfigService } from '@common/config/domain.config';
 import { GlobalPrismaService } from './prisma/services/global-prisma.service';
+import { mountMcpOauth } from './domains/store/mcp/oauth/mcp-oauth.service';
 import { PublicSeoService } from './domains/public/seo/public-seo.service';
 import {
   PublicPwaService,
@@ -45,7 +46,11 @@ import {
   isBulkValidationError,
 } from '@common/validators/bulk-validation.util';
 import { json, urlencoded } from 'express';
+import { requestTimingMiddleware } from '@common/observability/slow-requests';
+import { runtimePauses } from '@common/observability/runtime-pauses';
 import { requestIdMiddleware } from '@common/middleware/request-id.middleware';
+import { createHttpCompression } from '@common/middleware/http-compression.middleware';
+import { CORS_PREFLIGHT_MAX_AGE_SECONDS } from './common/cors/cors-preflight.constant';
 import { Server } from 'http';
 
 /**
@@ -215,11 +220,21 @@ async function bootstrapApi(role: VendixProcessRole) {
   // escanee la API y no aporta nada al cliente.
   app.getHttpAdapter().getInstance().disable('x-powered-by');
 
+  // QUI-1396: el primero de todos, para contar también guards y parsers.
+  runtimePauses.start();
+  app.use(requestTimingMiddleware);
+
   // QUI-1049 P3 / QUI-1019: id de correlación por petición, ANTES de todo lo
   // demás (parsers, guards, pipes), para que cualquier error — incluso uno del
   // body-parser o de un guard — devuelva su propio `request_id` y la cabecera
   // `X-Request-Id` coincidente.
   app.use(requestIdMiddleware);
+
+  // Respuestas comprimidas (la carta baja de ~143 kB a ~15 kB). Va antes de los
+  // handlers para envolver su `res`; excluye SSE y se apaga con
+  // `HTTP_COMPRESSION=off`.
+  const httpCompression = createHttpCompression();
+  if (httpCompression) app.use(httpCompression);
 
   // Increase payload limit for base64 images
   // Public reception webhooks authenticate the exact raw byte sequence before
@@ -341,7 +356,13 @@ async function bootstrapApi(role: VendixProcessRole) {
         });
       },
     }),
-  ); // Build dynamic CORS origins based on base domain configuration
+  );
+
+  // Inicio de sesión de una IA externa (QUI-1385): rutas fijas en la raíz, con
+  // su propio CORS. Va antes de `enableCors`; lo demás sigue de largo.
+  mountMcpOauth(app);
+
+  // Build dynamic CORS origins based on base domain configuration
   const baseDomain = DomainConfigService.getBaseDomain();
 
   // Parse additional origins from env
@@ -441,6 +462,7 @@ async function bootstrapApi(role: VendixProcessRole) {
         });
     },
     credentials: true,
+    maxAge: CORS_PREFLIGHT_MAX_AGE_SECONDS,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Accept',

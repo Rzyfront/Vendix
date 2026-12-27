@@ -4,10 +4,12 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import type { Queue } from 'bullmq';
+import { INITIAL_STOCK_REGISTER } from '../accounting/initial-stock-period';
 import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { withJobOrigin, type JobOriginSource } from '@common/queue/job-origin';
-import { localDateString, resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util';
+import { buildReportFilename } from '@common/reports/report-response.util';
+import { localDateString, resolveStoreTimezoneOrDefault, zonedWallClockToUtc } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { formatMoney } from '../../accounting/journal-entries/journal-entry-flow.service';
 import { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
@@ -28,9 +30,11 @@ import {
   type ImportItemRevertStatus,
   type ImportNotificationType,
   type ImportReplacedBy,
+  type ImportRevertDocuments,
   type ImportRevertNode,
   type ImportRevertPreview,
   type ImportRevertRecords,
+  type ImportRevertRejection,
   type ImportRunEffect,
   type ImportRunItem,
   type ImportRunStatus,
@@ -76,11 +80,13 @@ import {
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { importRunDetailUrl } from '../runs/import-run-outcomes.service';
-import { importRowLocation, rowNumberOfRef } from '../reports/import-report-cells';
+import { importRowLocation, rowNumberOfRef, textCell, toImportReportCell, type ImportReportCell } from '../reports/import-report-cells';
+import { buildImportReportWorkbook } from '../reports/import-report-workbook';
 import { importCanReadTarget } from '../reports/import-report-permissions';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   PROBE_VARIANT_ENTITY,
+  PosteriorProbeShared,
   revertBlockRule,
   type PosteriorProbeCtx,
   type RevertBlockRule,
@@ -98,6 +104,14 @@ import {
   importRevertRecords,
   type ImportRevertRecord,
 } from './import-revert-records';
+import {
+  IMPORT_REVERT_NODE_LABELS,
+  importRevertMessageText,
+  importRevertReasonText,
+  importRevertRejectedText,
+  importRevertSizeName,
+  type ImportRevertRejected,
+} from './import-revert-words';
 
 /**
  * Undo engine of the universal importer (odd/tasks/importador-universal.md
@@ -333,8 +347,13 @@ export type ImportRevertPlanEffect = Pick<
  *   transaction (the PUC of u3-09 asks for it; default one item or group);
  * - `revertReferences`: records each item points to (§9.5 «Cada adaptador
  *   dependiente declara qué registros referencia»), read-only;
- * - `requestRevertApprovals` / `revertApprovalState`: «Solicitar aprobación de
- *   la reversión» (u3-05) and how those requests are going.
+ * - `requestRevertApprovals` / `revertApprovalState` / `revertRejections`:
+ *   «Solicitar aprobación de la reversión» (u3-05), how those requests are
+ *   going and, for the result, who rejected which.
+ * - `scopeActivity`: what only shows with every item the undo takes at once
+ *   (`laterActivity` gets them by pages), read-only;
+ * - `revertPermissions`: permissions this undo asks for besides the ones of
+ *   its target, by what else it moves, read-only.
  * A handler that must undo what it wrote throws an error with a typed
  * `reason` (`RevertBlockReason`); the item rolls back and stays `blocked`.
  */
@@ -354,6 +373,14 @@ export interface ImportRevertHandler {
   requestRevertApprovals?(items: ImportRunItem[]): Promise<ImportRevertApprovalCounts>;
   /** State of those requests, read-only; `required` counts what needs one, asked for or not. */
   revertApprovalState?(items: ImportRunItem[], db: ImportApplyDb): Promise<ImportRevertApprovalCounts>;
+  scopeActivity?(items: readonly ImportRevertItem[], ctx: Pick<RevertCtx, 'tx'>): Promise<LaterActivity[]>;
+  revertPermissions?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb): Promise<string[]>;
+  /** What the preview says of undoing `undoing` (items that will go), read-only. */
+  revertNotices?(run: { id: number; store_id: number }, undoing: readonly number[], db: ImportApplyDb): Promise<string[]>;
+  /** Last step of an undo, once its items are done and before the run leaves `reverting`. Idempotent. */
+  settle?(run: { id: number; store_id: number }): Promise<{ restored: number; waiting: number }>;
+  /** Only who said no to each item; `closed` = out of time, what was answered stands. */
+  revertRejections?(items: ImportRunItem[], db: ImportApplyDb, closed: boolean): Promise<{ item_id: number; gate_id: number }[]>;
 }
 
 export interface ImportRevertApprovalCounts {
@@ -361,6 +388,8 @@ export interface ImportRevertApprovalCounts {
   approved: number;
   rejected: number;
   pending: number;
+  /** `revertApprovalState`: the rejected items, also for somebody else, with the request that says who and why. */
+  rejections?: { item_id: number; gate_id: number }[];
 }
 
 /** A v2 handler with an undo (the F0 adapters undo item by item and are not used here). */
@@ -374,7 +403,7 @@ export function isRevertCapableHandler(handler: unknown): handler is ImportRever
 export type ImportRevertTxCtx = RevertCtx & { attempt?: EntryReversalAttempt };
 
 /** Context of the probes in read mode: a preview says which blocked records are NOT tried again. */
-export type ImportRevertProbeCtx = RevertCtx & Pick<PosteriorProbeCtx, 'kept_item_ids'>;
+export type ImportRevertProbeCtx = RevertCtx & Pick<PosteriorProbeCtx, 'kept_item_ids' | 'shared'>;
 
 // ─── Planner (pure) ─────────────────────────────────────────────────────────
 
@@ -444,6 +473,8 @@ const GONE_REASONS: ReadonlySet<RevertBlockReason> = new Set<RevertBlockReason>(
  * that was already there is still undone on its own, also the one of a size
  * the run ADDED to that product: §5.3.1 leaves that size in 0.
  *
+ * A product whose tax the person may not give back stays whole too (T37.5).
+ *
  * And the chained costs (§9.5): an adjustment that stays keeps the earlier
  * ones of the run that wrote the same cost, because their «cost before» can
  * only go back once the later one is undone.
@@ -456,6 +487,8 @@ export class ImportRevertBlocks {
   private readonly byId: ReadonlyMap<number, ImportRunItem>;
   /** Stock of the run by `group:<key>` and by the product or size it is on. */
   private readonly stockOf = new Map<string, number[]>();
+  /** Sizes of the run by the product they are on. */
+  private readonly sizesOf = new Map<number, number[]>();
   /** Cost chains of each item; `done` = how far the chain was already held. */
   private readonly chainsOf = new Map<number, { ids: number[]; done: number }[]>();
   private readonly addedSizes = new Set<number>();
@@ -483,7 +516,12 @@ export class ImportRevertBlocks {
         stock.add(item.id);
         if (item.group_key) pushTo(this.stockOf, `group:${item.group_key}`, item.id);
         for (const [entity, id] of links.get(item.id) ?? []) pushTo(this.stockOf, `${entity}:${id}`, item.id);
-      } else if (isVariant(item) && item.action === 'created' && !(item.group_key && createdGroups.has(item.group_key))) {
+        continue;
+      }
+      if (isVariant(item)) {
+        for (const [entity, id] of links.get(item.id) ?? []) if (entity === 'products') pushTo(this.sizesOf, id, item.id);
+      }
+      if (isVariant(item) && item.action === 'created' && !(item.group_key && createdGroups.has(item.group_key))) {
         const parents = (links.get(item.id) ?? []).filter(([entity, id]) => entity === 'products' && id > 0);
         // Without a known parent it counts as one of a new product: nothing is left at 0 units by guessing.
         if (parents.length > 0 && !parents.some(([, id]) => created.has(id))) this.addedSizes.add(item.id);
@@ -510,7 +548,7 @@ export class ImportRevertBlocks {
   add(found: readonly LaterActivity[]): this {
     let fresh = this.rule.add(found);
     while (fresh.length > 0) {
-      const kept = fresh.flatMap((block) => (GONE_REASONS.has(block.reason) ? [] : this.keptBy(block.item_id)));
+      const kept = fresh.flatMap((block) => (GONE_REASONS.has(block.reason) ? [] : [...this.wholeOf(block), ...this.keptBy(block.item_id)]));
       fresh = kept.length > 0 ? this.rule.add(kept) : [];
     }
     return this;
@@ -519,6 +557,17 @@ export class ImportRevertBlocks {
   /** Its own adapter undid it after all: it holds nothing any more. */
   release(itemId: number): void {
     this.rule.held.delete(itemId);
+  }
+
+  /**
+   * A product whose tax may not be given back stays complete, also when it was
+   * already in the store: its sizes and its stock are not undone without it.
+   */
+  private wholeOf({ item_id, reason }: LaterActivity): LaterActivity[] {
+    const item = this.byId.get(item_id);
+    if (reason !== 'tax_not_approved' || item?.entity !== 'products' || item.entity_id === null) return [];
+    const ids = [...(this.sizesOf.get(item.entity_id) ?? []), ...(this.stockOf.get(`products:${item.entity_id}`) ?? [])];
+    return ids.map((id) => ({ item_id: id, reason }));
   }
 
   /** Stock that stays because `ownerId` stays. */
@@ -910,7 +959,8 @@ const GROUP_ITEM_MS = 1_000;
  */
 export function importRevertTxOptions(unit: Pick<ImportRevertUnit, 'items' | 'kind'>): ImportTransactionOptions {
   const { accountingTable, revertItem } = IMPORT_LIMITS.tx;
-  if (unit.kind === 'target') return accountingTable;
+  // Undoing the last historical entry also brings back up to 500 initial loads (§6.5.1).
+  if (unit.kind === 'target' || unit.items.some((i) => i.target === 'journal_entries')) return accountingTable;
   return {
     ...revertItem,
     timeout: Math.min(accountingTable.timeout, revertItem.timeout + (unit.items.length - 1) * GROUP_ITEM_MS),
@@ -1029,6 +1079,7 @@ const BLOCK_LABELS: Readonly<Record<RevertBlockReason, readonly [string, string]
   payment_registered: ['con pagos', 'con pagos'],
   approval_required: ['requiere aprobación', 'requieren aprobación'],
   key_taken: ['con su código o documento en otro registro', 'con su código o documento en otro registro'],
+  tax_not_approved: ['con un impuesto por aprobar', 'con un impuesto por aprobar'],
 };
 
 /** Tables whose reference means «vendido» (orders and their lines). */
@@ -1304,8 +1355,11 @@ export abstract class ImportRevertStore {
     run: ImportRevertRunRow,
     options?: { ids?: readonly number[]; full?: boolean },
   ): Promise<ImportRunItem[]>;
-  /** Every item of the run, whatever an undo decided, without the heavy JSON columns. */
-  abstract allItems(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRunItem[]>;
+  /**
+   * Every item of the run, whatever an undo decided, without the heavy JSON
+   * columns. `settled` leaves the live ones out (whoever asks already has them).
+   */
+  abstract allItems(db: ImportApplyDb, run: ImportRevertRunRow, options?: { settled?: boolean }): Promise<ImportRunItem[]>;
   /**
    * What an EARLIER undo left `blocked` or `failed` goes back to `pending`
    * before trying it again: the probes count a blocked item of the run as
@@ -1344,7 +1398,22 @@ export abstract class ImportRevertStore {
     run: ImportRevertRunRow,
     ref: { id?: number; public_id?: string },
   ): Promise<ImportRevertRow | null>;
-  /** Latest undo of the run, any status (recovery). */
+  /** Names of the store's catalog today, by id: the item of an adjustment has none, and a purged one lost it. */
+  abstract names(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    productIds: readonly number[],
+    sizeIds: readonly number[],
+  ): Promise<ImportRevertNames>;
+  /** Who closed each approval request and why, by gate id. */
+  abstract rejections(db: ImportApplyDb, run: ImportRevertRunRow, gateIds: readonly number[]): Promise<Map<number, ImportRevertRejected>>;
+  /** Compensating adjustments and reversal entries the undos of the run wrote in its store. */
+  abstract documents(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    kinds: readonly ImportRevertDocuments['kind'][],
+  ): Promise<ImportRevertDocuments[]>;
+  /** Latest undo of the run, any status (recovery, «Listo»). */
   abstract latestRevert(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRevertRow | null>;
   /**
    * Recovery hand-over: the run stays `reverting` and its owner job changes
@@ -1408,6 +1477,12 @@ export abstract class ImportRevertStore {
   abstract staleReverting(db: ImportApplyDb, before: Date, afterId: number, limit: number): Promise<ImportRevertRunRow[]>;
 }
 
+/** `sizes`: name of each size alone («XL»). */
+export interface ImportRevertNames {
+  products: ReadonlyMap<number, string>;
+  sizes: ReadonlyMap<number, string>;
+}
+
 // ─── Engine ─────────────────────────────────────────────────────────────────
 
 /** What an item's transaction needs besides the items. */
@@ -1432,7 +1507,20 @@ export interface ImportRevertPlanData {
   unavailable: ImportRunItem[];
 }
 
+/** Records of an undo with what it takes to name them. */
+export interface ImportRevertDecided {
+  records: ImportRevertRecord[];
+  tables: ReadonlyMap<string, ImportRevertTableInfo>;
+  links: ReadonlyMap<number, readonly [string, number][]>;
+}
+
+type ImportRevertApprovalTotals = Record<'requested' | 'approved' | 'rejected' | 'pending' | 'unrequested', number>;
+
 const PREPASS_CHUNK = 100;
+/** A preview only reads and the person waits for it: fewer, larger reads. */
+const PREVIEW_CHUNK = 500;
+/** Pages of a preview read at once, each on its own connection. */
+const PREVIEW_LANES = 2;
 
 /** Products the run created and still has something to undo on. */
 export const createdProductsOf = (data: Pick<ImportRevertPlanData, 'live' | 'unavailable'>): Set<number> =>
@@ -1483,6 +1571,29 @@ export class ImportRevertEngine {
       return item.entity;
     }
     return table;
+  }
+
+  /** `revertNotices` of the targets of the run. */
+  async notices(db: ImportApplyDb, run: ImportRevertRunRow, scope: readonly ImportRevertItem[], held: ReadonlyMap<number, unknown>, live: readonly ImportRevertItem[]): Promise<string[]> {
+    const out: string[] = [];
+    for (const target of new Set(live.map((i) => i.target))) {
+      const going = scope.filter((i) => i.target === target && !held.has(i.id)).map((i) => i.id);
+      if (scope.some((i) => i.target === target)) out.push(...((await this.handler(target)?.revertNotices?.(run, going, db)) ?? []));
+    }
+    // Two targets may say the same of the books they share.
+    return [...new Set(out)];
+  }
+
+  /** `settle` of every target: never stops the end of the undo, the reconciler tries again. */
+  async settle(run: ImportRevertRunRow): Promise<void> {
+    for (const handler of this.registry.list() as unknown as ImportRevertHandler[]) {
+      if (!handler.settle) continue;
+      try {
+        await handler.settle(run);
+      } catch (error) {
+        this.logger.warn(`[ImportRevert] settle ${handler.key} run=${run.public_id}: ${(error as Error)?.message ?? error}`);
+      }
+    }
   }
 
   /** Live items of the run described for the planner. */
@@ -1537,18 +1648,145 @@ export class ImportRevertEngine {
   /**
    * How the undos so far left the run, in the records of the preview. Read
    * from the items, so it also tells an undo started by somebody else.
+   * `known` = what a preview just read of the live ones; `held` = what it
+   * found that keeps each one now.
    */
-  async soFar(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRevertRecords[]> {
-    const tables = await this.store.tables(db, run);
-    const items = (await this.store.allItems(db, run)).flatMap((item) => {
-      const target = this.targetOf(item, tables);
-      return target ? [{ ...item, target, node: importRevertNodeOf(item.entity, target) }] : [];
-    });
-    const effects = await this.store.effects(db, run, items.map((i) => i.id));
-    const references = await this.store.references(db, run, items.filter(isVariant));
-    return importRevertRecordRows(
-      importRevertRecords(items, importRevertLinks(effects, references), importRevertItemOutcome),
+  async soFar(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    known?: ImportRevertPlanData,
+    held?: ReadonlyMap<number, LaterActivity>,
+  ): Promise<ImportRevertRecords[]> {
+    return importRevertRecordRows((await this.outcome(db, run, known, held)).records);
+  }
+
+  /** The records of {@link soFar}. */
+  async outcome(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    known?: ImportRevertPlanData,
+    held?: ReadonlyMap<number, LaterActivity>,
+  ): Promise<ImportRevertDecided> {
+    const tables = known?.tables ?? (await this.store.tables(db, run));
+    const alive: ImportRunItem[] = known ? [...known.live, ...known.unavailable] : [];
+    const aliveIds = new Set(alive.map((i) => i.id));
+    const read = (await this.store.allItems(db, run, { settled: known !== undefined })).filter((i) => !aliveIds.has(i.id));
+    const items = [...alive, ...read]
+      .sort((a, b) => a.id - b.id)
+      .flatMap((item) => {
+        const target = this.targetOf(item, tables);
+        return target ? [{ ...item, target, node: importRevertNodeOf(item.entity, target) }] : [];
+      });
+    const effects = [...(known?.effects ?? []), ...(await this.store.effects(db, run, read.map((i) => i.id)))].sort(
+      (a, b) => a.id - b.id,
     );
+    const references = await this.store.references(db, run, items.filter(isVariant));
+    const links = importRevertLinks(effects, references);
+    const expired = !importUndoWindowOpen(run.undo_until, new Date(this.clock.now()));
+    const waits = items.some((i) => i.revert_status === 'blocked' && i.revert_reason === 'approval_required');
+    let rejected: ReadonlyMap<number, ImportRevertRejected> = new Map();
+    if (waits) {
+      const live = items.filter((i) => IMPORT_REVERT_LIVE_STATUSES.includes(i.revert_status));
+      rejected = await this.rejections(db, run, live, expired);
+    }
+    const records = importRevertRecords(items, links, (item) => {
+      const outcome = importRevertItemOutcome(item);
+      const why = rejected.get(item.id);
+      if (outcome.block?.reason !== 'approval_required') return outcome;
+      // Sold while it waited: an approval would not be enough any more.
+      const since = why ? undefined : held?.get(item.id);
+      if (since && since.reason !== 'approval_required' && !GONE_REASONS.has(since.reason)) return { ...outcome, block: since };
+      return { ...outcome, block: { ...outcome.block, ...(why ? { rejected: why } : {}), ...(expired ? { expired } : {}) } };
+    });
+    return { records, tables, links };
+  }
+
+  /**
+   * Who rejected the undo of each of `items`, read as the person who undid
+   * last: the result is the same for whoever looks at it.
+   */
+  private async rejections(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    items: readonly ImportRevertItem[],
+    closed: boolean,
+  ): Promise<Map<number, ImportRevertRejected>> {
+    const byTarget = new Map<ImportTargetKey, ImportRevertItem[]>();
+    for (const item of items) {
+      if (this.handler(item.target)?.revertRejections) pushTo(byTarget, item.target, item);
+    }
+    if (byTarget.size === 0) return new Map();
+    const gates = new Map<number, number>();
+    const read = async () => {
+      for (const [target, list] of byTarget) {
+        for (const { item_id, gate_id } of (await this.handler(target)?.revertRejections?.(list, db, closed)) ?? []) gates.set(item_id, gate_id);
+      }
+    };
+    const ctx = RequestContextService.getContext();
+    const by = (await this.store.latestRevert(db, run))?.user_id;
+    if (ctx && by !== undefined && by !== ctx.user_id) await RequestContextService.runIsolated({ ...ctx, user_id: by }, read);
+    else await read();
+    return this.rejectedBy(db, run, gates);
+  }
+
+  /** Name and reason of the request (`gates`) that rejected each item. */
+  private async rejectedBy(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    gates: ReadonlyMap<number, number>,
+  ): Promise<Map<number, ImportRevertRejected>> {
+    if (gates.size === 0) return new Map();
+    const who = await this.store.rejections(db, run, [...new Set(gates.values())]);
+    return new Map([...gates].map(([itemId, gateId]) => [itemId, who.get(gateId) ?? { by: null, reason: null }]));
+  }
+
+  /**
+   * Requests of `items` as they are NOW: somebody may have approved or
+   * rejected one since they were asked for. `null` counts when no module of
+   * them can say it.
+   */
+  async approvals(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    items: readonly Pick<ImportRevertItem, 'id' | 'target'>[],
+  ): Promise<{ counts: ImportRevertApprovalTotals | null; rejected: Map<number, ImportRevertRejected> }> {
+    const byTarget = new Map<ImportTargetKey, number[]>();
+    for (const item of items) {
+      if (this.handler(item.target)?.revertApprovalState) pushTo(byTarget, item.target, item.id);
+    }
+    const counts: ImportRevertApprovalTotals = { requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 0 };
+    const gates = new Map<number, number>();
+    for (const [target, ids] of byTarget) {
+      const full = await this.store.liveItems(db, run, { ids, full: true });
+      const found = await this.handler(target)?.revertApprovalState?.(full, db);
+      if (!found) continue;
+      const requested = found.approved + found.rejected + found.pending;
+      counts.requested += requested;
+      // `required` also has the approved ones: what is left was never asked for.
+      counts.unrequested += Math.max(0, found.required - requested);
+      counts.approved += found.approved;
+      counts.rejected += found.rejected;
+      counts.pending += found.pending;
+      for (const { item_id, gate_id } of found.rejections ?? []) gates.set(item_id, gate_id);
+    }
+    return { counts: byTarget.size > 0 ? counts : null, rejected: await this.rejectedBy(db, run, gates) };
+  }
+
+  /**
+   * Of a preview of everything, how many of the ones the last undo left
+   * `status` its retry would undo: what it does not try again keeps what it
+   * uses. Without asking the probes again.
+   */
+  retryable(data: ImportRevertPlanData, signals: readonly LaterActivity[], status: 'blocked' | 'failed'): number {
+    if (!data.live.some((i) => i.revert_status === status)) return 0;
+    const { scope } = this.plan(data, { scope: 'all', retry: status });
+    const tried = new Set(scope.map((i) => i.id));
+    const kept = data.live.filter((i) => i.revert_status !== 'pending' && !tried.has(i.id));
+    const { held } = this.blocks(data, [...scope, ...kept], [
+      ...signals.filter((s) => tried.has(s.item_id)),
+      ...kept.map((i) => ({ item_id: i.id, reason: 'used_downstream' as const })),
+    ]);
+    return scope.filter((i) => !held.has(i.id)).length;
   }
 
   plan(data: ImportRevertPlanData, request: ImportRevertRequest): ImportRevertPlan {
@@ -1571,7 +1809,7 @@ export class ImportRevertEngine {
 
   /**
    * §9.3 in read mode: every handler's `laterActivity` over `items`, in
-   * read transactions of at most ~100 items (whole units). Never writes.
+   * read transactions of ~100 items, ~500 in a preview (whole units). Never writes.
    * `strict` (preview) propagates a database error; the job's pre-pass logs
    * it and leaves those items to their own transaction's probe. `db` = an
    * open transaction that already holds the adopted records of a cut page.
@@ -1583,9 +1821,9 @@ export class ImportRevertEngine {
     strict: boolean,
     db?: ImportApplyDb,
   ): Promise<LaterActivity[]> {
-    const signals: LaterActivity[] = [];
     const targets = new Map(items.map((i) => [i.id, i.target]));
-    for (const page of importRevertPages(this.units(items), PREPASS_CHUNK)) {
+    const readPage = async (page: readonly ImportRevertUnit[]): Promise<LaterActivity[]> => {
+      const signals: LaterActivity[] = [];
       const ids = page.flatMap((u) => u.items.map((i) => i.id));
       try {
         const read = async (tx: ImportApplyDb) => {
@@ -1602,8 +1840,46 @@ export class ImportRevertEngine {
         if (strict) throw error;
         this.logger.warn(`[ImportRevert] pre-pass run=${run.public_id}: ${(error as Error)?.message ?? error}`);
       }
+      return signals;
+    };
+    const pages = importRevertPages(this.units(items), strict ? PREVIEW_CHUNK : PREPASS_CHUNK);
+    // An open transaction is one connection: its pages go one after the other.
+    const lanes = strict && !db ? PREVIEW_LANES : 1;
+    const signals: LaterActivity[] = [];
+    for (let at = 0; at < pages.length; at += lanes) {
+      signals.push(...(await Promise.all(pages.slice(at, at + lanes).map(readPage))).flat());
+    }
+    const held = new Set(signals.map((s) => s.item_id));
+    for (const target of new Set(targets.values())) {
+      const handler = this.handler(target);
+      if (!handler?.scopeActivity) continue;
+      const going = items.filter((i) => i.target === target && !held.has(i.id));
+      try {
+        const read = async (tx: ImportApplyDb) => signals.push(...((await handler.scopeActivity?.(going, { tx })) ?? []));
+        await (db ? read(db) : this.tx.run(read, IMPORT_LIMITS.tx.revertItem));
+      } catch (error) {
+        if (strict) throw error;
+        this.logger.warn(`[ImportRevert] pre-pass ${target} run=${run.public_id}: ${(error as Error)?.message ?? error}`);
+      }
     }
     return signals;
+  }
+
+  /** {@link importRevertMissingPermissions} and the ones each module asks for by what else its undo moves. */
+  async missingPermissions(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    scope: readonly ImportRevertItem[],
+    granted: readonly string[] | 'all',
+  ): Promise<ImportTargetKey[]> {
+    if (granted === 'all') return [];
+    const missing = new Set(importRevertMissingPermissions(scope, granted));
+    for (const target of new Set(scope.map((i) => i.target))) {
+      if (missing.has(target)) continue;
+      const asked = (await this.handler(target)?.revertPermissions?.(run, scope.filter((i) => i.target === target).map((i) => i.id), db)) ?? [];
+      if (!asked.every((permission) => granted.includes(permission))) missing.add(target);
+    }
+    return [...missing];
   }
 
   /**
@@ -1850,6 +2126,14 @@ export interface ImportRevertView {
   replaced_by?: ImportReplacedBy;
   /** How the undos so far left the whole import, in the records of its preview; only once this one ended. */
   so_far?: ImportRevertRecords[];
+  /** What the undos wrote instead of deleting, only what the person can open; only once this one ended. */
+  documents?: ImportRevertDocuments[];
+}
+
+/** A download of the undo, ready to send. */
+export interface ImportRevertFile {
+  buffer: Buffer;
+  filename: string;
 }
 
 /** Outcome of `revertItemsInTx`. */
@@ -1866,13 +2150,31 @@ export interface ImportRevertInTxResult {
 }
 
 const PREVIEW_BLOCKED_LIST_CAP = 100;
+/** Records of the file of what stays read at once. */
+const BLOCKED_FILE_CHUNK = 500;
+const BLOCKED_FILE_COLUMNS = [
+  ['Módulo', 24],
+  ['Archivo', 32],
+  ['Hoja', 20],
+  ['Fila', 10],
+  ['Nombre', 40],
+  ['Motivo', 60],
+] as const;
+/** Permission of the screen each document opens in. */
+const DOCUMENT_TARGETS: Readonly<Record<ImportRevertDocuments['kind'], ImportTargetKey>> = {
+  adjustment: 'inventory_adjustments',
+  entry: 'journal_entries',
+};
 const UNDO_EXPIRING_LEAD_MS = 24 * 60 * 60 * 1000;
 const UNDO_EXPIRING_BATCH = 100;
 /** 9 a. m. and every hour until 9 p. m. */
 const UNDO_EXPIRING_CRON = '0 9-21 * * *';
 const UNDO_EXPIRING_ZONE = 'America/Bogota';
-/** The 9 a. m. pass of the day of `now` in Bogotá (UTC−5 all year). */
-const undoExpiringPassOf = (now: Date): Date => new Date(`${localDateString(now, UNDO_EXPIRING_ZONE)}T09:00:00-05:00`);
+/** The 9 a. m. pass of the day of `now` in Bogotá. */
+const undoExpiringPassOf = (now: Date): Date => {
+  const [year, month, day] = localDateString(now, UNDO_EXPIRING_ZONE).split('-').map(Number);
+  return zonedWallClockToUtc(year, month, day, 9, 0, 0, 0, UNDO_EXPIRING_ZONE);
+};
 /** Attempts of one notice in the same pass, with the backoff of `IMPORT_LIMITS`. */
 const UNDO_EXPIRING_ATTEMPTS = 3;
 
@@ -1905,7 +2207,7 @@ export function importUndoExpiringText(
 
 /** The preview of a cut load: carries its answer out of the transaction it undoes. */
 class PreviewRollback extends Error {
-  constructor(readonly result: ImportRevertPreviewResult) {
+  constructor(readonly result: unknown) {
     super('import revert preview: read only');
   }
 }
@@ -1914,6 +2216,18 @@ class PreviewRollback extends Error {
 class UndoExpiringNotDelivered extends Error {}
 
 const NOTHING_ADOPTED: ImportRevertAdoption = { adopted: 0, unrecognised: 0, gone: 0 };
+
+/** What an undo of a selection would do now. */
+interface Decision extends ImportRevertDecided {
+  data: ImportRevertPlanData;
+  plan: ImportRevertPlan;
+  signals: LaterActivity[];
+  held: ReadonlyMap<number, LaterActivity>;
+  /** Blocks of the selection, what is already gone included. */
+  blocks: LaterActivity[];
+  blocked: LaterActivity[];
+  approval: ImportRevertPreview['approval'];
+}
 
 interface Caller {
   user_id: number;
@@ -1964,20 +2278,102 @@ export class ImportRevertService {
     const caller = this.caller();
     const run = await this.undoableRun(publicId, caller);
     const normalized = normalizeRequest(request);
+    return this.readOnly(run, caller, (db, adoption, tx) => this.previewIn(db, run, normalized, caller, adoption, tx));
+  }
+
+  /**
+   * «Descargar bloqueados» of a selection (u5-22): every record the preview
+   * counts as blocked, not only the ones it lists. Read only, like it.
+   */
+  async blockedFile(publicId: string, request: ImportRevertRequest): Promise<ImportRevertFile> {
+    assertImportUndoOn();
+    const caller = this.caller();
+    const run = await this.undoableRun(publicId, caller);
+    const normalized = normalizeRequest(request);
+    return this.readOnly(run, caller, async (db, _adoption, tx) => {
+      const decision = await this.decide(db, run, normalized, tx);
+      assertRevertPermissions(await this.engine.missingPermissions(db, run, decision.plan.scope, caller.granted));
+      return this.fileOf(db, run, decision, caller);
+    });
+  }
+
+  /** The same of how the undos left the import, also out of time: what «Listo» counts as blocked. */
+  async latestBlockedFile(publicId: string): Promise<ImportRevertFile> {
+    assertImportUndoOn();
+    const caller = this.caller();
+    const run = await this.visibleRun(publicId, caller);
+    const outcome = await this.outcomeNow(run, caller, await this.engine.outcome(this.tx.base(), run));
+    const db = this.tx.base();
+    assertRevertPermissions(await this.engine.missingPermissions(db, run, blockedOf(outcome.records).map((r) => r.item), caller.granted));
+    return this.fileOf(db, run, outcome, caller);
+  }
+
+  /**
+   * `left` = how the undos left the import. While it can still be undone, what
+   * waited for an approval may have been sold since: the same calculation as
+   * the preview, so the list, the figures and the file say the same.
+   */
+  private async outcomeNow(run: ImportRevertRunRow, caller: Caller, left: ImportRevertDecided): Promise<ImportRevertDecided> {
+    if (!left.records.some((r) => r.state === 'approval') || this.undoRefusal(run) !== null) return left;
+    return this.readOnly(run, caller, async (db, _adoption, tx) => {
+      const { data, held } = await this.decide(db, run, normalizeRequest({ scope: 'all' }), tx);
+      return this.engine.outcome(db, run, data, held);
+    });
+  }
+
+  /** `read` over the run as it is; what a cut page left is recognised in a transaction that rolls back. */
+  private async readOnly<T>(
+    run: ImportRevertRunRow,
+    caller: Caller,
+    read: (db: ImportApplyDb, adoption: ImportRevertAdoption, tx?: ImportApplyDb) => Promise<T>,
+  ): Promise<T> {
     const base = this.tx.base();
-    if (!(await this.interrupted.pending(base, run.store_id, run.id))) {
-      return this.previewIn(base, run, normalized, caller, NOTHING_ADOPTED);
-    }
+    if (!(await this.interrupted.pending(base, run.store_id, run.id))) return read(base, NOTHING_ADOPTED);
     try {
       await this.tx.run(async (tx) => {
         const adoption = await this.adopt(tx, run, caller, false);
-        throw new PreviewRollback(await this.previewIn(tx, run, normalized, caller, adoption, tx));
+        throw new PreviewRollback(await read(tx, adoption, tx));
       }, IMPORT_LIMITS.tx.accountingTable);
     } catch (error) {
-      if (error instanceof PreviewRollback) return error.result;
+      if (error instanceof PreviewRollback) return error.result as T;
       throw error;
     }
     throw new Error('import revert preview: the transaction did not roll back');
+  }
+
+  /** What an undo of `request` would do now, by item and by record. */
+  private async decide(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    request: ImportRevertRequest,
+    /** Transaction the probes must read from: it holds the adopted records. */
+    tx?: ImportApplyDb,
+  ): Promise<Decision> {
+    const now = new Date(this.clock.now());
+    const data = await this.engine.planData(db, run);
+    const plan = this.engine.plan(data, request);
+    const inScope = new Set(plan.scope.map((i) => i.id));
+    const kept_item_ids = [...data.live, ...data.unavailable]
+      .filter((i) => i.revert_status !== 'pending' && !inScope.has(i.id))
+      .map((i) => i.id);
+    const shared = new PosteriorProbeShared();
+    shared.know([...data.live, ...data.unavailable].map((i) => i.id), data.effects);
+    const signals = await this.engine.probe(run, plan.scope, { revert_public_id: randomUUID(), now, kept_item_ids, shared }, true, tx);
+    const { held } = this.engine.blocks(data, plan.scope, signals);
+    const blocks = [...held.values()].filter((b) => inScope.has(b.item_id)).sort((a, b) => a.item_id - b.item_id);
+    // What is already gone (undone, or deleted by hand) does not hold anything.
+    const blocked = blocks.filter((b) => !GONE_REASONS.has(b.reason));
+    const required = blocked.filter((b) => b.reason === 'approval_required').length;
+    const { approval, rejected } =
+      required > 0 ? await this.approvalView(db, run, plan.scope, required) : { approval: undefined, rejected: undefined };
+    const links = importRevertLinks(data.effects, data.references);
+    const records = importRevertRecords(plan.scope, links, ({ id }) => {
+      const block = held.get(id);
+      if (!block) return { state: 'reverted' };
+      const why = block.reason === 'approval_required' ? rejected?.get(id) : undefined;
+      return { state: GONE_REASONS.has(block.reason) ? 'gone' : 'blocked', block: why ? { ...block, rejected: why } : block };
+    });
+    return { data, plan, signals, held, blocks, blocked, approval, records, tables: data.tables, links };
   }
 
   private async previewIn(
@@ -1989,76 +2385,52 @@ export class ImportRevertService {
     /** Transaction the probes must read from: it holds the adopted records. */
     tx?: ImportApplyDb,
   ): Promise<ImportRevertPreviewResult> {
-    const now = new Date(this.clock.now());
-    const data = await this.engine.planData(db, run);
-    const plan = this.engine.plan(data, request);
-    const inScope = new Set(plan.scope.map((i) => i.id));
-    const kept_item_ids = [...data.live, ...data.unavailable]
-      .filter((i) => i.revert_status !== 'pending' && !inScope.has(i.id))
-      .map((i) => i.id);
-    const signals = await this.engine.probe(run, plan.scope, { revert_public_id: randomUUID(), now, kept_item_ids }, true, tx);
-    const { held } = this.engine.blocks(data, plan.scope, signals);
-    const blocks = [...held.values()].filter((b) => inScope.has(b.item_id)).sort((a, b) => a.item_id - b.item_id);
-    // What is already gone (undone, or deleted by hand) does not hold anything.
-    const blocked = blocks.filter((b) => !GONE_REASONS.has(b.reason));
-    const already = blocks.length - blocked.length;
+    const decision = await this.decide(db, run, request, tx);
+    const { data, plan, signals, held, blocks, blocked, records, approval } = decision;
     const listed = blocked.slice(0, PREVIEW_BLOCKED_LIST_CAP);
-    const records = importRevertRecords(plan.scope, importRevertLinks(data.effects, data.references), ({ id }) => {
-      const block = held.get(id);
-      return block ? { state: GONE_REASONS.has(block.reason) ? 'gone' : 'blocked', block } : { state: 'reverted' };
-    });
-    const staying = records
-      .filter((r) => r.state === 'blocked')
-      .sort((a, b) => Number(isLookupNode(a.target)) - Number(isLookupNode(b.target)) || a.item.id - b.item.id)
-      .slice(0, PREVIEW_BLOCKED_LIST_CAP);
     const full = new Map(
-      (
-        await this.store.liveItems(db, run, {
-          ids: [...new Set([...listed.map((b) => b.item_id), ...staying.flatMap((r) => [r.item.id, r.named.id])])],
-          full: true,
-        })
-      ).map((i) => [i.id, i]),
+      (await this.store.liveItems(db, run, { ids: listed.map((b) => b.item_id), full: true })).map((i) => [i.id, i]),
     );
-    const place = (item: ImportRunItem | undefined) => {
-      const table = item ? data.tables.get(String(item.table_id)) : undefined;
-      return {
-        file_name: table?.file_name ?? '',
-        locator: importRowLocation(null, table?.locator ?? null, rowNumberOfRef(item?.row_ref ?? null)),
-      };
-    };
-    const line = ({ item, named, block }: ImportRevertRecord): ImportRevertPreview['blocked'][number] => ({
-      ...place(item),
-      label: recordLabel(full.get(named.id) ?? named, full.get(item.id) ?? item, named.target, caller),
-      revert_reason: block?.reason ?? 'used_downstream',
-      ...(block?.effect_kind ? { effect_kind: block.effect_kind as EffectKind } : {}),
-    });
     const touched =
       run.status === 'partially_reverted' || [...data.live, ...data.unavailable].some((i) => i.revert_status !== 'pending');
     const byId = new Map(plan.scope.map((i) => [i.id, i]));
     const unavailable = unavailableOf(data, request);
     const withoutEntry = importRevertWithoutEntry(data.effects);
-    const approvalRequired = blocked.filter((b) => b.reason === 'approval_required').length;
     const preview: ImportRevertPreview = {
       to_revert: plan.scope.length - blocks.length,
       blocked: listed.map((b) => {
         const item = full.get(b.item_id) ?? byId.get(b.item_id);
+        const place = item ? placeOf(item, data.tables) : null;
         return {
-          ...place(item),
+          file_name: place?.file_name ?? '',
+          locator: importRowLocation(null, place?.sheet, place?.row),
           label: itemLabel(item, byId.get(b.item_id)?.target, caller),
           revert_reason: b.reason,
           ...(b.effect_kind ? { effect_kind: b.effect_kind as EffectKind } : {}),
         };
       }),
       blocked_total: blocked.length,
-      already_reverted: already,
+      already_reverted: blocks.length - blocked.length,
       dragged: plan.dragged,
       soft_dependencies: plan.soft_dependencies,
-      missing_permissions: importRevertMissingPermissions(plan.scope, caller.granted).map((target) => ({ target })),
-      ...(approvalRequired > 0 ? { approval: await this.approvalView(db, run, plan.scope, approvalRequired) } : {}),
+      missing_permissions: (await this.engine.missingPermissions(db, run, plan.scope, caller.granted)).map((target) => ({ target })),
+      ...(approval ? { approval } : {}),
       records: importRevertRecordRows(records),
-      blocked_records: staying.map(line),
+      blocked_records: (
+        await this.linesOf(db, run, decision, blockedOf(records).slice(0, PREVIEW_BLOCKED_LIST_CAP), caller)
+      ).map(({ place, label, block, message }) => ({
+        file_name: place.file_name,
+        locator: importRowLocation(null, place.sheet, place.row),
+        label,
+        revert_reason: block?.reason ?? 'used_downstream',
+        ...(block?.effect_kind ? { effect_kind: block.effect_kind as EffectKind } : {}),
+        ...(message ? { message } : {}),
+      })),
+      ...(touched && request.scope === 'all' && !request.retry
+        ? { retryable: { blocked: this.engine.retryable(data, signals, 'blocked'), failed: this.engine.retryable(data, signals, 'failed') } }
+        : {}),
       nodes: [...new Set([...plan.nodes, ...this.byModule(data, unavailable).map(({ target }) => target)])],
-      ...(touched ? { so_far: await this.engine.soFar(db, run) } : {}),
+      ...(touched ? { so_far: await this.engine.soFar(db, run, data, request.scope === 'all' && !request.retry ? held : undefined) } : {}),
       unavailable: unavailable.length,
       unavailable_by_module: this.byModule(data, unavailable),
       unrecognised: adoption.unrecognised + adoption.gone + (await this.interrupted.toCheck(db, run.store_id, run.id)),
@@ -2068,10 +2440,100 @@ export class ImportRevertService {
           new Set(plan.scope.filter((i) => withoutEntry.has(i.id)).map((i) => i.node)),
           importRevertValueWithoutEntry(data.effects, new Set(plan.scope.filter((i) => !held.has(i.id)).map((i) => i.id))),
         ),
-        ...(approvalRequired > 0 ? [APPROVAL_NOTICE] : []),
+        ...(await this.engine.notices(db, run, plan.scope, held, data.live)),
+        // Everything rejected: there is nothing left to ask for.
+        ...(approval && approval.required > countRejected(approval) ? [APPROVAL_NOTICE] : []),
       ],
     };
     return { preview, summary: importRevertPreviewSummary(preview, blocked) };
+  }
+
+  /** Place, name and reason of `records`. */
+  private async linesOf(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    { tables, links }: Pick<ImportRevertDecided, 'tables' | 'links'>,
+    records: readonly ImportRevertRecord[],
+    caller: Caller,
+  ): Promise<ImportRevertLine[]> {
+    const full = new Map(
+      (
+        await this.store.liveItems(db, run, {
+          ids: [...new Set(records.flatMap((r) => [r.item.id, r.named.id, r.held_by?.id ?? r.item.id]))],
+          full: true,
+        })
+      ).map((i) => [i.id, i]),
+    );
+    const linked = (item: ImportRunItem, entity: string): number | null =>
+      item.entity === entity
+        ? item.entity_id
+        : (links.get(item.id)?.find(([name, id]) => name === entity && id > 0)?.[1] ?? null);
+    const ofCatalog = records.map(({ named }) =>
+      STOCK_ENTITIES.has(named.entity) || isVariant(named) || named.entity === 'products'
+        ? { product: linked(named, 'products'), size: linked(named, PROBE_VARIANT_ENTITY) }
+        : { product: null, size: null },
+    );
+    const ids = (key: 'product' | 'size') => [...new Set(ofCatalog.flatMap((c) => c[key] ?? []))];
+    const names = await this.store.names(db, run, ids('product'), ids('size'));
+    return records.map((record, index) => {
+      const { item, block } = record;
+      const row = full.get(item.id) ?? item;
+      const holder = full.get(record.held_by?.id ?? item.id) ?? row;
+      const named = full.get(record.named.id) ?? record.named;
+      const { product, size: sizeId } = ofCatalog[index];
+      const own = isVariant(named) ? importRevertSizeName(named.after ?? named.before) : null;
+      const size = canRead(record.named.target, caller) ? (own ?? names.sizes.get(sizeId ?? 0) ?? null) : null;
+      const message = block?.rejected
+        ? importRevertRejectedText(block.rejected)
+        : block && holder.revert_reason === block.reason
+          ? importRevertMessageText(holder.revert_message, size)
+          : undefined;
+      return {
+        target: record.target,
+        place: placeOf(item, tables),
+        label: recordLabel(named, row, record.named.target, { product: names.products.get(product ?? 0) ?? null, size }, caller),
+        block,
+        message,
+      };
+    });
+  }
+
+  /** The blocked ones of `decided` in a sheet, read in parts. */
+  private async fileOf(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    decided: ImportRevertDecided,
+    caller: Caller,
+  ): Promise<ImportRevertFile> {
+    const blocked = blockedOf(decided.records);
+    const rows: ImportReportCell[][] = [];
+    for (let from = 0; from < blocked.length; from += BLOCKED_FILE_CHUNK) {
+      const lines = await this.linesOf(db, run, decided, blocked.slice(from, from + BLOCKED_FILE_CHUNK), caller);
+      for (const { target, place, label, block, message } of lines) {
+        rows.push([
+          textCell(IMPORT_REVERT_NODE_LABELS[target]),
+          textCell(place.file_name),
+          textCell(place.sheet),
+          toImportReportCell(place.row),
+          textCell(label),
+          textCell(message ?? importRevertReasonText(block?.reason ?? 'used_downstream', block?.effect_kind)),
+        ]);
+      }
+    }
+    const [buffer, tz] = await Promise.all([
+      buildImportReportWorkbook([
+        {
+          name: 'Bloqueados',
+          headers: BLOCKED_FILE_COLUMNS.map(([title]) => title),
+          widths: BLOCKED_FILE_COLUMNS.map(([, width]) => width),
+          rows,
+        },
+      ]),
+      resolveStoreTimezoneOrDefault(this.tx.base() as unknown as StorePrismaService, run.store_id, (error) =>
+        this.logger.warn(`[ImportRevert] time zone store=${run.store_id}: ${(error as Error)?.message ?? error}`),
+      ),
+    ]);
+    return { buffer, filename: buildReportFilename(`importacion-${run.number}-bloqueados`, { tz }) };
   }
 
   /**
@@ -2177,7 +2639,7 @@ export class ImportRevertService {
   ): Promise<PlannedStart> {
     const data = await this.engine.planData(db, run);
     const plan = this.engine.plan(data, request);
-    assertRevertPermissions(plan.scope, caller);
+    assertRevertPermissions(await this.engine.missingPermissions(db, run, plan.scope, caller.granted));
     if (plan.scope.length === 0) {
       const rest = toCheck > 0
         ? ` La carga se interrumpió y ${toCheck === 1 ? 'quedó 1 fila para revisar' : `quedaron ${toCheck} filas para revisar`} a mano en la tienda.`
@@ -2251,9 +2713,44 @@ export class ImportRevertService {
     const base = this.tx.base();
     const revert = await this.store.loadRevert(base, run, { public_id: revertPublicId });
     if (!revert) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    return this.ended(run, revert, caller);
+  }
+
+  /**
+   * The last undo of the run, whoever started it and from any tab; `null`
+   * without one. Neither the 7 days nor the permission to undo matter: it
+   * only tells what happened.
+   */
+  async latest(publicId: string): Promise<ImportRevertView | null> {
+    assertImportUndoOn();
+    const caller = this.caller();
+    const run = await this.visibleRun(publicId, caller);
+    const revert = await this.store.latestRevert(this.tx.base(), run);
+    return revert ? this.ended(run, revert, caller) : null;
+  }
+
+  /** The view of an undo and, once it ended, how the import is and what it wrote. */
+  private async ended(run: ImportRevertRunRow, revert: ImportRevertRow, caller: Caller): Promise<ImportRevertView> {
+    const view = this.view(run, revert, run.status);
+    if (!revert.finished_at) return view;
+    const base = this.tx.base();
+    const kinds = (Object.keys(DOCUMENT_TARGETS) as ImportRevertDocuments['kind'][]).filter((kind) =>
+      canRead(DOCUMENT_TARGETS[kind], caller),
+    );
+    const left = await this.engine.outcome(base, run);
+    // Who may undo asks for the preview, which already says it: it is not calculated twice.
+    const undoes = caller.granted === 'all' || caller.granted.includes(IMPORT_PERMISSIONS.revert);
+    const { records } = undoes
+      ? left
+      : await this.outcomeNow(run, caller, left).catch((error: unknown) => {
+          // «Continuar» goes first: until then, what the undos left written.
+          if (error instanceof VendixHttpException) return left;
+          throw error;
+        });
     return {
-      ...this.view(run, revert, run.status),
-      ...(revert.finished_at ? { so_far: await this.engine.soFar(base, run) } : {}),
+      ...view,
+      so_far: importRevertRecordRows(records),
+      documents: kinds.length > 0 ? await this.store.documents(base, run, kinds) : [],
     };
   }
 
@@ -2275,7 +2772,7 @@ export class ImportRevertService {
     const scope = this.engine
       .plan(data, normalizeRequest(request))
       .scope.filter((i) => this.engine.handler(i.target)?.requestRevertApprovals);
-    assertRevertPermissions(scope, caller);
+    assertRevertPermissions(await this.engine.missingPermissions(this.tx.base(), run, scope, caller.granted));
     const total: ImportRevertApprovalCounts = { required: 0, approved: 0, rejected: 0, pending: 0 };
     const byTarget = new Map<ImportTargetKey, number[]>();
     for (const item of scope) pushTo(byTarget, item.target, item.id);
@@ -2361,7 +2858,7 @@ export class ImportRevertService {
     const wanted = new Set(items.map((i) => i.id));
     const plan = this.engine.plan(data, { scope: 'items', item_ids: [...wanted] });
     const own = plan.scope.filter((i) => wanted.has(i.id));
-    const missing = importRevertMissingPermissions(own, granted);
+    const missing = await this.engine.missingPermissions(db, run, own, granted);
     if (missing.length > 0) {
       throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, undefined, { targets: missing });
     }
@@ -2584,23 +3081,30 @@ export class ImportRevertService {
   /** Visible, in an undoable status and inside the window (409 otherwise). */
   private async undoableRun(publicId: string, caller: Caller): Promise<ImportRevertRunRow> {
     const run = await this.visibleRun(publicId, caller);
+    const refusal = this.undoRefusal(run);
+    if (refusal) throw refusal;
+    return run;
+  }
+
+  /** Why nothing of the run can be undone now, whoever asks; `null` when it can. */
+  private undoRefusal(run: ImportRevertRunRow): VendixHttpException | null {
     if (!IMPORT_REVERT_SOURCE_STATUSES.includes(run.status)) {
-      throw new VendixHttpException(
+      return new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         run.status === 'reverting' ? 'Ya se está deshaciendo esta importación.' : undefined,
       );
     }
     if (run.save_only) {
-      throw new VendixHttpException(
+      return new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
         'Esta importación se guardó sin cargar nada: no hay nada que deshacer.',
         { reason: 'save_only' },
       );
     }
     if (!importUndoWindowOpen(run.undo_until, new Date(this.clock.now()))) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_UNDO_WINDOW_CLOSED);
+      return new VendixHttpException(ErrorCodes.IMPORT_UNDO_WINDOW_CLOSED);
     }
-    return run;
+    return null;
   }
 
   /** Records without undo, counted by the module of their table. */
@@ -2616,42 +3120,32 @@ export class ImportRevertService {
   }
 
   /**
-   * Requests of the scope as they are NOW: somebody may have approved or
-   * rejected one since they were asked for. Without `revertApprovalState`,
-   * the counts of the last «Solicitar aprobación».
+   * The approvals of the scope for the preview, and the rejected items.
+   * Without `revertApprovalState`, the counts of the last «Solicitar
+   * aprobación».
    */
   private async approvalView(
     db: ImportApplyDb,
     run: ImportRevertRunRow,
     scope: readonly ImportRevertItem[],
     required: number,
-  ): Promise<NonNullable<ImportRevertPreview['approval']>> {
-    const total = { requested: 0, approved: 0, rejected: 0, pending: 0, unrequested: 0 };
-    const byTarget = new Map<ImportTargetKey, number[]>();
-    for (const item of scope) {
-      if (this.engine.handler(item.target)?.revertApprovalState) pushTo(byTarget, item.target, item.id);
+  ): Promise<{ approval: NonNullable<ImportRevertPreview['approval']>; rejected: Map<number, ImportRevertRejected> }> {
+    const { counts, rejected } = await this.engine.approvals(db, run, scope);
+    if (counts) {
+      const rejections = groupRejections(rejected.values());
+      return { approval: { required, ...counts, ...(rejections.length > 0 ? { rejections } : {}) }, rejected };
     }
-    for (const [target, ids] of byTarget) {
-      const items = await this.store.liveItems(db, run, { ids, full: true });
-      const counts = await this.engine.handler(target)?.revertApprovalState?.(items, db);
-      if (!counts) continue;
-      const requested = counts.approved + counts.rejected + counts.pending;
-      total.requested += requested;
-      // `counts.required` also has the approved ones: what is left was never asked for.
-      total.unrequested += Math.max(0, counts.required - requested);
-      total.approved += counts.approved;
-      total.rejected += counts.rejected;
-      total.pending += counts.pending;
-    }
-    if (byTarget.size > 0) return { required, ...total };
     const saved = run.error_detail?.revert_approval as Partial<ImportRevertApprovalCounts> | undefined;
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
     return {
-      required,
-      requested: num(saved?.required),
-      approved: num(saved?.approved),
-      rejected: num(saved?.rejected),
-      pending: num(saved?.pending),
+      approval: {
+        required,
+        requested: num(saved?.required),
+        approved: num(saved?.approved),
+        rejected: num(saved?.rejected),
+        pending: num(saved?.pending),
+      },
+      rejected,
     };
   }
 
@@ -2670,6 +3164,40 @@ export class ImportRevertService {
       ...(revert.scope_detail.replaced_by ? { replaced_by: revert.scope_detail.replaced_by } : {}),
     };
   }
+}
+
+/** One record of the list of what stays. */
+interface ImportRevertLine {
+  target: ImportRevertNode;
+  place: ReturnType<typeof placeOf>;
+  label: string;
+  block: ImportRevertRecord['block'];
+  message: string | undefined;
+}
+
+/** The ones that stay for good, what the load created on the way at the end. */
+const blockedOf = (records: readonly ImportRevertRecord[]): ImportRevertRecord[] =>
+  records
+    .filter((r) => r.state === 'blocked')
+    .sort((a, b) => Number(isLookupNode(a.target)) - Number(isLookupNode(b.target)) || a.item.id - b.item.id);
+
+const placeOf = (item: Pick<ImportRunItem, 'table_id' | 'row_ref'>, tables: ReadonlyMap<string, ImportRevertTableInfo>) => {
+  const table = tables.get(String(item.table_id));
+  return { file_name: table?.file_name ?? '', sheet: table?.locator ?? null, row: rowNumberOfRef(item.row_ref) };
+};
+
+const countRejected = ({ rejections }: NonNullable<ImportRevertPreview['approval']>): number =>
+  (rejections ?? []).reduce((sum, { count }) => sum + count, 0);
+
+function groupRejections(rejected: Iterable<ImportRevertRejected>): ImportRevertRejection[] {
+  const groups = new Map<string, ImportRevertRejection>();
+  for (const { by, reason } of rejected) {
+    const key = JSON.stringify([by, reason]);
+    const group = groups.get(key) ?? { by, reason, count: 0 };
+    group.count += 1;
+    groups.set(key, group);
+  }
+  return [...groups.values()].sort((a, b) => b.count - a.count);
 }
 
 interface PlannedStart {
@@ -2692,11 +3220,7 @@ function unavailableOf(data: ImportRevertPlanData, request: ImportRevertRequest)
 }
 
 /** 403 with the modules of the scope the person may not undo. */
-function assertRevertPermissions(
-  scope: readonly Pick<ImportRevertItem, 'node' | 'action'>[],
-  caller: Pick<Caller, 'granted'>,
-): void {
-  const missing = importRevertMissingPermissions(scope, caller.granted);
+function assertRevertPermissions(missing: readonly ImportTargetKey[]): void {
   if (missing.length === 0) return;
   throw new VendixHttpException(
     ErrorCodes.AUTH_PERM_001,
@@ -2734,6 +3258,9 @@ export function normalizeRequest(request: ImportRevertRequest): ImportRevertRequ
   };
 }
 
+const canRead = (target: ImportTargetKey | undefined, { granted }: Pick<Caller, 'granted'>): boolean =>
+  importCanReadTarget(target, granted === 'all' ? [] : granted, granted === 'all');
+
 const LABEL_FIELDS = ['name', 'sku', 'code', 'account_code', 'document_number', 'number', 'email', 'title'];
 
 /**
@@ -2743,11 +3270,10 @@ const LABEL_FIELDS = ['name', 'sku', 'code', 'account_code', 'document_number', 
 function itemLabel(
   item: ImportRunItem | undefined,
   target: ImportTargetKey | undefined,
-  { granted }: Pick<Caller, 'granted'>,
+  caller: Pick<Caller, 'granted'>,
 ): string {
   if (!item) return '';
-  const readable = importCanReadTarget(target, granted === 'all' ? [] : granted, granted === 'all');
-  const source = readable ? (item.after ?? item.before ?? null) : null;
+  const source = canRead(target, caller) ? (item.after ?? item.before ?? null) : null;
   for (const field of LABEL_FIELDS) {
     const value = source?.[field];
     if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120);
@@ -2758,16 +3284,24 @@ function itemLabel(
 }
 
 /**
- * Name of a record: its own, or what the row of the file says of an adjustment
- * over a product the import did not load (its item keeps no name).
+ * Name of a record. A size goes with its product («Camiseta · XL») and an
+ * adjustment has the name of what it moved; without one in the catalog, what
+ * its row of the file says.
  */
 function recordLabel(
   named: ImportRunItem,
   row: ImportRunItem,
   target: ImportTargetKey,
+  catalog: { product: string | null; size: string | null },
   caller: Pick<Caller, 'granted'>,
 ): string {
-  if (!STOCK_ENTITIES.has(named.entity)) return itemLabel(named, target, caller);
+  const stock = STOCK_ENTITIES.has(named.entity);
+  if (canRead(target, caller)) {
+    const inCatalog = [catalog.product, catalog.size].filter(Boolean).join(' · ');
+    if ((stock ? catalog.product : isVariant(named)) && inCatalog) return inCatalog;
+    if (named.entity === 'products' && !named.after && !named.before && catalog.product) return catalog.product;
+  }
+  if (!stock) return itemLabel(named, target, caller);
   const cells = Array.isArray(row.normalized_row) ? asRecord(asRecord(row.normalized_row[0])?.data) : null;
   return itemLabel({ ...named, after: named.after ?? cells }, target, caller);
 }
@@ -2826,6 +3360,13 @@ export class BullImportRevertQueue extends ImportRevertQueuePort {
 }
 
 const storeScope = (storeId: number): ImportTenantScope => ({ store_id: storeId });
+
+/** Documents of an undo that are linked one by one. */
+const DOCUMENTS_SHOWN = 5;
+
+/** Narrows `stores` (alias `s`) of the organization to the store of the run; an organization run (u3-19) reads them all. */
+const ownStore = (run: Pick<ImportRevertRunRow, 'store_id' | 'org_scope'>): Prisma.Sql =>
+  run.org_scope ? Prisma.empty : Prisma.sql`AND s."id" = ${run.store_id}`;
 
 const RUN_SELECT = {
   id: true,
@@ -3061,18 +3602,18 @@ export class PrismaImportRevertStore extends ImportRevertStore {
     run: ImportRevertRunRow,
     options: { ids?: readonly number[]; full?: boolean } = {},
   ): Promise<ImportRunItem[]> {
-    return this.items(db, run, options, true);
+    return this.items(db, run, options, 'live');
   }
 
-  async allItems(db: ImportApplyDb, run: ImportRevertRunRow): Promise<ImportRunItem[]> {
-    return this.items(db, run, { full: false }, false);
+  async allItems(db: ImportApplyDb, run: ImportRevertRunRow, options: { settled?: boolean } = {}): Promise<ImportRunItem[]> {
+    return this.items(db, run, { full: false }, options.settled ? 'settled' : 'all');
   }
 
   private async items(
     db: ImportApplyDb,
     run: ImportRevertRunRow,
     options: { ids?: readonly number[]; full?: boolean },
-    live: boolean,
+    which: 'live' | 'settled' | 'all',
   ): Promise<ImportRunItem[]> {
     if (options.ids && options.ids.length === 0) return [];
     const heavy = options.full === false
@@ -3087,7 +3628,9 @@ export class PrismaImportRevertStore extends ImportRevertStore {
           i."revert_id", i."reverted_at"
         FROM "import_run_items" i
         WHERE i."run_id" = ${run.id} AND ${tenantSql(storeScope(run.store_id), 'i')}
-          ${live ? Prisma.sql`AND i."revert_status" IN ('pending', 'blocked', 'failed')` : Prisma.empty}
+          AND i."entity" <> ${INITIAL_STOCK_REGISTER}
+          ${which === 'live' ? Prisma.sql`AND i."revert_status" IN ('pending', 'blocked', 'failed')` : Prisma.empty}
+          ${which === 'settled' ? Prisma.sql`AND i."revert_status" NOT IN ('pending', 'blocked', 'failed')` : Prisma.empty}
           ${options.ids ? Prisma.sql`AND i."id" = ANY(${[...options.ids]}::bigint[])` : Prisma.empty}
         ORDER BY i."id"`,
     );
@@ -3262,6 +3805,111 @@ export class PrismaImportRevertStore extends ImportRevertStore {
       select: REVERT_SELECT,
     });
     return row ? toRevert(row as unknown as Record<string, unknown>) : null;
+  }
+
+  async names(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    productIds: readonly number[],
+    sizeIds: readonly number[],
+  ): Promise<ImportRevertNames> {
+    const mine = tenantSql({ organization_id: run.organization_id }, 's');
+    const products =
+      productIds.length === 0
+        ? []
+        : await importScopedQueryRaw<{ id: unknown; name: string }[]>(
+            db,
+            importScopedSql`
+              SELECT p."id", p."name" FROM "products" p JOIN "stores" s ON s."id" = p."store_id"
+              WHERE ${mine} ${ownStore(run)} AND p."id" = ANY(${[...productIds]}::int[])`,
+          );
+    const sizes =
+      sizeIds.length === 0
+        ? []
+        : await importScopedQueryRaw<{ id: unknown; name: string | null; sku: string | null; attributes: unknown }[]>(
+            db,
+            importScopedSql`
+              SELECT v."id", v."name", v."sku", v."attributes" FROM "product_variants" v
+              JOIN "products" p ON p."id" = v."product_id" JOIN "stores" s ON s."id" = p."store_id"
+              WHERE ${mine} ${ownStore(run)} AND v."id" = ANY(${[...sizeIds]}::int[])`,
+          );
+    return {
+      products: new Map(products.map((p) => [Number(p.id), p.name])),
+      sizes: new Map(
+        sizes.flatMap((v): [number, string][] => {
+          const name = importRevertSizeName({ ...v });
+          return name ? [[Number(v.id), name]] : [];
+        }),
+      ),
+    };
+  }
+
+  async rejections(db: ImportApplyDb, run: ImportRevertRunRow, gateIds: readonly number[]): Promise<Map<number, ImportRevertRejected>> {
+    if (gateIds.length === 0) return new Map();
+    // The request keeps the comment; who wrote it is in the last move a person made of it.
+    // When that move was a yes, what closed it was an automatic step: nobody is named.
+    const rows = await importScopedQueryRaw<
+      { id: unknown; reason: string | null; first_name: string | null; last_name: string | null; username: string | null }[]
+    >(
+      db,
+      importScopedSql`
+        SELECT g."id", COALESCE(NULLIF(btrim(g."reason"), ''), NULLIF(btrim(e."comment"), '')) AS reason,
+          u."first_name", u."last_name", u."username"
+        FROM "workflow_approval_gates" g
+        JOIN "stores" s ON s."id" = g."store_id"
+        LEFT JOIN LATERAL (
+          SELECT ev."actor_id", COALESCE(ev."payload" ->> 'comment', ev."payload" ->> 'reason') AS comment,
+            ev."payload" ->> 'outcome' AS outcome
+          FROM "workflow_instance_events" ev
+          WHERE ev."instance_id" = g."instance_id" AND ev."store_id" = g."store_id"
+            AND ev."actor_type" = 'user' AND ev."type" IN ('task_completed', 'forced')
+          ORDER BY ev."seq" DESC LIMIT 1
+        ) e ON e."outcome" IS NULL OR e."outcome" NOT IN ('approve', 'submit')
+        LEFT JOIN "users" u ON u."id" = e."actor_id"
+        WHERE ${tenantSql({ organization_id: run.organization_id }, 's')} ${ownStore(run)} AND g."status" = 'rejected' AND g."id" = ANY(${[...gateIds]}::int[])`,
+    );
+    return new Map(
+      rows.map((r) => [
+        Number(r.id),
+        { by: [r.first_name, r.last_name].map((n) => n?.trim()).filter(Boolean).join(' ') || r.username || null, reason: r.reason },
+      ]),
+    );
+  }
+
+  async documents(
+    db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    kinds: readonly ImportRevertDocuments['kind'][],
+  ): Promise<ImportRevertDocuments[]> {
+    const scope = storeScope(run.store_id);
+    const queries: Record<ImportRevertDocuments['kind'], () => ReturnType<typeof importScopedSql>> = {
+      // Its screen only opens the ones of a location of this store.
+      adjustment: () => importScopedSql`
+        SELECT a."id", NULL::text AS number, count(*) OVER()::int AS total FROM "inventory_adjustments" a
+        JOIN "inventory_locations" l ON l."id" = a."location_id" AND l."store_id" = ${run.store_id}
+        WHERE a."organization_id" = ${run.organization_id} AND a."id" IN (
+          SELECT f."compensated_by_ref_id" FROM "import_run_effects" f
+          WHERE f."run_id" = ${run.id} AND ${tenantSql(scope, 'f')} AND f."kind" = 'inventory_adjustment')
+        ORDER BY a."id" DESC LIMIT ${DOCUMENTS_SHOWN}`,
+      // An entry of the file keeps its reversal in the item; the one of a stock adjustment, in its effect.
+      entry: () => importScopedSql`
+        SELECT e."id", e."entry_number" AS number, count(*) OVER()::int AS total FROM "accounting_entries" e
+        WHERE e."organization_id" = ${run.organization_id} AND e."store_id" = ${run.store_id} AND e."id" IN (
+          SELECT f."compensated_by_ref_id" FROM "import_run_effects" f
+          WHERE f."run_id" = ${run.id} AND ${tenantSql(scope, 'f')} AND f."kind" = 'accounting_entry'
+          UNION
+          SELECT CASE WHEN i."revert_ref" ->> 'ref_table' = 'accounting_entries'
+            THEN (i."revert_ref" ->> 'ref_id')::int END FROM "import_run_items" i
+          WHERE i."run_id" = ${run.id} AND ${tenantSql(scope, 'i')} AND i."revert_status" = 'reverted')
+        ORDER BY e."id" DESC LIMIT ${DOCUMENTS_SHOWN}`,
+    };
+    const out: ImportRevertDocuments[] = [];
+    for (const kind of kinds) {
+      const rows = await importScopedQueryRaw<{ id: unknown; number: string | null; total: number }[]>(db, queries[kind]());
+      if (rows.length === 0) continue;
+      out.push({ kind, total: Number(rows[0].total), first: rows.map((r) => ({ id: Number(r.id), number: r.number })) });
+    }
+    return out;
   }
 
   async handOver(db: ImportApplyDb, run: ImportRevertRunRow, fromJobId: string | null, toJobId: string, now: Date): Promise<boolean> {

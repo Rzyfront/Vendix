@@ -249,12 +249,12 @@ loadSessions(): void {
   }
 
   onRowClick(session: ConsolidationSession): void {
-    this.router.navigate(['/store/accounting/consolidation', session.id]);
+    this.router.navigate(['/admin/accounting/consolidation', session.id]);
   }
 
   onSessionCreated(session: ConsolidationSession): void {
     this.isCreateModalOpen.set(false);
-    this.router.navigate(['/store/accounting/consolidation', session.id]);
+    this.router.navigate(['/admin/accounting/consolidation', session.id]);
   }
 
   getStatusLabel(status: string): string {

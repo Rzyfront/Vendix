@@ -55,6 +55,8 @@ describe('ImportsShell (u5-01, §14.2)', () => {
   afterEach(() => {
     // La lista del Historial se prueba en su propio spec.
     http.match((req) => req.url.endsWith('/store/imports/history'));
+    // El resultado del último deshacer se prueba en apply-step.component.spec.ts.
+    http.match((req) => req.url.endsWith('/reverts/latest'));
     http.verify({ ignoreCancelled: true });
   });
 
@@ -62,7 +64,9 @@ describe('ImportsShell (u5-01, §14.2)', () => {
   const header = (): HTMLElement => harness.fixture.nativeElement.querySelector('app-sticky-header');
   const activeTab = (): string | null =>
     header().querySelector('[aria-selected="true"]')?.getAttribute('data-tab-id') ?? null;
-  const backButton = (): HTMLElement => header().querySelector('app-button[ariaLabel="Volver"], app-button')!;
+  // QUI-1374: the real button inside `app-button`, the one that emits `clicked`.
+  const backButton = (): HTMLElement =>
+    header().querySelector('app-button[ariaLabel="Volver"] button, app-button button')!;
 
   const openRun = async (view: ImportRunView, query = ''): Promise<void> => {
     await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}${query}`);

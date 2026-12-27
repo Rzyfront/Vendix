@@ -222,6 +222,10 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
 
   const handlerOf = (key: ImportTargetKey) => registry.require(key) as unknown as ImportApplyHandler;
 
+  /** What the person who loads may do now. */
+  let granted: readonly string[] | 'all' = 'all';
+  afterEach(() => void (granted = 'all'));
+
   const execute = (store: SpecStore, job: ImportApplyJobData, tx = new PrismaImportApplyTransactions(prisma), repo = new ImportApplyRepository()) =>
     inStore(store, () =>
       new ImportApplyRunner(
@@ -229,7 +233,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         new ImportApplyLockService(new FakeRedis() as any),
         registry,
         tx,
-        new FixedPermissions('all'),
+        new FixedPermissions(granted),
         new ManualSignals(),
         new SystemImportApplyClock(),
       ).execute(job, JOB),
@@ -1130,6 +1134,12 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       const parts = [await runOf(job), await rowsOf(job), await itemsOf(job), await markOf(job), await outcomesOf(job)];
       return JSON.stringify(parts, (_key, value) => (typeof value === 'bigint' ? String(value) : value));
     };
+    /** The same with one close that failed: only its count is new (the alert of the third one, u6-23). */
+    const oneFailure = (before: string): string => {
+      const [run, ...rest] = JSON.parse(before);
+      expect(run.context).toBeNull();
+      return JSON.stringify([{ ...run, context: { auto_close_failures: { job: run.apply_job_id, count: 1 } } }, ...rest]);
+    };
     const CLOSED = { status: 'completed', close_reason: 'auto_closed' };
 
     it('the count ends equal to the catalogue, and nothing is written in the store', async () => {
@@ -1199,7 +1209,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       });
 
       expect(failuresOf(await sweep(), job)).toEqual([`close run=${job.public_id}: sin conexión`]);
-      expect(await kept(job)).toBe(before);
+      expect(await kept(job)).toBe(oneFailure(before));
       expect((await runOf(job)).status).toBe('partial');
       expect(await rowsOf(job)).toHaveLength(3);
       expect(await runOf(next)).toMatchObject({ ...CLOSED, counters: { created: 2 } });
@@ -1243,7 +1253,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
 
       expect(failuresOf(await sweep(), job)).toEqual([`close run=${job.public_id}: sin conexión`]);
       expect(spy).toHaveBeenCalled();
-      expect(await kept(job)).toBe(before);
+      expect(await kept(job)).toBe(oneFailure(before));
       expect((await runOf(job)).status).toBe('partial');
       expect(await rowsOf(job)).toHaveLength(4);
 
@@ -1372,6 +1382,15 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         expect((await outcomesOf(job)).map(([, ...rest]) => rest)).toEqual([['updated', null], ['error', 'IMPORT_ROW_INTERRUPTED'], ['pending', null]]);
       });
 
+      it('a supplier somebody turned off after the cut is not adopted: with no item, the undo cannot turn it on again (u3-22)', async () => {
+        const { job, old } = await cutUpdate(a, 2, 2);
+        await db().suppliers.update({ where: { id: old[1].id }, data: { state: 'inactive' } });
+        expect(await inStore(a, () => control().closePartial({ id: job.run_id, store_id: a.store_id }, 'auto_closed', at(8)))).toBe(true);
+        expect((await itemsOf(job)).map((i) => i.entity_id)).toEqual([old[0].id]);
+        expect((await outcomesOf(job)).map(([, ...rest]) => rest)).toEqual([['updated', null], ['error', 'IMPORT_ROW_INTERRUPTED']]);
+        expect((await suppliersOf(old)).map((s) => s.state)).toEqual(['active', 'inactive']);
+      });
+
       it('within its deadline «Continuar» goes on as always: every supplier changes and `before` is the one of the first attempt', async () => {
         const { job, old, rows, secrets } = await cutUpdate(a, 3, 2);
         // Eight days after it was created it loses its headers; it can still be continued.
@@ -1383,6 +1402,24 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
         expect((await itemsOf(job)).map((i) => [i.entity_id, i.action, i.before.phone])).toEqual(old.map((s) => [s.id, 'updated', s.phone]));
         expect((await runOf(job)).counters).toMatchObject({ created: 0, updated: 3, errors: 0 });
         expect(await markOf(job)).toEqual([null]);
+      });
+
+      it('«Continuar» without the permission any more: the rows the page may have changed ask for a review, and the undo counts them (u6-29)', async () => {
+        const { job, old, rows } = await cutUpdate(a, 3, 2);
+        granted = ['store:imports:use'];
+        await goOn(a, job);
+        expect((await runOf(job)).counters).toMatchObject({ created: 0, updated: 0, errors: 3 });
+        const { page_mark } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id } });
+        const marked = new Set<number>(page_mark.updates);
+        expect(marked.size).toBeGreaterThanOrEqual(2);
+        for (const row of await rowsOf(job)) {
+          const { code } = row.errors.at(-1);
+          expect([row.row_number, code]).toEqual([row.row_number, marked.has(Number(row.id)) ? 'IMPORT_ROW_INTERRUPTED' : 'SYS_FORBIDDEN_001']);
+        }
+        const toCheck = await new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry).toCheck(db(), a.store_id, job.run_id);
+        expect(toCheck).toBe(marked.size);
+        // The two the page changed stay changed: that is what the row asks to check.
+        expect((await suppliersOf(old)).map((s, i) => s.email === rows[i].email)).toEqual([true, true, false]);
       });
 
       it('products: the ones the page changed come out as updated, and the variant it added as created', async () => {

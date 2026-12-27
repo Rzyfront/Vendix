@@ -5,6 +5,8 @@ import {
 } from '../interfaces/tool.interface';
 import type { WriteBatchService } from '../../../domains/store/vex/services/write-batch.service';
 import type { WriteBatchStepInput } from '../../../domains/store/vex/services/write-batch.types';
+import { VEX_CHAT_MAX_STOCK_STEPS } from '../../../domains/store/imports/vex/import-vex-rules';
+import { failToImporter, importVexEnabled, newImportHandoff } from './import.tools';
 
 export const PROPOSE_WRITE_BATCH = 'propose_write_batch';
 
@@ -14,6 +16,10 @@ export const PROPOSE_WRITE_BATCH = 'propose_write_batch';
  * parts a single call can open, so a runaway model cannot flood the thread.
  */
 export const WRITE_BATCH_MAX_STEPS_PER_CALL = 100;
+
+/** Providers may namespace the name of a tool (`default_api.adjust_stock`). */
+const isStockStep = (tool: unknown): boolean =>
+  String(tool ?? '').split('.').pop()?.trim() === 'adjust_stock';
 
 export interface WriteBatchToolDeps {
   batches: WriteBatchService;
@@ -60,7 +66,7 @@ export function createWriteBatchTools({
         ],
       },
       description:
-        'Propone VARIOS cambios reversibles para que la persona los apruebe con UN solo clic en una tarjeta. Úsala cuando la persona pide dos o más cambios (subir precios de varios productos, etiquetar clientes, actualizar varios datos). Cada paso es una herramienta de escritura con sus argumentos exactos. No uses esta herramienta para acciones irreversibles (anular, eliminar, enviar campañas, emitir a la DIAN) ni para cambios fiscales o contables que Vex no puede deshacer (nómina, obligaciones, declaraciones, validar facturas): esas van solas con su propia confirmación. Máximo 25 pasos por tarjeta (si son más, se parten en varias) y 500 registros por lote. Si un paso no está permitido para el rol o no es válido, NO se crea ningún lote: repite la explicación a la persona tal cual. Nunca digas que algo se aplicó: se aplica solo cuando la persona aprueba la tarjeta.',
+        'Propone VARIOS cambios reversibles para que la persona los apruebe con UN solo clic en una tarjeta; cada paso es una herramienta de escritura con sus argumentos exactos. Úsala para «sube el precio de todas las bebidas» o «etiqueta a estos cinco clientes». No la uses para un solo cambio (usa su herramienta), ni para acciones irreversibles (anular, eliminar, enviar campañas, emitir a la DIAN) o cambios fiscales y contables que no se pueden deshacer (nómina, obligaciones, declaraciones, validar facturas), que van solas con su propia confirmación. Requiere una conversación de Vex tuya en la tienda y permiso para cada paso. Máximo 25 pasos por tarjeta (si son más se parten), 100 por llamada y 500 registros por lote. Si un paso no está permitido o no es válido, NO se crea ningún lote: repite la explicación tal cual. Devuelve las tarjetas propuestas; nunca digas que algo se aplicó, solo ocurre al aprobarlas. Ejemplo: un paso {"tool":"update_product_price","arguments":{"product_id":12,"percent_change":5}} por cada bebida.',
       parameters: {
         type: 'object',
         properties: {
@@ -101,7 +107,7 @@ export function createWriteBatchTools({
         },
         required: ['goal', 'steps'],
       },
-      handler: async (args) => {
+      handler: async (args, context) => {
         // The agent turn always sets this to its own conversation
         // (`withTurnConversation`); the service refuses `no_conversation`
         // when it is missing or not this user's.
@@ -119,6 +125,19 @@ export function createWriteBatchTools({
               PROPOSE_WRITE_BATCH,
               `Son ${steps.length} cambios y el máximo por llamada es ${WRITE_BATCH_MAX_STEPS_PER_CALL}. No propuse el lote.`,
               `Propón lotes de ${WRITE_BATCH_MAX_STEPS_PER_CALL} cambios (el máximo por llamada), nunca cambios sueltos.`,
+            ),
+          );
+        }
+        // D13: many stock changes at once are a load, and stock loads are
+        // confirmed in the Importer. Decided here, whatever the model reads.
+        const stockSteps = steps.filter((step) => isStockStep(step?.tool)).length;
+        if (importVexEnabled() && stockSteps > VEX_CHAT_MAX_STOCK_STEPS) {
+          return failToImporter(
+            newImportHandoff(
+              'stock',
+              `Son ${stockSteps} ajustes de inventario y en el chat se aprueban hasta ${VEX_CHAT_MAX_STOCK_STEPS} a la vez`,
+              'inventory_adjustments',
+              context,
             ),
           );
         }

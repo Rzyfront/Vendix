@@ -121,6 +121,8 @@ function mockTx(opts: MockOpts = {}) {
     },
     accounting_entry_lines: { createMany: jest.fn(async () => ({ count: 2 })) },
     bank_reconciliation_matches: { findFirst: jest.fn(async () => opts.match ?? null) },
+    // develop (QUI-1330): voidEntryWithReversal also reads approved adjustments.
+    bank_reconciliation_adjustments: { findFirst: jest.fn(async () => null) },
     tax_declaration_drafts: { findFirst: jest.fn(async () => opts.declaration ?? null) },
     fiscal_periods: {
       findFirst: jest.fn(async () =>
@@ -228,7 +230,7 @@ describe('ImportEntryReversalAdapter', () => {
       if (query.sql.includes('FOR UPDATE')) {
         entry.status = 'voided';
         tx.accounting_entries.findFirst.mockImplementation(async ({ where }: any) =>
-          where.reversal_of_entry_id !== undefined ? { id: 88 } : entry,
+          where.reversal_of_entry_id !== undefined ? { id: 88, status: 'posted' } : entry,
         );
       }
       return 1;
@@ -491,7 +493,7 @@ describe('ImportEntryReversalAdapter', () => {
   });
 
   it('already reverted (voided with its reversal): reverted / already_reverted, no new reversal', async () => {
-    const tx = mockTx({ entry: baseEntry({ status: 'voided' }), reversal: { id: 71 } });
+    const tx = mockTx({ entry: baseEntry({ status: 'voided' }), reversal: { id: 71, status: 'posted' } });
     const result = await adapter.revert(input, ctxOf(tx));
 
     expect(result).toEqual({
@@ -501,10 +503,83 @@ describe('ImportEntryReversalAdapter', () => {
     });
     expect(tx.accounting_entries.findFirst).toHaveBeenCalledWith({
       where: { organization_id: ORG, reversal_of_entry_id: 70, source_type: 'reversal' },
-      select: { id: true },
+      select: { id: true, status: true },
       orderBy: { id: 'asc' },
     });
     expect(tx.$executeRaw).not.toHaveBeenCalled();
+    expectNoWrites(tx);
+  });
+
+  /** Ledger with a chain of reversals; the writes of the adapter land in it. */
+  function chainTx(statuses: string[], period: Record<string, unknown> = {}) {
+    const rows: any[] = statuses.map((status, i) =>
+      baseEntry({
+        id: 70 + i,
+        status,
+        entry_number: `AE-2027-0000${10 + i}`,
+        reversal_of_entry_id: i === 0 ? null : 69 + i,
+        fiscal_period: { ...baseEntry().fiscal_period, ...period },
+      }),
+    );
+    const tx = mockTx();
+    tx.accounting_entries.findFirst.mockImplementation(async ({ where }: any) => {
+      if (where.entry_number?.startsWith) return null;
+      if (where.reversal_of_entry_id !== undefined)
+        return rows.find((r) => r.reversal_of_entry_id === where.reversal_of_entry_id) ?? null;
+      return rows.find((r) => r.id === where.id && r.organization_id === where.organization_id) ?? null;
+    });
+    tx.accounting_entries.update.mockImplementation(async ({ where, data }: any) =>
+      Object.assign(rows.find((r) => r.id === where.id), data),
+    );
+    tx.accounting_entries.create.mockImplementation(async ({ data }: any) => {
+      const row = { ...baseEntry(), ...data, id: 70 + rows.length };
+      rows.push(row);
+      return row;
+    });
+    return { tx, rows };
+  }
+
+  it('§6.5.1 1.5: undo, restore and undo again always write over the live end of the chain, never the original', async () => {
+    const { tx, rows } = chainTx(['posted']);
+    const steps = [
+      await adapter.revert(input, ctxOf(tx)),
+      await adapter.revert(input, ctxOf(tx)), // idempotent
+      await adapter.restore(input, ctxOf(tx)),
+      await adapter.restore(input, ctxOf(tx)), // idempotent
+      await adapter.revert(input, ctxOf(tx)),
+    ];
+    expect(steps.map((s: any) => [s.status, s.reason ?? null, s.compensation.ref_id])).toEqual([
+      ['reverted', null, 71],
+      ['reverted', 'already_reverted', 71],
+      ['reverted', null, 72],
+      ['reverted', 'already_reverted', 72],
+      ['reverted', null, 73],
+    ]);
+    expect(rows.map((r) => [r.id, r.status, r.reversal_of_entry_id])).toEqual([
+      [70, 'voided', null],
+      [71, 'voided', 70],
+      [72, 'voided', 71],
+      [73, 'posted', 72],
+    ]);
+  });
+
+  it('check follows the same chain: a restored entry is revertible, a reverted one is not', async () => {
+    expect((await adapter.check(input, { tx: chainTx(['voided', 'voided', 'posted']).tx })).kind).toBe('revertible');
+    expect(await adapter.check(input, { tx: chainTx(['voided', 'posted']).tx })).toEqual({
+      kind: 'already_reverted',
+      reversal_entry_id: 71,
+    });
+    expect((await adapter.checkRestore(input, { tx: chainTx(['voided', 'posted']).tx })).kind).toBe('revertible');
+    expect((await adapter.checkRestore(input, { tx: chainTx(['posted']).tx })).kind).toBe('already_reverted');
+  });
+
+  it('open_period_only: a closed month of the current year blocks instead of dating the reversal today', async () => {
+    const { tx } = chainTx(['posted'], { status: 'closed' });
+    expect((await adapter.check(input, { tx })).kind).toBe('revertible');
+    expect(await adapter.check({ ...input, open_period_only: true }, { tx })).toEqual(
+      expect.objectContaining({ kind: 'blocked', reason: 'period_closed' }),
+    );
+    expect((await adapter.revert({ ...input, open_period_only: true }, ctxOf(tx))).status).toBe('blocked');
     expectNoWrites(tx);
   });
 
@@ -702,6 +777,8 @@ describe('resolveVoidPlacement with db = tx and without db', () => {
         create: jest.fn().mockResolvedValue({ id: 71, entry_number: 'AE-2027-000001' }),
       },
       accounting_entry_lines: { createMany: jest.fn() },
+      bank_reconciliation_matches: { findFirst: jest.fn().mockResolvedValue(null) },
+      bank_reconciliation_adjustments: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
       ...reader(),
@@ -895,6 +972,7 @@ class FakeDb {
         },
       },
       bank_reconciliation_matches: { findFirst: async () => null },
+      bank_reconciliation_adjustments: { findFirst: async () => null },
       tax_declaration_drafts: { findFirst: async () => null },
       fiscal_periods: { findFirst: async () => null },
       async $executeRaw(query: { sql: string; values: unknown[] }) {
@@ -1071,6 +1149,15 @@ describe('ImportEntryReversalAdapter · numbering under concurrency (Serializabl
 });
 
 describe('withEntryReversalRetry', () => {
+  it('a row lock that loses to another writer (raw query: P2010 with 40001) runs again too; any other raw error does not', async () => {
+    const raw = (message: string) => Object.assign(new Error(`Raw query failed. ${message}`), { code: 'P2010' });
+    const lost = jest.fn().mockRejectedValueOnce(raw('Code: `40001`. Message: `could not serialize access due to concurrent update`')).mockResolvedValue('ok');
+    await expect(withEntryReversalRetry(lost)).resolves.toBe('ok');
+    const broken = jest.fn().mockRejectedValue(raw('Code: `42703`. Message: `column does not exist`'));
+    await expect(withEntryReversalRetry(broken)).rejects.toThrow('42703');
+    expect([lost.mock.calls.length, broken.mock.calls.length]).toEqual([2, 1]);
+  });
+
   it('retries once by default on P2002 or P2034 and propagates a second failure or any other error', async () => {
     const p2034 = Object.assign(new Error('serialization'), { code: P2034 });
     const once = jest.fn().mockRejectedValueOnce(p2034).mockResolvedValueOnce('ok');

@@ -6,12 +6,16 @@ import {
 import { EcommercePrismaService } from '../../../prisma/services/ecommerce-prisma.service';
 import { AddToWishlistDto } from './dto/wishlist.dto';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { S3Service } from '@common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { applyServicePriceFactor } from '@common/utils/service-rules.util';
 
 @Injectable()
 export class WishlistService {
-  constructor(private readonly prisma: EcommercePrismaService) {}
+  constructor(
+    private readonly prisma: EcommercePrismaService,
+    private readonly s3Service: S3Service,
+  ) {}
 
   async getWishlist() {
     // store_id y user_id se aplican automáticamente por EcommercePrismaService
@@ -178,11 +182,11 @@ export class WishlistService {
     return (row?.settings as any)?.inventory?.allow_negative_stock === true;
   }
 
-  private mapWishlistToResponse(wishlist: any, hideStock = false) {
+  private async mapWishlistToResponse(wishlist: any, hideStock = false) {
     // QUI-1090 r4 (P2-A): un servicio por hora vale tarifa × horas, igual que
     // en la ficha y en el cobro. Sin campos de servicio el factor es 1 y el
     // precio queda exactamente igual (regla F).
-    const items = wishlist.wishlist_items.map((item: any) => ({
+    const items = await Promise.all(wishlist.wishlist_items.map(async (item: any) => ({
       id: item.id,
       product_id: item.product_id,
       product_variant_id: item.product_variant_id,
@@ -199,7 +203,11 @@ export class WishlistService {
         ),
         sku: item.product.sku,
         stock_quantity: hideStock ? null : item.product.stock_quantity,
-        image_url: item.product.product_images?.[0]?.image_url || null,
+        // Se guarda la ruta de S3: sin firmar, la foto no carga.
+        image_url:
+          (await this.s3Service.signUrl(
+            item.product.product_images?.[0]?.image_url,
+          )) ?? null,
       },
       variant: item.product_variant
         ? {
@@ -217,7 +225,7 @@ export class WishlistService {
             attributes: item.product_variant.attributes,
           }
         : null,
-    }));
+    })));
 
     return {
       id: wishlist.id,

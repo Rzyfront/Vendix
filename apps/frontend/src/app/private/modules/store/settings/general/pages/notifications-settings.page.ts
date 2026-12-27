@@ -3,7 +3,6 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { ActivatedRoute } from '@angular/router';
 import { map } from 'rxjs';
 
-import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import {
   ScrollableTab,
   ScrollableTabsComponent,
@@ -31,7 +30,6 @@ const TABS: ScrollableTab[] = [
   changeDetection: ChangeDetectionStrategy.OnPush,
   standalone: true,
   imports: [
-    IconComponent,
     ScrollableTabsComponent,
     SettingsSectionComponent,
     NotificationsSettingsForm,
@@ -39,18 +37,6 @@ const TABS: ScrollableTab[] = [
   ],
   template: `
     <div class="settings-page">
-      <div class="page-intro">
-        <div class="page-intro__icon">
-          <app-icon name="bell" size="16"></app-icon>
-        </div>
-        <p class="page-intro__text">
-          <span class="page-intro__lead">Elige qué avisa la tienda y por dónde.</span>
-          Cada aviso se configura por separado y sus cambios se guardan al instante.
-          Apagar un aviso deja de avisar a todo el equipo, no solo a ti. Solo los
-          ajustes de toda la tienda en «Preferencias generales» esperan a «Guardar Cambios».
-        </p>
-      </div>
-
       <app-scrollable-tabs
         [tabs]="tabs"
         [activeTab]="active()"
@@ -66,7 +52,7 @@ const TABS: ScrollableTab[] = [
           iconTone="purple"
           title="Preferencias generales"
           [collapsible]="true"
-          [expanded]="false"
+          [expanded]="preferencesRequested()"
           hint="Sonido por defecto, silencio y volumen, correo al personal y tus preferencias personales. Tus preferencias personales se guardan al instante; los ajustes de toda la tienda, con «Guardar Cambios».">
           <app-notifications-settings-form
             [settings]="store.settings().notifications"
@@ -79,7 +65,7 @@ const TABS: ScrollableTab[] = [
           icon="bell"
           iconTone="purple"
           title="Notificaciones administrativas"
-          hint="Avisos para ti y tu equipo, agrupados por módulo.">
+          hint="Avisos a todo tu equipo. Cada uno se guarda aparte.">
           <app-notification-flows audience="admin" />
         </app-settings-section>
       </div>
@@ -113,6 +99,12 @@ export class NotificationsSettingsPage {
   private readonly section = toSignal(
     inject(ActivatedRoute).queryParamMap.pipe(map((params) => params.get('seccion'))),
     { initialValue: null },
+  );
+
+  /** A link to «Preferencias generales» finds it unfolded. */
+  protected readonly preferencesRequested = toSignal(
+    inject(ActivatedRoute).fragment.pipe(map((fragment) => fragment === 'section-notifications')),
+    { initialValue: false },
   );
 
   constructor() {

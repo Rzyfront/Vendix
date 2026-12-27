@@ -1,10 +1,13 @@
 import {
   Component,
+  DestroyRef,
   ElementRef,
   computed,
   effect,
+  inject,
   input,
   output,
+  signal,
   untracked,
   viewChild,
 } from '@angular/core';
@@ -14,6 +17,7 @@ import {
   DropdownComponent,
   EmptyStateComponent,
   IconComponent,
+  ToastService,
 } from '../../../../../../../shared/components';
 import { CrmAdRef, CrmConversation, CrmMessage } from '../crm-inbox.interface';
 import { adLabel, safeAdUrl } from '../../shared/crm.utils';
@@ -33,6 +37,13 @@ import { EmailMessageCardComponent } from './email-message-card.component';
 import { AgentStatusChipComponent } from './agent-status-chip.component';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
 import { ConversationCustomerComponent } from './conversation-customer.component';
+import { ChatOrderModalComponent } from '../chat-order/chat-order-modal.component';
+import { MAX_ORDER_MESSAGES, isOrderSource } from '../chat-order/chat-order-messages.utils';
+
+/** How long a finger rests on a message to start selecting. */
+const LONG_PRESS_MS = 450;
+/** A finger that moves this much is scrolling. */
+const LONG_PRESS_SLOP = 10;
 
 export type ThreadAction =
   | 'assign'
@@ -57,6 +68,7 @@ export type ThreadAction =
     AgentStatusChipComponent,
     AgentPendingActionsComponent,
     ConversationCustomerComponent,
+    ChatOrderModalComponent,
   ],
   template: `
     @let c = conversation();
@@ -436,7 +448,16 @@ export type ThreadAction =
                     class="inline-flex max-w-xl items-center gap-2 rounded-full border border-success/25 bg-success/10 px-3 py-1 text-xs font-semibold text-success"
                   >
                     <app-icon name="circle-check" [size]="12"></app-icon>
-                    <span class="whitespace-pre-wrap break-words">{{ message.body }}</span>
+                    @if (message.order_id; as orderId) {
+                      <a
+                        class="whitespace-pre-wrap break-words underline"
+                        data-testid="order-link"
+                        [routerLink]="['/admin/orders', orderId]"
+                        >{{ message.body }}</a
+                      >
+                    } @else {
+                      <span class="whitespace-pre-wrap break-words">{{ message.body }}</span>
+                    }
                     <span class="font-normal text-[var(--color-text-secondary)]">{{ time(message.created_at) }}</span>
                   </div>
                 </div>
@@ -476,7 +497,29 @@ export type ThreadAction =
                 <div
                   class="my-1 flex"
                   [class.justify-end]="message.direction === 'outbound'"
+                  [class.crm-selectable]="canSelect(message)"
+                  [class.crm-selected]="isSelected(message.id)"
+                  [attr.data-message-id]="message.id"
+                  (pointerdown)="onPress($event, message)"
+                  (pointermove)="onPressMove($event)"
+                  (pointerup)="cancelPress()"
+                  (pointercancel)="cancelPress()"
+                  (contextmenu)="onContextMenu($event, message)"
+                  (click)="onMessageClick($event, message)"
                 >
+                  @if (canSelect(message)) {
+                    <!-- QUI-1312: on a computer it shows with the pointer or the keyboard. -->
+                    <input
+                      type="checkbox"
+                      class="crm-select-box mr-2 mt-3 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                      [class.crm-select-box--on]="selecting()"
+                      data-testid="select-message"
+                      aria-label="Seleccionar este mensaje para crear una orden"
+                      [checked]="isSelected(message.id)"
+                      (click)="$event.stopPropagation()"
+                      (change)="toggleSelected(message.id)"
+                    />
+                  }
                   <div
                     class="max-w-xs rounded-2xl border px-3 py-2 sm:max-w-md"
                     [class]="
@@ -570,6 +613,70 @@ export type ThreadAction =
         }
       </div>
 
+      @if (selecting()) {
+        <!-- QUI-1312: messages chosen to create an order. -->
+        <div
+          class="flex flex-wrap items-center gap-2 border-t border-[var(--color-border)] bg-surface px-3 py-2"
+          role="region"
+          aria-label="Mensajes seleccionados"
+          data-testid="selection-bar"
+        >
+          <button
+            type="button"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] hover:bg-primary/10"
+            aria-label="Quitar la selección"
+            (click)="clearSelection()"
+          >
+            <app-icon name="x" [size]="16"></app-icon>
+          </button>
+          <span class="min-w-0 flex-1 text-sm text-[var(--color-text-primary)]" aria-live="polite" data-testid="selection-count">
+            {{ selectedIds().length === 1 ? '1 mensaje' : selectedIds().length + ' mensajes' }}
+          </span>
+          <button
+            type="button"
+            class="inline-flex h-10 shrink-0 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5"
+            data-testid="copy-selection"
+            (click)="copySelection()"
+          >
+            Copiar
+          </button>
+          <button
+            type="button"
+            class="inline-flex h-10 shrink-0 items-center gap-1 rounded-full bg-primary px-4 text-sm font-semibold text-[var(--color-text-on-primary)] hover:opacity-90"
+            data-testid="create-order-from-chat"
+            (click)="orderOpen.set(true)"
+          >
+            <app-icon name="shopping-bag" [size]="14"></app-icon>
+            Crear orden ({{ selectedIds().length }})
+          </button>
+        </div>
+      }
+
+      @if (orderOpen()) {
+        @defer (on immediate) {
+          <app-crm-chat-order-modal
+            [conversation]="c"
+            [messages]="messages()"
+            [initialIds]="selectedIds()"
+            [canCreateCustomer]="canCreateCustomer()"
+            (closed)="orderOpen.set(false)"
+            (created)="onOrderCreated()"
+            (customerChanged)="customerChanged.emit($event)"
+          ></app-crm-chat-order-modal>
+        } @error {
+          <p
+            class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] bg-surface px-3 py-2 text-sm text-error"
+            role="alert"
+            data-testid="order-window-failed"
+          >
+            No se pudo abrir la orden. Revisa la conexión y recarga la página.
+            <button type="button" class="min-h-10 font-semibold underline" (click)="orderOpen.set(false)">
+              Cerrar
+            </button>
+          </p>
+        }
+      }
+
       <app-crm-message-composer
         [conversation]="c"
         [canReply]="canReply()"
@@ -610,6 +717,31 @@ export type ThreadAction =
       }
       .crm-thread-head__actions {
         @apply hidden;
+      }
+
+      /* QUI-1312 · Messages the person can turn into an order. */
+      .crm-select-box {
+        @apply opacity-0;
+      }
+      .crm-selectable:hover .crm-select-box,
+      .crm-select-box:focus-visible,
+      .crm-select-box--on {
+        @apply opacity-100;
+      }
+      .crm-selected {
+        @apply rounded-xl bg-primary/10;
+      }
+      /* On a phone the box takes no room until a long press starts selecting,
+         and the press does not also start the text selection of the system. */
+      @media (hover: none) {
+        .crm-select-box:not(.crm-select-box--on) {
+          @apply sr-only;
+        }
+        .crm-selectable {
+          -webkit-touch-callout: none;
+          -webkit-user-select: none;
+          user-select: none;
+        }
       }
 
       /* QUI-1338 · Writing with the on-screen keyboard: only the name row. */
@@ -658,6 +790,8 @@ export class ConversationThreadComponent {
   readonly canAssign = input(false);
   /** QUI-1256 · Answers the inbox and may create customers. */
   readonly canCreateCustomer = input(false);
+  /** QUI-1312 · Answers the inbox and may create orders in the POS. */
+  readonly canCreateOrder = input(false);
   readonly busy = input<ThreadAction | null>(null);
   /** QUI-1338 · The on-screen keyboard is open: the header keeps the name only. */
   readonly condensed = input(false);
@@ -671,8 +805,20 @@ export class ConversationThreadComponent {
   readonly agentChanged = output<void>();
   /** QUI-1256 · The conversation was linked to a customer. */
   readonly customerChanged = output<CrmConversation>();
+  /** QUI-1312 · An order was created from the chat: the page re-reads it. */
+  readonly orderCreated = output<void>();
   /** Opens the detail of a sent email (QUI-1198). */
   readonly openEmail = output<number>();
+
+  // ── QUI-1312 · Messages chosen to create an order ─────────────────────────
+  private readonly toast = inject(ToastService);
+  protected readonly selectedIds = signal<number[]>([]);
+  protected readonly selecting = computed(() => this.selectedIds().length > 0);
+  protected readonly orderOpen = signal(false);
+  private press: { timer: ReturnType<typeof setTimeout>; x: number; y: number } | null = null;
+  /** The click that ends a long press must not undo it. */
+  private pressed = false;
+  private readonly conversationId = computed(() => this.conversation().id);
 
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
 
@@ -738,6 +884,17 @@ export class ConversationThreadComponent {
   });
 
   constructor() {
+    // Another chat, or no longer allowed: the selection starts over.
+    effect(() => {
+      this.conversationId();
+      this.canCreateOrder();
+      untracked(() => {
+        this.cancelPress();
+        this.orderOpen.set(false);
+        this.selectedIds.set([]);
+      });
+    });
+    inject(DestroyRef).onDestroy(() => this.cancelPress());
     // Stick to the newest message when one arrives (older pages keep position).
     effect(() => {
       const last = this.lastMessageId();
@@ -768,6 +925,91 @@ export class ConversationThreadComponent {
         element.removeEventListener('scroll', onScroll);
       });
     });
+  }
+
+  protected canSelect(message: CrmMessage): boolean {
+    return this.canCreateOrder() && isOrderSource(message);
+  }
+
+  protected isSelected(id: number): boolean {
+    return this.selectedIds().includes(id);
+  }
+
+  protected toggleSelected(id: number): void {
+    const ids = this.selectedIds();
+    if (ids.includes(id)) {
+      this.selectedIds.set(ids.filter((value) => value !== id));
+    } else if (ids.length >= MAX_ORDER_MESSAGES) {
+      this.toast.info(`Puedes elegir hasta ${MAX_ORDER_MESSAGES} mensajes.`);
+    } else {
+      this.selectedIds.set([...ids, id]);
+    }
+  }
+
+  protected clearSelection(): void {
+    this.selectedIds.set([]);
+  }
+
+  /** Touch: resting the finger starts the selection, then a tap is enough. */
+  protected onPress(event: PointerEvent, message: CrmMessage): void {
+    this.pressed = false;
+    this.cancelPress();
+    if (event.pointerType === 'mouse' || this.selecting() || !this.canSelect(message)) return;
+    this.press = {
+      x: event.clientX,
+      y: event.clientY,
+      timer: setTimeout(() => {
+        this.press = null;
+        this.pressed = true;
+        this.toggleSelected(message.id);
+      }, LONG_PRESS_MS),
+    };
+  }
+
+  protected onPressMove(event: PointerEvent): void {
+    if (!this.press) return;
+    const moved = Math.hypot(event.clientX - this.press.x, event.clientY - this.press.y);
+    if (moved > LONG_PRESS_SLOP) this.cancelPress();
+  }
+
+  protected cancelPress(): void {
+    if (this.press) clearTimeout(this.press.timer);
+    this.press = null;
+  }
+
+  /** The menu a phone opens on a long press; the mouse keeps its own. */
+  protected onContextMenu(event: Event, message: CrmMessage): void {
+    if ((this.press || this.pressed) && this.canSelect(message)) event.preventDefault();
+  }
+
+  protected onMessageClick(event: Event, message: CrmMessage): void {
+    if (this.pressed) {
+      this.pressed = false;
+      event.preventDefault();
+      return;
+    }
+    if (!this.selecting() || !this.canSelect(message)) return;
+    event.preventDefault();
+    this.toggleSelected(message.id);
+  }
+
+  protected async copySelection(): Promise<void> {
+    const text = this.messages()
+      .filter((message) => this.isSelected(message.id) && message.body)
+      .map((message) => message.body)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      this.toast.success('Texto copiado');
+    } catch {
+      this.toast.error('No se pudo copiar el texto.');
+    }
+  }
+
+  protected onOrderCreated(): void {
+    this.orderOpen.set(false);
+    this.selectedIds.set([]);
+    this.orderCreated.emit();
   }
 
   /** Closes the «⋯» menu (focus back on it) and runs the action like its button. */

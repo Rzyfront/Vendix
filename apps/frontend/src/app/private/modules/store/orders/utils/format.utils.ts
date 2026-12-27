@@ -3,6 +3,7 @@ import {
   OrderState,
   PaymentStatus,
 } from '../interfaces/order.interface';
+import { panelHour } from '../../../../../shared/utils/panel-reading.util';
 
 export class OrderFormatUtils {
   /**
@@ -18,13 +19,13 @@ export class OrderFormatUtils {
    */
   static formatDate(dateString: string): string {
     const date = new Date(dateString);
-    return new Intl.DateTimeFormat('en-US', {
+    return new Intl.DateTimeFormat('en-US', panelHour({
       year: 'numeric',
       month: 'short',
       day: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
-    }).format(date);
+    })).format(date);
   }
 
   /**

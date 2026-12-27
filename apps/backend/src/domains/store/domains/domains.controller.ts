@@ -11,6 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
 import { ResponseService } from '../../../common/responses/response.service';
 import { DomainRegistrationGuard } from '../../../common/services/rate-limit/domain-registration.guard';
@@ -31,7 +32,7 @@ export class StoreDomainsController {
   ) {}
 
   @Post()
-  @UseGuards(DomainRegistrationGuard)
+  @UseGuards(PermissionsGuard, DomainRegistrationGuard)
   @Permissions('store:domains:create')
   async create(@Body() create_domain_dto: CreateStoreDomainDto) {
     try {
@@ -72,7 +73,7 @@ export class StoreDomainsController {
   }
 
   @Post('roots')
-  @UseGuards(DomainRegistrationGuard)
+  @UseGuards(PermissionsGuard, DomainRegistrationGuard)
   @Permissions('store:domains:create')
   async createRoot(@Body() create_root_dto: CreateDomainRootDto) {
     try {
@@ -142,6 +143,7 @@ export class StoreDomainsController {
   }
 
   @Post('roots/:rootId/verify')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:update')
   async verifyRoot(@Param('rootId', ParseIntPipe) rootId: number) {
     try {
@@ -159,6 +161,7 @@ export class StoreDomainsController {
   }
 
   @Post('roots/:rootId/provision-next')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:update')
   async provisionRootNext(@Param('rootId', ParseIntPipe) rootId: number) {
     try {
@@ -176,7 +179,7 @@ export class StoreDomainsController {
   }
 
   @Post('roots/:rootId/assignments')
-  @UseGuards(DomainRegistrationGuard)
+  @UseGuards(PermissionsGuard, DomainRegistrationGuard)
   @Permissions('store:domains:create')
   async createRootAssignment(
     @Param('rootId', ParseIntPipe) rootId: number,
@@ -217,6 +220,7 @@ export class StoreDomainsController {
   }
 
   @Patch(':id')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:update')
   async update(
     @Param('id', ParseIntPipe) id: number,
@@ -240,6 +244,7 @@ export class StoreDomainsController {
   }
 
   @Delete(':id')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:delete')
   async remove(@Param('id', ParseIntPipe) id: number) {
     try {
@@ -254,6 +259,7 @@ export class StoreDomainsController {
   }
 
   @Post(':id/set-primary')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:update')
   async setAsPrimary(@Param('id', ParseIntPipe) id: number) {
     try {
@@ -288,6 +294,7 @@ export class StoreDomainsController {
   }
 
   @Post(':id/verify')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:update')
   async verifyDomain(@Param('id', ParseIntPipe) id: number) {
     try {
@@ -305,6 +312,7 @@ export class StoreDomainsController {
   }
 
   @Post(':id/certificate/request')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:update')
   async startCertificateProvisioning(@Param('id', ParseIntPipe) id: number) {
     try {
@@ -323,6 +331,7 @@ export class StoreDomainsController {
   }
 
   @Get(':id/certificate/status')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:read')
   async refreshCertificateStatus(@Param('id', ParseIntPipe) id: number) {
     try {
@@ -340,6 +349,7 @@ export class StoreDomainsController {
   }
 
   @Post(':id/cloudfront/alias')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:update')
   async attachCloudFrontAlias(@Param('id', ParseIntPipe) id: number) {
     try {
@@ -357,6 +367,7 @@ export class StoreDomainsController {
   }
 
   @Get(':id/cloudfront/status')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:read')
   async refreshCloudFrontStatus(@Param('id', ParseIntPipe) id: number) {
     try {
@@ -374,6 +385,7 @@ export class StoreDomainsController {
   }
 
   @Post(':id/provision-next')
+  @UseGuards(PermissionsGuard)
   @Permissions('store:domains:update')
   async provisionNext(@Param('id', ParseIntPipe) id: number) {
     try {

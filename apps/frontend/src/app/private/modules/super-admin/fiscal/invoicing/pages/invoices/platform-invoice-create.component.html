@@ -1089,7 +1089,7 @@
             [fullWidth]="true"
             class="w-full justify-center"
             [loading]="submitting()"
-            [disabled]="submitting()"
+            [disabled]="submitting() || withholdingRatesPending()"
             (clicked)="submit()"
           >
             <app-icon slot="icon" name="send" [size]="15"></app-icon>

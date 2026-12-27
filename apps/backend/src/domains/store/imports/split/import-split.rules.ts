@@ -28,12 +28,26 @@ export const IMPORT_SPLIT_ORDER_MESSAGE = 'Carga primero la parte 1';
  * What changed for the person when the relations of part 2 were resolved
  * again, or `null` when they would load what they already saw. `before` and
  * `after`: rows that load; from some to none, «Importar» turns into «Guardar
- * archivo».
+ * archivo». `now_updating` and `now_skipped`: rows that were going to be
+ * created and part 1 made «ya existe».
  */
-export function importSplitReviewChanges(c: { new_errors: number; now_loading: number; before: number; after: number }): string | null {
+export function importSplitReviewChanges(c: {
+  new_errors: number;
+  now_loading: number;
+  now_updating: number;
+  now_skipped: number;
+  before: number;
+  after: number;
+}): string | null {
   const rows = (n: number, one: string, many: string) => (n === 1 ? `1 fila ${one}` : `${importSplitCount(n)} filas ${many}`);
   const said = [
     ...(c.now_loading > 0 ? [rows(c.now_loading, 'que no entraba ahora sí se cargará', 'que no entraban ahora sí se cargarán')] : []),
+    ...(c.now_updating > 0
+      ? [rows(c.now_updating, 'que se iba a crear ahora actualizará lo que ya existe', 'que se iban a crear ahora actualizarán lo que ya existe')]
+      : []),
+    ...(c.now_skipped > 0
+      ? [rows(c.now_skipped, 'que se iba a crear ya existe y no se cargará', 'que se iban a crear ya existen y no se cargarán')]
+      : []),
     ...(c.new_errors > 0 ? [rows(c.new_errors, 'quedó con error', 'quedaron con error')] : []),
     ...(c.before > 0 && c.after === 0 ? ['ya no queda ninguna fila por cargar'] : []),
   ];
@@ -52,13 +66,13 @@ export type ImportCountedSource = Pick<FastLaneSourceRow, 'id' | 'origin_ref' | 
  * The reading cap of a run over ALL its files together: never one a corrected
  * file replaced, nor one that could not be read. The guards of «Analizar» and
  * «Dividir» and the screen both read it here, so what is refused is always
- * explained. `source_id`: the biggest file, where the screen shows it;
+ * explained. `live_ids`: the files that count; `source_id`: the biggest one, where the screen shows it;
  * `message`: why it stops, also while «Dividir» may still solve it.
  */
 export function importFilesRowLimit(
   run: Pick<StagingRunRecord, 'context' | 'error_detail'>,
   sources: readonly ImportCountedSource[],
-): { files: number; source_id: number | null; limit: ImportRowLimit | undefined; message: string | null } {
+): { files: number; live_ids: number[]; source_id: number | null; limit: ImportRowLimit | undefined; message: string | null } {
   const counted = sources.filter((s) => IMPORT_COUNTED_STORAGE.includes(s.storage_status));
   const pending = importPendingAnalysis(run);
   const failures = (run.error_detail as { sources?: unknown } | null)?.sources;
@@ -75,6 +89,7 @@ export function importFilesRowLimit(
   const limit = importRunRowLimit(live.map((s) => s.row_count_estimate));
   return {
     files: counted.length,
+    live_ids: live.map((s) => s.id),
     source_id: biggest?.id ?? null,
     limit,
     message: limit ? (limit.reason ?? importRowLimitMessage(limit.rows, { files: live.filter((s) => rows(s) > 0).length })) : null,
@@ -93,6 +108,11 @@ export interface ImportSplitTable {
   atomicity: string | null;
   /** Read with AI (`table_key` `ai-…`): whole in part 1, never paid twice. */
   ai: boolean;
+  /**
+   * The table is the lines of ONE document (an expense, an invoice): never
+   * split. Tables with the same value are the same document and go together.
+   */
+  document?: string | null;
   groups: readonly { key: string; rows: number }[];
 }
 
@@ -116,7 +136,9 @@ export const importSplitCount = (n: number): string => String(Math.trunc(n)).rep
  * 1. A parent table (another table of the run references it) goes whole to
  *    part 1; a table read with AI too. Alone over `max` → impossible.
  * 2. An accounting table (`atomicity = 'table'`) is never split: whole into
- *    the part with more room; if it fits in none → impossible.
+ *    the part with more room; if it fits in none → impossible. The same for
+ *    the lines of one document (`document`), with all the tables it has; if
+ *    one of them goes to part 1 by rule 1, all of them do.
  * 3. Any other table is spread by `group_key`, never inside a group, so both
  *    parts end with about the same rows and none over `max`.
  */
@@ -129,15 +151,22 @@ export function planImportSplit(
   const total = live.reduce((sum, t) => sum + rowsOf(t), 0);
   if (total > 2 * max) return { ok: false, reason: importRowLimitMessage(total) };
 
-  const alone = (t: ImportSplitTable) =>
-    `La tabla ${t.label} sola tiene ${importSplitCount(rowsOf(t))} filas y no se puede partir`;
+  // What never comes apart: a table, or every table of one document.
+  const units = new Map<string, ImportSplitTable[]>();
+  for (const t of live) {
+    const key = t.document ? `document:${t.document}` : `table:${t.id}`;
+    units.set(key, [...(units.get(key) ?? []), t]);
+  }
+  const sizeOf = (unit: readonly ImportSplitTable[]) => unit.reduce((sum, t) => sum + rowsOf(t), 0);
+  const alone = (unit: readonly ImportSplitTable[]) =>
+    `${unit.length > 1 ? 'El documento de' : 'La tabla'} ${unit[0].label} ${unit.length > 1 ? 'solo' : 'sola'} tiene ${importSplitCount(sizeOf(unit))} filas y no se puede partir`;
 
   let part1 = 0;
   let part2 = 0;
-  const fixed = live.filter((t) => parents.has(t.id) || t.ai);
-  for (const t of fixed) {
-    if (rowsOf(t) > max) return { ok: false, reason: alone(t) };
-    part1 += rowsOf(t);
+  const fixed = [...units.values()].filter((unit) => unit.some((t) => parents.has(t.id) || t.ai));
+  for (const unit of fixed) {
+    if (sizeOf(unit) > max) return { ok: false, reason: alone(unit) };
+    part1 += sizeOf(unit);
   }
   if (part1 > max) {
     return {
@@ -147,36 +176,35 @@ export function planImportSplit(
   }
 
   const moves: { table_id: bigint; whole: boolean; groups: string[]; rows: number }[] = [];
-  const wholes = live
-    .filter((t) => !fixed.includes(t) && t.atomicity === 'table')
-    .sort((a, b) => rowsOf(b) - rowsOf(a));
-  for (const t of wholes) {
-    const rows = rowsOf(t);
-    if (rows > max) return { ok: false, reason: alone(t) };
+  const isWhole = (t: ImportSplitTable) => t.atomicity === 'table' || !!t.document;
+  const wholes = [...units.values()].filter((unit) => !fixed.includes(unit) && isWhole(unit[0])).sort((a, b) => sizeOf(b) - sizeOf(a));
+  for (const unit of wholes) {
+    const rows = sizeOf(unit);
+    if (rows > max) return { ok: false, reason: alone(unit) };
     const first = part1 <= part2 ? 1 : 2;
     const fits = (part: 1 | 2) => (part === 1 ? part1 : part2) + rows <= max;
     const part = fits(first) ? first : fits(first === 1 ? 2 : 1) ? (first === 1 ? 2 : 1) : null;
     if (part === null) {
       return {
         ok: false,
-        reason: `La tabla ${t.label} (${importSplitCount(rows)} filas) no cabe entera en ninguna de las dos partes y no se puede partir`,
+        reason: `La tabla ${unit[0].label} (${importSplitCount(rows)} filas) no cabe entera en ninguna de las dos partes y no se puede partir`,
       };
     }
     if (part === 1) part1 += rows;
     else {
       part2 += rows;
-      moves.push({ table_id: t.id, whole: true, groups: t.groups.map((g) => g.key), rows });
+      for (const t of unit) moves.push({ table_id: t.id, whole: true, groups: t.groups.map((g) => g.key), rows: rowsOf(t) });
     }
   }
 
-  const spread = live.filter((t) => !fixed.includes(t) && t.atomicity !== 'table');
+  const spread = live.filter((t) => !isWhole(t) && !fixed.some((unit) => unit.includes(t)));
   const target = Math.ceil(total / 2);
   let toPart2 = false;
   for (const t of spread) {
     const groups: string[] = [];
     let moved = 0;
     for (const g of t.groups) {
-      if (g.rows > max) return { ok: false, reason: alone(t) };
+      if (g.rows > max) return { ok: false, reason: alone([t]) };
       if (!toPart2) {
         const after = part1 + g.rows;
         if (after <= target) {

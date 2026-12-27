@@ -152,11 +152,24 @@ export const IMPORT_APPLY_COPY = {
     n === 1
       ? 'El producto se creó, pero su inventario no se cargó. Cárgalo en Inventario → Ajustes'
       : 'Los productos se crearon, pero su inventario no se cargó. Cárgalo en Inventario → Ajustes',
+  updatedWithoutStock: (n: number): string =>
+    n === 1
+      ? '1 producto que ya tenías quedó con el inventario de antes'
+      : `${importThousands(n)} productos que ya tenías quedaron con el inventario de antes`,
+  updatedWithoutStockText: (n: number): string =>
+    n === 1
+      ? 'Su cantidad del archivo no se cargó. Cárgala en Inventario → Ajustes'
+      : 'Sus cantidades del archivo no se cargaron. Cárgalas en Inventario → Ajustes',
   withoutStockReason: (n: number, text: string): string => `${importThousands(n)}: ${text}`,
   stockOfExisting: (n: number): string =>
     n === 1
-      ? '1 cantidad es de un producto que ya existe: su inventario no cambia. Cárgala en Inventario → Ajustes → Carga con plantilla'
-      : `${importThousands(n)} cantidades son de productos que ya existen: su inventario no cambia. Cárgalas en Inventario → Ajustes → Carga con plantilla`,
+      ? '1 cantidad es de un producto que ya existe: su inventario no cambia. Para que quede la de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar'
+      : `${importThousands(n)} cantidades son de productos que ya existen: su inventario no cambia. Para que queden las de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar`,
+
+  // Loaded, with something left to check
+  loadedWithNotice: (n: number): string => plural(n, 'fila se cargó con un aviso', 'filas se cargaron con un aviso'),
+  loadedWithNoticeText: 'Su impuesto no cambió porque lo aprueba el dueño o el contador, o su NIT ya lo tiene otro proveedor',
+  loadedWithNoticeFile: 'Mira cuáles son en «Descargar errores»',
 
   // Entries of the initial stock
   entries: (n: number): string => plural(n, 'asiento registrado', 'asientos registrados'),

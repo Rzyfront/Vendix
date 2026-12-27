@@ -24,12 +24,12 @@ import {
   ResponsiveDataViewComponent,
   StatsComponent,
   TableColumn,
-  ToastService,
   TooltipComponent,
   SpinnerComponent,
 } from '../../../../../../../shared/components/index';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
-import { ReportExportService } from '../../../../reports/services/report-export.service';
+import { ReportDownloadService } from '../../../../../../../shared/services/report-download.service';
+import { ExportButtonComponent } from '../../../../analytics/components/export-button/export-button.component';
 import { hospitalityChartColors } from '../../../shared/chart-theme';
 import { HOSPITALITY_TERMS } from '../../../shared/hospitality-labels';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
@@ -127,6 +127,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
+    ExportButtonComponent,
     SpinnerComponent,
     FormsModule,
     StatsComponent,
@@ -216,6 +217,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
               />
               <app-options-dropdown
                 class="shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+                [adaptive]="true"
                 [filters]="filterConfigs"
                 [filterValues]="filterValues()"
                 [actions]="dropdownActions()"
@@ -224,6 +226,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
                 (clearAllFilters)="onFilterChange({})"
                 (actionClick)="onActionClick($event)"
               />
+              <vendix-export-button [loading]="exporting()" [disabled]="!report()" (export)="export()" />
             </div>
           </div>
         </div>
@@ -291,8 +294,7 @@ function matches(term: string, ...values: (string | null | undefined)[]): boolea
 export class HospitalityPerformancePageComponent implements OnInit {
   private readonly reservationsService = inject(LodgingReservationsService);
   private readonly currency = inject(CurrencyFormatService);
-  private readonly exportService = inject(ReportExportService);
-  private readonly toastService = inject(ToastService);
+  private readonly downloads = inject(ReportDownloadService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly metrics = METRICS;
@@ -315,6 +317,8 @@ export class HospitalityPerformancePageComponent implements OnInit {
       startKey: 'from',
       endKey: 'to',
       presetKey: 'period_preset',
+      calendar: true,
+      calendarNote: 'Este reporte cuenta días completos.',
     },
     {
       key: 'granularity',
@@ -329,13 +333,6 @@ export class HospitalityPerformancePageComponent implements OnInit {
   ];
 
   readonly dropdownActions = computed<DropdownAction[]>(() => [
-    {
-      label: this.exporting() ? 'Exportando...' : 'Exportar a Excel',
-      icon: 'download',
-      action: 'export',
-      variant: 'outline',
-      disabled: this.exporting() || !this.report(),
-    },
     { label: 'Actualizar', icon: 'refresh-cw', action: 'refresh', variant: 'outline' },
   ]);
 
@@ -479,7 +476,6 @@ export class HospitalityPerformancePageComponent implements OnInit {
 
   onActionClick(action: string): void {
     if (action === 'refresh') this.load();
-    if (action === 'export') this.export();
   }
 
   load(): void {
@@ -504,23 +500,14 @@ export class HospitalityPerformancePageComponent implements OnInit {
 
   /** Downloads the XLSX of the current period (the backend builds it). */
   export(): void {
-    if (!this.report() || this.exporting()) return;
+    if (!this.report()) return;
     const from = String(this.filterValues()['from']);
     const to = String(this.filterValues()['to']);
-    this.exporting.set(true);
-    this.reservationsService
-      .exportPerformance(from, to)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: (blob) => {
-          this.exporting.set(false);
-          this.exportService.downloadBlob(blob, `indicadores_${from}_${to}`);
-        },
-        error: () => {
-          this.exporting.set(false);
-          this.toastService.error('No se pudo exportar el reporte');
-        },
-      });
+    this.downloads.download(
+      this.reservationsService.exportPerformance(from, to),
+      { base: 'indicadores_hotel', range: { start_date: from, end_date: to } },
+      this.exporting,
+    );
   }
 
   /** A KPI without base (null) shows "—", never 0. */

@@ -112,6 +112,18 @@ describe('PosSellerCodeService · código de vendedor (QUI-1284)', () => {
     expect(service.ready()).toBeTrue();
   });
 
+  it('QUI-1341: el vendedor inactivo de la venta reemplazada no se muestra y se pide el código', async () => {
+    pos.set({ seller_code_enabled: true, seller_code_required: true });
+    const loading = service.useOrder(10, true);
+    http
+      .expectOne((r) => r.url.endsWith('/store/orders/10'))
+      .flush({ data: { seller: { user_id: 5, name: 'Rafael Soto' }, seller_inactive: true } });
+    await loading;
+    expect(service.orderSellerName()).toBeNull();
+    expect(service.asks()).toBeTrue();
+    expect(service.ready()).toBeFalse();
+  });
+
   it('cuenta de mesa abierta por el comensal (sin vendedor): pide el código', async () => {
     const loading = service.useOrder(11, true);
     http

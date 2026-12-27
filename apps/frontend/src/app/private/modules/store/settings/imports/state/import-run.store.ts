@@ -47,6 +47,12 @@ export interface ImportLocalFile {
   open_import?: { public_id: string; number: number | null } | null;
 }
 
+/** A table written by hand and the row the person is about to write. */
+export interface ImportManualTable {
+  table_id: string;
+  row_ref: string | null;
+}
+
 /** Query params the importer reads on entry (§14.2, §10.4). */
 export interface ImportEntryParams {
   context?: unknown;
@@ -146,6 +152,10 @@ const aiAnswerErrorText = (error: unknown): string => {
 export const importSourceHasNotice = (source: ImportSourceView): boolean =>
   !!source.error || !!source.duplicate_of || !!source.row_limit;
 
+/** Files over one of the row caps; an import already divided in 2 has nothing left to solve (u2-10). */
+export const importRowLimited = (view: Pick<ImportRunView, 'sources' | 'split'> | null): ImportSourceView[] =>
+  !view || view.split ? [] : view.sources.filter((source) => !!source.row_limit);
+
 /** Polling delays while the stream is down or for other readers (backoff, §13.1). */
 export const IMPORT_POLL_MS: readonly number[] = [2_000, 4_000, 8_000, 15_000, 30_000];
 
@@ -173,7 +183,7 @@ export class ImportRunStore {
   private readonly progressSig = signal<ImportProgressEvent | null>(null);
   private readonly connectionLostSig = signal(false);
   private readonly autoStartingSig = signal(false);
-  private readonly busySig = signal<'create' | 'analyze' | 'ai' | 'discard' | 'hint' | null>(null);
+  private readonly busySig = signal<'create' | 'analyze' | 'split' | 'ai' | 'discard' | 'hint' | null>(null);
   private readonly entrySig = signal<{
     context: ImportTargetKey | null;
     movement: MovementKind | null;
@@ -198,6 +208,8 @@ export class ImportRunStore {
   readonly autoStarting = this.autoStartingSig.asReadonly();
   /** «¿Descartar esta importación?», asked from the shell or by whoever leaves it without files. */
   readonly discardOpen = signal(false);
+  /** Written by hand from «Analizando»: «Revisar» opens it to go on writing. */
+  readonly manualTable = signal<ImportManualTable | null>(null);
   /** Valid `return` of this visit (survives the replace to `:public_id`). */
   readonly returnTo = computed(() => this.entrySig().returnTo);
 
@@ -209,9 +221,15 @@ export class ImportRunStore {
   });
 
   readonly uploading = computed(() => this.filesSig().some((file) => file.status === 'uploading'));
-  readonly sourcesWithNotice = computed(() => (this.viewSig()?.sources ?? []).filter(importSourceHasNotice));
+  readonly sourcesWithNotice = computed(() => {
+    const view = this.viewSig();
+    // Already divided: its row cap is no longer something to see.
+    return (view?.sources ?? []).filter((source) =>
+      importSourceHasNotice(view?.split ? { ...source, row_limit: undefined } : source),
+    );
+  });
   /** A source over one of the row caps: the UI never analyzes it (D6). */
-  readonly rowLimitPending = computed(() => (this.viewSig()?.sources ?? []).some((source) => !!source.row_limit));
+  readonly rowLimitPending = computed(() => importRowLimited(this.viewSig()).length > 0);
 
   /** Changes when the import on screen is another one: what was asked before no longer applies. */
   private visit = 0;
@@ -256,6 +274,7 @@ export class ImportRunStore {
   reset(): void {
     this.visit += 1;
     this.discardOpen.set(false);
+    this.manualTable.set(null);
     this.stopWatching();
     this.uploads.forEach((upload) => upload.unsubscribe());
     this.uploads.clear();
@@ -318,10 +337,11 @@ export class ImportRunStore {
    * first file; when the whole batch is stored and no file brings a notice
    * (`error`, `duplicate_of`, `row_limit`) the analysis starts on its own;
    * the same when they join an import that waits for the person about AI.
+   * `replaces`: the file they correct («Subir versión corregida»).
    */
-  async addFiles(files: readonly File[]): Promise<void> {
+  async addFiles(files: readonly File[], replaces?: number): Promise<void> {
     if (files.length === 0) return;
-    const accepted = this.screenFiles(files);
+    const accepted = this.screenFiles(files, replaces);
     if (accepted.length === 0) return;
     const batchHasReject = accepted.length < files.length;
 
@@ -335,7 +355,7 @@ export class ImportRunStore {
     }
 
     const results = await Promise.all(
-      accepted.map(({ file, entry }) => this.uploadOne(view.public_id, file, entry.id)),
+      accepted.map(({ file, entry }) => this.uploadOne(view.public_id, file, entry.id, replaces)),
     );
     const batchClean = !batchHasReject && results.every(Boolean);
     // A clean batch hides «Analizar N archivos» until it knows whether it starts alone.
@@ -457,6 +477,52 @@ export class ImportRunStore {
     } finally {
       this.busySig.set(null);
     }
+  }
+
+  /**
+   * «Dividir en 2 importaciones»: this import keeps part 1 and its analysis
+   * starts at once; the server never divides it twice.
+   */
+  async split(): Promise<boolean> {
+    const view = this.viewSig();
+    if (!view || view.split || this.busySig()) return false;
+    const visit = this.visit;
+    this.busySig.set('split');
+    try {
+      await firstValueFrom(this.api.split(view.public_id));
+      if (visit !== this.visit) return false;
+      this.progressSig.set(null);
+      this.filesSig.set([]);
+      await this.refresh();
+      return true;
+    } catch (error) {
+      if (visit !== this.visit) return false;
+      await this.refresh();
+      const { devMessage } = parseApiError(error);
+      const refused = (error as { status?: number })?.status === 409 && !!devMessage;
+      this.toast.error(refused ? devMessage : IMPORT_REVIEW_COPY.splitError);
+      return false;
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  /** «Descartar» another open import that keeps this one from being analyzed. */
+  async discardOther(publicId: string): Promise<boolean> {
+    try {
+      await firstValueFrom(this.api.cancel(publicId));
+      await this.refresh();
+      return true;
+    } catch {
+      this.toast.error(IMPORT_COMMON_COPY.discardError);
+      return false;
+    }
+  }
+
+  /** The whole view as an edit answered it. */
+  adoptView(view: ImportRunView): void {
+    const open = this.viewSig();
+    if (open?.public_id === view.public_id && view.revision >= open.revision) this.setView(view);
   }
 
   /** Permission to read with AI: read (all or some pages), later or without AI. `null` when it was not saved. */
@@ -588,13 +654,14 @@ export class ImportRunStore {
   }
 
   /** Local checks before uploading: format, size and counts (§12.1). */
-  private screenFiles(files: readonly File[]): { file: File; entry: ImportLocalFile }[] {
+  private screenFiles(files: readonly File[], replaces?: number): { file: File; entry: ImportLocalFile }[] {
     const accepted: { file: File; entry: ImportLocalFile }[] = [];
-    const view = this.viewSig();
+    // The corrected file takes the place of the one it replaces.
+    const stored = (this.viewSig()?.sources ?? []).filter((source) => source.source_id !== replaces);
     const liveLocal = this.filesSig().filter((file) => file.status === 'uploading');
-    let count = (view?.sources.length ?? 0) + liveLocal.length;
+    let count = stored.length + liveLocal.length;
     let bytes =
-      (view?.sources ?? []).reduce((sum, source) => sum + (source.size ?? 0), 0) +
+      stored.reduce((sum, source) => sum + (source.size ?? 0), 0) +
       liveLocal.reduce((sum, file) => sum + file.size, 0);
     const added: ImportLocalFile[] = [];
 
@@ -666,11 +733,11 @@ export class ImportRunStore {
     }
   }
 
-  private uploadOne(publicId: string, file: File, fileId: number): Promise<boolean> {
+  private uploadOne(publicId: string, file: File, fileId: number, replaces?: number): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       const update = (patch: Partial<ImportLocalFile>): void =>
         this.filesSig.update((list) => list.map((entry) => (entry.id === fileId ? { ...entry, ...patch } : entry)));
-      const subscription = this.api.upload(publicId, file).subscribe({
+      const subscription = this.api.upload(publicId, file, replaces).subscribe({
         next: (progress) => {
           if (progress.kind === 'progress') update({ percent: progress.percent });
           else

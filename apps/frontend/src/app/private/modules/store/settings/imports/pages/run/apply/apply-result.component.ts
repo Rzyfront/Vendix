@@ -39,7 +39,7 @@ import { ImportApplyApi } from '../../../services/apply.api';
 import type { ImportReviewTable } from '../../../services/review.api';
 import { isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
-import { ApplyRevertComponent } from './apply-revert.component';
+import { ApplyRevertComponent, type ImportRevertFigures } from './apply-revert.component';
 import { ApplyOutcomeRowsComponent } from './apply-outcome-rows.component';
 
 type ResultKind = 'done' | 'saved' | 'partial' | 'closed' | 'reverted' | 'partially_reverted';
@@ -186,6 +186,40 @@ const outcomeSum = (outcomes: Readonly<Record<ImportRowOutcome, number>>): numbe
                     <li>{{ reason }}</li>
                   }
                 </ul>
+              }
+            </div>
+          </section>
+        }
+        @if (updatedWithoutStock(); as stock) {
+          <section
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm"
+            data-testid="updated-without-stock"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <div class="flex min-w-0 flex-col gap-1">
+              <p class="font-medium text-text-primary">{{ stock.title }}</p>
+              <p class="text-text-primary">{{ stock.text }}</p>
+              @if (stock.reasons.length > 0) {
+                <ul class="text-text-secondary">
+                  @for (reason of stock.reasons; track reason) {
+                    <li>{{ reason }}</li>
+                  }
+                </ul>
+              }
+            </div>
+          </section>
+        }
+        @if (loadedWithNotice(); as count) {
+          <section
+            class="flex items-start gap-2 rounded-2xl border border-border bg-surface p-4 text-sm"
+            data-testid="loaded-with-notice"
+          >
+            <app-icon name="alert-triangle" [size]="16" class="mt-0.5 shrink-0 text-warning" aria-hidden="true" />
+            <div class="flex min-w-0 flex-col gap-1">
+              <p class="font-medium text-text-primary">{{ copy.loadedWithNotice(count) }}</p>
+              <p class="text-text-primary">{{ copy.loadedWithNoticeText }}</p>
+              @if (canDownloadErrors()) {
+                <p class="text-text-secondary">{{ copy.loadedWithNoticeFile }}</p>
               }
             </div>
           </section>
@@ -423,7 +457,7 @@ export class ApplyResultComponent {
   });
 
   /** The same figures «Deshacer» says in words; without them, no card. */
-  private undoneStats(figures: { reverted: number; stays: number } | null) {
+  private undoneStats(figures: ImportRevertFigures | null) {
     if (!figures) return [];
     const texts = IMPORT_REVERT_COPY.stats;
     return [
@@ -443,6 +477,30 @@ export class ApplyResultComponent {
         color: 'text-text-secondary',
         value: importThousands(figures.stays),
       },
+      ...(figures.waiting > 0
+        ? [
+            {
+              title: texts.waiting,
+              hint: texts.waitingHint,
+              icon: 'clock',
+              background: 'bg-warning/10',
+              color: 'text-warning',
+              value: importThousands(figures.waiting),
+            },
+          ]
+        : []),
+      ...(figures.settled > 0
+        ? [
+            {
+              title: texts.settled,
+              hint: texts.waitingHint,
+              icon: 'clock',
+              background: 'bg-text-secondary/10',
+              color: 'text-text-secondary',
+              value: importThousands(figures.settled),
+            },
+          ]
+        : []),
     ];
   }
 
@@ -474,16 +532,33 @@ export class ApplyResultComponent {
     const tally = this.view()?.tally;
     const count = tally?.total.created_without_stock ?? 0;
     if (!tally || count === 0) return null;
-    const reasons = new Map<string, number>();
-    for (const { text, count: n } of tally.tables.flatMap((table) => table.stock_reasons)) {
-      reasons.set(text, (reasons.get(text) ?? 0) + n);
-    }
     return {
       title: this.copy.withoutStock(tally.total.outcomes.created, count),
       text: this.copy.withoutStockText(count),
-      reasons: [...reasons].map(([text, n]) => this.copy.withoutStockReason(n, text)),
+      reasons: this.reasonLines(tally.tables.flatMap((table) => table.stock_reasons)),
     };
   });
+
+  /** Products the store already had whose quantity did not go in: another case, never mixed with the created ones. */
+  readonly updatedWithoutStock = computed(() => {
+    const tally = this.view()?.tally;
+    const count = tally?.total.updated_without_stock ?? 0;
+    if (!tally || count === 0) return null;
+    return {
+      title: this.copy.updatedWithoutStock(count),
+      text: this.copy.updatedWithoutStockText(count),
+      reasons: this.reasonLines(tally.tables.flatMap((table) => table.updated_stock_reasons ?? [])),
+    };
+  });
+
+  /** Rows that did load and left something to check: neither an error nor stock that did not go in. */
+  readonly loadedWithNotice = computed(() => this.view()?.tally?.total.loaded_with_notice ?? 0);
+
+  private reasonLines(list: readonly { text: string; count: number }[]): string[] {
+    const reasons = new Map<string, number>();
+    for (const { text, count } of list) reasons.set(text, (reasons.get(text) ?? 0) + count);
+    return [...reasons].map(([text, n]) => this.copy.withoutStockReason(n, text));
+  }
 
   /** Quantities of a stock sheet whose product was already there (also the ones the original import of a retry created). */
   readonly stockOfExisting = computed(() => {
@@ -548,7 +623,11 @@ export class ApplyResultComponent {
   readonly canDownloadErrors = computed(() => {
     const view = this.view();
     const total = view?.tally?.total;
-    const failed = (total?.outcomes.error ?? view?.counters.errors ?? 0) + (total?.created_without_stock ?? 0);
+    const failed =
+      (total?.outcomes.error ?? view?.counters.errors ?? 0) +
+      (total?.created_without_stock ?? 0) +
+      (total?.updated_without_stock ?? 0) +
+      this.loadedWithNotice();
     return failed > 0 && !this.summaryOnly();
   });
   readonly canDownloadImported = computed(() => {

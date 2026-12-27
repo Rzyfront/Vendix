@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { FieldSpec, ImportRowValidation, ImportStagingRow, MovementKind, RelationSpec } from '../../contracts/imports-contract';
 import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingInsertRow, type StagingLiveRun, type StagingRowCount, type StagingTenant } from '../import-staging.repository';
@@ -7,7 +8,7 @@ import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contra
 
 /**
  * In-memory doubles of the staging persistence for the u2-04 specs: a Prisma
- * delegate subset (where with equality, in, notIn, gt, not, array_contains,
+ * delegate subset (where with equality, in, notIn, gt, not, startsWith, array_contains,
  * OR; orderBy, take, skip, select) and a repository whose raw-SQL methods
  * apply the same rules on the same rows (tenant by `store_id`, GROUP BY
  * duplicates, ON CONFLICT DO NOTHING).
@@ -15,7 +16,7 @@ import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contra
 
 type Row = Record<string, any>;
 /** A stored row: the columns the services under test read by name. */
-type StoredRow = Row & { id: any; store_id: any; context: any };
+type StoredRow = Row & { id: any; store_id: any; public_id: any; context: any };
 
 const same = (a: unknown, b: unknown): boolean => {
   if (a === null || a === undefined) return b === null || b === undefined;
@@ -47,6 +48,7 @@ export function matches(row: Row, where: Row | undefined): boolean {
       if ('in' in cond && !(cond.in as unknown[]).some((x) => same(x, value))) return false;
       if ('notIn' in cond && (cond.notIn as unknown[]).some((x) => same(x, value))) return false;
       if ('gt' in cond && !(Number(value) > Number(cond.gt))) return false;
+      if ('startsWith' in cond && !(typeof value === 'string' && value.startsWith(cond.startsWith))) return false;
       if ('lt' in cond && !(Number(value) < Number(cond.lt))) return false;
       if ('not' in cond && same(cond.not, value)) return false;
       if ('array_contains' in cond && !(cond.array_contains as Row[]).every((n) => contains(value, n))) return false;
@@ -57,7 +59,8 @@ export function matches(row: Row, where: Row | undefined): boolean {
   return true;
 }
 
-const clone = <T>(v: T): T => (v === undefined ? v : (structuredClone(v) as T));
+/** A NULL written with `Prisma.DbNull` reads back as `null`. */
+const clone = <T>(v: T): T => ((v as unknown) === Prisma.DbNull ? (null as T) : v === undefined ? v : (structuredClone(v) as T));
 
 const SEQ_BIGINT = new Set(['import_tables', 'import_staging_rows', 'import_decisions']);
 

@@ -13,6 +13,7 @@ import {
 } from '../../../../../../shared/components';
 import { MarginCapInputComponent } from '../../components/margin-cap-input.component';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
+import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
 
 @Component({
   selector: 'app-partner-detail',
@@ -38,7 +39,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
           <button
             type="button"
             class="p-2 rounded-lg hover:bg-gray-100 text-text-secondary"
-            (click)="router.navigate(['/super-admin/subscriptions/partners'])"
+            (click)="panelHistory.back('/super-admin/subscriptions/partners')"
           >
             <app-icon name="arrow-left" [size]="20"></app-icon>
           </button>
@@ -115,6 +116,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
   `,
 })
 export class PartnerDetailComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private route = inject(ActivatedRoute);
   private destroyRef = inject(DestroyRef);
   readonly router = inject(Router);

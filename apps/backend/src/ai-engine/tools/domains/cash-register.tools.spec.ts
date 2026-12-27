@@ -1,3 +1,4 @@
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   BLIND_CLOSE_MOVEMENTS_MESSAGE,
   createCashRegisterTools,
@@ -48,6 +49,7 @@ describe('cash-register.tools · caja', () => {
           .mockResolvedValue({ ...CLOSED, actual_closing_amount: 350000 }),
       },
       movementsService: {
+        checkManualMovement: jest.fn().mockResolvedValue(undefined),
         createManualMovement: jest
           .fn()
           .mockResolvedValue({ id: 44, session_id: 5, type: 'cash_in', amount: 50000 }),
@@ -183,6 +185,41 @@ describe('cash-register.tools · caja', () => {
     ]);
     expect(out.meta).toEqual({ total: 25, page: 2, limit: 10, total_pages: 3 });
     expect(out.has_more).toBe(true);
+  });
+
+  it('list_cash_sessions dice el total real y que hay más', async () => {
+    const { deps, byName } = buildTools();
+    deps.sessionsService.findAll.mockResolvedValue({
+      data: [{ ...OPEN, ai_summary: 'texto largo', summary: { a: 1 } }],
+      meta: { total: 30, page: 1, limit: 1 },
+    });
+    const out = await run(byName.list_cash_sessions, { limit: 1 });
+    expect(out.total).toBe(30);
+    expect(out.has_more).toBe(true);
+    expect(out.aviso).toContain('page=2');
+    expect(out.summary).toContain('30');
+    expect(out.data).toEqual([OPEN]);
+  });
+
+  it('get_cash_session_close_report acota entradas y deja el consolidado para detail', async () => {
+    const { deps, byName } = buildTools();
+    deps.sessionsService.getCloseReport = jest.fn().mockResolvedValue({
+      inflows: Array.from({ length: 60 }, (_, i) => ({ id: i + 1 })),
+      outflows: [],
+      consolidated: { rows: [] },
+    });
+    const out = await run(byName.get_cash_session_close_report, {
+      session_id: 5,
+    });
+    expect(out.inflows).toHaveLength(50);
+    expect(out.inflows_total).toBe(60);
+    expect(out.consolidated).toBeUndefined();
+    expect(out.secciones_con_detail).toEqual(['consolidated']);
+    const full = await run(byName.get_cash_session_close_report, {
+      session_id: 5,
+      detail: true,
+    });
+    expect(full.consolidated).toEqual({ rows: [] });
   });
 
   describe('list_cash_session_movements con cierre ciego (QUI-1171)', () => {
@@ -480,6 +517,27 @@ describe('cash-register.tools · caja', () => {
     );
   });
 
+  it.each([
+    ['CASH_MOVEMENT_NOTES_REQUIRED_001', /necesita el motivo/],
+    ['CASH_MOVEMENT_FOREIGN_SESSION_001', /la abrió otra persona/],
+    ['CASH_MOVEMENT_AMOUNT_INVALID_001', /máximo 2 decimales/],
+  ] as const)(
+    'record_cash_movement: %s se dice antes de aprobar y en español',
+    async (code, text) => {
+      const { deps, byName } = buildTools();
+      deps.movementsService.checkManualMovement.mockRejectedValue(
+        new VendixHttpException(ErrorCodes[code]),
+      );
+      const prev = await preview(byName.record_cash_movement, {
+        session_id: 5,
+        type: 'cash_out',
+        amount: 1000,
+      });
+      expect(prev.status).toBe('error');
+      expect(prev.message).toMatch(text);
+    },
+  );
+
   it('record_cash_movement rechaza tipo inválido sin tocar deps', async () => {
     const { deps, byName } = buildTools();
     const out = await run(byName.record_cash_movement, {
@@ -756,6 +814,8 @@ describe('cash-register.tools · caja', () => {
         next_step: expect.stringContaining('Caja cerrada'),
         applied: true,
         resource_ids: { session_id: 5 },
+        verificado: true,
+        quedo: { estado: expect.any(String) },
       });
       expectNoAmounts({ ...out, next_step: undefined });
     });

@@ -32,6 +32,7 @@ import {
 } from './interfaces/notification-sound.interface';
 import { CreateNotificationSoundModalComponent } from './components/create-notification-sound-modal/create-notification-sound-modal.component';
 import { EditNotificationSoundModalComponent } from './components/edit-notification-sound-modal/edit-notification-sound-modal.component';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 @Component({
   selector: 'app-notification-sounds-page',
@@ -59,7 +60,7 @@ export class NotificationSoundsPageComponent implements OnInit {
   readonly sounds = signal<NotificationSoundAdmin[]>([]);
   readonly isLoading = signal<boolean>(false);
   readonly searchTerm = signal<string>('');
-  readonly filters = signal({ page: 1, limit: 25 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(25) });
   readonly totalItems = signal(0);
   readonly totalPages = computed(() =>
     Math.max(1, Math.ceil(this.totalItems() / this.filters().limit)),

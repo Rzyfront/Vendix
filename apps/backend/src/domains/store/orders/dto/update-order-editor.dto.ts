@@ -200,6 +200,16 @@ export class UpdateOrderEditorItemDto {
   applied_price_tier_id?: number;
 
   /**
+   * Código de barras leído, cuando es el propio de la presentación aplicada.
+   * Prueba que la caja se leyó y no se eligió de una lista: sin el permiso de
+   * listas, el servidor solo acepta la presentación si este código es el suyo.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  scanned_barcode?: string;
+
+  /**
    * Flag opcional persistido en la línea. El editor NO acepta reescribir el
    * `is_price_overridden` ya guardado: si el operador manda el mismo DTO sin
    * este campo, conservamos el valor previo (ver merge en el servicio).

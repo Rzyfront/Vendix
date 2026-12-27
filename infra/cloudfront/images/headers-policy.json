@@ -1,0 +1,13 @@
+{
+  "Name": "vendix-public-images",
+  "Comment": "Imagenes publicas: sin interpretar el tipo y usables desde las tiendas",
+  "CorsConfig": {
+    "AccessControlAllowOrigins": { "Quantity": 1, "Items": ["*"] },
+    "AccessControlAllowHeaders": { "Quantity": 1, "Items": ["*"] },
+    "AccessControlAllowMethods": { "Quantity": 2, "Items": ["GET", "HEAD"] },
+    "AccessControlAllowCredentials": false,
+    "AccessControlMaxAgeSec": 86400,
+    "OriginOverride": true
+  },
+  "SecurityHeadersConfig": { "ContentTypeOptions": { "Override": true } }
+}

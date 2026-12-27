@@ -1,3 +1,4 @@
+import { withoutReadBack } from '../../../testing/write-readback-cases/case';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   createMenuTools,
@@ -283,7 +284,7 @@ describe('menus.tools · K-12 recipe / K-13 menu / K-14 BCG / K-15 production', 
           }),
         ]),
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen:
           'Bandeja paisa [receta #21]: 2 insumo(s) en la receta (reemplazo total).',
         recipe_id: 21,
@@ -386,7 +387,7 @@ describe('menus.tools · K-12 recipe / K-13 menu / K-14 BCG / K-15 production', 
           end_time: '22:00',
         }),
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen:
           'Carta "Carta principal": ventana viernes 12:00–22:00 creada (#12, hora America/Bogota).',
         menu_id: 5,
@@ -513,6 +514,22 @@ describe('menus.tools · K-12 recipe / K-13 menu / K-14 BCG / K-15 production', 
       expect(answer.next_step).toMatch(/manage_recipe/);
     });
 
+    it('dice cuándo un cuadrante quedó recortado', async () => {
+      const report = jest.fn().mockResolvedValue({
+        ...structuredClone(REPORT),
+        groups: { estrella: [{ product_id: 1 }, { product_id: 2 }] },
+      });
+      const tools = menuTools({ menuEngineeringService: { report } });
+
+      const answer = await run(tools, 'analyze_menu_engineering', {
+        limit: 1,
+      });
+
+      expect(answer.cuadrantes.estrella).toHaveLength(1);
+      expect(answer.has_more).toBe(true);
+      expect(answer.totales_por_cuadrante).toEqual({ estrella: 2 });
+    });
+
     it('(c) sad: fallo del servicio → {error, next_step}', async () => {
       const tools = menuTools({
         menuEngineeringService: {
@@ -558,7 +575,7 @@ describe('menus.tools · K-12 recipe / K-13 menu / K-14 BCG / K-15 production', 
         31,
         expect.objectContaining({ produced_qty: 9 }),
       );
-      expect(answer).toEqual({
+      expect(withoutReadBack(answer)).toEqual({
         resumen:
           'Orden #31 (Salsa madre): completada con 9 producidos (insumos consumidos + alta de terminado, asiento 1435/1435).',
         order_id: 31,

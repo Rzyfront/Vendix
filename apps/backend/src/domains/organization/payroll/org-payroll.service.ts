@@ -417,9 +417,9 @@ export class OrgPayrollService {
       }),
       ...(status && { status: status as any }),
       ...(frequency && { frequency: frequency as any }),
-      ...(date_from && {
+      ...((date_from || date_to) && {
         period_start: {
-          gte: new Date(date_from),
+          ...(date_from && { gte: new Date(date_from) }),
           ...(date_to && { lte: new Date(date_to) }),
         },
       }),

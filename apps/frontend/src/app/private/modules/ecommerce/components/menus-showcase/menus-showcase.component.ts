@@ -39,6 +39,8 @@ import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { ADD_TO_ORDER_LABEL } from '../../services/store-ui.service';
 import { ProductQuickViewModalComponent } from '../product-quick-view-modal/product-quick-view-modal.component';
 import { ViewFocusDirective } from '../../directives/view-focus.directive';
+import { AppImageDirective } from '../../../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
 /**
  * Compact "Cartas" summary rendered on the storefront home. Fully self-gating:
@@ -104,6 +106,7 @@ export const LOADING_SKELETON_CARDS = 8;
   selector: 'app-menus-showcase',
   standalone: true,
   imports: [
+    AppImageDirective,
     RouterModule,
     NgTemplateOutlet,
     CurrencyPipe,
@@ -166,9 +169,11 @@ export const LOADING_SKELETON_CARDS = 8;
             <div class="dish-image">
               @if (dish.product?.image_url) {
                 <img
-                  [src]="dish.product?.image_url"
+                  [appImage]="dish.product?.image_url"
+                  [imageSizes]="dish.product?.image_url_sizes"
+                  [display]="cardDisplay"
+                  [coverRatio]="1"
                   [alt]="dish.product?.name"
-                  loading="lazy"
                 />
               } @else {
                 <div class="dish-image__placeholder">🍽️</div>
@@ -933,6 +938,7 @@ export const LOADING_SKELETON_CARDS = 8;
   ],
 })
 export class MenusShowcaseComponent implements OnInit {
+  protected readonly cardDisplay = IMAGE_DISPLAY.card;
   readonly title = input<string>('');
   readonly subtitle = input<string>('');
   /** Tope de platos del aviso «sin carta disponible ahora» (fallback). La
@@ -1251,6 +1257,7 @@ export class MenusShowcaseComponent implements OnInit {
       is_available: item.is_available_now && !item.is_sold_out,
       final_price: on_sale ? p.sale_price! : p.base_price,
       image_url: p.image_url,
+      image_url_sizes: p.image_url_sizes,
       brand: null,
       categories: [],
       variant_count: p.variant_count,

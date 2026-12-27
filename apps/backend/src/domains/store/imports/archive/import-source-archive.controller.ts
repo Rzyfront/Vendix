@@ -7,6 +7,7 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { IMPORT_PERMISSIONS } from '../contracts/imports-contract';
 import { ImportSourceArchiveService } from './import-source-archive.service';
+import { AgentImportGuard } from '../vex/agent-import.guard';
 
 export class DeleteImportOriginalDto {
   @ApiProperty({ description: 'ELIMINAR' })
@@ -63,6 +64,7 @@ export class ImportSourceArchiveController {
 
   @ApiOperation({ summary: 'Eliminar el archivo original (escribir ELIMINAR); lo cargado no cambia' })
   @Delete(':public_id/sources/:source_id/original')
+  @AgentImportGuard('importer_only')
   @Permissions(IMPORT_PERMISSIONS.archive_delete)
   async remove(
     @Param('public_id') publicId: string,

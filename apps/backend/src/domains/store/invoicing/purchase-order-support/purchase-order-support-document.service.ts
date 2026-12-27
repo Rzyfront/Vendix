@@ -302,6 +302,7 @@ export class PurchaseOrderSupportDocumentService {
       notes: dto.notes,
       withholding_amount: dto.withholding_amount,
       withholdings: dto.withholdings,
+      withholding_concept_ids: dto.withholding_concept_ids,
       items: dto.items,
       client_request_id: dto.client_request_id,
     } as CreateInvoiceDto;

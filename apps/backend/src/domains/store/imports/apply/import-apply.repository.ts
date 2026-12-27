@@ -4,6 +4,7 @@ import {
   checkImportRunTransition,
   isImportMovementKind,
   isImportTargetKey,
+  type ImportRowIssue,
   type ImportRunFailureCode,
   type ImportRunStatus,
   type ImportStagingRow,
@@ -21,6 +22,7 @@ import {
   tenantWhere,
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
+import { INITIAL_STOCK_REGISTER } from '../accounting/initial-stock-period';
 import { clearRowOutcomes, settleRowOutcomes, writeOutcomesOutsideTheLoad } from '../outcomes/import-row-outcomes.store';
 import { derivedIssues } from '../match/import-existing.core';
 import { readPageMark, type ImportPageMark } from '../match/import-interrupted';
@@ -787,19 +789,32 @@ export class ImportApplyRepository {
     runId: number,
     notices: readonly ImportStockNotLoaded[],
   ): Promise<void> {
-    if (notices.length === 0) return;
-    const issues = notices.map(({ reason, message, nothing_saved }) =>
-      JSON.stringify([
-        {
+    await this.addRowNotices(
+      db,
+      storeId,
+      runId,
+      notices.map(({ row_id, reason, message, nothing_saved }) => ({
+        row_id,
+        issue: {
           code: IMPORT_STOCK_NOT_LOADED,
           reason,
           message: `${nothing_saved ? 'El producto quedó como estaba, sin cambiar su inventario' : 'Se guardó el producto, pero no su inventario'}: ${message}`,
           severity: 'warning',
-          stage: 'apply',
           field: STOCK_QUANTITY_FIELD,
         },
-      ]),
+      })),
     );
+  }
+
+  /** Adds a notice to rows that did load; what «Revisar» told them stays. */
+  async addRowNotices(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    notices: readonly { row_id: number; issue: ImportRowIssue & { reason?: string } }[],
+  ): Promise<void> {
+    if (notices.length === 0) return;
+    const issues = notices.map(({ issue }) => JSON.stringify([{ ...issue, stage: 'apply' }]));
     await importScopedExecuteRaw(
       db,
       importScopedSql`UPDATE "import_staging_rows" AS s
@@ -891,7 +906,9 @@ export class ImportApplyRepository {
       0,
     );
     if (pages > 0) return pages;
-    return Number((await db.import_run_items.findFirst({ where, select: { id: true } })) !== null);
+    // The initial loads a table of entries took out are not something it loaded (u3-11).
+    const written = await db.import_run_items.findFirst({ where: { ...where, entity: { not: INITIAL_STOCK_REGISTER } }, select: { id: true } });
+    return Number(written !== null);
   }
 
   /** Some row failed while loading, or a table did: the run did not just find everything there. */

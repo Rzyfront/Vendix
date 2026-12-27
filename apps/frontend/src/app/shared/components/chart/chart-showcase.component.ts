@@ -1,9 +1,6 @@
 import { Component, signal } from '@angular/core';
 
-import {
-  ChartComponent,
-  CHART_THEMES,
-} from '../../../shared/components';
+import { ChartComponent, CHART_THEMES } from './chart.component';
 import { EChartsOption } from 'echarts';
 
 @Component({

@@ -1,7 +1,7 @@
 import { Component, provideZonelessChangeDetection, signal } from '@angular/core';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ComponentFixture, DeferBlockState, TestBed } from '@angular/core/testing';
 import { Router, provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 import { EMPTY, of } from 'rxjs';
@@ -253,6 +253,37 @@ describe('StoreEcommerceLayoutComponent — espacio del pie bajo la barra fija',
     await settle();
     expect(text()).toContain('La cuenta ya está pagada');
     layout.closePaymentModal();
+  });
+
+  it('mientras baja «Iniciar sesión» muestra que está cargando', async () => {
+    await render('/catalog');
+    for (const block of await fixture.getDeferBlocks()) {
+      await block.render(DeferBlockState.Loading);
+    }
+    expect(el.querySelector('[role="status"][aria-label="Cargando"]')).not.toBeNull();
+  });
+
+  it('«Iniciar sesión» se descarga aparte: abre, cierra y vuelve a abrir', async () => {
+    await render('/catalog');
+    const layout = fixture.componentInstance;
+    const modal = () => fixture.debugElement.query(By.css('app-auth-modal'));
+    expect(modal()).toBeNull();
+    layout.is_auth_modal_open.set(true);
+    // El código real baja con `import()`: se espera a que llegue.
+    for (let i = 0; i < 100 && !modal(); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await settle();
+    expect(modal().componentInstance.isOpen()).toBeTrue();
+    expect(el.querySelector('[role="status"][aria-label="Cargando"]')).toBeNull();
+    layout.closeAuthModal();
+    await settle();
+    expect(modal().componentInstance.isOpen()).toBeFalse();
+    layout.is_auth_modal_open.set(true);
+    await settle();
+    expect(modal().componentInstance.isOpen()).toBeTrue();
+    layout.closeAuthModal();
+    await settle();
   });
 
   // QUI-1319: en celular la barra del carrito sale en todas las vistas donde

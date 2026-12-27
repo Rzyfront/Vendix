@@ -1,5 +1,7 @@
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
 
+import { ChartAccountLookupService } from '../../../../../../../shared/services/chart-account-lookup.service';
 import type { ImportDecisionView } from '../../../../../../../shared/constants/imports-contract';
 import { importDecisionText } from '../../constants/copy/review';
 import { importDecisionFixture, importReviewProviders } from '../../pages/run/review/review.testing';
@@ -160,5 +162,202 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     el.querySelector<HTMLInputElement>('input[value="exclude"]')!.click();
     card.componentInstance.save();
     expect(answers).toEqual([{ value: 'exclude' }]);
+  });
+
+  it('teclado, bajo impacto: flechas y Tab recorren sin guardar; Enter sobre la opción guarda (u5-03)', () => {
+    const el = show({ suggested: 'keep_first', suggested_by: 'rule' });
+    const pill = button(el, 'Quedarme con la primera');
+    expect(pill.tagName).toBe('BUTTON');
+    expect(pill.type).toBe('button');
+    pill.focus();
+    for (const key of ['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp', 'Tab', 'Home', 'End']) {
+      pill.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      pill.dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }));
+      expect(answers).withContext(key).toEqual([]);
+    }
+    button(el, 'Quedarme con la última').focus();
+    expect(answers).toEqual([]);
+    // Enter y Espacio son el clic de un botón de verdad.
+    pill.click();
+    expect(answers).toEqual([{ value: 'keep_first' }]);
+  });
+
+  it('mientras guarda, la opción conserva el foco y no se envía dos veces', () => {
+    const el = show({});
+    const pill = button(el, 'Quedarme con la última');
+    pill.focus();
+    fixture.componentRef.setInput('busy', true);
+    fixture.detectChanges();
+    expect(document.activeElement).toBe(pill);
+    expect(pill.getAttribute('aria-disabled')).toBe('true');
+    pill.click();
+    expect(answers).toEqual([]);
+  });
+
+  it('segmento: su pregunta, la lista por nombre y se envía el id', () => {
+    const el = show({
+      kind: 'segment',
+      options: [
+        { value: '12', label: 'Mayoristas' },
+        { value: '7', label: 'Clientes frecuentes' },
+      ],
+    });
+    expect(el.querySelector('h3')!.textContent).toContain('¿A qué segmento entran estos clientes?');
+    const names = Array.from(el.querySelectorAll('[role="group"] button')).map((pill) => pill.textContent!.trim());
+    expect(names).toEqual(['Clientes frecuentes', 'Mayoristas']);
+    button(el, 'Mayoristas').click();
+    expect(answers).toEqual([{ value: '12' }]);
+  });
+
+  it('PUC: nada marcado, dice que queda aunque deshagas, y la salida se llama por lo que hace', () => {
+    const el = show({
+      kind: 'puc_seed',
+      impact: 'high',
+      options: [
+        { value: 'seed', label: 'Sembrar el PUC y completarlo' },
+        { value: 'exclude', label: 'exclude' },
+      ],
+    });
+    expect(el.querySelectorAll('input:checked').length).toBe(0);
+    expect(el.querySelector('[data-testid="lasting"]')!.textContent).toContain('Este cambio queda aunque deshagas la importación');
+    expect(el.textContent).toContain('No cargar las tablas contables');
+    expect(el.textContent).not.toContain('exclude');
+  });
+
+  it('cuentas de resultado: «Excluirlas» y «Corregir el archivo» no piden CARGAR; «Cargar igual» sí', () => {
+    const el = show({
+      kind: 'result_accounts',
+      impact: 'high',
+      requires_typed_confirmation: true,
+      options: [
+        { value: 'exclude', label: 'Excluirlas' },
+        { value: 'fix', label: 'Corregir el archivo' },
+        { value: 'load_december', label: 'Cargar igual' },
+      ],
+    });
+    const corrected = jasmine.createSpy('correctFile');
+    fixture.componentInstance.correctFile.subscribe(corrected);
+    const mark = (value: string): void => {
+      el.querySelector<HTMLInputElement>(`input[value="${value}"]`)!.click();
+      fixture.detectChanges();
+    };
+    mark('exclude');
+    expect(el.querySelector('app-input')).toBeNull();
+    button(el, 'Guardar decisión').click();
+    expect(answers).toEqual([{ value: 'exclude' }]);
+
+    mark('fix');
+    expect(el.querySelector('app-input')).toBeNull();
+    button(el, 'Subir versión corregida').click();
+    expect(corrected).toHaveBeenCalledTimes(1);
+
+    mark('load_december');
+    expect(el.querySelector('app-input')!.textContent).toContain('Escribe CARGAR para confirmar');
+    expect(el.querySelector('[data-testid="consequence"]')!.textContent).toContain(
+      'Las cuentas de resultado quedarán con saldo en el año nuevo',
+    );
+    button(el, 'Guardar decisión').click();
+    expect(answers.length).toBe(1);
+  });
+
+  describe('cuadre de apertura (D16)', () => {
+    const plug = (code: string, label: string) => ({ value: `plug:${code}:1000.00:credit`, label: `Cuadrar contra ${label}` });
+    let found: { id: number; code: string; name: string };
+    let asked: { codePrefixes?: string[] }[];
+    const openPlug = (accounts: ImportDecisionView['options']): HTMLElement => {
+      asked = [];
+      const search = (_term: string, options: { codePrefixes?: string[] }) => {
+        asked.push(options);
+        return of({ items: [{ ...found, account_type: 'equity', accepts_entries: true }], total: 1, hasMore: false });
+      };
+      TestBed.overrideProvider(ChartAccountLookupService, { useValue: { search, firstPage: (options: { codePrefixes?: string[] }) => search('', options) } });
+      return show({
+        kind: 'opening_plug',
+        impact: 'high',
+        options: [...accounts, { value: 'fix', label: 'Corregir el archivo' }],
+        details: { account_code: 'E-1', line: 'Cuadre de apertura', missing_side: 'credit' },
+      });
+    };
+    const mark = (el: HTMLElement, index: number): void => {
+      el.querySelectorAll<HTMLInputElement>('input[type="radio"]')[index].click();
+      fixture.detectChanges();
+    };
+    /** Abre la lista de cuentas y elige la única que trae. */
+    const pick = async (el: HTMLElement): Promise<void> => {
+      el.querySelector<HTMLElement>('app-account-select [role="button"]')!.click();
+      fixture.detectChanges();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      fixture.detectChanges();
+      button(el.querySelector('app-account-select')!, found.name).dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      fixture.detectChanges();
+    };
+
+    it('dos salidas aunque haya muchas cuentas; la cuenta se busca en el PUC y se guarda la elegida', async () => {
+      found = { id: 7, code: 'E-7', name: 'Capital' };
+      const el = openPlug(Array.from({ length: 9 }, (_, i) => plug(`E-${i + 1}`, `E-${i + 1} Cuenta ${i + 1}`)));
+      expect(el.querySelectorAll('input[type="radio"]').length).toBe(2);
+      expect(el.querySelectorAll('input:checked').length).toBe(0);
+      expect(el.querySelector('app-account-select')).toBeNull();
+      mark(el, 0);
+      expect(el.querySelector('app-account-select')!.textContent).toContain('E-1');
+      await pick(el);
+      expect(asked[0].codePrefixes).toContain('E-7');
+      button(el, 'Guardar decisión').click();
+      expect(answers).toEqual([{ value: 'plug:E-7:1000.00:credit' }]);
+    });
+
+    it('sin tocar la cuenta queda la del mapeo contable; una que el servidor no ofrece se rechaza y no la cambia', async () => {
+      found = { id: 9, code: 'E-9', name: 'Otra' };
+      const el = openPlug([plug('E-1', 'E-1 Utilidades'), plug('E-2', 'E-2 Capital')]);
+      mark(el, 0);
+      await pick(el);
+      expect(el.querySelector('[data-testid="plug-account"] [role="alert"]')).not.toBeNull();
+      button(el, 'Guardar decisión').click();
+      expect(answers).toEqual([{ value: 'plug:E-1:1000.00:credit' }]);
+    });
+
+    it('«Corregir el archivo» sube la versión corregida, sin cuenta', () => {
+      found = { id: 1, code: 'E-1', name: 'x' };
+      const el = openPlug([plug('E-1', 'E-1 Utilidades')]);
+      const corrected = jasmine.createSpy('correctFile');
+      fixture.componentInstance.correctFile.subscribe(corrected);
+      mark(el, 1);
+      expect(el.querySelector('app-account-select')).toBeNull();
+      button(el, 'Subir versión corregida').click();
+      expect(corrected).toHaveBeenCalledTimes(1);
+      expect(answers).toEqual([]);
+    });
+  });
+
+  it('cada tarjeta contable tiene su propio título, y el mensaje del servidor manda', () => {
+    const kinds: ImportDecisionView['kind'][] = [
+      'period', 'balance_columns', 'balance_sign', 'result_accounts', 'opening_plug', 'opening_includes_subledgers',
+      'opening_double_count', 'opening_exists', 'opening_overlap', 'auto_entries_overlap', 'puc_seed', 'puc_intermediate',
+      'puc_existing_conflict', 'puc_nature_conflict', 'puc_leaf_with_entries', 'puc_leaf_mapped', 'reactivate_inactive',
+    ];
+    const where = { sheet: '', column: '' };
+    const texts = kinds.map((kind) => importDecisionText(importDecisionFixture({ kind, options: [] }), where));
+    expect(new Set(texts.map((text) => text.title)).size).toBe(kinds.length);
+    expect(new Set(texts.map((text) => text.name)).size).toBe(kinds.length);
+    expect(texts.every((text) => text.title !== 'Necesitamos que elijas cómo seguir')).toBeTrue();
+    const own = importDecisionFixture({ kind: 'opening_exists', details: { message: 'Ya cargaste saldos al 31/12/2026' } });
+    expect(importDecisionText(own, where).title).toBe('Ya cargaste saldos al 31/12/2026');
+  });
+
+  it('compras: proveedor, líneas sin producto y bodega preguntan por la compra; la bodega de un ajuste, por el inventario', () => {
+    const ask = (kind: ImportDecisionView['kind'], target: 'purchase_orders' | 'products', details?: Record<string, unknown>) =>
+      importDecisionText(importDecisionFixture({ kind, ...(details ? { details } : {}) }), { sheet: '', column: '', target }).title;
+    expect(ask('supplier', 'purchase_orders')).toBe('¿Quién es el proveedor de esta factura?');
+    expect(ask('purchase_lines', 'purchase_orders', { lines: 3 })).toBe('3 líneas no están en tu catálogo. ¿Qué hacemos con ellas?');
+    expect(ask('location', 'purchase_orders')).toBe('¿A qué bodega llega esta compra?');
+    expect(ask('location', 'products')).toBe('¿A qué bodega entra este inventario?');
+  });
+
+  it('contabilidad sin configurar y archivo que no se pudo dividir: dicen qué falta y por qué', () => {
+    const where = { sheet: '', column: '' };
+    const fiscal = importDecisionFixture({ kind: 'fiscal_not_ready', details: { missing: ['Plan de cuentas', 'Periodo abierto'] } });
+    expect(importDecisionText(fiscal, where).title).toBe('Antes de cargar contabilidad: Plan de cuentas · Periodo abierto');
+    const limit = importDecisionFixture({ kind: 'row_limit', details: { reason: 'un documento queda partido' } });
+    expect(importDecisionText(limit, where).title).toBe('No pudimos dividir tu archivo: un documento queda partido');
   });
 });

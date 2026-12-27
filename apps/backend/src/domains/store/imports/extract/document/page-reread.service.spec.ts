@@ -8,6 +8,7 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 
 import { randomUUID } from 'node:crypto';
 import { Reflector } from '@nestjs/core';
+import { SETTLED_PAYROLL } from '../../classify/cascade/signatures';
 import { AiConsentService, IMPORT_AI_PROVIDER_NOTE_IMAGES } from '../../ai/ai-consent.service';
 import { ImportAiController } from '../../ai/import-ai.controller';
 import { ImportAiCostEstimator } from '../../ai/import-ai-cost-estimator';
@@ -17,9 +18,11 @@ import { ImportRereadRescueService } from '../../analysis/import-reread-rescue.s
 import { IMPORT_ENABLED_SCOPE } from '../../contracts/import-decisions';
 import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { PermissionsGuard } from '../../../../auth/guards/permissions.guard';
+import { ImportSourceArchiveService } from '../../archive/import-source-archive.service';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
 import { ImportRunViewService } from '../../staging/import-run-view.service';
 import { ImportStagingDecisionsService } from '../../staging/import-staging-decisions.service';
+import type { StagingRunRecord } from '../../staging/staging.types';
 import {
   MemoryDb,
   MemoryStagingRepository,
@@ -29,7 +32,7 @@ import {
 } from '../../staging/testing/staging-memory.double';
 import { manualPageLocator } from './document-check.types';
 import { rawColumnHeaders } from './pdf-text-table.extractor';
-import { IMPORT_PAGE_TEXT_MAX_CHARS, PageRereadService } from './page-reread.service';
+import { IMPORT_PAGE_NOT_DRAWN_MS, IMPORT_PAGE_DRAW_CONCURRENCY, IMPORT_PAGE_TEXT_MAX_CHARS, PageRereadService } from './page-reread.service';
 
 const ORG = 10;
 const USE = 'store:imports:use';
@@ -66,6 +69,12 @@ function build(opts: { cap?: number; used?: number; queueFails?: boolean } = {})
   };
   const objects = new Map<string, Buffer>();
   const s3 = {
+    /** What the range asked for; the real service reads nothing past it. */
+    downloadHead: jest.fn(async (key: string, length: number) => {
+      const body = objects.get(key);
+      if (!body) throw Object.assign(new Error('no key'), { name: 'NoSuchKey' });
+      return { body: body.subarray(0, length), size: body.length };
+    }),
     downloadFile: jest.fn(async (key: string) => {
       const body = objects.get(key);
       if (!body) throw Object.assign(new Error('no key'), { name: 'NoSuchKey' });
@@ -95,7 +104,9 @@ function build(opts: { cap?: number; used?: number; queueFails?: boolean } = {})
     estimator,
     pool as any,
   );
-  const service = new PageRereadService(prisma, access, consent, estimator, pool as any, dispatcher, s3 as any, documents as any);
+  // The real payroll rule of the kept originals.
+  const archive = new ImportSourceArchiveService(prisma, s3 as any, {} as any, {} as any, access, {} as any);
+  const service = new PageRereadService(prisma, access, consent, estimator, pool as any, dispatcher, s3 as any, documents as any, archive);
   const view = new ImportRunViewService(
     prisma,
     new MemoryStagingRepository(db) as any,
@@ -255,6 +266,20 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       // Without `confirm_replace` it is the dry run.
       expect(await ask({})).toMatchObject({ rows_replaced: 4, edits_lost: 3 });
       expect(w.queue.add).not.toHaveBeenCalled();
+    });
+
+    it('u4-06 × u6-17: lo que eligió para un registro que ya existía también se pierde, y se avisa', async () => {
+      const count = async (choices: (string | null)[]) => {
+        const w = build();
+        const run = seedRun(w);
+        const source = seedPdf(w, run, ['text']);
+        const table = seedTable(w, run, source, 1, choices.map((_, i) => (i === 0 ? { edits: { '0': 'x' } } : {})));
+        w.db.rows('import_staging_rows', { table_id: table.id }).forEach((row, i) => (row.existing_choice = choices[i]));
+        const dry = await asUser(AUTHOR, () => w.service.reread(run.public_id, { revision: 3, pages: [{ source_id: source.id, n: 1 }] }));
+        return dry.edits_lost;
+      };
+      expect(await count(['keep', 'keep', null])).toBe(1);
+      expect(await count(['update', 'update', 'keep'])).toBe(3);
     });
 
     describe('tablas sin encabezado («Columna 1…N»): el aviso cuenta lo que la persona eligió y se pierde', () => {
@@ -449,7 +474,7 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       expect(source.ai_batches.map((b: any) => b.pages.length)).toEqual(Array(18).fill(2));
       expect(source.ai_batches.flatMap((b: any) => b.pages)).toEqual(all);
       expect(w.queue.add).toHaveBeenCalledTimes(1);
-      expect((await asUser(AUTHOR, () => w.view.view(run))).can_confirm).toBe(false);
+      expect((await asUser(AUTHOR, () => w.view.view(run as StagingRunRecord))).can_confirm).toBe(false);
     });
 
     it('dos páginas que juntas salieron cortadas se piden por separado la siguiente vez', async () => {
@@ -542,7 +567,7 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       const run = seedRun(w);
       const source = seedPdf(w, run, ['image', 'image'], { pages_failed_ai: failed([1, 2]) });
       const seen = async () => {
-        const view = await asUser(AUTHOR, () => w.view.view(run));
+        const view = await asUser(AUTHOR, () => w.view.view(run as StagingRunRecord));
         const ids = view.available_actions;
         return [view.sources[0].pages_failed_ai.map((p) => p.page), ids.includes('retry_pages'), ids.includes('exclude_pages')];
       };
@@ -571,10 +596,29 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       const run = seedRun(w);
       const lost = { pages: [1, 2], mode: 'reread', status: 'failed', reason: 'provider_error', dedup_id: 'x', calls: 1 };
       const source = seedPdf(w, run, ['text', 'image'], { ai_batches: [lost], pages_failed_ai: failed([2]) });
-      const view = async () => (await asUser(AUTHOR, () => w.view.view(run))).sources[0];
+      const view = async () => (await asUser(AUTHOR, () => w.view.view(run as StagingRunRecord))).sources[0];
       expect((await view()).pages_reread_failed).toEqual([{ page: 1, code: 'provider_error' }]);
       source.ai_batches = [lost, { ...lost, pages: [1], status: 'saved' }];
       expect(await view()).not.toHaveProperty('pages_reread_failed');
+    });
+
+    it('la vista dice qué páginas no se pueden volver a leer: las excluidas y las escritas a mano (u5-03)', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const out = { pages: [2], mode: 'image', status: 'excluded', reason: 'skipped', dedup_id: 'x' };
+      const source = seedPdf(w, run, ['text', 'text', 'text', 'text'], { ai_batches: [out] });
+      const manual = seedManual(w, run, source, 3);
+      const view = async () => (await asUser(AUTHOR, () => w.view.view(run as StagingRunRecord))).sources[0];
+      const accepts = (n: number) =>
+        asUser(AUTHOR, () => code(w.service.reread(run.public_id, { revision: 3, confirm_replace: false, pages: [{ source_id: source.id, n }] } as any)));
+      expect((await view()).pages_not_rereadable).toEqual([2, 3]);
+      // The same ones the route refuses.
+      expect(await Promise.all([1, 2, 3, 4].map(async (n) => (await accepts(n)).code))).toEqual([
+        'OK', 'IMPORT_AI_RANGE_INVALID', 'IMPORT_AI_RANGE_INVALID', 'OK',
+      ]);
+      manual.status = 'skipped';
+      source.ai_batches = [out, { ...out, status: 'saved' }];
+      expect(await view()).not.toHaveProperty('pages_not_rereadable');
     });
 
     it('sin el original guardado, o esperando otra cosa, no se ofrecen', async () => {
@@ -598,6 +642,7 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       const w = build();
       const run = seedRun(w);
       const source = seedPdf(w, run, ['text']);
+      seedTable(w, run, source, 1, [{}]);
       w.objects.set(`${prefix(run)}${source.id}-1.txt`, Buffer.from('ñ'.repeat(IMPORT_PAGE_TEXT_MAX_CHARS + 5)));
       w.objects.set(`${prefix(run)}${source.id}-1.jpg`, Buffer.from('jpg'));
       const page = await asUser(READER, () => w.service.page(run.public_id, source.id, 1));
@@ -650,6 +695,156 @@ describe('PageRereadService (u4-06, §7.6)', () => {
       source.storage_status = 'deleted';
       expect((await ask(AUTHOR)).status).toBe(404);
       expect(w.s3.getPresignedUrl).not.toHaveBeenCalled();
+    });
+
+    describe('una página con datos de nómina pide lo mismo que descargar el archivo (u6-23)', () => {
+      const EMPLOYEES = 'store:payroll:employees:read';
+      const PAYROLL = 'store:payroll:runs:read';
+      const open = (table: Record<string, unknown> | null, status = 'ready') => {
+        const w = build();
+        const run = seedRun(w, { status });
+        const source = seedPdf(w, run, ['text']);
+        if (table) Object.assign(seedTable(w, run, source, 1, [{}]), table);
+        w.objects.set(`${prefix(run)}${source.id}-1.jpg`, Buffer.from('jpg'));
+        const ask = (who: typeof AUTHOR, ...extra: string[]) =>
+          asUser({ ...who, permissions: [...who.permissions, ...extra] }, () => code(w.service.page(run.public_id, source.id, 1)));
+        return { w, ask };
+      };
+
+      it('nómina: 403 sin el permiso, 200 con él', async () => {
+        const { w, ask } = open({ unsupported_kind: SETTLED_PAYROLL.kind });
+        expect(await ask(READER)).toMatchObject({ code: 'SYS_FORBIDDEN_001', status: 403 });
+        expect(w.s3.getPresignedUrl).not.toHaveBeenCalled();
+        expect(await ask(READER, PAYROLL)).toMatchObject({ code: 'OK' });
+      });
+
+      it('productos: basta `store:imports:read`', async () => {
+        expect(await open({ target_key: 'products' }).ask(READER)).toMatchObject({ code: 'OK' });
+      });
+
+      it('un archivo del que nadie leyó una tabla puede traer nómina: pide los dos', async () => {
+        const { ask } = open(null);
+        expect((await ask(READER, EMPLOYEES)).status).toBe(403);
+        expect((await ask(READER, EMPLOYEES, PAYROLL)).status).toBe(200);
+      });
+
+      it('quien lo subió lo ve mientras lo revisa; cuando ya se cargó, con los permisos del archivo', async () => {
+        expect((await open({ target_key: 'employees' }).ask(AUTHOR)).status).toBe(200);
+        const loaded = open({ target_key: 'employees' }, 'completed');
+        expect((await loaded.ask(AUTHOR)).status).toBe(403);
+        expect((await loaded.ask(AUTHOR, EMPLOYEES)).status).toBe(200);
+      });
+    });
+
+    describe('una página sin miniatura (u6-23)', () => {
+      const world = (pages = 1) => {
+        const w = build();
+        const run = seedRun(w);
+        const source = seedPdf(w, run, Array.from({ length: pages }, () => 'image'));
+        w.objects.set(source.s3_key, Buffer.from('%PDF'));
+        const see = (n = 1) => asUser(AUTHOR, () => w.service.page(run.public_id, source.id, n));
+        return { w, run, source, see };
+      };
+
+      it('5 personas la abren a la vez: una descarga y un dibujo', async () => {
+        const { w, source, see } = world();
+        const seen = await Promise.all(Array.from({ length: 5 }, () => see()));
+        expect(new Set(seen.map((p) => p.image_url)).size).toBe(1);
+        expect(seen[0].image_url).toContain(`${source.id}-1.jpg`);
+        expect(w.s3.downloadFile.mock.calls.filter(([key]) => key === source.s3_key)).toHaveLength(1);
+        expect(w.documents.renderPdfPages).toHaveBeenCalledTimes(1);
+      });
+
+      it('6 páginas distintas a la vez: nunca se dibujan más de las que caben, y salen todas', async () => {
+        const { w, see } = world(6);
+        const render = w.documents.renderPdfPages.getMockImplementation()!;
+        let now = 0;
+        let most = 0;
+        w.documents.renderPdfPages.mockImplementation(async (b, o) => {
+          most = Math.max(most, ++now);
+          await new Promise((r) => setImmediate(r));
+          now -= 1;
+          return render(b, o);
+        });
+        const seen = await Promise.all([1, 2, 3, 4, 5, 6].map((n) => see(n)));
+        expect(seen.every((p) => !!p.image_url)).toBe(true);
+        expect(most).toBe(IMPORT_PAGE_DRAW_CONCURRENCY);
+      });
+
+      it('una que no se puede dibujar se intenta una vez; sus 3 visitas traen el texto', async () => {
+        const { w, see } = world();
+        w.documents.renderPdfPages.mockImplementation(async (_b, o) => ({
+          pages: [{ page_number: o.pageRange.from, text: 'Total 90.000' } as any],
+        }));
+        for (let i = 0; i < 3; i++) expect(await see()).toEqual({ text: 'Total 90.000' });
+        expect(w.documents.renderPdfPages).toHaveBeenCalledTimes(1);
+        expect(w.s3.downloadFile.mock.calls.filter(([key]) => !key.includes('/pages/'))).toHaveLength(1);
+      });
+
+      it('una que rompe el dibujo y no tiene texto dice que no se pudo mostrar', async () => {
+        const { w, see } = world();
+        w.documents.renderPdfPages.mockRejectedValue(new Error('bad xref'));
+        for (let i = 0; i < 3; i++) expect((await see()).message).toMatch(/No pudimos mostrar esta página/);
+        expect(w.documents.renderPdfPages).toHaveBeenCalledTimes(1);
+      });
+
+      it('el dibujo falló por el servidor, no por la página: más tarde una visita lo vuelve a intentar', async () => {
+        const { w, see } = world();
+        w.documents.renderPdfPages.mockRejectedValueOnce(new Error('Array buffer allocation failed'));
+        expect(await see()).not.toHaveProperty('image_url');
+        expect(await see()).not.toHaveProperty('image_url');
+        const later = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + IMPORT_PAGE_NOT_DRAWN_MS);
+        try {
+          expect((await see()).image_url).toBeDefined();
+        } finally {
+          later.mockRestore();
+        }
+        expect(w.documents.renderPdfPages).toHaveBeenCalledTimes(2);
+      });
+
+      it.each(['downloadFile', 'putObjectEncrypted'] as const)('S3 falla un momento (%s): no queda anotada y la visita siguiente la dibuja', async (broken) => {
+        const { w, see } = world();
+        w.s3[broken].mockRejectedValueOnce(Object.assign(new Error('socket hang up'), { name: 'TimeoutError' }) as never);
+        expect(await see().catch(() => ({}))).not.toHaveProperty('image_url');
+        expect([...w.objects.keys()].filter((k) => k.endsWith('.not-drawn'))).toEqual([]);
+        expect((await see()).image_url).toBeDefined();
+      });
+    });
+
+    it('un Word dice por qué no se ve', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, [], { format_class: 'text', pages_total: 1 });
+      w.objects.set(source.s3_key, Buffer.from('PK\u0003\u0004 y lo demás'));
+      const page = await asUser(AUTHOR, () => w.service.page(run.public_id, source.id, 1));
+      expect(page).toEqual({ message: expect.stringMatching(/Word no se puede ver aquí/) });
+    });
+
+    it.each([['tildes', 'á'], ['de tres bytes', '€'], ['de cuatro bytes', '😀']])(
+      'un texto de 20 MB no se descarga entero y la letra del corte sale completa (%s)',
+      async (_name, letter) => {
+        const w = build();
+        const run = seedRun(w);
+        const source = seedPdf(w, run, [], { format_class: 'text', pages_total: 1 });
+        for (const lead of ['', 'x']) {
+          const size = 20 * 1024 * 1024;
+          w.objects.set(source.s3_key, Buffer.from(lead + letter.repeat(Math.ceil(size / Buffer.byteLength(letter)))));
+          const page = await asUser(AUTHOR, () => w.service.page(run.public_id, source.id, 1));
+          expect(page.text_truncated).toBe(true);
+          expect(page.text!.length).toBeGreaterThanOrEqual(IMPORT_PAGE_TEXT_MAX_CHARS - 1);
+          expect(page.text!.replace(lead, '').split(letter).join('')).toBe('');
+        }
+        expect(w.s3.downloadFile).not.toHaveBeenCalled();
+        for (const [, length] of w.s3.downloadHead.mock.calls) expect(length).toBeLessThan(70_000);
+      },
+    );
+
+    it('un texto corto sale completo, sin decir que se cortó', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const source = seedPdf(w, run, [], { format_class: 'text', pages_total: 1 });
+      w.objects.set(source.s3_key, Buffer.from('2 panes de maíz a 500 cada uno €'));
+      expect(await asUser(AUTHOR, () => w.service.page(run.public_id, source.id, 1))).toEqual({ text: '2 panes de maíz a 500 cada uno €' });
     });
 
     it('el endpoint exige permiso de importaciones: sin él la guarda responde 403', () => {

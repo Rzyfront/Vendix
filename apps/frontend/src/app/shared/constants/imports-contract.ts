@@ -1474,6 +1474,8 @@ export const IMPORT_DECISION_KINDS = [
   'opening_exists',
   'opening_overlap',
   'auto_entries_overlap',
+  /** Historical entries without a voucher number: how their rows are grouped (§6.5, u3-11). */
+  'journal_grouping',
   'puc_seed',
   'puc_intermediate',
   'puc_existing_conflict',
@@ -1656,6 +1658,8 @@ export type ImportAiBatchStatus = (typeof IMPORT_AI_BATCH_STATUSES)[number];
 export const IMPORT_AI_BATCH_REASONS = [
   'provider_error',
   'invalid_output',
+  /** The page did not fit in one answer: it was cut and charged, and nothing of it could be kept. */
+  'truncated',
   'rate_limited',
   'deferred',
   'skipped',
@@ -1688,9 +1692,16 @@ export interface ImportAiBatch {
   /**
    * u4-02: while `in_flight`, where each staged table of the batch was before
    * writing it, so an orphan's half-written rows are dropped on resume.
-   * Removed once the batch is `saved`.
+   * Removed once the batch is `saved`. `opened`: the table did not exist
+   * before it (u6-23), so without the batch it goes whole.
+   *
+   * A reread batch (`mode: 'reread'`) also carries `asked` next to it while it
+   * is read, internal of the reader and its rescue (`ImportRereadBatch`,
+   * `analysis/import-reread-rescue.service.ts`): the call in the air, to count
+   * its estimate if its answer is lost, or `null` when the last one failed
+   * without charge. Never in a closed batch, never in a view.
    */
-  staged_from?: { table_key: string; after: number }[];
+  staged_from?: { table_key: string; after: number; opened?: boolean }[];
 }
 
 /** A batch replaced by its halves (see {@link ImportAiBatch.split}): not an exclusion. */
@@ -1852,6 +1863,8 @@ export interface ImportTableTally {
   created_without_stock: number;
   /** The same for the rows that changed or brought back a product the store had; missing = 0. */
   updated_without_stock?: number;
+  /** Loaded, and with something left to check (a tax not approved, a NIT of another supplier); missing = 0. */
+  loaded_with_notice?: number;
   /** Only the rows a retry took from its parent. */
   retry?: true;
 }
@@ -1865,6 +1878,8 @@ export interface ImportTableTallyView extends ImportTableTally {
   label: string;
   /** Why some products were created without their stock. */
   stock_reasons: { code: string; count: number; text: string }[];
+  /** The same for the ones that were already in the store; missing = none. */
+  updated_stock_reasons?: { code: string; count: number; text: string }[];
   /** Present when the table has no count. */
   notice?: string;
 }
@@ -1873,7 +1888,7 @@ export interface ImportTableTallyView extends ImportTableTally {
 export interface ImportRunTallyView {
   tables: ImportTableTallyView[];
   /** Sum of the tables that were counted. */
-  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number };
+  total: { received: number; outcomes: Record<ImportRowOutcome, number>; created_without_stock: number; updated_without_stock?: number; loaded_with_notice?: number };
   /** Tables that say nothing until they are analysed again. */
   uncounted_tables: number;
 }
@@ -2140,6 +2155,8 @@ export interface ImportSourceView {
   pages_failed_ai: { page: number; code: ImportAiBatchReason }[];
   /** u4-06 (§7.6): pages whose last reread did not work; they keep the rows they had and do not block. */
   pages_reread_failed?: { page: number; code: ImportAiBatchReason }[];
+  /** Pages left out or written by hand: `POST …/pages/reread` refuses them (§7.6). */
+  pages_not_rereadable?: number[];
   status: string;
   /** The kept original (§18.2). `none`: there is no copy; a file only gets one when the load is confirmed. */
   original?: 'kept' | 'deleted' | 'none';
@@ -2316,6 +2333,8 @@ export const IMPORT_REVERT_BLOCK_REASONS = [
   'approval_required',
   /** The code, document or email it had before is of another record now. */
   'key_taken',
+  /** It would give back a tax, and who undoes may not approve it (T37.5). */
+  'tax_not_approved',
 ] as const;
 
 /** Typed reason of a blocked (or already reverted) item (§9.3). */
@@ -2461,13 +2480,33 @@ export interface ImportRevertRecords {
   /** Undone, or about to be. */
   reverted: number;
   blocked: number;
-  /** They stay until somebody approves undoing their stock. */
+  /** They stay until somebody approves undoing their stock; a rejected one is `blocked`. */
   approval: number;
   failed: number;
   /** They no longer existed. */
   gone: number;
   /** Of `reverted`, the ones whose stock goes with them. */
   with_stock: number;
+}
+
+/** Approvals of an undo somebody rejected, the same person and reason together (u5-22). */
+export interface ImportRevertRejection {
+  /** `null` when the request does not say who. */
+  by: string | null;
+  reason: string | null;
+  /** Adjustments that stay because of it. */
+  count: number;
+}
+
+/**
+ * What an undo wrote instead of deleting (u5-22): the compensating adjustments
+ * or the reversal entries, only for who can open them. `first` = the newest ones.
+ */
+export interface ImportRevertDocuments {
+  kind: 'adjustment' | 'entry';
+  total: number;
+  /** `number`: the one of the entry; an adjustment only has its id. */
+  first: { id: number; number: string | null }[];
 }
 
 /** Undo preview (u3-13, §9.5). */
@@ -2479,6 +2518,8 @@ export interface ImportRevertPreview {
     label: string;
     revert_reason: RevertBlockReason;
     effect_kind?: EffectKind;
+    /** The reason in words, when it says more than `revert_reason` («XL quedó en 0…»). */
+    message?: string;
   }[];
   blocked_total: number;
   already_reverted: number;
@@ -2497,7 +2538,11 @@ export interface ImportRevertPreview {
     pending: number;
     /** Adjustments nobody has asked for yet; absent when it cannot be told. */
     unrequested?: number;
+    /** Who rejected the ones that no longer wait, and why; also the ones somebody else asked for, which `rejected` leaves out. */
+    rejections?: ImportRevertRejection[];
   };
+  /** Of `to_revert`, what the last undo left blocked or failed and can be tried again now. */
+  retryable?: { blocked: number; failed: number };
   /** What this selection does, by module and in records (`to_revert` and `blocked_total` count items). */
   records?: ImportRevertRecords[];
   /** The records that stay (the first ones), one line each; without the ones that wait for an approval. */

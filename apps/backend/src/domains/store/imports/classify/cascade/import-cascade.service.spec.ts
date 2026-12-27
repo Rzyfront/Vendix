@@ -1413,19 +1413,40 @@ describe('ImportCascadeService · alcance de B1 (§16.1, §18.4)', () => {
     expect(table(result, 's1')).toMatchObject({ status: 'deferred', deferred_kind: 'chart_of_accounts', target: { key: null } });
   });
 
-  it('productos solo crea y el inventario solo ofrece stock inicial', async () => {
+  it('O2 · productos se propone en «Crear»: lo repetido se elige, nunca cambia solo', async () => {
+    const h = b1();
+    const result = await h.service.classify({ ...RUN, ai_disabled: true, tables: [sheet('p', PRODUCT_TEMPLATE)] });
+    expect(table(result, 'p').movement).toMatchObject({ kind: 'create', alternatives: expect.arrayContaining(['update', 'upsert']) });
+  });
+
+  it('O2 · el inventario pregunta entre inicial, conteo y ajuste', async () => {
     const h = b1();
     const result = await h.service.classify({
       ...RUN,
       ai_disabled: true,
-      tables: [sheet('p', PRODUCT_TEMPLATE), sheet('i', [['SKU', 'Cantidad'], ['A1', '10'], ['B2', '5']])],
+      tables: [sheet('i', [['SKU', 'Cantidad'], ['A1', '10'], ['B2', '5']])],
     });
-    expect(table(result, 'p').movement.kind).toBe('create');
-    const inventory = table(result, 'i');
-    expect(inventory.target.key).toBe('inventory_adjustments');
-    const card = inventory.decisions.find((d) => d.kind === 'movement');
-    if (card) expect(card.options.map((o) => o.value)).toEqual(['initial_stock']);
-    else expect(inventory.movement.kind).toBe('initial_stock');
+    const card = table(result, 'i').decisions.find((d) => d.kind === 'movement');
+    expect(card).toMatchObject({ status: 'open', impact: 'high' });
+    expect(card?.options.map((o) => o.value).sort()).toEqual(['initial_stock', 'stock_adjustment', 'stock_count']);
+  });
+
+  describe('si la entrega solo crea', () => {
+    useImportScope({ existing_choices: ['keep'] }, []);
+    it('productos solo crea y el inventario solo ofrece stock inicial', async () => {
+      const h = b1();
+      const result = await h.service.classify({
+        ...RUN,
+        ai_disabled: true,
+        tables: [sheet('p', PRODUCT_TEMPLATE), sheet('i', [['SKU', 'Cantidad'], ['A1', '10'], ['B2', '5']])],
+      });
+      expect(table(result, 'p').movement.kind).toBe('create');
+      const inventory = table(result, 'i');
+      expect(inventory.target.key).toBe('inventory_adjustments');
+      const card = inventory.decisions.find((d) => d.kind === 'movement');
+      if (card) expect(card.options.map((o) => o.value)).toEqual(['initial_stock']);
+      else expect(inventory.movement.kind).toBe('initial_stock');
+    });
   });
 
   it('con ai_disabled hay 0 llamadas al clasificador aunque R no decida', async () => {

@@ -243,6 +243,9 @@ class MemoryApplyStore {
       markExistingRows: jest.fn(async (_db, _storeId, _runId, rows) => {
         if (rows.length > 0) throw new Error('unexpected repeated rows');
       }),
+      addRowNotices: jest.fn(async (_db, _storeId, _runId, notices) => {
+        if (notices.length > 0) throw new Error('unexpected notices');
+      }),
       addCounters: jest.fn(async (_db, storeId, runId, delta: ImportApplyCountersDelta) => {
         const r = findRun(storeId, runId);
         if (!r) return;
@@ -328,6 +331,7 @@ async function buildDiHarness(options: {
       atomicity: null,
       apply_order: null,
       cursor,
+      page_mark: null,
       column_movements: [],
       column_map: [],
       rows: makeRows(id, spec.target.slice(0, 3).toUpperCase(), spec.count, rowSeq),

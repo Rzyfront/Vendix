@@ -32,6 +32,7 @@ import {
   findInheritableCertificate,
   type InheritableCertificate,
 } from './certificates/inheritance.util';
+import { isPlatformNit } from './platform-nit.util';
 import { buildDianIdentityDocumentS3Key } from './certificates/certificate-s3-key.util';
 import {
   DIAN_IDENTITY_DOCUMENT_LABELS,
@@ -51,7 +52,7 @@ import {
   isBlockingCheck,
   isActionableCheck,
 } from '../providers/fiscal-production-readiness.service';
-import { looksLikeVerdict } from './test-set-wait.util';
+import { findEnablementSource } from './enablement-source.util';
 import { toPublicResolution } from '../resolutions/resolutions.service';
 import { isHabilitacionResolution } from '@common/interfaces/fiscal-status.interface';
 import { redactDianConfigForHttp } from './dian-config-redaction.util';
@@ -122,7 +123,9 @@ export class DianConfigService {
    * store of the same organization in per-store fiscal mode. It runs only when
    * a NIT is configured or changed, so stores that already share one keep
    * emitting. Other organizations are not compared: demo stores legitimately
-   * emit with the platform's NIT (see «Herencia de habilitación DIAN»).
+   * emit with the platform's NIT (see «Herencia de habilitación DIAN»). For the
+   * same reason that NIT is exempt inside one organization too (QUI-1430);
+   * duplicate consecutives stay blocked by the numbering guards (017 / 018).
    */
   private async assertNitNotConfiguredElsewhere(
     organization_id: number,
@@ -141,6 +144,7 @@ export class DianConfigService {
     });
     const clash = rows.find((r) => this.onlyDigits(r.nit) === digits);
     if (!clash) return;
+    if (await isPlatformNit(this.prisma, digits)) return;
     const store = await this.prisma.withoutScope().stores.findUnique({
       where: { id: Number(clash.store_id) },
       select: { name: true },
@@ -1495,88 +1499,6 @@ export class DianConfigService {
     );
   }
 
-  private evidenceHasPassed(record: unknown): boolean {
-    if (!looksLikeVerdict(record)) return false;
-    const data = record as Record<string, any>;
-    return data?.dian_response?.success === true || data?.success === true;
-  }
-
-  /**
-   * Busca (SOLO lectura, cruzando tenants a propósito) la configuración cuya
-   * habilitación puede heredarse. Devuelve la fila completa: el llamador decide
-   * qué exponer.
-   */
-  private async findEnablementSource(target: {
-    id: number;
-    nit: string;
-    nit_dv: string | null;
-    software_id: string;
-    configuration_type: any;
-  }) {
-    const digits = this.onlyDigits(target.nit);
-    const software_id = (target.software_id ?? '').trim();
-    if (!digits || !software_id) return null;
-
-    const raw = (target.nit ?? '').trim();
-    const dv = (target.nit_dv ?? '').trim();
-    const nit_variants = Array.from(
-      new Set([
-        raw,
-        digits,
-        ...(dv ? [`${digits}-${dv}`, `${digits}${dv}`] : []),
-      ]),
-    );
-
-    const candidates = await this.prisma.withoutScope().dian_configurations.findMany({
-      where: {
-        id: { not: target.id },
-        nit: { in: nit_variants },
-        software_id,
-        configuration_type: target.configuration_type,
-        operation_mode: 'own_software',
-        enablement_status: { in: ['enabled', 'test_set_passed'] },
-      },
-      select: {
-        id: true,
-        nit: true,
-        nit_dv: true,
-        software_id: true,
-        software_pin_encrypted: true,
-        configuration_type: true,
-        environment: true,
-        enablement_status: true,
-        enablement_evidence: true,
-        enablement_inherited_from_id: true,
-        test_set_id: true,
-      },
-      take: 50,
-    });
-
-    const rank = (c: (typeof candidates)[number]) =>
-      c.enablement_status === 'enabled' && c.environment === 'production'
-        ? 0
-        : c.enablement_status === 'enabled'
-          ? 1
-          : 2;
-
-    const eligible = candidates
-      .filter(
-        (c) =>
-          this.onlyDigits(c.nit) === digits &&
-          (c.software_id ?? '').trim() === software_id &&
-          this.evidenceHasPassed(c.enablement_evidence),
-      )
-      .sort(
-        (a, b) =>
-          rank(a) - rank(b) ||
-          Number(a.enablement_inherited_from_id !== null) -
-            Number(b.enablement_inherited_from_id !== null) ||
-          a.id - b.id,
-      );
-
-    return eligible[0] ?? null;
-  }
-
   /**
    * ¿Puede esta configuración heredar una habilitación existente? Nunca devuelve
    * id, nombre, organización ni tienda de la fuente.
@@ -1618,7 +1540,7 @@ export class DianConfigService {
       return unavailable('already_enabled');
     }
 
-    const source = await this.findEnablementSource(target);
+    const source = await findEnablementSource(this.prisma, target);
     if (!source) return unavailable('no_source');
 
     return {
@@ -1675,7 +1597,7 @@ export class DianConfigService {
       );
     }
 
-    const source = await this.findEnablementSource(target);
+    const source = await findEnablementSource(this.prisma, target);
     if (!source) {
       throw new VendixHttpException(
         ErrorCodes.DIAN_CONFIG_003,

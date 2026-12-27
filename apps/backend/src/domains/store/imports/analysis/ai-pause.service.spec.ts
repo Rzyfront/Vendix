@@ -32,6 +32,7 @@ import {
   GenericDocumentExtractor,
   type GenericExtractResult,
 } from '../extract/document/generic-document.extractor';
+import type { PageRereadService } from '../extract/document/page-reread.service';
 import { buildImportProgressEvent } from '../progress/import-progress.event';
 import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
 import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.service';
@@ -310,7 +311,7 @@ function build() {
   const documents = {
     openPdf: jest.fn(async () => ({ close: jest.fn(async () => undefined), page_count: 500 })),
     prepareForAi: jest.fn(async (_file: unknown, o: { pageRange: { from: number; to: number } }) => {
-      const pages = [];
+      const pages: { page_number: number; mode: string; text: string; image: string }[] = [];
       for (let n = o.pageRange.from; n <= o.pageRange.to; n++) {
         pages.push({ page_number: n, mode: 'image', text: '', image: `data:image/jpeg;base64,${Buffer.from(`jpeg-${n}`).toString('base64')}` });
       }
@@ -446,7 +447,7 @@ function build() {
   const analyzeQueue = fastQueue();
   const lifecycle = new ImportRunLifecycleService(prisma, analyzeQueue as any, access, view, decisions, {} as any, {} as any, {} as any);
   const response = { success: (data: unknown, message: string) => ({ success: true, data, message }) };
-  const controller = new ImportAiController(consent, response as any, access, pause);
+  const controller = new ImportAiController(consent, response as any, access, pause, {} as PageRereadService);
 
   return {
     db,
@@ -895,7 +896,7 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
     it('tres runs de la misma tienda en E3: el tercero espera «En cola» (30 s) hasta que uno libera el semáforo', async () => {
       const w = build();
       const runs = [seedReading(w, AUTHOR_A, 4), seedReading(w, AUTHOR_A, 4), seedReading(w, AUTHOR_A, 4)];
-      const jobs = [];
+      const jobs: FakeJob[] = [];
       for (const r of runs) jobs.push(await startReading(w, AUTHOR_A, r.run));
 
       let release!: () => void;
@@ -1143,7 +1144,7 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
       const row = runRow(w, run);
       row.context = { edit_lease: { token: randomUUID(), revision: row.revision, until: new Date(Date.now() + 60_000).toISOString() } };
 
-      await expectCode(asUser(AUTHOR_A, () => w.pause.resumeNow(row, row.revision)), 'IMPORT_RUN_STATE_CONFLICT');
+      await expectCode(asUser(AUTHOR_A, () => w.pause.resumeNow(row as Parameters<AiPauseService['resumeNow']>[0], row.revision)), 'IMPORT_RUN_STATE_CONFLICT');
       expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
       expect(w.queue.jobs.get(importAiResumeNowJobId(run.public_id, 1))).toBeUndefined();
     });

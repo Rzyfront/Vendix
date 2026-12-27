@@ -2,11 +2,11 @@
 // Vendix (`VendixCurrencyPipe`, selector `currency`), que respeta la moneda y
 // el estilo de separadores configurados por el tenant. Importar las dos deja
 // dos pipes con el mismo nombre y gana la última registrada.
-import { DatePipe, formatDate } from '@angular/common';
+import { formatDate } from '@angular/common';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute } from '@angular/router';
 import { catchError, firstValueFrom, of } from 'rxjs';
 import { environment } from '../../../../../../../../environments/environment';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -49,6 +49,8 @@ import {
 import { PlatformInvoicePaymentModalComponent } from '../../components/platform-invoice-payment-modal/platform-invoice-payment-modal.component';
 import { getFiscalResponsibilityLabel } from '../../../../../../../shared/constants/fiscal-responsibilities.constants';
 import type { PlatformInvoicePayment } from '../../../../subscriptions/services/fiscal-billing-admin.service';
+import { PanelHistoryService } from '../../../../../../../shared/services/panel-history.service';
+import { PanelDatePipe } from '../../../../../../../shared/pipes/panel-date.pipe';
 
 // F-R2-14: el backend persiste `period_start`/`period_end` como
 // `DateTime @db.Timestamp(6)` (UTC en PG). El DatePipe de Angular los
@@ -213,9 +215,8 @@ interface SubscriptionInvoiceDetail {
   selector: 'app-platform-invoice-detail',
   standalone: true,
   imports: [
-    RouterLink,
+    PanelDatePipe,
     VendixCurrencyPipe,
-    DatePipe,
     AlertBannerComponent,
     ButtonComponent,
     ConfirmationModalComponent,
@@ -228,10 +229,11 @@ interface SubscriptionInvoiceDetail {
   ],
   template: `
     <div class="p-6 max-w-5xl mx-auto">
-      <a
-        routerLink="/super-admin/fiscal/invoicing/invoices"
+      <button
+        type="button"
+        (click)="panelHistory.back('/super-admin/fiscal/invoicing/invoices')"
         class="text-sm text-primary-600 hover:underline"
-      >← Volver al listado</a>
+      >← Volver</button>
 
       @if (loading()) {
         <p class="mt-4 text-sm text-text-secondary">Cargando factura…</p>
@@ -620,7 +622,7 @@ interface SubscriptionInvoiceDetail {
                 <li>
                   <span class="font-mono text-xs text-text-secondary">#{{ e.fiscal_transmission_id }}</span>
                   · {{ evidenceTypeLabel(e.evidence_type) }}
-                  · <span class="text-text-secondary">{{ e.created_at | date: 'short' }}</span>
+                  · <span class="text-text-secondary">{{ e.created_at | panelDate: 'short' }}</span>
                   @if (evidenceKind(e.metadata) && evidenceKind(e.metadata) !== 'platform_invoice_snapshot') {
                     <span class="text-xs text-muted">({{ evidenceKind(e.metadata) }})</span>
                   }
@@ -698,6 +700,7 @@ interface SubscriptionInvoiceDetail {
   `,
 })
 export class PlatformInvoiceDetailComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   private readonly http = inject(HttpClient);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);

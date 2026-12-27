@@ -92,6 +92,69 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
     expect(stored.restaurant).toMatchObject({ kds_voice_enabled: true, qr_auto_fire: false });
   });
 
+  it('«Permitir reabrir» no apaga la conciliación nueva, ni al revés (QUI-1330)', async () => {
+    stored = { bank_reconciliation: { enabled: true } };
+    await service.updateSettings({ bank_reconciliation: { allow_reopen: false } } as any);
+    expect(stored.bank_reconciliation).toEqual({ enabled: true, allow_reopen: false });
+  });
+
+  describe('asientos automáticos (QUI-1228)', () => {
+    const toggle = (accounting: Record<string, boolean>) =>
+      service.updateSettings({ module_flows: { accounting } } as any);
+
+    it('apagar uno no enciende los que ya estaban apagados', async () => {
+      await toggle({ payroll: false });
+      await toggle({ inventory: false });
+      expect(stored.module_flows.accounting).toMatchObject({ payroll: false, inventory: false, payments: true });
+
+      await toggle({ payroll: true });
+      expect(stored.module_flows.accounting).toMatchObject({ payroll: true, inventory: false });
+    });
+
+    it('conserva el interruptor de cada módulo', async () => {
+      stored.module_flows = { accounting: { enabled: true }, payroll: { enabled: true }, invoicing: { enabled: true } };
+      await toggle({ inventory: false });
+      expect(stored.module_flows).toMatchObject({
+        accounting: { enabled: true, inventory: false }, payroll: { enabled: true }, invoicing: { enabled: true },
+      });
+    });
+
+    it('dos interruptores casi a la vez: ninguno borra al otro', async () => {
+      // El candado de la fila: la segunda escritura espera a la primera.
+      let last: Promise<unknown> = Promise.resolve();
+      prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) => (last = last.then(() => fn(prisma))));
+      await Promise.all([toggle({ payroll: false }), toggle({ inventory: false })]);
+      expect(stored.module_flows.accounting).toMatchObject({ payroll: false, inventory: false });
+    });
+
+    it.each([
+      ['otra sección', { inventory: { low_stock_threshold: 9 } }],
+      ['la marca', { app: { name: 'Nueva' } }],
+    ])('guardar %s a la vez no enciende el asiento recién apagado', async (_name, patch) => {
+      stored.module_flows = { accounting: { payroll: true } };
+      // Otra persona acaba de apagar «Nómina»: lo que se lea sin el candado ya es viejo.
+      const underLock = {
+        ...prisma,
+        store_settings: { ...prisma.store_settings, findUnique: jest.fn(async () => ({ store_id: STORE_ID, settings: stored })) },
+      };
+      prisma.$transaction = jest.fn((fn: (tx: unknown) => unknown) => fn(underLock));
+      prisma.store_settings.findUnique.mockImplementation(async () => {
+        const settings = { ...stored, module_flows: { accounting: { payroll: true } } };
+        stored = { ...stored, module_flows: { accounting: { payroll: false } } };
+        return { store_id: STORE_ID, settings };
+      });
+      await service.updateSettings(patch as any);
+      expect(prisma.store_settings.upsert).toHaveBeenCalled();
+      expect(stored.module_flows.accounting.payroll).toBe(false);
+    });
+
+    it('la clave anterior `accounting_flows` sigue sumando a la vigente', async () => {
+      await toggle({ payroll: false });
+      await service.updateSettings({ accounting_flows: { inventory: false } } as any);
+      expect(stored.module_flows.accounting).toMatchObject({ payroll: false, inventory: false });
+    });
+  });
+
   it('el valor ignorado nunca sobrescribe el legado', async () => {
     await service.updateSettings({ vexi: { voice_engine: 'pipeline' } } as any);
 

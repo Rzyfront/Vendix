@@ -230,6 +230,12 @@ export interface NotificationFlowDefinition {
   variable_groups: readonly NotificationFlowVariableGroup[];
   defaults: NotificationFlowDefaults;
   user_preference?: NotificationFlowUserPreference;
+  /**
+   * QUI-1379: goes to recipients the store writes itself (staff, emails and
+   * WhatsApp numbers), kept in `notice_recipients`. Its owner registers the
+   * content in `NoticeProviderRegistry`; only `enabled` applies here.
+   */
+  external_recipients: boolean;
 }
 
 /** Customer tokens plus the `notification` group of staff notices. */

@@ -3,6 +3,8 @@ import { Observable } from 'rxjs';
 export interface VexiReplayCursor {
   stream_id: string;
   sequence: number;
+  /** First sequence a merged frame covers; absent = only its own. */
+  from?: number;
   objective_id?: string;
   checkpoint?: number;
 }
@@ -24,11 +26,13 @@ export function replayEventSource<
   replaySupported = false,
   createSource: (url: string) => EventSource = (url) => new EventSource(url),
   onDiscontinuity: () => void = () => undefined,
+  /** Attaches to a turn already running, after this sequence. */
+  initial?: VexiReplayCursor,
 ): Observable<T> {
   return new Observable<T>((subscriber) => {
     let source: EventSource | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    let cursor: VexiReplayCursor | undefined;
+    let cursor: VexiReplayCursor | undefined = initial;
     let reconnects = 0;
     let connectGen = 0;
     let closed = false;
@@ -72,7 +76,8 @@ export function replayEventSource<
             return;
           }
           if (next.sequence <= (cursor?.sequence ?? 0)) return;
-          if (next.sequence !== (cursor?.sequence ?? 0) + 1) {
+          // Nothing may be missing in between (a merged frame covers a range).
+          if ((next.from ?? next.sequence) > (cursor?.sequence ?? 0) + 1) {
             fail();
             return;
           }
@@ -142,7 +147,7 @@ export function replayEventSource<
       closed = true;
       connectGen += 1;
       if (retry) clearTimeout(retry);
-      source?.close(); // Server propagates disconnect to the cooperative work signal.
+      source?.close(); // Only detaches this reader: the turn goes on in the server.
     };
   });
 }

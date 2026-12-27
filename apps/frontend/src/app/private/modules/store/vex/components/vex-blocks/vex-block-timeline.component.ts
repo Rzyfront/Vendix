@@ -8,7 +8,7 @@ import {
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { TimelineComponent } from '../../../../../../shared/components/timeline/timeline.component';
 import { TimelineStep } from '../../../../../../shared/components/timeline/timeline.interfaces';
-import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import {
   VexBlockTone,
   VexTimelineData,
@@ -118,7 +118,7 @@ export class VexBlockTimelineComponent {
       event,
       step: toStep(event, index),
       when: event.timestamp
-        ? formatStoreDateTime(event.timestamp, this.timezone())
+        ? formatPanelDateTime(event.timestamp, this.timezone())
         : '',
     }));
   });

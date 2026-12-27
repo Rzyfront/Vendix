@@ -4,6 +4,9 @@ import {
   ToolPreview,
 } from '../interfaces/tool.interface';
 import { QuotationsService } from '../../../domains/store/quotations/quotations.service';
+import { toolFailure } from '../tool-error-guide';
+import { pageInfo, pageParameters, pageRows } from '../tool-page';
+import { readBack } from './read-back';
 
 /**
  * Familia quotations de Vex (paso 8 del plan vex-agent).
@@ -40,11 +43,6 @@ const QUOTATION_STATUSES = [
   'cancelled',
 ] as const;
 
-function describeError(error: any): string {
-  const detail = error?.response?.message ?? error?.message ?? String(error);
-  return Array.isArray(detail) ? detail.join('; ') : String(detail);
-}
-
 const guard =
   (
     fn: (
@@ -59,7 +57,7 @@ const guard =
     try {
       return JSON.stringify(await fn(args ?? {}, context));
     } catch (error: any) {
-      return JSON.stringify({ error: describeError(error) });
+      return JSON.stringify(toolFailure(error, 'quotations'));
     }
   };
 
@@ -93,6 +91,71 @@ function quotationLabel(q: Record<string, any>): string {
   return String(
     q.quotation_number ?? (q.id !== undefined ? `#${q.id}` : 'cotización'),
   );
+}
+
+/** Encabezado de una cotización, sin datos de contacto del cliente. */
+function compactQuotation(q: Record<string, any>): Record<string, any> {
+  const customer = q.customer;
+  return {
+    id: q.id,
+    quotation_number: q.quotation_number,
+    status: q.status,
+    destination: q.destination,
+    customer_id: q.customer_id,
+    customer_name: customer
+      ? customer.legal_name ||
+        [customer.first_name, customer.last_name].filter(Boolean).join(' ')
+      : undefined,
+    grand_total: q.grand_total,
+    valid_until: q.valid_until,
+    created_at: q.created_at,
+    converted_order_id: q.converted_order_id,
+    contract: q.contract ?? undefined,
+  };
+}
+
+function quotationDetail(
+  q: Record<string, any>,
+  args: Record<string, any>,
+): Record<string, any> {
+  const { rows, page } = pageRows<any>(q.quotation_items, args, 50);
+  return {
+    ...compactQuotation(q),
+    subtotal_amount: q.subtotal_amount,
+    discount_amount: q.discount_amount,
+    tax_amount: q.tax_amount,
+    shipping_cost: q.shipping_cost,
+    notes: q.notes,
+    items: rows.map((line) => ({
+      product_id: line.product_id,
+      product_variant_id: line.product_variant_id,
+      product_name: line.product_name,
+      variant_sku: line.variant_sku,
+      quantity: line.quantity,
+      unit_price: line.unit_price,
+      discount_amount: line.discount_amount,
+      tax_rate: line.tax_rate,
+      tax_amount_item: line.tax_amount_item,
+      total_price: line.total_price,
+      notes: line.notes,
+    })),
+    items_total: page.total,
+    has_more: page.has_more,
+    ...(page.aviso && { aviso: page.aviso }),
+    ...(args.detail === true
+      ? {
+          customer_email: q.customer?.email,
+          customer_phone: q.customer?.phone,
+          internal_notes: q.internal_notes,
+          terms_and_conditions: q.terms_and_conditions,
+          contract_economic_snapshot: q.contract_economic_snapshot,
+          customer_address_snapshot: q.customer_address_snapshot,
+        }
+      : {
+          detail_disponible:
+            'Con detail=true: correo, teléfono, notas internas, condiciones y datos del contrato.',
+        }),
+  };
 }
 
 function normalizeItems(items: unknown): {
@@ -153,6 +216,24 @@ export function createQuotationTools(
     }
   }
 
+  function readSavedQuotation(id: number) {
+    return readBack(
+      () => deps.quotationsService.findOne(id),
+      (row) => {
+        const saved = row as unknown as Record<string, any>;
+        return {
+          quotation_id: saved.id,
+          numero: saved.quotation_number,
+          estado: saved.status,
+          total: saved.grand_total == null ? null : Number(saved.grand_total),
+          lineas: saved.quotation_items?.length ?? null,
+          orden_id: saved.converted_order_id ?? null,
+        };
+      },
+      'get_quotation',
+    );
+  }
+
   return [
     // ─── list_quotations (READ) ──────────────────────────────────
     {
@@ -161,25 +242,25 @@ export function createQuotationTools(
       domain: 'quotations',
       readOnly: true,
       description:
-        'Lista cotizaciones con filtros opcionales (search, status, customer_id, date_from/date_to) y paginación (page, limit máx 100). Úsala para "qué cotizaciones hay pendientes" o como lectura habilitante antes de proponer send/accept/convert.',
+        'Lista las cotizaciones con filtros por texto, estado, cliente y fechas. Úsala para «¿qué cotizaciones están pendientes?» o para ubicar una antes de enviarla, aceptarla o convertirla. No la uses para ver las líneas de una cotización (get_quotation) ni para ventas ya hechas (find_order). No tiene requisitos. Devuelve por páginas cada cotización con número, estado, cliente, total y vigencia, más el total de coincidencias.',
       parameters: {
         type: 'object',
         properties: {
           search: {
             type: 'string',
-            description: 'Texto a buscar (número, notas).',
+            description: 'Texto a buscar en el número o las notas.',
           },
           status: {
             type: 'string',
             enum: [...QUOTATION_STATUSES],
             description: 'Estado de la cotización.',
           },
-          customer_id: { type: 'number', description: 'ID del cliente.' },
+          customer_id: { type: 'number', description: 'Número interno del cliente.' },
           date_from: {
             type: 'string',
-            description: 'Desde (YYYY-MM-DD). Requiere date_to.',
+            description: 'Desde (YYYY-MM-DD). Va junto con date_to.',
           },
-          date_to: { type: 'string', description: 'Hasta (YYYY-MM-DD).' },
+          date_to: { type: 'string', description: 'Hasta (YYYY-MM-DD). Va junto con date_from.' },
           page: { type: 'number', description: 'Página (por defecto 1).' },
           limit: {
             type: 'number',
@@ -220,8 +301,22 @@ export function createQuotationTools(
           query.date_from = args.date_from;
           query.date_to = args.date_to;
         }
-        const result = await deps.quotationsService.findAll(query as any);
-        return result as unknown as Record<string, any>;
+        const result: any = await deps.quotationsService.findAll(query as any);
+        const rows = ((result?.data ?? []) as Record<string, any>[]).map(
+          compactQuotation,
+        );
+        const total: number =
+          result?.pagination?.total ?? result?.meta?.total ?? rows.length;
+        return {
+          data: rows,
+          ...pageInfo({
+            shown: rows.length,
+            total,
+            offset: (query.page - 1) * query.limit,
+            next: `page=${query.page + 1}`,
+          }),
+          summary: `${total} cotización(es) en total; se muestran ${rows.length}.`,
+        };
       }),
     },
 
@@ -232,14 +327,20 @@ export function createQuotationTools(
       domain: 'quotations',
       readOnly: true,
       description:
-        'Lee el detalle de una cotización: estado, cliente, líneas, impuestos y totales. Cadena obligatoria antes de send_quotation, accept_quotation y convert_quotation_to_order.',
+        'Muestra una cotización: estado, cliente, líneas, impuestos y totales. Úsala para «¿qué le cotizamos a Juan?» y siempre antes de enviarla, aceptarla o convertirla. No la uses para buscar o listar cotizaciones (list_quotations) ni para crear una nueva (create_quotation). Requiere el número interno de la cotización, que sale de list_quotations. Devuelve encabezado, totales y 50 líneas por página, con el total; con detail=true agrega correo, teléfono, notas internas, condiciones y datos del contrato.',
       parameters: {
         type: 'object',
         properties: {
           quotation_id: {
             type: 'number',
-            description: 'ID de la cotización.',
+            description: 'Número interno de la cotización.',
           },
+          detail: {
+            type: 'boolean',
+            description:
+              'Agrega correo, teléfono, notas internas, condiciones y datos del contrato (por defecto false).',
+          },
+          ...pageParameters(50),
         },
         required: ['quotation_id'],
       },
@@ -253,7 +354,10 @@ export function createQuotationTools(
           };
         }
         const found = await deps.quotationsService.findOne(id);
-        return found as unknown as Record<string, any>;
+        return quotationDetail(
+          found as unknown as Record<string, any>,
+          args,
+        );
       }),
     },
 
@@ -263,13 +367,13 @@ export function createQuotationTools(
       version: '1',
       domain: 'quotations',
       description:
-        'Crea una cotización en estado draft con sus líneas (product_name, quantity, unit_price, total_price por línea; tax_rate como fracción, ej. 0.19). Nace como draft y fluye con send_quotation → accept_quotation → convert_quotation_to_order.',
+        'Crea una cotización en borrador; no vende ni mueve inventario. Úsala para «hazle una cotización a Juan por 3 cafés». No la uses para vender de una vez (create_pos_payment) ni para convertir una ya aceptada (convert_quotation_to_order). Requiere al menos una línea con nombre, cantidad, precio unitario y total; para poder convertirla después en orden necesita un cliente. El impuesto va como fracción (0.19). Luego sigue send_quotation, accept_quotation y convert_quotation_to_order. Devuelve el número y el resumen de la cotización creada. Ejemplo: {"customer_id":4,"items":[{"product_name":"Café 500g","quantity":3,"unit_price":20000,"total_price":60000}]}',
       parameters: {
         type: 'object',
         properties: {
           customer_id: {
             type: 'number',
-            description: 'ID del cliente (opcional).',
+            description: 'Número interno del cliente (opcional).',
           },
           items: {
             type: 'array',
@@ -337,7 +441,7 @@ export function createQuotationTools(
             { field: 'total', label: 'Total', from: null, to: total },
           ],
           message:
-            'La cotización nace en draft. Envíala con send_quotation cuando esté lista.',
+            'La cotización nace en borrador. Envíala con send_quotation cuando esté lista.',
           domain: 'quotations',
         };
       },
@@ -346,7 +450,8 @@ export function createQuotationTools(
         if (!checked.ok) {
           return {
             error: checked.message as string,
-            next_step: 'Corrige las líneas y reintenta.',
+            next_step:
+              'Corrige las líneas (nombre, cantidad, precio unitario y total) y propón de nuevo la cotización.',
           };
         }
         const dto: Record<string, any> = { items: checked.value };
@@ -366,10 +471,11 @@ export function createQuotationTools(
         const created = await deps.quotationsService.create(dto as any);
         const row = created as unknown as Record<string, any>;
         return {
-          resumen: `Cotización ${quotationLabel(row)} creada en draft.`,
+          resumen: `Cotización ${quotationLabel(row)} creada en borrador.`,
           quotation_id: row.id,
           quotation_number: row.quotation_number ?? null,
-          resultado: row,
+          resultado: compactQuotation(row),
+          ...(await readSavedQuotation(row.id)),
         };
       }),
     },
@@ -380,13 +486,13 @@ export function createQuotationTools(
       version: '1',
       domain: 'quotations',
       description:
-        'Envía una cotización en draft (draft→sent); si el cliente tiene correo, el servidor intenta notificarlo. Cadena: get_quotation para confirmar que está en draft.',
+        'Envía una cotización en borrador y la deja como enviada; si el cliente tiene correo, se intenta avisarle por ese medio. Úsala para «mándale la cotización al cliente». No la uses para marcarla como aceptada (accept_quotation) ni para crearla (create_quotation). Requiere que esté en borrador; confírmalo con get_quotation. Devuelve su nuevo estado.',
       parameters: {
         type: 'object',
         properties: {
           quotation_id: {
             type: 'number',
-            description: 'ID de la cotización en draft.',
+            description: 'Número interno de la cotización en borrador.',
           },
         },
         required: ['quotation_id'],
@@ -405,13 +511,13 @@ export function createQuotationTools(
         if (!quotation) {
           return previewError(
             `Cotización #${id}`,
-            'La cotización no existe o no es visible en esta tienda.',
+            'La cotización no existe o no es visible en esta tienda. Búscala con list_quotations.',
           );
         }
         if (quotation.status !== 'draft') {
           return previewError(
             `Cotización ${quotationLabel(quotation)}`,
-            `Solo se puede enviar desde draft; está en "${quotation.status}".`,
+            `Solo se puede enviar una cotización en borrador (draft); está en "${quotation.status}". Revísala con get_quotation.`,
           );
         }
         return {
@@ -445,7 +551,7 @@ export function createQuotationTools(
         }
         if (quotation.status !== 'draft') {
           return {
-            error: `La cotización ${quotationLabel(quotation)} ya no está en draft (está en "${quotation.status}").`,
+            error: `La cotización ${quotationLabel(quotation)} ya no está en borrador (draft) (está en "${quotation.status}").`,
             next_step: 'Lee el estado actual con get_quotation.',
           };
         }
@@ -455,6 +561,7 @@ export function createQuotationTools(
           resumen: `Cotización ${quotationLabel(row)} enviada.`,
           quotation_id: row.id ?? id,
           estado: row.status ?? 'sent',
+          ...(await readSavedQuotation(id)),
         };
       }),
     },
@@ -465,13 +572,13 @@ export function createQuotationTools(
       version: '1',
       domain: 'quotations',
       description:
-        'Marca una cotización enviada como aceptada (sent→accepted). Cadena: get_quotation para confirmar que está en sent.',
+        'Marca una cotización enviada como aceptada por el cliente. Úsala para «el cliente aprobó la cotización». No la uses para generar la orden de venta (convert_quotation_to_order) ni para enviarla (send_quotation). Requiere que esté enviada; confírmalo con get_quotation. Devuelve su nuevo estado.',
       parameters: {
         type: 'object',
         properties: {
           quotation_id: {
             type: 'number',
-            description: 'ID de la cotización en sent.',
+            description: 'Número interno de la cotización ya enviada.',
           },
         },
         required: ['quotation_id'],
@@ -490,13 +597,13 @@ export function createQuotationTools(
         if (!quotation) {
           return previewError(
             `Cotización #${id}`,
-            'La cotización no existe o no es visible en esta tienda.',
+            'La cotización no existe o no es visible en esta tienda. Búscala con list_quotations.',
           );
         }
         if (quotation.status !== 'sent') {
           return previewError(
             `Cotización ${quotationLabel(quotation)}`,
-            `Solo se puede aceptar desde sent; está en "${quotation.status}".`,
+            `Solo se puede aceptar una cotización enviada (sent); está en "${quotation.status}". Envíala antes con send_quotation.`,
           );
         }
         return {
@@ -530,7 +637,7 @@ export function createQuotationTools(
         }
         if (quotation.status !== 'sent') {
           return {
-            error: `La cotización ${quotationLabel(quotation)} ya no está en sent (está en "${quotation.status}").`,
+            error: `La cotización ${quotationLabel(quotation)} ya no está enviada (sent) (está en "${quotation.status}").`,
             next_step: 'Lee el estado actual con get_quotation.',
           };
         }
@@ -540,6 +647,7 @@ export function createQuotationTools(
           resumen: `Cotización ${quotationLabel(row)} aceptada.`,
           quotation_id: row.id ?? id,
           estado: row.status ?? 'accepted',
+          ...(await readSavedQuotation(id)),
         };
       }),
     },
@@ -550,13 +658,13 @@ export function createQuotationTools(
       version: '1',
       domain: 'quotations',
       description:
-        'Convierte una cotización aceptada en orden de venta (accepted→converted). Crea la orden con las líneas, impuestos y cliente de la cotización. Cadena: get_quotation para confirmar que está en accepted.',
+        'Convierte una cotización aceptada en una orden de venta con sus líneas, impuestos y cliente. Úsala para «pasa esa cotización a pedido». No la uses para aceptarla (accept_quotation) ni para cobrar la orden (pay_order). Requiere que esté aceptada, que tenga cliente y que sea de destino venta; confírmalo con get_quotation. La conversión no se deshace. Devuelve la cotización ya convertida y el número interno de la orden.',
       parameters: {
         type: 'object',
         properties: {
           quotation_id: {
             type: 'number',
-            description: 'ID de la cotización en accepted.',
+            description: 'Número interno de la cotización ya aceptada.',
           },
         },
         required: ['quotation_id'],
@@ -575,13 +683,13 @@ export function createQuotationTools(
         if (!quotation) {
           return previewError(
             `Cotización #${id}`,
-            'La cotización no existe o no es visible en esta tienda.',
+            'La cotización no existe o no es visible en esta tienda. Búscala con list_quotations.',
           );
         }
         if (quotation.status !== 'accepted') {
           return previewError(
             `Cotización ${quotationLabel(quotation)}`,
-            `Solo se puede convertir desde accepted; está en "${quotation.status}".`,
+            `Solo se puede convertir una cotización aceptada (accepted); está en "${quotation.status}". Márcala antes con accept_quotation.`,
           );
         }
         return {
@@ -623,7 +731,7 @@ export function createQuotationTools(
         }
         if (quotation.status !== 'accepted') {
           return {
-            error: `La cotización ${quotationLabel(quotation)} ya no está en accepted (está en "${quotation.status}").`,
+            error: `La cotización ${quotationLabel(quotation)} ya no está aceptada (accepted) (está en "${quotation.status}").`,
             next_step: 'Lee el estado actual con get_quotation.',
           };
         }
@@ -632,7 +740,8 @@ export function createQuotationTools(
         return {
           resumen: `Cotización ${quotationLabel(quotation)} convertida en orden.`,
           quotation_id: id,
-          resultado: row,
+          resultado: compactQuotation(row),
+          ...(await readSavedQuotation(id)),
         };
       }),
     },

@@ -1,8 +1,10 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
 
 import { DianResolutionFormComponent, DianResolutionFormValue } from './dian-resolution-form.component';
+import { DianConfigApiService } from '../../../services/dian';
 import { CurrencyFormatService } from '../../../pipes/currency/currency.pipe';
 import type { FiscalReadinessResolution } from '../fiscal-readiness.interface';
 
@@ -47,12 +49,40 @@ describe('DianResolutionFormComponent submit (serie interna)', () => {
     expect(emitted[0].resolution_number).toBe('INTERNA-NC');
   });
 
-  it('en alta de serie interna envia resolution_number vacio', () => {
-    const { fixture, emitted } = mount(null);
-    fixture.componentInstance.form.controls.resolution_date.setValue('2026-01-01');
-    fixture.detectChanges();
-    fixture.componentInstance.submit();
-    expect(emitted.length).toBe(1);
-    expect(emitted[0].resolution_number).toBe('');
+  describe('alta de serie interna', () => {
+    beforeEach(() => jasmine.clock().install());
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('espera la revision del prefijo y envia resolution_number vacio', () => {
+      const { fixture, emitted } = mount(null);
+      spyOn(TestBed.inject(DianConfigApiService), 'checkNotePrefix').and.returnValue(
+        of({ success: true, data: { used_elsewhere: false, suggested_prefix: null } } as any),
+      );
+      fixture.componentInstance.form.controls.resolution_date.setValue('2026-01-01');
+      fixture.detectChanges();
+      // QUI-1431: guardar antes de que llegue el aviso no emite.
+      fixture.componentInstance.submit();
+      expect(emitted.length).toBe(0);
+
+      jasmine.clock().tick(301);
+      fixture.detectChanges();
+      fixture.componentInstance.submit();
+      expect(emitted.length).toBe(1);
+      expect(emitted[0].resolution_number).toBe('');
+    });
+  });
+
+  it('QUI-1431: cambia el prefijo sembrado si otra cuenta del NIT lo usa, pero no el escrito a mano', () => {
+    const { fixture } = mount(null);
+    const cmp = fixture.componentInstance;
+    const prefix = cmp.form.controls.prefix;
+    expect(prefix.value).toBe('NCVS');
+
+    cmp.onNotePrefixTaken({ prefix: 'NCVS', suggestedPrefix: 'NC3U' });
+    expect(prefix.value).toBe('NC3U');
+
+    prefix.setValue('NCVS');
+    cmp.onNotePrefixTaken({ prefix: 'NCVS', suggestedPrefix: 'NC3U' });
+    expect(prefix.value).toBe('NCVS');
   });
 });

@@ -14,6 +14,7 @@ import {
   resolveRawLogoKey,
 } from './fiscal-document-print.mapper';
 import { signStoreLogoUrl } from '../lib/print-logo.util';
+import { startEarly } from '../lib/early-read.util';
 import { resolveFiscalQualitiesLine } from '../services/fiscal-issuer-identity';
 import { amountToSpanishWords } from '@common/utils/amount-in-words.util';
 // C.2 (CP-pos-exclusive-tax-double-charge, ADR-12) — G-03: factura fiscal
@@ -47,6 +48,7 @@ export class FiscalInvoiceDataProvider implements IDocumentDataProvider {
       throw new VendixHttpException(ErrorCodes.PRINT_DOCUMENT_NOT_FOUND_001);
     }
 
+    const tzRead = startEarly(() => resolveStoreTimezone(this.prisma, storeId));
     const invoice = await this.prisma.invoices.findFirst({
       where: { id, store_id: storeId },
       include: FISCAL_DOCUMENT_PRINT_INCLUDE,
@@ -68,7 +70,7 @@ export class FiscalInvoiceDataProvider implements IDocumentDataProvider {
 
     const signedLogoUrl = await signStoreLogoUrl(this.s3Service, resolveRawLogoKey(invoice), this.logger);
     // B17 — fecha/hora del documento en la zona de la tienda, no la del contenedor.
-    const tz = await resolveStoreTimezone(this.prisma, storeId);
+    const tz = await tzRead;
 
     return mapFiscalDocumentToPrintData(invoice, {
       qrBase64,

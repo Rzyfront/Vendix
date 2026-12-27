@@ -50,7 +50,11 @@ export interface ReceivedXmlView {
   document_id?: number;
   /** Why it was not registered. */
   message?: string;
-  /** «Registrar en Documentos recibidos», «Reintentar», or nothing to press. */
+  /**
+   * «Registrar en Documentos recibidos», «Reintentar», or nothing to press.
+   * `retry` on a registered document finishes the import: it is not registered
+   * again, only what was left (keeping its original) is.
+   */
   action: 'register' | 'retry' | null;
 }
 
@@ -60,6 +64,8 @@ export function receivedXmlView(
   run: { status: string },
   viewer: { is_author: boolean; permissions: readonly string[]; is_super_admin?: boolean },
   now = Date.now(),
+  /** The import is still in review with nothing left but closing it (`onlyReceivedXmlLeft`). */
+  unclosed = false,
 ): { received_document?: ReceivedXmlView } {
   if (table.target_key !== 'received_documents_xml') return {};
   const delivery = receivedXmlDeliveryOf(table);
@@ -67,7 +73,11 @@ export function receivedXmlView(
     viewer.is_author &&
     (!!viewer.is_super_admin || viewer.permissions.includes(RECEIVED_XML_PERMISSION)) &&
     receivedXmlRunAccepts(run.status);
-  const open = !delivery || delivery.status === 'failed' || (delivery.status === 'registering' && isStale(delivery, now));
+  const open =
+    !delivery ||
+    delivery.status === 'failed' ||
+    (delivery.status === 'registering' && isStale(delivery, now)) ||
+    (delivery.status === 'registered' && run.status === 'ready' && unclosed);
   return {
     received_document: {
       status: delivery?.status ?? 'pending',

@@ -1,6 +1,6 @@
 import {Component, OnInit, ChangeDetectionStrategy, signal, computed, inject, DestroyRef} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { CommonModule, DatePipe } from '@angular/common';
+import { CommonModule } from '@angular/common';
 import { DataCollectionSubmissionsService } from '../services/data-collection-submissions.service';
 import { DataCollectionSubmission } from '../interfaces/data-collection-submission.interface';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -15,13 +15,14 @@ import {
 } from '../../../../../shared/components/index';
 import { BadgeComponent, BadgeVariant } from '../../../../../shared/components/badge/badge.component';
 import type { ScrollableTab } from '../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-submissions',
   standalone: true,
   imports: [
+    PanelDatePipe,
     CommonModule,
-    DatePipe,
     SubmissionDetailModalComponent,
     SpinnerComponent,
     EmptyStateComponent,
@@ -90,12 +91,12 @@ import type { ScrollableTab } from '../../../../../shared/components/scrollable-
                   <div class="text-xs mt-1" style="color: var(--color-text-muted)">
                     {{ sub.template?.name }}
                     @if (sub.booking) {
-                      · {{ sub.booking.booking_number }} · {{ sub.booking.date | date:'shortDate' }}
+                      · {{ sub.booking.booking_number }} · {{ sub.booking.date | panelDate: 'shortDate' }}
                     }
                   </div>
                 </div>
                 <div class="text-xs" style="color: var(--color-text-muted)">
-                  {{ sub.created_at | date:'short' }}
+                  {{ sub.created_at | panelDate: 'short' }}
                 </div>
               </div>
             }

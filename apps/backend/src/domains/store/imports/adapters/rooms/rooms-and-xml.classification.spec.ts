@@ -15,6 +15,7 @@ import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { DocumentLinesImportTarget } from '../document-lines/document-lines.import-target';
 import { ExpensesImportTarget } from '../expenses/expenses.import-target';
 import { InventoryAdjustmentsImportTarget } from '../inventory-adjustments.import-target';
+import { MenuItemsImportTarget, ServicesImportTarget } from '../bulk-import-target.handler';
 import { MenuItemsImportTargetAdapter } from '../menu-items-import-target.adapter';
 import { PriceTierOverridesImportTarget } from '../price-tier-overrides.import-target';
 import { ProductsImportTargetAdapter } from '../products-import-target.adapter';
@@ -61,8 +62,8 @@ const catalog = (mine: boolean) => {
   registry.register(new ExpensesImportTarget({} as never, {} as never, {} as never));
   registry.register(new PriceTierOverridesImportTarget({} as never, {} as never));
   registry.register(new DocumentLinesImportTarget({} as never));
-  registry.registerF0(new MenuItemsImportTargetAdapter({ entity: 'menu_items', requiredPermission: 'store:products:create' } as never, {} as never));
-  registry.registerF0(new ServicesImportTargetAdapter({ entity: 'services', requiredPermission: 'store:products:create' } as never, {} as never, mapper));
+  registry.register(new MenuItemsImportTarget(new MenuItemsImportTargetAdapter({ entity: 'menu_items' } as never, {} as never)));
+  registry.register(new ServicesImportTarget(new ServicesImportTargetAdapter({ entity: 'services' } as never, {} as never, mapper)));
   if (mine) {
     registry.register(new RoomsImportTarget({} as never, {} as never));
     registry.register(new ReceivedDocumentsXmlImportTarget({} as never));

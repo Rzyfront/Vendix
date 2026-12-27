@@ -6,6 +6,8 @@ import {
 } from '@angular/core';
 import { CommonModule, CurrencyPipe } from '@angular/common';
 import { IconComponent } from '../../../shared/components/icon/icon.component';
+import { AppImageDirective } from '../../../shared/directives/app-image.directive';
+import { IMAGE_DISPLAY } from '../../../shared/utils/image-sizes.util';
 
 interface ProductItem {
   name: string;
@@ -22,7 +24,7 @@ interface ProductItem {
   selector: 'app-products-grid-block',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CommonModule, CurrencyPipe, IconComponent],
+  imports: [AppImageDirective, CommonModule, CurrencyPipe, IconComponent],
   template: `
     <section class="products-container max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16">
       <div class="text-center max-w-3xl mx-auto mb-10 sm:mb-14">
@@ -53,7 +55,8 @@ interface ProductItem {
               <div class="product-image-box relative w-full aspect-square bg-slate-50 overflow-hidden flex items-center justify-center p-3">
                 @if (item.image_url) {
                   <img
-                    [src]="item.image_url"
+                    [appImage]="item.image_url"
+                    [display]="IMAGE_DISPLAY.card"
                     [alt]="item.name"
                     loading="lazy"
                     class="w-full h-full object-contain group-hover:scale-105 transition-transform duration-500"
@@ -136,6 +139,8 @@ interface ProductItem {
   ],
 })
 export class ProductsGridBlockComponent {
+  protected readonly IMAGE_DISPLAY = IMAGE_DISPLAY;
+
   readonly props = input.required<Record<string, unknown>>();
   readonly baseUrl = input<string | null>(null);
 

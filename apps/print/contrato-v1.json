@@ -1,0 +1,83 @@
+{
+  "nota": "Lo que envía y lee Vendix Print 1.0.0 por /api/print-agent/v1. Lo comprueban la app (crates/core/src/api.rs) y el servidor (vendix-print.contract.spec.ts). Hay equipos que tardan en actualizarse: no se cambia ni se quita nada; si una versión nueva envía o lee algo más, se agrega otro archivo.",
+  "peticiones": {
+    "pair": {
+      "code": "ABCD-2345",
+      "installation_id": "0123ABCD-4567-89EF-0123-456789ABCDEF",
+      "name": "PC-CAJA",
+      "app_version": "1.0.0",
+      "os_version": "Windows 11 Pro 25H2 (compilación 26200)"
+    },
+    "heartbeat": {
+      "app_version": "1.0.0",
+      "os_version": "Windows 11 Pro 25H2 (compilación 26200)"
+    },
+    "printers": {
+      "printers": [
+        {
+          "key": "EPSON TM-T20III",
+          "name": "EPSON TM-T20III",
+          "connection": "windows",
+          "paper_width_mm": 80,
+          "is_available": true
+        },
+        {
+          "key": "192.168.1.50:9100",
+          "name": "Red 192.168.1.50:9100",
+          "connection": "network",
+          "paper_width_mm": 58,
+          "is_available": false,
+          "status_message": "Sin papel"
+        }
+      ]
+    },
+    "claim": { "limit": 3 },
+    "start": { "claim_id": "3f0e8c1a-5b7d-4c2e-9a61-0d4f7b8e2c13" },
+    "result": [
+      { "claim_id": "3f0e8c1a-5b7d-4c2e-9a61-0d4f7b8e2c13", "result": "printed" },
+      {
+        "claim_id": "3f0e8c1a-5b7d-4c2e-9a61-0d4f7b8e2c13",
+        "result": "failed",
+        "error_message": "No se envió: sin papel."
+      },
+      {
+        "claim_id": "3f0e8c1a-5b7d-4c2e-9a61-0d4f7b8e2c13",
+        "result": "unknown",
+        "error_message": "Mira si salió algo en el papel."
+      }
+    ]
+  },
+  "respuestas": {
+    "pair": {
+      "token": "vdxp_0123456789012345678901234567890123456789012",
+      "agent_id": 7,
+      "name": "PC-CAJA",
+      "store_name": "Cafetería El Ñandú",
+      "heartbeat_seconds": 45
+    },
+    "heartbeat": { "heartbeat_seconds": 45 },
+    "printers": [
+      {
+        "printer_key": "EPSON TM-T20III",
+        "name": "Caja principal",
+        "paper_width_mm": 80,
+        "is_active": true
+      }
+    ],
+    "claim": [
+      {
+        "id": 31,
+        "claim_id": "3f0e8c1a-5b7d-4c2e-9a61-0d4f7b8e2c13",
+        "printer_key": "EPSON TM-T20III",
+        "paper_width_mm": 80,
+        "copies": 2,
+        "title": "Comanda · Mesa 4",
+        "html": "<p>1 Piña colada</p>"
+      }
+    ],
+    "start": { "can_print": true },
+    "result": { "accepted": true, "status": "printed" }
+  },
+  "error_desvinculado": { "status": 401, "error_code": "VENDIX_PRINT_AGENT_UNAUTHORIZED_001" },
+  "avisos": ["jobs", "config", "ping", "revoked"]
+}

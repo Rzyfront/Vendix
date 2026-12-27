@@ -3,8 +3,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { marketingObjectKey, PRERENDERED } = require('./marketing-host-selector.cjs');
+const { marketingObjectKey, PRERENDERED, GUIDE_RE } = require('./marketing-host-selector.cjs');
 const root = path.resolve(__dirname, '..');
+// SEO-TECH-04 (resto): guías publicadas, leídas de su única fuente (PUBLISHED_SECTOR_GUIDES).
+const guidesCfg = fs.readFileSync(path.join(root, 'src/app/public/landing/guides/sector-guides.config.ts'), 'utf8');
+const PUBLISHED_GUIDES = [...(guidesCfg.match(/PUBLISHED_SECTOR_GUIDES: readonly string\[\] = \[([^\]]*)\]/) || [, ''])[1].matchAll(/'([^']+)'/g)].map((m) => '/guias/' + m[1]);
 test('core root GET and HEAD select a separate object (same key as infra/cloudfront/spa-rewrite.js)', () => {
   for (const host of ['vendix.online', 'www.vendix.online', 'VENDIX.ONLINE'])
     for (const method of ['GET', 'HEAD']) assert.equal(marketingObjectKey(host, '/', method), '/marketing/index.html');
@@ -23,13 +26,15 @@ test('SEO-TECH-02: /pricing and the 4 commercial pages select their prerendered 
   assert.deepEqual(keys.sort(), Object.keys(PRERENDERED).sort());
   // Y el build comercial prerenderiza exactamente esas rutas más la portada.
   const routes = fs.readFileSync(path.join(root, 'prerender-routes.marketing.txt'), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean);
-  assert.deepEqual(routes.sort(), ['/', ...Object.keys(PRERENDERED)].sort());
+  assert.ok(PUBLISHED_GUIDES.length >= 1, 'hay guías publicadas');
+  assert.deepEqual(routes.sort(), ['/', ...Object.keys(PRERENDERED), ...PUBLISHED_GUIDES].sort());
   // Y el router del prerender (MARKETING_PRERENDERED_PATHS) usa las mismas rutas. El deploy y el check
   // leen prerender-routes.marketing.txt directamente.
   const routesSrc = fs.readFileSync(path.join(root, 'src/app/routes/public/vendix_landing.public.routes.ts'), 'utf8');
-  const block = (routesSrc.match(/MARKETING_PRERENDERED_PATHS: readonly string\[\] = \[([^\]]*)\]/) || [, ''])[1];
-  const paths = [...block.matchAll(/'([^']+)'/g)].map((m) => '/' + m[1]);
+  const block = (routesSrc.match(/MARKETING_PRERENDERED_PATHS: readonly string\[\] = \[([\s\S]*?)\n\];/) || [, ''])[1];
+  const paths = [...block.replace(/\/\/.*$/gm, '').matchAll(/'([^']+)'/g)].map((m) => '/' + m[1]);
   assert.deepEqual(paths.sort(), Object.keys(PRERENDERED).sort());
+  assert.match(block, /\.\.\.PUBLISHED_SECTOR_GUIDES\.map\(\(key\) => `guias\/\$\{key\}`\)/, 'las guías salen de PUBLISHED_SECTOR_GUIDES');
 });
 
 test('SEO-TECH-02: the prerendered pages exist in production (switches on)', () => {
@@ -38,16 +43,29 @@ test('SEO-TECH-02: the prerendered pages exist in production (switches on)', () 
   // de prerender-routes.marketing.txt, spa-rewrite.js (MARKETING_PRERENDERED), marketing-host-selector.cjs
   // y MARKETING_PRERENDERED_PATHS. Esta prueba falla para que no se olvide.
   const env = fs.readFileSync(path.join(root, 'src/environments/environment.ts'), 'utf8');
-  for (const flag of ['sectorPagesEnabled', 'implementationPageEnabled']) {
+  for (const flag of ['sectorPagesEnabled', 'implementationPageEnabled', 'comparisonPageEnabled']) {
     assert.match(env, new RegExp(`${flag}:\\s*true`), `${flag} is on while its pages are prerendered`);
   }
+});
+test('SEO-TECH-04: las guías publicadas (y cualquier slug válido) eligen su objeto prerenderizado solo en vendix.online', () => {
+  for (const uri of [...PUBLISHED_GUIDES, '/guias/no-existe']) {
+    assert.ok(GUIDE_RE.test(uri), uri);
+    for (const method of ['GET', 'HEAD']) assert.equal(marketingObjectKey('vendix.online', uri, method), '/marketing' + uri + '/index.html');
+    assert.equal(marketingObjectKey('vendix.online', uri, 'POST'), null);
+    for (const host of ['tienda.vendix.online', 'mesura.beauty']) assert.equal(marketingObjectKey(host, uri), null);
+  }
+  for (const uri of ['/guias', '/guias/', '/guias/cierre-de-caja/', '/guias/a/b', '/guias/Cierre_De_Caja', '/guias/x?y'])
+    assert.equal(marketingObjectKey('vendix.online', uri), null, uri);
+  // La función de CloudFront usa la misma expresión.
+  const fn = fs.readFileSync(path.join(root, '../../infra/cloudfront/spa-rewrite.js'), 'utf8');
+  assert.ok(fn.includes(String(GUIDE_RE) + '.test(uri)'), 'spa-rewrite.js usa la misma regla de guías');
 });
 test('tenants, custom domains, ports and misleading suffixes fail closed', () => {
   for (const host of ['', null, 'tienda.vendix.online', 'vendix.online.evil.test', 'evilvendix.online', 'roma.example', 'vendix.online:443', 'vendix.online.', ' vendix.online'])
     assert.equal(marketingObjectKey(host, '/'), null);
 });
 test('auth, admin, assets, encoded and unknown paths preserve existing routing', () => {
-  for (const uri of ['/auth/login', '/admin', '/super-admin', '/api', '/index.html', '/guias/comandas-restaurantes', '/legal/terminos', '//', '/%2f', '/?utm_source=test', null])
+  for (const uri of ['/auth/login', '/admin', '/super-admin', '/api', '/index.html', '/guias', '/legal/terminos', '//', '/%2f', '/?utm_source=test', null])
     assert.equal(marketingObjectKey('vendix.online', uri), null);
   assert.equal(marketingObjectKey('vendix.online', '/', 'POST'), null);
 });

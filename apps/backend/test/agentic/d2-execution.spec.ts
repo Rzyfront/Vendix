@@ -136,7 +136,7 @@ async function drain(
   const chunks: AIStreamChunk[] = [];
   const iterator = agent.runAgentStream({
     goal: 'Consulta registros existentes, no crees nuevos.',
-    agent_key: 'vexi',
+    agent_key: 'vex',
     conversation_id: 7,
     max_iterations: 3,
     timeout_ms: 10000,
@@ -177,7 +177,7 @@ describe('D2 real execution seams, synthetic provider/domain', () => {
         });
       });
       const w = wiring(readTool(handler));
-      const session = (await w.sessions.open(7, 'vexi', 'Consultar ocho'))!;
+      const session = (await w.sessions.open(7, 'vex', 'Consultar ocho'))!;
       w.queue.push(
         answer(Array.from({ length: 8 }, (_, i) => call(i))),
         answer(),
@@ -227,7 +227,7 @@ describe('D2 real execution seams, synthetic provider/domain', () => {
       const w = wiring(readTool(handler));
       const session = (await w.sessions.open(
         7,
-        'vexi',
+        'vex',
         'Consultar con un fallo',
       ))!;
       w.queue.push(
@@ -259,7 +259,7 @@ describe('D2 real execution seams, synthetic provider/domain', () => {
     scope(async () => {
       const handler = jest.fn(async () => '{"id":1}');
       const w = wiring(readTool(handler));
-      const session = (await w.sessions.open(7, 'vexi', 'Lote malformado'))!;
+      const session = (await w.sessions.open(7, 'vex', 'Lote malformado'))!;
       const malformed = call(2);
       malformed.function.arguments = '{bad-json';
       w.queue.push(answer([call(1), malformed]), answer());
@@ -304,7 +304,7 @@ describe('D2 real execution seams, synthetic provider/domain', () => {
     scope(async () => {
       const handler = jest.fn(async () => '{"id":1}');
       const w = wiring(readTool(handler));
-      const session = (await w.sessions.open(7, 'vexi', 'Sin permiso'))!;
+      const session = (await w.sessions.open(7, 'vex', 'Sin permiso'))!;
       w.queue.push(answer([call(1), call(2, {}, 'forbidden_write')]));
       const { result } = await drain(w.agent, session);
       expect(handler).not.toHaveBeenCalled();
@@ -335,7 +335,7 @@ describe('D2 real execution seams, synthetic provider/domain', () => {
       for (let turn = 0; turn < 5; turn++) {
         const session = (await w.sessions.open(
           7,
-          'vexi',
+          'vex',
           turn ? 'Continúa' : 'Consultar',
           { continuation: turn > 0 },
         ))!;
@@ -384,11 +384,11 @@ describe('D2 real execution seams, synthetic provider/domain', () => {
             }),
       );
       const w = wiring(readTool(handler));
-      const session = (await w.sessions.open(7, 'vexi', 'Corregir consulta'))!;
+      const session = (await w.sessions.open(7, 'vex', 'Corregir consulta'))!;
       w.queue.push(answer([call(1)]), answer([call(2)]), answer());
       await drain(w.agent, session);
       expect(handler).toHaveBeenCalledTimes(2);
-      const next = (await w.sessions.open(7, 'vexi', 'Continúa', {
+      const next = (await w.sessions.open(7, 'vex', 'Continúa', {
         continuation: true,
       }))!;
       expect((await next.recoveryState())?.corrections).toBe(1);
@@ -403,7 +403,7 @@ describe('D2 real execution seams, synthetic provider/domain', () => {
         abort = new AbortController();
       const handler = jest.fn(async () => '{"id":1}');
       const w = wiring(readTool(handler));
-      const session = (await w.sessions.open(7, 'vexi', 'Cancelar proveedor'))!;
+      const session = (await w.sessions.open(7, 'vex', 'Cancelar proveedor'))!;
       w.queue.push(async () => {
         started.resolve();
         await gate.promise;
@@ -445,7 +445,7 @@ describe('D2 real execution seams, synthetic provider/domain', () => {
         });
       });
       const w = wiring(readTool(handler));
-      const session = (await w.sessions.open(7, 'vexi', 'Preservar siblings'))!;
+      const session = (await w.sessions.open(7, 'vex', 'Preservar siblings'))!;
       w.queue.push(answer([call(1), call(2)]));
       const pending = drain(w.agent, session, { signal: abort.signal });
       await tickUntil(

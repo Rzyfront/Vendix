@@ -22,6 +22,11 @@ import {
   CrmQuotationShareResult,
   SendCrmMessageRequest,
 } from './crm-inbox.interface';
+import type {
+  ChatOrderDraft,
+  CreateChatOrderRequest,
+  CreateChatOrderResult,
+} from './chat-order/chat-order.interface';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -248,6 +253,22 @@ export class CrmInboxService {
       .patch<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/assign`, {
         assigned_user_id: assignedUserId,
       })
+      .pipe(map((response) => response.data));
+  }
+
+  /** QUI-1312 · Reads only the given messages and proposes the order; creates nothing. */
+  orderDraft(id: number, messageIds: number[]): Observable<ChatOrderDraft> {
+    return this.http
+      .post<ApiResponse<ChatOrderDraft>>(`${this.baseUrl}/${id}/order-draft`, {
+        message_ids: messageIds,
+      })
+      .pipe(map((response) => response.data));
+  }
+
+  /** QUI-1312 · Creates the order the person reviewed (unpaid). */
+  createOrder(id: number, data: CreateChatOrderRequest): Observable<CreateChatOrderResult> {
+    return this.http
+      .post<ApiResponse<CreateChatOrderResult>>(`${this.baseUrl}/${id}/orders`, data)
       .pipe(map((response) => response.data));
   }
 }

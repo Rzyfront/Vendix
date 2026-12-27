@@ -123,6 +123,13 @@ export class ImportRunApi {
       .pipe(map((res) => res.data));
   }
 
+  /** «Dividir en 2 importaciones»: this import keeps part 1 and its analysis starts (u2-10). */
+  split(publicId: string): Observable<{ public_id: string }> {
+    return this.http
+      .post<ApiEnvelope<{ public_id: string }>>(`${this.base}/${encodeURIComponent(publicId)}/split`, {})
+      .pipe(map((res) => res.data));
+  }
+
   /**
    * «Quitar archivo» of a file already stored in the import (2+ files; with one
    * the store discards the draft with `cancel`). A change since `revision`
@@ -136,14 +143,15 @@ export class ImportRunApi {
   /**
    * Uploads one file: multipart up to `presignedUploadAboveBytes` (5 MB), a
    * presigned PUT straight to storage above it. Emits the percentage and
-   * finishes with the new `source_id`.
+   * finishes with the new `source_id`. `replaces` is the file this one corrects
+   * («Subir versión corregida»): only its rows are replaced.
    */
-  upload(publicId: string, file: File): Observable<ImportUploadProgress> {
+  upload(publicId: string, file: File, replaces?: number): Observable<ImportUploadProgress> {
     return from(importFileSha256(file)).pipe(
       switchMap((sha256) =>
         file.size > IMPORT_LIMITS.presignedUploadAboveBytes
-          ? this.uploadPresigned(publicId, file, sha256)
-          : this.uploadSmall(publicId, file, sha256),
+          ? this.uploadPresigned(publicId, file, sha256, replaces)
+          : this.uploadSmall(publicId, file, sha256, replaces),
       ),
     );
   }
@@ -153,10 +161,11 @@ export class ImportRunApi {
     return this.http.get(`${environment.apiUrl}/${entry.path}`, { params, responseType: 'blob' });
   }
 
-  private uploadSmall(publicId: string, file: File, sha256: string): Observable<ImportUploadProgress> {
+  private uploadSmall(publicId: string, file: File, sha256: string, replaces?: number): Observable<ImportUploadProgress> {
     const body = new FormData();
     body.append('file', file, file.name);
     body.append('sha256', sha256);
+    if (replaces !== undefined) body.append('replaces_source_id', String(replaces));
     return this.http
       .post<ApiEnvelope<{ source_id: number }>>(`${this.base}/${encodeURIComponent(publicId)}/sources`, body, {
         reportProgress: true,
@@ -168,13 +177,14 @@ export class ImportRunApi {
       );
   }
 
-  private uploadPresigned(publicId: string, file: File, sha256: string): Observable<ImportUploadProgress> {
+  private uploadPresigned(publicId: string, file: File, sha256: string, replaces?: number): Observable<ImportUploadProgress> {
     return this.http
       .post<ApiEnvelope<ImportUploadUrlResponse>>(`${this.base}/${encodeURIComponent(publicId)}/upload-url`, {
         file_name: file.name,
         size_bytes: file.size,
         mime: importFileMime(file),
         sha256,
+        ...(replaces !== undefined ? { replaces_source_id: replaces } : {}),
       })
       .pipe(
         switchMap((res) => {

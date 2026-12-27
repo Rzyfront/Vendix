@@ -10,11 +10,34 @@ import { OrgDianConfigService } from '../../../organization/invoicing/dian-confi
  */
 describe('DianConfigService — F5 hard blocks (A1)', () => {
   const build = (
-    overrides: { config?: any; siblings?: any[]; storeName?: string | null; identityNit?: string } = {},
+    overrides: {
+      config?: any;
+      siblings?: any[];
+      storeName?: string | null;
+      identityNit?: string;
+      platform?: { identityNit?: string | null; configNits?: string[] };
+    } = {},
   ) => {
+    const PLATFORM_ORG_ID = 99;
     const client: any = {
       dian_configurations: {
-        findMany: jest.fn().mockResolvedValue(overrides.siblings ?? []),
+        findMany: jest.fn().mockImplementation(async ({ where }: any) =>
+          where.organization_id === PLATFORM_ORG_ID
+            ? (overrides.platform?.configNits ?? []).map((nit) => ({ nit }))
+            : where.accounting_entity_id !== undefined
+              ? []
+              : (overrides.siblings ?? []),
+        ),
+      },
+      // QUI-1430: la organización plataforma, dueña del NIT exceptuado.
+      organizations: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(overrides.platform ? { id: PLATFORM_ORG_ID } : null),
+        findUnique: jest.fn().mockResolvedValue({
+          tax_id: overrides.platform?.identityNit ?? null,
+          organization_settings: null,
+        }),
       },
       // C7a: NIT/DV/tipo salen de la identidad fiscal de la tienda.
       stores: {
@@ -34,7 +57,8 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
       dian_configurations: {
         findFirst: jest.fn().mockResolvedValue(overrides.config ?? null),
         update: jest.fn().mockImplementation(({ data }) => ({ ...overrides.config, ...data })),
-        create: jest.fn(),
+        count: jest.fn().mockResolvedValue(0),
+        create: jest.fn().mockImplementation(({ data }) => ({ id: 77, ...data })),
       },
       withoutScope: jest.fn(() => client),
     };
@@ -146,6 +170,69 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
       // Solo se lee la identidad: la comparación entre tiendas no corre.
       expect(prisma.withoutScope().dian_configurations.findMany).not.toHaveBeenCalled();
       expect(prisma.dian_configurations.update).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /**
+   * QUI-1430: como equipo de Vendix, quiero configurar varias tiendas demo de
+   * una organización con el NIT de la plataforma, sin quitarle la configuración
+   * DIAN a otra tienda.
+   */
+  describe('platform NIT on several demo stores of one organization', () => {
+    const PLATFORM_NIT = '902056589';
+    const siblings = [{ nit: PLATFORM_NIT, store_id: 3 }];
+
+    beforeEach(() => {
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ organization_id: 1, store_id: 2 } as any);
+    });
+
+    it.each(['support_document', 'payroll', 'invoicing'])(
+      'create %s: saves it although another store already has that NIT',
+      async (configuration_type) => {
+        const { service, prisma } = build({
+          siblings,
+          identityNit: PLATFORM_NIT,
+          platform: { identityNit: `${PLATFORM_NIT}-1` },
+        });
+        jest.spyOn(service as any, 'ensureSingleDefault').mockResolvedValue(undefined);
+
+        await service.create({ nit: PLATFORM_NIT, name: 'Demo', configuration_type } as any);
+
+        expect(prisma.dian_configurations.create.mock.calls[0][0].data).toMatchObject({
+          store_id: 2,
+          nit: PLATFORM_NIT,
+          configuration_type,
+        });
+      },
+    );
+
+    it('recognizes it by the DIAN configuration when the platform identity has no NIT', async () => {
+      const { service, prisma } = build({
+        config: storeConfig,
+        siblings,
+        identityNit: PLATFORM_NIT,
+        platform: { identityNit: null, configNits: [PLATFORM_NIT] },
+      });
+
+      await service.update(10, { nit: PLATFORM_NIT } as any);
+
+      expect(prisma.dian_configurations.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('any other NIT stays blocked although the platform exists', async () => {
+      const { service, prisma } = build({
+        siblings: [{ nit: '900123456', store_id: 3 }],
+        platform: { identityNit: PLATFORM_NIT, configNits: [PLATFORM_NIT] },
+      });
+
+      const error: any = await service
+        .create({ nit: '900123456', name: 'Principal' } as any)
+        .catch((e) => e);
+
+      expect(error.errorCode).toBe('FISCAL_NIT_DUPLICATE');
+      expect(prisma.dian_configurations.create).not.toHaveBeenCalled();
     });
   });
 

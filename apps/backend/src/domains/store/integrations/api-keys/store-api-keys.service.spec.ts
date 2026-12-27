@@ -2,7 +2,7 @@ import { RequestContextService } from '../../../../common/context/request-contex
 import { VendixHttpException } from '../../../../common/errors';
 import { StoreApiKeysService } from './store-api-keys.service';
 import { ApiKeyAuthService } from './api-key-auth.service';
-import { hashApiKey } from './api-key.util';
+import { extractApiKey, hashApiKey, isMcpApiKey, revokeMcpKeysOfUser } from './api-key.util';
 import { CreateApiKeyDto } from './dto/create-api-key.dto';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -15,8 +15,10 @@ function fakeStore() {
   const matches = (r: any, where: any): boolean =>
     Object.entries(where).every(([k, v]: [string, any]) => {
       if (k === 'OR') return v.some((w: any) => matches(r, w));
+      if (k === 'NOT') return !matches(r, v);
       if (v && typeof v === 'object' && !(v instanceof Date)) {
         if ('gt' in v) return r[k] != null && r[k] > v.gt;
+        if ('startsWith' in v) return String(r[k]).startsWith(v.startsWith);
         return false;
       }
       return r[k] === v;
@@ -410,6 +412,54 @@ describe('StoreApiKeysService', () => {
       );
       const list = await svc.list();
       expect(list[0].environment).toBe('test');
+    });
+  });
+
+  describe('connections of an external AI (QUI-1385)', () => {
+    const OWNER = { store_id: 10, organization_id: 1, user_id: 3 };
+    const connect = (svc: StoreApiKeysService, scopes = ['mcp:read']) =>
+      svc.createFor(OWNER, { name: 'Claude', scopes, expires_in_days: 90 }, NOW, 'mcp');
+
+    it('have their own prefix, which the public API does not even recognize', async () => {
+      const { svc } = build();
+      const { secret, prefix } = await connect(svc);
+      expect(isMcpApiKey(secret)).toBe(true);
+      expect(prefix.length).toBeLessThanOrEqual(16);
+      expect(extractApiKey({ authorization: `Bearer ${secret}` })).toBeNull();
+    });
+
+    it('a key never mixes families', async () => {
+      const { svc, rows } = build();
+      for (const work of [
+        () => connect(svc, ['mcp:read', 'workflows:read']),
+        () => connect(svc, ['fiscal:documents:read']),
+        () => svc.create({ name: 'x', scopes: ['mcp:read'] }, NOW),
+        () => svc.create({ name: 'x', scopes: ['workflows:read', 'mcp:read'] }, NOW),
+      ]) {
+        const e = await failure(work());
+        expect((e.getResponse() as any).error_code).toBe('API_KEY_SCOPE_INVALID');
+      }
+      expect(rows).toHaveLength(0);
+    });
+
+    it('the other panels neither list nor revoke them, and the caps are separate', async () => {
+      const { svc } = build();
+      const mine = await connect(svc);
+      for (let i = 0; i < 20; i++) {
+        await svc.create({ name: `f${i}`, scopes: ['workflows:read'] }, NOW);
+      }
+      expect((await svc.list()).map((k) => k.id)).not.toContain(mine.id);
+      const e = await failure(svc.revoke(mine.id, NOW));
+      expect((e.getResponse() as any).error_code).toBe('API_KEY_NOT_FOUND');
+      await expect(connect(svc)).resolves.toMatchObject({ name: 'Claude' });
+    });
+
+    it('cutting a person leaves the integration keys alone', async () => {
+      const { svc, rows, prisma } = build();
+      await connect(svc);
+      await svc.create({ name: 'flujo', scopes: ['workflows:read'] }, NOW);
+      await revokeMcpKeysOfUser(prisma, 3, {}, NOW);
+      expect(rows.map((r) => r.revoked_at)).toEqual([NOW, null]);
     });
   });
 

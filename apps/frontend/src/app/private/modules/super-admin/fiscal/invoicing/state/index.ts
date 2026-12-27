@@ -26,6 +26,7 @@ import { Action, createActionGroup, createFeatureSelector, createReducer, create
 import { Actions, createEffect, ofType } from '@ngrx/effects';
 import { Observable, catchError, map, mergeMap, of } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
+import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 // ── Tipos del rail super-admin (reusables UI-side) ──────────────────────────
 
@@ -500,7 +501,7 @@ export class PlatformFiscalInvoicingEffects {
         if (filters.document_type) params['document_type'] = filters.document_type;
         if (filters.q) params['q'] = filters.q;
         params['page'] = filters.page ?? 1;
-        params['limit'] = filters.limit ?? 25;
+        params['limit'] = initialPageSize(filters.limit ?? 25);
         return this.http
           .get<ApiEnvelope<{ data: PlatformInvoiceRow[]; meta: { total: number } }>>(
             `${BASE}/invoices`,

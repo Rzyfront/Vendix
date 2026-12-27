@@ -118,39 +118,6 @@ Authorization: {{authToken}}
 }
 
 # =================================================================
-# 📧 EMAIL MANAGEMENT
-# =================================================================
-
-### Send Email
-POST {{baseUrl}}/email/send
-Content-Type: application/json
-Authorization: {{authToken}}
-
-{
-  "to": "recipient@example.com",
-  "subject": "Test Email",
-  "template": "welcome",
-  "data": {
-    "name": "John Doe",
-    "company": "My Company"
-  }
-}
-
-### Get Email Configuration
-GET {{baseUrl}}/email/config
-Content-Type: application/json
-Authorization: {{authToken}}
-
-### Switch Email Provider
-POST {{baseUrl}}/email/provider/switch
-Content-Type: application/json
-Authorization: {{authToken}}
-
-{
-  "provider": "sendgrid"
-}
-
-# =================================================================
 # 🧾 TAXES MANAGEMENT
 # =================================================================
 

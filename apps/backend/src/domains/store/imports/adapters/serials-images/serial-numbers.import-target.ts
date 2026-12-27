@@ -140,6 +140,9 @@ const looseKey = (value: string): string =>
   value.normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 const lower = (value: string): string => value.toLowerCase();
+/** The cells of a table keep single spaces: the SKU of the product is compared the same way. */
+const skuKey = (sku: string): string => lower(sku.replace(/\s+/g, ' ').trim());
+const skuKeySql = (table: 'p' | 'v') => Prisma.sql`lower(btrim(regexp_replace(${Prisma.raw(`${table}."sku"`)}, '\\s+', ' ', 'g')))`;
 
 /** `YYYY-MM-DD` of a real calendar day; `null` when it is not one. */
 function calendarDay(value: string): string | null {
@@ -257,7 +260,7 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
 
   private async loadCatalog(db: unknown, storeId: number, skus: readonly string[]): Promise<Catalog> {
     const store = { store_id: storeId };
-    const wanted = [...new Set(skus.map(lower).filter(Boolean))];
+    const wanted = [...new Set(skus.map(skuKey).filter(Boolean))];
     const products = new Map<string, ProductRef[]>();
     if (wanted.length > 0) {
       const found = await query<{ product_id: number; variant_id: number | null; sku: string; serialized: boolean }>(
@@ -265,15 +268,15 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
         importScopedSql`
           SELECT p."id" AS product_id, NULL::int AS variant_id, p."sku", p."requires_serial_numbers" AS serialized
           FROM "products" p
-          WHERE ${tenantSql(store, 'p')} AND lower(p."sku") = ANY(${wanted}::text[]) AND p."state"::text <> 'archived'
+          WHERE ${tenantSql(store, 'p')} AND ${skuKeySql('p')} = ANY(${wanted}::text[]) AND p."state"::text <> 'archived'
           UNION ALL
           SELECT p."id", v."id", v."sku", p."requires_serial_numbers"
           FROM "product_variants" v JOIN "products" p ON p."id" = v."product_id"
-          WHERE ${tenantSql(store, 'p')} AND lower(v."sku") = ANY(${wanted}::text[]) AND p."state"::text <> 'archived'
+          WHERE ${tenantSql(store, 'p')} AND ${skuKeySql('v')} = ANY(${wanted}::text[]) AND p."state"::text <> 'archived'
           ORDER BY 1, 2 NULLS FIRST`,
       );
       for (const row of found) {
-        const key = lower(row.sku);
+        const key = skuKey(row.sku);
         products.set(key, [
           ...(products.get(key) ?? []),
           {
@@ -326,7 +329,7 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
     let product: ProductRef | undefined;
     if (!sku) issues.push(issue('sku', 'required', 'El SKU es obligatorio'));
     else {
-      const all = catalog.products.get(lower(sku)) ?? [];
+      const all = catalog.products.get(skuKey(sku)) ?? [];
       const exact = all.filter((p) => p.exact === sku);
       const matches = exact.length > 0 ? exact : all;
       if (matches.length === 0) {
@@ -420,7 +423,7 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
     scope: ImportValidateScope,
     storeId: number,
   ): Promise<Pick<ImportStagingRow, 'id' | 'data'>[]> {
-    const skus = [...new Set(rows.map((row) => lower(text(row.data.sku))).filter(Boolean))];
+    const skus = [...new Set(rows.map((row) => skuKey(text(row.data.sku))).filter(Boolean))];
     // A table that is not in the database has no other rows.
     if (skus.length === 0 || !/^\d+$/.test(String(scope.table_id ?? ''))) return [];
     const known = new Set(rows.map((row) => row.id));
@@ -432,7 +435,7 @@ export class SerialNumbersImportTarget implements ImportTargetHandler, ImportExi
         FROM "import_staging_rows" r
         WHERE r."table_id" = ${BigInt(scope.table_id as string)} AND ${tenantSql({ store_id: storeId }, 'r')}
           AND r."excluded" = false AND r."action" <> 'skip'
-          AND lower(btrim(r."data"->>'sku')) = ANY(${skus}::text[])
+          AND lower(btrim(regexp_replace(r."data"->>'sku', '\\s+', ' ', 'g'))) = ANY(${skus}::text[])
         ORDER BY r."id"`,
     );
     return found.flatMap(({ id, ...data }) => (known.has(Number(id)) ? [] : [{ id: Number(id), data }]));

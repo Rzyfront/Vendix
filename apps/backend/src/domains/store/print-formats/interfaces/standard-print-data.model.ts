@@ -90,6 +90,10 @@ export interface StandardPrintItem {
    * formatos que no la declaran.
    */
   dispatched_qty?: number;
+  /** Cantidad despachada con su unidad («750 g»); si viene, la columna la imprime. */
+  dispatched_qty_formatted?: string;
+  /** Línea vendida por caja: «2 cajas ×6 (12 unidades)». Vacío = no es caja. */
+  package_label?: string;
 }
 
 export interface StandardPrintTaxRow {
@@ -138,10 +142,18 @@ export interface StandardPrintDataModel {
      */
     cancellation_policy_text?: string;
     payment_method?: string;
+    /**
+     * Suma de los cobros que nombra `payment_method`: lo que de verdad se pagó.
+     * No es el efectivo entregado (`amount_received`) ni el total de la venta.
+     */
+    amount_paid?: number;
+    amount_paid_formatted?: string;
     amount_received?: number;
     amount_received_formatted?: string;
     change_due?: number;
     change_due_formatted?: string;
+    /** Con varios cobros en efectivo: de cuál son `amount_received` y `change_due`. */
+    cash_tender_note?: string;
     valid_until?: string;
     valid_until_formatted?: string;
     /**

@@ -21,6 +21,7 @@ import { PoTimelineComponent } from '../po-timeline/po-timeline.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
 import { extractApiErrorMessage } from '../../../../../../../core/utils/api-error-handler';
+import { panelHour } from '../../../../../../../shared/utils/panel-reading.util';
 
 /**
  * QUI-647 — fila del calendario de pagos acordado con el proveedor.
@@ -1234,7 +1235,7 @@ export class PoDetailModalComponent {
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return value;
 
-    return new Intl.DateTimeFormat('es-CO', {
+    return new Intl.DateTimeFormat('es-CO', panelHour({
       day: '2-digit',
       month: 'short',
       year: 'numeric',
@@ -1242,7 +1243,7 @@ export class PoDetailModalComponent {
       minute: '2-digit',
       // h12 explícito (nunca hour12 a secas): "02:30 p. m.".
       hourCycle: 'h12',
-    }).format(date);
+    })).format(date);
   }
 
   formatFileSize(bytes: number): string {

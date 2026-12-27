@@ -49,13 +49,27 @@ export function handwrittenPages(sourceId: number, tables: readonly HandwrittenT
 const batchesOf = (source: RereadSource): ImportAiBatch[] =>
   Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
 
+/** What says which pages of a file nobody finished reading. */
+export type UnsolvedPagesSource = Pick<RereadSource, 'pages_failed_ai' | 'pages_pending' | 'handwritten'> & { ai_batches?: unknown };
+
 /**
- * Pages the AI could not read and nobody solved yet, in order. One written by
- * hand is solved while its table loads: leaving that table out brings it back.
+ * A long photo or text is read in parts, and its page is pending until the
+ * last one: with a part saved, only some of its rows are in the preview.
  */
-export function failedAiPages(source: Pick<RereadSource, 'pages_failed_ai' | 'handwritten'>): number[] {
-  if (!Array.isArray(source.pages_failed_ai)) return [];
-  const pages = (source.pages_failed_ai as { page?: unknown }[]).map((p) => p?.page);
+function halfReadPages(source: UnsolvedPagesSource): number[] {
+  const saved = (Array.isArray(source.ai_batches) ? (source.ai_batches as (ImportAiBatch | null)[]) : []).filter((b) => b?.status === 'saved');
+  return (source.pages_pending ?? []).filter((page) => saved.some((b) => b?.pages?.includes(page)));
+}
+
+/**
+ * Pages the AI could not read, or left half read (u6-23), and nobody solved
+ * yet, in order: with any, the tables of the file do not load. One written by
+ * hand is solved while its table loads: leaving that table out brings it back.
+ * Only once the reading ended: during one, a half read page is just waiting.
+ */
+export function failedAiPages(source: UnsolvedPagesSource): number[] {
+  const failed = Array.isArray(source.pages_failed_ai) ? (source.pages_failed_ai as { page?: unknown }[]).map((p) => p?.page) : [];
+  const pages = [...failed, ...halfReadPages(source)];
   return [...new Set(pages.filter((p): p is number => typeof p === 'number' && !source.handwritten?.has(p)))].sort((a, b) => a - b);
 }
 
@@ -92,6 +106,14 @@ export function isRereadablePage(source: RereadSource, n: number): boolean {
   if (source.format_class === 'pdf' || source.format_class === 'image') return true;
   if (source.format_class !== 'text' && source.format_class !== 'json') return false;
   return batchesOf(source).length > 0 || failedAiPages(source).length > 0 || (source.pages_pending ?? []).length > 0;
+}
+
+/** Pages left out or written by hand: «Mejorar con IA» of a whole table skips them. */
+export function fixedPages(source: RereadSource): number[] {
+  const marked = batchesOf(source).filter((b) => b?.status === 'excluded' && Array.isArray(b.pages)).flatMap((b) => b.pages);
+  return [...new Set([...marked, ...(source.handwritten ?? [])])]
+    .filter((n) => source.handwritten?.has(n) || isExcludedPage(source, n))
+    .sort((a, b) => a - b);
 }
 
 /** Pages with native text nobody has read with AI yet (`selector: 'improvable'`). */

@@ -10,6 +10,7 @@ import {
 import {
   ENTRY_PENDING_GRACE_MS,
   PosteriorActivityProbe,
+  PosteriorProbeShared,
   PROBE_VARIANT_ENTITY,
   checkRevertWindow,
   costRuleVerdict,
@@ -763,6 +764,71 @@ describeTwoStores('posterior-activity probe · Postgres (two stores)', () => {
       expect(
         await (await ctx.probe()).alreadyGone([present, gone], PRODUCTS),
       ).toEqual([{ item_id: gone.id, reason: 'already_reverted' }]);
+    });
+  });
+
+  describe('how many times a page asks the database (u5-22)', () => {
+    /** `h.tx` that counts its raw reads. */
+    const counting = (h: TwoStoreHarness) => {
+      const seen = { reads: 0 };
+      const tx = new Proxy(h.tx, {
+        get(target, key) {
+          const value = Reflect.get(target, key) as unknown;
+          if (typeof value !== 'function') return value;
+          return (...args: unknown[]): unknown => {
+            if (key === '$queryRaw') seen.reads += 1;
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+      return { tx, seen };
+    };
+
+    it('the import is read once for the pages of a preview, and again for each transaction of an undo', async () => {
+      await withTwoStores(async (h) => {
+        const ctx = await context(h);
+        const item = await ctx.item({ entity: 'products', entity_id: await ctx.product() });
+        const { tx, seen } = counting(h);
+        const shared = new PosteriorProbeShared();
+        const first = await PosteriorActivityProbe.open([item], { tx, now: NOW, shared });
+        const once = seen.reads;
+        const second = await PosteriorActivityProbe.open([item], { tx, now: NOW, shared });
+        expect(once).toBeGreaterThan(0);
+        expect(seen.reads).toBe(once);
+        expect(second?.run).toEqual(first?.run);
+        await PosteriorActivityProbe.open([item], { tx, now: NOW });
+        await PosteriorActivityProbe.open([item], { tx, now: NOW });
+        expect(seen.reads).toBe(once * 3);
+        // Another import is never answered with this one.
+        const other = await context(h);
+        const otherItem = await other.item({ entity: 'products', entity_id: await other.product() });
+        const third = await PosteriorActivityProbe.open([otherItem], { tx, now: NOW, shared });
+        expect(third?.run.run_id).toBe(other.run.id);
+      });
+    });
+
+    it('every dependent table goes in one query, and the first of the list still names the use', async () => {
+      await withTwoStores(async (h) => {
+        const ctx = await context(h);
+        const productId = await ctx.product();
+        const free = await ctx.product();
+        const item = await ctx.item({ entity: 'products', entity_id: productId });
+        const unused = await ctx.item({ entity: 'products', entity_id: free });
+        await h.insert('inventory_movements', {
+          organization_id: h.a.organization_id,
+          product_id: productId,
+          from_location_id: h.a.location_id,
+          quantity: 1,
+          movement_type: 'sale',
+        });
+        const variant = (await h.insert('product_variants', { product_id: productId, sku: `V-${uid()}` })) as number;
+        const { tx, seen } = counting(h);
+        const probe = new PosteriorActivityProbe(tx, (await ctx.probe()).run, NOW);
+        expect(await probe.createdDependents([item, unused], PRODUCT_DEPENDENTS)).toEqual([
+          { item_id: item.id, reason: 'used_downstream', ref: { ref_table: 'product_variants', ref_id: variant } },
+        ]);
+        expect(seen.reads).toBe(1);
+      });
     });
   });
 

@@ -1,4 +1,4 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, OnInit, computed, input, output, signal } from '@angular/core';
 
 
 // Shared Components
@@ -36,7 +36,7 @@ import {
   ],
   templateUrl: './supplier-list.component.html',
 })
-export class SupplierListComponent {
+export class SupplierListComponent implements OnInit {
   readonly suppliers = input<Supplier[]>([]);
   readonly isLoading = input(false);
   readonly totalItems = input(0);
@@ -48,6 +48,10 @@ export class SupplierListComponent {
    * Driven by AuthFacade.operatingScope() in the parent component.
    */
   readonly canMutate = input(true);
+
+  /** QUI-1331 — filtros con los que se vuelve del perfil. Solo cuentan al abrir. */
+  readonly initialSearch = input('');
+  readonly initialState = input('');
 
   readonly refresh = output<void>();
   readonly search = output<string>();
@@ -174,6 +178,12 @@ export class SupplierListComponent {
     footerKey: 'phone',
     footerLabel: 'Teléfono',
   };
+
+  ngOnInit(): void {
+    this.searchTerm.set(this.initialSearch());
+    this.selectedStatus.set(this.initialState());
+    if (this.initialState()) this.filterValues = { state: this.initialState() };
+  }
 
   // Event Handlers
   onSearchChange(term: string): void {

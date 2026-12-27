@@ -382,6 +382,55 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
     });
   });
 
+  it('las filas cargadas que dejaron un aviso se cuentan, de las dos clases; ni lo pendiente ni lo omitido, y sigue igual tras la purga (u6-29)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const spec = await loadOf(h, h.a, 8);
+      const other = await loadOf(h, h.b, 2);
+      expect(await env.runner.execute(spec.job, JOB)).toBe('completed');
+      expect(await env.runner.execute(other.job, JOB)).toBe('completed');
+      const before = await tallyOf(h, spec.run.id);
+      expect(before.total).not.toHaveProperty('loaded_with_notice');
+
+      const TAX = `errors = '[{"code":"tax_not_approved","severity":"warning"}]'::jsonb`;
+      const nit = (stage: string) => `errors = '[{"code":"tax_id_other_supplier","severity":"warning"${stage}}]'::jsonb`;
+      await mark(h, spec.table, 1, 1, TAX);
+      await mark(h, spec.table, 2, 2, nit(',"stage":"apply"'));
+      // «Revisar» had already shown this one.
+      await mark(h, spec.table, 3, 3, nit(''));
+      await mark(h, spec.table, 4, 6, TAX);
+      await mark(h, other.table, 1, 2, TAX);
+      const outcome = (row: number, value: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_row_outcomes SET outcome = $3 WHERE run_id = $1 AND row_number = $2`, spec.run.id, row, value);
+      await outcome(2, 'updated');
+      await outcome(4, 'pending');
+      await outcome(5, 'unchanged');
+      await outcome(6, 'existing');
+      // As if the load had never written them: no item of theirs either.
+      await h.tx.$executeRawUnsafe(`UPDATE import_run_items SET row_ref = NULL WHERE run_id = $1 AND row_ref LIKE ANY(ARRAY['%:4', '%:5', '%:6'])`, spec.run.id);
+      const settle = () => settleRowOutcomes(h.tx as any, { id: spec.run.id, store_id: h.a.store_id });
+      await settle();
+      const tally = await expectCount(h, spec.run.id, 8, { created: 4, updated: 1, pending: 1, unchanged: 1, existing: 1 });
+      expect(tally.total.loaded_with_notice).toBe(2);
+      const { count } = await viewOf(h, h.a, spec.run.id);
+      expect(count.tally).toMatchObject({ total: { loaded_with_notice: 2 }, tables: [{ loaded_with_notice: 2 }] });
+
+      // The download brings the same rows.
+      const stored = await h.tx.import_runs.findFirstOrThrow({ where: { id: spec.run.id, store_id: h.a.store_id } });
+      const access = { visible: async () => stored, context: () => ({ permissions: [], is_super_admin: true }) };
+      const { buffer } = await new ImportReportsService(h.tx as any, access as any, env.registry).errors(spec.run.public_id, new Date(env.clock.now()));
+      const book = new Workbook();
+      await book.xlsx.load(buffer as unknown as ArrayBuffer);
+      const lines: string[][] = [];
+      book.getWorksheet('Filas con error')!.eachRow((line, n) => n > 1 && lines.push([line.getCell(3).text.split(':').pop()!, line.getCell(10).text]));
+      expect(lines).toEqual([['1', 'Cargada con aviso'], ['2', 'Cargada con aviso']]);
+
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE run_id = $1`, spec.run.id);
+      await settle();
+      expect((await tallyOf(h, spec.run.id)).total.loaded_with_notice).toBe(2);
+    });
+  });
+
   it('continuar una parcial sin el permiso de cargar: lo creado sigue creado, solo lo pendiente queda con error y solo eso se reintenta', async () => {
     await withTwoStores(async (h) => {
       const handler = productsHandler();
@@ -660,6 +709,22 @@ describeTwoStores('Resultado por fila y recuento · Postgres (u6-21)', () => {
       await setLedger(h, table, ledger(1, 4));
       expect(await env.runner.execute(job, JOB)).toBe('completed');
       await expectCount(h, run.id, 4, { created: 4 });
+    });
+  });
+
+  it('una página que la persona dejó por fuera: sus filas se recibieron y dicen por qué no están (u6-23)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [productsHandler()]);
+      const { run, table, job } = await loadOf(h, h.a, 5);
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET table_key = 'ai-p1' WHERE id = $1`, table);
+      // «Dejar por fuera la página» takes the rows out of the preview; the ledger still has them.
+      await h.tx.$executeRawUnsafe(`DELETE FROM import_staging_rows WHERE table_id = $1 AND row_number IN (4, 5)`, table);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expectCount(h, run.id, 5, { created: 3, excluded: 2 });
+      expect((await outcomesOf(h, run.id)).filter((r) => r.outcome === 'excluded').map((r) => [r.row_number, r.failure_code])).toEqual([
+        [4, 'page_excluded'],
+        [5, 'page_excluded'],
+      ]);
     });
   });
 

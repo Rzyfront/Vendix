@@ -2,7 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
-import { stockColumnMovement } from '../apply/import-apply.types';
+import { stockColumnMovement, type ImportApplyHandlerHooks } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
 import { AiPauseService } from '../analysis/ai-pause.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
@@ -27,6 +27,7 @@ import {
   isImportUnsupportedKind,
   isNeedsInputReason,
   type FieldSpec,
+  type FieldSpecType,
   type ImportAiBatchReason,
   type ImportDecisionView,
   type ImportDocumentCheckView,
@@ -58,9 +59,9 @@ import {
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
 import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
-import { printedAmount } from '../extract/document/document-extraction.validator';
+import { isDocumentTable, printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
-import { failedAiPages, handwrittenPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
+import { failedAiPages, fixedPages, handwrittenPages, improvablePages, rereadFailedPages, type HandwrittenTable } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import {
   IMPORT_EXISTING_CODES,
@@ -84,6 +85,7 @@ import {
   shownChanges,
   shownFieldChanges,
 } from '../match/import-existing-choice';
+import { onlyReceivedXmlLeft } from '../extract/xml-ubl-derive/received-xml-close';
 import { receivedXmlView, type ReceivedXmlView } from '../extract/xml-ubl-derive/received-xml-delivery';
 import { ImportDuplicateFileCheck, type ImportDuplicateOf } from '../ingest/duplicate-file.check';
 import { ImportRowOutcomesService } from '../outcomes/import-row-outcomes.service';
@@ -116,6 +118,7 @@ import {
   stockHistoryMessage,
   importPendingAnalysis,
   isStagingTableReplaced,
+  type StagingLayoutOp,
   type StagingRowRecord,
   type StagingRunRecord,
   type StagingTableRecord,
@@ -135,6 +138,8 @@ export type StagingTableView = ImportTableView & {
   existing: ImportExistingCounts;
   /** «No importar esta hoja»: the person left it out; its rows stay and it can come back. */
   left_out?: true;
+  /** Opened by hand for a page and still with nothing written in it, blank rows included. */
+  unwritten?: true;
   /** Rows the file brings in a table that is not loaded: nobody staged them, so `counts` is 0. */
   received_rows?: number;
   /** Only an electronic document (XML): it is registered in Received documents, not loaded (u3-18). */
@@ -220,6 +225,10 @@ export interface StagingRowsQuery {
   status?: ImportRowStatus;
   action?: ImportRowAction;
   error_code?: string;
+  /** With `error_code`: only the rows whose reason is about this field. */
+  error_field?: string;
+  /** With `error_code`: only the rows whose reason says exactly this. */
+  error_message?: string;
   match?: ImportMatchFilter;
   /** «Solo filas con dudas»: what the reading of the document is not sure of (u4-03). */
   doubtful?: boolean;
@@ -292,7 +301,21 @@ export interface StagingColumnsView {
   /** Required fields of the target without a column (§14.5 `column`). */
   required_missing: string[];
   /** Fields a column can be mapped to by hand (D20), and the names of `rows[].changes`. Empty without a target. */
-  fields: { key: string; label: string; required: boolean }[];
+  fields: StagingFieldView[];
+  /** Ops in force: `PATCH …/layout` replaces the whole list, so an edit has to send these again. */
+  layout_ops: StagingLayoutOp[];
+  /** Whether the rows and columns themselves can be rearranged (`merge`, `header_row`, `drop_rows`). */
+  structural: boolean;
+}
+
+/** A field as «Revisar» needs it to pick its control. */
+export interface StagingFieldView {
+  key: string;
+  label: string;
+  required: boolean;
+  type: FieldSpecType;
+  enum_values?: string[];
+  description?: string;
 }
 
 interface StagingRowMatches {
@@ -325,15 +348,29 @@ export function failedPagesOf(value: unknown): { page: number; code: ImportAiBat
     .map((p) => ({ page: (p as { page: number }).page, code: (p as { code: ImportAiBatchReason }).code }));
 }
 
-/** The failed pages still to solve: not the ones written by hand in a table that loads (§7.6). */
-function openFailedPages(
-  source: Pick<StagingSourceRecord, 'id' | 'pages_failed_ai'>,
-  tables: readonly StagingTableRecord[],
+/** The AI is not reading nor waiting to go on: what it left half read stays like that (u6-23). */
+const aiReadingEnded = (run: Pick<StagingRunRecord, 'status' | 'needs_input_reason'>): boolean =>
+  run.status === 'ready' || (run.status === 'needs_input' && run.needs_input_reason === 'decisions');
+
+/**
+ * The pages still to solve ({@link failedAiPages}), with their reason. `ended`:
+ * a page read by half counts too, but not while its reading can go on. One
+ * written by hand in a table that loads is solved (§7.6).
+ */
+export function openFailedPages(
+  source: Pick<StagingSourceRecord, 'id' | 'pages_failed_ai' | 'pages_pending' | 'ai_batches'>,
+  tables: readonly HandwrittenTable[],
+  ended: boolean,
 ): { page: number; code: ImportAiBatchReason }[] {
-  const failed = failedPagesOf(source.pages_failed_ai);
-  if (!failed.length) return failed;
-  const handwritten = handwrittenPages(source.id, tables);
-  return failed.filter((p) => !handwritten.has(p.page));
+  const codes = new Map(failedPagesOf(source.pages_failed_ai).map((p) => [p.page, p.code]));
+  const { pages_failed_ai, ai_batches } = source;
+  const pages = failedAiPages({
+    pages_failed_ai,
+    ai_batches,
+    pages_pending: ended ? source.pages_pending : [],
+    handwritten: handwrittenPages(source.id, tables),
+  });
+  return pages.map((page) => ({ page, code: codes.get(page) ?? 'skipped' }));
 }
 
 /** A saved AI batch whose single page or strip was still cut (u4-02). */
@@ -427,12 +464,15 @@ export class ImportRunViewService {
       permissions: viewerCtx.permissions ?? [],
       is_super_admin: !!viewerCtx.is_super_admin,
     };
+    const openDecisions = decisions.filter((d) => d.status === 'open');
+    // Every document registered and the import still open: its original could not be kept (u3-18).
+    const xmlUnclosed = status === 'ready' && onlyReceivedXmlLeft(tables, sources, openDecisions);
+    const unwritten = await this.unwrittenTables(run.id, tables);
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
       const received_rows = received.get(t.id.toString());
-      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer) };
+      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
-    const openDecisions = decisions.filter((d) => d.status === 'open');
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
     const stockEntry = await this.stockEntryOf(run, tables);
     // §18.3, the accounts of the stock (§18.4.2) and its warehouse (§5.3.2):
@@ -444,7 +484,7 @@ export class ImportRunViewService {
     // §5.5: what the person asking cannot load blocks their «Importar».
     // Saving the file writes in no module, so it asks for no permission (§18.2).
     const missingPermissions = isAuthor && confirmMode === 'load'
-      ? this.missingLoadPermissions(tables, countsByTable, this.access.context().permissions ?? [])
+      ? await this.missingLoadPermissions(run, tables, countsByTable, this.access.context().permissions ?? [])
       : [];
     const ctx = record(run.context);
     const draft = record(ctx.draft);
@@ -571,7 +611,15 @@ export class ImportRunViewService {
     else if (query.status) Object.assign(where, { status: query.status, excluded: false });
     if (query.action) Object.assign(where, { action: query.action, excluded: false });
     if (query.error_code) {
-      where.errors = { array_contains: [{ code: query.error_code }] };
+      where.errors = {
+        array_contains: [
+          {
+            code: query.error_code,
+            ...(query.error_field ? { field: query.error_field } : {}),
+            ...(query.error_message ? { message: query.error_message } : {}),
+          },
+        ],
+      };
       where.excluded = false;
     }
     if (query.match) {
@@ -599,6 +647,11 @@ export class ImportRunViewService {
       total,
       rows: rows.map((row) => this.rowView(row, table, columns, matches)),
     };
+  }
+
+  /** Whether any row that would load has a value in `field` (§10.3, effective movements). */
+  async fieldHasValues(run: StagingRunRecord, tableId: string, field: string): Promise<boolean> {
+    return (await this.repo.distinctValues(this.access.tenantOf(run), run.id, BigInt(tableId), field, 1)).length > 0;
   }
 
   // ─── Columns with 3 samples ─────────────────────────────────────────────
@@ -646,8 +699,28 @@ export class ImportRunViewService {
       })),
       derived_columns: this.derivedColumnsOf(table).map((c) => ({ column: c.ref, header: c.header, field: c.field as string })),
       required_missing,
-      fields: fields.map(({ key, label, required }) => ({ key, label, required })),
+      fields: fields.map(({ key, label, required, type, enum_values, description }) => ({
+        key,
+        label,
+        required,
+        type,
+        ...(enum_values?.length ? { enum_values } : {}),
+        ...(description ? { description } : {}),
+      })),
+      layout_ops: readLayoutOps(table.layout_ops),
+      structural: await this.isStructural(run.id, table),
     };
+  }
+
+  /** Tables without a grid of their own: `raw` ones and pasted text, never what the AI read (§7.6). */
+  async isStructural(runId: number, table: Pick<StagingTableRecord, 'table_key' | 'layout' | 'source_id'>): Promise<boolean> {
+    if (table.table_key.startsWith('ai-')) return false;
+    if (table.layout === 'raw') return true;
+    const source = await this.prisma.import_sources.findFirst({
+      where: { id: table.source_id, run_id: runId },
+      select: { format_class: true },
+    });
+    return source?.format_class === 'text';
   }
 
   /** Rule of the repeated rows of the table (§18.4.1), or `null`. */
@@ -802,7 +875,7 @@ export class ImportRunViewService {
     // has to be fixed or excluded (or its table left out) first.
     const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
     if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
-    const failedSources = new Set(sources.filter((s) => openFailedPages(s, tables).length > 0).map((s) => s.id));
+    const failedSources = new Set(sources.filter((s) => openFailedPages(s, tables, true).length > 0).map((s) => s.id));
     if (this.confirmMode(run, tables, open, counts) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
       return failedSources.size === 0 && !tables.some((t) => STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(t.status));
@@ -891,28 +964,36 @@ export class ImportRunViewService {
    * §5.5 «Cargar» per movement (§3.1 etapa 8): every included table's
    * movement — without one, the row actions it would apply — and every
    * `column_movement` (an `inventory_adjustments` item of the same group)
-   * against the granted permissions. Empty = the person can load it all.
+   * against the granted permissions, and what the target asks for besides
+   * (`loadPermissions`). Empty = the person can load it all.
    */
-  missingLoadPermissions(
+  async missingLoadPermissions(
+    run: Pick<StagingRunRecord, 'organization_id' | 'store_id'>,
     tables: StagingTableRecord[],
     counts: Map<string, ImportTableCounts>,
     granted: readonly string[],
-  ): StagingMissingPermission[] {
+  ): Promise<StagingMissingPermission[]> {
     const out: StagingMissingPermission[] = [];
-    const deny = (table: StagingTableRecord, target: ImportTargetKey, movement: MovementKind, column?: string) =>
+    const deny = (table: StagingTableRecord, target: ImportTargetKey, movement: MovementKind, column?: string, where = '') =>
       out.push({
         table_id: table.id.toString(),
         target,
         movement,
         ...(column !== undefined ? { column } : {}),
-        message: `No tienes permiso para cargar ${IMPORT_TARGET_LABELS[target] ?? target}.`,
+        message: `No tienes permiso para cargar ${IMPORT_TARGET_LABELS[target] ?? target}${where}.`,
       });
     for (const table of tables) {
       if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
       const target = table.target_key;
+      // «Cargar» never writes it: «Registrar en Documentos recibidos» asks for its own permission (u3-18).
+      if (target === 'received_documents_xml') continue;
       const movements = this.tableMovements(table, target, counts.get(table.id.toString()));
       for (const movement of movements) {
         if (!importCanLoad(target, movement, granted)) deny(table, target, movement);
+      }
+      const besides = await this.loadPermissionsOf(run, target);
+      if (movements.length > 0 && !out.some((m) => m.table_id === table.id.toString()) && !besides.every((permission) => granted.includes(permission))) {
+        deny(table, target, movements[0], undefined, ' en la contabilidad de la organización');
       }
       // The quantity of the products the store already had goes in as a count (§18.4.3).
       const counted: MovementKind[] = table.movement === 'create' && movements.includes(IMPORT_CHOSEN_MOVEMENT) ? [IMPORT_CHOSEN_STOCK_MOVEMENT] : [];
@@ -925,6 +1006,12 @@ export class ImportRunViewService {
     return out;
   }
 
+  /** What a target asks for besides §5.5 «Cargar», by whose accounting it moves. */
+  private async loadPermissionsOf(run: Pick<StagingRunRecord, 'organization_id' | 'store_id'>, target: ImportTargetKey): Promise<readonly string[]> {
+    const handler = this.registry.get(target) as Partial<ImportApplyHandlerHooks> | undefined;
+    return (await handler?.loadPermissions?.({ organization_id: run.organization_id, store_id: run.store_id })) ?? [];
+  }
+
   /** Same check on «Continuar», only for the rows the load still has to write. */
   async missingPermissionsOnContinue(run: StagingRunRecord): Promise<StagingMissingPermission[]> {
     if (record(record(run.context).confirm).mode === 'save_only') return [];
@@ -933,7 +1020,7 @@ export class ImportRunViewService {
       this.repo.tableCounts(this.access.tenantOf(run), run.id, { ahead: true }),
     ]);
     const pending = tables.filter((t) => t.status !== 'applied' && t.status !== 'failed');
-    return this.missingLoadPermissions(pending, this.countsByTable(counts), this.access.context().permissions ?? []);
+    return this.missingLoadPermissions(run, pending, this.countsByTable(counts), this.access.context().permissions ?? []);
   }
 
   /** The movement of a table, or (none chosen) the ones its row actions imply. */
@@ -1017,6 +1104,15 @@ export class ImportRunViewService {
       out.set(row.table_id.toString(), c);
     }
     return out;
+  }
+
+  /** Tables «Escribir a mano» of a page where nobody wrote anything: their blank rows would be left out in silence. */
+  private async unwrittenTables(runId: number, tables: readonly StagingTableRecord[]): Promise<Set<bigint>> {
+    const manual = tables.filter((t) => t.is_manual && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && isDocumentTable(t));
+    const written = await Promise.all(
+      manual.map((t) => this.prisma.import_staging_rows.findFirst({ where: { run_id: runId, table_id: t.id, edited: true }, select: { id: true } })),
+    );
+    return new Set(manual.filter((_, i) => !written[i]).map((t) => t.id));
   }
 
   // ─── Pieces ─────────────────────────────────────────────────────────────
@@ -1178,7 +1274,7 @@ export class ImportRunViewService {
     const unread = run.status === 'uploaded' || (run.status === 'analyzing' && !stored) ? importFilesRowLimit(run, sources) : null;
     const limitOf = (s: StagingSourceRecord): ImportRowLimit | undefined =>
       unread ? (s.id === unread.source_id ? unread.limit : undefined) : this.readLimitOf(s, stored);
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id), tables));
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id), tables, aiReadingEnded(run)));
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
     const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
@@ -1209,11 +1305,14 @@ export class ImportRunViewService {
     limit: ImportRowLimit | undefined,
     duplicate_of?: ImportDuplicateOf,
     tables: readonly StagingTableRecord[] = [],
+    reading_ended = false,
   ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
     const rereadFailed = rereadFailedPages(s);
+    const failedPages = openFailedPages(s, tables, reading_ended);
+    const fixed = fixedPages({ ...s, handwritten: handwrittenPages(s.id, tables) });
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -1221,9 +1320,11 @@ export class ImportRunViewService {
       size: Number(s.size_bytes),
       pages_total: s.pages_total,
       pages_done: s.pages_done,
-      pages_unread: [...(s.pages_pending ?? [])],
-      pages_failed_ai: openFailedPages(s, tables),
+      // A page is in one list only: one read by half has to be solved, not waited for.
+      pages_unread: (s.pages_pending ?? []).filter((page) => !failedPages.some((f) => f.page === page)),
+      pages_failed_ai: failedPages,
       ...(rereadFailed.length ? { pages_reread_failed: rereadFailed } : {}),
+      ...(fixed.length ? { pages_not_rereadable: fixed } : {}),
       // A source the AI reader failed as a whole shows why (§7.2); the
       // run offers «Escribir a mano» (`actionsOf`).
       ...(failures.has(s.id)
@@ -1289,13 +1390,13 @@ export class ImportRunViewService {
         out.add('skip_ai');
       }
     }
-    if (this.access.isEditable(run) && sources.some((s) => openFailedPages(s, tables).length > 0)) {
+    if (this.access.isEditable(run) && sources.some((s) => openFailedPages(s, tables, aiReadingEnded(run)).length > 0)) {
       out.add('exclude_pages');
       out.add('manual_entry');
     }
     // `POST …/pages/reread` (u4-06, §7.6): only where it is accepted, with
     // the original still stored, the AI read switched on and a plan with AI.
-    if (importAiReadOn() && aiPlanEnabled && (run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions'))) {
+    if (importAiReadOn() && aiPlanEnabled && aiReadingEnded(run)) {
       const stored = sources
         .filter((s) => s.storage_status === 'stored')
         .map((s) => ({ ...s, handwritten: handwrittenPages(s.id, tables) }));

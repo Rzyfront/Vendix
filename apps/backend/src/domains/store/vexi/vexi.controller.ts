@@ -18,6 +18,10 @@ import { AiAttachmentUpload } from './ai-attachment-upload.decorator';
 import { VexiContextService } from './vexi-context.service';
 import { ResponseService } from '../../../common/responses/response.service';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
+import {
+  APPLIED_SUMMARY_MAX,
+  withUnconfirmedNotice,
+} from '../../../ai-engine/tools/applied-output';
 import { CapabilityRegistryService } from '../../../ai-engine/tools/bridge/capability-registry.service';
 import { Roles } from '../../auth/decorators/roles.decorator';
 import { RolesGuard } from '../../auth/guards/roles.guard';
@@ -153,6 +157,16 @@ export class VexiController {
     const voiceEffectStepId = voice
       ? await this.voiceConfirmations!.effectStepId(voice.proposal)
       : undefined;
+    // Voice and text share the conversation, so they share its limits too.
+    // Vex approves its single cards here as well, so the thread says who asks.
+    const own = await this.ownConversation(dto.conversation_id);
+    const invocation = {
+      invokingAgentKey:
+        voice?.proposal.agentKey ??
+        (await this.conversationAgentKey(own.conversationId)) ??
+        'agent',
+      ...own,
+    };
     const execution = await this.planState.applyDurableEffect(
       {
         conversationId: dto.conversation_id,
@@ -168,6 +182,7 @@ export class VexiController {
             dto.arguments as Record<string, any>,
             {
               confirmationToken: dto.confirmation_token,
+              ...invocation,
               ...(voice && { expectedPreviewHash: voice.proposal.previewHash }),
             },
           );
@@ -231,7 +246,11 @@ export class VexiController {
     // gets told. Extracted here rather than in the browser so the text that is
     // spoken and the text that is shown are the same string by construction —
     // two renderings of one truth, never two truths.
-    const summary = this.applySummary(output);
+    const summary = withUnconfirmedNotice(
+      output,
+      this.applySummary(output),
+      APPLIED_SUMMARY_MAX,
+    );
 
     // Marcar el plan NUNCA puede hacer fallar una escritura ya aplicada: solo se
     // registra el error.
@@ -322,6 +341,23 @@ export class VexiController {
       },
       'Cambio aplicado',
     );
+  }
+
+  /**
+   * The thread the approval says it comes from, when it is the person's own
+   * (same rule as the chat). Any other id is dropped: nobody spends the limits
+   * of somebody else's conversation.
+   */
+  private async ownConversation(
+    conversationId?: number,
+  ): Promise<{ conversationId?: number }> {
+    const userId = RequestContextService.getContext()?.user_id;
+    if (!conversationId || !userId || !this.prisma) return {};
+    const own = await this.prisma.ai_conversations.findFirst({
+      where: { id: conversationId, user_id: userId },
+      select: { id: true },
+    });
+    return own ? { conversationId } : {};
   }
 
   /**

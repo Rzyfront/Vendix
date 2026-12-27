@@ -5,6 +5,12 @@ import { RecipesBulkImportHandler } from '../../bulk-import/handlers/recipes-bul
 import { ServicesBulkImportHandler } from '../../bulk-import/handlers/services-bulk-import.handler';
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import {
+  MenuItemsImportTarget,
+  RecipesImportTarget,
+  ServicesImportTarget,
+  ServiceStationsImportTarget,
+} from './bulk-import-target.handler';
 import { MenuItemsImportTargetAdapter } from './menu-items-import-target.adapter';
 import { RecipesImportTargetAdapter } from './recipes-import-target.adapter';
 import { ServiceStationsImportTargetAdapter } from './service-stations-import-target.adapter';
@@ -32,17 +38,17 @@ export class RestaurantImportTargetsRegistrar implements OnModuleInit {
   ) {}
 
   onModuleInit(): void {
-    this.registry.registerF0(
-      new MenuItemsImportTargetAdapter(this.menuItems, this.prisma),
+    this.registry.register(
+      new MenuItemsImportTarget(new MenuItemsImportTargetAdapter(this.menuItems, this.prisma)),
     );
-    this.registry.registerF0(
-      new RecipesImportTargetAdapter(this.recipes, this.prisma),
+    this.registry.register(
+      new RecipesImportTarget(new RecipesImportTargetAdapter(this.recipes, this.prisma)),
     );
-    this.registry.registerF0(
-      new ServicesImportTargetAdapter(this.services, this.prisma, this.mapper),
+    this.registry.register(
+      new ServicesImportTarget(new ServicesImportTargetAdapter(this.services, this.prisma, this.mapper)),
     );
-    this.registry.registerF0(
-      new ServiceStationsImportTargetAdapter(this.services, this.prisma),
+    this.registry.register(
+      new ServiceStationsImportTarget(new ServiceStationsImportTargetAdapter(this.services, this.prisma)),
     );
   }
 }

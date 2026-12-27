@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { importCancelKey } from '../contracts/imports-contract';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { FakeRedis } from '../apply/import-apply.fakes-spec';
 import { IMPORT_RUN_FINISHED_EVENT } from './import-run-events';
 import { importRunMoveFinishes, type ImportRunMove } from './import-run-hooks';
@@ -265,12 +266,23 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(db.import_runs.updateMany).not.toHaveBeenCalled();
   });
 
-  it('campana de una parcial: hasta cuándo se puede continuar, en la hora de la tienda y sin prometer deshacer', async () => {
-    // 1 January in UTC is still 31 December in Bogotá.
-    const { service, dispatcher } = build({ completed_at: new Date('2026-12-25T02:00:00Z'), undo_until: new Date('2027-01-01T02:00:00Z') });
+  it('O2 · campana de una parcial: se puede continuar o deshacer', async () => {
+    const { service, dispatcher } = build();
     await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' }, sets_completion: true }));
     const [sent] = dispatcher.notify.mock.calls[0] as any[];
-    expect(sent.body).toBe('Se cargó una parte. Puedes continuar hasta el 31/12/2026.');
+    expect(sent.body).toContain('Puedes continuar o deshacer lo cargado.');
+  });
+
+  describe('si la entrega no deshace', () => {
+    useImportScope({ undo: false }, []);
+
+    it('campana de una parcial: hasta cuándo se puede continuar, en la hora de la tienda y sin prometer deshacer', async () => {
+      // 1 January in UTC is still 31 December in Bogotá.
+      const { service, dispatcher } = build({ completed_at: new Date('2026-12-25T02:00:00Z'), undo_until: new Date('2027-01-01T02:00:00Z') });
+      await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' }, sets_completion: true }));
+      const [sent] = dispatcher.notify.mock.calls[0] as any[];
+      expect(sent.body).toBe('Se cargó una parte. Puedes continuar hasta el 31/12/2026.');
+    });
   });
 
   it('campana de «Guardar archivo»: dice que quedó guardado, no «0 registros»', async () => {

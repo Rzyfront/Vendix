@@ -40,9 +40,10 @@ export function injectImportEntry(target: ImportTargetKey, own?: string): Import
   const auth = inject(AuthFacade);
   return {
     visible: computed(() => {
+      // Off in this phase: the module stays as always, without reading the session.
+      if (!launcher.canOpen(target)) return false;
       const granted = auth.userPermissions();
       return (
-        launcher.canOpen(target) &&
         granted.includes(IMPORT_PERMISSIONS.use) &&
         importCanLoadTarget(target, granted) &&
         (own === undefined || granted.includes(own))

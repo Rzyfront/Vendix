@@ -1,0 +1,4 @@
+# «PWA Manifest Guard»: ícono de la app instalada por tienda (pedido de Rafael, 2026-11-24).
+# Una ruta por línea, en orden: node scripts/ci/specs.cjs ordenar
+src/domains/public/pwa/public-pwa.manifest-guard.spec.ts
+src/domains/public/pwa/public-pwa.service.spec.ts

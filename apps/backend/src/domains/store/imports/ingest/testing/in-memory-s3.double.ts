@@ -122,12 +122,22 @@ export class InMemoryS3Double {
     }
     if (command instanceof GetObjectCommand) {
       const found = this.find(input.Key, input.VersionId);
-      const body = found.body as Buffer;
+      const whole = found.body as Buffer;
+      const range = /^bytes=(\d+)-(\d+)$/.exec(input.Range ?? '');
+      if (range && Number(range[1]) >= whole.length) {
+        throw Object.assign(new Error('The requested range is not satisfiable'), { name: 'InvalidRange' });
+      }
+      const body = range ? whole.subarray(Number(range[1]), Number(range[2]) + 1) : whole;
       const stream = Readable.from([body]) as Readable & {
         transformToByteArray?: () => Promise<Uint8Array>;
       };
       stream.transformToByteArray = async () => new Uint8Array(body);
-      return { Body: stream, ContentLength: body.length, VersionId: this.exposedVersion(found.versionId) };
+      return {
+        Body: stream,
+        ContentLength: body.length,
+        VersionId: this.exposedVersion(found.versionId),
+        ...(range ? { ContentRange: `bytes ${range[1]}-${Number(range[1]) + body.length - 1}/${whole.length}` } : {}),
+      };
     }
     if (command instanceof HeadObjectCommand) {
       const found = this.find(input.Key, input.VersionId, true);

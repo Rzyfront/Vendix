@@ -1,6 +1,12 @@
 import { Injectable } from '@nestjs/common';
+import type { withholding_concepts } from '@prisma/client';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { WithholdingCalculatorService } from './withholding-calculator.service';
+import {
+  applyOfficialWithholding,
+  civilDateForYear,
+} from '@common/services/official-fiscal-resolver';
+import { startRead } from '@common/utils/start-read.util';
 import {
   WithholdingLine,
   WithholdingTypeValue,
@@ -43,6 +49,7 @@ export interface ResolverDbClient {
   uvt_values: { findMany: (args: any) => any };
   official_uvt_values: { findFirst: (args: any) => any };
   withholding_concepts: { findMany: (args: any) => any };
+  official_fiscal_versions: { findMany: (args: any) => any };
 }
 
 /** Fiscal snapshot of the tenant (from store/org fiscal_data). */
@@ -68,6 +75,15 @@ export interface CustomerFiscalProfile {
 }
 
 /**
+ * Por tipo de retención, las operaciones que se prueban en orden cuando la
+ * organización no tiene un concepto propio de la operación. Rige el primer
+ * nivel que tenga alguno.
+ */
+export type OperationFallback = Partial<
+  Record<WithholdingTypeValue, string[][]>
+>;
+
+/**
  * Input to the PURE `evaluate()` core. Everything is already-fetched data; no
  * I/O happens inside `evaluate`.
  */
@@ -88,6 +104,13 @@ export type EvaluateParams =
        * concepts are evaluated and gate (e) / applies_to filters them.
        */
       appliesTo?: string | string[];
+      /** Qué usar cuando no hay concepto de `appliesTo`. */
+      fallback?: OperationFallback;
+      /**
+       * Valor que se compara con la base mínima; sin él, `base`. Es la compra
+       * completa cuando un mismo concepto cubre sus bienes y sus servicios.
+       */
+      thresholdBase?: number;
       tenant: TenantFiscalProfile;
       supplier: SupplierFiscalProfile;
     }
@@ -125,6 +148,18 @@ export type EvaluateParams =
       appliesTo?: string | string[];
       tenant: TenantFiscalProfile;
     };
+
+/**
+ * Lecturas que comparten las operaciones de UN mismo cálculo (los bienes y los
+ * servicios de una venta o de una compra). La primera que las necesita las
+ * arranca y las demás esperan la misma. Vive lo que dura el cálculo: no es una
+ * memoria entre peticiones, y todas deben ser de la misma organización, año,
+ * fecha y cliente de base.
+ */
+export interface WithholdingSharedReads {
+  uvt?: Promise<number>;
+  concepts?: Promise<EvaluableConcept[]>;
+}
 
 @Injectable()
 export class WithholdingResolverService {
@@ -183,6 +218,9 @@ export class WithholdingResolverService {
     const { role, base, uvtValue, concepts } = params;
     const ivaAmount = Number(params.ivaAmount ?? 0);
     const appliesToSet = this.normalizeAppliesTo(params.appliesTo);
+    const fallbackSets = this.resolveFallback(params, appliesToSet);
+    const threshold_base =
+      (params.role === 'practiced' ? params.thresholdBase : undefined) ?? base;
     // Collect every concept that passes the gates, then keep AT MOST ONE per
     // withholding_type (deterministic selection below) to avoid double-applying
     // e.g. two retefuente concepts to the same operation.
@@ -195,13 +233,15 @@ export class WithholdingResolverService {
 
     for (const concept of concepts) {
       // Gate (d/c): applies_to must match the operation when a filter is given.
-      if (appliesToSet && !appliesToSet.has(concept.applies_to)) {
+      const operations =
+        fallbackSets.get(concept.withholding_type) ?? appliesToSet;
+      if (operations && !operations.has(concept.applies_to)) {
         continue;
       }
 
       // Gate: minimum UVT threshold in COP.
       const threshold_cop = concept.min_uvt_threshold * uvtValue;
-      if (base < threshold_cop) {
+      if (threshold_base < threshold_cop) {
         continue;
       }
 
@@ -330,7 +370,7 @@ export class WithholdingResolverService {
    * `EvaluableConcept`, then delegates to the PURE `evaluate()` core.
    */
   async resolve(
-    context:
+    context: (
       | {
           role: 'practiced';
           organization_id: number;
@@ -338,7 +378,12 @@ export class WithholdingResolverService {
           /** IVA amount of the operation; reteIVA is computed on this. */
           ivaAmount?: number;
           year?: number;
+          /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
+          on_date?: string;
           appliesTo?: string | string[];
+          fallback?: OperationFallback;
+          /** Ver `EvaluateParams`. */
+          thresholdBase?: number;
           tenant: TenantFiscalProfile;
           supplier: SupplierFiscalProfile;
           client?: ResolverDbClient;
@@ -350,6 +395,8 @@ export class WithholdingResolverService {
           /** IVA amount of the operation; reteIVA is computed on this. */
           ivaAmount?: number;
           year?: number;
+          /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
+          on_date?: string;
           appliesTo?: string | string[];
           tenant: TenantFiscalProfile;
           customer: CustomerFiscalProfile;
@@ -363,10 +410,13 @@ export class WithholdingResolverService {
           /** IVA de la operación. No lo usa `self` (reteIVA está excluido). */
           ivaAmount?: number;
           year?: number;
+          /** Fecha civil del documento: decide la versión oficial (QUI-1208). */
+          on_date?: string;
           appliesTo?: string | string[];
           tenant: TenantFiscalProfile;
           client?: ResolverDbClient;
-        },
+        }
+    ) & { shared?: WithholdingSharedReads },
   ): Promise<WithholdingLine[]> {
     // FQ5 R9 · P2-1: una tienda que no es agente de retención no practica
     // retenciones. Se corta ANTES de la UVT: sin UVT del año el lookup lanza
@@ -382,31 +432,22 @@ export class WithholdingResolverService {
     const year = context.year || new Date().getFullYear();
 
     // Reuse the calculator's UVT lookup (single source of UVT logic).
-    const uvtValue = await this.calculator.getUvtValue(
-      context.organization_id,
-      year,
-      context.client,
+    const shared = context.shared ?? {};
+    shared.uvt ??= startRead(() =>
+      this.calculator.getUvtValue(
+        context.organization_id,
+        year,
+        context.client,
+      ),
     );
-
-    // `context.client` = el `tx` del llamador, para no tomar una segunda conexión
-    // del pool. El `organization_id` explícito mantiene la lectura tenant-safe
-    // aunque el `tx` venga sin el scoping de la extensión.
-    const rows = await (
-      context.client ?? this.prisma
-    ).withholding_concepts.findMany({
-      where: { organization_id: context.organization_id, is_active: true },
-    });
-
-    const concepts: EvaluableConcept[] = rows.map((c) => ({
-      id: c.id,
-      code: c.code,
-      rate: Number(c.rate),
-      min_uvt_threshold: Number(c.min_uvt_threshold),
-      withholding_type: c.withholding_type as WithholdingTypeValue,
-      applies_to: c.applies_to as string,
-      supplier_type_filter: c.supplier_type_filter as CounterpartyType,
-      account_code: c.account_code ?? null,
-    }));
+    const readConcepts = () =>
+      (shared.concepts ??= startRead(() =>
+        this.loadConcepts(context, context.on_date ?? civilDateForYear(year)),
+      ));
+    // Con un `tx` van en fila (una sola conexión); sin él, a la vez.
+    if (!context.client) readConcepts();
+    const uvtValue = await shared.uvt;
+    const concepts = await readConcepts();
 
     if (context.role === 'practiced') {
       return this.evaluate({
@@ -416,6 +457,8 @@ export class WithholdingResolverService {
         uvtValue,
         concepts,
         appliesTo: context.appliesTo,
+        fallback: context.fallback,
+        thresholdBase: context.thresholdBase,
         tenant: context.tenant,
         supplier: context.supplier,
       });
@@ -445,6 +488,42 @@ export class WithholdingResolverService {
     });
   }
 
+  /** Conceptos activos de la organización con los valores que rigen ese día. */
+  private async loadConcepts(
+    context: { organization_id: number; client?: ResolverDbClient },
+    on_date: string,
+  ): Promise<EvaluableConcept[]> {
+    // `context.client` = el `tx` del llamador, para no tomar una segunda conexión
+    // del pool. El `organization_id` explícito mantiene la lectura tenant-safe
+    // aunque el `tx` venga sin el scoping de la extensión.
+    const rows = await (
+      context.client ?? this.prisma
+    ).withholding_concepts.findMany({
+      where: { organization_id: context.organization_id, is_active: true },
+    });
+
+    // Los conceptos que la organización dejó siguiendo al oficial usan la
+    // versión vigente en la fecha del documento; los demás, sus valores.
+    const effective = await applyOfficialWithholding(
+      context.client ?? this.prisma,
+      rows as withholding_concepts[],
+      on_date,
+    );
+
+    return effective.map(
+      ({ concept: c, rate, min_uvt_threshold }) => ({
+        id: c.id,
+        code: c.code,
+        rate,
+        min_uvt_threshold,
+        withholding_type: c.withholding_type as WithholdingTypeValue,
+        applies_to: c.applies_to as string,
+        supplier_type_filter: c.supplier_type_filter as CounterpartyType,
+        account_code: c.account_code ?? null,
+      }),
+    );
+  }
+
   /**
    * Atajo de `resolve({ role: 'self', ... })` para el flujo de emisión.
    *
@@ -458,11 +537,49 @@ export class WithholdingResolverService {
     organization_id: number;
     base: number;
     year?: number;
+    on_date?: string;
     appliesTo?: string | string[];
     tenant: TenantFiscalProfile;
     client?: ResolverDbClient;
+    shared?: WithholdingSharedReads;
   }): Promise<WithholdingLine[]> {
     return this.resolve({ role: 'self', ...context });
+  }
+
+  /**
+   * Operaciones que reemplazan a `appliesTo` en los tipos sin concepto propio.
+   *
+   * Se mira si EXISTE un concepto que le sirva a este proveedor, no si superó su
+   * base mínima: una compra por debajo de ella no retiene con otro concepto.
+   */
+  private resolveFallback(
+    params: EvaluateParams,
+    appliesToSet: Set<string> | null,
+  ): Map<WithholdingTypeValue, Set<string>> {
+    const result = new Map<WithholdingTypeValue, Set<string>>();
+    if (params.role !== 'practiced' || !params.fallback || !appliesToSet) {
+      return result;
+    }
+    const supplierType = deriveCounterpartyType(
+      params.supplier.tax_regime,
+      params.supplier.person_type,
+    );
+    for (const type of Object.keys(params.fallback) as WithholdingTypeValue[]) {
+      const exists = (operations: Set<string>) =>
+        params.concepts.some(
+          (c) =>
+            c.withholding_type === type &&
+            operations.has(c.applies_to) &&
+            (c.supplier_type_filter === 'any' ||
+              c.supplier_type_filter === supplierType),
+        );
+      if (exists(appliesToSet)) continue;
+      const level = (params.fallback[type] ?? [])
+        .map((operations) => new Set(operations))
+        .find(exists);
+      if (level) result.set(type, level);
+    }
+    return result;
   }
 
   private normalizeAppliesTo(

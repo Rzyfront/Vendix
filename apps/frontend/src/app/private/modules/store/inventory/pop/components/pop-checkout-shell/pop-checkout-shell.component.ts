@@ -35,6 +35,13 @@ import {
   PopReceiveStepComponent,
   PopPricingOverridesMap,
 } from './steps/pop-receive-step.component';
+import {
+  cartSerialLines,
+  ReceiptSerialLine,
+  ReceiptSerialsMap,
+} from '../../utils/receipt-serials.util';
+import { SerialBulkLoadModalComponent } from '../../../../serial-numbers/components/serial-bulk-load-modal/serial-bulk-load-modal.component';
+import { BulkBackfillItem } from '../../../../serial-numbers/services/serial-numbers.service';
 import { PopConfirmStepComponent } from './steps/pop-confirm-step.component';
 import { PopConfigStepComponent } from './steps/pop-config-step.component';
 
@@ -84,6 +91,7 @@ type PopOrderStageStatus = 'success' | 'failed' | 'skipped';
     PopPaymentStepComponent,
     PopReceiveStepComponent,
     PopConfirmStepComponent,
+    SerialBulkLoadModalComponent,
   ],
   templateUrl: './pop-checkout-shell.component.html',
   styleUrl: './pop-checkout-shell.component.scss',
@@ -203,6 +211,8 @@ export class PopCheckoutShellComponent {
   readonly viewOrder = output<void>();
   readonly pricingOverridesChange = output<PopPricingOverridesMap>();
   readonly ackReceiveChange = output<boolean>();
+  /** Seriales capturados en el paso Recepción, por producto. */
+  readonly receiptSerialsChange = output<ReceiptSerialsMap>();
   readonly paymentPlanChange = output<PopPaymentPlan>();
   /** Pasó de Configuración → Pago con el form válido (el padre recarga el cost preview). */
   readonly configComplete = output<void>();
@@ -334,6 +344,28 @@ export class PopCheckoutShellComponent {
   /** Con un resultado en pantalla el pie solo ofrece cerrar: nada re-envía. */
   readonly hasResult = computed<boolean>(() => this.orderResult() !== null);
 
+  /** Productos de esta compra que llevan número de serie. */
+  readonly serialLines = computed<ReceiptSerialLine[]>(() =>
+    cartSerialLines(
+      this.cartState()?.items,
+      this.costPreview()?.items,
+      this.newItemConflicts(),
+    ),
+  );
+
+  /** Producto cuya captura de seriales está abierta (`null` = cerrada). */
+  readonly serialCapture = signal<ReceiptSerialLine | null>(null);
+
+  onSerialsCollected(items: BulkBackfillItem[]): void {
+    const line = this.serialCapture();
+    if (!line) return;
+    this.receiveStep()?.setSerials(
+      line.key,
+      items.map((item) => item.serial_number),
+    );
+    this.serialCapture.set(null);
+  }
+
   /** Flash del botón "Siguiente" cuando un paso no deja avanzar. */
   readonly buttonFlash = signal(false);
 
@@ -379,6 +411,7 @@ export class PopCheckoutShellComponent {
   private resetState(): void {
     this.currentStep.set(0);
     this.buttonFlash.set(false);
+    this.serialCapture.set(null);
     // B.6 — el latch se re-evalúa por apertura: una orden que llega con flete
     // abre con el paso Configuración presente aunque ya tenga proveedor y
     // bodega.
@@ -440,8 +473,12 @@ export class PopCheckoutShellComponent {
       this.nextStep();
       return;
     }
-    // Recepción / Confirmación avanzan libre: el acuse es una decisión (no un
-    // requisito) y los overrides de margen son opcionales.
+    if (key === 'recepcion' && this.receiveStep()?.validate() === false) {
+      this.flashButton();
+      return;
+    }
+    // Por lo demás Recepción / Confirmación avanzan libre: el acuse es una
+    // decisión (no un requisito) y los overrides de margen son opcionales.
     this.nextStep();
   }
 
@@ -458,6 +495,13 @@ export class PopCheckoutShellComponent {
     // A.5 — sin vista previa no se confirma una recepción: el operador estaría
     // aprobando un costo de inventario que la pantalla nunca le mostró.
     if (this.actionType() === 'create-receive' && this.costPreviewError())
+      return true;
+    // Hasta que llegue la vista previa no se sabe si falta pedir seriales.
+    if (
+      this.actionType() === 'create-receive' &&
+      this.loadingCostPreview() &&
+      this.receiveStep()?.ackReceive()
+    )
       return true;
     return false;
   });
@@ -476,10 +520,16 @@ export class PopCheckoutShellComponent {
     if (this.confirmDisabled()) return;
     const pay = this.paymentStep();
     const rec = this.receiveStep();
+    // La vista previa pudo llegar cuando ya se había pasado el paso Recepción.
+    if (rec && !rec.validate()) {
+      this.goToStep(this.stepKeys().indexOf('recepcion'));
+      return;
+    }
     if (pay) this.paymentPlanChange.emit(pay.plan());
     if (rec) {
       this.ackReceiveChange.emit(rec.ackReceive());
       this.pricingOverridesChange.emit(rec.pricingOverrides());
+      this.receiptSerialsChange.emit(rec.serials());
     }
     this.confirmed.emit();
   }

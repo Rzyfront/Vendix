@@ -44,6 +44,7 @@ export function applyAppsMenu(items: MenuItem[], appsEnabled: boolean): MenuItem
   const children: MenuItem[] = [
     {
       label: 'Todas las apps',
+      orderKey: 'apps',
       icon: 'layout-grid',
       route: '/admin/apps',
       panelUiKey: 'apps',
@@ -52,7 +53,8 @@ export function applyAppsMenu(items: MenuItem[], appsEnabled: boolean): MenuItem
   if (ecommerce) children.push(ecommerce);
   if (landing) children.push({ ...landing, label: LANDING_APP_LABEL });
 
-  const group: MenuItem = { label: APPS_GROUP_LABEL, icon: 'app-window', children };
+  // It takes the place of «Tienda en línea», also in the panel order (QUI-1392).
+  const group: MenuItem = { label: APPS_GROUP_LABEL, icon: 'app-window', orderKey: 'ecommerce', children };
   const index = withoutLanding.findIndex((item) => item.route === ECOMMERCE_ROUTE);
   if (index === -1) return [...withoutLanding, group];
   return [

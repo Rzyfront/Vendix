@@ -1,16 +1,17 @@
 import { Component, input, output } from '@angular/core';
-import { DatePipe, JsonPipe } from '@angular/common';
+import { JsonPipe } from '@angular/common';
 import {
   ModalComponent,
   BadgeComponent,
   IconComponent,
 } from '../../../../../shared/components';
 import { SubscriptionEvent } from '../interfaces/subscription-admin.interface';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 @Component({
   selector: 'app-event-detail-modal',
   standalone: true,
-  imports: [ModalComponent, BadgeComponent, IconComponent, DatePipe, JsonPipe],
+  imports: [PanelDatePipe, ModalComponent, BadgeComponent, IconComponent, JsonPipe],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -27,7 +28,7 @@ import { SubscriptionEvent } from '../interfaces/subscription-admin.interface';
             </div>
             <div>
               <div class="text-text-secondary text-xs mb-1">Fecha</div>
-              <div class="font-medium text-text-primary">{{ e.created_at | date: 'medium' }}</div>
+              <div class="font-medium text-text-primary">{{ e.created_at | panelDate: 'medium' }}</div>
             </div>
             <div>
               <div class="text-text-secondary text-xs mb-1">Suscripción</div>

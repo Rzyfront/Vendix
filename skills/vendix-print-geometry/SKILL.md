@@ -33,6 +33,8 @@ Un cabezal térmico no imprime todo el ancho del papel: rollo 80 mm imprime ~72 
 4. **El clamp ocurre al renderizar**, no se migran filas guardadas (regla 6 de migraciones: no mutar datos de negocio). Prod tiene márgenes 0 y 1,5 mm guardados; el kernel los neutraliza.
 5. Impresión sin diálogo (`--kiosk-printing`, agente local) está fuera de alcance: ticket QUI-951.
 
+6. **Vendix Print (`apps/print`): los mm son iguales en toda impresora; los puntos no.** 80 mm = 576 puntos a 203 dpi y 512 a 180 dpi (Epson TM-T88). El cabezal sale de `layout::head` (elegido en la app, en Vendix, controlador, 203); nunca un ancho en puntos fijo.
+
 ## Kernel
 
 `apps/backend/src/domains/store/print-formats/lib/print-geometry.ts` — `resolvePrintGeometry(paper)` pura. Espejo idéntico en lógica: `apps/frontend/src/app/core/lib/print-geometry.ts` (solo difiere `lookupPaper`; cualquier cambio va en AMBOS). Spec: `lib/__tests__/print-geometry.spec.ts`.
@@ -68,6 +70,7 @@ Detalle: `references/consumidores.md` (schema `printable_width_mm` 42–76, `che
 3. pdfkit: tamaño de página = papel, márgenes laterales >= `(paper − printable)/2` (patrón `rollMarginPt`); contenido, QR y logo acotados a `content_width_mm`.
 4. Texto inquebrantable (emails, nombres largos): ajustar (`overflow-wrap: anywhere`), no `overflow: hidden` (corta en silencio).
 5. Probar con contenido hostil y en 58 mm.
+6. Tablas con montos: en rollo ningún número ni título se parte. Los anchos configurados pasan por `fitRollTableColumns` (`PF/lib/roll-table-columns.ts`): cede la descripción y, si no alcanza, baja la letra (mínimo 6 pt).
 
 ## Logo, imágenes y contramarca en mm (QUI-1200)
 

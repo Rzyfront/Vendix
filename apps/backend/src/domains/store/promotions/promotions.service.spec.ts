@@ -1,4 +1,8 @@
 import { PromotionsService } from './promotions.service';
+import {
+  buildPromotionClock,
+  promotionDateWindowWhere,
+} from './promotion-schedule.util';
 
 /**
  * Auditoría de promociones: listado para POS (`/active`), resumen y
@@ -60,11 +64,65 @@ describe('PromotionsService', () => {
       expect(rows.map((r: any) => r.id)).toEqual([1, 4]);
       const args = prisma.promotions.findMany.mock.calls[0][0];
       expect(args.orderBy).toEqual([{ priority: 'asc' }, { id: 'asc' }]);
-      expect(args.where.OR).toEqual([
-        { end_date: null },
-        { end_date: { gte: new Date('2026-11-19T10:00:00Z') } },
-        { end_date: new Date('2026-11-19T00:00:00Z') },
+      expect(args.where.state).toEqual({ in: ['active', 'scheduled'] });
+    });
+
+    // QUI-1396 — la consulta trae un margen y la vigencia la decide el reloj de
+    // la tienda: tiene que quedar exactamente lo que filtraba la base.
+    it.each([
+      'America/Bogota',
+      'America/New_York',
+      'UTC',
+      'Asia/Kolkata',
+      'Pacific/Kiritimati', // UTC+14
+      'Etc/GMT+12', // UTC-12
+    ])('vigencia idéntica al filtro de la base, a cualquier hora (%s)', async (timezone) => {
+      prisma.store_settings.findFirst.mockResolvedValue({ stores: { timezone } });
+      const at = (day: number, hour: number, ms = 0) =>
+        new Date(Date.UTC(2026, 10, day, hour) + ms);
+      const dates = [15, 16, 17, 18, 19, 20, 21, 22].flatMap((day) => [
+        at(day, 0),
+        at(day, 9),
+        at(day, 10),
+        at(day, 10, 1),
+        at(day, 23, 59 * 60_000 + 59_999),
       ]);
+      const all = dates.flatMap((date, i) => [
+        promo({ id: 1000 + i, start_date: date }),
+        promo({ id: 2000 + i, end_date: date }),
+      ]);
+      const matches = (p: any, where: any) =>
+        p.start_date <= where.start_date.lte &&
+        where.OR.some(({ end_date }: any) => {
+          if (end_date === null) return p.end_date === null;
+          if (!p.end_date) return false;
+          return end_date instanceof Date
+            ? +p.end_date === +end_date
+            : p.end_date >= end_date.gte;
+        });
+      prisma.promotions.findMany.mockImplementation(async ({ where }: any) =>
+        all.filter((p) => matches(p, where)),
+      );
+      for (let hour = 0; hour < 24; hour++) {
+        const now = at(19, hour);
+        jest.setSystemTime(now);
+        const expected = all.filter((p) =>
+          matches(p, promotionDateWindowWhere(buildPromotionClock(now, timezone))),
+        );
+        const rows = await service.getActive();
+        expect(rows.map((r: any) => r.id)).toEqual(expected.map((p) => p.id));
+      }
+    });
+
+    it('sin zona en la tienda usa la de su configuración', async () => {
+      prisma.store_settings.findFirst
+        .mockResolvedValueOnce({ stores: { timezone: null } })
+        .mockResolvedValueOnce({ settings: { general: { timezone: 'Asia/Tokyo' } } });
+      // 15:00 UTC = 20-nov 00:00 en Tokio; en Bogotá aún es 19.
+      prisma.promotions.findMany.mockResolvedValue([
+        promo({ start_date: new Date('2026-11-20T00:00:00Z') }),
+      ]);
+      await expect(service.getActive()).resolves.toHaveLength(1);
     });
   });
 
@@ -114,6 +172,34 @@ describe('PromotionsService', () => {
       await expect(service.create(dto)).rejects.toMatchObject({
         response: { error_code: 'PROMOTION_CODE_DUP_001' },
       });
+    });
+  });
+
+  describe('resolveDraftTargets (vista previa de Vex)', () => {
+    it('separa lo que sirve de lo que no, por nombre y con su razón', async () => {
+      prisma.promotions.findFirst.mockResolvedValue(null);
+      prisma.products = {
+        findMany: jest.fn().mockResolvedValue([
+          { id: 5, name: 'Café 500g', state: 'active' },
+          { id: 6, name: 'Café viejo', state: 'archived' },
+        ]),
+      };
+      await expect(
+        service.resolveDraftTargets({ scope: 'product', product_ids: [5, 6, 77] }),
+      ).resolves.toEqual({
+        targets: [{ id: 5, name: 'Café 500g' }],
+        skipped: [
+          { item: 'Café viejo', reason: 'está archivado' },
+          { item: 'producto #77', reason: 'no existe en esta tienda' },
+        ],
+        code_problem: null,
+      });
+    });
+
+    it('avisa el código repetido sin lanzar error', async () => {
+      prisma.coupons.findFirst.mockResolvedValue({ id: 3 });
+      const result = await service.resolveDraftTargets({ scope: 'order', code: 'CAFE' });
+      expect(result.code_problem).toContain('CAFE');
     });
   });
 

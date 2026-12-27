@@ -60,6 +60,7 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
   let sequence = 0;
   const stores: SpecStore[] = [];
   const extract = jest.fn();
+  const enqueue = jest.fn();
 
   const db = () => prisma.withoutScope() as any;
   const inStore = <T>(s: SpecStore, fn: () => Promise<T>): Promise<T> =>
@@ -130,7 +131,7 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
             tokens_in: 0,
             tokens_out: 0,
             calls: 0,
-            dedup_id: `import:${run.public_id}:${run.id}:${pages[0]}:2`,
+            dedup_id: `import:${run.public_id}:s${run.id}:${pages[0]}:2`,
             status: 'in_flight',
             accepted_by: s.user_id,
             accepted_at: AT,
@@ -264,7 +265,7 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
       } as never,
       decisions,
     );
-    const queue = { add: jest.fn(), getJob: async () => undefined, getJobs: async () => [] };
+    const queue = { add: enqueue, getJob: async () => undefined, getJobs: async () => [] };
     pauses = new AiPauseService(
       prisma,
       new ImportAiLaneDispatcher(prisma, queue as any, queue as any),
@@ -307,6 +308,7 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
 
   beforeEach(() => {
     extract.mockReset();
+    enqueue.mockReset();
     extract.mockImplementation(async (o: Row) => {
       const text = (o.messages[0].content as Row[]).find((p) => p.type === 'text')?.text ?? '';
       const pages = /Páginas de este lote: ([\d, ]+)/.exec(text)![1].split(',').map(Number);
@@ -421,4 +423,48 @@ describeDestructiveE2E('u5-29 · volver a leer una página cambia solo sus filas
     expect((await runOf(run)).ai_usage.total).toBe(450);
     expect(extract).toHaveBeenCalledTimes(1);
   });
+
+  /** u4-06 × u5-21: the sweep that queues lost analyses again meets a reread without its job. */
+  it.each([
+    ['antes de leer', 'queued', 0, 'failed', 300],
+    ['con un lote en vuelo', 'asking', 1, 'failed', 300 + 9_000],
+    ['en la entrega final', 'after_ai', 0, 'saved', 300],
+  ] as const)(
+    'u6-23: la relectura pierde su trabajo %s → vuelve a Revisar con sus filas y sus cambios, sin leer nada otra vez',
+    async (_when, moment, asked, batch, total) => {
+      const run = await seedReread(a, [2, 3]);
+      const other = await seedReread(b, [2, 3]);
+      const before = await shown(run);
+      const theirs = await everything(b);
+      if (moment === 'asking') {
+        let dead!: () => void;
+        const died = new Promise<void>((resolve) => (dead = resolve));
+        extract.mockImplementation(() => {
+          dead();
+          return new Promise<never>(() => undefined);
+        });
+        void read(a, run).catch(() => undefined);
+        await died;
+      }
+      if (moment === 'after_ai') {
+        const [saved] = await batchesOf(run);
+        await db().import_sources.updateMany({ where: { run_id: run.id }, data: { ai_batches: [{ ...saved, status: 'saved' }] } });
+      }
+      const silent = new Date(Date.now() - IMPORT_AI_ORPHAN_SILENCE_MS - 60_000);
+      await db().import_runs.update({ where: { id: run.id }, data: { updated_at: silent } });
+      await Promise.all([pauses.sweepOrphans(), pauses.sweepOrphans()]);
+      await pauses.sweepOrphans();
+
+      expect(await runOf(run)).toMatchObject({ status: 'ready', needs_input_reason: null, failure_code: null, ai_usage: expect.objectContaining({ total }) });
+      expect(await shown(run)).toEqual(before);
+      expect(before).toContain('corregido');
+      expect((await db().import_tables.findMany({ where: { run_id: run.id } })).map((t: Row) => t.status)).toEqual(['pending', 'pending']);
+      expect((await batchesOf(run)).map((x) => x.status)).toEqual([batch]);
+      expect(extract).toHaveBeenCalledTimes(asked);
+      expect(enqueue).not.toHaveBeenCalled();
+      // The other store's reading is not silent: nobody touches it.
+      expect(await everything(b)).toBe(theirs);
+      expect((await runOf(other)).status).toBe('analyzing');
+    },
+  );
 });

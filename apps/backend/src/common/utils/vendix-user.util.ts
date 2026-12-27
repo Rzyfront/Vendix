@@ -8,6 +8,12 @@ import { Prisma } from '@prisma/client';
 export const CUSTOMER_ROLE_NAME = 'customer';
 
 /**
+ * Roles que llegan a todas las tiendas de su organización sin fila en
+ * `store_users`: la misma regla del inicio de sesión (`hasHighPrivilege`).
+ */
+export const ORGANIZATION_WIDE_ROLES: readonly string[] = ['owner', 'admin'];
+
+/**
  * Regla de negocio: qué es un "usuario de Vendix".
  *
  * Un usuario de Vendix es el personal de las organizaciones y tiendas que
@@ -49,6 +55,37 @@ export function withVendixUser(
   where: Prisma.usersWhereInput = {},
 ): Prisma.usersWhereInput {
   return { AND: [vendixUserWhere(), where] };
+}
+
+/**
+ * Personal que trabaja en una tienda: con un rol asignado en ella, con acceso a
+ * ella y un rol de organización, o dueño/administrador de la organización.
+ * Nunca clientes finales ni soporte de Vendix.
+ */
+export function storeStaffWhere(
+  storeId: number,
+  organizationId: number,
+): Prisma.usersWhereInput {
+  const staff = { roles: { name: { not: CUSTOMER_ROLE_NAME } } };
+  return {
+    organization_id: organizationId,
+    OR: [
+      { user_roles: { some: { store_id: storeId, ...staff } } },
+      {
+        store_users: { some: { store_id: storeId } },
+        user_roles: { some: { store_id: null, ...staff } },
+      },
+      {
+        user_roles: {
+          some: {
+            store_id: null,
+            roles: { name: { in: ['owner', 'admin'] } },
+          },
+        },
+      },
+    ],
+    NOT: { user_roles: { some: { roles: { name: 'super_admin' } } } },
+  };
 }
 
 /**

@@ -1,4 +1,3 @@
-import { DatePipe } from '@angular/common';
 import { Component, computed, inject, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -17,6 +16,7 @@ import {
   UpdateMetaWhatsappConfigDto,
 } from './interfaces/meta-whatsapp-config.interface';
 import { MetaWhatsappConfigService } from './services/meta-whatsapp-config.service';
+import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
 
 export const ENCRYPTION_KEY_MISSING_MESSAGE =
   'Falta la clave de cifrado en el servidor; los secretos no se guardaron';
@@ -49,8 +49,8 @@ export function generateVerifyTokenHex(): string {
   selector: 'app-meta-whatsapp-config',
   standalone: true,
   imports: [
+    PanelDatePipe,
     ReactiveFormsModule,
-    DatePipe,
     ButtonComponent,
     IconComponent,
     InputComponent,

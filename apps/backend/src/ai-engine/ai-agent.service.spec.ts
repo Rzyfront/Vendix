@@ -148,6 +148,7 @@ describe('AIAgentService.runAgentStream', () => {
           .sort(),
       ),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: (n: string, scopes: Set<string>) =>
         !!domains[n] && (scopes.has(n) || scopes.has(domains[n])),
       get: (n: string) =>
@@ -778,9 +779,12 @@ describe('AIAgentService.runAgentStream', () => {
   });
 
   it('(vex-ii) vex default budget is 40 iterations, default stays 10', async () => {
-    // T8 caps READ calls of a Vex turn (VEX_DISCOVERY_BUDGET_PER_TURN); this
-    // pins the iteration budget, so the filler tool is not a read here.
-    registry.isReadOnly = () => false;
+    // E6 closes a Vex turn that learns nothing; this pins the iteration
+    // budget, so every round brings something new.
+    let round = 0;
+    executeTool.mockImplementation(async () =>
+      JSON.stringify({ ok: true, round: ++round }),
+    );
     chat.mockImplementation((_msgs: any, opts: any) =>
       opts && Object.keys(opts).length === 0
         ? ok({ content: 'cierre' })
@@ -1319,6 +1323,7 @@ describe('AIAgentService.runAgentStream', () => {
     const issueSingleUse = jest.fn().mockResolvedValue('su-1');
 
     const { chunks, result } = await drain({
+      conversation_id: 77,
       plan_approval: {
         token: 'plan-tok',
         plan_id: 'plan-1',
@@ -1336,6 +1341,16 @@ describe('AIAgentService.runAgentStream', () => {
       {
         confirmationToken: 'su-1',
       },
+    );
+    // The proposal and the approved step say who asks and from which
+    // conversation: the limits of the chat depend on it (u5-12a).
+    expect(executionOptions).toHaveBeenCalledTimes(2);
+    for (const [, options] of executionOptions.mock.calls) {
+      expect(options).toMatchObject({ invokingAgentKey: 'vexi', conversationId: 77 });
+    }
+    expect(executionOptions).toHaveBeenLastCalledWith(
+      'create_expense',
+      expect.objectContaining({ confirmationToken: 'su-1' }),
     );
     expect(result.pending_confirmation).toBeUndefined();
     expect(result.execution?.outcome).not.toBe('completed_verified');
@@ -1489,8 +1504,11 @@ describe('AIAgentService.runAgentStream', () => {
   });
 
   it('(rx2-b2) explicit row max_iterations=40 runs 40 iterations without a plan', async () => {
-    // Iteration budget, not the T8 read budget: the filler tool is not a read.
-    registry.isReadOnly = () => false;
+    // Iteration budget, not the E6 brake: every round brings something new.
+    let round = 0;
+    executeTool.mockImplementation(async () =>
+      JSON.stringify({ ok: true, round: ++round }),
+    );
     chat.mockImplementation((_msgs: any, opts: any) =>
       opts && Object.keys(opts).length === 0
         ? ok({ content: 'cierre' })

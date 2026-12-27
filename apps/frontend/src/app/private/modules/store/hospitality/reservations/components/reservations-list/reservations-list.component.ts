@@ -54,6 +54,7 @@ import {
   statusBadgeConfig,
 } from '../../../shared/hospitality-status';
 import { HospitalityLoadErrorComponent } from '../../../shared/load-error.component';
+import { initialPageSize } from '../../../../../../../shared/utils/panel-reading.util';
 
 interface ReservationRow extends LodgingReservation {
   guest: string;
@@ -345,7 +346,7 @@ export class HospitalityReservationsListComponent implements OnInit {
   readonly page = signal(1);
   readonly total = signal(0);
   readonly totalPages = signal(1);
-  readonly pageSize = PAGE_SIZE;
+  readonly pageSize = initialPageSize(PAGE_SIZE);
 
   readonly filterConfigs: FilterConfig[] = [
     {
@@ -360,8 +361,16 @@ export class HospitalityReservationsListComponent implements OnInit {
         })),
       ],
     },
-    { key: 'date_from', label: 'Estadía desde', type: 'date' },
-    { key: 'date_to', label: 'Estadía hasta', type: 'date' },
+    {
+      key: 'stay',
+      label: 'Estadía',
+      type: 'date-range',
+      startKey: 'date_from',
+      endKey: 'date_to',
+      calendar: true,
+      presetRange: 'fullPeriod',
+      emptyWhenUnset: true,
+    },
   ];
 
   private readonly filter = (key: string): string => {
@@ -473,7 +482,7 @@ export class HospitalityReservationsListComponent implements OnInit {
               date_from: this.filter('date_from') || undefined,
               date_to: this.filter('date_to') || undefined,
               page: this.page(),
-              limit: PAGE_SIZE,
+              limit: this.pageSize,
             })
             .pipe(
               map((result): ListResult => ({ ok: true, result })),

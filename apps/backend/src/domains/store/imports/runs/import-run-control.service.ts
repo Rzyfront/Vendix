@@ -25,6 +25,7 @@ import {
   tenantSql,
   tenantWhere,
 } from '../common/import-tenant-sql';
+import { IMPORT_ARCHIVE_PERMISSIONS_KEY } from '../archive/import-archive-payroll';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { ImportApplyTransactions } from '../apply/import-apply.ports';
 import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
@@ -99,12 +100,27 @@ interface LoadRun {
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 
-/** What a retry inherits: all but how the parent was confirmed (the child is reviewed and confirmed anew). */
+/** What a retry inherits: all but how the parent was confirmed (the child is reviewed and confirmed anew) and how often it failed to close. */
 function retryContext(value: unknown): Prisma.InputJsonValue | undefined {
   const context = record(value);
   if (!context) return undefined;
-  const { confirm: _confirm, ...rest } = context;
+  const { confirm: _confirm, auto_close_failures: _failures, ...rest } = context;
   return rest as Prisma.InputJsonValue;
+}
+
+/**
+ * What a retried table keeps of `decided_by`: a kardex is still one with only
+ * its failed rows, and a list still a list (§18.3); and, once the purge took
+ * its headers, which permission its file asks for (u6-23).
+ */
+function retryDecidedBy(value: unknown): { decided_by?: Prisma.InputJsonValue } {
+  const from = record(value) ?? {};
+  const kept: Record<string, unknown> = {};
+  if (typeof from[STOCK_HISTORY_KEY] === 'boolean') kept[STOCK_HISTORY_KEY] = from[STOCK_HISTORY_KEY];
+  if (Array.isArray(from[IMPORT_ARCHIVE_PERMISSIONS_KEY])) {
+    kept[IMPORT_ARCHIVE_PERMISSIONS_KEY] = from[IMPORT_ARCHIVE_PERMISSIONS_KEY];
+  }
+  return Object.keys(kept).length ? { decided_by: kept as Prisma.InputJsonValue } : {};
 }
 
 /**
@@ -415,10 +431,7 @@ export class ImportRunControlService {
               layout: table.layout,
               layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
               atomicity: table.atomicity,
-              // A kardex is still one with only its failed rows, and a list still a list (§18.3).
-              ...(typeof record(table.decided_by)?.[STOCK_HISTORY_KEY] === 'boolean'
-                ? { decided_by: { [STOCK_HISTORY_KEY]: record(table.decided_by)![STOCK_HISTORY_KEY] as boolean } }
-                : {}),
+              ...retryDecidedBy(table.decided_by),
               apply_order: table.apply_order,
               status: 'ready',
               row_count: count,
@@ -570,6 +583,8 @@ export class ImportRunControlService {
         archived_at: source.archived_at,
         archive_deleted_at: source.archive_deleted_at,
         archive_deleted_by: source.archive_deleted_by,
+        // The rows as read go with their original (u6-23): never copied again.
+        archive_rows_key: source.archived_at || source.archive_deleted_at ? source.archive_rows_key : null,
       },
       select: { id: true },
     });

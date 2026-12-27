@@ -61,9 +61,7 @@ export class StatementParserFactory {
   ): Promise<StatementParseResult> {
     const parserType = this.getParser(filename, buffer);
 
-    this.logger.log(
-      `Parsing statement "${filename}" with ${parserType} parser`,
-    );
+    this.logger.log(`Parsing statement with ${parserType} parser`);
 
     if (parserType === 'mt940') {
       return this.mt940Parser.parse(buffer);

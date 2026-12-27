@@ -1,3 +1,4 @@
+import { AUTO_ENTRIES_CHOICE_MAX } from '../accounting/auto-entries-choice';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
 import {
@@ -72,6 +73,18 @@ export class ImportRowsQueryDto {
   @MaxLength(64)
   error_code?: string;
 
+  @ApiPropertyOptional({ description: 'Con `error_code`: solo las filas cuyo motivo es de este dato' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  error_field?: string;
+
+  @ApiPropertyOptional({ description: 'Con `error_code`: solo las filas con ese mismo mensaje' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  error_message?: string;
+
   @ApiPropertyOptional({
     enum: IMPORT_MATCH_FILTERS,
     description: '`existing`: «Ya existe» · `possible`: «Posible repetido» · `other_store`: cliente de otra tienda de la organización · `none`: no repite nada',
@@ -127,6 +140,12 @@ export class RowFilterDto {
   @IsString()
   @MaxLength(16)
   column?: string;
+
+  @ApiPropertyOptional({ description: 'Solo las filas con ese mismo mensaje' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  message?: string;
 }
 
 export class ExcludeRowsByErrorDto extends RevisionDto {
@@ -276,9 +295,10 @@ export class ExcludePagesDto extends RevisionDto {
 }
 
 export class DecideDto extends RevisionDto {
+  /** Long: the groups of initial stock to revert, by day and store, go in the answer (§6.5.1). */
   @ApiProperty()
   @IsString()
-  @MaxLength(80)
+  @MaxLength(AUTO_ENTRIES_CHOICE_MAX)
   value: string;
 
   @ApiPropertyOptional({ description: 'Typed confirmation of risky choices (CARGAR)' })

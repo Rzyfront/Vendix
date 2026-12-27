@@ -115,7 +115,7 @@
             [tables]="tables()"
             [editable]="true"
             (tableClicked)="openEdit($event)"
-            (tableMoved)="onTableMoved($event)"
+            (tablesRepositioned)="onTablesRepositioned($event)"
             (tableReleased)="load()"
           />
         }
@@ -129,6 +129,12 @@
     [loading]="isFormLoading()"
     (isOpenChange)="closeForm()"
     (saved)="onFormSaved()"
+  />
+
+  <app-reorder-tables-modal
+    [isOpen]="isReorderOpen()"
+    (isOpenChange)="isReorderOpen.set($event)"
+    (saved)="load()"
   />
 
   <app-table-qr-modal

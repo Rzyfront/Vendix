@@ -54,6 +54,7 @@ describe('Vex: 2+ escrituras → una propuesta en lote', () => {
       getAvailableDefinitions: jest.fn(() => names.map(def)),
       getDeniedPermissions: jest.fn(() => []),
       canonicalName: (n: string) => n,
+      resolveProviderCall: <T>(call: T) => call,
       matchesScope: () => true,
       get: (n: string) =>
         names.includes(n) ? { name: n, domain: 'products' } : undefined,
@@ -301,6 +302,7 @@ describe('Vex: 2+ escrituras → una propuesta en lote', () => {
       const createMany = jest.fn().mockResolvedValue({ count: 1 });
       const registry = {
         canonicalName: (n: string) => n,
+        resolveProviderCall: <T>(call: T) => call,
         get: (n: string) => byName.get(n),
         isIrreversible: (n: string) => byName.get(n)?.irreversible === true,
         getToolVersion: () => '1',

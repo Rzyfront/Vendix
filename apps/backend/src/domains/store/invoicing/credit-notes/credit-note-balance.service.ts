@@ -64,6 +64,7 @@ const BALANCE_ITEM_SELECT = {
   price_unit_quantity: true,
   unit_code: true,
   account_code: true,
+  iva_excluded: true,
   aiu_component: true,
   financial_source_line_id: true,
   stock_units_consumed: true,
@@ -92,6 +93,7 @@ const BALANCE_INVOICE_SELECT = {
   dian_status: true,
   related_invoice_id: true,
   refund_id: true,
+  refund_answers: { select: { refund_id: true, is_included: true } },
   subtotal_amount: true,
   discount_amount: true,
   tax_amount: true,
@@ -140,6 +142,8 @@ export interface CreditedLine {
 export interface CreditedNote {
   credit_note_id: number;
   refund_id: number | null;
+  /** Nota manual: ¿incluye cada reembolso por el que se preguntó? (QUI-1370). */
+  refund_answers?: ReadonlyMap<number, boolean>;
   lines: Map<number, { quantity: Prisma.Decimal; total: Prisma.Decimal }>;
 }
 
@@ -306,13 +310,14 @@ export class CreditNoteBalanceService {
    * Lo consume la cobertura reembolso↔NC de la orden, para que «pendiente de
    * NC» y «la NC excede el saldo» no diverjan nunca.
    */
-  async credited(sourceId: number): Promise<CreditedBalance> {
+  async credited(sourceId: number, tx?: Prisma.TransactionClient): Promise<CreditedBalance> {
     const context = this.getTenantContext();
-    const source = await this.readVisibleInvoice(sourceId, context);
-    const notes = await this.readCreditNotes(source, context, undefined);
+    const source = await this.readVisibleInvoice(sourceId, context, true, tx);
+    const notes = await this.readCreditNotes(source, context, tx);
     const ledgers = await this.readTransmissionRows(
       source,
       notes.map((note) => note.id),
+      tx,
     );
     // Desglose por NC que acredita (mismo `noteConsumesCredit`): la
     // cobertura de la orden descuenta lo que cada NC ligada consume de su
@@ -327,6 +332,9 @@ export class CreditNoteBalanceService {
         const entry = byNote.get(note.id) ?? {
           credit_note_id: note.id,
           refund_id: note.refund_id ?? null,
+          refund_answers: new Map(
+            (note.refund_answers ?? []).map((row) => [row.refund_id, row.is_included]),
+          ),
           lines: new Map(),
         };
         const current = entry.lines.get(sourceItemId) ?? { quantity: ZERO, total: ZERO };
@@ -684,8 +692,10 @@ export class CreditNoteBalanceService {
     id: number,
     context: TenantContext,
     requireAcceptedSource = true,
+    tx?: Prisma.TransactionClient,
   ): Promise<BalanceInvoice> {
-    const invoice = await this.prisma.invoices.findFirst({
+    const client = tx ?? (this.prisma as unknown as Prisma.TransactionClient);
+    const invoice = await client.invoices.findFirst({
       where: {
         id,
         organization_id: context.organization_id,
@@ -697,7 +707,7 @@ export class CreditNoteBalanceService {
       throw this.sourceException(id, undefined, 'source_invoice_not_found');
     }
     this.assertCorrectableSource(invoice);
-    if (requireAcceptedSource) await this.assertSourceAccepted(invoice);
+    if (requireAcceptedSource) await this.assertSourceAccepted(invoice, tx);
     return invoice;
   }
 

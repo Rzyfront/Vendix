@@ -49,7 +49,7 @@ describe('PayrollCalculationService — labor withholding (art. 383 ET)', () => 
       }),
     );
     expect(calc.deductions.retention_details?.method).toBe('art383_proc1');
-    // FSP 1% on the IBC (10.000.000 = 7,02 SMMLV → tramo 4–16 SMMLV).
+    // FSP 1% on the IBC (10.000.000 = 5,71 SMMLV → tramo 4–16 SMMLV).
     expect(calc.deductions.fsp).toBe(100_000);
     expect(calc.deductions.total).toBe(400_000 + 400_000 + 100_000 + 365_600);
   });
@@ -135,7 +135,7 @@ describe('PayrollCalculationService — labor withholding (art. 383 ET)', () => 
       .mockImplementation(() => undefined);
 
     const calc = service.calculateEmployeePayroll(
-      employee(2_000_000), // < 4 × 1.423.500
+      employee(2_000_000), // < 4 × 1.750.905
       30,
       rules,
       0,
@@ -187,7 +187,7 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
         days: 5,
         date_end: new Date('2026-06-10'),
       }), // 383.333,33
-      valuate({ id: 5, novelty_type: 'incapacity_general', days: 3 }), // 153.341
+      valuate({ id: 5, novelty_type: 'incapacity_general', days: 3 }), // 160.590,83
       valuate({ id: 6, novelty_type: 'other_deduction', amount: 50_000 }),
     ];
 
@@ -224,9 +224,9 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
         end_date: '2026-06-05',
         quantity: 3,
         type: 1,
-        payment: 153_341,
+        payment: 160_590.83,
         employer_amount: 102_227.33, // 2 días × (2.300.000/30) × 66,67%
-        reimbursable_amount: 51_113.67, // 1 día EPS
+        reimbursable_amount: 58_363.5, // 1 día EPS: piso SMMLV/30
         reimbursed_by: 'eps',
       },
     ]);
@@ -236,7 +236,7 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
     const ibc = 2_300_000 + 175_000 + 120_000 + 300_000; // 2.895.000
     expect(calc.deductions.health).toBe(115_800); // 2.895.000 × 4%
     expect(calc.deductions.pension).toBe(115_800);
-    // Ley 1607 exoneration: 2.895.000 = 2,03 SMMLV < 10 SMMLV → employer health,
+    // Ley 1607 exoneration: 2.895.000 = 1,65 SMMLV < 10 SMMLV → employer health,
     // SENA and ICBF are 0; pension (12%) is always due.
     expect(calc.employer_costs.health).toBe(0);
     expect(calc.employer_costs.sena).toBe(0);
@@ -258,9 +258,9 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
     expect(calc.deductions.other_deductions).toEqual([
       { description: 'Otra deducción', amount: 50_000 },
     ]);
-    // 2.300.000 + 200.000 (transport) + 595.000 (salary novelties)
-    // + 383.333,33 (vacation) + 153.341 (incapacity)
-    expect(calc.total_earnings).toBeCloseTo(3_631_674.33, 2);
+    // 2.300.000 + 249.095 (transport) + 595.000 (salary novelties)
+    // + 383.333,33 (vacation) + 160.590,83 (incapacity)
+    expect(calc.total_earnings).toBeCloseTo(3_688_019.16, 2);
     expect(calc.total_deductions).toBe(115_800 + 115_800 + 50_000);
     expect(calc.net_pay).toBeCloseTo(
       calc.total_earnings - calc.total_deductions,
@@ -283,7 +283,7 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
 
     expect(calc.worked_days).toBe(25);
     expect(calc.earnings.base_salary).toBe(1_916_666.67); // 2.300.000 × 25/30
-    expect(calc.earnings.transport_subsidy).toBe(166_666.67); // 200.000 × 25/30
+    expect(calc.earnings.transport_subsidy).toBe(207_579.17); // 249.095 × 25/30
     expect(calc.earnings.licenses).toEqual([
       {
         start_date: '2026-06-05',
@@ -309,8 +309,8 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
 
     expect(calc.earnings).toEqual({
       base_salary: 2_300_000,
-      transport_subsidy: 200_000,
-      total: 2_500_000,
+      transport_subsidy: 249_095,
+      total: 2_549_095,
     });
     expect(calc.deductions.other_deductions).toBeUndefined();
   });
@@ -362,6 +362,7 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
     };
     const rules_service = {
       getUvtValueForYear: jest.fn().mockResolvedValue(UVT_2026),
+      getSalaryTable: jest.fn().mockResolvedValue(null),
     };
     const novelties_service = {
       findPendingForPeriod: jest.fn(),
@@ -416,7 +417,7 @@ describe('PayrollCalculationService — payroll novelties integration', () => {
 describe('PayrollCalculationService — FSP, exoneration, integral salary & IBC caps', () => {
   const UVT_2026 = 52374;
   const rules = COLOMBIAN_PAYROLL_DEFAULTS_2026;
-  const SMMLV = rules.minimum_wage; // 1.423.500
+  const SMMLV = rules.minimum_wage; // 1.750.905
 
   const createService = () =>
     new PayrollCalculationService(
@@ -452,7 +453,7 @@ describe('PayrollCalculationService — FSP, exoneration, integral salary & IBC 
 
   it('staggers FSP: 1.2% in the 16–17 SMMLV tramo, split solidarity + subsistence', () => {
     const service = createService();
-    const base = 24_000_000; // 16,86 SMMLV → tramo [16,17) = 1,2%
+    const base = 29_000_000; // 16,56 SMMLV → tramo [16,17) = 1,2%
     const calc = service.calculateEmployeePayroll(
       employee(base),
       30,
@@ -461,16 +462,16 @@ describe('PayrollCalculationService — FSP, exoneration, integral salary & IBC 
       UVT_2026,
       2026,
     );
-    expect(calc.deductions.fsp).toBe(288_000); // 24.000.000 × 1,2%
-    expect(calc.deductions.solidarity_fund_amount).toBe(240_000); // 1%
+    expect(calc.deductions.fsp).toBe(348_000); // 29.000.000 × 1,2%
+    expect(calc.deductions.solidarity_fund_amount).toBe(290_000); // 1%
     expect(calc.deductions.solidarity_fund_pct).toBe(1);
-    expect(calc.deductions.subsistence_fund_amount).toBe(48_000); // 0,2%
+    expect(calc.deductions.subsistence_fund_amount).toBe(58_000); // 0,2%
     expect(calc.deductions.subsistence_fund_pct).toBeCloseTo(0.2, 5);
   });
 
   it('caps the contribution base at 25 SMMLV (health/pension) while FSP tramo uses the real salary', () => {
     const service = createService();
-    const base = 50_000_000; // 35,12 SMMLV → clamp a 25 SMMLV
+    const base = 50_000_000; // 28,56 SMMLV → clamp a 25 SMMLV
     const calc = service.calculateEmployeePayroll(
       employee(base),
       30,
@@ -479,7 +480,7 @@ describe('PayrollCalculationService — FSP, exoneration, integral salary & IBC 
       UVT_2026,
       2026,
     );
-    const ceiling = SMMLV * 25; // 35.587.500
+    const ceiling = SMMLV * 25; // 43.772.625
     expect(calc.deductions.health).toBe(Math.round(ceiling * 0.04 * 100) / 100);
     expect(calc.deductions.pension).toBe(
       Math.round(ceiling * 0.04 * 100) / 100,
@@ -531,8 +532,8 @@ describe('PayrollCalculationService — FSP, exoneration, integral salary & IBC 
 
   it('uses 70% of the salary as the SS base for salario integral', () => {
     const service = createService();
-    const base = 25_000_000; // integral; IBC = 17.500.000 (12,29 SMMLV → no exonerado)
-    const ss = base * 0.7; // 17.500.000
+    const base = 26_000_000; // integral; IBC = 18.200.000 (10,39 SMMLV → no exonerado)
+    const ss = base * 0.7; // 18.200.000
     const calc = service.calculateEmployeePayroll(
       employee(base, 'integral'),
       30,
@@ -541,14 +542,29 @@ describe('PayrollCalculationService — FSP, exoneration, integral salary & IBC 
       UVT_2026,
       2026,
     );
-    expect(calc.deductions.health).toBe(Math.round(ss * 0.04 * 100) / 100); // 700.000
+    expect(calc.deductions.health).toBe(Math.round(ss * 0.04 * 100) / 100); // 728.000
     expect(calc.deductions.pension).toBe(Math.round(ss * 0.04 * 100) / 100);
-    expect(calc.deductions.fsp).toBe(Math.round(ss * 0.01 * 100) / 100); // 12,29 SMMLV → 1%
+    expect(calc.deductions.fsp).toBe(Math.round(ss * 0.01 * 100) / 100); // 10,39 SMMLV → 1%
     expect(calc.employer_costs.health).toBe(Math.round(ss * 0.085 * 100) / 100);
-    // Provisions also on the 70% base (factor prestacional excluded).
-    expect(calc.provisions.severance).toBe(
-      Math.round((ss / 12) * 100) / 100,
-    );
+  });
+
+  it('QUI-1126: salario integral no provisiona cesantías, intereses ni prima; las vacaciones sí', () => {
+    const provisions = (salary_type: 'ordinary' | 'integral') =>
+      createService().calculateEmployeePayroll(
+        employee(25_000_000, salary_type), 30, rules, 0, UVT_2026, 2026,
+      ).provisions;
+
+    const integral = provisions('integral');
+    expect(integral).toMatchObject({ severance: 0, severance_interest: 0, bonus: 0 });
+    // 25.000.000 × 15/360 sobre el salario completo: lo mismo que paga la liquidación.
+    expect(integral.vacation).toBe(1_041_666.67);
+    expect(integral.total).toBe(integral.vacation);
+
+    const ordinary = provisions('ordinary');
+    expect(ordinary.vacation).toBe(1_041_666.67);
+    expect(ordinary.severance).toBeCloseTo(25_000_000 * rules.severance_rate, 2);
+    expect(ordinary.severance_interest).toBeCloseTo((ordinary.severance * rules.severance_interest_rate) / 12, 2);
+    expect(ordinary.bonus).toBeCloseTo(25_000_000 * rules.bonus_rate, 2);
   });
 });
 
@@ -590,7 +606,10 @@ describe('PayrollCalculationService — commercial month days and advances on re
     const service = new PayrollCalculationService(
       prisma,
       advances,
-      { getUvtValueForYear: jest.fn().mockResolvedValue(52374) } as any,
+      {
+        getUvtValueForYear: jest.fn().mockResolvedValue(52374),
+        getSalaryTable: jest.fn().mockResolvedValue(null),
+      } as any,
       {
         findPendingForPeriod: jest.fn().mockResolvedValue([]),
         attachToRun: jest.fn().mockResolvedValue(undefined),

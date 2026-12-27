@@ -8,7 +8,9 @@ import {
   Param,
   UseGuards,
   Header,
+  UseInterceptors,
 } from '@nestjs/common';
+import { ImageSizesInterceptor } from '@common/public-images/image-sizes.interceptor';
 import { CartService } from './cart.service';
 import {
   AddToCartDto,
@@ -20,6 +22,7 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { OptionalAuth } from '@common/decorators/optional-auth.decorator';
 
 @Controller('ecommerce/cart')
+@UseInterceptors(ImageSizesInterceptor)
 @UseGuards(JwtAuthGuard)
 export class CartController {
   constructor(private readonly cart_service: CartService) {}

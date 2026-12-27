@@ -92,7 +92,11 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
       return {
         tx,
         emitter,
-        service: new ExpenseFlowService(prisma as never, emitter as never),
+        service: new ExpenseFlowService(
+          prisma as never,
+          emitter as never,
+          {} as never,
+        ),
       };
     };
 
@@ -271,6 +275,7 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
         fiscal_operation_events: { create: jest.fn().mockResolvedValue({}) },
         fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
         $executeRaw: jest.fn().mockResolvedValue(1),
+        $queryRaw: jest.fn().mockResolvedValue([]),
       };
       const prisma = {
         ...noGoverningFlow(),
@@ -396,6 +401,7 @@ describe('Flujos P1.1 producers: finance, payroll, accounting, suppliers', () =>
     };
     const build = () => {
       const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([ap]),
         ap_payments: {
           create: jest
             .fn()

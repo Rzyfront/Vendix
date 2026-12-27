@@ -14,7 +14,7 @@ import { ownsImportArchiveKey, purgeImportArchiveKey } from '../cleanup/import-a
 import { importScopedQueryRaw, importScopedSql, importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
 import { IMPORT_BLOCKING_DECISION_KINDS, IMPORTS_S3_PREFIX } from '../contracts/imports-contract';
-import { importLoadRowLimit, importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
+import { importLoadRowLimit, importRowLimitOptions, importRunRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
 import { stagingEditLease } from '../staging/import-run-access.service';
 import {
   IMPORT_ANALYSIS_SOURCES_KEY,
@@ -41,6 +41,8 @@ interface SourceRow extends FastLaneSourceRow {
   sha256: string;
   storage_status: string;
   archive_key: string | null;
+  /** The rows as read (u6-23): each file has its own, also in a part of «Dividir». */
+  archive_rows_key: string | null;
 }
 
 const SOURCE_SELECT = {
@@ -57,6 +59,7 @@ const SOURCE_SELECT = {
   pages_pending: true,
   storage_status: true,
   archive_key: true,
+  archive_rows_key: true,
 } as const;
 
 interface TableRow {
@@ -114,8 +117,9 @@ function admitsRemoval(run: Pick<StagingRunRecord, 'status' | 'needs_input_reaso
  * that has not been confirmed, with everything read from it.
  *
  * - One transaction under the lock of the run: rows, cards, tables and the
- *   file go, the `row_limit` notice goes unless what is left is still over, and the
- *   revision goes up. What is left without its rows in the preview (the
+ *   file go, the `row_limit` notice goes unless what is left is still over (and
+ *   then offers what can be done with it), and the revision goes up. A run
+ *   marked as «parte 1» whose cut never happened stops being it once it fits. What is left without its rows in the preview (the
  *   analysis stopped at the cap, or its corrected version is the file that
  *   goes) waits for «Analizar», so the run cannot be confirmed without it.
  * - The working copy in `imports/` goes after the commit, only if no other
@@ -124,9 +128,10 @@ function admitsRemoval(run: Pick<StagingRunRecord, 'status' | 'needs_input_reaso
  *   (`ImportSourceDisposalService`). Only the versions there were before go:
  *   the same content uploaded again meanwhile lands on the same key.
  * - The original that a confirmation that did not go through had kept in
- *   `imports-archive/` goes too, if this run made it and no other file holds
- *   it; never the one a retry holds from its parent. No row names it any
- *   more, so a failure alerts the platform with its key.
+ *   `imports-archive/`, and the rows read from it (u6-23), go too, if this
+ *   run made them and no other file holds them; never the ones a retry holds
+ *   from its parent. No row names them any more, so a failure alerts the
+ *   platform with their key.
  */
 @Injectable()
 export class ImportSourceRemoveService {
@@ -173,7 +178,9 @@ export class ImportSourceRemoveService {
       },
       TX_OPTIONS,
     );
-    await this.deleteKeptCopy(loaded, done.source);
+    for (const key of [done.source.archive_rows_key, done.source.archive_key]) {
+      if (key) await this.deleteKeptCopy(loaded, done.source, key);
+    }
     await this.deleteWorkingCopy(loaded, done.source, versions);
     return { revision: done.revision };
   }
@@ -251,7 +258,13 @@ export class ImportSourceRemoveService {
     rest: readonly SourceRow[],
   ): Promise<Prisma.import_runsUncheckedUpdateManyInput> {
     // Not analyzed yet: nothing was read from any file.
-    if (run.status === 'uploaded') return {};
+    if (run.status === 'uploaded') {
+      const failed = unreadableSourceIds({ error_detail: run.error_detail }, []);
+      const fits = !importRunRowLimit(
+        liveSources(rest, importPendingAnalysis(run), failed).filter((s) => !failed.has(s.id)).map((s) => s.row_count_estimate),
+      );
+      return fits ? this.unmarkSplit(tx, run) : {};
+    }
 
     const detail = record(run.error_detail);
     const failures = (Array.isArray(detail.sources) ? detail.sources : []).filter(
@@ -278,9 +291,13 @@ export class ImportSourceRemoveService {
     const uploaded = new Set(importPendingAnalysis(run));
     const counted = sources.filter((s) => s.row_count_estimate != null || !uploaded.has(s.id));
     const wasCounted = liveSources(counted, [], failed).some((s) => s.id === removed.id && counts(s));
-    const limit =
+    const limit = this.sameNotice(
+      detail.row_limit,
+      wasCounted,
       importRunRowLimit(live.filter(counts).map((s) => s.row_count_estimate)) ??
-      this.loadLimitLeft(detail.row_limit, wasCounted ? removed.row_count_estimate : 0);
+        this.loadLimitLeft(detail.row_limit, wasCounted ? removed.row_count_estimate : 0) ??
+        (await this.stagedLimitLeft(tx, run)),
+    );
     await this.syncRowLimitCard(tx, run, limit);
     const { sources: _sources, row_limit: _limit, ...others } = detail;
     const error_detail = {
@@ -292,8 +309,44 @@ export class ImportSourceRemoveService {
     return {
       context: context as Prisma.InputJsonValue,
       ...(run.error_detail || limit ? { error_detail: error_detail as Prisma.InputJsonValue } : {}),
+      ...(limit ? {} : await this.unmarkSplit(tx, run)),
       ...(await this.review(tx, run, rest, !!limit)),
     };
+  }
+
+  /**
+   * «Dividir» asked, never cut, and what is left fits in one import: it is no
+   * longer «parte 1 de 2». With the other part alive nothing changes.
+   */
+  private async unmarkSplit(
+    tx: Prisma.TransactionClient,
+    run: StagingRunRecord,
+  ): Promise<Pick<Prisma.import_runsUncheckedUpdateManyInput, 'split_group_id' | 'split_part'>> {
+    if (!run.split_group_id) return {};
+    const others = await tx.import_runs.count({
+      where: { store_id: run.store_id, split_group_id: run.split_group_id, id: { not: run.id } },
+    });
+    if (others > 0) return {};
+    await tx.import_sources.updateMany({ where: { run_id: run.id, store_id: run.store_id }, data: { split_group_id: null } });
+    return { split_group_id: null, split_part: null };
+  }
+
+  /** Nothing the cut counted went away: why it was impossible still holds. */
+  private sameNotice(notice: unknown, wasCounted: boolean, limit: ImportRowLimit | undefined): ImportRowLimit | undefined {
+    const impossible = !wasCounted && limit?.can_split === null && record(notice).can_split === false;
+    return impossible ? (notice as ImportRowLimit) : limit;
+  }
+
+  /**
+   * An impossible cut leaves every row in the preview, also the ones the AI
+   * read, which no file counted.
+   */
+  private async stagedLimitLeft(tx: Prisma.TransactionClient, run: StagingRunRecord): Promise<ImportRowLimit | undefined> {
+    if (!run.split_group_id) return undefined;
+    const staged = await tx.import_staging_rows.count({
+      where: { run_id: run.id, store_id: run.store_id, table: { is: { status: { notIn: [...STAGING_IGNORED_TABLE_STATUSES] } } } },
+    });
+    return importLoadRowLimit(staged);
   }
 
   /**
@@ -344,7 +397,7 @@ export class ImportSourceRemoveService {
       .map((s) => s.id);
   }
 
-  /** The card says the rows that are left, or goes when they fit. */
+  /** The card says the rows that are left and what can be done now, or goes when they fit. */
   private async syncRowLimitCard(
     tx: Prisma.TransactionClient,
     run: StagingRunRecord,
@@ -353,7 +406,10 @@ export class ImportSourceRemoveService {
     await tx.import_decisions.updateMany({
       where: { run_id: run.id, store_id: run.store_id, table_id: null, kind: 'row_limit', status: { not: 'obsolete' } },
       data: limit
-        ? { suggested: { value: null, column: null, details: { ...limit } } as Prisma.InputJsonValue }
+        ? {
+            options: importRowLimitOptions(limit),
+            suggested: { value: null, column: null, details: { ...limit } } as Prisma.InputJsonValue,
+          }
         : { status: 'obsolete' },
     });
   }
@@ -406,13 +462,14 @@ export class ImportSourceRemoveService {
     }
   }
 
-  /** The original a confirmation that did not go through had kept: maybe personal data nobody could find again. */
-  private async deleteKeptCopy(run: StagingRunRecord, source: SourceRow): Promise<void> {
-    const key = source.archive_key;
-    if (!key || !ownsImportArchiveKey(run, key)) return;
+  /** The original (or its rows) a confirmation that did not go through had kept: maybe personal data nobody could find again. */
+  private async deleteKeptCopy(run: StagingRunRecord, source: SourceRow, key: string): Promise<void> {
+    if (!ownsImportArchiveKey(run, key)) return;
     try {
-      // The parts of «Dividir» share one copy.
-      const shared = await this.prisma.import_sources.count({ where: { store_id: run.store_id, archive_key: key } });
+      // The parts of «Dividir» share one original.
+      const shared = await this.prisma.import_sources.count({
+        where: { store_id: run.store_id, OR: [{ archive_key: key }, { archive_rows_key: key }] },
+      });
       if (shared > 0) return;
       const { complete } = await purgeImportArchiveKey(this.s3, run, key);
       if (!complete) throw new Error('versions left');

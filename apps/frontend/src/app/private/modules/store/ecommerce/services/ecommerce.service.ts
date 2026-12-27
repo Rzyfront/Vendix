@@ -1,6 +1,7 @@
 import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, catchError, throwError, map } from 'rxjs';
+import { type ImageUse, uploadCompressed } from '../../../../../shared/utils/compress-image';
 import { environment } from '../../../../../../environments/environment';
 import {
   EcommerceQrCodeResponse,
@@ -8,6 +9,7 @@ import {
   SettingsResponse,
   UploadImageResponse,
   UpdateEcommerceSettingsDto,
+  EcommerceRules,
 } from '../interfaces';
 
 @Injectable({ providedIn: 'root' })
@@ -44,16 +46,21 @@ export class EcommerceService {
    * Upload slider image to S3
    * Returns the uploaded image key and thumbnail key
    */
-  uploadSliderImage(file: File): Observable<UploadImageResponse> {
-    const formData = new FormData();
-    formData.append('file', file);
+  uploadSliderImage(
+    file: File,
+    use: ImageUse = 'banner',
+  ): Observable<UploadImageResponse> {
+    return uploadCompressed(file, use, (light) => {
+      const formData = new FormData();
+      formData.append('file', light);
 
-    return this.http
-      .post<any>(`${this.apiBaseUrl}/upload-slider-image`, formData)
-      .pipe(
-        map((response) => this.unwrapResponse<UploadImageResponse>(response)),
-        catchError(this.handleError),
-      );
+      return this.http
+        .post<any>(`${this.apiBaseUrl}/upload-slider-image`, formData)
+        .pipe(
+          map((response) => this.unwrapResponse<UploadImageResponse>(response)),
+          catchError(this.handleError),
+        );
+    });
   }
 
   /**
@@ -66,6 +73,16 @@ export class EcommerceService {
       map((response) => this.unwrapResponse<EcommerceSettings>(response)),
       catchError(this.handleError),
     );
+  }
+
+  /**
+   * QUI-1228: changes only the rules it receives; the rest stays as stored.
+   * The raw error goes through, for `parseApiError`.
+   */
+  updateRules(rules: EcommerceRules): Observable<EcommerceSettings> {
+    return this.http
+      .patch<unknown>(`${this.apiBaseUrl}/rules`, rules)
+      .pipe(map((response) => this.unwrapResponse<EcommerceSettings>(response)));
   }
 
   generateQrCode(): Observable<EcommerceQrCodeResponse> {

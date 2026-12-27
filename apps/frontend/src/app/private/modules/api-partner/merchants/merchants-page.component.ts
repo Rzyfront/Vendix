@@ -24,6 +24,8 @@ import {
   merchantStatus,
   PAY_TO_EMIT_NOTICE,
 } from './merchant-status.util';
+import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../shared/services/list-url-state.service';
+import { initialPageSize } from '../../../../shared/utils/panel-reading.util';
 
 type MerchantRow = MerchantListItem & {
   nit_label: string;
@@ -31,6 +33,8 @@ type MerchantRow = MerchantListItem & {
   status_text: string;
   cutoff_label: string;
 };
+
+const LIST_URL: ListUrlConfig = { path: '/admin/merchants', rules: {} };
 
 /**
  * «Comercios» (S4, B1, B2, D10): every comercio of the partner, searchable by
@@ -115,12 +119,13 @@ export class PartnerMerchantsPageComponent implements OnInit {
   private readonly merchants = inject(PartnerMerchantsService);
   private readonly router = inject(Router);
   private readonly toast = inject(ToastService);
+  private readonly listUrl = inject(ListUrlStateService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly items = signal<MerchantListItem[]>([]);
   readonly loading = signal(false);
   readonly search = signal('');
-  readonly filters = signal({ page: 1, limit: 10 });
+  readonly filters = signal({ page: 1, limit: initialPageSize(10) });
   readonly totalItems = signal(0);
   readonly createOpen = signal(false);
 
@@ -192,6 +197,11 @@ export class PartnerMerchantsPageComponent implements OnInit {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((res) => {
+        const last = lastPageIfEmptied(res?.data?.length ?? 0, res?.meta?.total, this.filters().page, this.filters().limit);
+        if (last) {
+          this.onPageChange(last);
+          return;
+        }
         this.items.set(res?.data ?? []);
         this.totalItems.set(res ? (res.meta?.total ?? res.data?.length ?? 0) : 0);
         this.loading.set(false);
@@ -199,6 +209,9 @@ export class PartnerMerchantsPageComponent implements OnInit {
   }
 
   ngOnInit(): void {
+    const { search, page } = this.listUrl.read(LIST_URL);
+    this.search.set(search);
+    this.filters.update((f) => ({ ...f, page }));
     this.load();
   }
 
@@ -210,11 +223,16 @@ export class PartnerMerchantsPageComponent implements OnInit {
   onSearch(term: string): void {
     this.search.set(term ?? '');
     this.filters.update((f) => ({ ...f, page: 1 }));
-    this.load();
+    this.saveAndLoad();
   }
 
   onPageChange(page: number): void {
     this.filters.update((f) => ({ ...f, page }));
+    this.saveAndLoad();
+  }
+
+  private saveAndLoad(): void {
+    this.listUrl.write(LIST_URL, { search: this.search(), page: this.filters().page, values: {} });
     this.load();
   }
 

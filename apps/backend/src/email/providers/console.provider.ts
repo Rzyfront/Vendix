@@ -163,24 +163,6 @@ export class ConsoleProvider implements EmailProvider {
     return this.sendEmail(to, template.subject, template.html, template.text);
   }
 
-  async sendOnboardingEmail(
-    to: string,
-    username: string,
-    step: string,
-  ): Promise<EmailResult> {
-    const templateData: EmailTemplateData & { step: string } = {
-      username,
-      email: to,
-      step,
-      companyName: 'Vendix',
-      supportEmail: this.config.fromEmail,
-      year: new Date().getFullYear(),
-    };
-
-    const template = EmailTemplates.getOnboardingTemplate(templateData);
-    return this.sendEmail(to, template.subject, template.html, template.text);
-  }
-
   async sendInvitationEmail(
     to: string,
     token: string,

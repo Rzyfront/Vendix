@@ -106,6 +106,7 @@ interface HandlerOptions {
   prepareTable?: ImportApplyHandler['prepareTable'];
   finishTable?: ImportApplyHandler['finishTable'];
   affectedStoreIds?: (rows: ImportStagingRow[]) => Promise<number[]>;
+  loadPermissions?: ImportApplyHandler['loadPermissions'];
   undo?: 'exact' | 'best_effort';
   maxRowsPerPage?: number;
 }
@@ -151,6 +152,7 @@ function widgetHandler(env: Pick<Env, 'order'>, key: ImportTargetKey, options: H
     ...(options.prepareTable ? { prepareTable: options.prepareTable } : {}),
     ...(options.finishTable ? { finishTable: options.finishTable } : {}),
     ...(options.affectedStoreIds ? { affectedStoreIds: options.affectedStoreIds } : {}),
+    ...(options.loadPermissions ? { loadPermissions: options.loadPermissions } : {}),
     async applyPage(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
       env.order.push(key);
       await options.onPage?.(rows, ctx as ImportApplyPageCtx);
@@ -555,6 +557,27 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       }
       expect(await count(h, `spec_widgets WHERE sku LIKE 'JE-%'`)).toBe(0);
       expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(2);
+    });
+  });
+
+  it('what the target asks for besides «Cargar» (`loadPermissions`) is read again: 403 without it', async () => {
+    await withTwoStores(async (h) => {
+      const pair = 'organization:accounting:journal_entries:create';
+      const loadPermissions = jest.fn(async () => [pair]);
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'journal_entries', { loadPermissions })]);
+      const own = ['store:accounting:journal_entries:create', 'store:accounting:journal_entries:post'];
+      const load = async (granted: string[], prefix: string) => {
+        env.perms.granted = granted;
+        const { tables, job } = await setupRun(h, h.a, [{ target: 'journal_entries', movement: 'journal_entry', rows: skus(prefix, 1) }]);
+        await env.runner.execute(job, JOB);
+        const [row] = await h.tx.$queryRawUnsafe<any[]>(`SELECT errors FROM import_staging_rows WHERE table_id = $1`, tables[0]);
+        return row.errors ?? [];
+      };
+      expect(await load(own, 'SH')).toEqual([expect.objectContaining({ http_status: 403 })]);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'SH-%'`)).toBe(0);
+      expect(loadPermissions).toHaveBeenCalledWith({ organization_id: h.a.organization_id, store_id: h.a.store_id });
+      expect(await load([...own, pair], 'OK')).toEqual([]);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'OK-%'`)).toBe(1);
     });
   });
 

@@ -1,11 +1,13 @@
 import {
   Component,
+  TemplateRef,
   computed,
   effect,
   inject,
   signal,
   input,
   output,
+  viewChild,
 } from '@angular/core';
 
 import { Store } from '@ngrx/store';
@@ -37,6 +39,7 @@ import {
   EmptyStateComponent,
   CardComponent,
 } from '../../../../../../shared/components/index';
+import { ExpenseReceiptModalComponent } from '../expense-receipt/expense-receipt-modal.component';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../shared/services/import-entry';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
@@ -52,6 +55,8 @@ import { ImportModuleNoticeComponent } from '../../../settings/imports/component
     EmptyStateComponent,
     CardComponent,
     ImportModuleNoticeComponent,
+    IconComponent,
+    ExpenseReceiptModalComponent,
   ],
   templateUrl: './expenses-list.component.html',
 })
@@ -132,6 +137,8 @@ export class ExpensesListComponent {
       key: 'date',
       label: 'Fecha',
       type: 'date-range',
+      calendar: true,
+      emptyWhenUnset: true,
       startKey: 'date_from',
       endKey: 'date_to',
     },
@@ -165,8 +172,24 @@ export class ExpensesListComponent {
     },
   ];
 
+  // En celular no hay columnas: el comprobante se abre desde un botón más.
+  mobileActions: TableAction[] = [
+    ...this.tableActions,
+    {
+      label: 'Ver comprobante',
+      icon: 'paperclip',
+      variant: 'primary',
+      show: (row: Expense) => !!row.receipt_url,
+      action: (row: Expense) => this.openReceipt(row),
+    },
+  ];
+
+  private readonly receiptCell = viewChild<TemplateRef<unknown>>('receiptCell');
+  readonly receiptOpen = signal(false);
+  readonly receiptExpenseId = signal<number | null>(null);
+
   // Table columns
-  columns: TableColumn[] = [
+  readonly columns = computed<TableColumn[]>(() => [
     { key: 'description', label: 'Descripción', sortable: true, priority: 1 },
     {
       key: 'amount',
@@ -210,7 +233,14 @@ export class ExpensesListComponent {
       },
       transform: (val: any) => this.getStateLabel(val),
     },
-  ];
+    {
+      key: 'receipt_url',
+      label: 'Comprobante',
+      align: 'center',
+      priority: 1,
+      template: this.receiptCell(),
+    },
+  ]);
 
   // Card Config for mobile
   cardConfig: ItemListCardConfig = {
@@ -240,6 +270,13 @@ export class ExpensesListComponent {
         label: 'Fecha',
         icon: 'calendar',
         transform: (val: any) => (val ? formatDateOnlyUTC(val) : '-'),
+      },
+      {
+        key: 'receipt_url',
+        label: 'Comprobante',
+        icon: 'paperclip',
+        defaultValue: 'Falta',
+        transform: (val: any) => (val ? 'Adjunto' : 'Falta'),
       },
     ],
   };
@@ -289,6 +326,11 @@ export class ExpensesListComponent {
 
   onRowClick(expense: Expense): void {
     this.edit.emit(expense);
+  }
+
+  openReceipt(expense: Expense): void {
+    this.receiptExpenseId.set(expense.id);
+    this.receiptOpen.set(true);
   }
 
   onPageChange(page: number): void {

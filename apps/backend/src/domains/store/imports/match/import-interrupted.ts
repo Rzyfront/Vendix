@@ -4,7 +4,7 @@ import type { ApplyCtx, ApplyRowResult } from '../contracts/import-target-handle
 import type { ImportTargetKey } from '../contracts/imports-contract';
 import { nameKey, phoneKey } from './import-existing.core';
 import { customerNames, loadReadScope, notOfRun, sameLetters, visibleSupplierSql, type ExistingRawClient } from './import-existing.reader';
-import { hasExistingHooks, type ImportExistingChange, type ImportExistingHooks, type ImportMatchRow } from './import-existing.types';
+import { hasExistingHooks, type ImportExistingChange, type ImportExistingHooks, type ImportExistingVerdicts, type ImportMatchRow } from './import-existing.types';
 
 /**
  * Loads cut in the middle of a page (odd/tasks/importador-universal.md §13.4,
@@ -76,6 +76,9 @@ export function mergeOriginals(kept: ImportOriginals | undefined, now: ImportOri
 export const isMarked = (mark: ImportPageMark | null, rowId: number): boolean =>
   !!mark && (mark.missing.includes(rowId) || mark.keyless.includes(rowId));
 
+/** Rows whose record the page may have created, or changed in the store. */
+export const markedIds = (mark: ImportPageMark): number[] => [...new Set([...mark.missing, ...mark.keyless, ...(mark.updates ?? [])])];
+
 /** Mark of a new attempt over `rows`; what an earlier attempt marked stays until its page commits. */
 export function nextPageMark(
   previous: ImportPageMark | null,
@@ -121,7 +124,29 @@ export function withoutOriginals(value: unknown): Record<string, unknown> {
 // ─── Adoption ───────────────────────────────────────────────────────────────
 
 /** Records an interrupted page may have left. */
-export type InterruptedEntity = 'products' | 'product_variants' | 'customers' | 'suppliers' | 'serial_numbers' | 'product_images_zip';
+export type InterruptedEntity =
+  | 'products'
+  | 'product_variants'
+  | 'customers'
+  | 'suppliers'
+  | 'serial_numbers'
+  | 'product_images_zip'
+  | 'menu_items'
+  | 'menus'
+  | 'menu_sections'
+  | 'recipes'
+  | 'services'
+  | 'service_plan_departures'
+  | 'service_stations'
+  | 'rooms'
+  | 'employees'
+  | 'memberships'
+  | 'membership_plans'
+  | 'membership_profiles'
+  /** Accounts of people who work in the store. */
+  | 'users'
+  /** Links of a person with the store, customer or staff. */
+  | 'store_users';
 
 export interface InterruptedRows {
   /** Rows with the one record that carries their key, created by the page. */
@@ -130,6 +155,8 @@ export interface InterruptedRows {
   unmatched: readonly ImportMatchRow[];
   /** Of `recordIds`, the ones the page created: in its time and in no import. */
   createdByPage(entity: InterruptedEntity, recordIds: readonly number[]): Promise<Set<number>>;
+  /** When each attempt of the page started (ISO): for a record without an id of its own (`createdDuring`). */
+  attempts: readonly string[];
 }
 
 /**
@@ -159,10 +186,14 @@ export interface ImportUpdateAdoptionHook {
 const hasUpdateAdoptionHook = (handler: unknown): handler is ImportUpdateAdoptionHook =>
   typeof (handler as Partial<ImportUpdateAdoptionHook> | null)?.adoptUpdated === 'function';
 
-export type ImportAdoptingHandler = ImportExistingHooks & ImportAdoptionHook & { key: ImportTargetKey };
+export type ImportAdoptingHandler = ImportAdoptionHook & { key: ImportTargetKey } & Pick<ImportExistingHooks, 'homonymOf'>;
 
+/**
+ * Without the hooks of the repeated rows every marked row reaches
+ * `adoptCreated` as `unmatched`: the target finds its records by itself.
+ */
 export const hasAdoptionHook = <T>(handler: T): handler is T & ImportAdoptingHandler =>
-  hasExistingHooks(handler) && typeof (handler as Partial<ImportAdoptionHook>).adoptCreated === 'function';
+  typeof (handler as Partial<ImportAdoptionHook> | null)?.adoptCreated === 'function';
 
 /** Two amounts that only differ by the cents the column rounds. */
 const sameAmount = (a: string | null, b: string | null): boolean =>
@@ -211,7 +242,7 @@ export async function reconcileInterrupted(
     const key = row.group_key ?? `row:${row.id}`;
     units.set(key, [...(units.get(key) ?? []), row]);
   }
-  const verdicts = await handler.recheckExisting([...marked], ctx);
+  const verdicts: ImportExistingVerdicts = hasExistingHooks(handler) ? await handler.recheckExisting([...marked], ctx) : new Map();
   const matched = new Map<ImportMatchRow[], number>();
   const claimed = new Set<number>();
   const unmatched: ImportMatchRow[] = [];
@@ -270,6 +301,7 @@ export async function reconcileInterrupted(
       matched: [...matched].flatMap(([unit, record_id]) => unit.map((row) => ({ row, record_id }))),
       unmatched,
       createdByPage,
+      attempts: mark.at,
     },
     ctx,
   );
@@ -314,13 +346,19 @@ export async function reconcileUpdated(
 
 // ─── What the page created ──────────────────────────────────────────────────
 
-/** `created_at` (UTC without zone) inside the window of one of the attempts. */
-const inWindow = (attempts: readonly string[]): Prisma.Sql =>
+/** `created_at` of most tables: UTC without zone. */
+const CREATED_AT = Prisma.sql`r."created_at"`;
+
+/** `created_at` of the tables that keep the zone, as the others. */
+const CREATED_AT_WITH_ZONE = Prisma.sql`(r."created_at" AT TIME ZONE 'UTC')`;
+
+/** `createdAt` (UTC without zone, of the table `r`) inside the window of one of the attempts. */
+export const createdDuring = (attempts: readonly string[], createdAt: Prisma.Sql = CREATED_AT): Prisma.Sql =>
   attempts.length === 0
     ? Prisma.sql`false`
     : Prisma.sql`(${Prisma.join(
         attempts.map(
-          (at) => Prisma.sql`r."created_at" BETWEEN (${at}::timestamptz AT TIME ZONE 'UTC')
+          (at) => Prisma.sql`${createdAt} BETWEEN (${at}::timestamptz AT TIME ZONE 'UTC')
             AND (${at}::timestamptz AT TIME ZONE 'UTC') + make_interval(mins => ${IMPORT_PAGE_MARK_WINDOW_MINUTES}::int)`,
         ),
         ' OR ',
@@ -331,10 +369,40 @@ const inNoImport = (ctx: ApplyCtx, entity: InterruptedEntity): Prisma.Sql =>
   Prisma.sql`NOT EXISTS (SELECT 1 FROM "import_run_items" i
     WHERE ${tenantSql({ organization_id: ctx.snapshot.organization_id }, 'i')} AND i."entity" = ${entity} AND i."entity_id" = r."id")`;
 
+/** In no item nor receipt of an import of the organization, as the person whose access it gave. */
+const inNoProvisioning = (ctx: ApplyCtx, userId: Prisma.Sql): Prisma.Sql =>
+  Prisma.sql`NOT EXISTS (SELECT 1 FROM "import_run_items" i
+      WHERE ${tenantSql({ organization_id: ctx.snapshot.organization_id }, 'i')} AND i."entity" = 'customers' AND i."entity_id" = ${userId})
+    AND NOT EXISTS (SELECT 1 FROM "import_run_effects" f
+      WHERE ${tenantSql({ organization_id: ctx.snapshot.organization_id }, 'f')} AND f."kind" = 'user_provisioning'
+        AND f."ref_table" = 'users' AND f."ref_id" = ${userId})`;
+
+/** In no effect of an import of the organization: a menu, a section, a departure… is recorded there. */
+const inNoEffect = (ctx: ApplyCtx, table: string): Prisma.Sql =>
+  Prisma.sql`NOT EXISTS (SELECT 1 FROM "import_run_effects" f
+    WHERE ${tenantSql({ organization_id: ctx.snapshot.organization_id }, 'f')} AND f."kind" = 'relation_link'
+      AND f."ref_table" = ${table} AND f."ref_id" = r."id")`;
+
 const inStore = (ctx: ApplyCtx): Prisma.Sql =>
   Prisma.sql`EXISTS (SELECT 1 FROM "store_users" su WHERE su."user_id" = r."id" AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 'su')})`;
 
-async function createdInWindow(
+/**
+ * The attempts of the page of `table_id` as its mark keeps them, this one
+ * included; the mark is saved before the page is written. For a writer that
+ * has to tell, inside `applyPage`, what an earlier attempt left.
+ */
+export async function pageAttempts(tableId: string, ctx: ApplyCtx): Promise<string[]> {
+  if (!/^\d+$/.test(tableId)) return [];
+  const [found] = await importScopedQueryRaw<{ page_mark: unknown }[]>(
+    ctx.tx as unknown as ExistingRawClient,
+    importScopedSql`SELECT t."page_mark" FROM "import_tables" t
+      WHERE t."id" = ${BigInt(tableId)} AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 't')}`,
+  );
+  return readPageMark(found?.page_mark)?.at ?? [];
+}
+
+/** Of `recordIds`, the ones created in the time of one of `attempts` and in no import. */
+export async function createdInWindow(
   db: ExistingRawClient,
   ctx: ApplyCtx,
   entity: InterruptedEntity,
@@ -347,8 +415,10 @@ async function createdInWindow(
   const store = tenantSql({ store_id }, ofProduct ? 'p' : 'r');
   const organization = tenantSql({ organization_id }, 'r');
   const active = Prisma.sql`r."state"::text <> 'archived'`;
-  const sources: Record<InterruptedEntity, { from: Prisma.Sql; tenant: Prisma.Sql; and: Prisma.Sql }> = {
-    products: { from: Prisma.sql`"products" r`, tenant: store, and: active },
+  /** A record of the store in any state: someone may have used it before «Continuar». */
+  const any = Prisma.sql`true`;
+  const sources: Record<InterruptedEntity, { from: Prisma.Sql; tenant: Prisma.Sql; and: Prisma.Sql; at?: Prisma.Sql }> = {
+    products: { from: Prisma.sql`"products" r`, tenant: store, and: Prisma.sql`${active} AND ${inNoEffect(ctx, 'products')}` },
     product_variants: {
       from: Prisma.sql`"product_variants" r JOIN "products" p ON p."id" = r."product_id"`,
       tenant: store,
@@ -363,20 +433,56 @@ async function createdInWindow(
     serial_numbers: {
       from: Prisma.sql`"inventory_serial_numbers" r JOIN "products" p ON p."id" = r."product_id"`,
       tenant: store,
-      // In any state: it may have been sold or reserved before «Continuar».
-      and: Prisma.sql`true`,
+      and: any,
     },
     product_images_zip: {
       from: Prisma.sql`"product_images" r JOIN "products" p ON p."id" = r."product_id"`,
       tenant: store,
-      and: Prisma.sql`true`,
+      and: any,
+    },
+    menu_items: {
+      from: Prisma.sql`"menu_section_items" r JOIN "menu_sections" s ON s."id" = r."menu_section_id"`,
+      tenant: tenantSql({ store_id }, 's'),
+      and: any,
+    },
+    menus: { from: Prisma.sql`"menus" r`, tenant: store, and: inNoEffect(ctx, 'menus') },
+    menu_sections: { from: Prisma.sql`"menu_sections" r`, tenant: store, and: inNoEffect(ctx, 'menu_sections') },
+    recipes: { from: Prisma.sql`"recipes" r`, tenant: store, and: any },
+    // A service is a product: one the products target or a dish created is not of this page.
+    services: {
+      from: Prisma.sql`"products" r`,
+      tenant: store,
+      and: Prisma.sql`${active} AND ${inNoImport(ctx, 'products')} AND ${inNoEffect(ctx, 'products')}`,
+    },
+    service_plan_departures: {
+      from: Prisma.sql`"service_plan_departures" r`,
+      tenant: store,
+      and: inNoEffect(ctx, 'service_plan_departures'),
+      at: CREATED_AT_WITH_ZONE,
+    },
+    service_stations: { from: Prisma.sql`"service_stations" r`, tenant: store, and: any, at: CREATED_AT_WITH_ZONE },
+    rooms: { from: Prisma.sql`"lodging_units" r`, tenant: store, and: any },
+    employees: { from: Prisma.sql`"employees" r`, tenant: organization, and: any },
+    memberships: { from: Prisma.sql`"memberships" r`, tenant: store, and: any },
+    membership_plans: { from: Prisma.sql`"membership_plans" r`, tenant: store, and: any },
+    membership_profiles: {
+      from: Prisma.sql`"membership_profiles" r`,
+      tenant: store,
+      and: inNoEffect(ctx, 'membership_profiles'),
+    },
+    users: { from: Prisma.sql`"users" r`, tenant: organization, and: Prisma.sql`${active} AND ${inNoProvisioning(ctx, Prisma.sql`r."id"`)}` },
+    store_users: {
+      from: Prisma.sql`"store_users" r`,
+      tenant: store,
+      and: inNoProvisioning(ctx, Prisma.sql`r."user_id"`),
+      at: Prisma.sql`r."createdAt"`,
     },
   };
-  const { from, tenant, and } = sources[entity];
+  const { from, tenant, and, at } = sources[entity];
   const found = await importScopedQueryRaw<{ id: number }[]>(
     db,
     importScopedSql`SELECT r."id"::int AS id FROM ${from} WHERE ${tenant} AND ${and}
-      AND r."id" = ANY(${[...recordIds]}::int[]) AND ${inWindow(attempts)} AND ${inNoImport(ctx, entity)}`,
+      AND r."id" = ANY(${[...recordIds]}::int[]) AND ${createdDuring(attempts, at)} AND ${inNoImport(ctx, entity)}`,
   );
   return new Set(found.map((row) => Number(row.id)));
 }
@@ -408,7 +514,7 @@ async function homonymsOfStore(
     db,
     importScopedSql`
       SELECT r."id"::int AS id, r."first_name", r."last_name", r."legal_name", r."phone",
-        (${inWindow(attempts)} AND ${inNoImport(ctx, 'customers')} AND r."state"::text <> 'archived'
+        (${createdDuring(attempts)} AND ${inNoImport(ctx, 'customers')} AND r."state"::text <> 'archived'
           AND coalesce(btrim(r."document_number"), '') = '' AND coalesce(btrim(r."email"), '') = '') AS by_page
       FROM "users" r
       WHERE ${tenantSql({ organization_id }, 'r')} AND ${inStore(ctx)}

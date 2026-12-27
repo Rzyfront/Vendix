@@ -17,7 +17,8 @@ Controles con id (solo `vendix.online` los dos primeros):
 | `sitemap-hosts` | el sitemap no lista hosts ajenos (extra: `SEO_SMOKE_ALLOWED_HOSTS=a.com,b.com`) |
 | `sitemap-tokens` | el sitemap no lista URL con token (pedido, order, factura); no se piden ni se imprimen |
 | `tienda-host-cruzado` | en una tienda, el canonical y el og:url del HTML servido no apuntan a otro host (vendix.online u otra tienda) |
-| `tienda-titulo-comercial` | AVISO: el HTML servido de la tienda trae el título de la web comercial de Vendix (shell compartida); no bloquea |
+| `tienda-marca-vendix` | El HTML servido de la tienda no trae título, descripción, `og:*` ni `twitter:*` de la web comercial de Vendix |
+| `vendix-titulo-neutro` | Ninguna página de vendix.online se sirve con «Tienda en línea», el título de la shell de las tiendas |
 | `http-https` | `http://<host>/` responde 301/308 a https |
 | `hsts`, `nosniff`, `referrer-policy` | la portada trae `Strict-Transport-Security`, `X-Content-Type-Options: nosniff` y `Referrer-Policy` |
 

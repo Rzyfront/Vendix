@@ -14,6 +14,9 @@ import {
   SettingToggleComponent,
 } from '../../../../../../../shared/components/index';
 
+import type { LayoutMode } from '../../../../../../../core/models/store-settings.interface';
+import { resolvePurchaseLayout } from '../../../../../../../core/utils/layout-mode.util';
+
 export type InventoryScope = 'main_location' | 'all_locations';
 
 /** POS-only scope: `register_location` = "Bodega de la caja". */
@@ -34,6 +37,8 @@ export interface InventorySettings {
   costing_method: 'cpp' | 'fifo';
   pos_stock_scope: PosStockScope;
   low_stock_alerts_scope: InventoryScope;
+  /** QUI-1224 — vista del punto de compra. Ausente = `table`. */
+  purchase_layout_mode?: LayoutMode;
 }
 
 const DEFAULTS: InventorySettings = {
@@ -45,6 +50,7 @@ const DEFAULTS: InventorySettings = {
   costing_method: 'cpp',
   pos_stock_scope: 'main_location',
   low_stock_alerts_scope: 'main_location',
+  purchase_layout_mode: 'table',
 };
 
 /** Effect of each `out_of_stock_action` value, in operator language. */
@@ -118,6 +124,7 @@ export class InventorySettingsForm {
     costing_method: new FormControl('cpp'),
     pos_stock_scope: new FormControl<PosStockScope>('main_location'),
     low_stock_alerts_scope: new FormControl<InventoryScope>('main_location'),
+    purchase_layout_mode: new FormControl<LayoutMode>('table'),
   });
 
   /**
@@ -211,6 +218,15 @@ export class InventorySettingsForm {
     },
   ];
 
+  readonly purchaseLayoutOptions: SelectorOption[] = [
+    { value: 'table', label: 'No gráfico (orden y tabla)' },
+    { value: 'graphic', label: 'Gráfico (con fotos)' },
+  ];
+
+  get purchaseLayoutModeControl(): FormControl<LayoutMode> {
+    return this.form.get('purchase_layout_mode') as FormControl<LayoutMode>;
+  }
+
   // Typed getters for FormControls
   get lowStockThresholdControl(): FormControl<number> {
     return this.form.get('low_stock_threshold') as FormControl<number>;
@@ -256,6 +272,7 @@ export class InventorySettingsForm {
           ...current,
           allow_ingredient_overuse:
             (current as Partial<InventorySettings>).allow_ingredient_overuse ?? true,
+          purchase_layout_mode: resolvePurchaseLayout(current),
         };
         this.form.patchValue(normalized, { emitEvent: false });
         this.currentValue.set({ ...DEFAULTS, ...normalized });

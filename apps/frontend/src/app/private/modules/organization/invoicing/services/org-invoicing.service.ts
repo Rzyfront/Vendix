@@ -2,6 +2,8 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import type { NoteRefundAnswer, NoteRefundOption } from '../../../store/invoicing/interfaces/invoice.interface';
+import type { NotePrefixCheck } from '../../../../../shared/services/dian';
 import type { ResolutionsInUseResponse } from '../../../../../shared/components/dian/resolutions-in-use.util';
 
 export interface ApiResponse<T> {
@@ -169,6 +171,8 @@ export interface OrgCreateInvoicePayload {
 /** F7a · body of a note created from an invoice (its store issues it). */
 export interface OrgNotePayload {
   reason?: string;
+  /** Credit note of a sale with refunds (QUI-1370). */
+  refund_answers?: NoteRefundAnswer[];
 }
 
 @Injectable({ providedIn: 'root' })
@@ -223,6 +227,18 @@ export class OrgInvoicingService {
     return this.http.get<ApiResponse<ResolutionsInUseResponse>>(
       `${this.apiUrl}/organization/invoicing/resolutions/in-use`,
       { params: this.toParams(storeId ? { store_id: storeId } : undefined) },
+    );
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el NIT de la tienda ya usa ese prefijo de notas? */
+  checkNotePrefix(
+    storeId: number,
+    documentType: string,
+    prefix: string,
+  ): Observable<ApiResponse<NotePrefixCheck>> {
+    return this.http.get<ApiResponse<NotePrefixCheck>>(
+      `${this.apiUrl}/organization/invoicing/resolutions/note-prefix`,
+      { params: { store_id: storeId, document_type: documentType, prefix } },
     );
   }
 
@@ -307,6 +323,13 @@ export class OrgInvoicingService {
     return this.http.post<ApiResponse<OrgInvoiceDetail>>(
       `${this.apiUrl}/organization/invoicing/invoices/${id}/send`,
       {},
+    );
+  }
+
+  /** QUI-1370: refunds of the sale to ask about before a credit note. */
+  getRefundOptions(id: number): Observable<ApiResponse<NoteRefundOption[]>> {
+    return this.http.get<ApiResponse<NoteRefundOption[]>>(
+      `${this.apiUrl}/organization/invoicing/invoices/${id}/refund-options`,
     );
   }
 

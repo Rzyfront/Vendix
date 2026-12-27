@@ -1,6 +1,7 @@
 import { createReducer, on } from '@ngrx/store';
 import { ExpensesState, initialExpensesState } from '../expenses.state';
 import * as ExpensesActions from '../actions/expenses.actions';
+import { pageSizeChanged } from '../../../../../../core/store/auth/auth.actions';
 
 export const expensesReducer = createReducer(
   initialExpensesState,
@@ -156,6 +157,8 @@ export const expensesReducer = createReducer(
     search,
     page: 1,
   })),
+  // QUI-1395: con otra cantidad por página, la guardada ya no apunta a lo mismo.
+  on(pageSizeChanged, (state) => ({ ...state, page: 1 })),
   on(ExpensesActions.setPage, (state, { page }) => ({
     ...state,
     page,

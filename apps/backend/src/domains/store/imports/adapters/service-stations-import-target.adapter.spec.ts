@@ -27,7 +27,8 @@ import type {
   BulkImportSessionRecord,
 } from '../../bulk-import/bulk-import.types';
 import type { ImportStagingRow } from '../contracts/imports-contract';
-import type { ImportRunItemF0 as ImportRunItem } from '../contracts/imports-f0-legacy.types';
+import { ServiceStationsImportTarget } from './bulk-import-target.handler';
+import type { BulkImportUndoItem as ImportRunItem } from './bulk-import-target.adapter';
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
 import { ServicesImportTargetAdapter } from './services-import-target.adapter';
 import { ServiceStationsImportTargetAdapter } from './service-stations-import-target.adapter';
@@ -248,11 +249,14 @@ describe('ServiceStationsImportTargetAdapter (service-stations/apply)', () => {
     expect(prisma.service_stations.updateMany).not.toHaveBeenCalled();
   });
 
-  it('registers on the registry as a v0 adapter with the station permission', () => {
+  it('registers on the registry with the station permission for every movement', () => {
     const { stations } = setup();
     const registry = new ImportTargetRegistry();
-    registry.registerF0(stations);
-    expect(registry.require('service_stations')).toBe(stations);
+    registry.register(new ServiceStationsImportTarget(stations));
+    expect(registry.require('service_stations').requiredPermission).toEqual({
+      create: ['store:reservations:update'],
+      update: ['store:reservations:update'],
+    });
     expect(stations.requiredPermission).toBe('store:reservations:update');
   });
 });

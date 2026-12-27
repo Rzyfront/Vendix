@@ -1,6 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable } from 'rxjs';
+import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../../../environments/environment';
 import { ApiResponse } from '../../../services/org-accounting.service';
 import {
@@ -11,6 +11,7 @@ import {
   WithholdingCalculationsQuery,
   WithholdingCertificateData,
   PaginatedApiResponse,
+  OfficialWithholdingConcept,
 } from '../../../../../store/withholding-tax/interfaces/withholding.interface';
 import {
   OrgWithholdingConcept,
@@ -62,6 +63,41 @@ export class OrgWithholdingTaxService {
   deleteConcept(id: number, query?: Record<string, any>): Observable<ApiResponse<{ id: number }>> {
     return this.http.delete<ApiResponse<{ id: number }>>(
       `${this.apiUrl}/organization/withholding-tax/concepts/${id}`,
+      { params: this.toParams(query) },
+    );
+  }
+
+  getOfficialConcepts(
+    query?: Record<string, any>,
+  ): Observable<OfficialWithholdingConcept[]> {
+    return this.http
+      .get<ApiResponse<OfficialWithholdingConcept[]>>(
+        `${this.apiUrl}/organization/withholding-tax/official-concepts`,
+        { params: this.toParams(query) },
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** Sigue el concepto oficial en uno propio o, sin `conceptId`, crea uno. */
+  followOfficialConcept(
+    code: string,
+    conceptId: number | undefined,
+    query?: Record<string, any>,
+  ): Observable<unknown> {
+    return this.http.post(
+      `${this.apiUrl}/organization/withholding-tax/official-concepts/${code}/follow`,
+      conceptId === undefined ? {} : { concept_id: conceptId },
+      { params: this.toParams(query) },
+    );
+  }
+
+  /** Vuelve a los valores propios del concepto. */
+  unfollowOfficialConcept(
+    conceptId: number,
+    query?: Record<string, any>,
+  ): Observable<unknown> {
+    return this.http.delete(
+      `${this.apiUrl}/organization/withholding-tax/concepts/${conceptId}/official`,
       { params: this.toParams(query) },
     );
   }

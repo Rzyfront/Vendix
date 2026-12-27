@@ -188,6 +188,24 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
       expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10%)', amount: 5950 });
     });
 
+    it('con descuento, la propina sugerida sale del bruto antes del descuento, como el cobro', () => {
+      tipPolicy.set({ suggested: { type: 'percentage', value: 10 } });
+      const discounted = {
+        subtotal: 35000, taxAmount: 5130, discountAmount: 3000, grossBeforeDiscount: 40700, total: 37130, itemCount: 2, totalItems: 4,
+      };
+      const ticket = service.buildTicketData(cart(items, { summary: discounted }));
+      expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10%)', amount: 4070 });
+    });
+
+    it('orden guardada con cambios sin guardar: la propina sugerida usa el IVA ya rebajado, como su cobro', () => {
+      tipPolicy.set({ suggested: { type: 'percentage', value: 10 } });
+      const discounted = {
+        subtotal: 30000, taxAmount: 5130, discountAmount: 3000, grossBeforeDiscount: 35700, total: 32130, itemCount: 1, totalItems: 3,
+      };
+      const ticket = service.buildTicketData(cart(items, { linkedOrderId: 7, summary: discounted }));
+      expect(ticket.suggestedTip).toEqual({ label: 'Propina sugerida (10%)', amount: 3513 });
+    });
+
     it('descuenta la retención del TOTAL y la imprime aparte', () => {
       const ticket = service.buildTicketData(
         cart(items, { summary: { ...summary, withholdingAmount: 1250 } }),
@@ -223,6 +241,48 @@ describe('PosPreCuentaPrintService — cantidad por línea (QUI-1080)', () => {
     });
     const body = String(spy.calls.mostRecent().args[0].body);
     expect(qtyCells(body)).toEqual(['3 x']);
+  });
+
+  it('en 58 mm los montos de millones no se salen del papel ni se parten', async () => {
+    const spy = spyOn(TestBed.inject(DocumentPrintService), 'print').and.resolveTo(undefined as never);
+    spyOn(TestBed.inject(CurrencyFormatService), 'format').and.callFake(
+      (n) => `$${Number(n).toLocaleString('es-CO')}`,
+    );
+    const render = async (amount: number): Promise<HTMLElement> => {
+      await service.printPreCuentaDoc({
+        lines: [{ qty: 1, name: 'Botella de aguardiente antioqueño', total: amount }],
+        subtotal: amount,
+        discount: amount,
+        taxAmount: 0,
+        withholding: 0,
+        total: amount,
+        payments: [{ label: 'Anticipo', method: 'Transferencia', amount }],
+        due: amount,
+      });
+      const job = spy.calls.mostRecent().args[0];
+      const host = document.createElement('div');
+      host.style.width = '48mm';
+      host.innerHTML = `<style>${job.styles}</style>${job.body}`;
+      document.body.appendChild(host);
+      return host;
+    };
+    for (const amount of [26000, 9999999, 99999999]) {
+      const host = await render(amount);
+      const right = host.getBoundingClientRect().right + 0.5;
+      const cells = Array.from(host.querySelectorAll<HTMLElement>('td.amount'));
+      expect(cells.length).toBe(7);
+      for (const cell of cells) {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        const rects = Array.from(range.getClientRects());
+        expect(rects.length).withContext(`${amount}`).toBe(1);
+        expect(rects[0].right).withContext(`${amount}`).toBeLessThanOrEqual(right);
+      }
+      // El nombre conserva espacio para leerse.
+      const name = host.querySelector<HTMLElement>('td.qty + td')!;
+      expect(name.offsetWidth).withContext(`${amount}`).toBeGreaterThanOrEqual(60);
+      host.remove();
+    }
   });
 
   describe('QUI-1169 — anticipo, abonos y saldo', () => {

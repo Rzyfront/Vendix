@@ -75,13 +75,10 @@
         </span>
       </div>
 
-      <!-- Right: two <app-options-dropdown> instances — annotations 3 + 4.
-           Filters (left of pair) + Actions (right of pair). Both reuse the
-           shared component from /admin/products; the trigger order matches
-           the products-list pattern (filters first, then actions). -->
+      <!-- Filtros + descarga visible en Excel. -->
       <div class="flex items-end gap-2 flex-wrap shrink-0">
         <app-options-dropdown
-          [panelFit]="true"
+          [adaptive]="true"
           [filters]="filterConfigs()"
           [filterValues]="dropdownFilterValues()"
           [actions]="[]"
@@ -94,15 +91,7 @@
           (clearAllFilters)="onFiltersDropdownClearAll()"
         ></app-options-dropdown>
 
-        <app-options-dropdown
-          [panelFit]="true"
-          [filters]="[]"
-          [actions]="dropdownActions()"
-          [showActions]="true"
-          triggerLabel="Acciones"
-          triggerIcon="plus"
-          (actionClick)="onActionsDropdownClick($event)"
-        ></app-options-dropdown>
+        <vendix-export-button [loading]="exporting()" [disabled]="loadingRows()" (export)="exportXlsx()" />
       </div>
     </div>
 

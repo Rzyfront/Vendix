@@ -17,6 +17,7 @@ import {
   windowMinutes,
   windowSpan,
 } from '../../utils/schedule-window.util';
+import { panelClock } from '../../utils/panel-reading.util';
 
 export const MAX_BLOCKS_PER_DAY = 5;
 export const FULL_DAY_BLOCK: ClockWindow = { start_time: '00:00', end_time: '00:00' };
@@ -342,7 +343,7 @@ export function formatTime12(hhmm: string): string {
   if (!isClockTime(hhmm)) return hhmm;
   const [h, m] = hhmm.split(':').map(Number);
   const suffix = h < 12 ? 'a. m.' : 'p. m.';
-  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${suffix}`;
+  return panelClock(hhmm, `${h % 12 || 12}:${String(m).padStart(2, '0')} ${suffix}`);
 }
 
 /** Compact form for summaries: `8 a. m.`, `5:30 p. m.`. */
@@ -350,7 +351,10 @@ export function formatTimeShort(hhmm: string): string {
   if (!isClockTime(hhmm)) return hhmm;
   const [h, m] = hhmm.split(':').map(Number);
   const suffix = h < 12 ? 'a. m.' : 'p. m.';
-  return m === 0 ? `${h % 12 || 12} ${suffix}` : `${h % 12 || 12}:${String(m).padStart(2, '0')} ${suffix}`;
+  return panelClock(
+    hhmm,
+    m === 0 ? `${h % 12 || 12} ${suffix}` : `${h % 12 || 12}:${String(m).padStart(2, '0')} ${suffix}`,
+  );
 }
 
 export function blockText(b: ClockWindow, short = false): string {

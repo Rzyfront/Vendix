@@ -23,6 +23,8 @@ import {
   IMPORT_TARGET_PERMISSIONS,
   importHandlerPermissionProblems,
   type ImportRunItem,
+  type LaterActivity,
+  type RevertOutcome,
 } from '../../contracts/imports-contract';
 import type { ImportTargetHandler } from '../../contracts/import-target-handler.types';
 import { TableNormalizer } from '../../normalize/table-normalizer';
@@ -444,7 +446,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
         applied_at: row.applied_at.toISOString(),
       } as unknown as ImportRunItem;
       const handler = registry.require(row.entity as never) as unknown as ImportTargetHandler;
-      const [outcome, activity] = await as(who, () =>
+      const [outcome, activity] = await as<readonly [RevertOutcome, LaterActivity[]]>(who, () =>
         db().$transaction(
           async (tx: Prisma.TransactionClient) => {
             const ctx = { tx, revert_public_id: crypto.randomUUID(), now: new Date() };

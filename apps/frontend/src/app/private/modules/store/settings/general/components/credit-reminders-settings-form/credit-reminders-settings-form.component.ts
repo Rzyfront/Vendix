@@ -13,13 +13,13 @@ import {
 } from '../../../../../../../core/models/store-settings.interface';
 
 /** Ajuste apagado por defecto (igual que el backend). */
-const DEFAULT_SETTINGS: CreditRemindersSettings = {
+export const DEFAULT_SETTINGS: CreditRemindersSettings = {
   enabled: false,
   reminders: [],
 };
 
 /** Reglas que se siembran al activar por primera vez (espejo del backend). */
-const DEFAULT_REMINDERS: CreditReminderRule[] = [
+export const DEFAULT_REMINDERS: CreditReminderRule[] = [
   { days_before: 3, enabled: true, notify_staff: true, notify_customer: true },
   { days_before: 0, enabled: true, notify_staff: true, notify_customer: false },
 ];

@@ -17,6 +17,10 @@
   padding: 0.5rem 1.5rem;
 }
 
+.quick-filters-bar__inner--hidden {
+  visibility: hidden;
+}
+
 @media (max-width: 768px) {
   .quick-filters-bar__inner {
     padding: 0.5rem;

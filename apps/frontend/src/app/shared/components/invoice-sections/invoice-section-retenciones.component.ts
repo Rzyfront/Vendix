@@ -57,8 +57,9 @@ export interface RetencionesRowErrors {
  *
  * ## Lo que la página sigue decidiendo
  *
- * - `rowErrors`/`catalogRateFor`: sólo `profile` (dependen de `issueFor` y
- *   del catálogo de conceptos cargado en la página).
+ * - `rowErrors`: sólo `profile` (depende de `issueFor`).
+ * - `catalogRateFor`: las dos (depende del catálogo cargado en la página). El
+ *   perfil la muestra siempre; la factura, sólo si difiere de la escrita.
  * - `incompleteRowNumber`/`rowAmounts`/`formatCurrency`/`totalWithheld`:
  *   sólo `invoice` (dependen de `withholdingsValue()`/`effectiveWithholding()`,
  *   que son del dominio de la página).
@@ -203,6 +204,7 @@ export interface RetencionesRowErrors {
                   max="100"
                   step="any"
                   size="sm"
+                  [helperText]="currentRateNotice(row, i)"
                 ></app-input>
               </div>
               <div class="col-span-7 md:col-span-5">
@@ -301,6 +303,8 @@ export class InvoiceSectionRetencionesComponent {
 
   // ── Sólo contexto `profile` ───────────────────────────────────────────
   readonly rowErrors = input<readonly RetencionesRowErrors[]>([]);
+
+  /** Tarifa (%) del catálogo para la fila, como número en texto y sin «%». */
   readonly catalogRateFor = input<(index: number) => string | null>(
     () => null,
   );
@@ -325,6 +329,19 @@ export class InvoiceSectionRetencionesComponent {
 
   rowControl(row: AbstractControl, path: string): FormControl {
     return row.get(path) as FormControl;
+  }
+
+  /**
+   * QUI-1208 — la tarifa de un perfil o la escrita a mano no se cambian solas:
+   * si no es la que rige en la fecha de la factura, se dice cuál es.
+   */
+  currentRateNotice(row: AbstractControl, index: number): string {
+    const current = this.catalogRateFor()(index);
+    if (current === null) return '';
+    const rate = Number(current);
+    if (rate === Number(row.get(this.rowPaths().rate)?.value)) return '';
+    const text = rate.toLocaleString('es-CO', { maximumFractionDigits: 4 });
+    return `Tarifa a la fecha de la factura: ${text} %`;
   }
 
   /** `rowPaths().base` sólo existe en `invoice`; ahí nunca es `null`. */

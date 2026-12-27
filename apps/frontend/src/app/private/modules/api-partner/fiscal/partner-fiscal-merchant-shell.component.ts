@@ -4,13 +4,14 @@ import {
   DestroyRef,
   inject,
 } from '@angular/core';
-import { RouterLink, RouterOutlet } from '@angular/router';
+import { RouterOutlet } from '@angular/router';
 
 import { IconComponent } from '../../../../shared/components/icon/icon.component';
 import { StickyHeaderComponent } from '../../../../shared/components/sticky-header/sticky-header.component';
 import { TenantContextStore } from '../../super-admin/tenants/state/tenant-context.store';
 
 import { PARTNER_FISCAL_ROUTE } from './partner-fiscal.providers';
+import { PanelHistoryService } from '../../../../shared/services/panel-history.service';
 
 /**
  * One merchant's DIAN console in the partner app (C2b). Hosts the shared
@@ -22,7 +23,7 @@ import { PARTNER_FISCAL_ROUTE } from './partner-fiscal.providers';
   selector: 'app-partner-fiscal-merchant-shell',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, RouterOutlet, StickyHeaderComponent, IconComponent],
+  imports: [RouterOutlet, StickyHeaderComponent, IconComponent],
   template: `
     <div class="w-full">
       <app-sticky-header
@@ -32,13 +33,14 @@ import { PARTNER_FISCAL_ROUTE } from './partner-fiscal.providers';
       />
 
       <div class="space-y-3 p-2 md:p-4">
-        <a
-          [routerLink]="listRoute"
+        <button
+          type="button"
+          (click)="panelHistory.back(listRoute)"
           class="inline-flex items-center gap-1 text-sm font-medium text-primary"
         >
           <app-icon name="arrow-left" [size]="16" />
-          Comercios
-        </a>
+          Volver
+        </button>
 
         @if (tenant.error(); as message) {
           <p class="text-sm text-error" data-testid="partner-fiscal-merchant-error">
@@ -54,6 +56,7 @@ import { PARTNER_FISCAL_ROUTE } from './partner-fiscal.providers';
   `,
 })
 export class PartnerFiscalMerchantShellComponent {
+  protected readonly panelHistory = inject(PanelHistoryService);
   protected readonly tenant = inject(TenantContextStore);
   protected readonly listRoute = PARTNER_FISCAL_ROUTE;
 

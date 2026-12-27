@@ -9,8 +9,10 @@ import { AiTopupService } from '../../subscriptions/services/ai-topup.service';
 import { AiEstimatePort, type ImportAiWork } from '../analysis/ai-estimate.port';
 import { hasRegisteredAiConsent } from '../analysis/ai-consent';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
+import { dropUnfinishedPages } from '../analysis/import-half-read';
 import { importAiAcceptedMark } from '../analysis/import-analyze-ai.types';
 import { AiPauseService, IMPORT_AI_RESET_AFTER_DRAFT_MESSAGE } from '../analysis/ai-pause.service';
+import { importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_LIMITS, importAiResetFitsDraft } from '../contracts/import-decisions';
 import {
   IMPORT_DEFERRED_KINDS,
@@ -522,7 +524,7 @@ export class AiConsentService {
       });
       if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       try {
-        await this.excludeNotAccepted(run, sources, pendingOf, selection, next.revision, consent);
+        await this.excludeNotAccepted(run, sources, pendingOf, selection, next.revision, consent, snapshot);
       } catch (error) {
         // Back to the card as it was (run and sources).
         await this.rollback(run, next.revision, run.ai_consent ?? null, snapshot);
@@ -592,7 +594,7 @@ export class AiConsentService {
       );
       if (seq === null) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       try {
-        await this.excludeNotAccepted(run, work.sources, work.pendingOf, work.selection, next.revision, consent);
+        await this.excludeNotAccepted(run, work.sources, work.pendingOf, work.selection, next.revision, consent, work.snapshot);
       } catch (error) {
         await this.rollbackAtReset(run, next.revision, seq, work.snapshot);
         throw error;
@@ -672,14 +674,20 @@ export class AiConsentService {
     };
   }
 
-  /** Pages pending AI that were not accepted become an `excluded` batch (`skipped`). */
+  /**
+   * Pages pending AI that were not accepted become an `excluded` batch
+   * (`skipped`). A photo or a text read only in part loads nothing: its saved
+   * parts go in the same transaction. `snapshot` learns it, so putting the
+   * card back never says that those parts are still there.
+   */
   private async excludeNotAccepted(
-    run: Pick<StagingRunRecord, 'id' | 'public_id'>,
+    run: Pick<StagingRunRecord, 'id' | 'public_id' | 'store_id'>,
     sources: ConsentSourceRow[],
     pendingOf: Map<number, number[]>,
     selection: Map<number, number[]>,
     revision: number,
     who: { accepted_by: number; accepted_at: string },
+    snapshot: { id: number; ai_batches: unknown }[] = [],
   ): Promise<void> {
     for (const source of sources) {
       const pending = pendingOf.get(source.id);
@@ -687,7 +695,6 @@ export class AiConsentService {
       const kept = new Set(selection.get(source.id) ?? []);
       const dropped = pending.filter((n) => !kept.has(n));
       if (dropped.length === 0) continue;
-      const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
       const excluded: ImportAiBatch = {
         pages: dropped,
         mode: batchModeOf(source),
@@ -701,13 +708,20 @@ export class AiConsentService {
         accepted_by: who.accepted_by,
         accepted_at: who.accepted_at,
       };
-      await this.prisma.import_sources.updateMany({
-        where: { id: source.id, run_id: run.id },
-        data: {
-          pages_pending: pending.filter((n) => kept.has(n)),
-          ai_batches: [...batches, excluded] as unknown as Prisma.InputJsonValue,
-        },
+      const mine = { run_id: run.id, store_id: run.store_id };
+      const batches = await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
+        const left = await dropUnfinishedPages(tx, mine, source, dropped);
+        await tx.import_sources.updateMany({
+          where: { ...mine, id: source.id },
+          data: {
+            pages_pending: pending.filter((n) => kept.has(n)),
+            ai_batches: [...left, excluded] as unknown as Prisma.InputJsonValue,
+          },
+        });
+        return left;
       });
+      const before = snapshot.find((s) => s.id === source.id);
+      if (before && Array.isArray(before.ai_batches)) before.ai_batches = batches;
     }
   }
 

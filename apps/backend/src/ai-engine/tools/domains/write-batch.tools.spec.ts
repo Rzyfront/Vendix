@@ -1,3 +1,5 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { useImportScope } from '../../../domains/store/imports/contracts/testing/import-scope.testing';
 import {
   createWriteBatchTools,
   PROPOSE_WRITE_BATCH,
@@ -66,6 +68,51 @@ describe('propose_write_batch tool (T34)', () => {
     const steps = Array.from({ length: 100 }, (_, i) => step(i));
     await call({ conversation_id: 5, goal: 'g', steps });
     expect(propose).toHaveBeenCalledTimes(1);
+  });
+
+  describe('u5-12a: muchos ajustes de inventario son una carga (D13)', () => {
+    const adjust = (n: number, tool = 'adjust_stock') =>
+      Array.from({ length: n }, (_, i) => ({ tool, arguments: { product_id: i, quantity: 1 }, label: `a${i}` }));
+    const as = <T>(permissions: string[], work: () => T): T =>
+      RequestContextService.runIsolated({ store_id: 1, permissions, is_super_admin: false, is_owner: false } as any, work) as T;
+    const proposed = () => jest.fn().mockResolvedValue({ group_id: null, batches: [] });
+
+    describe('con el Importador abierto a Vex', () => {
+      useImportScope();
+
+      it('6 pasos → enlace al Importador y ningún lote, también con el nombre que antepone el proveedor', async () => {
+        const { call, propose } = build(proposed());
+        for (const tool of ['adjust_stock', 'default_api.adjust_stock']) {
+          const out = await as(['store:imports:use'], () => call({ goal: 'g', steps: [...adjust(6, tool), step(1)] }));
+          expect(out).toMatchObject({
+            requires_importer: true,
+            handoff: { reason: 'stock', url: '/admin/settings/imports/new?context=inventory_adjustments&from=vex' },
+          });
+        }
+        expect(propose).not.toHaveBeenCalled();
+      });
+
+      it('sin acceso al Importador no se le da un enlace que no puede abrir', async () => {
+        const { call, propose } = build(proposed());
+        const out = await as(['store:inventory:adjustments:create'], () => call({ goal: 'g', steps: adjust(6) }));
+        expect(out.error).toContain('No tienes acceso al Importador: pide a un administrador');
+        expect(JSON.stringify(out)).not.toContain('/admin/');
+        expect(propose).not.toHaveBeenCalled();
+      });
+
+      it('5 ajustes, o 30 pasos de otra herramienta, se proponen como siempre', async () => {
+        const { call, propose } = build(proposed());
+        await as(['store:imports:use'], () => call({ goal: 'g', steps: adjust(5) }));
+        await as(['store:imports:use'], () => call({ goal: 'g', steps: adjust(30, 'update_product') }));
+        expect(propose).toHaveBeenCalledTimes(2);
+      });
+    });
+
+    it('mientras el Importador no esté abierto a Vex, los lotes siguen igual', async () => {
+      const { call, propose } = build(proposed());
+      await as(['store:imports:use'], () => call({ goal: 'g', steps: adjust(6) }));
+      expect(propose).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('forwards a refusal explanation verbatim in an error envelope', async () => {

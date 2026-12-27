@@ -5,7 +5,9 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { isProductTarget } from '../classify/cascade/rule-level';
 import { isSupplierDataHeader } from '../classify/cascade/signatures';
 import { IMPORT_CASCADE_NOTICES, IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
+import { dropUnfinishedPages } from '../analysis/import-half-read';
 import { assertImportMovementOn, assertImportTargetOn } from '../common/import-scope';
+import { importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_ENABLED_SCOPE, IMPORT_LIMITS, importMovementEnabled } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
@@ -28,15 +30,15 @@ import {
 } from '../contracts/imports-contract';
 import { IMPORT_MISSED_TURN_CODES } from '../apply/import-chosen-rows';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
-import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, isChangingChoice } from '../match/import-existing-choice';
+import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, importDefaultMovement, isChangingChoice } from '../match/import-existing-choice';
 import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
-import { isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
+import { documentTablePage, isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportRunViewService, failedPagesOf, type StagingRowView, type StagingSourceRecord } from './import-run-view.service';
-import { ImportStagingDecisionsService, decisionColumn } from './import-staging-decisions.service';
+import { ImportStagingDecisionsService, decisionColumn, isDecisionAnswer } from './import-staging-decisions.service';
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository } from './import-staging.repository';
 import { stagingRowRef } from './import-staging-writer.service';
@@ -284,14 +286,15 @@ export class ImportStagingService {
   /**
    * «Poner el mismo valor a las N» / «Excluir estas N filas» (§14.12): the
    * rows of the table with `error_code` (on `column`, when given) get the
-   * same cell value and are revalidated, or are excluded.
+   * same cell value and are revalidated, or are excluded. With `message`, only
+   * the ones with that very reason: each missing account is solved on its own.
    */
   async bulk(
     publicId: string,
     tableId: bigint,
     body: {
       revision: number;
-      filter: { error_code: string; column?: string };
+      filter: { error_code: string; column?: string; message?: string };
       set?: { column: string; value: string };
       exclude?: boolean;
     },
@@ -311,7 +314,11 @@ export class ImportStagingService {
       excluded: false,
       errors: {
         array_contains: [
-          { code: body.filter.error_code, ...(filterColumn?.field ? { field: filterColumn.field } : {}) },
+          {
+            code: body.filter.error_code,
+            ...(filterColumn?.field ? { field: filterColumn.field } : {}),
+            ...(body.filter.message ? { message: body.filter.message } : {}),
+          },
         ],
       },
     };
@@ -621,11 +628,7 @@ export class ImportStagingService {
     const { run, table } = await this.start(publicId, tableId, body.revision);
     if (!Array.isArray(body.ops)) throw this.layoutInvalid([{ index: 0, reason: 'invalid_op' }]);
     const tenant = this.access.tenantOf(run);
-    const source = (await this.prisma.import_sources.findFirst({
-      where: { id: table.source_id, run_id: run.id },
-    })) as StagingSourceRecord | null;
-    const structural =
-      !table.table_key.startsWith('ai-') && (table.layout === 'raw' || source?.format_class === 'text');
+    const structural = await this.view.isStructural(run.id, table);
     const width = await this.repo.maxWidth(tenant, run.id, tableId);
     const refs = new Set<string>();
     for (const op of body.ops as Record<string, unknown>[]) {
@@ -819,13 +822,17 @@ export class ImportStagingService {
     }));
     return this.access.edit(run, body.revision, async (bumped) => {
       const tables = await this.view.tables(run.id);
-      const manualCount = tables.filter((t) => t.is_manual && t.source_id === source.id).length;
+      // After the last one, not how many there are: a retry brings only some of its parent's.
+      const lastManual = Math.max(
+        0,
+        ...tables.filter((t) => t.is_manual && t.source_id === source.id).map((t) => Number(/^m(\d+)$/.exec(t.table_key)?.[1] ?? 0)),
+      );
       const id = await this.repo.ensureTable(
         this.access.tenantOf(run),
         run.id,
         {
           source_id: source.id,
-          table_key: `m${manualCount + 1}`,
+          table_key: `m${lastManual + 1}`,
           locator: body.page !== undefined ? manualPageLocator(body.page) : 'a mano',
           layout: 'grid',
           is_manual: true,
@@ -845,10 +852,7 @@ export class ImportStagingService {
       }
       let leaveAiWait = false;
       if (body.page !== undefined) {
-        await this.prisma.import_sources.updateMany({
-          where: { id: source.id, run_id: run.id },
-          data: { pages_pending: (source.pages_pending ?? []).filter((p) => p !== body.page) },
-        });
+        await this.replaceUnfinishedPage(run, source, body.page);
         leaveAiWait = await this.noAiPagesLeft(run.id);
       }
       await this.decisions.settle(bumped, { leaveAiWait });
@@ -857,9 +861,32 @@ export class ImportStagingService {
   }
 
   /**
+   * The page now written by hand leaves the AI lane. If the AI had read only a
+   * part of it (a long photo or text), those rows go with it: they would load
+   * next to the ones the person writes.
+   */
+  private async replaceUnfinishedPage(run: StagingRunRecord, source: StagingSourceRecord, page: number): Promise<void> {
+    const mine = { run_id: run.id, store_id: run.store_id };
+    const pending = source.pages_pending ?? [];
+    const unfinished = pending.includes(page) || failedPagesOf(source.pages_failed_ai).some((p) => p.page === page);
+    await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
+      const batches = unfinished ? await dropUnfinishedPages(tx, mine, source, [page], { split: true }) : null;
+      await tx.import_sources.updateMany({
+        where: { ...mine, id: source.id },
+        data: {
+          pages_pending: pending.filter((p) => p !== page),
+          ...(batches?.length ? { ai_batches: json(batches) } : {}),
+        },
+      });
+    });
+  }
+
+  /**
    * `exclude_pages`: the rows read from those pages leave their tables, the
    * failed AI batches of the pages become `excluded` and the pages stop
-   * counting for `can_confirm` (§7.6, §13.4).
+   * counting for `can_confirm` (§7.6, §13.4). A table written by hand for one
+   * of them is left out whole, like «No importar esta hoja»: what the person
+   * wrote stays and can come back.
    */
   async excludePages(publicId: string, sourceId: number, body: { revision: number; pages: number[] }): Promise<StagingEditResult & { rows_removed: number }> {
     const run = await this.authoredEditable(publicId, body.revision);
@@ -869,8 +896,12 @@ export class ImportStagingService {
     if (!source) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
     const pages = [...new Set(body.pages ?? [])];
     const failed = failedPagesOf(source.pages_failed_ai);
+    const manualPages = (await this.view.tables(run.id))
+      .filter((t) => t.is_manual && t.source_id === sourceId)
+      .map((t) => documentTablePage(t) ?? 0);
     const known = Math.max(
       source.pages_total ?? 0,
+      ...manualPages,
       ...failed.map((p) => p.page),
       ...(source.pages_pending ?? []),
     );
@@ -882,6 +913,13 @@ export class ImportStagingService {
       const tables = (await this.view.tables(run.id)).filter((t) => t.source_id === sourceId);
       let rows_removed = 0;
       for (const table of tables) {
+        if (table.is_manual) {
+          const page = documentTablePage(table);
+          if (page === null || !set.has(page) || STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) continue;
+          rows_removed += await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: table.id, edited: true } });
+          await this.applyMove(bumped, table, { target: null, movement: null });
+          continue;
+        }
         const doomed: bigint[] = [];
         await this.forEachRow(run.id, table.id, async (rows) => {
           for (const row of rows) {
@@ -976,7 +1014,7 @@ export class ImportStagingService {
     const documents = tables.filter((t) => this.validation.makesDocuments(t)).map((t) => t.id);
     if (
       documents.length === 0 &&
-      !tables.some((t) => t.target_key === 'opening_balances' || (t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock'))
+      !tables.some((t) => t.target_key === 'opening_balances' || t.target_key === 'journal_entries' || (t.target_key === 'inventory_adjustments' && t.movement === 'initial_stock'))
     ) {
       return { revision };
     }
@@ -1018,7 +1056,7 @@ export class ImportStagingService {
       );
     }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
-    if (!options.some((o) => o.value === body.value)) throw invalid('Esa opción no está en la tarjeta.');
+    if (!isDecisionAnswer(card.kind, options, record(card.suggested).details, body.value)) throw invalid('Esa opción no está en la tarjeta.');
     if (this.decisions.requiresTypedConfirmation(card.kind, body.value) && (body.typed_confirmation ?? '').trim().toUpperCase() !== 'CARGAR') {
       throw invalid('Escribe CARGAR para confirmar.');
     }
@@ -1203,8 +1241,7 @@ export class ImportStagingService {
   }
 
   private defaultMovement(target: ImportTargetKey): MovementKind {
-    const list = this.movementsOf(target);
-    return (list.includes('upsert') ? 'upsert' : list[0]) ?? 'create';
+    return importDefaultMovement(target, this.movementsOf(target)) ?? 'create';
   }
 
   private assertMovement(target: string | null, movement: string): MovementKind {

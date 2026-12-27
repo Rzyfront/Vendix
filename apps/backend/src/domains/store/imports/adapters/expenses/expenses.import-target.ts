@@ -537,6 +537,14 @@ function hasUnmappedDateColumn(columnMap: unknown): boolean {
 }
 
 /**
+ * No column gives the rows their own date, mapped or still to map: the table
+ * can only load as the lines of one document, whatever its header says so far.
+ */
+export function expenseTableMayBeDocument(table: { column_map?: unknown }): boolean {
+  return !mapsField(table.column_map, 'expense_date') && !hasUnmappedDateColumn(table.column_map);
+}
+
+/**
  * Document mode (see the file header): a header with a date or a total and
  * no column mapped to the date nor left unmapped with a date header. A list
  * whose rows carry their own date (a PDF report with a «Fecha:» line on top)
@@ -548,9 +556,7 @@ export function expenseDocumentHeaderOf(table: {
 }): ExpenseDocumentHeader | null {
   const header = readExpenseDocumentHeader(table.document_header);
   if (!header || (!header.date && !header.total)) return null;
-  if (mapsField(table.column_map, 'expense_date')) return null;
-  if (hasUnmappedDateColumn(table.column_map)) return null;
-  return header;
+  return expenseTableMayBeDocument(table) ? header : null;
 }
 
 /**

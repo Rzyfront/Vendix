@@ -88,6 +88,16 @@ describe('Fase 2 (paso 8) — isManualPaymentPending', () => {
     expect(isManualPaymentPending(null)).toBeFalse();
   });
 
+  it('QUI-1376: una orden enviada que se paga con datáfono deja registrar lo cobrado', () => {
+    const voucher = manual({ store_payment_method: { system_payment_method: { type: 'voucher', processing_mode: 'DIRECT' } } });
+    const shipped = (over: Record<string, unknown> = {}) =>
+      order({ state: 'shipped', payments: [voucher], ...over }) as any;
+    expect(isManualPaymentPending(shipped())).toBeTrue();
+    expect(isManualPaymentPending(shipped({ payment_form: '2' }))).toBeFalse();
+    expect(isManualPaymentPending(shipped({ payments: [manual()] }))).toBeFalse();
+    expect(isManualPaymentPending(shipped({ payments: [] }))).toBeFalse();
+  });
+
   it('rotula "Registrar Pago" la acción pay de una orden manual pendiente', () => {
     const buttons = buildOrderActionButtons(
       order({
@@ -598,6 +608,7 @@ describe('QUI-650 — Modificar Orden abre el modal de ítems', () => {
       order: () => order,
       showItemsEditModal,
       router,
+      editLockedByInvoice: () => false,
       openItemsEditModal: OrderDetailsPageComponent.prototype.openItemsEditModal,
     };
     return { self, showItemsEditModal, router };
