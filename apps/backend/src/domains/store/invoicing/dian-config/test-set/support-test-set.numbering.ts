@@ -3,6 +3,10 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 import { parsePlausibleFiscalDate } from '../../../../../common/utils/fiscal-date.util';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { assertNoCrossTenantNumberingOverlap } from '../../utils/cross-tenant-numbering-guard.util';
+import {
+  lockResolutionForMaintenance,
+  lockResolutionSeries,
+} from '../../utils/resolution-selection.util';
 import { assertNoSameIssuerRangeOverlap } from '../../utils/same-issuer-numbering.util';
 import type { CreateSupportTestNumberingDto } from '../dto/support-test-set.dto';
 import { supportTestSetExecutor } from './support-test-set.executor';
@@ -53,7 +57,8 @@ export async function buildSupportTestSetPanel(
 /**
  * Registra la numeración de pruebas del portal para la empresa de la
  * configuración. Nace INACTIVA y marcada: ningún documento real la puede tomar.
- * Repetir el prefijo corrige la que ya existe, siempre que sea de pruebas.
+ * Repetir el prefijo corrige la que ya existe, siempre que sea de pruebas; una
+ * registrada como normal solo se convierte si está desactivada y sin usar.
  */
 export async function saveSupportTestNumbering(
   prisma: StorePrismaService,
@@ -72,28 +77,43 @@ export async function saveSupportTestNumbering(
   }
   const valid_from = parsePlausibleFiscalDate('válida desde', dto.valid_from);
   const valid_to = parsePlausibleFiscalDate('válida hasta', dto.valid_to);
-  if (valid_from > valid_to) {
+  if (valid_from >= valid_to) {
     throw invalid('La fecha final tiene que ser posterior a la inicial.');
   }
 
   const row = await prisma
     .withoutScope()
     .$transaction(async (tx: any): Promise<invoice_resolutions> => {
-      const existing: invoice_resolutions | null =
-        await tx.invoice_resolutions.findFirst({
+      // El prefijo es único por empresa, sin importar el tipo de documento.
+      const findByPrefix = (): Promise<invoice_resolutions | null> =>
+        tx.invoice_resolutions.findFirst({
           where: {
             accounting_entity_id: config.accounting_entity_id,
-            document_type: DOCUMENT_TYPE,
             prefix: { equals: dto.prefix, mode: 'insensitive' },
           },
+          orderBy: [{ is_test_numbering: 'desc' }, { id: 'asc' }],
         });
-      if (existing && !existing.is_test_numbering) {
-        throw new VendixHttpException(
-          ErrorCodes.INVOICING_RESOLUTION_007,
-          `El prefijo ${dto.prefix} ya es de otra numeración de esta empresa. Escribe el prefijo de pruebas que muestra el portal de la DIAN.`,
-          { resolution_id: existing.id, prefix: dto.prefix },
-        );
+      const found = await findByPrefix();
+      const series = {
+        accounting_entity_id: config.accounting_entity_id,
+        document_type: DOCUMENT_TYPE,
+      };
+      if (found) {
+        await lockResolutionForMaintenance(tx, found, {
+          issuer: { ...series, prefixes: [dto.prefix] },
+        });
+      } else {
+        if (config.store_id != null) {
+          await lockResolutionSeries(tx, {
+            ...series,
+            store_id: config.store_id,
+          });
+        }
+        await lockResolutionSeries(tx, series);
       }
+      // Se decide con lo leído BAJO el candado, no con la primera lectura.
+      const existing = await findByPrefix();
+      if (existing) assertUsableForTests(existing, dto.prefix);
       const guard = {
         lock_in_transaction: true,
         accounting_entity_id: config.accounting_entity_id,
@@ -119,26 +139,65 @@ export async function saveSupportTestNumbering(
         is_active: false,
         is_test_numbering: true,
         archived_at: null,
+        archived_by_user_id: null,
         // Corregir el rango no puede volver a ofrecer números ya enviados.
         current_number:
           existing && existing.current_number >= dto.range_from
             ? existing.current_number
             : dto.range_from - 1,
       };
-      return existing
-        ? tx.invoice_resolutions.update({ where: { id: existing.id }, data })
-        : tx.invoice_resolutions.create({
-            data: {
-              ...data,
-              organization_id: config.organization_id,
-              store_id: config.store_id,
-              accounting_entity_id: config.accounting_entity_id,
-              document_type: DOCUMENT_TYPE,
-              prefix: dto.prefix,
-            },
-          });
+      if (existing) {
+        // El envío reserva sin este candado: si tomó números después de leer la
+        // fila, no se escribe, porque el contador volvería atrás.
+        const updated = await tx.invoice_resolutions.updateMany({
+          where: {
+            id: existing.id,
+            current_number: existing.current_number,
+            is_active: false,
+          },
+          data,
+        });
+        if (updated.count === 0) {
+          throw new VendixHttpException(
+            ErrorCodes.DIAN_TEST_SET_002,
+            'Un envío está usando esta numeración. Espera a que termine y vuelve a guardarla.',
+            { dian_configuration_id: config.id, resolution_id: existing.id },
+          );
+        }
+        return { ...existing, ...data };
+      }
+      return tx.invoice_resolutions.create({
+        data: {
+          ...data,
+          organization_id: config.organization_id,
+          store_id: config.store_id,
+          accounting_entity_id: config.accounting_entity_id,
+          document_type: DOCUMENT_TYPE,
+          prefix: dto.prefix,
+        },
+      });
     });
   return toView(row);
+}
+
+/**
+ * Quien ya registró sus pruebas como numeración normal puede convertirla, pero
+ * solo tras desactivarla y si no se ha usado: así no se toma una real por error.
+ */
+function assertUsableForTests(row: invoice_resolutions, prefix: string): void {
+  if (row.is_test_numbering) return;
+  const unused = row.current_number < row.range_from;
+  const convertible = row.document_type === DOCUMENT_TYPE && unused;
+  if (convertible && !row.is_active) return;
+  throw new VendixHttpException(
+    ErrorCodes.INVOICING_RESOLUTION_007,
+    convertible
+      ? `El prefijo ${prefix} ya está registrado como numeración normal. Si es el de pruebas, desactívala en Resoluciones y vuelve a guardarla aquí.`
+      : unused
+        ? `El prefijo ${prefix} ya es de otra numeración de esta empresa. Si es el de pruebas, cambia el prefijo de esa numeración en Resoluciones y vuelve a guardarla aquí.`
+        : `El prefijo ${prefix} ya es de una numeración que esta empresa ya usó. Revisa el prefijo de pruebas que muestra el portal de la DIAN.`,
+    { resolution_id: row.id, prefix },
+  );
 }
 
 function invalid(message: string): VendixHttpException {

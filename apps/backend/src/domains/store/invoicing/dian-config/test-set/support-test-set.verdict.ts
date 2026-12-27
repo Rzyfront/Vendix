@@ -74,7 +74,7 @@ export function aggregateSupportTestSet(
   const accepted_docs = accepted.length - accepted_notes;
   const pending_notes = notesIn(pending);
   const pending_docs = pending.length - pending_notes;
-  const held_notes = heldNotes(result).length;
+  const held_notes = sendableHeldNotes({ ...result, zip_verdicts: verdicts }).length;
 
   const success =
     accepted_docs >= composition.min_support_documents &&
@@ -102,9 +102,27 @@ export function aggregateSupportTestSet(
   };
 }
 
+/**
+ * Notas retenidas que todavía sirven: la DIAN rechaza una nota cuyo documento
+ * soporte no aceptó, así que esa no se envía.
+ */
+export function sendableHeldNotes(result: StoredResult): { name: string }[] {
+  const useless = notesWithoutDocument(result);
+  return heldNotes(result).filter((note) => !useless.has(note.name));
+}
+
+/** Tope del aviso «se están enviando»: si el proceso muere, no bloquea siempre. */
+const SENDING_NOTES_TTL_MS = 30 * 60_000;
+
+/** Otra persona o pestaña está enviando ahora mismo las notas retenidas. */
+export function isSendingHeldNotes(result: StoredResult): boolean {
+  const started = Date.parse(result?.note_phase?.sending_at ?? '');
+  return Date.now() - started < SENDING_NOTES_TTL_MS;
+}
+
 /** Las notas retenidas solo sirven si sus documentos ya están en la DIAN. */
 export function canSendHeldNotes(result: StoredResult): boolean {
-  if (result?.abandoned === true || heldNotes(result).length === 0) {
+  if (result?.abandoned === true || sendableHeldNotes(result).length === 0) {
     return false;
   }
   const composition =
@@ -132,7 +150,7 @@ export function buildSupportTestSetView(
     documents: countRows(rows.filter((r) => r.kind !== NOTE)),
     notes: countRows(rows.filter((r) => r.kind === NOTE)),
     rows,
-    can_send_notes: canSendHeldNotes(result),
+    can_send_notes: canSendHeldNotes(result) && !isSendingHeldNotes(result),
   };
 }
 
@@ -141,8 +159,42 @@ function heldNotes(result: StoredResult): { name: string }[] {
   return Array.isArray(deferred) ? deferred : [];
 }
 
+/** Archivos de las notas cuyo documento soporte la DIAN rechazó o no recibió. */
+function notesWithoutDocument(result: StoredResult): Set<string> {
+  const documents: any[] = Array.isArray(result?.documents)
+    ? result.documents
+    : [];
+  const failed = new Set(
+    readRows(result)
+      .filter((r) => r.status === 'rejected' || r.status === 'not_received')
+      .map((r) => r.number),
+  );
+  return new Set(
+    documents
+      .filter((doc) => doc.kind === NOTE && failed.has(doc.references))
+      .map((doc) => doc.file_name),
+  );
+}
+
 function buildRows(result: StoredResult): SupportTestSetRow[] {
-  const documents: any[] = Array.isArray(result.documents)
+  const useless = notesWithoutDocument(result);
+  return readRows(result).map(({ file_name, ...row }) =>
+    row.status === 'held' && useless.has(file_name)
+      ? {
+          ...row,
+          status: 'not_received',
+          messages: [
+            'No se envió: la DIAN no aceptó el documento soporte que corrige.',
+          ],
+        }
+      : row,
+  );
+}
+
+function readRows(
+  result: StoredResult,
+): (SupportTestSetRow & { file_name: string })[] {
+  const documents: any[] = Array.isArray(result?.documents)
     ? result.documents
     : [];
   const submissions: any[] = Array.isArray(result.submissions)
@@ -154,7 +206,7 @@ function buildRows(result: StoredResult): SupportTestSetRow[] {
   >;
   const held = new Set(heldNotes(result).map((note) => note.name));
 
-  return documents.map((doc): SupportTestSetRow => {
+  return documents.map((doc) => {
     // El último envío manda: una nota retenida puede haberse reintentado.
     const submission = submissions
       .filter((s) => s?.file_name === doc.file_name)
@@ -163,6 +215,7 @@ function buildRows(result: StoredResult): SupportTestSetRow[] {
       ? verdicts[submission.zip_key]
       : undefined;
     const row = {
+      file_name: String(doc.file_name ?? ''),
       number: String(doc.number ?? ''),
       kind: doc.kind === NOTE ? NOTE : ('support_document' as const),
     };
@@ -175,13 +228,19 @@ function buildRows(result: StoredResult): SupportTestSetRow[] {
           : withFallback(rejectionMessages(verdict), verdict.status_message),
       };
     }
-    if (submission?.zip_key) return { ...row, status: 'pending', messages: [] };
+    if (submission?.zip_key) {
+      return { ...row, status: 'pending' as const, messages: [] };
+    }
     if (held.has(doc.file_name)) {
-      return { ...row, status: 'held', messages: submissionErrors(submission) };
+      return {
+        ...row,
+        status: 'held' as const,
+        messages: submissionErrors(submission),
+      };
     }
     return {
       ...row,
-      status: 'not_received',
+      status: 'not_received' as const,
       messages: submissionErrors(submission),
     };
   });

@@ -39,6 +39,8 @@ import {
   aggregateSupportTestSet,
   buildSupportTestSetView,
   canSendHeldNotes,
+  isSendingHeldNotes,
+  sendableHeldNotes,
 } from './support-test-set.verdict';
 import { resolveTestSetIssuer } from './test-set-issuer';
 
@@ -49,6 +51,7 @@ interface SignedFile {
   name: string;
   consecutive: number;
   content: string;
+  references?: string;
 }
 
 interface Submission {
@@ -90,6 +93,13 @@ export const supportTestSetExecutor: DianTestSetExecutor = {
   assertHeldNotesReady(config) {
     const result = (config.last_test_result ?? {}) as Record<string, any>;
     if (!buildNotePhaseView(result.note_phase)?.deferred_count) return;
+    if (isSendingHeldNotes(result)) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_TEST_SET_002,
+        'Las notas de ajuste ya se están enviando. Espera a que terminen y consulta el resultado.',
+        { dian_configuration_id: config.id },
+      );
+    }
     if (canSendHeldNotes(result)) return;
     throw new VendixHttpException(
       ErrorCodes.DIAN_SUPPORT_SET_003,
@@ -97,6 +107,7 @@ export const supportTestSetExecutor: DianTestSetExecutor = {
       { dian_configuration_id: config.id },
     );
   },
+  sendableHeldNotes,
   run: runSupportTestSet,
 };
 
@@ -176,6 +187,7 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
       number: document.number,
       cuds: document.cuds,
       consecutive: document.consecutive,
+      references: document.references,
       name: buildDianXmlFileName(document.kind, {
         nit: config.nit,
         consecutive: document.consecutive,
@@ -237,6 +249,7 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
       cufe: f.cuds,
       kind: f.kind,
       file_name: f.name,
+      ...(f.references ? { references: f.references } : {}),
       issue_date,
       issue_time,
     })),
@@ -286,13 +299,24 @@ async function runSupportTestSet(run: DianTestSetRun, tools: DianTestSetTools) {
     );
     verdicts = wait.verdicts;
     if (wait.ready) {
-      const sent_notes = await send(notes, 2);
-      submissions.push(...sent_notes);
-      // Una nota sin acuse conserva su XML firmado para reintentarla.
-      const unsent = new Set(
-        sent_notes.filter((s) => !s.zip_key).map((s) => s.file_name),
+      const sendable = new Set(
+        sendableHeldNotes({
+          documents: record.documents,
+          submissions,
+          zip_verdicts: verdicts,
+          note_phase: held,
+        }).map((note) => note.name),
       );
-      const deferred = held.deferred.filter((note) => unsent.has(note.name));
+      const sent_notes = await send(
+        notes.filter((note) => sendable.has(note.name)),
+        2,
+      );
+      submissions.push(...sent_notes);
+      // Una nota sin acuse, o sin documento aceptado, conserva su XML firmado.
+      const received = new Set(
+        sent_notes.filter((s) => s.zip_key).map((s) => s.file_name),
+      );
+      const deferred = held.deferred.filter((note) => !received.has(note.name));
       note_phase = {
         sent: deferred.length === 0,
         reason: wait.reason,

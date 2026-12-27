@@ -289,6 +289,7 @@ type StoredResolution = {
   is_active: boolean;
   document_type: string;
   archived_at: Date | null;
+  is_test_numbering?: boolean;
   technical_key: string | null;
   technical_key_encrypted: string | null;
   technical_key_fingerprint: string | null;
@@ -424,7 +425,8 @@ export class DianNumberingRangeService {
           valid_to: row.valid_to.toISOString(),
           is_active: row.is_active,
           archived_at: row.archived_at ? row.archived_at.toISOString() : null,
-          is_habilitation_numbering: isHabilitationNumbering(row),
+          is_habilitation_numbering:
+            isHabilitationNumbering(row) || row.is_test_numbering === true,
         })),
     };
 
@@ -914,7 +916,11 @@ export class DianNumberingRangeService {
         sameNumber(range, row) && samePrefix(range, row) && sameKind(range, row),
     );
     claim((range, row) => sameNumber(range, row) && samePrefix(range, row));
-    claim((range, row) => sameNumber(range, row) && sameKind(range, row));
+    // Una numeración marcada como de pruebas nunca se empareja solo por número.
+    claim(
+      (range, row) =>
+        !row.is_test_numbering && sameNumber(range, row) && sameKind(range, row),
+    );
     claim((range, row) => samePrefix(range, row) && sameKind(range, row));
 
     return paired;
@@ -953,7 +959,9 @@ export class DianNumberingRangeService {
         (row) => same_number(row) && same_prefix(row) && same_kind(row),
       ) ??
       rows.find((row) => same_number(row) && same_prefix(row)) ??
-      rows.find((row) => same_number(row) && same_kind(row)) ??
+      rows.find(
+        (row) => !row.is_test_numbering && same_number(row) && same_kind(row),
+      ) ??
       rows.find((row) => same_prefix(row) && same_kind(row)) ??
       null
     );
@@ -967,6 +975,13 @@ export class DianNumberingRangeService {
   ): NumberingRangeDocumentType {
     const range_has_key = hasTechnicalKey(range);
     if (!local) return documentTypeForNewRange(configuration_type, range_has_key);
+    if (local.is_test_numbering) {
+      return {
+        document_type: null,
+        blocked_reason:
+          'Este prefijo está registrado aquí como numeración de pruebas, y esa no se convierte en real ni se cambia al sincronizar.',
+      };
+    }
     return documentTypeForStoredRange(configuration_type, range_has_key, {
       document_type: local.document_type,
       // La bóveda solo se abre cuando la respuesta puede cambiar el tipo.
@@ -1047,7 +1062,8 @@ export class DianNumberingRangeService {
     // pantalla decide si presenta el rango como facturable.
     const is_habilitation_numbering =
       isHabilitationNumbering(range) ||
-      (local !== null && isHabilitationNumbering(local));
+      (local !== null &&
+        (isHabilitationNumbering(local) || local.is_test_numbering === true));
 
     if (!local) {
       return {

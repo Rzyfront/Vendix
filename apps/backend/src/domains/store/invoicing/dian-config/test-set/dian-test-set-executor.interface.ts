@@ -131,5 +131,7 @@ export interface DianTestSetExecutor {
   ): TestSetZipAggregate;
   /** Corta el envío de notas retenidas que la DIAN rechazaría. */
   assertHeldNotesReady?(config: dian_configurations): void;
+  /** De las notas retenidas, las que todavía sirven. Sin él, todas. */
+  sendableHeldNotes?(result: Record<string, any>): { name: string }[];
   run(run: DianTestSetRun, tools: DianTestSetTools): Promise<unknown>;
 }

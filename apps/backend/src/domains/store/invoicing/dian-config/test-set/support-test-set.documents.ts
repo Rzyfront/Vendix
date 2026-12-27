@@ -40,6 +40,8 @@ export interface SupportTestSetDocument {
   consecutive: number;
   cuds: string;
   xml: string;
+  /** Documento soporte que corrige la nota. */
+  references?: string;
 }
 
 export interface SupportTestSetSource {
@@ -199,5 +201,6 @@ function buildDocument(
     consecutive: params.consecutive,
     cuds,
     xml,
+    ...(params.original ? { references: params.original.number } : {}),
   };
 }

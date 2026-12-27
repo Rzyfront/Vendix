@@ -335,6 +335,118 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
     });
   });
 
+  describe('notas de ajuste retenidas', () => {
+    const held = (rejected_document = false) => ({
+      zip_key: 'z-d1',
+      zip_keys: ['z-d1', 'z-d2'],
+      composition: { ...COMPOSITION, min_support_documents: 1 },
+      documents: [
+        { number: 'SEDS1', file_name: 'd1', kind: 'support_document' },
+        { number: 'SEDS2', file_name: 'd2', kind: 'support_document' },
+        {
+          number: 'SEDS3',
+          file_name: 'n1',
+          kind: 'support_adjustment_note',
+          references: 'SEDS1',
+        },
+      ],
+      submissions: ['d1', 'd2'].map((name) => ({
+        file_name: name,
+        zip_key: `z-${name}`,
+      })),
+      zip_verdicts: {
+        'z-d1': rejected_document ? REJECTED : ACCEPTED,
+        'z-d2': ACCEPTED,
+      },
+      note_phase: {
+        sent: false,
+        deferred: [{ name: 'n1', consecutive: 3, content: '<x/>' }],
+      },
+    });
+
+    const withHeld = (last_test_result: unknown) => {
+      const ctx = build(TEST_NUMBERING, { last_test_result });
+      const current = () => ({ ...ctx.config });
+      const update = jest.fn(({ data }: any) => {
+        Object.assign(ctx.config, data);
+        return Promise.resolve(ctx.config);
+      });
+      ctx.prisma.dian_configurations.findFirst.mockImplementation(() =>
+        Promise.resolve(current()),
+      );
+      ctx.prisma.dian_configurations.update = update;
+      ctx.prisma.dian_audit_logs = { create: jest.fn() };
+      // Una transacción a la vez, como el candado de fila de la base.
+      let turn: Promise<unknown> = Promise.resolve();
+      ctx.unscoped.$transaction = (fn: any) => {
+        const mine = turn.then(() =>
+          fn({
+            $queryRaw: jest.fn(),
+            dian_configurations: {
+              findUniqueOrThrow: () => Promise.resolve(current()),
+              update,
+            },
+          }),
+        );
+        turn = mine.catch(() => undefined);
+        return mine;
+      };
+      ctx.soap_client.sendTestSetAsync.mockResolvedValue({
+        success: true,
+        zip_key: 'z-n1',
+      });
+      jest.spyOn(ctx.service as any, 'loadWsCredentials').mockResolvedValue(undefined);
+      return ctx;
+    };
+
+    it('dos pestañas a la vez las envían una sola vez', async () => {
+      const ctx = withHeld(held());
+      const results = await Promise.allSettled([
+        ctx.service.transmitDeferredNotes(27),
+        ctx.service.transmitDeferredNotes(27),
+      ]);
+      expect(ctx.soap_client.sendTestSetAsync).toHaveBeenCalledTimes(1);
+      expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+      // Al terminar no queda ninguna marca que bloquee un envío posterior.
+      expect(ctx.config.last_test_result.note_phase).toMatchObject({ sent: true });
+      expect(ctx.config.last_test_result.note_phase).not.toHaveProperty('sending_at');
+    });
+
+    it('mientras se envían se rechaza otro envío, y la marca vence sola', async () => {
+      const sending = (minutes_ago: number) => {
+        const result: any = held();
+        result.note_phase.sending_at = new Date(
+          Date.now() - minutes_ago * 60_000,
+        ).toISOString();
+        return result;
+      };
+      expect(buildSupportTestSetView(sending(1)).can_send_notes).toBe(false);
+      await expect(
+        withHeld(sending(1)).service.transmitDeferredNotes(27),
+      ).rejects.toMatchObject({ errorCode: 'DIAN_TEST_SET_002' });
+      await expect(
+        withHeld(sending(31)).service.transmitDeferredNotes(27),
+      ).resolves.toMatchObject({ transmitted: 1 });
+    });
+
+    it('no envía la nota de un documento que la DIAN rechazó', async () => {
+      const ctx = withHeld(held(true));
+      await expect(ctx.service.transmitDeferredNotes(27)).rejects.toMatchObject({
+        errorCode: 'DIAN_SUPPORT_SET_003',
+      });
+      expect(ctx.soap_client.sendTestSetAsync).not.toHaveBeenCalled();
+      const view = buildSupportTestSetView(held(true));
+      expect(view.can_send_notes).toBe(false);
+      expect(view.notes).toMatchObject({ held: 0 });
+      expect(view.rows[2].messages.join()).toContain('documento soporte que corrige');
+      // Sin notas que sirvan el set no puede aprobarse: no queda esperando.
+      const result = held(true);
+      expect(
+        aggregateSupportTestSet(result, result.zip_keys, result.zip_verdicts),
+      ).toMatchObject({ pending: false, rejected: true });
+    });
+  });
+
   describe('numeración de pruebas', () => {
     const dto = {
       resolution_number: '18760000777',
@@ -344,16 +456,26 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       valid_from: '2026-01-01',
       valid_to: '2027-01-01',
     };
-    const save = (existing: unknown, configuration_type = 'support_document') => {
+    const save = (
+      existing: unknown,
+      configuration_type = 'support_document',
+      opts: { locked?: unknown; taken?: boolean; dto?: Partial<typeof dto> } = {},
+    ) => {
+      const updateMany = jest.fn().mockResolvedValue({ count: opts.taken ? 0 : 1 });
       const create = jest.fn(({ data }: any) => Promise.resolve({ id: 1, ...data }));
       const tx: any = {
         $executeRaw: jest.fn(),
         $executeRawUnsafe: jest.fn(),
         $queryRaw: jest.fn().mockResolvedValue([]),
         invoice_resolutions: {
-          findFirst: jest.fn().mockResolvedValueOnce(existing).mockResolvedValue(null),
+          findFirst: jest
+            .fn()
+            .mockResolvedValueOnce(existing)
+            .mockResolvedValueOnce(opts.locked ?? existing)
+            .mockResolvedValue(null),
           findMany: jest.fn().mockResolvedValue([]),
           create,
+          updateMany,
         },
         accounting_entities: {
           findUnique: jest.fn().mockResolvedValue({ id: 5, tax_id: '900123456' }),
@@ -366,7 +488,11 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
         withoutScope: () => ({ $transaction: (fn: any) => fn(tx) }),
       };
       const config = build(undefined, { configuration_type }).config;
-      return { create, saving: saveSupportTestNumbering(prisma, config, dto) };
+      return {
+        create,
+        updateMany,
+        saving: saveSupportTestNumbering(prisma, config, { ...dto, ...opts.dto }),
+      };
     };
 
     it('nace inactiva, marcada y sin clave técnica', async () => {
@@ -389,6 +515,46 @@ describe('Set de pruebas de documento soporte (QUI-1426)', () => {
       await expect(save(null, 'invoicing').saving).rejects.toMatchObject({
         errorCode: 'DIAN_SUPPORT_SET_004',
       });
+    });
+
+    it('corregirla usa el contador leído bajo el candado y nunca lo devuelve', async () => {
+      const locked = { ...TEST_NUMBERING, current_number: 984000009 };
+      const { updateMany, saving } = save(TEST_NUMBERING, undefined, { locked });
+      await saving;
+      expect(updateMany.mock.calls[0][0]).toMatchObject({
+        where: { id: 9, current_number: 984000009, is_active: false },
+        data: { current_number: 984000009, archived_by_user_id: null },
+      });
+      await expect(
+        save(TEST_NUMBERING, undefined, { taken: true }).saving,
+      ).rejects.toMatchObject({ errorCode: 'DIAN_TEST_SET_002' });
+    });
+
+    it('convierte la registrada como normal solo si está desactivada y sin usar', async () => {
+      const normal = { ...REAL_NUMBERING, prefix: 'SEDS', is_active: false };
+      const { updateMany, saving } = save(normal);
+      await saving;
+      expect(updateMany.mock.calls[0][0].data).toMatchObject({
+        is_test_numbering: true,
+        is_active: false,
+      });
+      await expect(save({ ...normal, is_active: true }).saving).rejects.toThrow(
+        /desactívala en Resoluciones/,
+      );
+      for (const row of [
+        { ...normal, current_number: 5 },
+        { ...normal, document_type: 'sales_invoice' },
+      ]) {
+        await expect(save(row).saving).rejects.toMatchObject({
+          errorCode: 'INVOICING_RESOLUTION_007',
+        });
+      }
+    });
+
+    it('rechaza una vigencia de un solo día, que el envío no acepta', async () => {
+      await expect(
+        save(null, undefined, { dto: { valid_to: dto.valid_from } }).saving,
+      ).rejects.toMatchObject({ errorCode: 'DIAN_SUPPORT_SET_004' });
     });
 
     it('no se puede activar para documentos reales', () => {

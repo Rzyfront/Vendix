@@ -1,3 +1,4 @@
+import type { dian_configurations } from '@prisma/client';
 import { withJobOrigin } from '../../../../common/queue/job-origin';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -106,6 +107,7 @@ import {
   resolveTestSetExecutor,
 } from './test-set/dian-test-set.registry';
 import type {
+  DianTestSetExecutor,
   DianTestSetRun,
   DianTestSetRunOptions,
 } from './test-set/dian-test-set-executor.interface';
@@ -2736,8 +2738,10 @@ export class DianTestService {
     // consulta: escribir encima borraría sus ZipKeys.
     const batch_grew =
       !!aggregate &&
-      Array.isArray(current_result.zip_keys) &&
-      current_result.zip_keys.length !== batch_keys.length;
+      ((Array.isArray(current_result.zip_keys) &&
+        current_result.zip_keys.length !== batch_keys.length) ||
+        current_result.note_phase?.sending_at !==
+          previous.note_phase?.sending_at);
     if (current_result.zip_key !== zip_key || batch_grew) {
       // Otro envío reemplazó el lote mientras consultábamos. El veredicto que
       // traemos es de un lote que ya no es el vigente: escribirlo perdería el
@@ -3128,7 +3132,14 @@ export class DianTestService {
       );
     }
 
-    const previous = (config.last_test_result ?? {}) as Record<string, any>;
+    // Este envío no pasa por la cola: se aparta en la base antes de mandar nada,
+    // para que dos pestañas no envíen las mismas notas.
+    const previous = (
+      executor.assertHeldNotesReady
+        ? await this.claimHeldNotes(config_id, executor)
+        : (config.last_test_result ?? {})
+    ) as Record<string, any>;
+    const sendable = executor.sendableHeldNotes?.(previous);
     const note_phase = (previous.note_phase ?? {}) as Record<string, any>;
     const deferred: { name: string; consecutive: number; content: string }[] =
       Array.isArray(note_phase.deferred) ? note_phase.deferred : [];
@@ -3137,7 +3148,10 @@ export class DianTestService {
     // consecutive}` SIN `content` (ver `persistNotePhaseCheckpoint`), y sin el
     // XML firmado no hay nada que transmitir: regenerarlo daría otro CUDE.
     const transmittable = deferred.filter(
-      (note) => typeof note?.content === 'string' && note.content.length > 0,
+      (note) =>
+        typeof note?.content === 'string' &&
+        note.content.length > 0 &&
+        (!sendable || sendable.some((s) => s.name === note.name)),
     );
     if (!transmittable.length) {
       throw new VendixHttpException(
@@ -4029,6 +4043,37 @@ export class DianTestService {
       'El set todavía se está enviando. Espera a que termine y consulta el resultado.',
       { dian_configuration_id: config_id },
     );
+  }
+
+  /**
+   * Aparta las notas retenidas para UN envío y devuelve el resultado tal como
+   * estaba bajo el candado. La marca `sending_at` se quita al guardar el envío.
+   */
+  private async claimHeldNotes(
+    config_id: number,
+    executor: DianTestSetExecutor,
+  ): Promise<Record<string, any>> {
+    return this.prisma.withoutScope().$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM dian_configurations WHERE id = ${config_id} FOR UPDATE`;
+      const row: dian_configurations =
+        await tx.dian_configurations.findUniqueOrThrow({
+          where: { id: config_id },
+        });
+      executor.assertHeldNotesReady?.(row);
+      const result = (row.last_test_result ?? {}) as Record<string, any>;
+      if (!result.note_phase?.deferred?.length) return result;
+      const { sending_at: _expired, ...note_phase } = result.note_phase;
+      await tx.dian_configurations.update({
+        where: { id: config_id },
+        data: {
+          last_test_result: {
+            ...result,
+            note_phase: { ...note_phase, sending_at: new Date().toISOString() },
+          },
+        },
+      });
+      return { ...result, note_phase };
+    });
   }
 
   /** Registra la numeración de pruebas del set de documento soporte. */
