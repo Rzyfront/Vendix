@@ -169,7 +169,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
       <!-- QUI-1422: solo avisa; no cambia el monto propuesto ni lo que se guarda -->
       @if (showWithholdingNotice()) {
         <p
-          class="text-xs text-warning mb-3 p-2 rounded-md border border-warning/30 bg-warning-light"
+          class="text-xs text-text-primary mb-3 p-2 rounded-md border border-warning/30 bg-warning-light"
           role="status"
           data-testid="po-withholding-notice"
         >
