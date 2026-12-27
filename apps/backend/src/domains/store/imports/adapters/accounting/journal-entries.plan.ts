@@ -2,8 +2,8 @@ import { Prisma } from '@prisma/client';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../../common/services/data/default-account-mappings.data';
 import { ENTRY_TOTAL_MAX } from '../../../accounting/journal-entries/journal-entries.service';
 import {
-  isPickedInitialStock,
   readAutoEntriesChoice,
+  stockMark,
   writeAutoEntriesChoice,
   type AutoEntriesChoice,
 } from '../../accounting/auto-entries-choice';
@@ -177,6 +177,10 @@ export interface InitialStockGroup {
   amounts: readonly DatedAmount[];
   /** This same import brings them: their value is known when it loads. */
   coming?: boolean;
+  /** Loaded by this same import: the preview could not give their value. */
+  own?: boolean;
+  /** Of another store of the entity, or of its central warehouse (§6.6). */
+  foreign?: boolean;
   /** Loads that cannot be reverted with the date and the period they have (§6.5.1 point 1.2). */
   blocks: readonly { entry_number: string; message: string }[];
 }
@@ -185,8 +189,12 @@ export interface InitialStockInput {
   /** Code that starts every inventory account. */
   prefix: string;
   groups: readonly InitialStockGroup[];
-  /** What the books already have in inventory, by day, initial loads included. */
+  /** What the books had in inventory before this import, by day, initial loads included. */
   books: readonly DatedAmount[];
+  /** What the other sheets of entries of this import leave in inventory, loaded or about to load. */
+  siblings?: readonly DatedAmount[];
+  /** Last entry of those sheets. */
+  siblings_last?: string | null;
   /** Of that, what the opening balances brought: it is part of what the history says. */
   opening: readonly DatedAmount[];
 }
@@ -200,6 +208,10 @@ export interface JournalPlanInput {
   /** Whether this person may create periods / void entries. */
   may_create: boolean;
   may_void: boolean;
+  /** Whether they may void the ones of other stores of the entity (§5.5, §6.6). */
+  may_void_shared: boolean;
+  /** Stores that share these books; `null` = only this one. */
+  shared_stores: number | null;
   /** `puc_seed` = «No cargar las tablas contables». */
   accounting_excluded: boolean;
   /** What accounting still lacks, apart from what this import brings. */
@@ -209,6 +221,10 @@ export interface JournalPlanInput {
   /** Posted automatic entries by period, without the initial stock ones. */
   autos: readonly { period_id: number; name: string; count: number }[];
   stock: InitialStockInput | null;
+  /** Groups the person asked to compare, although the card does not propose them. */
+  picked?: readonly string[];
+  /** Load only: rows the preview left out. They stay out although the reason is gone. */
+  kept_out?: ReadonlySet<number>;
   /** Load only: what the cards said when the person answered them. */
   answered?: { cutoff_date: string | null; periods: readonly number[]; groups: readonly string[] };
 }
@@ -314,6 +330,13 @@ function dayOf(raw: unknown): string | null {
   return isIsoDay(day) ? day : null;
 }
 
+/** «CE-12», «CE 12» and «CE12» already say their type; «10» does not say type 1. */
+function carriesType(number: string, type: string): boolean {
+  if (!number.toLowerCase().startsWith(type.toLowerCase())) return false;
+  const rest = number.slice(type.length);
+  return /^[\s\-_./#:]/.test(rest) || (/\p{L}$/u.test(type) && /^\d/.test(rest));
+}
+
 function parseRow(row: ImportStagingRow): Parsed {
   const data = row.data ?? {};
   let problem: Problem | null = null;
@@ -334,7 +357,7 @@ function parseRow(row: ImportStagingRow): Parsed {
   };
   const type = text(data.voucher_type);
   const number = text(data.voucher);
-  const voucher = number === null ? null : type && !number.toLowerCase().startsWith(type.toLowerCase()) ? `${type}-${number}` : number;
+  const voucher = number === null ? null : type && !carriesType(number, type) ? `${type}-${number}` : number;
   const raw_code = text(data.account_code);
   const code = normalizeChartCode(data.account_code);
   const total = code === null && [raw_code, number, text(data.description)].some((label) => label !== null && TOTAL_LABEL.test(label));
@@ -525,6 +548,8 @@ export interface StockComparison {
 interface StockVerdict {
   days: StockComparison[];
   differs: boolean;
+  /** Everything the sheets of the import and the opening balances say of the inventory. */
+  history: Decimal;
   /** Why the chosen loads cannot be reverted. */
   blocked: string | null;
 }
@@ -544,11 +569,14 @@ function runningTotals(amounts: readonly DatedAmount[], dates: readonly string[]
 export function compareInitialStock(
   groups: readonly InitialStockGroup[],
   entries: readonly Pick<JournalEntryPlan, 'date' | 'inventory'>[],
-  stock: Pick<InitialStockInput, 'books' | 'opening'>,
+  stock: Pick<InitialStockInput, 'books' | 'opening' | 'siblings'>,
 ): StockVerdict {
   const amounts = groups.flatMap((g) => g.amounts);
   const byDay = new Map<string, Decimal>();
-  for (const e of entries) byDay.set(e.date, (byDay.get(e.date) ?? ZERO).plus(e.inventory));
+  // Every sheet of the import together: one alone may bring only part of it.
+  for (const e of [...entries.map((x) => ({ date: x.date, net: x.inventory })), ...(stock.siblings ?? [])]) {
+    byDay.set(e.date, (byDay.get(e.date) ?? ZERO).plus(e.net));
+  }
   const loading = [...byDay].map(([date, net]) => ({ date, net }));
   const chosen = [...new Set([...amounts.map((a) => a.date), ...groups.flatMap((g) => (g.coming ? [g.to] : []))])].sort();
   // And once everything is in: the books may move inventory after the loads.
@@ -572,6 +600,7 @@ export function compareInitialStock(
   const coming = groups.some((g) => g.coming);
   return {
     days: compared,
+    history: [...loading, ...stock.opening].reduce((total, a) => total.plus(a.net), ZERO),
     differs: coming || compared.some((d) => !d.difference.isZero()),
     blocked:
       failing.length > 0
@@ -609,7 +638,7 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
     pending,
     create_periods: [],
     revert_groups: [],
-    notices: tableNotices(entries, excluded),
+    notices: tableNotices(entries, excluded, input.shared_stores),
     ...extra,
   });
 
@@ -644,6 +673,9 @@ export function planJournalEntries(input: JournalPlanInput): JournalPlan {
   }
 
   drop((d) => d.problem);
+  // What the person saw left out is not part of what they compared and accepted.
+  const { kept_out } = input;
+  if (kept_out) drop((d) => (d.lines.some((l) => kept_out.has(l.row_id)) ? { code: 'excluded_by_decision', message: 'quedó por fuera al revisar la importación' } : null));
 
   // 1. Entries without a voucher number: the grouping is confirmed (§6.5).
   const loose = drafts.filter((d) => !d.voucher);
@@ -775,9 +807,15 @@ export function summaryOf(entries: number, excluded: readonly { code: ImportExcl
   return `${load} y descargar los ${thousands(n)} ${unbalanced ? 'descuadrados' : 'que no se cargan'}`;
 }
 
-function tableNotices(entries: readonly JournalEntryPlan[], excluded: JournalPlan['excluded']): ImportTableNotice[] {
+/** «Esta contabilidad es de la organización: afecta a 4 tiendas» (§5.5, §6.6). */
+const sharedText = (stores: number): string => `Esta contabilidad es de la organización: afecta a ${plural(stores, 'tienda', 'tiendas')}`;
+
+function tableNotices(entries: readonly JournalEntryPlan[], excluded: JournalPlan['excluded'], shared_stores: number | null): ImportTableNotice[] {
   if (entries.length + excluded.length === 0) return [];
   return [
+    ...(shared_stores !== null
+      ? [{ key: IMPORT_TARGET_NOTICES.organizationAccounting, params: { stores: thousands(shared_stores), message: sharedText(shared_stores) } }]
+      : []),
     {
       key: IMPORT_TARGET_NOTICES.journalEntries,
       params: {
@@ -814,8 +852,20 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
   const autosAnswers: AutoEntriesChoice['autos'][] = periods.length > 0 ? ['exclude', 'import_anyway'] : [null];
   if (periods.length === 0 && !asksStock(null)) return null;
 
-  const limit = last_date ? endOfNextMonth(last_date) : '';
-  const suggested = (stock?.groups ?? []).filter((g) => g.to <= limit);
+  const last = [last_date, stock?.siblings_last].filter((d): d is string => !!d).sort().at(-1);
+  const limit = last ? endOfNextMonth(last) : '';
+  const known = stock?.groups ?? [];
+  const suggested = known.filter((g) => g.to <= limit);
+  const asked = readAutoEntriesChoice(input.decisions.auto_entries_overlap);
+  // The ones the person picked, to give them their own figures before CARGAR.
+  const picks = asked?.stock?.kind === 'revert' && !sameGroups(asked.stock.groups, suggested) ? asked.stock.groups : (input.picked ?? []);
+  const picked = known.filter((g) => picks.includes(g.key));
+  const offers = [
+    { groups: suggested, label: 'Cargar los asientos completos y revertir la carga inicial' },
+    ...(picked.length > 0 && picked.length === picks.length && !sameGroups(picks, suggested)
+      ? [{ groups: picked, label: 'Cargar los asientos completos y revertir solo las cargas que elegiste' }]
+      : []),
+  ].filter((o) => o.groups.length > 0);
   const compare = (groups: readonly InitialStockGroup[], autos: AutoEntriesChoice['autos']) =>
     compareInitialStock(groups, under(autos), stock as InitialStockInput);
 
@@ -831,17 +881,20 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
       continue;
     }
     const join = (label: string): string => (lead ? `${lead} · ${label.charAt(0).toLowerCase()}${label.slice(1)}` : label);
-    const verdict = suggested.length > 0 ? compare(suggested, autos) : null;
-    const why = !input.may_void && suggested.length > 0 ? 'No tienes permiso para anular asientos: pide a quien lo tenga que revierta la carga inicial' : verdict?.blocked;
-    if (why) notes.add(why);
-    else if (verdict) {
-      const value = writeAutoEntriesChoice({ autos, stock: { kind: 'revert', groups: suggested.map((g) => g.key), differs: verdict.differs } });
+    for (const { groups, label } of offers) {
+      const verdict = compare(groups, autos);
+      const why = deniedText(groups, input) ?? verdict.blocked;
+      if (why) {
+        notes.add(why);
+        continue;
+      }
+      const value = writeAutoEntriesChoice({ autos, stock: { kind: 'revert', groups: groups.map((g) => g.key), differs: verdict.differs, mark: markOf(groups, verdict) } });
       verdicts.set(value, verdict);
-      const count = suggested.reduce((n, g) => n + g.count, 0);
+      const count = groups.reduce((n, g) => n + g.count, 0);
       options.push({
         value,
-        label: join('Cargar los asientos completos y revertir la carga inicial'),
-        description: `${autos ? `${autosNote[autos]} ` : ''}Se ${count === 1 ? 'revierte 1 asiento' : `revierten ${thousands(count)} asientos`} de inventario inicial (${list(suggested.map((g) => g.label), 3)}). ${verdictText(verdict, suggested)}`,
+        label: join(label),
+        description: `${autos ? `${autosNote[autos]} ` : ''}Se ${count === 1 ? 'revierte 1 asiento' : `revierten ${thousands(count)} asientos`} de inventario inicial (${list(groups.map((g) => g.label), 3)}). ${verdictText(verdict, groups)}`,
       });
     }
     options.push({
@@ -851,7 +904,6 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
     });
   }
 
-  const asked = readAutoEntriesChoice(input.decisions.auto_entries_overlap);
   const details_groups = (stock?.groups ?? []).map((g) => ({
     key: g.key,
     label: g.label,
@@ -861,19 +913,21 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
     count: g.count,
     amount: g.coming ? null : g.amounts.reduce((t, a) => t.plus(a.net), ZERO).toFixed(2),
     selected: g.to <= limit,
+    ...(g.foreign ? { other_store: true } : {}),
     blocked: g.blocks.slice(0, 5),
   }));
   const with_stock = autosAnswers.some(asksStock);
-  const { holds, picked } = answerHolds(asked, input, { options, periods, compare, asksStock, groups: with_stock ? details_groups : [] });
+  const { holds, compared } = answerHolds(asked, input, { options, periods, compare, asksStock, groups: with_stock ? details_groups : [] });
   const fallback = readAutoEntriesChoice(options[0]?.value) ?? { autos: null, stock: null };
   const choice = holds && asked ? asked : fallback;
-  const shown = picked ?? verdicts.get(options[0]?.value ?? '') ?? [...verdicts.values()][0];
+  const shown = compared ?? verdicts.get(options[0]?.value ?? '') ?? [...verdicts.values()][0];
 
   const messages: string[] = [];
   if (periods.length > 0) {
     messages.push(`En ${list(periods.map((p) => p.name), 6)} Vendix ya contabilizó ${plural(periods.reduce((n, p) => n + p.count, 0), 'asiento automático', 'asientos automáticos')}`);
   }
   if (with_stock) messages.push('Tu archivo mueve inventario y ya tienes inventario inicial contabilizado: contaría dos veces');
+  if (with_stock && input.shared_stores !== null) messages.push(sharedText(input.shared_stores));
   messages.push(...notes);
   return {
     choice,
@@ -886,6 +940,7 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
       details: {
         periods: periods.map((p) => ({ id: p.period_id, name: p.name, count: p.count })),
         groups: with_stock ? details_groups : [],
+        ...(with_stock && picked.length > 0 ? { picked: picked.map((g) => g.key) } : {}),
         ...(shown ? { comparison: comparisonOf(shown) } : {}),
       },
       subject: JSON.stringify([
@@ -894,6 +949,31 @@ function overlapCard(drafts: readonly Draft[], last_date: string | null, input: 
       ]),
     },
   };
+}
+
+const sameGroups = (keys: readonly string[], groups: readonly InitialStockGroup[]): boolean =>
+  keys.length === groups.length && groups.every((g) => keys.includes(g.key));
+
+/** Why this person may not revert these loads. */
+function deniedText(groups: readonly InitialStockGroup[], input: Pick<JournalPlanInput, 'may_void' | 'may_void_shared'>): string | null {
+  if (!input.may_void) return 'No tienes permiso para anular asientos: pide a quien lo tenga que revierta la carga inicial';
+  if (!input.may_void_shared && groups.some((g) => g.foreign)) {
+    return 'Hay cargas iniciales de otras tiendas y no tienes permiso para anular asientos de la organización: elige solo las de tu tienda o pide a quien lo tenga que las revierta';
+  }
+  return null;
+}
+
+/**
+ * What the person accepts with an answer: the loads of each group and the
+ * difference of each day. Of the loads this import brings only the history is
+ * known beforehand, so it stands for the difference.
+ */
+function markOf(groups: readonly InitialStockGroup[], verdict: StockVerdict): string {
+  const mine = (g: InitialStockGroup): boolean => !!(g.coming || g.own);
+  const loads = groups
+    .map((g) => (mine(g) ? [g.key] : [g.key, g.count, g.amounts.reduce((t, a) => t.plus(a.net), ZERO).toFixed(2)]))
+    .sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  return stockMark([loads, groups.some(mine) ? verdict.history.toFixed(2) : verdict.days.map((d) => [d.date, d.difference.toFixed(2)])]);
 }
 
 function verdictText(verdict: StockVerdict, groups: readonly InitialStockGroup[]): string {
@@ -932,23 +1012,21 @@ function answerHolds(
     compare: (groups: readonly InitialStockGroup[], autos: AutoEntriesChoice['autos']) => StockVerdict;
     asksStock: (autos: AutoEntriesChoice['autos']) => boolean;
   },
-): { holds: boolean; picked?: StockVerdict } {
+): { holds: boolean; compared?: StockVerdict } {
   if (!asked) return { holds: false };
   const { answered } = input;
   const value = writeAutoEntriesChoice(asked);
-  if (!answered && !card.options.some((o) => o.value === value) && !isPickedInitialStock(value, card.options, { groups: card.groups })) {
-    return { holds: false };
-  }
+  if (!answered && !card.options.some((o) => o.value === value)) return { holds: false };
   if (card.periods.length > 0 && !asked.autos) return { holds: false };
   if (answered && !card.periods.every((p) => answered.periods.includes(p.period_id))) return { holds: false };
   if (!card.asksStock(asked.autos)) return { holds: true };
   if (answered && !card.groups.every((g) => answered.groups.includes(g.key))) return { holds: false };
   if (!asked.stock) return { holds: false };
   if (asked.stock.kind === 'keep') return { holds: true };
-  const wanted = new Set(asked.stock.groups);
-  const groups = (input.stock?.groups ?? []).filter((g) => wanted.has(g.key));
-  // Every one of them is already reverted: the load goes on where it was cut.
+  const { groups: keys, mark } = asked.stock;
+  const groups = (input.stock?.groups ?? []).filter((g) => keys.includes(g.key));
+  // None of them counts any more: there is nothing left to revert.
   if (groups.length === 0) return { holds: !!answered };
   const verdict = card.compare(groups, asked.autos);
-  return { holds: input.may_void && verdict.blocked === null && (asked.stock.differs || !verdict.differs), picked: verdict };
+  return { holds: deniedText(groups, input) === null && verdict.blocked === null && mark === markOf(groups, verdict), compared: verdict };
 }

@@ -48,6 +48,8 @@ export interface TableInfo {
   document_header: unknown;
   /** Another table of the run, before this one, brings an opening balance. */
   repeated: boolean;
+  /** Other included tables of the run for the same target. */
+  siblings: { id: string; status: string }[];
   /** Included chart tables of the run. */
   chart_tables: string[];
   puc_seed: string | null;
@@ -99,9 +101,9 @@ export class AccountingTableReader {
     );
     if (!me) throw new Error(`import table ${table_id} is not of store ${tenant.store_id}`);
     const run_id = Number(me.run_id);
-    const others = await query<{ id: string; target_key: string }>(
+    const others = await query<{ id: string; target_key: string; status: string }>(
       db,
-      importScopedSql`SELECT t."id"::text AS id, t."target_key" FROM "import_tables" t
+      importScopedSql`SELECT t."id"::text AS id, t."target_key", t."status" FROM "import_tables" t
         WHERE t."run_id" = ${run_id} AND ${tenantSql(store, 't')} AND t."id" <> ${BigInt(table_id)}
           AND t."target_key" IS NOT NULL AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES]}::text[])
           AND (t."decided_by" -> 'replaced_by') IS NULL
@@ -118,6 +120,7 @@ export class AccountingTableReader {
       run_id,
       document_header: me.document_header,
       repeated: others.some((t) => t.target_key === this.key && BigInt(t.id) < BigInt(table_id)),
+      siblings: others.filter((t) => t.target_key === this.key).map(({ id, status }) => ({ id, status })),
       chart_tables,
       puc_seed: seed ? chosenValue(seed.chosen) : null,
       targets: new Set(others.map((t) => t.target_key)),
@@ -142,6 +145,27 @@ export class AccountingTableReader {
       status: r.status as ImportStagingRow['status'],
       issues: [],
     }));
+  }
+
+  /** Rows of a table that the preview left out. */
+  async leftOutRows(db: Db, store_id: number, table_id: string): Promise<Set<number>> {
+    const found = await query<{ id: bigint }>(
+      db,
+      importScopedSql`SELECT s."id" FROM "import_staging_rows" s
+        WHERE s."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 's')} AND s."excluded" = false AND s."action" = 'skip'`,
+    );
+    return new Set(found.map((r) => Number(r.id)));
+  }
+
+  /** Answers of a table, as the staging keeps them. */
+  async answersOf(db: Db, store_id: number, run_id: number, table_id: string): Promise<Partial<Record<string, string>>> {
+    const found = await query<{ kind: string; chosen: unknown }>(
+      db,
+      importScopedSql`SELECT d."kind", d."chosen" FROM "import_decisions" d
+        WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 'd')} AND d."status" = 'resolved'
+        ORDER BY d."id"`,
+    );
+    return Object.fromEntries(found.flatMap(({ kind, chosen }) => { const value = chosenValue(chosen); return value === null ? [] : [[kind, value]]; }));
   }
 
   async planAccounts(db: Db, organization_id: number, entity_id: number | null): Promise<Map<string, PlanAccount>> {

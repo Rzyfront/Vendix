@@ -69,7 +69,6 @@ import {
 import {
   CHART_DECISION_VALUES,
   ChartOfAccountsImportTarget,
-  chosenValue,
 } from './chart-of-accounts.import-target';
 import {
   OPENING_BALANCES_IMPORT_FIELDS,
@@ -359,14 +358,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         ORDER BY t."id" LIMIT 1`,
     );
     if (!table) return null;
-    const answers = await query<{ kind: string; chosen: unknown }>(
-      db,
-      importScopedSql`SELECT d."kind", d."chosen" FROM "import_decisions" d
-        WHERE d."run_id" = ${run_id} AND d."table_id" = ${BigInt(table.id)} AND ${tenantSql(store, 'd')} AND d."status" = 'resolved'
-        ORDER BY d."id"`,
-    );
-    const decisions: Decisions = {};
-    for (const { kind, chosen } of answers) decisions[kind] = chosenValue(chosen) ?? undefined;
+    const decisions: Decisions = await this.reader.answersOf(db, tenant.store_id, run_id, table.id);
     const rows = await this.reader.tableRows(db, tenant.store_id, table.id);
     const { plan, cutoff } = await this.evaluate(db, tenant, entity_id, table.id, rows, decisions, await this.reader.personOf(tenant.store_id), false);
     return plan.lines.length > 0 && plan.table_errors.length === 0 ? { date: cutoff.date, lines: plan.lines } : null;

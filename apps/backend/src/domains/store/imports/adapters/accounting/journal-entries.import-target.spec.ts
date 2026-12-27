@@ -1,6 +1,9 @@
 import { Prisma } from '@prisma/client';
-import type { ImportStagingRow } from '../../contracts/imports-contract';
-import { readAutoEntriesChoice, writeAutoEntriesChoice, isPickedInitialStock, isTypedAutoEntriesChoice } from '../../accounting/auto-entries-choice';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { IMPORT_TARGET_KEYS, type ImportStagingRow } from '../../contracts/imports-contract';
+import { DecideDto } from '../../dto/import-staging.dto';
+import { AUTO_ENTRIES_CHOICE_MAX, readAutoEntriesChoice, writeAutoEntriesChoice, isPickedInitialStock, isTypedAutoEntriesChoice } from '../../accounting/auto-entries-choice';
 import {
   JOURNAL_MAX_LINES,
   compareInitialStock,
@@ -51,6 +54,8 @@ const plan = (data: Data[], extra: Partial<JournalPlanInput> = {}): JournalPlan 
     calendar: { periods: OPEN, locked_years: new Set(), declarations: [] } as JournalPlanInput['calendar'],
     may_create: true,
     may_void: true,
+    may_void_shared: true,
+    shared_stores: null,
     accounting_excluded: false,
     not_ready: [],
     opening_cutoff: null,
@@ -97,6 +102,12 @@ describe('u3-11 · asientos históricos, reglas de §6.5', () => {
         { ...line('123', '110505', null, 50), voucher_type: 'CE' },
       ]).entries;
       expect(entry).toMatchObject({ reference: 'CE-123', description: 'Origen: CE-123 · Papelería', date: '2026-10-15', period_id: 10 });
+    });
+
+    it('el tipo numérico no se confunde con el comienzo del número', () => {
+      const typed = (type: string, number: string, amount: number): Data[] => pair(number, amount).map((d) => ({ ...d, voucher_type: type }));
+      const p = plan([...typed('1', '100', 10), ...typed('10', '100', 20), ...typed('CE', 'CE-7', 30), ...typed('CE', 'CE8', 40)]);
+      expect(p.entries.map((e) => [e.reference, e.debits.toNumber()])).toEqual([['1-100', 10], ['10-100', 20], ['CE-7', 30], ['CE8', 40]]);
     });
 
     it('un comprobante con varias fechas es un asiento por fecha si cada una cuadra; si no, no carga', () => {
@@ -235,14 +246,19 @@ describe('u3-11 · doble conteo con el inventario inicial (§6.5.1)', () => {
   });
   const PURCHASE = pair('FC-1', 1_000, '05/10/2026', ['143505', '220505']);
   const REVERT = 'revert=r1s1';
+  /** The answer without the print of its figures. */
+  const bare = (value: string): string => value.replace(/~[0-9a-f]{12}/, '');
+  const values = (p: JournalPlan): string[] => card(p, 'auto_entries_overlap').options.map((o) => o.value);
+  const bareValues = (p: JournalPlan): string[] => values(p).map(bare);
+  const answered = (groups: string[]) => ({ cutoff_date: null, periods: [], groups });
 
   it('compra histórica + carga inicial iguales: revertir la carga deja el inventario contado una vez', () => {
     const p = plan(PURCHASE, { stock: stockOf([group('r1s1', 1_000)]) });
     const asked = card(p, 'auto_entries_overlap');
-    expect(asked.options.map((o) => o.value)).toEqual([REVERT, 'keep']);
+    expect(asked.options.map((o) => bare(o.value))).toEqual([REVERT, 'keep']);
     expect(asked.details!.comparison).toEqual([{ date: '2026-10-20', historical: '1000.00', loads: '1000.00', difference: '0.00', before: '1000.00', after: '1000.00' }]);
     expect(asked.options[0].description).toContain('coinciden');
-    const done = plan(PURCHASE, { stock: stockOf([group('r1s1', 1_000)]), decisions: { auto_entries_overlap: REVERT } });
+    const done = plan(PURCHASE, { stock: stockOf([group('r1s1', 1_000)]), decisions: { auto_entries_overlap: asked.options[0].value } });
     expect(done).toMatchObject({ pending: null, revert_groups: ['r1s1'] });
     // Never a line taken out nor a balancing one.
     expect(done.entries[0].lines).toHaveLength(2);
@@ -256,12 +272,60 @@ describe('u3-11 · doble conteo con el inventario inicial (§6.5.1)', () => {
   it('saldos distintos: la diferencia se ve, hay que escribir CARGAR y no aparece una línea de cuadre', () => {
     const stock = stockOf([group('r1s1', 800)]);
     const asked = card(plan(PURCHASE, { stock }), 'auto_entries_overlap');
-    expect(asked.options[0]).toMatchObject({ value: `${REVERT}!`, description: expect.stringContaining('diferencia 200, la ajusta tu contador') });
+    expect(bare(asked.options[0].value)).toBe(`${REVERT}!`);
+    expect(asked.options[0].description).toContain('diferencia 200, la ajusta tu contador');
     expect(isTypedAutoEntriesChoice(asked.options[0].value)).toBe(true);
-    const done = plan(PURCHASE, { stock, decisions: { auto_entries_overlap: `${REVERT}!` } });
+    const done = plan(PURCHASE, { stock, decisions: { auto_entries_overlap: asked.options[0].value } });
     expect(done.entries[0].lines.map((l) => l.account_code)).toEqual(['143505', '220505']);
-    // Without the mark of the difference, the answer no longer holds.
+    // Without the figures it accepted, the answer does not hold.
     expect(plan(PURCHASE, { stock, decisions: { auto_entries_overlap: REVERT } }).pending?.kind).toBe('auto_entries_overlap');
+  });
+
+  it('CARGAR vale por las cifras que se vieron: otra diferencia, u otra carga en el mismo grupo, vuelve a preguntar', () => {
+    const load = (stock: InitialStockInput, value: string) => plan(PURCHASE, { stock, decisions: { auto_entries_overlap: value }, answered: answered(['r1s1']) });
+    const seen = stockOf([group('r1s1', 800)]);
+    const [value] = values(plan(PURCHASE, { stock: seen }));
+    expect(load(seen, value)).toMatchObject({ pending: null, revert_groups: ['r1s1'] });
+    expect(load(stockOf([group('r1s1', 700)]), value).pending?.kind).toBe('auto_entries_overlap');
+    // Same total with one more load.
+    expect(load(stockOf([group('r1s1', 800, { count: 2 })]), value).pending?.kind).toBe('auto_entries_overlap');
+    // And in the preview, the card offers the answer with the new figures instead.
+    const again = plan(PURCHASE, { stock: stockOf([group('r1s1', 700)]), decisions: { auto_entries_overlap: value } });
+    expect(again.pending?.kind).toBe('auto_entries_overlap');
+    expect(values(again)).not.toContain(value);
+  });
+
+  it('el histórico en dos hojas se compara completo: 700 + 300 contra una carga de 1.000 coinciden', () => {
+    const half = pair('FC-1', 700, '05/10/2026', ['143505', '220505']);
+    const alone = card(plan(half, { stock: stockOf([group('r1s1', 1_000)]) }), 'auto_entries_overlap');
+    expect(bare(alone.options[0].value)).toBe(`${REVERT}!`);
+    const siblings = [{ date: '2026-10-06', net: D(300) }];
+    const both = card(plan(half, { stock: stockOf([group('r1s1', 1_000)], { siblings, siblings_last: '2026-10-06' }) }), 'auto_entries_overlap');
+    expect(bare(both.options[0].value)).toBe(REVERT);
+    expect(both.details!.comparison).toEqual([{ date: '2026-10-20', historical: '1000.00', loads: '1000.00', difference: '0.00', before: '1000.00', after: '1000.00' }]);
+  });
+
+  it('una hoja que solo saca inventario no queda bloqueada si otra trae las compras', () => {
+    const sale = pair('FV-1', 300, '06/10/2026', ['510506', '143505']);
+    const siblings = [{ date: '2026-10-05', net: D(1_300) }];
+    expect(bareValues(plan(sale, { stock: stockOf([group('r1s1', 1_000)], { siblings }) }))).toEqual([REVERT, 'keep']);
+    expect(bareValues(plan(sale, { stock: stockOf([group('r1s1', 1_000)]) }))).toEqual(['keep']);
+  });
+
+  it('las cargas de otra tienda piden el permiso de la organización, y se puede elegir solo la propia', () => {
+    const stock = stockOf([group('r1s1', 600), group('r2s2', 400, { foreign: true })]);
+    const free = plan(PURCHASE, { stock, shared_stores: 2 });
+    expect(bareValues(free)).toEqual(['revert=r1s1+r2s2', 'keep']);
+    expect(card(free, 'auto_entries_overlap').message).toContain('Esta contabilidad es de la organización: afecta a 2 tiendas');
+    expect(free.notices[0]).toMatchObject({ key: 'imports.notice.organization_accounting', params: { stores: '2' } });
+    const denied = plan(PURCHASE, { stock, shared_stores: 2, may_void_shared: false });
+    expect(bareValues(denied)).toEqual(['keep']);
+    expect(card(denied, 'auto_entries_overlap').message).toContain('no tienes permiso para anular asientos de la organización');
+    const own = plan(PURCHASE, { stock, shared_stores: 2, may_void_shared: false, picked: ['r1s1'] });
+    expect(bareValues(own)).toEqual([`${REVERT}!`, 'keep']);
+    // At load, an answer that reached them without the permission does not hold.
+    const forced = plan(PURCHASE, { stock, may_void_shared: false, decisions: { auto_entries_overlap: values(free)[0] }, answered: answered(['r1s1', 'r2s2']) });
+    expect(forced.pending?.kind).toBe('auto_entries_overlap');
   });
 
   it('saldo contrario: revertir queda bloqueado y dice por qué', () => {
@@ -276,16 +340,22 @@ describe('u3-11 · doble conteo con el inventario inicial (§6.5.1)', () => {
     const asked = card(plan(PURCHASE, { stock: stockOf([group('r1s1', 500), blocked]) }), 'auto_entries_overlap');
     expect(asked.options.map((o) => o.value)).toEqual(['keep']);
     expect(asked.message).toContain('AE-2026-000007 (el periodo Agosto 2026 está cerrado)');
-    // Choosing only the one that fits is still possible through the answer.
-    const picked = plan(PURCHASE, { stock: stockOf([group('r1s1', 500), blocked]), decisions: { auto_entries_overlap: `${REVERT}!` } });
-    expect(picked).toMatchObject({ pending: null, revert_groups: ['r1s1'] });
+    // Picking only the one that fits brings the card back with its figures; accepting them is the answer.
+    const stock = stockOf([group('r1s1', 500), blocked]);
+    const picked = plan(PURCHASE, { stock, decisions: { auto_entries_overlap: REVERT } });
+    expect(picked.pending?.kind).toBe('auto_entries_overlap');
+    expect(bareValues(picked)).toEqual([`${REVERT}!`, 'keep']);
+    expect(card(picked, 'auto_entries_overlap')).toMatchObject({ details: { picked: ['r1s1'] }, options: [{ description: expect.stringContaining('diferencia 500') }, {}] });
+    // Reopened without an answer, the card still remembers the pick.
+    expect(values(plan(PURCHASE, { stock, picked: ['r1s1'] }))).toEqual(values(picked));
+    expect(plan(PURCHASE, { stock, picked: ['r1s1'], decisions: { auto_entries_overlap: values(picked)[0] } })).toMatchObject({ pending: null, revert_groups: ['r1s1'] });
   });
 
   it('vienen marcadas las cargas hasta el fin del mes siguiente al último asiento; las demás no', () => {
     expect([endOfNextMonth('2026-10-05'), endOfNextMonth('2026-12-31'), endOfNextMonth('2027-01-31')]).toEqual(['2026-11-30', '2027-01-31', '2027-02-28']);
     const late = group('r2s1', 90, { from: '2026-12-01', to: '2026-12-01', amounts: [{ date: '2026-12-01', net: D(90) }] });
     const asked = card(plan(PURCHASE, { stock: stockOf([group('r1s1', 1_000), late]) }), 'auto_entries_overlap');
-    expect(asked.options[0].value).toBe(REVERT);
+    expect(bare(asked.options[0].value)).toBe(REVERT);
     expect((asked.details!.groups as { key: string; selected: boolean }[]).map((g) => [g.key, g.selected])).toEqual([['r1s1', true], ['r2s1', false]]);
   });
 
@@ -298,19 +368,35 @@ describe('u3-11 · doble conteo con el inventario inicial (§6.5.1)', () => {
   it('con asientos automáticos en el mismo mes, la tarjeta pregunta las dos cosas a la vez', () => {
     const file = [...PURCHASE, ...pair('SEP', 100, '05/09/2026', ['143505', '220505'])];
     const asked = card(plan(file, { stock: stockOf([group('r1s1', 1_100)]), autos: [{ period_id: 10, name: 'Octubre 2026', count: 3 }] }), 'auto_entries_overlap');
-    expect(asked.options.map((o) => o.value)).toEqual([`exclude;${REVERT}!`, 'exclude;keep', `import_anyway;${REVERT}`, 'import_anyway;keep']);
+    expect(asked.options.map((o) => bare(o.value))).toEqual([`exclude;${REVERT}!`, 'exclude;keep', `import_anyway;${REVERT}`, 'import_anyway;keep']);
   });
 
   it('carga inicial de esta misma importación: su valor se compara al cargar y siempre se confirma', () => {
     const coming = group('r1s1', 0, { coming: true, amounts: [] });
     const asked = card(plan(PURCHASE, { stock: stockOf([coming]) }), 'auto_entries_overlap');
-    expect(asked.options[0]).toMatchObject({ value: `${REVERT}!`, description: expect.stringContaining('se compara al cargar') });
+    expect(bare(asked.options[0].value)).toBe(`${REVERT}!`);
+    expect(asked.options[0].description).toContain('se compara al cargar');
+    // Once loaded, the answer still holds: the history it accepted is the same.
+    const load = (file: Data[]) => plan(file, { stock: stockOf([group('r1s1', 1_000, { own: true })]), decisions: { auto_entries_overlap: asked.options[0].value }, answered: answered(['r1s1']) });
+    expect(load(PURCHASE)).toMatchObject({ pending: null, revert_groups: ['r1s1'] });
+    expect(load(pair('FC-1', 1_100, '05/10/2026', ['143505', '220505'])).pending?.kind).toBe('auto_entries_overlap');
   });
 
   it('un grupo que la tarjeta no mostró vuelve a frenar la carga', () => {
-    const load = (groups: string[]) => plan(PURCHASE, { stock: stockOf([group('r1s1', 1_000), group('r2s1', 0)]), decisions: { auto_entries_overlap: REVERT }, answered: { cutoff_date: null, periods: [], groups } });
+    const stock = stockOf([group('r1s1', 1_000), group('r2s1', 0)]);
+    const value = values(plan(PURCHASE, { stock, picked: ['r1s1'] })).find((v) => bare(v) === REVERT)!;
+    const load = (groups: string[]) => plan(PURCHASE, { stock, decisions: { auto_entries_overlap: value }, answered: answered(groups) });
     expect(load(['r1s1']).pending?.kind).toBe('auto_entries_overlap');
     expect(load(['r1s1', 'r2s1'])).toMatchObject({ pending: null, revert_groups: ['r1s1'] });
+  });
+
+  it('al cargar, lo que la vista previa dejó por fuera sigue por fuera y no cambia la comparación', () => {
+    const file = [...PURCHASE, ...pair('FC-2', 500, '06/10/2026', ['143505', '220505'])];
+    const stock = stockOf([group('r1s1', 1_000)]);
+    const [value] = values(plan(PURCHASE, { stock }));
+    const load = (kept_out?: Set<number>) => plan(file, { stock, decisions: { auto_entries_overlap: value }, answered: answered(['r1s1']), kept_out });
+    expect(load(new Set([3, 4]))).toMatchObject({ pending: null, entries: [{ reference: 'FC-1' }], excluded: [{ reference: 'FC-2', code: 'excluded_by_decision' }] });
+    expect(load().pending?.kind).toBe('auto_entries_overlap');
   });
 
   it('el saldo inicial del Importador es parte de lo que dice el histórico', () => {
@@ -325,23 +411,34 @@ describe('u3-11 · doble conteo con el inventario inicial (§6.5.1)', () => {
 
 describe('u3-11 · respuesta de la tarjeta y tamaño', () => {
   it('se lee y se escribe igual; lo que no entiende no vale', () => {
-    for (const value of ['exclude', 'import_anyway', 'keep', 'revert=d20261020s4+r1s1', 'exclude;revert=r1s1!', 'import_anyway;keep']) {
+    for (const value of ['exclude', 'import_anyway', 'keep', 'revert=d20261020s4+r1s1', 'exclude;revert=r1s1!', 'revert=r1s1!~0123456789ab', 'exclude;revert=r1s1~0123456789ab', 'import_anyway;keep']) {
       expect(writeAutoEntriesChoice(readAutoEntriesChoice(value)!)).toBe(value);
     }
-    for (const value of ['', 'revert=', 'revert=x', 'revert=r1s1+r1s1', 'keep;exclude', 'exclude;exclude', 'otra', null]) expect(readAutoEntriesChoice(value)).toBeNull();
+    for (const value of ['', 'revert=', 'revert=x', 'revert=r1s1+r1s1', 'keep;exclude', 'exclude;exclude', 'revert=r1s1~corta', 'otra', null]) expect(readAutoEntriesChoice(value)).toBeNull();
   });
 
-  it('pide CARGAR lo que cuenta dos veces o deja diferencia', () => {
-    expect(['exclude', 'revert=r1s1', 'import_anyway', 'keep', 'revert=r1s1!', 'exclude;keep'].map(isTypedAutoEntriesChoice)).toEqual([false, false, true, true, true, true]);
+  it('pide CARGAR lo que cuenta dos veces o deja diferencia; elegir otros grupos solo pide sus cifras', () => {
+    const mark = '~0123456789ab';
+    expect(['exclude', `revert=r1s1${mark}`, 'import_anyway', 'keep', `revert=r1s1!${mark}`, 'exclude;keep', 'revert=r1s1'].map(isTypedAutoEntriesChoice)).toEqual([false, false, true, true, true, true, false]);
   });
 
-  it('otros grupos valen solo si la tarjeta los muestra, con confirmación', () => {
-    const options = [{ value: 'revert=r1s1+r2s1' }, { value: 'keep' }];
+  it('se pueden elegir otros grupos solo si la tarjeta los muestra', () => {
+    const options = [{ value: 'revert=r1s1+r2s1~0123456789ab' }, { value: 'keep' }];
     const details = { groups: [{ key: 'r1s1' }, { key: 'r2s1' }] };
-    expect(isPickedInitialStock('revert=r2s1!', options, details)).toBe(true);
-    expect(isPickedInitialStock('revert=r2s1', options, details)).toBe(false);
-    expect(isPickedInitialStock('revert=r9s1!', options, details)).toBe(false);
-    expect(isPickedInitialStock('exclude;revert=r2s1!', options, details)).toBe(false);
+    expect(['revert=r2s1', 'revert=r9s1', 'exclude;revert=r2s1', 'revert=r2s1!~0123456789ab'].map((v) => isPickedInitialStock(v, options, details))).toEqual([true, false, false, false]);
+  });
+
+  it('una respuesta con meses de cargas a mano cabe en la decisión', async () => {
+    const groups = Array.from({ length: 800 }, (_, i) => `d${20_240_101 + i}s${1_000 + (i % 4)}`);
+    const value = writeAutoEntriesChoice({ autos: 'exclude', stock: { kind: 'revert', groups, differs: true, mark: '0123456789ab' } });
+    expect(value.length).toBeGreaterThan(2_000);
+    expect(await validate(plainToInstance(DecideDto, { revision: 1, value }))).toEqual([]);
+    expect(await validate(plainToInstance(DecideDto, { revision: 1, value: 'x'.repeat(AUTO_ENTRIES_CHOICE_MAX + 1) }))).toHaveLength(1);
+  });
+
+  it('productos e inventario cargan antes que los asientos: al compararlos, su valor ya está en los libros', () => {
+    const at = (key: (typeof IMPORT_TARGET_KEYS)[number]) => IMPORT_TARGET_KEYS.indexOf(key);
+    expect(Math.max(at('products'), at('inventory_adjustments'))).toBeLessThan(at('journal_entries'));
   });
 
   it('el botón dice cuántos carga y cuántos descarga', () => {

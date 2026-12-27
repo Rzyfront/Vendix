@@ -65,6 +65,7 @@ import { OpeningBalancesImportTargetsRegistrar } from './opening-balances.import
 
 const JOB = 'import-apply-u311-l1';
 const VOID = 'store:accounting:journal_entries:void';
+const VOID_SHARED = 'organization:accounting:journal_entries:void';
 const PERMISSIONS = [
   'store:imports:revert',
   'store:accounting:chart_of_accounts:create',
@@ -158,9 +159,11 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       fn,
     );
 
-  async function createStore({ puc = true }: { puc?: boolean } = {}): Promise<SpecStore> {
+  /** `shared`: the books are of the organization. `sister`: another store of its organization. */
+  async function createStore({ puc = true, shared = false, sister }: { puc?: boolean; shared?: boolean; sister?: SpecStore } = {}): Promise<SpecStore> {
     const slug = `u311-${tag}-${++sequence}`;
-    const { id: organization_id } = await db().organizations.create({ data: { name: slug, slug, email: `${slug}@harness.test` } });
+    const organization_id = sister?.organization_id
+      ?? (await db().organizations.create({ data: { name: slug, slug, email: `${slug}@harness.test`, ...(shared ? { fiscal_scope: 'ORGANIZATION', tax_id: `8${Date.now() % 100_000_000}${sequence}` } : {}) } })).id;
     const store = await db().stores.create({ data: { organization_id, name: slug, slug: `s-${slug}`, tax_id: `9${Date.now() % 100_000_000}${sequence}` } });
     const user = await db().users.create({
       data: { organization_id, username: slug, email: `u-${slug}@harness.test`, first_name: 'Contador', last_name: 'A', password: 'not-a-real-hash' },
@@ -171,8 +174,8 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     return out;
   }
   /** A store with its chart and October to December open. */
-  async function readyStore(): Promise<SpecStore> {
-    const store = await createStore();
+  async function readyStore(options: { shared?: boolean } = {}): Promise<SpecStore> {
+    const store = await createStore(options);
     await period(store, 'Octubre 2026', '2026-10-01', '2026-10-31');
     await period(store, 'Noviembre 2026', '2026-11-01', '2026-11-30');
     return store;
@@ -223,25 +226,32 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
         chosen: { value }, chosen_by: 'user', status: 'resolved', ...(details ? { suggested: { value: null, column: null, details } } : {}),
       },
     });
-  const tableOf = (job: { run_id: number }) => db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'journal_entries' }, orderBy: { id: 'desc' } });
+  /** Sheets of entries of the import, in the order of the file. */
+  const tablesOf = (job: { run_id: number }): Promise<any[]> => db().import_tables.findMany({ where: { run_id: job.run_id, target_key: 'journal_entries' }, orderBy: { id: 'asc' } });
+  const tableOf = async (job: { run_id: number }, n = 0) => (await tablesOf(job))[n];
 
-  async function preview(store: SpecStore, job: ImportApplyJobData, decisions: Record<string, string> = {}, extra?: Partial<RequestContext>) {
-    const table = await tableOf(job);
+  async function preview(store: SpecStore, job: ImportApplyJobData, decisions: Record<string, string> = {}, extra?: Partial<RequestContext>, n = 0) {
+    const table = await tableOf(job, n);
     const scope = { table_id: String(table.id), decisions, pass: new Map<string, unknown>() } as any;
     const cards = await inStore(store, () => target().decisionCards(scope), extra);
     return { table, cards, scope, plan: scope.pass.get('journal_entries') as JournalPlan };
   }
 
   /** Answers the cards and leaves the staging as the validation does. */
-  async function respond(store: SpecStore, job: ImportApplyJobData, choices: Record<string, Choice> = {}): Promise<string[]> {
+  async function respond(store: SpecStore, job: ImportApplyJobData, choices: Record<string, Choice> = {}, extra?: Partial<RequestContext>): Promise<string[]> {
+    const open: string[] = [];
+    for (const n of (await tablesOf(job)).keys()) open.push(...(await respondSheet(store, job, choices, n, extra)));
+    return open;
+  }
+  async function respondSheet(store: SpecStore, job: ImportApplyJobData, choices: Record<string, Choice>, n: number, extra?: Partial<RequestContext>): Promise<string[]> {
     const decisions: Record<string, string> = {};
     for (let pass = 0; pass < 6; pass += 1) {
-      const { table, plan, scope } = await preview(store, job, decisions);
+      const { table, plan, scope } = await preview(store, job, decisions, extra, n);
       const card = plan.pending;
       const choice = card && choices[card.kind];
       if (!card || !choice) {
         const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
-        for (const row of await inStore(store, () => target().validateRows(rows, scope))) {
+        for (const row of await inStore(store, () => target().validateRows(rows, scope), extra)) {
           if (row.action === 'create') continue;
           await db().import_staging_rows.update({ where: { id: BigInt(row.row_id) }, data: { action: row.action, status: row.status, errors: row.issues } });
         }
@@ -263,9 +273,9 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
       signals.arm(Infinity, 'shutdown');
     }
   };
-  async function load(store: SpecStore, sheets: Sheet[], choices: Record<string, Choice> = {}): Promise<ImportApplyJobData> {
+  async function load(store: SpecStore, sheets: Sheet[], choices: Record<string, Choice> = {}, extra?: Partial<RequestContext>): Promise<ImportApplyJobData> {
     const job = await createRun(store, sheets);
-    expect(await respond(store, job, choices)).toEqual([]);
+    expect(await respond(store, job, choices, extra)).toEqual([]);
     await execute(store, job);
     expect(await errorsOf(job)).toEqual([]);
     expect(await statusOf(job)).toBe('completed');
@@ -621,7 +631,7 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     await undo(store, job, request);
     expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([300, ['posted']]);
     // In the transaction of the last entry: the step at the end of the undo has nothing to do.
-    const settle = jest.spyOn(target(), 'settle').mockResolvedValue({ waiting: 0 });
+    const settle = jest.spyOn(target(), 'settle').mockResolvedValue({ restored: 0, waiting: 0 });
     await undo(store, job, { scope: 'items', item_ids: [Number(two.id)] });
     expect(settle).toHaveBeenCalled();
     expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([1_000, ['voided', 'posted']]);
@@ -641,7 +651,9 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     await stock(store, [800], { imported: false });
     const job = await createRun(store, [sheet(purchase('FC-1', 1_000))]);
     const [card] = (await preview(store, job)).cards;
-    expect(card.options[0]).toMatchObject({ value: `revert=d20261020s${store.store_id}!`, description: expect.stringContaining('diferencia 200') });
+    expect(card.options[0]).toMatchObject({
+      value: expect.stringMatching(new RegExp(`^revert=d20261020s${store.store_id}!~[0-9a-f]{12}$`)), description: expect.stringContaining('diferencia 200'),
+    });
     expect(await respond(store, job, REVERT)).toEqual([]);
     await execute(store, job);
     expect(await inventory(store)).toBe(1_000);
@@ -723,6 +735,184 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     expect(await historical(store)).toEqual([]);
     // The reconciler of another spec would find it in the same database.
     await db().import_run_effects.updateMany({ where: { run_id: job.run_id, ref_status: 'emit_pending' }, data: { ref_status: 'posted' } });
+  });
+
+  it('inventario de la misma importación: si contabilidad lo dejó por fuera no espera; si su asiento falló, lo dice', async () => {
+    const store = await readyStore();
+    await stock(store, [1_000]);
+    const failure = (source_id: number, error_message: string, event_payload: object) =>
+      db().accounting_entry_failures.create({
+        data: { organization_id: store.organization_id, store_id: store.store_id, handler_key: 'inventory.adjusted', source_type: 'inventory.adjusted', source_id, error_message, event_payload },
+      });
+    const run = async (error_message: string, event_payload: object) => {
+      const job = await createRun(store, [sheet(purchase('FC-1', 1_000))]);
+      expect(await respond(store, job, REVERT)).toEqual([]);
+      const { adjustments } = await stock(store, [70], { imported: false, posted: false });
+      await stockRun(store, adjustments, 'pending', job.run_id);
+      await failure(adjustments[0], error_message, event_payload);
+      await execute(store, job);
+      return errorsOf(job);
+    };
+    expect((await run('Falta la cuenta', {}))[0]).toMatchObject({ code: 'IMPORT_TABLE_INITIAL_STOCK_PENDING', message: expect.stringContaining('resuélvelo en Contabilidad') });
+    expect(await historical(store)).toEqual([]);
+    expect(await run('SKIPPED_FLOW_OFF', { skip_cause: 'flow_disabled' })).toEqual([]);
+    expect(await historical(store)).toHaveLength(1);
+  });
+
+  it('inventario y asientos en la misma importación: la respuesta de la vista previa vale cuando la carga inicial ya está en los libros', async () => {
+    const store = await readyStore();
+    const job = await createRun(store, [{ target: 'inventory_adjustments', rows: [{ sku: 'A' }] }, sheet(purchase('FC-1', 1_000))]);
+    const [card] = (await preview(store, job)).cards;
+    expect(card.options[0].description).toContain('se compara al cargar');
+    expect(await respond(store, job, REVERT)).toEqual([]);
+    // What the module of the stock leaves when its table loads, before this one.
+    await db().import_tables.updateMany({ where: { run_id: job.run_id, target_key: 'inventory_adjustments' }, data: { status: 'applied' } });
+    const loads = await stock(store, [600, 400], { imported: false });
+    await stockRun(store, loads.adjustments, 'posted', job.run_id);
+    await execute(store, job);
+    expect(await errorsOf(job)).toEqual([]);
+    expect([await inventory(store), await Promise.all(loads.entries.map(chainOf))]).toEqual([1_000, [['posted'], ['posted']]]);
+  });
+
+  it('dos hojas: se comparan juntas, la carga inicial sale una vez y vuelve con el último asiento de las dos', async () => {
+    const store = await readyStore();
+    const loads = await stock(store, [600, 400]);
+    const file = [sheet(purchase('FC-1', 700)), sheet([...purchase('FC-2', 300), ...pair('CE-1', 10)])];
+    const [card] = (await preview(store, await createRun(store, file))).cards;
+    expect(card.options[0].value).not.toContain('!');
+    expect(card.options[0].description).toContain('coinciden');
+    const job = await load(store, file, REVERT);
+    expect([await inventory(store), await chainsOf(loads.entries)]).toEqual([1_000, { originals: 2, reversed: 2, different: 2, restored: 0 }]);
+    const [one, two] = await itemsOf(job);
+    expect(one.table_id).not.toEqual(two.table_id);
+
+    const notice = async (request: ImportRevertRequest) => JSON.stringify((await inStore(store, () => reverts.preview(job.public_id, request), { is_super_admin: true })).preview.notices);
+    const request: ImportRevertRequest = { scope: 'items', item_ids: [Number(one.id)] };
+    expect(await notice(request)).toContain('queda 1 asiento que lo incluye');
+    await undo(store, job, request);
+    // The other sheet still says that inventory: the loads stay out, and so they do after the reconciler.
+    expect(await inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }))).toEqual({ restored: 0, waiting: 0 });
+    expect([await inventory(store), await chainsOf(loads.entries)]).toEqual([300, { originals: 2, reversed: 2, different: 2, restored: 0 }]);
+    expect(await notice({ scope: 'all' })).toContain('vuelve a contar');
+    await undo(store, job);
+    expect(await statusOf(job)).toBe('reverted');
+    expect([await inventory(store), await chainsOf(loads.entries)]).toEqual([1_000, { originals: 2, reversed: 2, different: 2, restored: 2 }]);
+  });
+
+  it('101 asientos de inventario y una carga inicial que ya no cabe: la vista previa lo dice y no se deshace ninguno', async () => {
+    const store = await readyStore();
+    const loads = await stock(store, [1_010], { day: '2026-11-10' });
+    const file = Array.from({ length: 101 }, (_, i) => purchase(`FC-${i}`, 10)).flat();
+    const job = await load(store, [sheet([...file, ...pair('CE-1', 10)])], REVERT);
+    await db().fiscal_periods.updateMany({ where: { accounting_entity_id: store.entity, name: 'Noviembre 2026' }, data: { status: 'closed' } });
+    const { preview: seen } = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
+    expect([seen.to_revert, seen.blocked_total]).toEqual([1, 101]);
+    await undo(store, job);
+    const items = await itemsOf(job);
+    expect(items.filter((i) => i.revert_status === 'blocked' && i.revert_reason === 'period_closed')).toHaveLength(101);
+    expect([await historical(store), await chainOf(loads.entries[0])]).toEqual([expect.objectContaining({ length: 101 }), ['posted']]);
+  });
+
+  it('contabilidad de la organización: las cargas de otra tienda piden el permiso de la organización al ofrecer, al cargar y al deshacer', async () => {
+    const mine = await readyStore({ shared: true });
+    const other = await createStore({ puc: false, sister: mine });
+    expect(other.entity).toBe(mine.entity);
+    const [here, there] = [await stock(mine, [600]), await stock(other, [400])];
+    const shared = { permissions: [...PERMISSIONS, VOID_SHARED] };
+    const file = [sheet(purchase('FC-1', 1_000))];
+
+    const denied = await preview(mine, await createRun(mine, file));
+    expect(denied.cards[0].options.map((o) => o.value)).toEqual(['keep']);
+    expect(denied.cards[0].message).toContain('permiso para anular asientos de la organización');
+    expect(denied.plan.notices.map((n) => n.key)).toContain('imports.notice.organization_accounting');
+
+    const job = await createRun(mine, file);
+    expect(await respond(mine, job, REVERT, shared)).toEqual([]);
+    await execute(mine, job, PERMISSIONS);
+    expect((await errorsOf(job))[0]).toMatchObject({ http_status: 403 });
+    expect([await historical(mine), await chainOf(here.entries[0]), await chainOf(there.entries[0])]).toEqual([[], [], []]);
+
+    const done = await load(mine, file, REVERT, shared);
+    expect([await chainOf(here.entries[0]), await chainOf(there.entries[0])]).toEqual([['posted'], ['posted']]);
+    const { preview: seen } = await inStore(mine, () => reverts.preview(done.public_id, { scope: 'all' }));
+    expect(seen.missing_permissions).toEqual([{ target: 'journal_entries' }]);
+    await expect(inStore(mine, () => reverts.start(done.public_id, { scope: 'all' }))).rejects.toMatchObject({ errorCode: 'AUTH_PERM_001' });
+    expect((await inStore(mine, () => reverts.preview(done.public_id, { scope: 'all' }), shared)).preview.missing_permissions).toEqual([]);
+    await undo(mine, done);
+    expect([await chainOf(here.entries[0]), await chainOf(there.entries[0])]).toEqual([['voided', 'posted'], ['voided', 'posted']]);
+  });
+
+  it('otra carga a mano del mismo día y la misma tienda después de responder: vuelve a preguntar', async () => {
+    const store = await readyStore();
+    const loads = await stock(store, [1_000], { imported: false });
+    const job = await createRun(store, [sheet(purchase('FC-1', 1_000))]);
+    expect(await respond(store, job, REVERT)).toEqual([]);
+    const late = await stock(store, [50], { imported: false });
+    await execute(store, job);
+    expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
+    expect(await Promise.all([...loads.entries, ...late.entries].map(chainOf))).toEqual([[], []]);
+  });
+
+  it('un asiento que la vista previa dejó por fuera sigue por fuera aunque su periodo se haya abierto', async () => {
+    const store = await readyStore();
+    const november = { where: { accounting_entity_id: store.entity, name: 'Noviembre 2026' } };
+    await db().fiscal_periods.updateMany({ ...november, data: { status: 'closed' } });
+    await stock(store, [1_000]);
+    const job = await createRun(store, [sheet([...purchase('FC-1', 1_000), ...purchase('FC-2', 500, '05/11/2026')])]);
+    expect(await respond(store, job, REVERT)).toEqual([]);
+    await db().fiscal_periods.updateMany({ ...november, data: { status: 'open' } });
+    await execute(store, job);
+    expect(await errorsOf(job)).toEqual([]);
+    expect((await historical(store)).map((e) => e.description)).toEqual(['Origen: FC-1']);
+  });
+
+  it('una carga que no cabe no frena a las demás; la hoja avisa hasta que vuelve, y el mes no se cierra mientras falte', async () => {
+    const store = await readyStore();
+    const [oct, nov] = [await stock(store, [600]), await stock(store, [400], { day: '2026-11-10' })];
+    const job = await load(store, [sheet(purchase('FC-1', 1_000))], REVERT);
+    // The undo of the entry was cut before its last step.
+    const [entry] = await historical(store);
+    await reverse(store, entry.id);
+    const close = async () => {
+      const { id } = await october(store);
+      return inStore(store, () => module.get(FiscalPeriodLifecycleService).closePeriod(id, { source: 'accounting' } as any), { is_super_admin: true });
+    };
+    await expect(close()).rejects.toMatchObject({ message: expect.stringContaining('Inventario inicial revertido') });
+    const november = { where: { accounting_entity_id: store.entity, name: 'Noviembre 2026' } };
+    await db().fiscal_periods.updateMany({ ...november, data: { status: 'closed' } });
+    const settle = () => inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }));
+    const waiting = async () => ((await tableOf(job)).decided_by?.notices ?? []).filter((n: any) => n.key === 'imports.notice.initial_stock_waiting');
+    expect(await settle()).toEqual({ restored: 1, waiting: 1 });
+    expect([await chainOf(oct.entries[0]), await chainOf(nov.entries[0])]).toEqual([['voided', 'posted'], ['posted']]);
+    expect(await waiting()).toEqual([expect.objectContaining({ params: expect.objectContaining({ loads: '1', message: expect.stringContaining('Falta 1 carga') }) })]);
+    expect(await settle()).toEqual({ restored: 0, waiting: 1 });
+    expect(await waiting()).toHaveLength(1);
+
+    await db().fiscal_periods.updateMany({ ...november, data: { status: 'open' } });
+    expect(await settle()).toEqual({ restored: 1, waiting: 0 });
+    expect([await chainOf(nov.entries[0]), await waiting()]).toEqual([['voided', 'posted'], []]);
+    await close();
+    expect((await october(store)).status).toBe('closed');
+  });
+
+  it('un asiento histórico anulado y restablecido a mano sigue contando: la carga inicial no vuelve', async () => {
+    const store = await readyStore();
+    const loads = await stock(store, [1_000]);
+    const job = await load(store, [sheet(purchase('FC-1', 1_000))], REVERT);
+    const [entry] = await historical(store);
+    await reverse(store, entry.id);
+    await withEntryReversalRetry((attempt) =>
+      db().$transaction((tx: any) =>
+        new ImportEntryReversalAdapter().restore(
+          { entry_id: entry.id, organization_id: store.organization_id, accounting_entity_id: store.entity, user_id: store.user_id, run_number: 1 },
+          { tx, revert_public_id: 'other', now: new Date(), attempt },
+        ), { isolationLevel: 'Serializable' }),
+    );
+    expect(await inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }))).toEqual({ restored: 0, waiting: 0 });
+    expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([1_000, ['posted']]);
+    const { id } = await october(store);
+    await inStore(store, () => module.get(FiscalPeriodLifecycleService).closePeriod(id, { source: 'accounting' } as any), { is_super_admin: true });
+    expect((await october(store)).status).toBe('closed');
   });
 
   it('el stock se deshizo mientras tanto: deshacer los asientos no lo vuelve a contar', async () => {
