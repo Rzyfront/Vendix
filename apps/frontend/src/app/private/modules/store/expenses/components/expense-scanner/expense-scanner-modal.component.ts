@@ -1,4 +1,4 @@
-import {Component, inject, signal, computed, input, output, viewChild, DestroyRef, effect, untracked} from '@angular/core';
+import {Component, inject, signal, computed, input, linkedSignal, output, viewChild, DestroyRef, effect, untracked} from '@angular/core';
 import {takeUntilDestroyed, toSignal} from '@angular/core/rxjs-interop';
 import {FormsModule} from '@angular/forms';
 import {Store} from '@ngrx/store';
@@ -6,7 +6,7 @@ import {Observable, Subscription, map} from 'rxjs';
 
 import {clearFilters, loadExpenseCategories} from '../../state/actions/expenses.actions';
 import {selectActiveExpenseCategories} from '../../state/selectors/expenses.selectors';
-import {Expense, ExpenseCategory, CreateExpenseDto} from '../../interfaces/expense.interface';
+import {Expense, ExpenseCategory, CreateExpenseDto, PayExpenseDto} from '../../interfaces/expense.interface';
 import {ExpenseLineItem, ExpenseScanResponse, ExpenseScanResult} from '../../interfaces/expense-scanner.interface';
 import {ExpensesService} from '../../services/expenses.service';
 import {ExpenseScannerService} from '../../services/expense-scanner.service';
@@ -36,6 +36,7 @@ import {
   AI_DISCARDED_ROW_CLASSES,
 } from '../../../../../../shared/components';
 import {ExpenseCategoryQuickCreateComponent} from '../expense-category-quick-create.component';
+import {ExpensePaymentSourceComponent} from '../expense-payment-source/expense-payment-source.component';
 import {CurrencyPipe} from '../../../../../../shared/pipes/currency/currency.pipe';
 import {toLocalDateString} from '../../../../../../shared/utils/date.util';
 import {injectAiJobProgress} from '../../../../../../shared/utils/ai-job-progress';
@@ -58,6 +59,7 @@ const MAX_DESCRIPTION_LENGTH = 500;
     BadgeComponent,
     SpinnerComponent,
     ExpenseCategoryQuickCreateComponent,
+    ExpensePaymentSourceComponent,
     CurrencyPipe,
     AiReviewAckComponent,
     AiDiscardToggleComponent,
@@ -516,6 +518,9 @@ const MAX_DESCRIPTION_LENGTH = 500;
                 </p>
               </div>
             </label>
+            @if (confirmPay()) {
+              <vendix-expense-payment-source [(value)]="paymentSource" />
+            }
           }
 
           <!-- Verificación obligatoria de los datos precargados por la IA -->
@@ -583,7 +588,7 @@ const MAX_DESCRIPTION_LENGTH = 500;
                 type="button"
                 (clicked)="onSubmit('paid')"
                 [loading]="submitting()"
-                [disabled]="submitting()"
+                [disabled]="submitting() || !paymentSource()"
                 customClasses="!rounded-xl font-bold shadow-md shadow-primary-200 active:scale-95 transition-all"
               >
                 <app-icon name="check-circle" [size]="14" class="mr-1.5" slot="icon"></app-icon>
@@ -679,6 +684,12 @@ export class ExpenseScannerModalComponent {
   // Checkboxes
   readonly confirmApprove = signal(false);
   readonly confirmPay = signal(false);
+  /** De dónde salió el dinero; se vuelve a preguntar si la pregunta se cierra. */
+  readonly paymentSource = linkedSignal<boolean, PayExpenseDto | null>({
+    source: () =>
+      this.confirmApprove() && this.confirmPay() && this.currentStep() === 2,
+    computation: () => null,
+  });
 
   /**
    * Verificación obligatoria de los datos precargados por la IA. El botón de
@@ -1068,6 +1079,11 @@ export class ExpenseScannerModalComponent {
       this.ackBlock()?.requestAttention();
       return;
     }
+    const payment = this.paymentSource();
+    if (targetState === 'paid' && !payment) {
+      this.toastService.warning('Elige de dónde salió el dinero.');
+      return;
+    }
 
     this.submitting.set(true);
 
@@ -1111,9 +1127,9 @@ export class ExpenseScannerModalComponent {
               .subscribe({
                 next: approved => {
                   warnPendingEntry(this.toastService, approved.data);
-                  if (targetState === 'paid') {
+                  if (targetState === 'paid' && payment) {
                     this.expensesService
-                      .payExpense(expenseId)
+                      .payExpense(expenseId, payment)
                       .pipe(takeUntilDestroyed(this.destroyRef))
                       .subscribe({
                         next: () => this.finishSubmit(expense, 'paid'),

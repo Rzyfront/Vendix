@@ -429,6 +429,8 @@ export class BankAccountsComponent {
 
   /** QUI-1330: conciliación nueva, detrás del interruptor por tienda. */
   newFlow = signal(false);
+  /** QUI-1438: no se pudo saber cuál usa la tienda; se avisa y no se adivina. */
+  flowFailed = signal(false);
 
   isOrgScope = computed(
     () => this.scopeContext()?.fiscal_scope === 'ORGANIZATION',
@@ -478,14 +480,24 @@ export class BankAccountsComponent {
   });
 
   constructor() {
+    this.loadFlow();
+    this.loadAccounts();
+  }
+
+  private loadFlow(): void {
     this.reconciliationService
       .getCapabilities()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => this.newFlow.set(res.data?.enabled === true),
-        error: () => this.newFlow.set(false),
+        next: (res) => {
+          this.flowFailed.set(false);
+          this.newFlow.set(res.data?.enabled === true);
+        },
+        error: (err) => {
+          this.flowFailed.set(true);
+          this.toastService.error(parseApiError(err).userMessage);
+        },
       });
-    this.loadAccounts();
   }
 
   loadAccounts(): void {
@@ -571,18 +583,22 @@ export class BankAccountsComponent {
 
   openImportModal(): void {
     if (!this.canImportStatements()) return;
+    if (this.flowFailed()) {
+      this.loadFlow();
+      return;
+    }
     this.isImportModalOpen.set(true);
   }
 
   navigateToReconciliations(): void {
     this.router.navigate([
-      `${bankReconciliationPath(this.newFlow())}/reconciliations`,
+      `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/reconciliations`,
     ]);
   }
 
   navigateToUnassignedPayments(): void {
     this.router.navigate([
-      `${bankReconciliationPath(this.newFlow())}/unassigned-payments`,
+      `${bankReconciliationPath(this.newFlow() || this.flowFailed())}/unassigned-payments`,
     ]);
   }
 

@@ -262,8 +262,8 @@ export class ExpensesEffects {
   payExpense$ = createEffect(() =>
     this.actions$.pipe(
       ofType(ExpensesActions.payExpense),
-      switchMap(({ id }) =>
-        this.expensesService.payExpense(id).pipe(
+      switchMap(({ id, payment }) =>
+        this.expensesService.payExpense(id, payment).pipe(
           map((response) =>
             ExpensesActions.payExpenseSuccess({ expense: response.data }),
           ),

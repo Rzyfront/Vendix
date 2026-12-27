@@ -697,4 +697,39 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
     expect(c[1]).toMatchObject({ account_code: '519595', credit_amount: 120000 });
     expect(balanced(c)).toBe(true);
   });
+
+  // QUI-1423 — el pago sale de la cuenta de donde salió el dinero.
+  it.each([
+    ['sin medio (como siempre)', {}, '110505'],
+    ['caja', { payment_source: 'cash' }, '110505'],
+    ['banco sin cuentas registradas', { payment_source: 'bank' }, '111005'],
+    ['otro medio', { payment_source: 'other' }, '138095'],
+  ])('gasto pagado con %s: acredita %s', async (_c, origin, code) => {
+    const { service, create } = build(null);
+    await service.onExpensePaid({ ...base, ...origin });
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines[1]).toMatchObject({ account_code: code, credit_amount: 120000 });
+    expect(balanced(lines)).toBe(true);
+  });
+
+  it('gasto pagado desde una cuenta bancaria: acredita la cuenta de ese banco', async () => {
+    const { service, create } = build(null);
+    jest.spyOn(service as any, 'resolveBankAccountChartCode').mockResolvedValue('111010');
+    await service.onExpensePaid({ ...base, payment_source: 'bank', bank_account_id: 5 });
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines[1]).toMatchObject({ account_code: '111010', credit_amount: 120000 });
+  });
+
+  it('reembolso: el dinero vuelve a la cuenta que acreditó el pago', async () => {
+    const { service, create } = build(null);
+    jest
+      .spyOn(service as any, 'postedLedger')
+      .mockImplementation(async (_o: any, where: any) =>
+        where.source_type === 'expense.paid' ? new Map([['111010', 120000]]) : new Map(),
+      );
+    await service.onExpenseRefunded({ ...base, payment_source: 'bank', bank_account_id: 5 });
+    const { lines } = create.mock.calls[0][0] as any;
+    expect(lines[0]).toMatchObject({ account_code: '111010', debit_amount: 120000 });
+    expect(balanced(lines)).toBe(true);
+  });
 });
