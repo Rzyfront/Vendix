@@ -59,6 +59,7 @@ describe('ProductsService', () => {
   const mockPrismaService = {
     lodging_unit_types: { findFirst: jest.fn() },
     service_station_services: { findMany: jest.fn().mockResolvedValue([]) },
+    service_stations: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
     products: {
       create: jest.fn(),
       findMany: jest.fn(),
