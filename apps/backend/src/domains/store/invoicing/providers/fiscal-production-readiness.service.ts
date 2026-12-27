@@ -647,6 +647,10 @@ export class FiscalProductionReadinessService {
           ...(requireProduction && { environment: 'production' }),
         },
         orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+        // QUI-1439: guardan el set de pruebas completo, documento por documento,
+        // y esta fila se lee en cada impresión y cada emisión. Lo que decide el
+        // gate lo trae `readTestSetProof`.
+        omit: { enablement_evidence: true, last_test_result: true },
       });
 
     if (!config) {
@@ -664,7 +668,8 @@ export class FiscalProductionReadinessService {
     }
 
     if (requireProduction) {
-      // Tres lecturas independientes: arrancan juntas y se juzgan en orden.
+      // Lecturas independientes: arrancan juntas y se juzgan en orden.
+      const test_set_proof = startRead(() => this.readTestSetProof(config.id));
       const shared_technical_key = startRead(() =>
         this.findResolutionsSharingTechnicalKey(params, config.environment),
       );
@@ -677,6 +682,7 @@ export class FiscalProductionReadinessService {
           : undefined;
       this.assertProductionReady({
         ...config,
+        ...(await test_set_proof),
         // Se consulta aquí, donde hay `params` y contexto async, y se pasa como
         // dato: `assertProductionReady` y `evaluateProductionReadiness` son
         // sincrónicos a propósito para que el gate y la lista no puedan divergir.
@@ -700,6 +706,41 @@ export class FiscalProductionReadinessService {
     }
 
     return config;
+  }
+
+  /**
+   * QUI-1439 — prueba del set para el gate, de una configuración `enabled`.
+   *
+   * Lo normal es que la evidencia guarde el veredicto favorable de la DIAN: la
+   * base lo comprueba y basta un `{ success: true }`, que `resolveTestSetProof`
+   * lee igual que la evidencia completa. En cualquier otro caso se traen los dos
+   * registros enteros y decide la misma función de siempre.
+   */
+  private async readTestSetProof(
+    id: number,
+  ): Promise<Pick<ReadinessConfig, 'enablement_evidence' | 'last_test_result'>> {
+    const configurations = this.prisma.withoutScope().dian_configurations;
+    const proven = await configurations.findFirst({
+      where: {
+        id,
+        OR: [
+          { enablement_evidence: { path: ['success'], equals: true } },
+          { enablement_evidence: { path: ['dian_response', 'success'], equals: true } },
+        ],
+      },
+      select: { id: true },
+    });
+    if (proven) {
+      return { enablement_evidence: { success: true }, last_test_result: null };
+    }
+    const records = await configurations.findFirst({
+      where: { id },
+      select: { enablement_evidence: true, last_test_result: true },
+    });
+    return {
+      enablement_evidence: records?.enablement_evidence ?? null,
+      last_test_result: records?.last_test_result ?? null,
+    };
   }
 
   /**

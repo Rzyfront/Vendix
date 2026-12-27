@@ -32,6 +32,7 @@ function build(opts: {
 }) {
   const logs = new Set<string>();
   const db = {
+    orders: { groupBy: jest.fn().mockResolvedValue([{ store_id: 1 }]) },
     store_settings: {
       findMany: jest.fn().mockResolvedValue([
         {
@@ -125,6 +126,27 @@ describe('CreditInstallmentRemindersJob', () => {
     expect(await job.run(NOW)).toBe(0);
     expect(db.order_installments.findMany).not.toHaveBeenCalled();
     expect(eventEmitter.emit).not.toHaveBeenCalled();
+  });
+
+  it('sin cuotas por cobrar no lee los ajustes de ninguna tienda (QUI-1439)', async () => {
+    const { job, db } = build({ installments: [] });
+    db.orders.groupBy.mockResolvedValue([]);
+    expect(await job.run(NOW)).toBe(0);
+    expect(db.store_settings.findMany).not.toHaveBeenCalled();
+  });
+
+  it('lee solo los ajustes de las tiendas con cuotas por cobrar (QUI-1439)', async () => {
+    const { job, db } = build({ installments: [] });
+    await job.run(NOW);
+    expect(db.orders.groupBy.mock.calls[0][0].where).toEqual({
+      payment_form: '2',
+      state: { not: 'cancelled' },
+      order_installments: { some: { state: { in: ['pending', 'partial'] } } },
+    });
+    expect(db.store_settings.findMany.mock.calls[0][0].where).toEqual({
+      store_id: { in: [1] },
+      stores: { is_active: true },
+    });
   });
 
   it('antes de la hora de envío local no envía (02:00 en Bogotá)', async () => {

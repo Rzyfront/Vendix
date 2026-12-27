@@ -110,6 +110,45 @@ describe('FiscalProductionReadinessService', () => {
         environment: 'production',
       }),
       orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+      // QUI-1439: los registros completos del set no viajan en cada emisión.
+      omit: { enablement_evidence: true, last_test_result: true },
+    });
+  });
+
+  describe('prueba del set leída aparte (QUI-1439)', () => {
+    const resolveWith = async (evidence: unknown, last: unknown) => {
+      process.env.NODE_ENV = 'production';
+      process.env.DIAN_ENCRYPTION_KEY = 'test-key';
+      const { service, client } = createService();
+      const { enablement_evidence: _e, last_test_result: _l, ...row } = readyConfig();
+      const verdict = evidence as any;
+      const proven = verdict?.success === true || verdict?.dian_response?.success === true;
+      client.dian_configurations.findFirst.mockImplementation(async ({ where, omit }: any) => {
+        if (omit) return row;
+        if (where.OR) return proven ? { id: 1 } : null;
+        return { enablement_evidence: evidence, last_test_result: last };
+      });
+      return service.resolveOwnSoftwareConfig({
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        configuration_type: 'invoicing',
+      });
+    };
+
+    it('con el veredicto favorable en la evidencia, deja emitir', async () => {
+      await expect(
+        resolveWith({ dian_response: { success: true } }, { success: false }),
+      ).resolves.toMatchObject({ id: 1 });
+    });
+
+    it('con una evidencia sin veredicto decide el último lote, como siempre', async () => {
+      await expect(resolveWith({ track_id: 't' }, { success: true })).resolves.toMatchObject({ id: 1 });
+      await expect(resolveWith({ track_id: 't' }, { success: false })).rejects.toBeDefined();
+    });
+
+    it('sin evidencia bloquea aunque el último lote haya pasado', async () => {
+      await expect(resolveWith(null, { success: true })).rejects.toBeDefined();
     });
   });
 

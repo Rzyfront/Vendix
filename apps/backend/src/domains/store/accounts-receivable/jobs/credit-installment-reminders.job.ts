@@ -110,8 +110,22 @@ export class CreditInstallmentRemindersJob {
   /** Devuelve cuántos recordatorios (por canal) se emitieron. */
   async run(now: Date): Promise<number> {
     const db = this.prisma.withoutScope();
+    // QUI-1439: solo las tiendas con cuotas por cobrar (mismo filtro que la
+    // búsqueda de cada regla, sin fecha); las demás no tienen a quién avisar.
+    const pending = await db.orders.groupBy({
+      by: ['store_id'],
+      where: {
+        payment_form: '2',
+        state: { not: 'cancelled' },
+        order_installments: { some: { state: { in: [...REMINDABLE_STATES] } } },
+      },
+    });
+    if (pending.length === 0) return 0;
     const rows = await db.store_settings.findMany({
-      where: { stores: { is_active: true } },
+      where: {
+        store_id: { in: pending.map((row) => row.store_id) },
+        stores: { is_active: true },
+      },
       select: { store_id: true, settings: true, stores: { select: { name: true, timezone: true } } },
     });
 

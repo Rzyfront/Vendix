@@ -77,6 +77,7 @@ describe('OrdersService', () => {
 
   const mockPrismaService = {
     orders: {
+      groupBy: jest.fn(),
       create: jest.fn(),
       findMany: jest.fn(),
       findFirst: jest.fn(),
@@ -412,36 +413,41 @@ describe('OrdersService', () => {
 
   describe('getStats', () => {
     it('returns separate counts for cancelled and refunded orders', async () => {
-      mockPrismaService.orders.count
-        .mockResolvedValueOnce(12)
-        .mockResolvedValueOnce(3)
-        .mockResolvedValueOnce(5)
-        .mockResolvedValueOnce(2)
-        .mockResolvedValueOnce(4)
-        .mockResolvedValueOnce(6)
-        .mockResolvedValueOnce(8);
-      mockPrismaService.orders.aggregate.mockResolvedValue({
-        _sum: { grand_total: 900 },
+      const state = (name: string, orders: number, total: string) => ({
+        state: name,
+        _count: { _all: orders },
+        _sum: { grand_total: new Prisma.Decimal(total) },
       });
+      mockPrismaService.orders.groupBy.mockResolvedValueOnce([
+        state('created', 1, '50'),
+        state('processing', 2, '70'),
+        state('delivered', 1, '100.10'),
+        state('finished', 4, '799.90'),
+        state('cancelled', 2, '33'),
+        state('refunded', 4, '44'),
+      ]);
+      mockPrismaService.orders.count.mockResolvedValueOnce(6).mockResolvedValueOnce(8);
 
-      await expect(service.getStats()).resolves.toEqual({
-        total_orders: 12,
+      const stats = await service.getStats();
+      expect({ ...stats, total_revenue: Number(stats.total_revenue) }).toEqual({
+        total_orders: 14,
         total_revenue: 900,
         pending_orders: 3,
         completed_orders: 5,
         cancelled_orders: 2,
         refunded_orders: 4,
-        average_order_value: 75,
+        average_order_value: 900 / 14,
         orders_growth_rate: -25,
       });
+    });
 
-      expect(mockPrismaService.orders.count).toHaveBeenNthCalledWith(4, {
-        where: { state: 'cancelled' },
-      });
-      expect(mockPrismaService.orders.count).toHaveBeenNthCalledWith(5, {
-        where: {
-          state: 'refunded',
-        },
+    it('sin ventas responde ceros, como antes (QUI-1439)', async () => {
+      mockPrismaService.orders.groupBy.mockResolvedValueOnce([]);
+      mockPrismaService.orders.count.mockResolvedValueOnce(0).mockResolvedValueOnce(0);
+      await expect(service.getStats()).resolves.toMatchObject({
+        total_orders: 0,
+        total_revenue: 0,
+        average_order_value: 0,
       });
     });
 
@@ -455,14 +461,13 @@ describe('OrdersService', () => {
         const context = jest
           .spyOn(RequestContextService, 'getContext')
           .mockReturnValue({ store_id: 1 } as any);
-        mockPrismaService.orders.aggregate.mockResolvedValue({ _sum: { grand_total: 0 } });
-        for (const value of [0, 0, 0, 0, 0, current, previous]) {
+        mockPrismaService.orders.groupBy.mockResolvedValueOnce([]);
+        for (const value of [current, previous]) {
           mockPrismaService.orders.count.mockResolvedValueOnce(value);
         }
         const { orders_growth_rate } = await service.getStats();
         context.mockRestore();
         const ranges = mockPrismaService.orders.count.mock.calls
-          .slice(5)
           .map(([args]: any) =>
             Object.fromEntries(
               Object.entries(args.where.created_at).map(([key, value]) => [
