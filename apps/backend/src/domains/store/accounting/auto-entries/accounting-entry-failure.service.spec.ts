@@ -241,3 +241,37 @@ describe('AccountingEntryFailureService — fila apartada (QUI-1399)', () => {
     });
   });
 });
+
+describe('AccountingEntryFailureService.retryFailedSources (QUI-1401)', () => {
+  it('encola solo los fallos abiertos de esos documentos, no las omisiones', async () => {
+    const findMany = jest.fn().mockResolvedValue([{ id: 7 }, { id: 8 }]);
+    const add = jest.fn();
+    const service = new AccountingEntryFailureService(
+      { withoutScope: () => ({ accounting_entry_failures: { findMany } }) } as any,
+      { add } as any,
+    );
+
+    await expect(
+      service.retryFailedSources(1, 'depreciation.period', [100, 101], 'http:contabilidad/depreciar'),
+    ).resolves.toBe(2);
+
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      organization_id: 1,
+      source_type: 'depreciation.period',
+      source_id: { in: [100, 101] },
+      resolved_at: null,
+      NOT: [
+        { error_message: { startsWith: 'SKIPPED_' } },
+        { error_message: { startsWith: 'DETECTED_' } },
+      ],
+    });
+    expect(add.mock.calls.map(([, data]) => data.failure_id)).toEqual([7, 8]);
+  });
+
+  it('sin documentos no consulta ni encola', async () => {
+    const service = new AccountingEntryFailureService({} as any, {} as any);
+    await expect(
+      service.retryFailedSources(1, 'depreciation.period', [], 'http:contabilidad/depreciar'),
+    ).resolves.toBe(0);
+  });
+});

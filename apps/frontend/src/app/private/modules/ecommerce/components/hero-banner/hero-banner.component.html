@@ -10,7 +10,7 @@
     class="hero-banner"
     [class.is-clickable]="hasSlideAction()"
     [class]="class()"
-    [style.background-color]="banner_config.background_color"
+    [style.background-color]="heroBackground()"
     [attr.role]="hasSlideAction() ? 'link' : null"
     [attr.tabindex]="hasSlideAction() ? 0 : null"
     (click)="onBannerClick($event)"

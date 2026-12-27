@@ -239,7 +239,7 @@
     }
 
     &.cancel {
-        color: #ef4444;
+        color: var(--dark-ink-error, #ef4444);
         border-color: color-mix(in srgb, #ef4444 30%, transparent);
 
         &:hover {

@@ -34,6 +34,7 @@
  */
 
 import {
+  INDUSTRIES_SUPPORTING_INGREDIENTS,
   INDUSTRY_METADATA,
   industriesSupportIngredients,
   type StoreIndustry,
@@ -51,6 +52,11 @@ import {
   ServiceModality,
   ServicePricingType,
 } from '../interfaces/product.interface';
+import {
+  USAGE_NATURE_HELP,
+  USAGE_NATURE_LABELS,
+  USAGE_NATURE_ORDER,
+} from '../utils/usage-nature.util';
 import type {
   BulkEditFieldContext,
   BulkEditFieldGroup,
@@ -195,8 +201,40 @@ const SERVICE_PRICING_TYPE_OPTIONS: readonly BulkEditFieldOption[] = [
  * frontend, igual que en el formulario individual.
  */
 const BOOKING_MODE_OPTIONS: readonly BulkEditFieldOption[] = [
-  { value: 'provider_required', label: 'Requiere proveedor' },
+  { value: 'provider_required', label: 'Con profesional' },
   { value: 'free_booking', label: 'Reserva libre' },
+  { value: 'hybrid', label: 'Híbrido' },
+];
+
+/** «¿Para qué es este producto?», con los mismos textos del formulario. */
+const USAGE_NATURE_OPTIONS: readonly BulkEditFieldOption[] =
+  USAGE_NATURE_ORDER.map((value) => ({
+    value,
+    label: USAGE_NATURE_LABELS[value],
+    description: USAGE_NATURE_HELP[value],
+  }));
+
+/**
+ * Valor de las opciones que significan «ninguno» (sin categoría fiscal, no es
+ * un alquiler): viaja como `null`. Vacío seguiría siendo «no elegí».
+ */
+export const BULK_NONE_OPTION_VALUE = 'none';
+
+const RENTAL_PRICING_OPTIONS: readonly BulkEditFieldOption[] = [
+  { value: BULK_NONE_OPTION_VALUE, label: 'No es un alquiler' },
+  { value: 'fixed_price', label: 'Precio fijo del pase' },
+  { value: 'station_rate', label: 'Tarifa por tiempo de la estación' },
+];
+
+const PLAN_DEPARTURE_OPTIONS: readonly BulkEditFieldOption[] = [
+  { value: 'fixed', label: 'Fechas fijas' },
+  { value: 'on_demand', label: 'Fecha libre' },
+  { value: 'both', label: 'Ambos' },
+];
+
+const PLAN_PRICE_OPTIONS: readonly BulkEditFieldOption[] = [
+  { value: 'per_person', label: 'Precio por persona' },
+  { value: 'per_group', label: 'Precio por paquete completo' },
 ];
 
 /** QUI-1278 — opciones de «Entrega por KDS»; `inherit` viaja como `null`. */
@@ -245,6 +283,8 @@ const SERVICE_ONLY = [
 const PREPARED_ONLY = [
   'prepared',
 ] as const satisfies readonly BulkEditProductTypeValue[];
+
+const PLAN_KEYWORDS = ['plan', 'turismo', 'viaje', 'paquete', 'tour'] as const;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Grupos de UI — una entrada por sección real del formulario individual
@@ -298,6 +338,11 @@ export const BULK_EDIT_FIELD_GROUPS: readonly BulkEditFieldGroup[] = [
     hint: 'Umbrales para alertas y sugerencias de compra; no mueven el stock',
   },
   {
+    key: 'usage',
+    label: '¿Para qué es el producto?',
+    icon: 'package',
+  },
+  {
     // html:855-889 — sub-bloque `@if (isRestaurant())` DENTRO de
     // "Disponibilidad y Estado". Se promueve a grupo propio porque su gating es
     // distinto (industria) y el usuario debe entender por qué aparece o no.
@@ -305,6 +350,16 @@ export const BULK_EDIT_FIELD_GROUPS: readonly BulkEditFieldGroup[] = [
     label: 'Suite Restaurante',
     icon: 'utensils',
     hint: 'Solo disponible en tiendas con la industria Restaurante activa.',
+  },
+  {
+    key: 'production',
+    label: 'Producción',
+    icon: 'factory',
+  },
+  {
+    key: 'sale_units',
+    label: 'Unidades de Venta y Conversión',
+    icon: 'package',
   },
   {
     // html:920-936 — sub-bloque "Unidad de medida del insumo", icono `package`
@@ -326,6 +381,12 @@ export const BULK_EDIT_FIELD_GROUPS: readonly BulkEditFieldGroup[] = [
     key: 'service',
     label: 'Detalles del Servicio',
     icon: 'briefcase',
+  },
+  {
+    key: 'plan',
+    label: 'Plan Turístico',
+    icon: 'map-pin',
+    hint: 'Solo lo usan los servicios con Tipo de Cobro «Paquete».',
   },
   {
     // html:1497-1580 — sub-bloque de consulta médica/estética anidado tras
@@ -359,7 +420,7 @@ const GROUP_BY_KEY: Record<BulkEditGroupKey, BulkEditFieldGroup> =
   );
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Registro — 44 campos, exactamente los de `BulkEditableChangesDto`
+// Registro — exactamente los campos de `BulkEditableChangesDto`
 // ─────────────────────────────────────────────────────────────────────────────
 
 export const BULK_EDITABLE_FIELDS = [
@@ -430,6 +491,7 @@ export const BULK_EDITABLE_FIELDS = [
   {
     // html:336-343.
     key: 'is_on_sale',
+    keywords: ['descuento', 'promoción'],
     label: 'Activar precio de oferta',
     description: 'Se mostrará como precio promocional',
     group: 'pricing',
@@ -439,6 +501,7 @@ export const BULK_EDITABLE_FIELDS = [
   {
     // html:360-372, anidado tras `@if (is_on_sale)` en el form individual.
     key: 'sale_price',
+    keywords: ['descuento', 'promoción'],
     label: 'Precio de Oferta',
     group: 'pricing',
     control: 'currency',
@@ -468,6 +531,7 @@ export const BULK_EDITABLE_FIELDS = [
   },
   {
     key: 'tax_category_action',
+    keywords: ['iva', 'inc', 'impoconsumo', 'exento'],
     label: 'Impuestos',
     description:
       'Añade, quita o reemplaza impuestos en lote sobre los productos seleccionados.',
@@ -475,6 +539,27 @@ export const BULK_EDITABLE_FIELDS = [
     control: 'tax-action',
     productTypes: ALL_TYPES,
     optionsRef: 'tax-categories',
+  },
+  {
+    key: 'iva_excluded',
+    keywords: ['iva', 'impuestos', 'exento', 'canasta'],
+    label: 'Excluido de IVA',
+    description:
+      'No causa IVA y así sale en la factura. Si es exento, no lo marques: asigna un IVA del 0 %.',
+    group: 'pricing',
+    control: 'toggle',
+    productTypes: ALL_TYPES,
+  },
+  {
+    key: 'fiscal_category_code',
+    keywords: ['impuestos', 'iva', 'dian', 'factura'],
+    label: 'Categoría fiscal',
+    description:
+      'Qué vendes según la tabla oficial. No cambia los impuestos: esos se eligen en «Impuestos».',
+    group: 'pricing',
+    control: 'selector',
+    productTypes: ALL_TYPES,
+    optionsRef: 'fiscal-categories',
   },
 
   // ═══ price_tiers ══════════════════════════════════════════════════════════
@@ -515,6 +600,7 @@ export const BULK_EDITABLE_FIELDS = [
   {
     // html:833-838.
     key: 'available_for_ecommerce',
+    keywords: ['tienda en línea', 'online', 'web', 'canal'],
     label: 'Disponible en E-commerce',
     description: 'Visible en tu tienda online',
     group: 'availability',
@@ -543,6 +629,7 @@ export const BULK_EDITABLE_FIELDS = [
   {
     // html:847-852.
     key: 'allow_pos_price_override',
+    keywords: ['caja', 'punto de venta'],
     label: 'Precio editable en POS',
     description:
       'Permite que usuarios autorizados vendan este producto con precio negociado',
@@ -554,6 +641,7 @@ export const BULK_EDITABLE_FIELDS = [
     // html:1032-1042. La `description` del form alterna según el valor; se toma
     // la rama "activado", que es la que describe el efecto del cambio.
     key: 'track_inventory',
+    keywords: ['existencias', 'stock'],
     label: 'Controlar inventario',
     description: 'Se controla el stock de este producto',
     group: 'availability',
@@ -620,6 +708,19 @@ export const BULK_EDITABLE_FIELDS = [
     productTypes: STOCKABLE_TYPES,
   },
 
+  // ═══ usage (QUI-1410) ═════════════════════════════════════════════════════
+  {
+    key: 'usage_nature',
+    keywords: ['uso', 'venta', 'insumo', 'uso interno', 'naturaleza'],
+    label: '¿Para qué es este producto?',
+    description:
+      'Venta: se vende a tus clientes. Insumo y Uso interno nunca se venden: salen de la caja y de la tienda en línea.',
+    group: 'usage',
+    control: 'input-buttons',
+    productTypes: STOCKABLE_TYPES,
+    options: USAGE_NATURE_OPTIONS,
+  },
+
   // ═══ restaurant (requiere industria `restaurant`) ══════════════════════════
   // El form individual muestra los 4 flags bajo `@if (isRestaurant())` sin
   // gatearlos por tipo. El registro añade UNA restricción por tipo: excluye
@@ -628,6 +729,7 @@ export const BULK_EDITABLE_FIELDS = [
   {
     // html:858-863.
     key: 'is_sellable',
+    keywords: ['carta', 'venta'],
     label: 'Vendible',
     description: 'Visible y vendible en carta, POS y ecommerce',
     group: 'restaurant',
@@ -638,6 +740,7 @@ export const BULK_EDITABLE_FIELDS = [
   {
     // html:865-870.
     key: 'is_ingredient',
+    keywords: ['insumo', 'receta', 'cocina'],
     label: 'Es insumo',
     description: 'Apto para usarse como componente de recetas (BOM)',
     group: 'restaurant',
@@ -672,6 +775,7 @@ export const BULK_EDITABLE_FIELDS = [
     // product-create-page (QUI-651): estación KDS del plato. QUI-1278: también
     // aplica a productos físicos con entrega por KDS.
     key: 'kds_id',
+    keywords: ['cocina', 'kds', 'entrega', 'barra', 'comanda', 'pantalla'],
     label: 'Estación de preparación',
     description:
       'Estación de cocina (KDS) donde se prepara o entrega este producto. Sin elegir una, va al KDS por defecto de la tienda.',
@@ -686,6 +790,7 @@ export const BULK_EDITABLE_FIELDS = [
     // como «Por entregar». Físicos y preparados (un preparado solo cuando se
     // vende de su inventario, punto 15), igual que el backend.
     key: 'kds_delivery',
+    keywords: ['cocina', 'kds', 'entrega', 'por entregar', 'barra', 'comanda', 'bebidas'],
     label: 'Entrega por KDS',
     description:
       'Si este producto llega al KDS como «Por entregar». «Según la tienda» sigue el ajuste de Gestionar cocina. En un preparado solo aplica cuando se vende de su inventario.',
@@ -694,6 +799,48 @@ export const BULK_EDITABLE_FIELDS = [
     productTypes: STOCKABLE_TYPES,
     requiresIndustry: 'restaurant',
     options: KDS_DELIVERY_OPTIONS,
+  },
+
+  // ═══ production (QUI-1410) ════════════════════════════════════════════════
+  {
+    key: 'production_site',
+    keywords: ['cocina', 'planta', 'fábrica', 'producción'],
+    label: 'Dónde se produce',
+    description:
+      'Cocina o Planta: ahí se crean las órdenes de los productos que se producen en lote.',
+    group: 'production',
+    control: 'selector',
+    productTypes: STOCKABLE_TYPES,
+    requiresIndustry: 'manufacturing',
+    strictIndustry: true,
+    optionsRef: 'production-sites',
+    dependsOn: 'is_batch_produced',
+  },
+  {
+    key: 'production_plant_id',
+    keywords: ['fábrica', 'producción'],
+    label: 'Planta',
+    description: 'En qué planta se produce. Aplica cuando se produce en Planta.',
+    group: 'production',
+    control: 'selector',
+    productTypes: STOCKABLE_TYPES,
+    requiresIndustry: 'manufacturing',
+    strictIndustry: true,
+    optionsRef: 'production-plants',
+    dependsOn: 'production_site',
+  },
+
+  // ═══ sale_units (QUI-1410) ════════════════════════════════════════════════
+  {
+    // Misma sección del formulario individual (`app-sale-unit-section`).
+    key: 'sale_uoms',
+    keywords: ['kilo', 'gramo', 'litro', 'metro', 'peso', 'conversión', 'medida', 'presentación', 'compra'],
+    label: 'Unidad de venta',
+    description:
+      'En qué unidad se vende, en cuáles más se ofrece, cómo se compra y en cuál se cuenta el inventario.',
+    group: 'sale_units',
+    control: 'sale-units',
+    productTypes: STOCKABLE_TYPES,
   },
 
   // ═══ uom (requiere la capacidad de insumo) ════════════════════════════════
@@ -839,12 +986,72 @@ export const BULK_EDITABLE_FIELDS = [
     key: 'booking_mode',
     label: 'Modo de reserva',
     description:
-      "'Requiere proveedor' asocia la cita a un profesional específico; 'Reserva libre' solo bloquea horario.",
+      'Con profesional: la cita bloquea su agenda. Reserva libre: se reserva sin elegir profesional. Híbrido: se puede elegir uno o no.',
     group: 'service',
     control: 'selector',
     productTypes: SERVICE_ONLY,
     options: BOOKING_MODE_OPTIONS,
     dependsOn: 'requires_booking',
+  },
+  {
+    key: 'booking_slot_capacity',
+    keywords: ['cupos', 'capacidad', 'agenda', 'citas'],
+    label: 'Cupos por horario',
+    description:
+      'Cuántas citas sin profesional se aceptan a la misma hora. Vacío: sin límite. Cuenta en reserva libre o híbrida.',
+    group: 'service',
+    control: 'number',
+    productTypes: SERVICE_ONLY,
+    min: 1,
+    max: 1000,
+    dependsOn: 'requires_booking',
+  },
+  {
+    key: 'recurrence_interval_days',
+    keywords: ['recurrencia', 'repetir', 'frecuencia', 'plan'],
+    label: 'Repetir cada cuántos días',
+    description: 'Cada cuánto se repite el servicio recurrente (1 a 365 días).',
+    group: 'service',
+    control: 'number',
+    productTypes: SERVICE_ONLY,
+    suffix: 'días',
+    min: 1,
+    max: 365,
+    dependsOn: 'is_recurring',
+  },
+  {
+    key: 'service_arrival_time',
+    keywords: ['llegada', 'check-in', 'hora'],
+    label: 'Hora de llegada',
+    description:
+      'Se le informa al cliente en servicios de varios días. Vacía: se quita.',
+    group: 'service',
+    control: 'time',
+    productTypes: SERVICE_ONLY,
+  },
+  {
+    key: 'requires_station',
+    keywords: ['estación', 'puesto', 'silla', 'mesa', 'cancha'],
+    label: 'Requiere estación de servicio',
+    description:
+      'Solo permite reservar o iniciar este servicio en una estación compatible de la tienda.',
+    group: 'service',
+    control: 'toggle',
+    productTypes: SERVICE_ONLY,
+    requiresIndustry: 'service',
+  },
+  {
+    key: 'rental_pricing_mode',
+    keywords: ['alquiler', 'renta', 'pase', 'estación'],
+    label: 'Precio del alquiler',
+    description:
+      'Cómo se cobra un servicio que se alquila por estación: precio fijo o la tarifa por tiempo de la estación.',
+    group: 'service',
+    control: 'selector',
+    productTypes: SERVICE_ONLY,
+    requiresIndustry: 'service',
+    options: RENTAL_PRICING_OPTIONS,
+    dependsOn: 'requires_station',
   },
   {
     // html:1583-1589 — `app-textarea`.
@@ -855,6 +1062,110 @@ export const BULK_EDITABLE_FIELDS = [
     group: 'service',
     control: 'textarea',
     productTypes: SERVICE_ONLY,
+  },
+
+  // ═══ plan (QUI-1410) ══════════════════════════════════════════════════════
+  {
+    key: 'plan_duration_days',
+    keywords: PLAN_KEYWORDS,
+    label: 'Días del plan',
+    description: 'Cuántos días dura el plan.',
+    group: 'plan',
+    control: 'number',
+    productTypes: SERVICE_ONLY,
+    suffix: 'días',
+    min: 1,
+    max: 365,
+    dependsOn: 'service_pricing_type',
+  },
+  {
+    key: 'plan_duration_nights',
+    keywords: PLAN_KEYWORDS,
+    label: 'Noches del plan',
+    description: 'Cuántas noches incluye el plan.',
+    group: 'plan',
+    control: 'number',
+    productTypes: SERVICE_ONLY,
+    suffix: 'noches',
+    min: 0,
+    max: 365,
+    dependsOn: 'service_pricing_type',
+  },
+  {
+    key: 'plan_departure_mode',
+    keywords: PLAN_KEYWORDS,
+    label: 'Eventos del plan',
+    description: 'Fechas fijas con cupo, fecha libre que elige el cliente, o ambos.',
+    group: 'plan',
+    control: 'selector',
+    productTypes: SERVICE_ONLY,
+    options: PLAN_DEPARTURE_OPTIONS,
+    dependsOn: 'service_pricing_type',
+  },
+  {
+    key: 'plan_price_mode',
+    keywords: PLAN_KEYWORDS,
+    label: '¿Cómo se cobra el plan?',
+    description: 'El precio es por persona o por el paquete completo.',
+    group: 'plan',
+    control: 'selector',
+    productTypes: SERVICE_ONLY,
+    options: PLAN_PRICE_OPTIONS,
+    dependsOn: 'service_pricing_type',
+  },
+  {
+    key: 'plan_min_pax',
+    keywords: PLAN_KEYWORDS,
+    label: 'Mínimo de personas',
+    description: 'Vacío: sin mínimo.',
+    group: 'plan',
+    control: 'number',
+    productTypes: SERVICE_ONLY,
+    min: 1,
+    max: 999,
+    dependsOn: 'service_pricing_type',
+  },
+  {
+    key: 'plan_max_pax',
+    keywords: PLAN_KEYWORDS,
+    label: 'Máximo de personas',
+    description: 'Vacío: sin máximo.',
+    group: 'plan',
+    control: 'number',
+    productTypes: SERVICE_ONLY,
+    min: 1,
+    max: 999,
+    dependsOn: 'service_pricing_type',
+  },
+  {
+    key: 'plan_includes',
+    keywords: PLAN_KEYWORDS,
+    label: 'Incluye',
+    description: 'Qué incluye el plan. Vacío: se borra.',
+    group: 'plan',
+    control: 'textarea',
+    productTypes: SERVICE_ONLY,
+    dependsOn: 'service_pricing_type',
+  },
+  {
+    key: 'plan_excludes',
+    keywords: PLAN_KEYWORDS,
+    label: 'No incluye',
+    description: 'Qué no incluye el plan. Vacío: se borra.',
+    group: 'plan',
+    control: 'textarea',
+    productTypes: SERVICE_ONLY,
+    dependsOn: 'service_pricing_type',
+  },
+  {
+    key: 'plan_recommendations',
+    keywords: PLAN_KEYWORDS,
+    label: 'Recomendaciones',
+    description: 'Recomendaciones para el viajero. Vacío: se borra.',
+    group: 'plan',
+    control: 'textarea',
+    productTypes: SERVICE_ONLY,
+    dependsOn: 'service_pricing_type',
   },
 
   // ═══ consultation (sub-bloque de servicio) ════════════════════════════════
@@ -909,6 +1220,7 @@ export const BULK_EDITABLE_FIELDS = [
     // html:2200-2208 (y su rama gemela html:2545-2553). `@Min(0) @Max(10080)`
     // en el DTO (`bulk-edit-products.dto.ts:221-224`).
     key: 'preparation_time_minutes',
+    keywords: ['cocina', 'kds', 'demora'],
     label: 'Tiempo de preparación (min)',
     description:
       'Minutos que tarda tu equipo en preparar este producto antes de entregarlo. Afecta la ETA del pedido.',
@@ -1008,7 +1320,7 @@ export function isBulkEditFieldIndustryAllowed(
   if (
     field.requiresIndustry &&
     !ctx.industries.includes(field.requiresIndustry) &&
-    !isLegacyType
+    (field.strictIndustry || !isLegacyType)
   ) {
     return false;
   }
@@ -1068,6 +1380,108 @@ export function getVisibleBulkEditGroups(
   );
 }
 
+/**
+ * Por qué un campo no aplica ahora y cómo habilitarlo, o `null` si aplica
+ * (QUI-1410).
+ */
+export function describeBulkEditUnavailable(
+  field: BulkEditableField,
+  ctx: BulkEditFieldContext,
+): string | null {
+  if (!isBulkEditFieldIndustryAllowed(field, ctx)) {
+    return missingIndustryReason(describeBulkEditIndustryRequirement(field));
+  }
+  if (isBulkEditFieldTypeAllowed(field, ctx)) return null;
+  const selectable = getBulkEditProductTypeOptions(ctx).map((o) => o.value);
+  const reachable = field.productTypes.filter((t) => selectable.includes(t));
+  if (reachable.length === 0) {
+    const industry = field.productTypes.includes('service')
+      ? INDUSTRY_METADATA['service'].label
+      : INDUSTRY_METADATA['restaurant'].label;
+    return missingIndustryReason(industry);
+  }
+  const names = field.productTypes
+    .map((type) => `«${BULK_EDIT_PRODUCT_TYPE_LABELS[type]}»`)
+    .join(' y ');
+  const choose = reachable
+    .map((type) => `«${BULK_EDIT_PRODUCT_TYPE_LABELS[type]}»`)
+    .join(' o ');
+  return `Es para ${names}. Para usarla, elige ${choose} arriba, en Tipo de Producto.`;
+}
+
+function missingIndustryReason(industry: string | null): string {
+  return `Tu tienda no tiene activa la industria ${industry ?? 'necesaria'}. Actívala en Configuración › General para usarla.`;
+}
+
+/**
+ * Catálogo COMPLETO (QUI-1410): lo que no aplica también se devuelve, con su
+ * `lockedReason`, para que se vea deshabilitado en vez de desaparecer. Dentro
+ * de cada grupo va primero lo disponible, y los grupos sin nada disponible van
+ * al final.
+ */
+export function getBulkEditCatalogGroups(
+  ctx: BulkEditFieldContext,
+): readonly BulkEditVisibleGroup[] {
+  const groups = BULK_EDIT_FIELD_GROUPS.map((group) => {
+    const fields = (BULK_EDITABLE_FIELDS as readonly BulkEditableField[])
+      .filter((field) => field.group === group.key)
+      .map((field) => {
+        const lockedReason = describeBulkEditUnavailable(field, ctx);
+        return lockedReason ? { ...field, lockedReason } : field;
+      });
+    return {
+      ...group,
+      fields: [
+        ...fields.filter((field) => !field.lockedReason),
+        ...fields.filter((field) => field.lockedReason),
+      ],
+    };
+  });
+  const usable = (group: BulkEditVisibleGroup) =>
+    group.fields.some((field) => !field.lockedReason);
+  return [
+    ...groups.filter(usable),
+    ...groups.filter((group) => !usable(group)),
+  ];
+}
+
+/** Lo que «Unidad de venta» ya decide: no se cambia dos veces a la vez. */
+const OWNED_BY_SALE_UNITS: ReadonlySet<BulkEditableFieldKey> = new Set([
+  'pricing_type',
+  'stock_uom_id',
+  'purchase_uom_id',
+  'purchase_to_stock_factor',
+]);
+
+export const SALE_UNITS_OWNED_REASON =
+  'Ya lo define «Unidad de venta», que está activada. Desactívala para cambiarlo por separado.';
+
+export function isOwnedBySaleUnits(
+  key: BulkEditableFieldKey,
+  active: ReadonlySet<BulkEditableFieldKey>,
+  available: ReadonlySet<BulkEditableFieldKey>,
+): boolean {
+  return (
+    OWNED_BY_SALE_UNITS.has(key) &&
+    active.has('sale_uoms') &&
+    available.has('sale_uoms')
+  );
+}
+
+/** Aplica un motivo de bloqueo a los campos que lo tengan. */
+export function lockBulkFields(
+  groups: readonly BulkEditVisibleGroup[],
+  reasonFor: (field: BulkEditableField) => string | null,
+): BulkEditVisibleGroup[] {
+  return groups.map((group) => ({
+    ...group,
+    fields: group.fields.map((field) => {
+      const lockedReason = field.lockedReason ? null : reasonFor(field);
+      return lockedReason ? { ...field, lockedReason } : field;
+    }),
+  }));
+}
+
 /** Busca un campo del registro por su clave de contrato. */
 export function findBulkEditableField(
   key: BulkEditableFieldKey,
@@ -1094,7 +1508,9 @@ export function describeBulkEditIndustryRequirement(
   field: BulkEditableField,
 ): string | null {
   if (field.requiresCapability === 'ingredients') {
-    return INDUSTRY_METADATA['restaurant'].label;
+    return INDUSTRIES_SUPPORTING_INGREDIENTS.map(
+      (industry) => INDUSTRY_METADATA[industry].label,
+    ).join(' o ');
   }
   if (!field.requiresIndustry) {
     return null;
@@ -1192,7 +1608,7 @@ export function isMissingBulkCategories(raw: unknown): boolean {
 
 /**
  * Falla la compilación si `T` no es `never`. Se usa abajo para verificar que el
- * registro cubre EXACTAMENTE las 44 claves de `BulkEditableChangesDto`: un
+ * registro cubre EXACTAMENTE las claves de `BulkEditableChangesDto`: un
  * campo de menos deja el wizard incompleto, y uno de más provoca un 400 del
  * `ValidationPipe` (`forbidNonWhitelisted: true`).
  */
@@ -1215,17 +1631,19 @@ export type _NoExtraBulkEditFields = AssertNever<
 export const TAX_FIELD_LOCKED_REASON =
   'Solo el dueño o el contador pueden cambiar impuestos de varios productos.';
 
+/** Lo que cambia los impuestos de un producto: pide el mismo permiso. */
+export const BULK_TAX_FIELD_KEYS: ReadonlySet<BulkEditableFieldKey> = new Set([
+  'tax_category_action',
+  'iva_excluded',
+  'fiscal_category_code',
+]);
+
 export function lockTaxField(
   groups: readonly BulkEditVisibleGroup[],
   canApproveTaxes: boolean,
 ): BulkEditVisibleGroup[] {
   if (canApproveTaxes) return [...groups];
-  return groups.map((group) => ({
-    ...group,
-    fields: group.fields.map((field) =>
-      field.key === 'tax_category_action'
-        ? { ...field, lockedReason: TAX_FIELD_LOCKED_REASON }
-        : field,
-    ),
-  }));
+  return lockBulkFields(groups, (field) =>
+    BULK_TAX_FIELD_KEYS.has(field.key) ? TAX_FIELD_LOCKED_REASON : null,
+  );
 }

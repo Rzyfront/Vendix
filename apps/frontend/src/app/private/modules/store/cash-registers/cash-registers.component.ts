@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../shared/services/vendix-print/direct-print.service';
 import { Component, signal, computed, effect, inject, DestroyRef } from '@angular/core';
 import {
   FormsModule,
@@ -957,8 +958,8 @@ export class CashRegistersComponent {
         next: async (report) => {
           try {
             await this.report_print_service.print(report);
-          } catch {
-            this.toast_service.error('No se pudo imprimir el resumen de la sesión');
+          } catch (error) {
+            this.toast_service.error(printFailureMessage(error, 'No se pudo imprimir el resumen de la sesión'));
           } finally {
             this.printing_session_id.set(null);
           }

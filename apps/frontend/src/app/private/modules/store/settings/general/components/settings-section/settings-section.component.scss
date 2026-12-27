@@ -72,7 +72,7 @@
 
   &--purple {
     background: var(--color-purple-50, #faf5ff);
-    color: #9333ea;
+    color: var(--dark-ink-tint, #9333ea);
   }
 
   &--orange {
@@ -82,17 +82,17 @@
 
   &--indigo {
     background: var(--color-indigo-50, #eef2ff);
-    color: #4f46e5;
+    color: var(--dark-ink-tint, #4f46e5);
   }
 
   &--pink {
     background: var(--color-pink-50, #fdf2f8);
-    color: #db2777;
+    color: var(--dark-ink-tint, #db2777);
   }
 
   &--teal {
     background: var(--color-teal-50, #f0fdfa);
-    color: #0d9488;
+    color: var(--dark-ink-tint, #0d9488);
   }
 }
 

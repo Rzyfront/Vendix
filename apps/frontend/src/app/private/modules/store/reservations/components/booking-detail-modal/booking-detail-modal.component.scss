@@ -107,13 +107,13 @@
   white-space: nowrap;
   flex-shrink: 0;
 
-  &.status-pending { background: var(--color-warning-bg, #fef3c7); color: var(--color-warning-text, #92400e); }
-  &.status-confirmed { background: var(--color-info-bg, #dbeafe); color: var(--color-info-text, #1e40af); }
-  &.status-arriving { background: var(--color-success-bg, #d1fae5); color: var(--color-success-text, #065f46); }
+  &.status-pending { background: var(--dark-tint-warning, var(--color-warning-bg, #fef3c7)); color: var(--dark-ink-warning, var(--color-warning-text, #92400e)); }
+  &.status-confirmed { background: var(--dark-tint-info, var(--color-info-bg, #dbeafe)); color: var(--dark-ink-info, var(--color-info-text, #1e40af)); }
+  &.status-arriving { background: var(--dark-tint-success, var(--color-success-bg, #d1fae5)); color: var(--dark-ink-success, var(--color-success-text, #065f46)); }
   &.status-attending { background: var(--color-primary-bg, #e0e7ff); color: var(--color-primary-text, #3730a3); }
   &.status-in-progress { background: var(--color-primary-bg, #e0e7ff); color: var(--color-primary-text, #3730a3); }
-  &.status-completed { background: var(--color-success-bg, #d1fae5); color: var(--color-success-text, #065f46); }
-  &.status-cancelled { background: var(--color-error-bg, #fee2e2); color: var(--color-error-text, #991b1b); }
+  &.status-completed { background: var(--dark-tint-success, var(--color-success-bg, #d1fae5)); color: var(--dark-ink-success, var(--color-success-text, #065f46)); }
+  &.status-cancelled { background: var(--dark-tint-error, var(--color-error-bg, #fee2e2)); color: var(--dark-ink-error, var(--color-error-text, #991b1b)); }
   &.status-no-show { background: var(--color-neutral-bg, #f3f4f6); color: var(--color-neutral-text, #4b5563); }
 }
 
@@ -674,7 +674,7 @@
 
   &.success {
     background: var(--color-success);
-    color: white;
+    color: var(--dark-on-fill, white);
 
     &:hover { opacity: 0.9; }
   }
@@ -684,7 +684,7 @@
     border: 1px solid var(--color-success-light, #a7f3d0);
     color: var(--color-success);
 
-    &:hover { background: var(--color-success-bg, #d1fae5); }
+    &:hover { background: var(--dark-tint-success, var(--color-success-bg, #d1fae5)); }
   }
 
   &.danger-outline {
@@ -692,7 +692,7 @@
     border: 1px solid var(--color-error-light, #fecaca);
     color: var(--color-error);
 
-    &:hover { background: var(--color-error-bg, #fef2f2); }
+    &:hover { background: var(--dark-tint-error, var(--color-error-bg, #fef2f2)); }
   }
 
   &.warning-outline {
@@ -700,7 +700,7 @@
     border: 1px solid var(--color-warning-light, #fed7aa);
     color: var(--color-warning);
 
-    &:hover { background: var(--color-warning-bg, #fff7ed); }
+    &:hover { background: var(--dark-tint-warning, var(--color-warning-bg, #fff7ed)); }
   }
 }
 

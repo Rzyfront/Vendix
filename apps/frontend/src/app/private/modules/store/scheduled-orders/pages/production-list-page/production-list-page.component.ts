@@ -203,6 +203,16 @@ const PRINT_BODY_CLASS = 'production-list-printing';
         .pl-card * {
           color: #000 !important;
         }
+        /* Con el tema oscuro el papel sigue blanco y la letra, negra. */
+        html[data-theme='dark']:has(body.${PRINT_BODY_CLASS}),
+        html[data-theme='dark'] body.${PRINT_BODY_CLASS} {
+          background: #fff !important;
+        }
+        html[data-theme='dark'] body.${PRINT_BODY_CLASS} .pl-print-area,
+        html[data-theme='dark'] body.${PRINT_BODY_CLASS} .pl-print-area * {
+          color: #000 !important;
+          border-color: #999 !important;
+        }
       }
     `,
   ],

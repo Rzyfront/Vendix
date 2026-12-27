@@ -52,6 +52,12 @@ export const PAYMENT_CENTER_ROUTES: Routes = [
       ),
   },
   {
+    // QUI-1447: paso a paso «Conectar mi banco», a pantalla completa.
+    path: 'connect-bank',
+    loadComponent: () =>
+      import('./pages/bank-guide-page/bank-guide-page.component').then((c) => c.BankGuidePageComponent),
+  },
+  {
     path: '',
     component: ModuleTabsShellComponent,
     canActivateChild: [moduleTabPermissionGuard],

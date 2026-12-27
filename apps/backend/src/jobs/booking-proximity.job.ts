@@ -80,16 +80,49 @@ export class BookingProximityJob {
     private readonly event_emitter: EventEmitter2,
   ) {}
 
-  // Run every minute; the proximity window is narrow enough that this
-  // is cheap (one indexed query per store per minute).
+  // Run every minute: one indexed query for today's bookings of all stores.
   @Cron('* * * * *')
   async handleBookingProximity() {
     let total_sent = 0;
 
     try {
+      // We filter on the same-day date because `date` is stored as DateTime
+      // in the schema and most bookings are local.
+      const today = new Date().toISOString().split('T')[0];
+      // QUI-1439: one read of today's bookings for every store. It used to load
+      // the full settings of all stores and query each one, every minute.
+      const candidates = await this.prisma.bookings.findMany({
+        where: {
+          store: { is_active: true },
+          status: { in: ['confirmed', 'arriving'] as any },
+          date: {
+            gte: new Date(today + 'T00:00:00.000'),
+            lte: new Date(today + 'T23:59:59.999'),
+          },
+        },
+        include: {
+          customer: {
+            select: {
+              first_name: true,
+              last_name: true,
+              email: true,
+              phone: true,
+            },
+          },
+          product: { select: { name: true } },
+        },
+      });
+      if (candidates.length === 0) return;
+
       const stores = await this.prisma.stores.findMany({
-        where: { is_active: true },
-        include: { store_settings: true },
+        where: {
+          id: { in: [...new Set(candidates.map((b) => b.store_id))] },
+        },
+        select: {
+          id: true,
+          timezone: true,
+          store_settings: { select: { settings: true } },
+        },
       });
 
       const now = new Date();
@@ -103,7 +136,8 @@ export class BookingProximityJob {
           : DEFAULT_PROXIMITY_MINUTES;
 
         // Store timezone for converting local booking times to UTC
-        const tz = (store as any).timezone || 'America/Bogota';
+        const tz = store.timezone || 'America/Bogota';
+        const bookings = candidates.filter((b) => b.store_id === store.id);
 
         for (const proximityMin of customProximity) {
           if (!Number.isFinite(proximityMin) || proximityMin <= 0) continue;
@@ -116,36 +150,6 @@ export class BookingProximityJob {
           const targetEnd = new Date(
             now.getTime() + proximityMin * 60_000 + windowMs,
           );
-
-          // Find confirmed/arriving bookings whose start time falls in the
-          // window. We filter on the same-day date because `date` is
-          // stored as DateTime in the schema and most bookings are local.
-          const today = new Date();
-          const startOfDay = new Date(
-            today.toISOString().split('T')[0] + 'T00:00:00.000',
-          );
-          const endOfDay = new Date(
-            today.toISOString().split('T')[0] + 'T23:59:59.999',
-          );
-
-          const bookings = await this.prisma.bookings.findMany({
-            where: {
-              store_id: store.id,
-              status: { in: ['confirmed', 'arriving'] as any },
-              date: { gte: startOfDay, lte: endOfDay },
-            },
-            include: {
-              customer: {
-                select: {
-                  first_name: true,
-                  last_name: true,
-                  email: true,
-                  phone: true,
-                },
-              },
-              product: { select: { name: true } },
-            },
-          });
 
           for (const booking of bookings) {
             const dateStr =

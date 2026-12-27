@@ -32,7 +32,10 @@ function build(opts: { enabled?: boolean; industries?: string[]; schedules: (whe
         },
       ]),
     },
-    order_fulfillment_schedules: { findMany: jest.fn(async ({ where }) => opts.schedules(where)) },
+    order_fulfillment_schedules: {
+      findMany: jest.fn(async ({ where }) => opts.schedules(where)),
+      groupBy: jest.fn().mockResolvedValue([{ store_id: 1 }]),
+    },
     scheduled_order_reminder_logs: {
       createMany: jest.fn(async ({ data }) => {
         const key = `${data[0].schedule_id}|${data[0].rule_key}|${data[0].channel}`;
@@ -88,6 +91,30 @@ describe('ScheduledOrderRemindersJob', () => {
     expect(b.db.order_fulfillment_schedules.findMany).not.toHaveBeenCalled();
   });
 
+  it('sin agendamientos por entregar no lee los ajustes de ninguna tienda (QUI-1439)', async () => {
+    const { job, db } = build({ schedules: () => [] });
+    db.order_fulfillment_schedules.groupBy.mockResolvedValue([]);
+    expect(await job.run(NOW)).toBe(0);
+    expect(db.store_settings.findMany).not.toHaveBeenCalled();
+  });
+
+  it('lee solo los ajustes de las tiendas con agendamientos que aún pueden avisar (QUI-1439)', async () => {
+    const { job, db } = build({ schedules: () => [] });
+    await job.run(NOW);
+    const { where } = db.order_fulfillment_schedules.groupBy.mock.calls[0][0];
+    expect(where.status).toEqual({ in: ['scheduled', 'in_production', 'ready'] });
+    // Nada de lo que busca cada regla puede quedar por fuera del primer filtro.
+    for (const [args] of db.order_fulfillment_schedules.findMany.mock.calls) {
+      expect(args.where.scheduled_start.gt.getTime()).toBeGreaterThanOrEqual(
+        where.scheduled_start.gt.getTime(),
+      );
+    }
+    expect(db.store_settings.findMany.mock.calls[0][0].where).toEqual({
+      store_id: { in: [1] },
+      stores: { is_active: true },
+    });
+  });
+
   it('solo busca pedidos por entregar y en la ventana de la regla', async () => {
     const { job, db } = build({ schedules: () => [] });
     await job.run(NOW);
@@ -96,8 +123,8 @@ describe('ScheduledOrderRemindersJob', () => {
     expect(where.scheduled_start.lte).toEqual(new Date(NOW.getTime() + 1440 * 60 * 1000));
   });
 
-  it('S14: solo los restaurantes se procesan; retail, sin industrias y otros ni consultan agendamientos', async () => {
-    for (const industries of [['retail'], [], ['service'], ['manufacturing']]) {
+  it('S14: solo restaurantes y producción se procesan; retail, sin industrias y otros ni consultan agendamientos', async () => {
+    for (const industries of [['retail'], [], ['service']]) {
       const { job, db, eventEmitter } = build({ industries, schedules: inWindow([in24h, in2h]) });
       expect(await job.run(NOW)).toBe(0);
       expect(db.order_fulfillment_schedules.findMany).not.toHaveBeenCalled();

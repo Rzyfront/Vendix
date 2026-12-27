@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
 import { RouterModule } from '@angular/router';
 import { AppPageViewComponent } from '../app-page/app-page-view.component';
 import type { StoreHomePublic } from './store-home.service';
+import { ColorUtils } from '../../core/utils/color.utils';
 import { VendixWebpPipe } from '../../shared/pipes/vendix-webp.pipe';
 
 /** Vendix's own brand, used when neither the store nor its organization has one. */
@@ -34,6 +35,14 @@ export interface StoreHomeDomainFallback {
   imports: [VendixWebpPipe, RouterModule, AppPageViewComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
+  styles: [
+    `
+      /* El fondo es la marca guardada, sin aclarar: en oscuro su letra sale de ese mismo color. */
+      .home-entry {
+        color: color-mix(in srgb, #fff var(--dark-label-share, 100%), var(--home-on-brand, var(--dark-on-primary, #fff)));
+      }
+    `,
+  ],
   template: `
 
     <div class="flex min-h-screen flex-col bg-background" data-testid="store-home">
@@ -47,8 +56,9 @@ export interface StoreHomeDomainFallback {
           >
             <a
               routerLink="/auth/login"
-              class="inline-flex min-h-12 items-center justify-center rounded-xl px-8 py-3 text-base font-semibold text-white shadow-sm transition hover:shadow-md"
+              class="inline-flex min-h-12 items-center justify-center rounded-xl px-8 py-3 home-entry text-base font-semibold shadow-sm transition hover:shadow-md"
               [style.background]="buttonColor()"
+              [style.--home-on-brand]="onBrand()"
               data-testid="store-home-login"
             >
               Ingresar a la plataforma
@@ -99,7 +109,7 @@ export interface StoreHomeDomainFallback {
           <a
             routerLink="/auth/login"
             class="mt-8 inline-flex min-h-12 items-center justify-center rounded-xl vx-keep-white bg-white px-8 py-3 text-base font-semibold shadow-sm transition hover:shadow-md"
-            [style.color]="buttonColor()"
+            [style.color]="'var(--dark-on-fill, ' + buttonColor() + ')'"
             data-testid="store-home-login"
           >
             Ingresar a la plataforma
@@ -198,12 +208,20 @@ export class StoreHomeViewComponent {
   readonly heroBackground = computed(() => {
     const primary = this.primary() ?? 'var(--color-primary)';
     const secondary = this.home()?.branding.secondary_color;
+    // En oscuro se apaga para que se lea el blanco; en claro la mezcla es el 100 %.
+    const darken = (color: string) => `color-mix(in srgb, ${color} var(--dark-fill-share, 100%), #0f172a)`;
     return secondary
-      ? `linear-gradient(135deg, ${primary}, ${secondary})`
-      : primary;
+      ? `linear-gradient(135deg, ${darken(primary)}, ${darken(secondary)})`
+      : darken(primary);
   });
 
   readonly buttonColor = computed(() => this.primary() ?? 'var(--color-primary)');
+
+  /** Letra que se lee sobre la marca guardada; solo se usa en oscuro (`--dark-label-share`). */
+  readonly onBrand = computed(() => {
+    const primary = this.primary();
+    return primary ? ColorUtils.labelOn(primary) : null;
+  });
 
   readonly footerText = computed(
     () => this.home()?.footer.text || VENDIX_TAGLINE_FALLBACK,

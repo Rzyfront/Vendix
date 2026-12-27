@@ -9,6 +9,9 @@ import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { DispatchNote, ReturnReplacementView } from '../../interfaces/dispatch-note.interface';
 import { DispatchNoteDetailComponent } from '../../components/dispatch-note-detail/dispatch-note-detail.component';
 import { DispatchNoteDetailPageComponent } from './dispatch-note-detail-page.component';
+import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
+
+const notePrint = { printDirect: jasmine.createSpy('printDirect') };
 
 /** QUI-1023 — registrar y corregir el domiciliario desde el detalle de la remisión. */
 describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
@@ -33,6 +36,7 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
         { provide: ActivatedRoute, useValue: { paramMap: of(convertToParamMap({})) } },
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         { provide: DialogService, useValue: {} },
+        { provide: DispatchNotePrintService, useValue: notePrint },
       ],
     });
     TestBed.overrideComponent(DispatchNoteDetailPageComponent, {
@@ -60,6 +64,20 @@ describe('DispatchNoteDetailPageComponent (QUI-1023 domiciliario)', () => {
     page.handleCourierUpdate('  Ana Gómez ');
     expect(service.updateCourier).toHaveBeenCalledWith(5, 'Ana Gómez');
     expect(service.getDispatchNote).toHaveBeenCalledWith(5);
+  });
+
+  it('«Imprimir» sale directo; si la hoja no salió (sin impresora o en A4), abre el PDF', async () => {
+    notePrint.printDirect.calls.reset();
+    notePrint.printDirect.and.resolveTo(true);
+    const page = create();
+    await page.handlePrint(note);
+    expect(notePrint.printDirect).toHaveBeenCalledOnceWith(note);
+    expect(page.showPdfViewer()).toBeFalse();
+
+    notePrint.printDirect.and.resolveTo(false);
+    await page.handlePrint(note);
+    expect(page.pdfNoteId()).toBe(note.id);
+    expect(page.showPdfViewer()).toBeTrue();
   });
 
   it('la corrección vacía borra el domiciliario (null)', () => {
@@ -339,6 +357,7 @@ describe('Reposición desde la devolución (QUI-1127 fase 2, destino elegido)', 
           { provide: Router, useValue: router },
           { provide: ToastService, useValue: toast },
           { provide: DialogService, useValue: {} },
+          { provide: DispatchNotePrintService, useValue: notePrint },
         ],
       });
       TestBed.overrideComponent(DispatchNoteDetailPageComponent, {

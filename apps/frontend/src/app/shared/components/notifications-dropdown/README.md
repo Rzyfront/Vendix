@@ -31,5 +31,6 @@ No tiene inputs. Toda la data viene del `NotificationsFacade` inyectado.
   - `installment_*` -> `/admin/orders/credits/...`
 - `formatTime()` muestra: "Ahora", "hace Xm", "hace Xh" o fecha curta
 - El icono se selecciona automáticamente por `type` via `getIconForType()`
+- El texto se corta a 2 lineas. Solo el aviso de depreciacion pendiente (QUI-1401) trae «Ver completo», que lo despliega ahi mismo sin navegar
 - Marcar todas como leidas con `markAllRead()`
 - Requiere `Router` para navegacion

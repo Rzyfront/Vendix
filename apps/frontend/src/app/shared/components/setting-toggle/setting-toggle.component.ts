@@ -105,7 +105,7 @@ import { ToggleComponent } from '../toggle/toggle.component';
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.05em;
-        color: #f97316;
+        color: color-mix(in srgb, #f97316 var(--dark-ink-share, 100%), var(--color-text-primary));
         background: rgba(249, 115, 22, 0.1);
         padding: 1px 6px;
         border-radius: 9999px;
