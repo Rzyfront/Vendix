@@ -1560,11 +1560,12 @@ describe('payroll.tools · contrato canónico T4', () => {
         advance_id: 9,
         action: 'approve',
         amount_approved: 400000,
+        payment_source: 'cash',
       });
 
       expect(deps.advancesService.approve).toHaveBeenCalledWith(
         9,
-        expect.objectContaining({ amount_approved: 400000 }),
+        expect.objectContaining({ amount_approved: 400000, payment_source: 'cash' }),
       );
       expect(out.status).toBe('approved');
       expect(out.amount_approved).toBe(400000);
@@ -1618,11 +1619,26 @@ describe('payroll.tools · contrato canónico T4', () => {
       const out = await run(tools, 'approve_advance', {
         advance_id: 9,
         action: 'approve',
+        payment_source: 'cash',
       });
 
       expect(deps.advancesService.approve).not.toHaveBeenCalled();
       expect(out.error).toMatch(/paid/);
       expect(out.next_step).toMatch(/list_employee_advances/);
+    });
+
+    it('(a) QUI-1399: al ejecutar tampoco aprueba sin decir de dónde sale el dinero', async () => {
+      const { deps, tools } = buildTools();
+      deps.advancesService.findOne.mockResolvedValue(pendingAdvance);
+
+      const out = await run(tools, 'approve_advance', {
+        advance_id: 9,
+        action: 'approve',
+      });
+
+      expect(deps.advancesService.approve).not.toHaveBeenCalled();
+      expect(out.error).toMatch(/de dónde sale el dinero/);
+      expect(out.next_step).toMatch(/payment_source/);
     });
   });
 

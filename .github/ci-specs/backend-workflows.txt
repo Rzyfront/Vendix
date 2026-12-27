@@ -100,6 +100,7 @@ src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
 src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
+src/domains/store/accounting/auto-entries/accounting-entry-failure.service.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.employee-advance.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.intercompany-receivable.spec.ts

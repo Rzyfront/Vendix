@@ -336,6 +336,10 @@ const ADVANCE_MONEY_LABELS = {
   other: 'Otro medio',
 } as const;
 
+const ADVANCE_MONEY_MISSING = 'Falta de dónde sale el dinero.';
+const ADVANCE_MONEY_HINT =
+  'Pregunta si sale de la caja (cash), del banco (bank) o de otro medio (other) y envíalo en payment_source.';
+
 const advanceMoneyArgs = (args: Record<string, any>) => ({
   ...(args.payment_source !== undefined && {
     payment_source: args.payment_source,
@@ -1843,8 +1847,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: 'error',
             target: 'Decidir anticipo',
             changes: [],
-            message:
-              'Falta de dónde sale el dinero. Pregunta si sale de la caja (cash), del banco (bank) o de otro medio (other) y envíalo en payment_source.',
+            message: `${ADVANCE_MONEY_MISSING} ${ADVANCE_MONEY_HINT}`,
           };
         }
         let advance: AdvanceRow;
@@ -1988,6 +1991,9 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             validated.message,
             'Revisa amount_approved, installments, notes, payment_source y bank_account_id.',
           );
+        }
+        if (args.action === 'approve' && !validated.dto.payment_source) {
+          return writeToolError(ADVANCE_MONEY_MISSING, ADVANCE_MONEY_HINT);
         }
         try {
           const advance = await advancesService.findOne(advanceId);

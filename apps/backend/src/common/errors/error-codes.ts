@@ -6502,6 +6502,12 @@ export const ErrorCodes = {
     devMessage:
       'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
   },
+  ADV_PAYMENT_OTHER_STORE_001: {
+    code: 'ADV_PAYMENT_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto se entregó en otra tienda con su propia contabilidad. Recibe este efectivo desde esa tienda para que entre a su caja.',
+  },
   PAYROLL_ADVANCE_CHANGED_001: {
     code: 'PAYROLL_ADVANCE_CHANGED_001',
     httpStatus: 409,
@@ -6533,6 +6539,12 @@ export const ErrorCodes = {
     code: 'ADV_INSTALLMENT_002',
     httpStatus: 400,
     devMessage: 'Installment already paid',
+  },
+  ADV_INSTALLMENT_003: {
+    code: 'ADV_INSTALLMENT_003',
+    httpStatus: 400,
+    devMessage:
+      'Esta cuota está cancelada. Registra el dinero como un pago del adelanto.',
   },
 
   // ===== BANK RECONCILIATION =====

@@ -15,7 +15,9 @@ const buildService = (prisma: any) => {
   };
   const movements = { recordModuleCashMovement: jest.fn() };
   const accounting = {
-    isEmployeeAdvancePaymentDateClosed: jest.fn().mockResolvedValue(false),
+    employeeAdvanceBlock: jest.fn().mockResolvedValue(null),
+    booksEmployeeAdvances: jest.fn().mockResolvedValue(true),
+    reserveEmployeeAdvanceDelivery: jest.fn(),
   };
   const service = new AdvancesService(
     prisma,
@@ -445,16 +447,83 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
     ],
   ])('%s con fecha de un mes cerrado: avisa y no recibe el dinero', async (_n, pay) => {
     const { service, accounting, updateMany } = build();
-    accounting.isEmployeeAdvancePaymentDateClosed.mockResolvedValue(true);
+    accounting.employeeAdvanceBlock.mockResolvedValue('closed_period');
     await expect(run(() => pay(service) as any)).rejects.toMatchObject({
       errorCode: 'FISCAL_PERIOD_CLOSED',
     });
     expect(updateMany).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['aprobar', 'pending', (s: AdvancesService) => s.approve(3, { payment_source: 'other' })],
+    ['cancelar', 'approved', (s: AdvancesService) => s.cancel(3)],
+  ])('%s con el mes actual cerrado: avisa y no mueve dinero', async (name, status, act) => {
+    const { service, accounting, updateMany, emitter } = build({ status });
+    accounting.employeeAdvanceBlock.mockResolvedValue('closed_period');
+    await expect(run(() => act(service) as any)).rejects.toMatchObject({
+      errorCode: 'FISCAL_PERIOD_CLOSED',
+      message: expect.stringContaining(name),
+    });
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(emitter.emitAsync).not.toHaveBeenCalled();
+  });
+
+  it('no recibe efectivo de un adelanto que entregó una tienda con otros libros', async () => {
+    const { service, accounting, updateMany, movements } = build();
+    accounting.employeeAdvanceBlock.mockResolvedValue('other_store');
+    await expect(
+      run(() =>
+        service.registerManualPayment(3, {
+          amount: 1,
+          payment_date: '2026-12-20',
+          payment_source: 'cash',
+        }),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'ADV_PAYMENT_OTHER_STORE_001' });
+    expect(accounting.employeeAdvanceBlock).toHaveBeenCalledWith(
+      'payment',
+      expect.objectContaining({ store_id: 2, payment_source: 'cash' }),
+    );
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(movements.recordModuleCashMovement).not.toHaveBeenCalled();
+  });
+
+  it('aprobar aparta el asiento en la misma transacción, con el momento de la entrega', async () => {
+    const { service, accounting, emitter, prisma, updateMany } = build({ status: 'pending' });
+    await run(() => service.approve(3, { payment_source: 'other' }));
+    const [event, tx] = accounting.reserveEmployeeAdvanceDelivery.mock.calls[0];
+    expect(tx).toBe(prisma);
+    expect(event.occurred_at).toEqual(updateMany.mock.calls.at(-1)[0].data.approved_at);
+    expect(emitter.emitAsync).toHaveBeenCalledWith('employee_advance.delivered', event);
+    expect(
+      accounting.reserveEmployeeAdvanceDelivery.mock.invocationCallOrder[0],
+    ).toBeLessThan(emitter.emitAsync.mock.invocationCallOrder[0]);
+  });
+
+  it('sin contabilidad automática no se aparta ninguna fila', async () => {
+    const { service, accounting } = build({ status: 'pending' });
+    accounting.booksEmployeeAdvances.mockResolvedValue(false);
+    await run(() => service.approve(3, { payment_source: 'other' }));
+    expect(accounting.reserveEmployeeAdvanceDelivery).not.toHaveBeenCalled();
+  });
+
+  it('una cuota cancelada no se puede pagar', async () => {
+    const { service, prisma, updateMany, emitter } = build({ status: 'repaying' });
+    prisma.employee_advance_installments.findFirst.mockResolvedValue({
+      id: 8,
+      status: 'cancelled',
+      amount: 150_000,
+    });
+    await expect(
+      run(() => service.payInstallment(3, 8, { amount: 1, payment_date: '2026-12-20' })),
+    ).rejects.toMatchObject({ errorCode: 'ADV_INSTALLMENT_003' });
+    expect(updateMany).not.toHaveBeenCalled();
+    expect(emitter.emitAsync).not.toHaveBeenCalled();
+  });
+
   it('si no se puede consultar el periodo, el pago sigue', async () => {
     const { service, accounting, emitter } = build();
-    accounting.isEmployeeAdvancePaymentDateClosed.mockRejectedValue(new Error('x'));
+    accounting.employeeAdvanceBlock.mockRejectedValue(new Error('x'));
     await run(() =>
       service.registerManualPayment(3, { amount: 1, payment_date: '2026-12-20' }),
     );

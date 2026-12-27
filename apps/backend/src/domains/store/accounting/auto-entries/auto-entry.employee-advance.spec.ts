@@ -20,7 +20,15 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
 
   /** Libro en memoria: lo asentado se puede volver a leer, como en la base. */
   const build = (
-    opts: { fail_delivery?: boolean; bank_code?: string; closed?: boolean; accounting_off?: boolean } = {},
+    opts: {
+      fail_delivery?: boolean;
+      bank_code?: string;
+      closed?: boolean;
+      accounting_off?: boolean;
+      payroll_off?: boolean;
+      /** Cada tienda con sus propios libros. */
+      own_books?: boolean;
+    } = {},
   ) => {
     const posted: any[] = [];
     let failure: any = null;
@@ -35,7 +43,7 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
             return entry
               ? {
                   store_id: entry.store_id,
-                  accounting_entity_id: 10,
+                  accounting_entity_id: opts.own_books ? entry.store_id : 10,
                   accounting_entry_lines: entry.lines.map((l: any) => ({
                     debit_amount: l.debit_amount,
                     account: { code: l.account_code },
@@ -49,6 +57,7 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
           findFirst: jest.fn(async () => (opts.closed ? { id: 1, name: '2026-10' } : null)),
         },
         fiscal_close_sessions: { findFirst: jest.fn(async () => null) },
+        stores: { findUnique: jest.fn(async () => ({ timezone: 'America/Bogota' })) },
       }),
     };
     const resolve = jest.fn(async (_org: number, key: string) => {
@@ -58,9 +67,22 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
     const service = new AutoEntryService(
       prisma,
       { resolveForPosting: resolve, configuredMapping: resolve } as any,
-      {} as any,
-      { isSubflowEnabled: jest.fn(async () => true) } as any,
       {
+        resolveAccountingEntityForFiscal: jest.fn(async ({ store_id }: any) => ({
+          id: opts.own_books ? store_id : 10,
+        })),
+      } as any,
+      {
+        isSubflowEnabled: jest.fn(async () => !opts.payroll_off),
+        isAreaEnabled: jest.fn(async () => !opts.accounting_off),
+      } as any,
+      {
+        reserve: jest.fn(async (e: any) => {
+          failure = { store_id: e.store_id, event_payload: JSON.parse(JSON.stringify(e)) };
+        }),
+        releaseReserved: jest.fn(async () => {
+          failure = null;
+        }),
         recordFailure: jest.fn(async (e: any) => {
           failure = { store_id: e.store_id, event_payload: JSON.parse(JSON.stringify(e)) };
         }),
@@ -209,21 +231,87 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
     expect(balance('11100501')).toBe(0);
   });
 
-  it('un pago con fecha de un mes cerrado solo se frena si la entrega está en la contabilidad', async () => {
-    const payment = {
-      advance_id: 3,
-      organization_id: 1,
-      store_id: 2,
-      payment_date: '2026-10-20',
-    };
-    const { service } = build({ closed: true });
-    await expect(service.isEmployeeAdvancePaymentDateClosed(payment)).resolves.toBe(false);
+  it('un mes cerrado frena el paso solo si se iba a asentar', async () => {
+    const step = { advance_id: 3, organization_id: 1, store_id: 2 };
+    const payment = { ...step, date: '2026-10-20', payment_source: 'cash' };
+    const now = { ...step, date: new Date('2026-10-20T15:00:00.000Z') };
+    const { service, opts } = build({ closed: true });
+    await expect(service.employeeAdvanceBlock('delivered', now)).resolves.toBe('closed_period');
+    // Sin entrega registrada, su pago tampoco se asienta: no hay qué frenar.
+    await expect(service.employeeAdvanceBlock('payment', payment)).resolves.toBeNull();
     await service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
-    await expect(service.isEmployeeAdvancePaymentDateClosed(payment)).resolves.toBe(true);
+    await expect(service.employeeAdvanceBlock('payment', payment)).resolves.toBe('closed_period');
+    await expect(service.employeeAdvanceBlock('cancelled', now)).resolves.toBe('closed_period');
+    opts.payroll_off = true;
+    await expect(service.employeeAdvanceBlock('delivered', now)).resolves.toBeNull();
 
     const open = build();
     await open.service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
-    await expect(open.service.isEmployeeAdvancePaymentDateClosed(payment)).resolves.toBe(false);
+    await expect(open.service.employeeAdvanceBlock('payment', payment)).resolves.toBeNull();
+  });
+
+  it('el efectivo no entra a la caja de una tienda con otros libros', async () => {
+    const pay = (payment_source?: string) => ({
+      advance_id: 3,
+      organization_id: 1,
+      store_id: 5,
+      date: '2026-12-20',
+      payment_source,
+    });
+    const own = build({ own_books: true });
+    await own.service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    await expect(own.service.employeeAdvanceBlock('payment', pay('cash'))).resolves.toBe('other_store');
+    await expect(own.service.employeeAdvanceBlock('payment', pay())).resolves.toBe('other_store');
+    await expect(own.service.employeeAdvanceBlock('payment', pay('bank'))).resolves.toBeNull();
+
+    const shared = build();
+    await shared.service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    await expect(shared.service.employeeAdvanceBlock('payment', pay('cash'))).resolves.toBeNull();
+  });
+
+  it('entrega y cancelación llevan el día en que ocurrieron, no el del reintento', async () => {
+    const { service, posted } = build();
+    // 30 de noviembre a las 9 p. m. en Bogotá; de la bandeja llega como texto.
+    const occurred_at = '2026-12-01T02:00:00.000Z';
+    await service.retryEmployeeAdvance('delivered', { ...event, occurred_at });
+    await service.retryEmployeeAdvance('cancelled', { ...event, occurred_at });
+    expect(posted.map((e) => e.entry_date)).toEqual([
+      new Date('2026-11-30T00:00:00.000Z'),
+      new Date('2026-11-30T00:00:00.000Z'),
+    ]);
+  });
+
+  it('un pago justo mientras se asienta la entrega no se pierde', async () => {
+    const { service, balance, failed } = build();
+    const delivery = { ...event, payment_source: 'cash' };
+    await service.reserveEmployeeAdvanceDelivery(delivery, {} as any);
+    await service.onEmployeeAdvancePayment({ ...event, amount: 100_000, payment_id: 71 });
+    expect(balance(ADVANCES)).toBe(-100_000);
+    await service.bookEmployeeAdvance('delivered', delivery);
+    expect(balance(ADVANCES)).toBe(200_000);
+    expect(failed()).toBeNull();
+  });
+
+  it('si la entrega se asienta entre las dos lecturas, el pago la encuentra', async () => {
+    const { service, posted } = build();
+    await service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    const db = (service as any).prisma.withoutScope();
+    db.accounting_entries.findFirst.mockResolvedValueOnce(null);
+    (service as any).prisma.withoutScope = () => db;
+    await service.onEmployeeAdvancePayment({ ...event, amount: 100_000, payment_id: 71 });
+    expect(posted).toHaveLength(2);
+  });
+
+  it('reintentar con la nómina contable apagada no cierra la fila', async () => {
+    const { service, posted, opts } = build();
+    await service.onEmployeeAdvanceDelivered({ ...event, payment_source: 'cash' });
+    opts.payroll_off = true;
+    const payment = { ...event, amount: 100_000, payment_id: 71 };
+    await expect(service.retryEmployeeAdvance('payment', payment)).resolves.toBe(false);
+    expect(posted).toHaveLength(1);
+    opts.payroll_off = false;
+    await expect(service.retryEmployeeAdvance('payment', payment)).resolves.toBe(true);
+    expect(posted).toHaveLength(2);
   });
 
   it('entrega omitida por la contabilidad apagada: el pago y la cancelación la esperan', async () => {

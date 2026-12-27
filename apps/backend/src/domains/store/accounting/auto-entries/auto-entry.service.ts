@@ -207,6 +207,8 @@ export interface EmployeeAdvanceMoneyEvent extends ExpensePaymentOrigin {
   /** Solo en el pago: `employee_advance_payments.id` y su fecha. */
   payment_id?: number;
   payment_date?: string;
+  /** Solo en la entrega y la cancelación: cuándo ocurrió. */
+  occurred_at?: Date | string;
 }
 
 export type EmployeeAdvanceStep = 'delivered' | 'payment' | 'cancelled';
@@ -9964,8 +9966,18 @@ export class AutoEntryService {
 
   // ===== ANTICIPOS A EMPLEADOS (QUI-1399) =====
 
-  bookEmployeeAdvance(step: EmployeeAdvanceStep, event: EmployeeAdvanceMoneyEvent) {
-    if (step === 'delivered') return this.onEmployeeAdvanceDelivered(event);
+  async bookEmployeeAdvance(step: EmployeeAdvanceStep, event: EmployeeAdvanceMoneyEvent) {
+    if (step === 'delivered') {
+      const entry = await this.onEmployeeAdvanceDelivered(event);
+      if (entry) {
+        await this.entry_failure_service.releaseReserved({
+          organization_id: event.organization_id,
+          source_type: 'employee_advance.delivered',
+          source_id: event.advance_id,
+        });
+      }
+      return entry;
+    }
     if (step === 'payment') return this.onEmployeeAdvancePayment(event);
     return this.onEmployeeAdvanceCancelled(event);
   }
@@ -10039,44 +10051,121 @@ export class AutoEntryService {
       event.store_id ?? null,
       'payroll',
     );
-    if (!enabled || (await this.bookEmployeeAdvance(step, event))) return true;
+    // Con la nómina contable apagada no se asienta nada: la fila espera.
+    if (!enabled) return false;
+    if (await this.bookEmployeeAdvance(step, event)) return true;
     // Sin asiento: solo está bien si la entrega nunca pasó por la contabilidad.
     return step !== 'delivered' && !(await this.advanceDelivery(event));
   }
 
   /**
-   * `true` si el pago de un anticipo con esa fecha no se podría asentar porque el
-   * mes (o el año) está cerrado en los libros de la entrega.
+   * Aparta en la bandeja el asiento de la entrega, en la misma transacción que
+   * la aprueba: un pago o una cancelación inmediatos ya la encuentran, y si el
+   * servidor se detiene no se pierde.
    */
-  async isEmployeeAdvancePaymentDateClosed(data: {
-    advance_id: number;
+  async reserveEmployeeAdvanceDelivery(
+    event: EmployeeAdvanceMoneyEvent,
+    transaction: Prisma.TransactionClient,
+  ): Promise<void> {
+    await this.entry_failure_service.reserve(
+      this.employeeAdvanceReplay('delivered', event),
+      transaction,
+    );
+  }
+
+  /** `true` si los anticipos de esa tienda se asientan solos. */
+  async booksEmployeeAdvances(data: {
     organization_id: number;
     store_id?: number;
-    payment_date: string;
   }): Promise<boolean> {
-    const { organization_id } = data;
-    const enabled = await this.fiscal_gate.isSubflowEnabled(
-      organization_id,
-      data.store_id ?? null,
-      'payroll',
+    return (
+      (await this.fiscal_gate.isSubflowEnabled(
+        data.organization_id,
+        data.store_id ?? null,
+        'payroll',
+      )) &&
+      (await this.autoAccountingAllowed({
+        source_type: 'employee_advance.delivered',
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        description: '',
+        lines: [],
+      }))
     );
-    if (!enabled) return false;
-    const delivery = await this.advanceDelivery(data);
-    if (!delivery) return false;
-    const accounting_entity_id =
-      delivery.accounting_entity_id ??
+  }
+
+  /**
+   * Por qué ese paso no se podría asentar bien, para avisar antes de mover el
+   * dinero. `closed_period`: el mes (o el año) de esa fecha está cerrado en los
+   * libros de la entrega. `other_store`: el efectivo entraría a la caja de una
+   * tienda con otros libros que la que entregó.
+   */
+  async employeeAdvanceBlock(
+    step: EmployeeAdvanceStep,
+    data: {
+      advance_id: number;
+      organization_id: number;
+      store_id?: number;
+      /** Día del pago, o el momento de la entrega o cancelación. */
+      date: string | Date;
+      payment_source?: string | null;
+    },
+  ): Promise<'closed_period' | 'other_store' | null> {
+    const { organization_id, store_id } = data;
+    if (
+      !(await this.booksEmployeeAdvances(data)) ||
+      !(await this.fiscal_gate.isAreaEnabled(
+        organization_id,
+        store_id ?? null,
+        'accounting',
+      ))
+    ) {
+      return null;
+    }
+    const delivery: AdvanceDelivery | null =
+      step === 'delivered' ? { store_id } : await this.advanceDelivery(data);
+    if (!delivery) return null;
+    const booksOf = async (id?: number) =>
       (
         await this.fiscal_scope_service.resolveAccountingEntityForFiscal({
           organization_id,
-          store_id: delivery.store_id,
+          store_id: id,
         })
       ).id;
+    const accounting_entity_id =
+      delivery.accounting_entity_id ?? (await booksOf(delivery.store_id));
+    if (
+      step === 'payment' &&
+      // Sin medio (solo por la API) también se asienta en Caja.
+      !['bank', 'other'].includes(data.payment_source ?? '') &&
+      delivery.store_id !== store_id &&
+      (await booksOf(store_id)) !== accounting_entity_id
+    ) {
+      return 'other_store';
+    }
     const closed = await findClosedPeriodCovering(this.prisma.withoutScope(), {
       organization_id,
       accounting_entity_id,
-      date: advancePaymentDay(data.payment_date),
+      date:
+        typeof data.date === 'string'
+          ? advancePaymentDay(data.date)
+          : await this.resolveEntryDate(delivery.store_id, data.date),
     });
-    return closed !== null;
+    return closed ? 'closed_period' : null;
+  }
+
+  /**
+   * Día del hecho en la tienda, no el del reintento: una entrega que esperó en
+   * la bandeja conserva su mes. Desde la bandeja el momento llega como texto.
+   */
+  private advanceEntryDate(
+    data: EmployeeAdvanceMoneyEvent,
+    store_id?: number,
+  ): Promise<Date> {
+    return this.resolveEntryDate(
+      store_id,
+      data.occurred_at ? new Date(data.occurred_at) : undefined,
+    );
   }
 
   /**
@@ -10103,6 +10192,7 @@ export class AutoEntryService {
       source_id: data.advance_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.advanceEntryDate(data, data.store_id),
       description: `Entrega de anticipo ${data.advance_number}`,
       lines,
       user_id: data.user_id,
@@ -10168,6 +10258,7 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: delivery.store_id,
       accounting_entity_id: delivery.accounting_entity_id,
+      entry_date: await this.advanceEntryDate(data, delivery.store_id),
       description: label,
       lines,
       user_id: data.user_id,
@@ -10239,19 +10330,30 @@ export class AutoEntryService {
       source_type: 'employee_advance.delivered',
       source_id: data.advance_id,
     };
-    const entry = await db.accounting_entries.findFirst({
-      where: { ...where, status: { not: 'voided' } },
-      select: {
-        store_id: true,
-        accounting_entity_id: true,
-        accounting_entry_lines: {
-          select: { debit_amount: true, account: { select: { code: true } } },
+    const findEntry = () =>
+      db.accounting_entries.findFirst({
+        where: { ...where, status: { not: 'voided' } },
+        select: {
+          store_id: true,
+          accounting_entity_id: true,
+          accounting_entry_lines: {
+            select: { debit_amount: true, account: { select: { code: true } } },
+          },
         },
-      },
-    });
+      });
+    let entry = await findEntry();
+    const pending = entry
+      ? null
+      : await db.accounting_entry_failures.findFirst({
+          where: { ...where, resolved_at: null },
+          select: { store_id: true, event_payload: true },
+        });
+    // Pudo asentarse y cerrar su fila entre las dos lecturas.
+    if (!entry && !pending) entry = await findEntry();
     if (entry) {
+      const { accounting_entry_lines } = entry;
       const posted = (debit: boolean): AdvanceDeliveryAccount | undefined => {
-        const code = entry.accounting_entry_lines.find(
+        const code = accounting_entry_lines.find(
           (line) => Number(line.debit_amount) > 0 === debit,
         )?.account?.code;
         return code ? { account_code: code, posted_account: true } : undefined;
@@ -10264,10 +10366,6 @@ export class AutoEntryService {
       };
     }
 
-    const pending = await db.accounting_entry_failures.findFirst({
-      where: { ...where, resolved_at: null },
-      select: { store_id: true, event_payload: true },
-    });
     const payload =
       pending?.event_payload as unknown as
         | (Partial<AutoEntryEventData> & { skip_cause?: string })

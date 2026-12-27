@@ -20,16 +20,23 @@ import { MovementsService } from '../../cash-registers/movements/movements.servi
 import {
   AutoEntryService,
   type EmployeeAdvanceMoneyEvent,
+  type EmployeeAdvanceStep,
 } from '../../accounting/auto-entries/auto-entry.service';
 
 /** `cash_register_movements.source_type` del dinero de un anticipo en la caja. */
 const ADVANCE_CASH_SOURCE = 'employee_advance';
 const ADVANCE_PAYMENT_CASH_SOURCE = 'employee_advance_payment';
 
-type AdvanceMoneyEventName =
-  | 'employee_advance.delivered'
-  | 'employee_advance.payment'
-  | 'employee_advance.cancelled';
+/** Lo propio de cada paso; el resto del aviso sale del anticipo. */
+type AdvanceMoneyStep = Pick<
+  EmployeeAdvanceMoneyEvent,
+  | 'amount'
+  | 'payment_id'
+  | 'payment_date'
+  | 'payment_source'
+  | 'bank_account_id'
+  | 'occurred_at'
+>;
 
 /** De dónde sale (o a dónde vuelve) el dinero, ya validado. */
 interface ResolvedMoneyOrigin {
@@ -279,37 +286,89 @@ export class AdvancesService {
   }
 
   /**
-   * Un pago con fecha de un mes cerrado no se puede asentar: se avisa antes de
-   * recibir el dinero. Si la contabilidad no responde, el pago sigue y su asiento
-   * queda en la bandeja, como cualquier otro fallo contable.
+   * Avisa antes de mover el dinero si el paso no se puede asentar: el mes está
+   * cerrado, o el efectivo entraría a la caja de una tienda con otros libros. Si
+   * la contabilidad no responde, el paso sigue y su asiento queda en la bandeja,
+   * como cualquier otro fallo contable.
    */
-  private async assertPaymentDateOpen(
+  private async assertBookable(
+    step: EmployeeAdvanceStep,
     advance_id: number,
-    payment_date: string,
+    date: string | Date,
+    payment_source?: string | null,
   ): Promise<void> {
     const context = this.getContext();
-    let closed = false;
+    let block: 'closed_period' | 'other_store' | null = null;
     try {
-      // `ModuleRef` perezoso: Nómina no importa el módulo de Contabilidad.
-      closed = await this.module_ref
-        .get(AutoEntryService, { strict: false })
-        .isEmployeeAdvancePaymentDateClosed({
-          advance_id,
-          payment_date,
-          organization_id: context.organization_id!,
-          store_id: context.store_id,
-        });
+      block = await this.accounting().employeeAdvanceBlock(step, {
+        advance_id,
+        date,
+        payment_source,
+        organization_id: context.organization_id!,
+        store_id: context.store_id,
+      });
     } catch (error) {
       this.logger.error(
-        `Could not check the accounting period of a payment for advance #${advance_id}: ${(error as Error).message}`,
+        `Could not check the accounting books of advance #${advance_id} (${step}): ${(error as Error).message}`,
       );
     }
-    if (closed) {
+    if (block === 'other_store') {
+      throw new VendixHttpException(ErrorCodes.ADV_PAYMENT_OTHER_STORE_001);
+    }
+    if (block === 'closed_period') {
       throw new VendixHttpException(
         ErrorCodes.FISCAL_PERIOD_CLOSED,
-        'El mes de esa fecha ya está cerrado en contabilidad. Usa una fecha de un mes abierto o reabre el periodo.',
+        step === 'payment'
+          ? 'El mes de esa fecha ya está cerrado en contabilidad. Usa una fecha de un mes abierto o reabre el periodo.'
+          : `El mes actual ya está cerrado en contabilidad. Reabre el periodo para ${step === 'delivered' ? 'aprobar' : 'cancelar'} este adelanto.`,
       );
     }
+  }
+
+  /** `ModuleRef` perezoso: Nómina no importa el módulo de Contabilidad. */
+  private accounting(): AutoEntryService {
+    return this.module_ref.get(AutoEntryService, { strict: false });
+  }
+
+  /** `true` si la entrega se va a asentar: su fila se aparta al aprobar. */
+  private async booksDelivery(event: EmployeeAdvanceMoneyEvent): Promise<boolean> {
+    try {
+      return await this.accounting().booksEmployeeAdvances(event);
+    } catch (error) {
+      this.logger.error(
+        `Could not reserve the accounting entry of advance #${event.advance_id}: ${(error as Error).message}`,
+      );
+      return false;
+    }
+  }
+
+  private async moneyEvent(
+    advance: { id: number; advance_number: string; employee_id: number },
+    event: AdvanceMoneyStep,
+  ): Promise<EmployeeAdvanceMoneyEvent> {
+    const context = this.getContext();
+    // Sin el nombre el asiento igual sirve: no se pierde el aviso por él.
+    const employee = await this.prisma.employees
+      .findFirst({
+        where: { id: advance.employee_id },
+        select: { first_name: true, last_name: true, document_number: true },
+      })
+      .catch(() => null);
+    return {
+      ...event,
+      advance_id: advance.id,
+      advance_number: advance.advance_number,
+      organization_id: context.organization_id!,
+      store_id: context.store_id,
+      user_id: context.user_id,
+      employee: {
+        id: advance.employee_id,
+        name: employee
+          ? `${employee.first_name} ${employee.last_name}`.trim()
+          : undefined,
+        tax_id: employee?.document_number ?? undefined,
+      },
+    };
   }
 
   /**
@@ -318,41 +377,14 @@ export class AdvancesService {
    * no deshace la operación.
    */
   private async notifyAccounting(
-    name: AdvanceMoneyEventName,
-    advance: { id: number; advance_number: string; employee_id: number },
-    event: { amount: number } & Pick<
-      EmployeeAdvanceMoneyEvent,
-      'payment_id' | 'payment_date' | 'payment_source' | 'bank_account_id'
-    >,
+    step: EmployeeAdvanceStep,
+    event: EmployeeAdvanceMoneyEvent,
   ): Promise<void> {
     try {
-      const context = this.getContext();
-      // Sin el nombre el asiento igual sirve: no se pierde el aviso por él.
-      const employee = await this.prisma.employees
-        .findFirst({
-          where: { id: advance.employee_id },
-          select: { first_name: true, last_name: true, document_number: true },
-        })
-        .catch(() => null);
-      const payload: EmployeeAdvanceMoneyEvent = {
-        ...event,
-        advance_id: advance.id,
-        advance_number: advance.advance_number,
-        organization_id: context.organization_id!,
-        store_id: context.store_id,
-        user_id: context.user_id,
-        employee: {
-          id: advance.employee_id,
-          name: employee
-            ? `${employee.first_name} ${employee.last_name}`.trim()
-            : undefined,
-          tax_id: employee?.document_number ?? undefined,
-        },
-      };
-      await this.event_emitter.emitAsync(name, payload);
+      await this.event_emitter.emitAsync(`employee_advance.${step}`, event);
     } catch (error) {
       this.logger.error(
-        `Could not notify accounting of ${name} for advance #${advance.id}: ${(error as Error).message}`,
+        `Could not notify accounting of ${step} for advance #${event.advance_id}: ${(error as Error).message}`,
       );
     }
   }
@@ -502,7 +534,16 @@ export class AdvancesService {
       dto.amount_approved || Number(advance.amount_requested);
     const installments = dto.installments || advance.installments;
     const installment_value = this.round(amount_approved / installments);
+    const now = new Date();
+    await this.assertBookable('delivered', id, now);
     const origin = await this.resolveMoneyOrigin(dto);
+    const event = await this.moneyEvent(advance, {
+      amount: amount_approved,
+      payment_source: origin.payment_source,
+      bank_account_id: origin.bank_account_id,
+      occurred_at: now,
+    });
+    const books = await this.booksDelivery(event);
 
     await this.prisma.$transaction(async (tx: any) => {
       await this.updateIfUnchanged(tx, advance, {
@@ -512,7 +553,7 @@ export class AdvancesService {
         installments,
         installment_value: new Prisma.Decimal(installment_value),
         approved_by_user_id: context.user_id || null,
-        approved_at: new Date(),
+        approved_at: now,
         notes: dto.notes || advance.notes,
       });
 
@@ -533,16 +574,16 @@ export class AdvancesService {
         advance.frequency,
         new Date(advance.advance_date),
       );
+      // Desde que se confirma, un pago o una cancelación ya ven esta entrega.
+      if (books) {
+        await this.accounting().reserveEmployeeAdvanceDelivery(event, tx);
+      }
     });
 
     this.logger.log(
       `Advance #${id} approved for ${amount_approved} with ${installments} installments`,
     );
-    await this.notifyAccounting('employee_advance.delivered', advance, {
-      amount: amount_approved,
-      payment_source: origin.payment_source,
-      bank_account_id: origin.bank_account_id,
-    });
+    await this.notifyAccounting('delivered', event);
     return this.findOne(id);
   }
 
@@ -584,6 +625,9 @@ export class AdvancesService {
 
     const delivered = advance.status !== 'pending';
     const outstanding = Number(advance.amount_pending);
+    const returns_money = delivered && outstanding > 0;
+    const now = new Date();
+    if (returns_money) await this.assertBookable('cancelled', id, now);
     // El dinero vuelve a la caja de la que salió si sigue abierta, o a la que la
     // persona tenga abierta. Sin salida de caja no hay nada que devolverle.
     const cash_out = delivered ? await this.deliveryCashOut(id) : null;
@@ -628,10 +672,11 @@ export class AdvancesService {
     });
 
     this.logger.log(`Advance #${id} cancelled`);
-    if (delivered && outstanding > 0) {
-      await this.notifyAccounting('employee_advance.cancelled', advance, {
-        amount: outstanding,
-      });
+    if (returns_money) {
+      await this.notifyAccounting(
+        'cancelled',
+        await this.moneyEvent(advance, { amount: outstanding, occurred_at: now }),
+      );
     }
     return this.findOne(id);
   }
@@ -651,7 +696,7 @@ export class AdvancesService {
     if (!['approved', 'repaying'].includes(advance.status)) {
       throw new VendixHttpException(ErrorCodes.ADV_STATUS_001);
     }
-    await this.assertPaymentDateOpen(id, dto.payment_date);
+    await this.assertBookable('payment', id, dto.payment_date, dto.payment_source);
 
     const new_amount_paid = this.round(
       Number(advance.amount_paid) + dto.amount,
@@ -721,13 +766,16 @@ export class AdvancesService {
     this.logger.log(
       `Manual payment of ${dto.amount} registered for advance #${id}. Status: ${new_status}`,
     );
-    await this.notifyAccounting('employee_advance.payment', advance, {
-      amount: dto.amount,
-      payment_id,
-      payment_date: dto.payment_date,
-      payment_source: origin.payment_source,
-      bank_account_id: origin.bank_account_id,
-    });
+    await this.notifyAccounting(
+      'payment',
+      await this.moneyEvent(advance, {
+        amount: dto.amount,
+        payment_id,
+        payment_date: dto.payment_date,
+        payment_source: origin.payment_source,
+        bank_account_id: origin.bank_account_id,
+      }),
+    );
     return this.findOne(id);
   }
 
@@ -960,6 +1008,9 @@ export class AdvancesService {
     if (installment.status === 'paid') {
       throw new VendixHttpException(ErrorCodes.ADV_INSTALLMENT_002);
     }
+    if (installment.status === 'cancelled') {
+      throw new VendixHttpException(ErrorCodes.ADV_INSTALLMENT_003);
+    }
 
     const payment_amount = dto.amount || Number(installment.amount);
     const current_pending = Number(advance.amount_pending);
@@ -967,7 +1018,12 @@ export class AdvancesService {
     if (payment_amount > current_pending) {
       throw new VendixHttpException(ErrorCodes.ADV_PAYMENT_001);
     }
-    await this.assertPaymentDateOpen(advance_id, dto.payment_date);
+    await this.assertBookable(
+      'payment',
+      advance_id,
+      dto.payment_date,
+      dto.payment_source,
+    );
 
     const new_amount_paid = this.round(
       Number(advance.amount_paid) + payment_amount,
@@ -1018,13 +1074,16 @@ export class AdvancesService {
     this.logger.log(
       `Installment #${installment_id} paid for advance #${advance_id}`,
     );
-    await this.notifyAccounting('employee_advance.payment', advance, {
-      amount: payment_amount,
-      payment_id,
-      payment_date: dto.payment_date,
-      payment_source: origin.payment_source,
-      bank_account_id: origin.bank_account_id,
-    });
+    await this.notifyAccounting(
+      'payment',
+      await this.moneyEvent(advance, {
+        amount: payment_amount,
+        payment_id,
+        payment_date: dto.payment_date,
+        payment_source: origin.payment_source,
+        bank_account_id: origin.bank_account_id,
+      }),
+    );
     return this.findOne(advance_id);
   }
 
