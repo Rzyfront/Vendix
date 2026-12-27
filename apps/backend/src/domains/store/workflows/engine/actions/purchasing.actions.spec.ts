@@ -26,6 +26,7 @@ describe('WorkflowPurchasingActions', () => {
     receive: jest.fn(),
   };
   const accountsPayable = { registerPayment: jest.fn() };
+  const prisma = { store_settings: { findFirst: jest.fn() } };
   let actions: WorkflowPurchasingActions;
 
   const ctx = (map: Record<string, unknown>): WorkflowActionContext => ({
@@ -56,6 +57,10 @@ describe('WorkflowPurchasingActions', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    prisma.store_settings.findFirst.mockResolvedValue({
+      settings: {},
+      stores: { timezone: 'America/Bogota' },
+    });
     seen = [];
     expenses.create.mockImplementation(async () => (snapshot(), { id: 31 }));
     expenseFlow.approve.mockImplementation(async () => (snapshot(), { id: 32 }));
@@ -74,6 +79,7 @@ describe('WorkflowPurchasingActions', () => {
       expenseFlow as never,
       purchaseOrders as never,
       accountsPayable as never,
+      prisma as never,
     );
   });
 
@@ -125,6 +131,21 @@ describe('WorkflowPurchasingActions', () => {
       const dto = expenses.create.mock.calls[0][0];
       expect(dto.category_id).toBeUndefined();
       expect(dto.expense_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    });
+
+    it('QUI-1419: sin fecha usa el día de la tienda, también la última noche del mes', async () => {
+      // 30 de noviembre, 8 p. m. en Colombia: en UTC ya es 1 de diciembre.
+      jest.useFakeTimers({ now: new Date('2026-12-01T01:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        await run('vendix.expense.create', { amount: 10, description: 'X' });
+        await run('vendix.purchase_order.register_payment', {
+          purchase_order_id: 8, amount: 10, payment_method: 'cash',
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(expenses.create.mock.calls[0][0].expense_date).toBe('2026-11-30');
+      expect(purchaseOrders.registerPayment.mock.calls[0][1].payment_date).toBe('2026-11-30');
     });
 
     it('approve and pay: call the flow service and return the expense id', async () => {

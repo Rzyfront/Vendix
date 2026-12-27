@@ -2265,25 +2265,50 @@ export class AutoEntryService {
    * Devuelve el motivo por el que todavía no puede entrar, o `null`.
    */
   async retryHoldReason(event: AutoEntryEventData): Promise<string | null> {
-    const by_refund = event.source_type === 'refund.restocked';
-    if ((!by_refund && event.source_type !== 'order_item.restocked') || !event.source_id) {
-      return this.awaitedEntryReason(event);
-    }
-    const db = this.prisma.withoutScope();
-    const query = { where: { id: event.source_id }, select: { order_id: true } } as const;
-    const returned = by_refund
-      ? await db.refunds.findFirst(query)
-      : await db.order_items.findFirst(query);
+    const limit = await this.returnedCostLimit(event);
+    if (limit === null) return this.awaitedEntryReason(event);
+    return limit > 0
+      ? null
+      : 'SKIPPED_SALE_COST_NOT_BOOKED: La venta no tiene asiento de costo: no hay costo que devolver.';
+  }
+
+  /** El tope de un asiento de costo devuelto; `null` si el asiento es de otra cosa. */
+  private async returnedCostLimit(event: AutoEntryEventData): Promise<number | null> {
+    const { source_type, source_id } = event;
     if (
-      returned &&
-      (await this.returnableCost(event.organization_id, returned.order_id, {
-        source_type: event.source_type!,
-        source_id: event.source_id,
-      })) > 0
+      !source_id ||
+      (source_type !== 'refund.restocked' && source_type !== 'order_item.restocked')
     ) {
       return null;
     }
-    return 'SKIPPED_SALE_COST_NOT_BOOKED: La venta no tiene asiento de costo: no hay costo que devolver.';
+    const db = this.prisma.withoutScope();
+    const query = { where: { id: source_id }, select: { order_id: true } } as const;
+    const returned =
+      source_type === 'refund.restocked'
+        ? await db.refunds.findFirst(query)
+        : await db.order_items.findFirst(query);
+    if (!returned) return 0;
+    return this.returnableCost(event.organization_id, returned.order_id, { source_type, source_id });
+  }
+
+  /**
+   * QUI-1419 — lo que esperó sin costo que devolver guardó su valor completo: al reintentarlo
+   * entra hasta el tope de ese momento. La fila de la bandeja no se cambia.
+   */
+  async withReturnableCost(event: AutoEntryEventData): Promise<AutoEntryEventData> {
+    const limit = await this.returnedCostLimit(event);
+    if (limit === null || limit === Infinity) return event;
+    return {
+      ...event,
+      lines: event.lines.map(
+        (line) =>
+          line && {
+            ...line,
+            debit_amount: Math.min(Number(line.debit_amount), limit),
+            credit_amount: Math.min(Number(line.credit_amount), limit),
+          },
+      ),
+    };
   }
 
   /**
@@ -11121,6 +11146,7 @@ export class AutoEntryService {
    * Hasta cuánto costo puede devolver lo que volvió a la bodega. Con el costo de la venta
    * en los libros no hay tope. Sin él, solo el de las reposiciones de esas mismas líneas:
    * llevan su propio asiento (`return_decision.delivered`) aunque la venta no lo tenga.
+   * A ese costo se le resta lo que otras devoluciones de esas líneas ya regresaron.
    */
   private async returnableCost(
     organization_id: number,
@@ -11129,30 +11155,81 @@ export class AutoEntryService {
   ): Promise<number> {
     if (await this.saleCostIsBooked(organization_id, order_id)) return Infinity;
     const db = this.prisma.withoutScope();
-    const line_ids =
-      source.source_type === 'refund.restocked'
-        ? (
-            await db.refund_items.findMany({
-              where: { refund_id: source.source_id, inventory_action: 'restock' },
-              select: { order_item_id: true },
-            })
-          ).map((line) => line.order_item_id)
-        : [source.source_id];
-    const replacements = await db.order_return_decisions.findMany({
-      where: {
-        order_id,
-        order_item_id: { in: line_ids },
-        replacement_status: 'delivered',
-        stores: { organization_id },
-      },
-      select: { id: true, replacement_cost: true },
+    const decisions = await db.order_return_decisions.findMany({
+      where: { order_id, stores: { organization_id } },
+      select: { id: true, order_item_id: true },
     });
-    let cost = 0;
-    for (const { id, replacement_cost } of replacements) {
-      const entry = { source_type: 'return_decision.delivered', source_id: id };
-      if (await this.costEntryExists(organization_id, [entry])) cost += Number(replacement_cost);
+    if (decisions.length === 0) return 0;
+    const refund_lines = new Map<number, Set<number>>();
+    for (const { refund_id, order_item_id } of await db.refund_items.findMany({
+      where: { inventory_action: 'restock', refunds: { order_id } },
+      select: { refund_id: true, order_item_id: true },
+    })) {
+      refund_lines.set(refund_id, (refund_lines.get(refund_id) ?? new Set()).add(order_item_id));
     }
-    return Math.round(cost * 100) / 100;
+    const decided_lines = [...new Set(decisions.map((row) => row.order_item_id))];
+    const amounts = await this.costEntryAmounts(organization_id, [
+      {
+        source_type: { in: ['return_decision.delivered', 'return_decision.returned'] },
+        source_id: { in: decisions.map((row) => row.id) },
+      },
+      { source_type: 'order_item.restocked', source_id: { in: decided_lines } },
+      { source_type: 'refund.restocked', source_id: { in: [...refund_lines.keys()] } },
+    ]);
+    // El propio asiento, si ya espera en la bandeja, no gasta su tope.
+    amounts.delete(`${source.source_type}#${source.source_id}`);
+    const amountOf = (type: string, id: number) => amounts.get(`${type}#${id}`) ?? 0;
+
+    const left = new Map<number, number>();
+    const add = (line: number, cost: number) => left.set(line, (left.get(line) ?? 0) + cost);
+    const available = (line: number) => Math.max(0, left.get(line) ?? 0);
+    for (const { id, order_item_id } of decisions) {
+      add(
+        order_item_id,
+        amountOf('return_decision.delivered', id) - amountOf('return_decision.returned', id),
+      );
+    }
+    for (const line of decided_lines) add(line, -amountOf('order_item.restocked', line));
+    // Un reembolso lleva un solo asiento: si trae varias líneas, se reparte entre ellas.
+    for (const [refund_id, lines] of [...refund_lines].sort(([a], [b]) => a - b)) {
+      const returned = amountOf('refund.restocked', refund_id);
+      const parts = [...lines].map((line) => ({ line, cost: available(line) }));
+      const total = parts.reduce((sum, part) => sum + part.cost, 0);
+      if (returned <= 0 || total <= 0) continue;
+      for (const { line, cost } of parts) add(line, (-returned * cost) / total);
+    }
+
+    const own_lines =
+      source.source_type === 'refund.restocked'
+        ? [...(refund_lines.get(source.source_id) ?? [])]
+        : [source.source_id];
+    const cost = own_lines.reduce((sum, line) => sum + available(line), 0);
+    // Hacia abajo: varios repartos nunca suman más de lo cargado.
+    return Math.floor(cost * 100 + 1e-4) / 100;
+  }
+
+  /** Valor de estos asientos, por origen: los de los libros y los que esperan en la bandeja. */
+  private async costEntryAmounts(
+    organization_id: number,
+    sources: Array<{ source_type: string | { in: string[] }; source_id: { in: number[] } }>,
+  ): Promise<Map<string, number>> {
+    const amounts = new Map<string, number>();
+    for (const { source_type, source_id, lines } of await this.pendingEntries(organization_id, {
+      OR: sources,
+    })) {
+      amounts.set(
+        `${source_type}#${source_id}`,
+        lines.reduce((sum, line) => sum + line.debit_amount, 0),
+      );
+    }
+    const booked = await this.prisma.withoutScope().accounting_entries.findMany({
+      where: { organization_id, status: { not: 'voided' }, OR: sources },
+      select: { source_type: true, source_id: true, total_debit: true },
+    });
+    for (const { source_type, source_id, total_debit } of booked) {
+      amounts.set(`${source_type}#${source_id}`, Number(total_debit));
+    }
+    return amounts;
   }
 
   /**

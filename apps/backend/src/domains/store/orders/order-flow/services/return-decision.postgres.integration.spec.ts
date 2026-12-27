@@ -434,18 +434,14 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(await onHand(shop, product)).toBe(9);
     });
 
-    /**
-     * Como contador, quiero que devolver en dinero lo que antes se repuso regrese su costo,
-     * aunque la venta no lo hubiera cargado, para que inventario y existencias coincidan.
-     */
-    it('QUI-1419: entregado solo, repuesto y devuelto en dinero: los libros quedan en cero', async () => {
-      const shop = await openShop();
+    /** Contabilidad real de la tienda, con su plan de cuentas. */
+    async function openBooks(shop: Shop): Promise<AutoEntryService> {
       await db.stores.update({ where: { id: shop.storeId }, data: { tax_id: `${run}${sequence}` } });
       const fiscal = new FiscalScopeService(prisma);
       await new DefaultChartOfAccountsSeederService(globalPrisma, fiscal).seed({
         organization_id: organizationId, store_id: shop.storeId,
       });
-      const books = new AutoEntryService(
+      return new AutoEntryService(
         prisma,
         new AccountMappingService(
           prisma,
@@ -457,6 +453,15 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
         new FiscalGateService(new FiscalStatusResolverService(globalPrisma, fiscal), globalPrisma),
         new AccountingEntryFailureService(prisma, { add: async () => undefined } as any),
       );
+    }
+
+    /**
+     * Como contador, quiero que devolver en dinero lo que antes se repuso regrese su costo,
+     * aunque la venta no lo hubiera cargado, para que inventario y existencias coincidan.
+     */
+    it('QUI-1419: entregado solo, repuesto y devuelto en dinero: los libros quedan en cero', async () => {
+      const shop = await openShop();
+      const books = await openBooks(shop);
       const restocked: RefundRestockCostEvent[] = [];
       const listen = (event: RefundRestockCostEvent) => restocked.push(event);
       events.on(REFUND_RESTOCK_COST_EVENT, listen);
@@ -491,6 +496,37 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(
         await db.accounting_entry_failures.count({ where: { store_id: shop.storeId } }),
       ).toBe(0);
+    });
+
+    it('QUI-1419: vendido sin contabilidad, repuesto uno y devueltos dos aparte: el costo vuelve una vez', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product, quantity: 2 }]);
+      const books = await openBooks(shop);
+      const restocked: RefundRestockCostEvent[] = [];
+      const listen = (event: RefundRestockCostEvent) => restocked.push(event);
+      events.on(REFUND_RESTOCK_COST_EVENT, listen);
+
+      await decide(sale, [line(sale.items[0], 'replace', 'write_off')]);
+      await as(shop, () => books.onReturnDecisionCost(costs[0]));
+      for (const refund of [0, 1]) {
+        await decide(sale, [line(sale.items[0], 'refund', 'restock')], { money: cash });
+        expect(restocked[refund]).toMatchObject({ order_id: sale.id, total_cost: 600 });
+        await as(shop, () => books.onRefundRestocked(restocked[refund]));
+      }
+      events.off(REFUND_RESTOCK_COST_EVENT, listen);
+
+      const entries = await db.accounting_entries.findMany({
+        where: { store_id: shop.storeId }, orderBy: { id: 'asc' },
+      });
+      expect(entries.map((entry) => [entry.source_type, Number(entry.total_debit)])).toEqual([
+        ['return_decision.delivered', 600], ['refund.restocked', 600],
+      ]);
+      const skipped = await db.accounting_entry_failures.findMany({ where: { store_id: shop.storeId } });
+      expect(skipped.map((row) => [row.source_type, row.source_id])).toEqual([
+        ['refund.restocked', restocked[1].refund_id],
+      ]);
+      expect(skipped[0].error_message).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
     });
 
     it('sin existencias lo dice, no mueve nada y deja elegir otra opción', async () => {

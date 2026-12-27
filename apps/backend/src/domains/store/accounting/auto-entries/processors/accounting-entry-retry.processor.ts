@@ -191,6 +191,7 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       }
 
       payload = await this.auto_entry_service.withDocumentDate(payload);
+      payload = await this.auto_entry_service.withReturnableCost(payload);
       const entry = await RequestContextService.run(
         context,
         async () => {
