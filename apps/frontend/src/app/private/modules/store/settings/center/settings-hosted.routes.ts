@@ -109,6 +109,10 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
   // Inventario y compras
   fields('existencias'),
   fields('costeo'),
+  page({
+    path: 'compras',
+    loadComponent: () => import('./editors/purchases.editor').then((c) => c.PurchasesEditor),
+  }),
   // Equipo y acceso · Seguridad
   page({
     path: 'usuarios',

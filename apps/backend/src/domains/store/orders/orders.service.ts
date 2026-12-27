@@ -241,7 +241,11 @@ import {
   matchLineBookingsToOrderItems,
   pairLinesToOrderItems,
 } from '../reservations/order-line-bookings.service';
-import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
+import {
+  ORDER_PROMOTION_CODE_SELECT,
+  keptOrderPromotionIds,
+  syncOrderPromotionUsage,
+} from '../promotions/promotion-usage.util';
 import {
   type DepositRow,
   type DepositSummary,
@@ -2497,6 +2501,7 @@ export class OrdersService {
                 type: true,
                 scope: true,
                 value: true,
+                is_auto_apply: true,
               },
             },
           },
@@ -6369,19 +6374,22 @@ export class OrdersService {
             unit_price: Number(item.final_unit_price ?? item.unit_price ?? 0),
             quantity: Number(item.quantity || 0),
             applied_price_tier_id: item.applied_price_tier_id ?? null,
-            stock_units_consumed: null,
+            // Con empaque lo escribe el servidor; una lista de cliente va en `null`.
+            stock_units_consumed:
+              tierSnapshots[index]?.stock_units_consumed ?? null,
+            weight: item.weight ?? null,
           })),
       };
-      // Las promociones que la orden ya tenía (p. ej. una aplicada por código
-      // antes) se conservan como manuales al re-cotizar.
+      // Las promociones que la orden ya tenía se conservan como manuales al
+      // re-cotizar, menos la de un código que el cajero quitó o cambió.
       const ownPromotionRows = await this.prisma.order_promotions.findMany({
         where: { order_id: orderId, discount_amount: { gt: 0 } },
-        select: { promotion_id: true },
+        select: ORDER_PROMOTION_CODE_SELECT,
       });
       promotionInput.manual_promotion_ids = Array.from(
         new Set([
           ...promotionInput.manual_promotion_ids,
-          ...ownPromotionRows.map((r) => Number(r.promotion_id)),
+          ...keptOrderPromotionIds(ownPromotionRows, dto),
         ]),
       );
       const promotionQuote =
@@ -6545,16 +6553,15 @@ export class OrdersService {
           this.grossOfPlannedLines(plannedEditorLines) - promotionDiscount,
         );
         const cartItems = dto.items
-          .filter((item) => item.product_id)
-          .map((item) => ({
+          .map((item, index) => ({ item, line: plannedEditorLines[index] }))
+          .filter(({ item }) => item.product_id)
+          .map(({ item, line }) => ({
             product_id: item.product_id as number,
             category_id: null,
             category_ids:
               editorCategoryMap.get(Number(item.product_id)) ?? null,
-            line_total: roundMoney(
-              Number(item.final_unit_price ?? item.unit_price ?? 0) *
-                Number(item.quantity || 0),
-            ),
+            // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
+            line_total: this.grossOfPlannedLines([line]),
           }));
         const validation = await this.couponsService.validate(
           {
@@ -7885,6 +7892,7 @@ export class OrdersService {
                   type: true,
                   scope: true,
                   value: true,
+                  is_auto_apply: true,
                 },
               },
             },

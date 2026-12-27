@@ -171,13 +171,13 @@ export const POS_CART_MODALS = `
                 aria-label="Nuevo código de cupón"
                 class="flex-1 px-3 py-2 text-xs font-semibold uppercase tracking-wider rounded-lg border border-border bg-surface text-text-primary focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary placeholder:text-neutral-400 placeholder:normal-case transition-colors"
                 (keydown.enter)="applyCoupon()"
-                [disabled]="couponLoading"
+                [disabled]="couponLoading()"
               />
               <app-button
                 variant="primary"
                 size="sm"
-                [disabled]="!couponCode.trim() || couponLoading"
-                [loading]="couponLoading"
+                [disabled]="!couponCode().trim() || couponLoading()"
+                [loading]="couponLoading()"
                 (clicked)="applyCoupon()"
               >
                 Aplicar
@@ -200,7 +200,7 @@ export const POS_CART_MODALS = `
               aria-label="Código de cupón o promoción"
               class="w-full px-3 py-2.5 text-sm font-semibold uppercase tracking-wider rounded-xl border border-border bg-surface text-text-primary focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary placeholder:text-neutral-400 placeholder:normal-case transition-all"
               (keydown.enter)="applyCoupon()"
-              [disabled]="couponLoading"
+              [disabled]="couponLoading()"
             />
           </div>
         }
@@ -214,7 +214,7 @@ export const POS_CART_MODALS = `
           <app-button
             variant="outline-danger"
             size="md"
-            [disabled]="couponLoading"
+            [disabled]="couponLoading()"
             (clicked)="removeCoupon()"
           >
             <app-icon name="trash-2" [size]="14" slot="icon"></app-icon>
@@ -227,7 +227,6 @@ export const POS_CART_MODALS = `
           <app-button
             variant="outline"
             size="md"
-            [disabled]="couponLoading"
             (clicked)="closeCouponModal()"
           >
             {{ getAppliedCoupon() ? 'Cerrar' : 'Cancelar' }}
@@ -236,11 +235,11 @@ export const POS_CART_MODALS = `
             <app-button
               variant="primary"
               size="md"
-              [disabled]="!couponCode.trim() || couponLoading"
-              [loading]="couponLoading"
+              [disabled]="!couponCode().trim() || couponLoading()"
+              [loading]="couponLoading()"
               (clicked)="applyCoupon()"
             >
-              {{ couponLoading ? 'Aplicando...' : 'Aplicar Cupón' }}
+              {{ couponLoading() ? 'Aplicando...' : 'Aplicar Cupón' }}
             </app-button>
           }
         </div>

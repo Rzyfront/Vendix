@@ -1695,6 +1695,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // El backend manda el texto con el monto que falta; este es el respaldo.
   POS_TABLE_BALANCE_CHANGED_001:
     'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar.',
+  // El backend manda el texto con los montos; este es el respaldo.
+  POS_SALE_TOTAL_CHANGED_001:
+    'No se cobró: el total de la venta cambió. Revísalo con el cliente y vuelve a cobrar.',
   POS_TABLE_CHARGE_IN_PROGRESS_001:
     'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar.',
   // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.

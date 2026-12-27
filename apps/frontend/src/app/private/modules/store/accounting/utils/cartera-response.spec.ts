@@ -16,9 +16,10 @@ import { CarteraDashboardComponent } from '../components/cartera-dashboard/carte
 import { PayableDetailModalComponent } from '../components/payables/payable-detail-modal.component';
 import { PayablesComponent } from '../components/payables/payables.component';
 import { ReceivablesComponent } from '../components/receivables/receivables.component';
-import { AccountPayable } from '../interfaces/cartera.interface';
+import { AccountPayable, ApPaymentSchedule } from '../interfaces/cartera.interface';
 import { CarteraService } from '../services/cartera.service';
 import { carteraServerResponse } from './cartera-response.fixture';
+import { installmentDue } from './cartera-response.util';
 
 /**
  * Como dueño en Cartera, quiero leer cuánto me deben, cuánto debo, en qué rango
@@ -152,11 +153,26 @@ describe('Cartera: tarjetas, rangos y detalle', () => {
   /** Si falta un monto distinto al programado, la cuota lo dice; las demás no. */
   function expectInstallments(el: HTMLElement): void {
     const shown = text(el);
-    expect(shown).toContain('$52000 Programado: 26/12/2026 Programado');
+    expect(shown).toMatch(/\$52000 Programado: 26\/12\/2026 (Al día|Vencida) Programado/);
     expect(shown).toContain('$90000 Programado: 28/12/2026 · Abonado: $3000 · Por pagar: $12000');
     expect(shown).toContain('$70000 Programado: 30/12/2026 · Por pagar: $0');
     expect(shown.match(/Por pagar:/g)?.length).toBe(2);
   }
+
+  it('una cuota está al día hasta el final de su fecha; pagada o cancelada no dice nada', () => {
+    const due = (change: Partial<ApPaymentSchedule>, today: string) =>
+      installmentDue(
+        { id: 1, accounts_payable_id: 1, scheduled_date: '2026-12-26T00:00:00.000Z', amount: 300000, status: 'scheduled', ...change },
+        today,
+      );
+    expect(due({}, '2026-12-25')).toBe('current');
+    expect(due({}, '2026-12-26')).toBe('current');
+    expect(due({}, '2026-12-27')).toBe('overdue');
+    expect(due({ paid_amount: '100000' }, '2026-12-27')).toBe('overdue');
+    expect(due({ pending_amount: 0 }, '2026-12-27')).toBeNull();
+    expect(due({ status: 'processed' }, '2026-12-27')).toBeNull();
+    expect(due({ status: 'cancelled' }, '2026-12-27')).toBeNull();
+  });
 
   it('el detalle de la tienda dice lo que falta de cada cuota', async () => {
     configure();
