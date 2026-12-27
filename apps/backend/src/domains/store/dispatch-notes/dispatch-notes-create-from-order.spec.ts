@@ -203,7 +203,10 @@ describe('DispatchNotesService — createFromOrder prorratea el impuesto de lín
         kitchen_ticket_items: [{ status: 'delivered' }],
       }),
     ]));
-    prismaMock.dispatch_notes = { findMany: jest.fn().mockResolvedValue([]) };
+    prismaMock.dispatch_notes = {
+      findFirst: jest.fn().mockResolvedValue(null),
+      findMany: jest.fn().mockResolvedValue([]),
+    };
 
     await service.createFromOrder(ORDER_ID, { items: [] } as any);
 
