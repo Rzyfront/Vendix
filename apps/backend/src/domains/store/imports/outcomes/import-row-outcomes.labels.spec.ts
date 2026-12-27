@@ -68,4 +68,8 @@ describe('motivos de una fila (u5-04a)', () => {
     // Lo guardado antes de u6-33 se lee igual.
     expect(importStockReasonText('stock_busy')).toBe('Otra operación estaba usando el producto en ese momento.');
   });
+
+  it('un conteo que encontró movimientos dice que hay que volver a contar (u5-40)', () => {
+    expect(importStockReasonText('stock_moved')).toMatch(/^Hubo movimientos de este producto.*Vuelve a contarlo/);
+  });
 });

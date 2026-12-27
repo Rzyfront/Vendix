@@ -1339,6 +1339,293 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect((await photo('products', old.map((r) => r.id))).map((r) => r.base_price)).toEqual(['1500', '1000', '1500']);
   });
 
+  /**
+   * Como dueño que sube su conteo mientras la tienda sigue vendiendo, quiero que
+   * una cantidad que se carga después de su página no borre una venta hecha en
+   * el medio, y que la fila me diga que vuelva a contar (u5-40).
+   *
+   * Pasos en pantalla: Importar → «Actualizar» → la cantidad pasa de 10 a 12 →
+   * Cargar → alguien vende 1 mientras carga → el producto queda en 9 y su fila
+   * dice que hubo movimientos.
+   */
+  describe('la cantidad que se carga después de su página (u5-40)', () => {
+    /** The page saves its products and has no time left for their stock. */
+    class LateClock extends SystemImportApplyClock {
+      private ahead = 0;
+      override now(): number {
+        return super.now() + this.ahead;
+      }
+      pass(ms: number): void {
+        this.ahead += ms;
+      }
+    }
+
+    interface Moments {
+      /** The page is committed and its late stock has not started. */
+      afterPage?: () => Promise<unknown>;
+      /** Right after the commit of the first late round that wrote: what it throws, the runner gets. */
+      afterRound?: () => void;
+    }
+
+    /** `load` with a runner whose pages leave all their stock for later; answers also the rows each round tried to count. */
+    async function loadLate(store: SpecStore, p: Preview, { afterPage, afterRound }: Moments = {}) {
+      const handler = registry.get('products') as any;
+      const clock = new LateClock();
+      let page = false;
+      let round = false;
+      for (const method of ['applyPage', 'applyExisting'] as const) {
+        const real = handler[method].bind(handler);
+        jest.spyOn(handler, method).mockImplementation(async (...args: any[]) => {
+          const out = await real(...args);
+          page = true;
+          clock.pass(14_000);
+          return out;
+        });
+      }
+      const adjustments = app.get(InventoryAdjustmentsService, { strict: false });
+      const write = adjustments.createAdjustmentInTransaction.bind(adjustments);
+      jest.spyOn(adjustments, 'createAdjustmentInTransaction').mockImplementation(async (...args: any[]) => {
+        round = true;
+        return (write as any)(...args);
+      });
+      const claimed: number[][] = [];
+      if (handler.claimCounts) {
+        const claim = handler.claimCounts.bind(handler);
+        jest.spyOn(handler, 'claimCounts').mockImplementation(async (counts: any, ctx: any) => {
+          claimed.push(counts.map(({ row }: any) => row.row_number));
+          return claim(counts, ctx);
+        });
+      }
+      class WatchedTransactions extends PrismaImportApplyTransactions {
+        override async run<T>(fn: (tx: any) => Promise<T>, options: any): Promise<T> {
+          const out = await super.run(fn, options);
+          if (page) {
+            page = false;
+            await afterPage?.();
+          } else if (round && afterRound) {
+            const tell = afterRound;
+            afterRound = undefined;
+            tell();
+          }
+          return out;
+        }
+      }
+      const own = runner;
+      runner = new ImportApplyRunner(
+        new ImportApplyRepository(), new ImportApplyLockService(new FakeRedis() as any), registry, new WatchedTransactions(prisma), granted, new ManualSignals(), clock,
+      );
+      try {
+        return { ...(await load(store, p)), claimed };
+      } finally {
+        runner = own;
+      }
+    }
+
+    const FIELDS = ['sku', 'name', 'base_price', 'stock_quantity'];
+    /** Products with 10 units the person approves counting as 12; `price` also changes the ones it names. */
+    async function counted(store: SpecStore, n: number, price: Record<number, number> = {}) {
+      const old: any[] = [];
+      for (let i = 0; i < n; i += 1) {
+        old.push(await product(store));
+        await stocked(store, old[i].id, 10);
+      }
+      const p = await preview(store, 'products', FIELDS, old.map((r, i) => [r.sku, r.name, price[i] ?? 1_000, 12]));
+      await chooseAll(store, p, 'update');
+      expect((await rowsOf(store, p)).map((r) => changed(r).stock_quantity)).toEqual(old.map(() => ['10', '12']));
+      return { old, p };
+    }
+    const noticeOf = (row: StagingRowView): any => row.issues.find((i) => i.code === 'stock_not_loaded');
+    const reasons = async (p: Preview): Promise<(string | null)[]> =>
+      (await db().import_staging_rows.findMany({ where: { run_id: p.run.id }, orderBy: { id: 'asc' } })).map(
+        (r: any) => (r.errors ?? []).find((e: any) => e.code === 'stock_not_loaded')?.reason ?? null,
+      );
+    const cursorOf = async (p: Preview) => (await db().import_tables.findUniqueOrThrow({ where: { id: p.table_id } })).apply_cursor;
+    const totals = (entries: any[]) => entries.map((e) => Number(e.total_debit)).sort((x, y) => x - y);
+
+    it('se vende 1 en el medio: queda en 9, sin asiento de conteo y con su motivo; los demás de la página se cuentan', async () => {
+      const a = await createStore('A');
+      const { old, p } = await counted(a, 4, { 1: 1_500 });
+      const [sold, both, calm, held4] = old;
+      let free: () => void = () => undefined;
+      let holding: Promise<unknown> | undefined;
+      let loaded: Awaited<ReturnType<typeof loadLate>>;
+      try {
+        loaded = await loadLate(a, p, {
+          afterPage: async () => {
+            await sell(db(), sold.id);
+            await sell(db(), both.id);
+            // The fourth stays taken, so there is another round for whoever may still go in.
+            await new Promise<void>((locked, failed) => {
+              holding = db().$transaction(
+                async (tx: any) => {
+                  await tx.$queryRawUnsafe('SELECT id FROM stock_levels WHERE product_id = $1 FOR UPDATE', held4.id);
+                  locked();
+                  await new Promise<void>((resolve) => (free = resolve));
+                },
+                { maxWait: 10_000, timeout: 60_000 },
+              );
+              holding?.catch(failed);
+            });
+          },
+        });
+      } finally {
+        free();
+        await holding;
+      }
+      const { results, counters, items, run, claimed } = loaded;
+      expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([9, 9, 12, 10]);
+      expect(totals(await entriesOf(a, p, 1))).toEqual([800]);
+      expect(await db().inventory_adjustments.count({ where: { product_id: { in: [sold.id, both.id, held4.id] } } })).toBe(0);
+      expect(items.filter((i) => i.entity === 'inventory_adjustments')).toHaveLength(1);
+      expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([
+        ['unchanged', 'stock_not_loaded'],
+        ['updated', 'stock_not_loaded'],
+        ['updated', null],
+        ['unchanged', 'stock_not_loaded'],
+      ]);
+      expect(await reasons(p)).toEqual(['stock_moved', 'stock_moved', null, 'stock_busy'].map((r) => (r === 'stock_busy' ? expect.stringMatching(/^stock_(busy|no_time)$/) : r)));
+      const said = (await rowsOf(a, p)).map((r) => noticeOf(r)?.message);
+      expect(said[0]).toMatch(/^El producto quedó como estaba.*hubo movimientos.*vuelve a contarlo/);
+      expect(said[1]).toMatch(/^Se guardó el producto, pero no su inventario.*hubo movimientos.*vuelve a contarlo/);
+      expect(counters).toMatchObject({ updated: 2, skipped: 2, errors: 0 });
+      expect(run.tally.tables[0]).toMatchObject({ updated_without_stock: 1, updated_stock_reasons: { stock_moved: 1 } });
+      // Whoever moved is not tried again; only the busy one is.
+      expect(claimed).toEqual([[2, 3, 4, 5], [5]]);
+    });
+
+    it('nadie vende: entra una sola vez, con su asiento por 2, y deshacer vuelve a 10', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1);
+      const { results, counters, items, run } = await loadLate(a, p);
+      expect(await stockOf(old.id)).toBe(12);
+      expect(totals(await entriesOf(a, p, 1))).toEqual([800]);
+      expect(await db().inventory_adjustments.count({ where: { product_id: old.id } })).toBe(1);
+      expect(items.map((i) => i.entity)).toEqual(['inventory_adjustments']);
+      expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['updated', null]]);
+      expect(counters).toMatchObject({ updated: 1, skipped: 0, errors: 0 });
+      expect(await cursorOf(p)).toMatchObject({ written: 1, errors: 0 });
+      // The count only names them when there is something to say.
+      expect(run.tally.tables[0]).toMatchObject({ outcomes: { updated: 1, unchanged: 0 } });
+      expect(run.tally.tables[0]).not.toHaveProperty('updated_without_stock');
+      expect(await reasons(p)).toEqual([null]);
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await stockOf(old.id)).toBe(10);
+    });
+
+    it('se pierde la respuesta del commit de esa ronda: un solo conteo y un solo asiento', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1);
+      let lost = 0;
+      const { results, counters } = await loadLate(a, p, {
+        afterRound: () => {
+          lost += 1;
+          throw Object.assign(new Error('Transaction already closed: a query cannot be executed on an expired transaction.'), { code: 'P2028' });
+        },
+      });
+      expect(lost).toBe(1);
+      expect(await stockOf(old.id)).toBe(12);
+      expect(await db().inventory_adjustments.count({ where: { product_id: old.id } })).toBe(1);
+      expect(totals(await entriesOf(a, p, 1))).toEqual([800]);
+      expect(results.map((r) => [r.outcome, r.failure_code])).toEqual([['updated', null]]);
+      expect(counters).toMatchObject({ updated: 1, skipped: 0, errors: 0 });
+      expect(await cursorOf(p)).toMatchObject({ written: 1, errors: 0 });
+    });
+
+    it('la venta ya tiene las existencias cuando empieza la ronda: la espera sin abrazo mortal, y tampoco se cuenta', async () => {
+      const a = await createStore('A');
+      const { old: [old], p } = await counted(a, 1);
+      const warned = jest.spyOn(Logger.prototype, 'warn');
+      let sale: Promise<unknown> | undefined;
+      await loadLate(a, p, {
+        afterPage: () =>
+          new Promise<void>((locked, failed) => {
+            sale = db().$transaction(
+              async (tx: any) => {
+                await tx.$queryRawUnsafe('SELECT id FROM stock_levels WHERE product_id = $1 FOR UPDATE', old.id);
+                locked();
+                await waiting();
+                await tx.$queryRawUnsafe('SELECT id FROM products WHERE id = $1 FOR KEY SHARE', old.id);
+                await sell(tx, old.id);
+              },
+              { maxWait: 10_000, timeout: 60_000 },
+            );
+            sale?.catch(failed);
+          }),
+      });
+      await sale;
+      expect(await stockOf(old.id)).toBe(9);
+      expect(await reasons(p)).toEqual(['stock_moved']);
+      expect(await db().inventory_adjustments.count({ where: { product_id: old.id } })).toBe(0);
+      expect(warned.mock.calls.map(([message]) => String(message)).filter((m) => /deadlock/i.test(m))).toEqual([]);
+    });
+
+    it('sin existencias en la bodega: si nadie las mueve se cuenta, y si entra mercancía en el medio no', async () => {
+      const a = await createStore('A');
+      const old = [await product(a, { stock_quantity: 0 }), await product(a, { stock_quantity: 0 })];
+      const p = await preview(a, 'products', FIELDS, old.map((r) => [r.sku, r.name, 1_000, 12]));
+      await chooseAll(a, p, 'update');
+      await loadLate(a, p, { afterPage: () => stocked(a, old[1].id, 5) });
+      expect(await Promise.all(old.map((r) => stockOf(r.id)))).toEqual([12, 5]);
+      expect(await reasons(p)).toEqual([null, 'stock_moved']);
+    });
+
+    it('un conteo que no dice de qué cantidad parte no se escribe después de su página: queda con su aviso', async () => {
+      const a = await createStore('A');
+      const p = await preview(a, 'products', FIELDS, [[`NUEVO-${uid()}`, 'Nuevo contado', 1_000, 4]]);
+      const { column_map } = await db().import_tables.findUniqueOrThrow({ where: { id: p.table_id } });
+      await db().import_tables.update({
+        where: { id: p.table_id },
+        data: { column_map: column_map.map((c: any) => (c.field === 'stock_quantity' ? { ...c, movement: 'stock_count' } : c)) },
+      });
+      const { items } = await loadLate(a, p);
+      expect(items.map((i) => i.entity)).toEqual(['products']);
+      expect(await stockOf(items[0].entity_id)).toBe(0);
+      expect(await reasons(p)).toEqual(['stock_no_time']);
+    });
+
+    it('productos nuevos cuyo inventario entró después de su página: deshacer deja existencia 0 y cada asiento con su reversión; repetirlo no agrega nada', async () => {
+      const a = await createStore('A');
+      const skus = [1, 2, 3].map((i) => `NUEVO-${uid()}-${i}`);
+      const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'cost_price', 'stock_quantity'], skus.map((sku, i) => [sku, `Nuevo ${sku}`, 1_000, 400, i + 2]));
+      const { counters } = await loadLate(a, p);
+      expect(counters).toMatchObject({ created: 3, errors: 0 });
+      expect(await reasons(p)).toEqual([null, null, null]);
+      const saved = await db().products.findMany({ where: { store_id: a.store_id, sku: { in: skus } }, orderBy: { id: 'asc' } });
+      const stocks = async () => Promise.all(saved.map((r: any) => stockOf(r.id)));
+      expect(await stocks()).toEqual([2, 3, 4]);
+      const entered = await entriesOf(a, p, 3);
+      expect(totals(entered)).toEqual([800, 1_200, 1_600]);
+      const inventory = entered[0].accounting_entry_lines.find((l: any) => Number(l.debit_amount) > 0).account_id;
+
+      const books = async () => {
+        // The store is new: every entry of its organization is of this load or of its undo.
+        const all = await db().accounting_entries.findMany({ where: { organization_id: a.organization_id }, include: { accounting_entry_lines: true }, orderBy: { id: 'asc' } });
+        const lines = all.flatMap((e: any) => e.accounting_entry_lines).filter((l: any) => l.account_id === inventory);
+        return {
+          loads: all.filter((e: any) => e.reversal_of_entry_id === null).map((e: any) => e.id),
+          reversed: all.flatMap((e: any) => e.reversal_of_entry_id ?? []).sort((x: number, y: number) => x - y),
+          inventory: lines.reduce((sum: number, l: any) => sum + Number(l.debit_amount) - Number(l.credit_amount), 0),
+          adjustments: await db().inventory_adjustments.count({ where: { product_id: { in: saved.map((r: any) => r.id) } } }),
+          items: (await db().import_run_items.findMany({ where: { run_id: p.run.id } })).map((i: any) => i.revert_status),
+        };
+      };
+      expect(await books()).toMatchObject({ loads: entered.map((e: any) => e.id).sort((x: number, y: number) => x - y), reversed: [], inventory: 3_600 });
+
+      expect(await undo(a, p)).toBe('reverted');
+      expect(await stocks()).toEqual([0, 0, 0]);
+      const after = await books();
+      expect(after).toMatchObject({ reversed: after.loads, inventory: 0, items: Array(6).fill('reverted') });
+      expect(after.loads).toHaveLength(3);
+
+      // The same job again, and asking for another undo: nothing more is written.
+      const { data, id } = queue.jobs[queue.jobs.length - 1];
+      await inStore(a, () => undoRunner.execute(data, id)).catch(() => undefined);
+      await undo(a, p).catch(() => undefined);
+      expect(await books()).toEqual(after);
+      expect(await stocks()).toEqual([0, 0, 0]);
+    });
+  });
+
   // ─── El impuesto de un producto que ya existe (u6-29, T37.5) ─────────────
 
   describe('cambiar el impuesto lo aprueba el dueño o el contador', () => {

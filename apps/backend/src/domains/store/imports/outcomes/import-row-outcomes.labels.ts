@@ -15,6 +15,7 @@ const STOCK_REASON_TEXTS: Readonly<Record<string, string>> = {
   opening_unanswered: 'Se publicaron saldos iniciales después de revisar la carga y faltó decir si ya incluían este inventario. Carga su cantidad en Inventario → Ajustes → Carga con plantilla.',
   stock_busy: 'Otra operación estaba usando el producto en ese momento.',
   stock_no_time: 'No alcanzó el tiempo para cargar su cantidad. Cárgala en Inventario → Ajustes → Carga con plantilla.',
+  stock_moved: 'Hubo movimientos de este producto durante la carga: su inventario no se cambió. Vuelve a contarlo, sube la cantidad y elige «Conteo» en Revisar.',
   [IMPORT_APPLY_INTERRUPTED.code]: 'La carga se interrumpió antes de registrar su cantidad.',
   [IMPORT_OUTCOME_CODES.stockOfExisting]:
     'El producto ya estaba en la tienda: su inventario no cambia. Para que quede la cantidad de tu archivo, vuelve a subirlo y elige «Conteo» en Revisar.',

@@ -49,6 +49,7 @@ import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
 import { saveLoadedRows, saveStagedRows } from '../outcomes/import-row-outcomes.store';
 import type { ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
+import { recheckLateCounts } from './import-chosen-rows';
 import { ImportApplyLockService, type ImportStoreLockPlan } from './import-apply-lock.service';
 import { countInCursor, importLoadModules } from './import-apply-pages';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
@@ -306,6 +307,12 @@ const STOCK_BUSY: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
 const STOCK_NO_TIME: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
   reason: 'stock_no_time',
   message: 'no alcanzó el tiempo para cargar su cantidad',
+};
+
+/** And when a count left for after its page found another stock than the approved one (u5-40). */
+const STOCK_MOVED: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
+  reason: 'stock_moved',
+  message: 'hubo movimientos de este producto durante la carga; vuelve a contarlo',
 };
 
 /** Reasons that say nothing of the row: its stock may go in as soon as there is time for it. */
@@ -1998,6 +2005,10 @@ export class ImportApplyRunner {
    * (`P2028`), also with its commit in doubt, is simply repeated. A round that
    * loads nothing is the last one; what stays out keeps its notice, counted
    * and shown as before. A failure here never undoes nor stops the load.
+   *
+   * A count goes in only if the stock is still the one the person approved
+   * starting from ({@link recheckLateCounts}, u5-40): the commit of the page
+   * let go of it, and a sale may have come first.
    */
   private async loadLateStock(
     plan: ImportApplyTablePlan,
@@ -2044,16 +2055,22 @@ export class ImportApplyRunner {
     await this.assertOwner(tx, state);
     const open = await this.repo.rowsWithoutStock(tx, run.store_id, run.id, late.map(({ row }) => row.id));
     const waiting = late.filter(({ row }) => open.has(row.id));
+    const ctx = this.pageCtx(tx, plan, decisions, state);
+    const column = stockColumnMovement(plan.table.column_map);
+    const isCount = ({ derived }: LateStockRow): boolean => (derived.movement ?? column) === IMPORT_CHOSEN_STOCK_MOVEMENT;
+    const counted = await recheckLateCounts(plan.handler as ImportApplyHandler, waiting.filter(isCount).map(({ row }) => row), ctx);
+    const going = waiting.filter((late) => !isCount(late) || counted.ready.has(late.row.id));
     const stock = await this.writeDerivedStock(
       tx,
       plan,
-      waiting.map(({ row }) => row),
-      waiting.map(({ derived }) => derived),
-      this.pageCtx(tx, plan, decisions, state),
+      going.map(({ row }) => row),
+      going.map(({ derived }) => derived),
+      ctx,
       state,
       started + STOCK_BUDGET_MS,
     );
-    const still = lateRowsOf(stock.notices);
+    stock.notices.push(...[...counted.moved].map((row_id) => ({ row_id, ...STOCK_MOVED })));
+    const still = new Set([...lateRowsOf(stock.notices), ...counted.busy]);
     const loaded = waiting.filter(({ row }) => stock.written.has(row.id));
     // A new reason (its data, not the time) replaces the old one.
     const told = stock.notices.filter((notice) => !still.has(notice.row_id));
