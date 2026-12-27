@@ -5,12 +5,18 @@ import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
 import {
+  carriedWalletAmount,
   financialAccountEntityId,
+  layawayEntityId,
+  lodgingReservationEntityId,
+  orderCollectionEntityId,
   orderSaleEntityId,
   payableEntityId,
   postedOriginEntityId,
   purchaseOrderPayableEntityId,
+  serviceDepositEntityId,
 } from './origin-entity.util';
+import { vatSharesOfStoreBooks } from './vat-settlement-books.util';
 import { Prisma, invoice_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
@@ -278,7 +284,22 @@ const VAT_SETTLEMENT_LINE = {
   deductible: 'IVA Descontable en Compras (liquidación)',
   payable: 'IVA por Pagar - Liquidación',
   favor: 'Saldo a Favor en IVA',
+  /** QUI-1451 — IVA neto que pasa del libro de una tienda al que declara. */
+  moved_in: 'IVA recibido del libro de una tienda',
+  moved_out: 'IVA trasladado al libro de la organización',
 } as const;
+
+/** Lo que una declaración de IVA liquida en un libro (QUI-1451). */
+interface VatBook {
+  entity_id: number;
+  store_id?: number;
+  /** Libro de una tienda, distinto del que declara. */
+  is_store: boolean;
+  generated: number;
+  deductible: number;
+  /** Neto que llega (+) de otros libros o que sale (−) hacia el que declara. */
+  moved: number[];
+}
 
 /**
  * r7 H5 — the mirror of posted lines: per account, the net balance they left
@@ -801,6 +822,11 @@ export interface AutoEntryEventData {
   accounts_validated?: true;
   /** What `source_id` identifies in an `expense.*` entry; kept for retries. */
   expense_kind?: ExpenseEventKind;
+  /**
+   * QUI-1451 — el mismo documento deja un asiento en el libro de cada tienda:
+   * cada uno tiene su propia fila en la bandeja de pendientes.
+   */
+  one_per_store?: true;
 }
 
 /**
@@ -4553,6 +4579,67 @@ export class AutoEntryService {
     event_data: AutoEntryEventData,
     transaction?: Prisma.TransactionClient,
     financialPrepared = false,
+  ): Promise<Awaited<ReturnType<AutoEntryService['postInBook']>>> {
+    const previous_book = await this.previousStoreBook(event_data);
+    if (!previous_book) {
+      return this.postInBook(event_data, transaction, financialPrepared);
+    }
+    const { entity_id, store_id } = previous_book;
+    // Las cuentas que esa tienda tenía elegidas: son las que hay que saldar.
+    const lines = await Promise.all(
+      event_data.lines.map(async (line) => {
+        if (!line?.mapping) return line;
+        const own = await this.account_mapping_service.resolveForStoreBook(
+          event_data.organization_id,
+          line.mapping.key,
+          store_id,
+        );
+        return own
+          ? {
+              ...line,
+              account_code: own.account_code,
+              mapping: { ...line.mapping, origin: own.origin },
+            }
+          : line;
+      }),
+    );
+    const post = () =>
+      this.postInBook({ ...event_data, lines }, transaction, financialPrepared);
+    // El cliente con scope solo ve el libro vigente: sin esto no encontraría ni
+    // el plan de cuentas ni los periodos de la tienda.
+    const context = RequestContextService.getContext();
+    return context
+      ? RequestContextService.runIsolated(
+          { ...context, store_id, previous_book_entity_id: entity_id },
+          post,
+        )
+      : post();
+  }
+
+  /**
+   * QUI-1451 — el libro de una tienda que ya pasó al modo de la organización, si
+   * es a donde va este asiento. `null`: el libro vigente, como siempre.
+   */
+  private async previousStoreBook(
+    event_data: AutoEntryEventData,
+  ): Promise<{ entity_id: number; store_id: number } | null> {
+    const { accounting_entity_id, organization_id } = event_data;
+    if (!accounting_entity_id) return null;
+    const entity = await this.prisma.withoutScope().accounting_entities.findFirst({
+      where: { id: accounting_entity_id, organization_id },
+      select: { id: true, scope: true, store_id: true },
+    });
+    if (entity?.scope !== 'STORE' || !entity.store_id) return null;
+    const scope = await this.fiscal_scope_service.getFiscalScope(organization_id);
+    return scope === 'ORGANIZATION'
+      ? { entity_id: entity.id, store_id: entity.store_id }
+      : null;
+  }
+
+  private async postInBook(
+    event_data: AutoEntryEventData,
+    transaction?: Prisma.TransactionClient,
+    financialPrepared = false,
   ) {
     // QUI-1092: plan without automatic accounting → the business operation
     // completes without its automatic entry. Manual entries never pass here,
@@ -4991,6 +5078,13 @@ export class AutoEntryService {
       'credit_surplus.applied': 'auto_installment_payment',
       'layaway.payment': 'auto_payment',
       'layaway.completed': 'auto_payment',
+      // QUI-1451 — anticipo del cliente que pasa del libro de la tienda al vigente.
+      'customer_advance.carried_out': 'adjustment',
+      'customer_advance.carried_in': 'adjustment',
+      'wallet.carried_out': 'adjustment',
+      'wallet.carried_in': 'adjustment',
+      'lodging.carried_out': 'adjustment',
+      'lodging.carried_in': 'adjustment',
       'lodging.folio_payment': 'auto_payment',
       'lodging.folio_settlement': 'auto_invoice',
       'lodging.folio_sale': 'auto_invoice',
@@ -7606,13 +7700,15 @@ export class AutoEntryService {
       withholding_breakdown: splitWithholdingByRole(data.withholding_breakdown).others,
     };
     if (data.financial_account_id) {
-      return this.createAutoEntry({
+      const financial_entry = await this.createAutoEntry({
         source_type: 'payment.received', source_id: data.payment_id,
         organization_id: data.organization_id, store_id: data.store_id,
         financial_account_id: data.financial_account_id, financial_event: 'payment',
         financial_customer: data.customer ? { ...data.customer, type: 'customer' } : undefined,
         description: `Financial account payment #${data.payment_id}`, lines: [], user_id: data.user_id,
       });
+      await this.carryPaidAdvance(data, financial_entry);
+      return financial_entry;
     }
     // QUI-1160: el cobro de una venta de $0 (servicio «Sin costo») no mueve
     // dinero ni reconoce ingreso. Sin esta salida `createAutoEntry` posteaba
@@ -7835,7 +7931,7 @@ export class AutoEntryService {
       ? `${RECEIVABLE_COLLECTION_ENTRY} - Pago #${data.payment_id}${order_ref}`
       : `${AutoEntryService.POS_SALE_ENTRY_DESCRIPTION_PREFIX}${data.payment_id}${order_ref}`;
 
-    return this.createAutoEntry({
+    const entry = await this.createAutoEntry({
       source_type: 'payment.received',
       source_id: data.payment_id,
       organization_id: data.organization_id,
@@ -7848,6 +7944,154 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+    await this.carryPaidAdvance(data, entry);
+    return entry;
+  }
+
+  // ===== ANTICIPOS DE CLIENTES ENTRE LIBROS (QUI-1451) =====
+
+  /**
+   * El cliente paga una venta nueva con dinero que dejó antes del cambio de modo:
+   * la venta queda en el libro vigente y el anticipo está en el de su tienda. Se
+   * traslada esa parte, así ambos quedan sin saldo por ese anticipo. Nunca lanza:
+   * el cobro ya quedó registrado.
+   */
+  private async carryPaidAdvance(
+    data: {
+      payment_id: number;
+      organization_id: number;
+      store_id?: number;
+      payment_method?: string;
+      amount: number;
+      customer?: { id: number; name?: string; tax_id?: string };
+      user_id?: number;
+    },
+    entry: { accounting_entity_id?: number | null } | null | undefined,
+  ): Promise<void> {
+    const to_entity_id = entry?.accounting_entity_id;
+    if (
+      !to_entity_id ||
+      !data.store_id ||
+      this.resolveCashBankKey(data.payment_method) !== 'wallet.debit.customer_advance'
+    ) {
+      return;
+    }
+    const { organization_id, store_id, payment_id } = data;
+    const common = {
+      organization_id,
+      store_id,
+      to_entity_id,
+      customer: data.customer ? { ...data.customer, type: 'customer' as const } : undefined,
+      user_id: data.user_id,
+    };
+    try {
+      if ((await this.fiscal_scope_service.getFiscalScope(organization_id)) !== 'ORGANIZATION') {
+        return;
+      }
+      const db = this.prisma.withoutScope();
+      // El anticipo de una reserva o sesión sabe en qué libro entró.
+      const deposit = await db.service_deposits.findFirst({
+        where: { payment_id, store_id },
+        select: { booking_id: true, session_id: true },
+      });
+      if (deposit) {
+        const from_entity_id = await serviceDepositEntityId(db, {
+          organization_id,
+          store_id,
+          ...deposit,
+        });
+        if (from_entity_id == null) return;
+        await this.carryAdvance({
+          ...common,
+          from_entity_id,
+          amount: Number(data.amount),
+          source: 'customer_advance',
+          source_id: payment_id,
+          reference: `pago #${payment_id}`,
+        });
+        return;
+      }
+      const carried = await carriedWalletAmount(db, {
+        organization_id,
+        store_id,
+        usage: { payment_id },
+      });
+      if (!carried) return;
+      await this.carryAdvance({
+        ...common,
+        from_entity_id: carried.entity_id,
+        amount: carried.amount,
+        source: 'wallet',
+        source_id: carried.wallet_transaction_id,
+        reference: `pago #${payment_id}`,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Could not carry the customer advance of payment #${payment_id} between books: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * Pasa un anticipo (2805) de un libro a otro de la misma empresa, contra las
+   * cuentas entre vinculados: DR 2805 / CR por pagar donde estaba; DR por cobrar
+   * / CR 2805 donde se usa.
+   */
+  private async carryAdvance(data: {
+    organization_id: number;
+    store_id: number;
+    from_entity_id: number;
+    to_entity_id: number;
+    amount: number;
+    source: 'customer_advance' | 'wallet' | 'lodging';
+    source_id: number;
+    reference: string;
+    customer?: AutoEntryThirdParty;
+    user_id?: number;
+  }): Promise<void> {
+    const { organization_id, store_id, amount } = data;
+    if (data.from_entity_id === data.to_entity_id || !(amount > 0)) return;
+    const line = (key: string, description: string, debit: number, credit: number, customer?: AutoEntryThirdParty) =>
+      this.resolveAccountLine(organization_id, key, description, debit, credit, store_id, customer);
+    const base = {
+      source_id: data.source_id,
+      organization_id,
+      store_id,
+      user_id: data.user_id,
+    };
+    const legs: AutoEntryEventData[] = [
+      {
+        ...base,
+        source_type: `${data.source}.carried_out`,
+        accounting_entity_id: data.from_entity_id,
+        description: `Anticipo del cliente trasladado a la organización - ${data.reference}`,
+        lines: await Promise.all([
+          line('wallet.debit.customer_advance', `Anticipo trasladado - ${data.reference}`, amount, 0, data.customer),
+          line('intercompany_transfer.received.payable', `Por pagar a la organización - ${data.reference}`, 0, amount),
+        ]),
+      },
+      {
+        ...base,
+        source_type: `${data.source}.carried_in`,
+        accounting_entity_id: data.to_entity_id,
+        description: `Anticipo del cliente recibido de la tienda - ${data.reference}`,
+        lines: await Promise.all([
+          line('intercompany_transfer.shipped.receivable', `Por cobrar a la tienda - ${data.reference}`, amount, 0),
+          line('wallet.debit.customer_advance', `Anticipo recibido - ${data.reference}`, 0, amount, data.customer),
+        ]),
+      },
+    ];
+    // Cada lado se registra por separado. Si uno falla queda en la bandeja y no
+    // detiene el asiento del documento, que es el que mueve la plata.
+    for (const leg of legs) {
+      try {
+        await this.createAutoEntry(leg);
+      } catch (error) {
+        this.logger.error(
+          `Could not post ${leg.source_type}#${leg.source_id}: ${(error as Error).message}`,
+        );
+      }
+    }
   }
 
   /**
@@ -9472,6 +9716,8 @@ export class AutoEntryService {
     order_id: number;
     organization_id: number;
     store_id?: number;
+    /** Libro de la venta, si no es el vigente (QUI-1451). */
+    accounting_entity_id?: number;
     order_number?: string;
     subtotal_amount: number;
     tax_amount: number;
@@ -9631,6 +9877,9 @@ export class AutoEntryService {
       source_id: data.order_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(data.accounting_entity_id != null && {
+        accounting_entity_id: data.accounting_entity_id,
+      }),
       description: data.description ?? `Venta a crédito #${data.order_id}${order_ref}`,
       lines,
       user_id: data.user_id,
@@ -9843,6 +10092,11 @@ export class AutoEntryService {
         }
       : undefined;
 
+    // El documento soporte de la plataforma no nace en una tienda.
+    const accounting_entity_id =
+      data.expense_kind === 'vendor_support_document'
+        ? undefined
+        : await this.expenseEntityId(data);
     const lines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
@@ -9858,14 +10112,10 @@ export class AutoEntryService {
         description: 'Cash/Bank',
         side: 'credit',
         amount: data.amount,
+        accounting_entity_id,
       }),
     ]);
 
-    // El documento soporte de la plataforma no nace en una tienda.
-    const accounting_entity_id =
-      data.expense_kind === 'vendor_support_document'
-        ? undefined
-        : await this.expenseEntityId(data);
     return this.createExpenseEntry(data, {
       source_type: 'expense.paid',
       source_id: data.expense_id,
@@ -9907,6 +10157,8 @@ export class AutoEntryService {
       description: string;
       side: 'debit' | 'credit';
       amount: number;
+      /** Libro del asiento, si no es el vigente (QUI-1451). */
+      accounting_entity_id?: number;
     },
   ): Promise<AutoEntryLine | null> {
     const debit_amount = line.side === 'debit' ? line.amount : 0;
@@ -9921,6 +10173,7 @@ export class AutoEntryService {
           source_id: data.expense_id,
           description: `Gasto #${data.expense_id}`,
         },
+        line.accounting_entity_id,
       );
       if (account_code) {
         return {
@@ -13119,6 +13372,12 @@ export class AutoEntryService {
       payment_method_name = spm?.system_payment_method?.name;
     }
 
+    // Sin scope: el evento puede llegar fuera de la petición.
+    const db = this.prisma.withoutScope();
+    const { receivable_entity_id } = await resolvePaymentInvoiceBranch(
+      { invoices: db.invoices, withoutScope: () => db },
+      { order_id: data.order_id, organization_id: data.organization_id },
+    );
     const cuota_ref = `Cuota #${data.installment_number} - Crédito ${data.credit_number}`;
     const bank_code = data.bank_account_id
       ? await this.resolveBankAccountChartCode(
@@ -13130,6 +13389,7 @@ export class AutoEntryService {
             source_id: data.payment_id,
             description: data.description ?? `Abono ${cuota_ref}`,
           },
+          receivable_entity_id,
         )
       : null;
     if (data.bank_account_id && !bank_code) {
@@ -13171,13 +13431,7 @@ export class AutoEntryService {
       ),
     ]);
 
-    // Sin scope: el evento puede llegar fuera de la petición.
-    const db = this.prisma.withoutScope();
-    const { receivable_entity_id } = await resolvePaymentInvoiceBranch(
-      { invoices: db.invoices, withoutScope: () => db },
-      { order_id: data.order_id, organization_id: data.organization_id },
-    );
-    return this.createAutoEntry({
+    const entry = await this.createAutoEntry({
       source_type: 'installment_payment',
       source_id: data.payment_id,
       organization_id: data.organization_id,
@@ -13191,6 +13445,13 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+    if (payment_method_name) {
+      await this.carryPaidAdvance(
+        { ...data, payment_method: payment_method_name },
+        entry,
+      );
+    }
+    return entry;
   }
 
   /**
@@ -13294,16 +13555,68 @@ export class AutoEntryService {
         data.customer,
       ),
     ]);
+    // QUI-1451 — el sobrante está donde entró su pago; si salda la cartera de otro
+    // libro, primero se pasa a ese.
+    const db = this.prisma.withoutScope();
+    const surplus_entity_id = await postedOriginEntityId(db, data.organization_id, [
+      { source_type: 'installment_payment.unapplied', ids: [data.payment_id] },
+    ]);
+    const receivable_entity_id =
+      data.applied_to && surplus_entity_id != null
+        ? await this.surplusReceivableEntityId(data)
+        : undefined;
+    const accounting_entity_id = receivable_entity_id ?? surplus_entity_id;
+    if (data.applied_to && surplus_entity_id != null && accounting_entity_id != null) {
+      await this.carryAdvance({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        from_entity_id: surplus_entity_id,
+        to_entity_id: accounting_entity_id,
+        amount: data.amount,
+        source: 'customer_advance',
+        // Un mismo sobrante puede abonar varias ventas.
+        source_id: data.applied_to.ar_payment_id,
+        reference: origin,
+        customer: data.customer,
+        user_id: data.user_id,
+      });
+    }
     return this.createAutoEntry({
       // One return per payment (always the whole rest); one entry per abono.
       source_type: data.applied_to ? 'credit_surplus.applied' : 'credit_surplus.returned',
       source_id: data.applied_to ? data.applied_to.ar_payment_id : data.payment_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description,
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /** Libro de la cartera que abona un sobrante; `undefined`: no se sabe. */
+  private async surplusReceivableEntityId(data: {
+    organization_id: number;
+    store_id: number;
+    applied_to?: { ar_payment_id: number };
+  }): Promise<number | undefined> {
+    const payment = await this.prisma.withoutScope().ar_payments.findFirst({
+      where: {
+        id: data.applied_to?.ar_payment_id,
+        accounts_receivable: { organization_id: data.organization_id },
+      },
+      select: { accounts_receivable_id: true },
+    });
+    if (!payment) return undefined;
+    return (
+      (await this.receivableEntityId({
+        ar_id: payment.accounts_receivable_id,
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+      })) ??
+      (await this.entryAccountingEntityId(data.organization_id, data.store_id)) ??
+      undefined
+    );
   }
 
   /**
@@ -13321,6 +13634,8 @@ export class AutoEntryService {
     organization_id: number,
     store_id?: number | null,
     notice?: EntityFallbackNotice,
+    /** Libro del asiento, si no es el vigente (QUI-1451). */
+    accounting_entity_id?: number,
   ): Promise<string | null> {
     const bank = await this.prisma.withoutScope().bank_accounts.findFirst({
       where: { id: bank_account_id, organization_id },
@@ -13344,10 +13659,12 @@ export class AutoEntryService {
       !!chart.is_active &&
       matchesEntityRule(chart.code, BANK_ACCOUNT_LEDGER_RULE);
     if (usable) {
-      const entry_entity = await this.entryAccountingEntityId(
-        organization_id,
-        store_id ?? undefined,
-      );
+      const entry_entity =
+        accounting_entity_id ??
+        (await this.entryAccountingEntityId(
+          organization_id,
+          store_id ?? undefined,
+        ));
       if (chart.accounting_entity_id != null) {
         if (entry_entity && chart.accounting_entity_id !== entry_entity) {
           usable = false;
@@ -13519,11 +13836,24 @@ export class AutoEntryService {
       ),
     ]);
 
+    // QUI-1451 — la cuenta del huésped sigue en el libro de su primer abono.
+    const db = this.prisma.withoutScope();
+    const payment = await db.payments.findUnique({
+      where: { id: data.payment_id },
+      select: { order_id: true },
+    });
+    const accounting_entity_id = payment?.order_id
+      ? await orderCollectionEntityId(db, {
+          organization_id: data.organization_id,
+          order_id: payment.order_id,
+        })
+      : undefined;
     return this.createAutoEntry({
       source_type: 'lodging.folio_payment',
       source_id: data.payment_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Pago de folio hotelero ${data.order_number}`,
       lines,
       user_id: data.user_id,
@@ -13614,8 +13944,14 @@ export class AutoEntryService {
     customer?: { id: number; name?: string; tax_id?: string };
   }) {
     const order_ref = data.order_number ?? `#${data.order_id}`;
+    // QUI-1451 — la venta queda donde entraron los abonos del huésped.
+    const accounting_entity_id = await orderCollectionEntityId(
+      this.prisma.withoutScope(),
+      { organization_id: data.organization_id, order_id: data.order_id },
+    );
     const sale = await this.onCreditSaleCreated({
       ...data,
+      accounting_entity_id,
       source_type: 'lodging.folio_sale',
       description: `Venta de folio hotelero ${order_ref}`,
     });
@@ -13623,6 +13959,7 @@ export class AutoEntryService {
       order_id: data.order_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      accounting_entity_id,
       total: Number(data.total_amount),
       customer: data.customer ? { ...data.customer, type: 'customer' } : undefined,
       source_type: 'lodging.folio_sale_settlement',
@@ -13667,6 +14004,28 @@ export class AutoEntryService {
     }
     const amount = payers.reduce((sum, p) => sum + p.amount, 0);
     if (!(amount > 0)) return null;
+
+    // QUI-1451 — si la factura quedó en otro libro, el anticipo pasa primero a ese.
+    const advance_entity_id = await orderCollectionEntityId(db, data);
+    const sale_entity_id =
+      data.accounting_entity_id ??
+      (advance_entity_id != null
+        ? await this.entryAccountingEntityId(data.organization_id, data.store_id)
+        : null);
+    if (advance_entity_id != null && sale_entity_id != null && data.store_id) {
+      await this.carryAdvance({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        from_entity_id: advance_entity_id,
+        to_entity_id: sale_entity_id,
+        amount,
+        source: 'lodging',
+        source_id: data.order_id,
+        reference: data.reference,
+        customer: data.customer,
+        user_id: data.user_id,
+      });
+    }
 
     const lines = await Promise.all([
       ...payers.map((payer) =>
@@ -13742,11 +14101,17 @@ export class AutoEntryService {
       ),
     ]);
 
+    const accounting_entity_id = await this.reservationEntityId(
+      data.organization_id,
+      'lodging_reservation_payments',
+      data.reservation_payment_id,
+    );
     return this.createAutoEntry({
       source_type: 'lodging.reservation_payment',
       source_id: data.reservation_payment_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Pago en línea de la reserva ${data.reservation_number}`,
       lines,
     });
@@ -13794,11 +14159,17 @@ export class AutoEntryService {
       ),
     ]);
 
+    const accounting_entity_id = await this.reservationEntityId(
+      data.organization_id,
+      'lodging_deposits',
+      data.deposit_id,
+    );
     return this.createAutoEntry({
       source_type: 'lodging.deposit',
       source_id: data.deposit_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Depósito de reserva hotelera ${data.reservation_number}`,
       lines,
       user_id: data.user_id,
@@ -13833,12 +14204,17 @@ export class AutoEntryService {
     const cash_bank_key =
       data.payment_method_type === 'cash' ? 'service_deposit.cash' : 'service_deposit.bank';
     const where = this.serviceDepositTarget(data);
+    // QUI-1451 — los anticipos de una reserva o sesión, en el libro del primero.
+    const accounting_entity_id = await serviceDepositEntityId(
+      this.prisma.withoutScope(),
+      data,
+    );
     const bank_code = data.bank_account_id
       ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id, data.store_id, {
           mapping_key: cash_bank_key,
           source_id: data.deposit_id,
           description: `Anticipo ${where}`,
-        })
+        }, accounting_entity_id)
       : null;
     if (data.bank_account_id && !bank_code) {
       this.logger.warn(
@@ -13881,6 +14257,7 @@ export class AutoEntryService {
       source_id: data.deposit_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Anticipo de estación ${where}`,
       lines,
       user_id: data.user_id,
@@ -13910,12 +14287,17 @@ export class AutoEntryService {
         ? 'service_deposit.refund_cash'
         : 'service_deposit.refund_bank';
     const where = this.serviceDepositTarget(data);
+    // QUI-1451 — los anticipos de una reserva o sesión, en el libro del primero.
+    const accounting_entity_id = await serviceDepositEntityId(
+      this.prisma.withoutScope(),
+      data,
+    );
     const bank_code = data.bank_account_id
       ? await this.resolveBankAccountChartCode(data.bank_account_id, data.organization_id, data.store_id, {
           mapping_key: cash_bank_key,
           source_id: data.deposit_id,
           description: `Devolución de anticipo ${where}`,
-        })
+        }, accounting_entity_id)
       : null;
     if (data.bank_account_id && !bank_code) {
       this.logger.warn(
@@ -13958,6 +14340,7 @@ export class AutoEntryService {
       source_id: data.deposit_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Devolución de anticipo de estación ${where}`,
       lines,
       user_id: data.user_id,
@@ -14009,11 +14392,17 @@ export class AutoEntryService {
       ),
     ]);
 
+    const accounting_entity_id = await this.reservationEntityId(
+      data.organization_id,
+      'lodging_deposits',
+      data.deposit_id,
+    );
     return this.createAutoEntry({
       source_type: 'lodging.deposit_retained',
       source_id: data.deposit_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Penalidad retenida del depósito ${data.reservation_number}`,
       lines,
       user_id: data.user_id,
@@ -14058,15 +14447,41 @@ export class AutoEntryService {
       ),
     ]);
 
+    const accounting_entity_id = await this.reservationEntityId(
+      data.organization_id,
+      'lodging_reservation_payments',
+      data.reservation_payment_id,
+    );
     return this.createAutoEntry({
       source_type: 'lodging.reservation_payment_retained',
       source_id: data.reservation_payment_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Penalidad retenida del pago en línea ${data.reservation_number}`,
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /** QUI-1451 — libro del primer anticipo de la reserva de ese movimiento. */
+  private async reservationEntityId(
+    organization_id: number,
+    model: 'lodging_deposits' | 'lodging_reservation_payments',
+    id: number,
+  ): Promise<number | undefined> {
+    const db = this.prisma.withoutScope();
+    const query = { where: { id }, select: { reservation_id: true } };
+    const row =
+      model === 'lodging_deposits'
+        ? await db.lodging_deposits.findUnique(query)
+        : await db.lodging_reservation_payments.findUnique(query);
+    return row
+      ? lodgingReservationEntityId(db, {
+          organization_id,
+          reservation_id: row.reservation_id,
+        })
+      : undefined;
   }
 
   // ===== LAYAWAY (PLAN SEPARÉ) =====
@@ -14111,11 +14526,17 @@ export class AutoEntryService {
       ),
     ]);
 
+    // QUI-1451 — todos los abonos del plan, en el libro del primero.
+    const accounting_entity_id = await layawayEntityId(
+      this.prisma.withoutScope(),
+      { organization_id: data.organization_id, payment_id: data.payment_id },
+    );
     return this.createAutoEntry({
       source_type: 'layaway.payment',
       source_id: data.payment_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Pago de plan separé ${data.plan_number}`,
       lines,
       user_id: data.user_id,
@@ -14153,11 +14574,17 @@ export class AutoEntryService {
       })),
     ];
 
+    // QUI-1451 — el anticipo sale del libro donde entró.
+    const accounting_entity_id = await layawayEntityId(
+      this.prisma.withoutScope(),
+      { organization_id: data.organization_id, plan_id: data.plan_id },
+    );
     return this.createAutoEntry({
       source_type: 'layaway.completed',
       source_id: data.plan_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Plan separé completado ${data.plan_number}`,
       lines,
       user_id: data.user_id,
@@ -14229,11 +14656,17 @@ export class AutoEntryService {
       );
     }
 
+    // QUI-1451 — el anticipo sale del libro donde entró.
+    const accounting_entity_id = await layawayEntityId(
+      this.prisma.withoutScope(),
+      { organization_id: data.organization_id, plan_id: data.plan_id },
+    );
     return this.createAutoEntry({
       source_type: 'layaway.cancelled',
       source_id: data.plan_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Plan separé cancelado ${data.plan_number}`,
       lines,
       user_id: data.user_id,
@@ -16064,13 +16497,55 @@ export class AutoEntryService {
       ),
     ]);
 
-    return this.createAutoEntry({
+    const entry = await this.createAutoEntry({
       source_type: 'wallet.debited',
       source_id: data.wallet_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       description: `Pago con wallet #${data.wallet_id}${data.order_id ? ` - Orden #${data.order_id}` : ''}`,
       lines,
+      user_id: data.user_id,
+    });
+    await this.carryDebitedWallet(data, entry);
+    return entry;
+  }
+
+  /** QUI-1451 — el saldo de antes del cambio de modo sale del libro de la tienda. */
+  private async carryDebitedWallet(
+    data: {
+      wallet_id: number;
+      organization_id: number;
+      store_id: number;
+      amount: number;
+      user_id?: number;
+    },
+    entry:
+      | { accounting_entity_id?: number | null; created_at?: Date | null }
+      | null
+      | undefined,
+  ): Promise<void> {
+    if (!entry?.accounting_entity_id || !entry.created_at) return;
+    const { organization_id, store_id, wallet_id, amount } = data;
+    if ((await this.fiscal_scope_service.getFiscalScope(organization_id)) !== 'ORGANIZATION') {
+      return;
+    }
+    const carried = await carriedWalletAmount(this.prisma.withoutScope(), {
+      organization_id,
+      store_id,
+      usage: { wallet_id, amount },
+    });
+    // El asiento de un ajuste lleva el id de la billetera: si es el de un ajuste
+    // anterior, este no se registró y no hay nada que trasladar.
+    if (!carried || entry.created_at < carried.spent_at) return;
+    await this.carryAdvance({
+      organization_id,
+      store_id,
+      from_entity_id: carried.entity_id,
+      to_entity_id: entry.accounting_entity_id,
+      amount: carried.amount,
+      source: 'wallet',
+      source_id: carried.wallet_transaction_id,
+      reference: `billetera #${wallet_id}`,
       user_id: data.user_id,
     });
   }
@@ -16539,12 +17014,14 @@ export class AutoEntryService {
     user_id?: number;
   } & ExpensePaymentOrigin) {
     const category_account_code = await this.expenseCategoryAccountCode(data);
+    const accounting_entity_id = await this.expenseEntityId(data);
     const money = (amount: number) =>
       this.expenseMoneyLine(data, {
         cash_key: 'expense.refunded.cash',
         description: 'Caja/Banco (Reintegro)',
         side: 'debit',
         amount,
+        accounting_entity_id,
       });
     const lines: (AutoEntryLine | null)[] = await Promise.all([
       // QUI-1423: the money goes back to the account the payment took it from.
@@ -16602,7 +17079,6 @@ export class AutoEntryService {
       })),
     );
 
-    const accounting_entity_id = await this.expenseEntityId(data);
     return this.createAutoEntry({
       source_type: 'expense.refunded',
       source_id: data.expense_id,
@@ -17169,25 +17645,7 @@ export class AutoEntryService {
     const generated = Math.max(0, Number(data.generated_tax_amount || 0));
     const deductible = Number(data.deductible_tax_amount || 0);
 
-    // Sin IVA que liquidar (período sin ventas ni compras gravadas): nada que
-    // contabilizar. createAutoEntry igual descartaría (<2 líneas), pero salimos
-    // temprano para no emitir un warning ruidoso.
-    if (generated <= 0 && deductible === 0) {
-      this.logger.warn(
-        `Skipping VAT settlement for declaration #${data.declaration_id}: generado=0 y descontable=0`,
-      );
-      return null;
-    }
-
-    const balance = generated - deductible; // >0 a pagar, <0 a favor
-
-    // 2b — Reconciliación por re-aprobación tras recálculo. Resolvemos la
-    // entidad contable (misma clave de idempotencia que usa createAutoEntry) y
-    // buscamos una liquidación previa de ESTA declaración. Si existe y sus
-    // montos difieren de los actuales, la declaración se recalculó entre el
-    // rechazo y la re-aprobación → posteamos una corrección append-only en vez
-    // de dejar el ledger con los montos viejos.
-    const accounting_entity = data.accounting_entity_id
+    const declaring = data.accounting_entity_id
       ? await this.prisma.withoutScope().accounting_entities.findFirst({
           where: {
             id: data.accounting_entity_id,
@@ -17201,13 +17659,146 @@ export class AutoEntryService {
           store_id: data.store_id,
         });
 
-    if (accounting_entity) {
-      const previous = await this.prisma.accounting_entries.findFirst({
+    // QUI-1451 — lo que esta declaración toma de los libros de las tiendas.
+    const stores = declaring ? await this.vatStoreBooks(data, declaring.id) : [];
+    // Sin IVA que liquidar (período sin ventas ni compras gravadas): nada que
+    // contabilizar. createAutoEntry igual descartaría (<2 líneas), pero salimos
+    // temprano para no emitir un warning ruidoso.
+    if (stores.length === 0 && generated <= 0 && deductible === 0) {
+      this.logger.warn(
+        `Skipping VAT settlement for declaration #${data.declaration_id}: generado=0 y descontable=0`,
+      );
+      return null;
+    }
+
+    const cents = (value: number) => Math.round(value * 100) / 100;
+    const own = {
+      generated: cents(stores.reduce((left, book) => left - book.generated, generated)),
+      deductible: cents(stores.reduce((left, book) => left - book.deductible, deductible)),
+      // Lo que cada tienda pasa es lo que aquí se le cobra (o se le reconoce).
+      moved: stores.flatMap((book) => book.moved.map((amount) => -amount)),
+    };
+    let store_error: unknown;
+    for (const book of stores) {
+      try {
+        await this.settleVatBook(data, book);
+      } catch (error) {
+        // Queda en la bandeja de esa tienda; los demás libros se liquidan igual.
+        store_error ??= error;
+      }
+    }
+    const entry = await this.settleVatBook(data, {
+      entity_id: declaring?.id,
+      store_id: data.store_id,
+      is_store: false,
+      ...own,
+    });
+    if (store_error) throw store_error;
+    return entry;
+  }
+
+  /**
+   * QUI-1451 — la declaración de la organización incluye lo que sus tiendas
+   * facturaron antes del cambio de modo, y ese IVA está en el libro de cada una.
+   * Ahí se cancela, y su neto pasa al libro que declara y paga.
+   */
+  private async vatStoreBooks(
+    data: { declaration_id: number; organization_id: number; store_id?: number },
+    declaring_entity_id: number,
+  ): Promise<VatBook[]> {
+    // La declaración de una tienda es solo de ella.
+    if (data.store_id != null) return [];
+    const db = this.prisma.withoutScope();
+    const shares = await vatSharesOfStoreBooks(db, {
+      organization_id: data.organization_id,
+      declaration_id: data.declaration_id,
+      accounting_entity_id: declaring_entity_id,
+    });
+    // Un libro que ya se liquidó y ahora no tiene nada también se corrige.
+    const settled = await db.accounting_entries.findMany({
+      where: {
+        organization_id: data.organization_id,
+        source_type: 'vat_declaration',
+        source_id: data.declaration_id,
+        accounting_entity_id: {
+          not: null,
+          notIn: [declaring_entity_id, ...shares.map((share) => share.entity_id)],
+        },
+      },
+      select: { accounting_entity_id: true, store_id: true },
+    });
+    return [
+      ...shares,
+      ...settled.map((entry) => ({
+        entity_id: entry.accounting_entity_id!,
+        store_id: entry.store_id ?? undefined,
+        generated: 0,
+        deductible: 0,
+      })),
+    ].map((share) => ({
+      ...share,
+      is_store: true,
+      moved: [-Math.round((share.generated - share.deductible) * 100) / 100],
+    }));
+  }
+
+  /** Fecha del asiento en el libro de una tienda: si ese mes ya se cerró, hoy. */
+  private async vatBookDate(
+    data: { organization_id: number; period_end: Date },
+    accounting_entity_id: number,
+  ): Promise<Date | undefined> {
+    const closed = await findClosedPeriodCovering(this.prisma.withoutScope(), {
+      organization_id: data.organization_id,
+      accounting_entity_id,
+      date: data.period_end,
+    });
+    return closed ? undefined : data.period_end;
+  }
+
+  /** Liquida (o corrige) lo que una declaración de IVA tiene en un libro. */
+  private async settleVatBook(
+    data: {
+      declaration_id: number;
+      organization_id: number;
+      accounting_entity_id?: number;
+      period_end: Date;
+      user_id?: number;
+    },
+    book: Omit<VatBook, 'entity_id'> & { entity_id?: number },
+  ) {
+    const { generated, deductible, moved, store_id } = book;
+    const amounts = {
+      organization_id: data.organization_id,
+      store_id,
+      generated,
+      deductible,
+      moved,
+      reversed: false,
+    };
+    const target = {
+      source_id: data.declaration_id,
+      organization_id: data.organization_id,
+      store_id,
+      entry_date: book.is_store
+        ? await this.vatBookDate(data, book.entity_id!)
+        : data.period_end,
+      user_id: data.user_id,
+      ...(book.is_store && { one_per_store: true as const }),
+    };
+
+    // 2b — Reconciliación por re-aprobación tras recálculo. Con la misma clave de
+    // idempotencia que usa createAutoEntry, buscamos una liquidación previa de
+    // ESTA declaración en este libro. Si existe y sus montos difieren de los
+    // actuales, la declaración se recalculó entre el rechazo y la re-aprobación →
+    // posteamos una corrección append-only en vez de dejar los montos viejos.
+    if (book.entity_id) {
+      const db = book.is_store ? this.prisma.withoutScope() : this.prisma;
+      const previous = await db.accounting_entries.findFirst({
         where: {
           organization_id: data.organization_id,
           source_type: 'vat_declaration',
           source_id: data.declaration_id,
-          accounting_entity_id: accounting_entity.id,
+          accounting_entity_id: book.entity_id,
         },
         select: {
           id: true,
@@ -17227,22 +17818,21 @@ export class AutoEntryService {
         // their ROLE (description written by buildVatSettlementLines), never
         // by the code the mapping resolves to today: the merchant may have
         // changed it, or the original line may sit in the suspense account.
-        const sumByRole = (
-          description: string,
-          side: 'debit_amount' | 'credit_amount',
-        ) =>
+        const net = (...descriptions: string[]) =>
           previous.accounting_entry_lines
-            .filter((l) => l.description === description)
-            .reduce((sum, l) => sum + Number(l[side] ?? 0), 0);
-        const old_generated = sumByRole(VAT_SETTLEMENT_LINE.generated, 'debit_amount');
-        // Net credit: a negative deductible was posted on the debit side.
-        const old_deductible =
-          sumByRole(VAT_SETTLEMENT_LINE.deductible, 'credit_amount') -
-          sumByRole(VAT_SETTLEMENT_LINE.deductible, 'debit_amount');
-
+            .filter((l) => descriptions.includes(l.description ?? ''))
+            .reduce(
+              (sum, l) => sum + Number(l.debit_amount ?? 0) - Number(l.credit_amount ?? 0),
+              0,
+            );
+        const differs = (left: number, right: number) => Math.abs(left - right) > 0.001;
         const changed =
-          Math.abs(old_generated - generated) > 0.001 ||
-          Math.abs(old_deductible - deductible) > 0.001;
+          differs(net(VAT_SETTLEMENT_LINE.generated), generated) ||
+          differs(-net(VAT_SETTLEMENT_LINE.deductible), deductible) ||
+          differs(
+            net(VAT_SETTLEMENT_LINE.moved_in, VAT_SETTLEMENT_LINE.moved_out),
+            moved.reduce((sum, amount) => sum + amount, 0),
+          );
 
         if (changed) {
           // Corrección append-only: neto = (-viejo) + (nuevo). r7 H5: «-viejo»
@@ -17254,25 +17844,14 @@ export class AutoEntryService {
             previous.accounting_entry_lines,
             'Reversa liquidación de IVA anterior',
           );
-          const apply_new = await this.buildVatSettlementLines({
-            organization_id: data.organization_id,
-            store_id: data.store_id,
-            generated,
-            deductible,
-            balance,
-            reversed: false,
-          });
+          const apply_new = await this.buildVatSettlementLines(amounts);
 
           return this.createAutoEntry({
+            ...target,
             source_type: 'vat_declaration_correction',
-            source_id: data.declaration_id,
-            organization_id: data.organization_id,
-            store_id: data.store_id,
-            accounting_entity_id: accounting_entity.id,
-            entry_date: data.period_end,
+            accounting_entity_id: book.entity_id,
             description: `Corrección liquidación de IVA — declaración #${data.declaration_id}`,
             lines: [...reverse_old, ...apply_new],
-            user_id: data.user_id,
           });
         }
         // Montos iguales (re-aprobación sin recálculo): caemos al camino normal,
@@ -17283,25 +17862,12 @@ export class AutoEntryService {
 
     // Primera liquidación (o re-aprobación con montos idénticos): postear la
     // liquidación normal. createAutoEntry deduplica si ya existe.
-    const lines = await this.buildVatSettlementLines({
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      generated,
-      deductible,
-      balance,
-      reversed: false,
-    });
-
     return this.createAutoEntry({
+      ...target,
       source_type: 'vat_declaration',
-      source_id: data.declaration_id,
-      organization_id: data.organization_id,
-      store_id: data.store_id,
-      accounting_entity_id: data.accounting_entity_id,
-      entry_date: data.period_end,
+      accounting_entity_id: book.is_store ? book.entity_id : data.accounting_entity_id,
       description: `Liquidación de IVA — declaración #${data.declaration_id}`,
-      lines,
-      user_id: data.user_id,
+      lines: await this.buildVatSettlementLines(amounts),
     });
   }
 
@@ -17361,6 +17927,43 @@ export class AutoEntryService {
       return null;
     }
 
+    // QUI-1451 — los libros de las tiendas que esta declaración liquidó.
+    const store_books =
+      data.store_id == null
+        ? await this.prisma.withoutScope().accounting_entries.findMany({
+            where: {
+              organization_id: data.organization_id,
+              source_type: 'vat_declaration',
+              source_id: data.declaration_id,
+              accounting_entity_id: { not: accounting_entity.id },
+              accounting_entity: { store_id: { not: null } },
+            },
+            select: { accounting_entity_id: true, store_id: true },
+          })
+        : [];
+    let store_error: unknown;
+    for (const book of store_books) {
+      try {
+        const entity_id = book.accounting_entity_id!;
+        const lines = await this.postedVatMirror(data, entity_id);
+        if (lines.length === 0) continue;
+        await this.createAutoEntry({
+          source_type: 'vat_declaration_reversal',
+          source_id: data.declaration_id,
+          organization_id: data.organization_id,
+          store_id: book.store_id ?? undefined,
+          accounting_entity_id: entity_id,
+          entry_date: await this.vatBookDate(data, entity_id),
+          description: `Reversa liquidación de IVA — declaración #${data.declaration_id}`,
+          lines,
+          user_id: data.user_id,
+          one_per_store: true,
+        });
+      } catch (error) {
+        store_error ??= error;
+      }
+    }
+
     // Sólo reversar si la liquidación original fue posteada. Si la declaración
     // nunca se aprobó (no hay asiento vat_declaration), no hay nada que reversar.
     const original = await this.prisma.accounting_entries.findFirst({
@@ -17376,33 +17979,11 @@ export class AutoEntryService {
       this.logger.warn(
         `Skipping VAT settlement reversal for declaration #${data.declaration_id}: no existe liquidación original que reversar`,
       );
+      if (store_error) throw store_error;
       return null;
     }
 
-    // r7 H5: the reversal is the mirror of what was POSTED for this
-    // declaration (the settlement and its correction, if any), on the same
-    // accounts: it cancels the balance where it sits even if the mapping
-    // changed since or a line went to the suspense account.
-    const posted = await this.prisma.withoutScope().accounting_entry_lines.findMany({
-      where: {
-        entry: {
-          organization_id: data.organization_id,
-          source_type: { in: ['vat_declaration', 'vat_declaration_correction'] },
-          source_id: data.declaration_id,
-          accounting_entity_id: accounting_entity.id,
-          status: { not: 'voided' },
-        },
-      },
-      select: {
-        debit_amount: true,
-        credit_amount: true,
-        account: { select: { code: true } },
-      },
-    });
-    let lines: (AutoEntryLine | null)[] = mirrorPostedLines(
-      posted,
-      'Reversa liquidación de IVA',
-    );
+    let lines = await this.postedVatMirror(data, accounting_entity.id);
     if (lines.length === 0) {
       const generated = Math.max(0, Number(data.generated_tax_amount || 0));
       const deductible = Number(data.deductible_tax_amount || 0);
@@ -17411,12 +17992,12 @@ export class AutoEntryService {
         store_id: data.store_id,
         generated,
         deductible,
-        balance: generated - deductible,
+        moved: [],
         reversed: true,
       });
     }
 
-    return this.createAutoEntry({
+    const entry = await this.createAutoEntry({
       source_type: 'vat_declaration_reversal',
       source_id: data.declaration_id,
       organization_id: data.organization_id,
@@ -17427,7 +18008,39 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+    if (store_error) throw store_error;
+    return entry;
   }
+
+  /**
+   * r7 H5: the reversal is the mirror of what was POSTED for this declaration
+   * (the settlement and its correction, if any) in that book, on the same
+   * accounts: it cancels the balance where it sits even if the mapping changed
+   * since or a line went to the suspense account.
+   */
+  private async postedVatMirror(
+    data: { organization_id: number; declaration_id: number },
+    accounting_entity_id: number,
+  ): Promise<(AutoEntryLine | null)[]> {
+    const posted = await this.prisma.withoutScope().accounting_entry_lines.findMany({
+      where: {
+        entry: {
+          organization_id: data.organization_id,
+          source_type: { in: ['vat_declaration', 'vat_declaration_correction'] },
+          source_id: data.declaration_id,
+          accounting_entity_id,
+          status: { not: 'voided' },
+        },
+      },
+      select: {
+        debit_amount: true,
+        credit_amount: true,
+        account: { select: { code: true } },
+      },
+    });
+    return mirrorPostedLines(posted, 'Reversa liquidación de IVA');
+  }
+
 
   /**
    * Construye las 2-3 líneas de la liquidación de IVA (o su espejo). En modo
@@ -17442,7 +18055,8 @@ export class AutoEntryService {
     store_id?: number;
     generated: number;
     deductible: number;
-    balance: number; // generated - deductible
+    /** Neto que llega de otros libros (+) o sale hacia el que declara (−). */
+    moved: number[];
     reversed: boolean;
   }): Promise<(AutoEntryLine | null)[]> {
     const {
@@ -17450,13 +18064,20 @@ export class AutoEntryService {
       store_id,
       generated,
       deductible,
-      balance,
+      moved,
       reversed,
     } = params;
+    const balance =
+      Math.round(
+        moved.reduce((sum, amount) => sum + amount, generated - deductible) * 100,
+      ) / 100;
     const lines: (AutoEntryLine | null)[] = [];
 
-    // IVA generado: normal DR 240802; reversed CR 240802.
-    if (generated > 0) {
+    // IVA generado: normal DR 240802; reversed CR 240802. En un libro puede ser
+    // negativo (solo notas crédito): el lado contrario.
+    if (generated !== 0) {
+      const amount = Math.abs(generated);
+      const on_debit = reversed !== generated > 0;
       lines.push(
         await this.resolveAccountLine(
           organization_id,
@@ -17464,8 +18085,8 @@ export class AutoEntryService {
           reversed
             ? `Reversa ${VAT_SETTLEMENT_LINE.generated}`
             : VAT_SETTLEMENT_LINE.generated,
-          reversed ? 0 : generated,
-          reversed ? generated : 0,
+          on_debit ? amount : 0,
+          on_debit ? 0 : amount,
           store_id,
         ),
       );
@@ -17483,6 +18104,28 @@ export class AutoEntryService {
           reversed
             ? `Reversa ${VAT_SETTLEMENT_LINE.deductible}`
             : VAT_SETTLEMENT_LINE.deductible,
+          on_debit ? amount : 0,
+          on_debit ? 0 : amount,
+          store_id,
+        ),
+      );
+    }
+
+    // QUI-1451 — neto entre el libro de una tienda y el que declara: lo que llega
+    // se le cobra a la tienda (132005); lo que sale se le debe a la organización.
+    for (const net of moved) {
+      if (net === 0) continue;
+      const amount = Math.abs(net);
+      const on_debit = reversed !== net > 0;
+      const description =
+        net > 0 ? VAT_SETTLEMENT_LINE.moved_in : VAT_SETTLEMENT_LINE.moved_out;
+      lines.push(
+        await this.resolveAccountLine(
+          organization_id,
+          net > 0
+            ? 'intercompany_transfer.shipped.receivable'
+            : 'intercompany_transfer.received.payable',
+          reversed ? `Reversa ${description}` : description,
           on_debit ? amount : 0,
           on_debit ? 0 : amount,
           store_id,

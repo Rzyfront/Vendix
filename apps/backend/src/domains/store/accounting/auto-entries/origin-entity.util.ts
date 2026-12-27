@@ -11,6 +11,15 @@ import type { Prisma } from '@prisma/client';
  */
 type EntriesReader = Pick<Prisma.TransactionClient, 'accounting_entries'>;
 
+type LodgingReader = EntriesReader &
+  Pick<
+    Prisma.TransactionClient,
+    'lodging_deposits' | 'lodging_reservation_payments'
+  >;
+
+type CollectionReader = LodgingReader &
+  Pick<Prisma.TransactionClient, 'payments' | 'lodging_folios'>;
+
 export interface PostedOrigin {
   source_type: string | string[];
   ids: number[];
@@ -48,7 +57,7 @@ export async function postedOriginEntityId(
  * demás cobros van al mismo libro.
  */
 export async function orderCollectionEntityId(
-  db: EntriesReader & Pick<Prisma.TransactionClient, 'payments'>,
+  db: CollectionReader,
   params: {
     organization_id: number;
     order_id: number;
@@ -65,7 +74,7 @@ export async function orderCollectionEntityId(
     },
     select: { id: true },
   });
-  return postedOriginEntityId(db, params.organization_id, [
+  const collected = await postedOriginEntityId(db, params.organization_id, [
     {
       source_type: [
         'payment.received',
@@ -77,11 +86,23 @@ export async function orderCollectionEntityId(
     },
     { source_type: 'credit_sale.created', ids: [params.order_id] },
   ]);
+  if (collected != null) return collected;
+  // Cuenta de un huésped: su depósito o su pago en línea también son anticipo.
+  const folio = await db.lodging_folios.findFirst({
+    where: { order_id: params.order_id },
+    select: { reservation_id: true },
+  });
+  return folio
+    ? lodgingReservationEntityId(db, {
+        organization_id: params.organization_id,
+        reservation_id: folio.reservation_id,
+      })
+    : undefined;
 }
 
 /** Entidad donde ya se registró la factura o un cobro de una cuenta dividida. */
 export async function financialAccountEntityId(
-  db: EntriesReader & Pick<Prisma.TransactionClient, 'payments' | 'invoices'>,
+  db: CollectionReader & Pick<Prisma.TransactionClient, 'invoices'>,
   params: { organization_id: number; order_id: number; financial_account_id: number },
 ): Promise<number | undefined> {
   const { organization_id, financial_account_id } = params;
@@ -266,4 +287,147 @@ export async function purchaseOrderPayableEntityId(
         cents(received, entity) + cents(taxes, entity) > cents(settled, entity),
     ) ?? entities[entities.length - 1]
   );
+}
+
+/**
+ * Los anticipos de un cliente (2805) se quedan en el libro del primer abono:
+ * los demás abonos, la entrega y la devolución van a ese mismo libro.
+ */
+export async function layawayEntityId(
+  db: EntriesReader & Pick<Prisma.TransactionClient, 'layaway_payments'>,
+  params: { organization_id: number; plan_id?: number; payment_id?: number },
+): Promise<number | undefined> {
+  const payments = await db.layaway_payments.findMany({
+    where:
+      params.plan_id != null
+        ? { layaway_plan_id: params.plan_id }
+        : { layaway_plan: { layaway_payments: { some: { id: params.payment_id } } } },
+    select: { id: true },
+  });
+  return postedOriginEntityId(db, params.organization_id, [
+    { source_type: 'layaway.payment', ids: payments.map((row) => row.id) },
+  ]);
+}
+
+/** Libro del primer anticipo de una reserva o sesión de estación. */
+export async function serviceDepositEntityId(
+  db: EntriesReader & Pick<Prisma.TransactionClient, 'service_deposits'>,
+  params: {
+    organization_id: number;
+    store_id?: number | null;
+    booking_id?: number | null;
+    session_id?: number | null;
+  },
+): Promise<number | undefined> {
+  const { store_id, booking_id, session_id } = params;
+  if (!store_id || (booking_id == null && session_id == null)) return undefined;
+  const deposits = await db.service_deposits.findMany({
+    where: {
+      store_id,
+      kind: 'received',
+      ...(session_id != null ? { session_id } : { booking_id }),
+    },
+    select: { id: true },
+  });
+  return postedOriginEntityId(db, params.organization_id, [
+    { source_type: 'service_deposit.received', ids: deposits.map((row) => row.id) },
+  ]);
+}
+
+/** Libro del primer depósito o pago en línea de una reserva de hospedaje. */
+export async function lodgingReservationEntityId(
+  db: LodgingReader,
+  params: { organization_id: number; reservation_id: number },
+): Promise<number | undefined> {
+  const where = { reservation_id: params.reservation_id };
+  const select = { id: true };
+  const [deposits, payments] = await Promise.all([
+    db.lodging_deposits.findMany({ where: { ...where, kind: 'received' }, select }),
+    db.lodging_reservation_payments.findMany({ where, select }),
+  ]);
+  return postedOriginEntityId(db, params.organization_id, [
+    { source_type: 'lodging.deposit', ids: deposits.map((row) => row.id) },
+    { source_type: 'lodging.reservation_payment', ids: payments.map((row) => row.id) },
+  ]);
+}
+
+/**
+ * Parte de un uso de la billetera que sale del saldo que el cliente ya tenía al
+ * cambiar de modo (sigue en el libro de su tienda). Primero se gasta lo más
+ * antiguo. `null`: nada que cruzar entre libros.
+ */
+export async function carriedWalletAmount(
+  db: Pick<
+    Prisma.TransactionClient,
+    'accounting_entities' | 'fiscal_scope_audit_log' | 'wallet_transactions'
+  >,
+  params: {
+    organization_id: number;
+    store_id: number;
+    usage: { payment_id: number } | { wallet_id: number; amount: number };
+  },
+): Promise<{
+  entity_id: number;
+  amount: number;
+  wallet_transaction_id: number;
+  spent_at: Date;
+} | null> {
+  const { organization_id, store_id, usage } = params;
+  const change = await db.fiscal_scope_audit_log.findFirst({
+    where: { organization_id },
+    orderBy: { id: 'desc' },
+    select: { new_value: true, changed_at: true },
+  });
+  if (change?.new_value !== 'ORGANIZATION') return null;
+  const spent = await db.wallet_transactions.findFirst({
+    where: {
+      type: 'debit',
+      state: 'completed',
+      created_at: { gte: change.changed_at },
+      wallet: { store_id, organization_id },
+      ...('payment_id' in usage
+        ? { reference_type: 'payment', reference_id: usage.payment_id }
+        : { wallet_id: usage.wallet_id, amount: usage.amount }),
+    },
+    orderBy: { id: 'desc' },
+    select: { id: true, wallet_id: true, amount: true, created_at: true },
+  });
+  if (!spent) return null;
+  const [last_before, spent_before, entity] = await Promise.all([
+    db.wallet_transactions.findFirst({
+      where: {
+        wallet_id: spent.wallet_id,
+        state: 'completed',
+        created_at: { lt: change.changed_at },
+      },
+      orderBy: { id: 'desc' },
+      select: { balance_after: true },
+    }),
+    db.wallet_transactions.aggregate({
+      where: {
+        wallet_id: spent.wallet_id,
+        type: 'debit',
+        state: 'completed',
+        created_at: { gte: change.changed_at },
+        id: { lt: spent.id },
+      },
+      _sum: { amount: true },
+    }),
+    db.accounting_entities.findFirst({
+      where: { organization_id, store_id, fiscal_scope: 'STORE', is_active: true },
+      select: { id: true },
+    }),
+  ]);
+  if (!entity) return null;
+  const cents = (value: unknown) => Math.round(Number(value ?? 0) * 100);
+  const left = cents(last_before?.balance_after) - cents(spent_before._sum.amount);
+  const amount = Math.min(left, cents(spent.amount)) / 100;
+  return amount > 0
+    ? {
+        entity_id: entity.id,
+        amount,
+        wallet_transaction_id: spent.id,
+        spent_at: spent.created_at,
+      }
+    : null;
 }

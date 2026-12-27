@@ -22,7 +22,11 @@ export interface PaymentInvoiceBranchDb {
   invoices: { findFirst: (args: any) => Promise<any> };
   withoutScope: () => Pick<
     Prisma.TransactionClient,
-    'accounting_entries' | 'payments'
+    | 'accounting_entries'
+    | 'lodging_deposits'
+    | 'lodging_folios'
+    | 'lodging_reservation_payments'
+    | 'payments'
   >;
 }
 

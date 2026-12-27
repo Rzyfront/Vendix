@@ -16,7 +16,12 @@ describe('AutoEntryService · anticipo consumible de estaciones', () => {
       ),
     };
     const service = new AutoEntryService(
-      { withoutScope: () => ({ bank_accounts: { findFirst: jest.fn(async () => bank) } }) } as any,
+      {
+        withoutScope: () => ({
+          bank_accounts: { findFirst: jest.fn(async () => bank) },
+          service_deposits: { findMany: jest.fn(async () => []) },
+        }),
+      } as any,
       mapping as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {

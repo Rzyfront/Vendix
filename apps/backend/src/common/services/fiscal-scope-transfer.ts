@@ -148,10 +148,13 @@ const normalizeIssuerNit = (value: string | null | undefined): string =>
 const TRANSFERABLE_STATUSES = ['enabled', 'test_set_passed'];
 const CERTIFICATE_WARNING_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Una rechazada se reenvía hasta 48 h después; un día más por la zona horaria. */
+const RESEND_WINDOW_MS = 3 * DAY_MS;
 
 const LINKS = {
   organization_identity: '/admin/fiscal/identity',
   organization_dian: '/admin/invoicing/dian-config',
+  organization_invoices: '/admin/invoicing/invoices',
   organization_numbering: '/admin/invoicing/resolutions',
   organization_chart: '/admin/accounting/chart-of-accounts',
 };
@@ -478,6 +481,32 @@ export async function planFiscalScopeTransfer(
     }
   }
 
+  // Las tiendas pasan a emitir con el software de la configuración que se copia.
+  const main_software =
+    configs_to_copy.find((c) => c.configuration_type === 'invoicing') ??
+    organization_configs.find(
+      (c) => isLive(c) && c.configuration_type === 'invoicing' && ofNit(c),
+    );
+  const other_software = main_software?.software_id
+    ? active.filter(
+        (i) =>
+          sources.includes(i) &&
+          i.configs.some(
+            (c) =>
+              c.configuration_type === 'invoicing' &&
+              isLive(c) &&
+              c.software_id &&
+              c.software_id !== main_software.software_id,
+          ),
+      )
+    : [];
+  if (other_software.length > 0) {
+    const plural = other_software.length > 1;
+    warnings.push(
+      `${quoted(other_software)} ${plural ? 'facturan' : 'factura'} hoy con otro software ante la DIAN y ${plural ? 'pasan' : 'pasa'} a usar el de la configuración principal. Antes del cambio, revisa en el portal de la DIAN que ${plural ? 'sus prefijos estén asociados' : 'su prefijo esté asociado'} a ese software.`,
+    );
+  }
+
   // ── Numeración ─────────────────────────────────────────────────────────────
   const resolutions_to_move: FiscalScopeTransferPlan['resolutions_to_move'] = [];
   const taken = new Map<string, ResolutionRow>();
@@ -497,6 +526,8 @@ export async function planFiscalScopeTransfer(
     // Con el mismo prefijo gana la que se está usando; una vieja queda como historial.
     .sort((a, b) => Number(isUsable(b.row, now)) - Number(isUsable(a.row, now)));
   const collisions: ResolutionRow[] = [];
+  /** Chocan con una de la organización que ya no se usa, pero ocupa el prefijo. */
+  const used_before: typeof candidates_to_move = [];
   const reopened: number[] = [];
   for (const item of candidates_to_move) {
     const key = keyOf(item.row);
@@ -506,8 +537,10 @@ export async function planFiscalScopeTransfer(
       continue;
     }
     if (!isUsable(item.row, now)) continue;
-    if (requiresAuthorizedRange(item.row.document_type)) collisions.push(item.row);
-    else reopened.push(item.store_id);
+    if (requiresAuthorizedRange(item.row.document_type)) {
+      if (isUsable(taken.get(key)!, now)) collisions.push(item.row);
+      else used_before.push(item);
+    } else reopened.push(item.store_id);
   }
   const nameOf = (store_id: number) =>
     stores.find((s) => s.id === store_id)?.name ?? 'una tienda';
@@ -521,6 +554,19 @@ export async function planFiscalScopeTransfer(
         prefixes: [...new Set(collisions.map((r) => r.prefix))],
         remediation_link: LINKS.organization_numbering,
       },
+    });
+  }
+  if (used_before.length > 0) {
+    const prefixes = [...new Set(used_before.map((item) => item.row.prefix))];
+    const names = [...new Set(used_before.map((item) => item.store_id))].map(
+      (id) => `«${nameOf(id)}»`,
+    );
+    blockers.push({
+      code: FiscalScopeBlockerCodes.NUMBERING_COLLISION,
+      message:
+        `La organización ya tuvo una numeración con el prefijo ${list(prefixes)} y ese prefijo no se puede repetir, aunque esté archivada o vencida. ` +
+        `Pide a la DIAN una numeración con otro prefijo para ${list(names)}, regístrala en esa tienda y archiva ahí la del prefijo ${list(prefixes)}.`,
+      details: { prefixes, remediation_link: '/admin/stores' },
     });
   }
   if (reopened.length > 0) {
@@ -593,6 +639,68 @@ export async function planFiscalScopeTransfer(
       link: LINKS.organization_numbering,
     });
   }
+
+  // ── Facturas sin terminar de enviar ────────────────────────────────────────
+  // El cambio exige los meses anteriores cerrados, y con el mes cerrado una
+  // factura ya no se envía ni se reenvía.
+  const issuing = sources.filter((i) => i.invoices_today);
+  const unsent: Array<{ accounting_entity_id: number; _count: { _all: number } }> =
+    issuing.length > 0
+      ? await client.invoices.groupBy({
+          by: ['accounting_entity_id'],
+          where: {
+            organization_id,
+            accounting_entity_id: { in: issuing.map((i) => i.entity_id) },
+            invoice_type: { not: 'purchase_invoice' },
+            OR: [
+              { status: { in: ['validated', 'sent'] } },
+              {
+                status: 'rejected',
+                issue_date: { gte: new Date(now.getTime() - RESEND_WINDOW_MS) },
+              },
+            ],
+          },
+          _count: { _all: true },
+        })
+      : [];
+  if (unsent.length > 0) {
+    const total = unsent.reduce((sum, row) => sum + row._count._all, 0);
+    const names = quoted(
+      issuing.filter((i) => unsent.some((row) => row.accounting_entity_id === i.entity_id)),
+    );
+    missing.push({
+      message:
+        `${total === 1 ? 'Hay 1 factura o nota' : `Hay ${total} facturas o notas`} de ${names} sin aceptar por la DIAN. ` +
+        'Envíalas o corrígelas antes de cerrar el mes: con el mes cerrado hay que reabrirlo para poder enviarlas.',
+      link: LINKS.organization_invoices,
+    });
+  }
+
+  // ── Bancos ligados al plan de cuentas de una tienda ────────────────────────
+  const banks: Array<{ name: string }> =
+    sources.length > 0
+      ? await client.bank_accounts.findMany({
+          where: {
+            organization_id,
+            status: 'active',
+            chart_account: {
+              accounting_entity_id: { in: sources.map((i) => i.entity_id) },
+            },
+          },
+          select: { name: true },
+          orderBy: { id: 'asc' },
+        })
+      : [];
+  if (banks.length > 0) {
+    missing.push({
+      message:
+        `Después del cambio, volver a elegir la cuenta contable de ${banks.length === 1 ? 'la cuenta bancaria' : 'las cuentas bancarias'} ${list(banks.map((bank) => `«${bank.name}»`))}, en la tienda: Contabilidad → Conciliación bancaria. ` +
+        'Mientras tanto sus movimientos quedan en la cuenta general de bancos.',
+      // Se edita dentro de cada tienda: no hay una pantalla de la organización.
+      link: null,
+    });
+  }
+
   const other_idle = outsiders.filter((i) => !i.invoices_today);
   if (nit && other_idle.length > 0) {
     warnings.push(
@@ -686,7 +794,7 @@ export async function planFiscalScopeTransfer(
             `El plan de cuentas de «${nameOf(chart_source.store_id)}»: la organización empieza con una copia.`,
           ]
         : []),
-      'Las facturas y la contabilidad anteriores quedan como están. Puedes corregirlas con notas y reenviarlas.',
+      'Las facturas y la contabilidad anteriores quedan como están. Puedes corregirlas con notas; para reenviar una rechazada de un mes cerrado, primero hay que reabrir ese mes.',
     ],
     missing,
     numberings: moved_usable.map(({ row, store_id }) => ({

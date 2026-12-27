@@ -61,8 +61,13 @@ function plan(
     /** Entidades que ya tienen plan de cuentas. */
     charts?: number[];
     stores: any[];
+    /** La organización ya existe como entidad (999): estuvo antes en este modo. */
+    organization_entity?: boolean;
     configs?: any[];
     resolutions?: any[];
+    /** Facturas sin aceptar, por entidad. */
+    unsent?: Record<number, number>;
+    banks?: string[];
   },
   options = {},
 ) {
@@ -89,19 +94,33 @@ function plan(
     },
     stores: { findMany: jest.fn(async () => input.stores) },
     accounting_entities: {
-      findMany: jest.fn(async () =>
-        input.stores.map((s) => ({
+      findMany: jest.fn(async () => [
+        ...input.stores.map((s) => ({
           id: s.id * 10,
           store_id: s.id,
           scope: 'STORE',
           fiscal_scope: 'STORE',
         })),
-      ),
+        ...(input.organization_entity
+          ? [{ id: 999, store_id: null, scope: 'ORGANIZATION', fiscal_scope: 'ORGANIZATION' }]
+          : []),
+      ]),
     },
     dian_configurations: {
       findMany: jest.fn(async ({ where }: any) => (where.organization_id === 99 ? [] : configs)),
     },
     invoice_resolutions: { findMany: jest.fn(async () => input.resolutions ?? []) },
+    invoices: {
+      groupBy: jest.fn(async () =>
+        Object.entries(input.unsent ?? {}).map(([id, count]) => ({
+          accounting_entity_id: Number(id),
+          _count: { _all: count },
+        })),
+      ),
+    },
+    bank_accounts: {
+      findMany: jest.fn(async () => (input.banks ?? []).map((name) => ({ name }))),
+    },
     chart_of_accounts: {
       findFirst: jest.fn(async ({ where }: any) => {
         const charts = input.charts ?? [];
@@ -280,6 +299,48 @@ describe('planFiscalScopeTransfer (QUI-1451)', () => {
     const archived = await plan(input({ archived_at: days(-1), is_active: false }));
     expect(archived.blockers).toEqual([]);
     expect(archived.resolutions_to_move.map((m) => m.row.id)).toEqual([8]);
+  });
+
+  it('un prefijo que la organización ya usó no se repite: pide otro, no «archiva la anterior»', async () => {
+    const result = await plan({
+      stores: [store(1, 'Norte', NIT)],
+      organization_entity: true,
+      configs: [config(5, 1, NIT)],
+      resolutions: [
+        resolution(6, 1, 'NOR', { accounting_entity_id: 999, archived_at: days(-10) }),
+        resolution(7, 1, 'NOR'),
+      ],
+    });
+    expect(codes(result)).toEqual(['NUMBERING_COLLISION']);
+    expect(result.blockers[0].message).toContain('aunque esté archivada');
+    expect(result.blockers[0].message).toContain('otro prefijo para «Norte»');
+  });
+
+  it('nombra lo que hay que resolver: facturas sin aceptar, bancos y otro software ante la DIAN', async () => {
+    const result = await plan(
+      {
+        stores: [store(1, 'Norte', NIT), store(2, 'Sur', NIT)],
+        configs: [
+          config(5, 1, NIT, { software_id: 'a' }),
+          config(6, 2, NIT, { software_id: 'b' }),
+        ],
+        resolutions: [resolution(7, 1, 'NOR'), resolution(8, 2, 'SUR')],
+        unsent: { 20: 2 },
+        banks: ['Ahorros'],
+      },
+      { principal_store_id: 1 },
+    );
+    expect(result.blockers).toEqual([]);
+    expect(result.summary.missing).toEqual([
+      {
+        message: expect.stringContaining('Hay 2 facturas o notas de «Sur» sin aceptar'),
+        link: '/admin/invoicing/invoices',
+      },
+      { message: expect.stringContaining('la cuenta bancaria «Ahorros»'), link: null },
+    ]);
+    expect(result.warnings).toContainEqual(expect.stringContaining('«Sur» factura hoy con otro software'));
+    // La promesa de antes no era cierta con el mes cerrado.
+    expect(result.summary.conserved.join(' ')).toContain('primero hay que reabrir ese mes');
   });
 
   it('dos series de notas con el mismo prefijo no bloquean: la segunda tienda abre una propia', async () => {

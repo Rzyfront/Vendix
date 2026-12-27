@@ -15,6 +15,7 @@ const branch = (
       withoutScope: () =>
         ({
           payments: { findMany: async () => [{ id: 3 }] },
+          lodging_folios: { findFirst: async () => null },
           accounting_entries: {
             findFirst: async ({ where }: any) => (where.OR ? collected : credit_sale),
           },
