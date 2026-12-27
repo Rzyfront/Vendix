@@ -995,7 +995,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
 
   // ── F5: 50.000 líneas de saldos y la contabilidad que espera ──
 
-  const REEMPLAZAR = { opening_exists: (d: any) => d.options.find((o: any) => /reempla/i.test(o.label)).value, opening_overlap: () => 'load_anyway' };
+  const REEMPLAZAR = { opening_exists: (d: any) => d.options.find((o: any) => /reempla/i.test(o.label)).value, opening_overlap: () => 'load_anyway', opening_double_count: () => 'load_anyway' };
 
   async function saldosDe(t: Tienda): Promise<{ activo: any; pasivo: any; lineas: number; preparar: (de?: Tienda) => Promise<Importacion> }> {
     const { rows: cuentas } = await e.sql.query(
@@ -1095,9 +1095,6 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     // 2. «Reemplazar» 50.000 saldos; a la vez otra tienda carga productos con existencias (con sus asientos)
     // y otra deshace los suyos (que también toma la numeración).
     const ganadora = deA.vista.status === 'completed' ? a : b;
-    const otra = await preparar(ganadora);
-    await analizar(otra);
-    await responder(otra, REEMPLAZAR);
     const filas = n(300);
     const deshacible = await abrir(c, await productos(filas, 'DCU'));
     const cargable = await abrir(d, await productos(filas, 'DCC'));
@@ -1113,6 +1110,10 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       return asientos;
     };
     await conAsiento(c);
+    // Después de cargar ese inventario: si aparece luego de analizar los saldos, la carga se frena para preguntar (§6.4).
+    const otra = await preparar(ganadora);
+    await analizar(otra);
+    await responder(otra, REEMPLAZAR);
     let deshecho: Record<string, unknown> = {};
     const cruzadas = await conEsperas(entidad, () => Promise.all([
       otra.cargar({}, HORA),
@@ -1120,6 +1121,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       deshacer(deshacible).then((x) => (deshecho = x)),
     ]));
     anotar('dos-cargas-reemplazar', { lineas, productos: filas, reemplazar: resumen(otra), cargar_productos: resumen(cargable), asientos: await conAsiento(d), deshacer_productos: deshecho, ...cruzadas });
+    if (otra.vista.status !== 'completed') throw new Error(`«Reemplazar» no terminó: ${JSON.stringify(otra.vista.tables).slice(0, 600)}`);
   });
 
   // ── F5b: cartera de apertura, un documento y un asiento por fila (u5-37) ──
