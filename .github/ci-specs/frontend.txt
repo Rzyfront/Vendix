@@ -314,6 +314,7 @@
 **/organization/inventory/services/org-adjustments.service.spec.ts
 **/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
+**/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
 **/organization/shared/components/org-fiscal-scope-selector.component.spec.ts
 **/organization/stores/stores.component.spec.ts

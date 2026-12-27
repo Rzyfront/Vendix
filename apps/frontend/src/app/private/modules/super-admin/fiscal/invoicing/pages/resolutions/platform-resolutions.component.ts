@@ -6,6 +6,7 @@ import {
   computed,
   inject,
   signal,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
@@ -376,6 +377,10 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
     return current && this.isLocked(current) ? null : this.prefixValue();
   });
 
+  private readonly notePrefixNotice = viewChild(NotePrefixNoticeComponent);
+  /** El aviso de prefijo aún no llega: «Guardar» lo espera. */
+  readonly checkingPrefix = computed(() => this.notePrefixNotice()?.checking() ?? false);
+
   constructor() {
     this.form.controls.document_type.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -609,7 +614,7 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
   }
 
   onSubmit(): void {
-    if (this.saving()) return;
+    if (this.saving() || this.checkingPrefix()) return;
     if (this.form.invalid) {
       this.form.markAllAsTouched();
       return;

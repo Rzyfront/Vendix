@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, output, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, output, signal, viewChild } from '@angular/core';
 
 import { ModalComponent } from '../../modal/modal.component';
 import { ButtonComponent } from '../../button/button.component';
@@ -108,7 +108,7 @@ export function formatArchivedAt(value: string | null | undefined): string {
         <app-button
           variant="danger"
           [loading]="busy()"
-          [disabled]="busy() || (requirePrefix() && !replacementPrefix())"
+          [disabled]="busy() || checkingPrefix() || (requirePrefix() && !replacementPrefix())"
           (clicked)="onConfirm()"
         >
           Archivar
@@ -132,6 +132,10 @@ export class ResolutionArchiveModalComponent {
 
   readonly replacementPrefix = signal('');
 
+  private readonly notePrefixNotice = viewChild(NotePrefixNoticeComponent);
+  /** El aviso de prefijo aún no llega: «Guardar» lo espera. */
+  readonly checkingPrefix = computed(() => this.notePrefixNotice()?.checking() ?? false);
+
   readonly identity = computed(() => {
     const r = this.resolution();
     return [r.prefix, r.resolution_number].filter(Boolean).join(' · ');
@@ -150,6 +154,7 @@ export class ResolutionArchiveModalComponent {
   }
 
   onConfirm(): void {
+    if (this.checkingPrefix()) return;
     if (this.requirePrefix() && !this.replacementPrefix()) return;
     this.confirmed.emit(this.replacementPrefix() || undefined);
   }

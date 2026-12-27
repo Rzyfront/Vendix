@@ -71,6 +71,8 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 - **D10 exception:** types with an internal series (`internalSeriesPrefixFor !== null`) are skipped: that numbering is ours, not DIAN's.
   The screen WARNS instead (QUI-1431): `GET .../resolutions/note-prefix` (`checkNotePrefix` in `resolution-selection.util.ts`, all five rails, declared before `:id`)
   feeds `app-note-prefix-notice`. It never blocks saving, and a form only replaces the prefix it seeded itself, never a typed one.
+  Save stays disabled only while the lookup is pending (`checking()`); a failed or timed-out lookup says so and re-enables it.
+  Every rail that writes a note series takes the issuer lock (`lockSameIssuerNumbering`), Super Admin included.
 - The error exposes only the requested range and the occupied ranges, never ids, names or accounts of the other party.
 
 ### Rule 4a - Document type of a synced range (QUI-1429)

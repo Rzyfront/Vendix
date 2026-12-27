@@ -246,7 +246,7 @@
       type="button"
       variant="primary"
       [loading]="saving()"
-      [disabled]="saving() || formInvalid()"
+      [disabled]="saving() || formInvalid() || checkingPrefix()"
       (clicked)="onSubmit()"
     >
       <app-icon slot="icon" name="save" [size]="16"></app-icon>

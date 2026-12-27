@@ -8,6 +8,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import {
@@ -690,6 +691,10 @@ export class DianResolutionFormComponent {
     });
   });
 
+  private readonly notePrefixNotice = viewChild(NotePrefixNoticeComponent);
+  /** El aviso de prefijo aún no llega: «Guardar» lo espera. */
+  readonly checkingPrefix = computed(() => this.notePrefixNotice()?.checking() ?? false);
+
   readonly canSave = computed(
     () =>
       this.formStatus() === 'VALID' &&
@@ -697,6 +702,7 @@ export class DianResolutionFormComponent {
       !this.rangeError() &&
       !this.validityError() &&
       !this.saving() &&
+      !this.checkingPrefix() &&
       this.capabilities().writeConfig,
   );
 
