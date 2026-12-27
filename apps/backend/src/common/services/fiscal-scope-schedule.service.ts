@@ -28,6 +28,8 @@ export interface FiscalScopeScheduleNotice {
   scheduled_for: string;
   /** Qué falta, en frases listas para mostrar. */
   pending: string[];
+  /** Qué queda por hacer después del cambio. */
+  afterwards: string[];
 }
 
 export interface PublicScheduledChange {
@@ -42,6 +44,7 @@ export interface PublicScheduledChange {
   pending: Array<{ message: string; link: string | null }>;
 }
 
+const FISCAL_SCOPE_WRITE = 'organization:settings:fiscal_scope:write';
 const BOGOTA_OFFSET_MS = 5 * 60 * 60 * 1000;
 /** Hora de Colombia desde la que sale el aviso del día anterior. */
 const REMINDER_HOUR = 8;
@@ -250,6 +253,7 @@ export class FiscalScopeScheduleService {
           preview.blockers.filter(
             (b) => b.code !== FiscalScopeBlockerCodes.NOT_PERIOD_START,
           ),
+          preview.transfer?.missing.map((m) => m.message),
         );
         sent += 1;
       } catch (error) {
@@ -292,6 +296,20 @@ export class FiscalScopeScheduleService {
       await this.fail(
         row,
         (row.last_blockers ?? []) as unknown as FiscalScopeBlocker[],
+        now,
+      );
+      return;
+    }
+    if (!(await this.requesterCanStillChange(row))) {
+      await this.fail(
+        row,
+        [
+          {
+            code: FiscalScopeBlockerCodes.REQUESTER_WITHOUT_PERMISSION,
+            message:
+              'Quien lo programó ya no tiene permiso para cambiar la forma de facturar.',
+          },
+        ],
         now,
       );
       return;
@@ -340,6 +358,38 @@ export class FiscalScopeScheduleService {
     }
   }
 
+  /** El permiso se comprueba el día del cambio, no solo al programarlo. */
+  private async requesterCanStillChange(
+    row: fiscal_scope_scheduled_changes,
+  ): Promise<boolean> {
+    const requester = await this.db.users.findFirst({
+      where: {
+        id: row.requested_by_user_id,
+        state: { notIn: ['inactive', 'suspended', 'archived'] },
+        OR: [
+          { user_roles: { some: { roles: { name: 'super_admin' } } } },
+          {
+            organization_id: row.organization_id,
+            user_roles: {
+              some: {
+                roles: {
+                  role_permissions: {
+                    some: {
+                      granted: true,
+                      permissions: { name: FISCAL_SCOPE_WRITE, status: 'active' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+      select: { id: true },
+    });
+    return requester != null;
+  }
+
   private async fail(
     row: fiscal_scope_scheduled_changes,
     blockers: FiscalScopeBlocker[],
@@ -360,13 +410,16 @@ export class FiscalScopeScheduleService {
   private notify(
     kind: FiscalScopeScheduleNoticeKind,
     row: Pick<fiscal_scope_scheduled_changes, 'organization_id' | 'scheduled_for'>,
-    blockers: FiscalScopeBlocker[] = [],
+    blockers: Array<{ message: string }> = [],
+    /** Lo que habrá que hacer después del cambio: no lo impide. */
+    afterwards: string[] = [],
   ): void {
     const notice: FiscalScopeScheduleNotice = {
       kind,
       organization_id: row.organization_id,
       scheduled_for: dateOnly(row.scheduled_for),
       pending: blockers.map((b) => b.message),
+      afterwards,
     };
     this.eventEmitter?.emit(FISCAL_SCOPE_SCHEDULE_EVENT, notice);
   }

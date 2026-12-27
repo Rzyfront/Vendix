@@ -7786,7 +7786,12 @@ export class AutoEntryService {
       source_type: 'payment.received',
       source_id: data.payment_id,
       organization_id: data.organization_id,
-      store_id: data.store_id,      description,
+      store_id: data.store_id,
+      ...(has_invoice &&
+        branch.receivable_entity_id != null && {
+          accounting_entity_id: branch.receivable_entity_id,
+        }),
+      description,
       lines,
       user_id: data.user_id,
     });
@@ -13057,11 +13062,20 @@ export class AutoEntryService {
       ),
     ]);
 
+    // Sin scope: el evento puede llegar fuera de la petición.
+    const db = this.prisma.withoutScope();
+    const { receivable_entity_id } = await resolvePaymentInvoiceBranch(
+      { invoices: db.invoices, withoutScope: () => db },
+      { order_id: data.order_id, organization_id: data.organization_id },
+    );
     return this.createAutoEntry({
       source_type: 'installment_payment',
       source_id: data.payment_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(receivable_entity_id != null && {
+        accounting_entity_id: receivable_entity_id,
+      }),
       description:
         data.description ??
         `Abono cuota #${data.installment_number} - Crédito ${data.credit_number}`,
@@ -15261,7 +15275,7 @@ export class AutoEntryService {
       return null;
     }
 
-    let origin: { posted: boolean; detail: string };
+    let origin: Awaited<ReturnType<AutoEntryService['resolveArPaymentOrigin']>>;
     try {
       origin = await this.resolveArPaymentOrigin(data);
     } catch (error) {
@@ -15298,7 +15312,12 @@ export class AutoEntryService {
       return null;
     }
 
-    return this.createAutoEntry(await this.buildArPaymentEntry(data, amount));
+    return this.createAutoEntry({
+      ...(await this.buildArPaymentEntry(data, amount)),
+      ...(origin.receivable_entity_id != null && {
+        accounting_entity_id: origin.receivable_entity_id,
+      }),
+    });
   }
 
   /** Llave del payload de una fila SKIPPED_ORIGIN_UNPOSTED reproducible. */
@@ -15505,7 +15524,12 @@ export class AutoEntryService {
     store_id: number;
     source_type: string;
     source_id?: number | null;
-  }): Promise<{ posted: boolean; detail: string }> {
+  }): Promise<{
+    posted: boolean;
+    detail: string;
+    /** Entidad donde está esa cartera; sin ella, la vigente (QUI-1451). */
+    receivable_entity_id?: number;
+  }> {
     if (AutoEntryService.AR_PAYMENT_ALWAYS_POSTED_ORIGINS.has(data.source_type)) {
       return { posted: true, detail: '' };
     }
@@ -15528,7 +15552,13 @@ export class AutoEntryService {
         },
         { order_id: data.source_id, organization_id: data.organization_id },
       );
-      if (branch.has_invoice) return { posted: true, detail: '' };
+      if (branch.has_invoice) {
+        return {
+          posted: true,
+          detail: '',
+          receivable_entity_id: branch.receivable_entity_id,
+        };
+      }
       // Folio hotelero cerrado a crédito sin factura: su CxC también es
       // `credit_sale` sobre la orden, pero el débito a la cartera lo puso el
       // check-out con `lodging.folio_sale` (`onLodgingFolioSale`).
@@ -15540,9 +15570,15 @@ export class AutoEntryService {
           source_id: data.source_id,
           status: 'posted',
         },
-        select: { id: true },
+        select: { id: true, accounting_entity_id: true },
       });
-      if (folio_sale) return { posted: true, detail: '' };
+      if (folio_sale) {
+        return {
+          posted: true,
+          detail: '',
+          receivable_entity_id: folio_sale.accounting_entity_id ?? undefined,
+        };
+      }
       return {
         posted: false,
         detail:

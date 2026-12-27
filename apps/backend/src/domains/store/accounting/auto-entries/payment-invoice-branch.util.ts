@@ -28,6 +28,13 @@ export interface PaymentInvoiceBranch {
   has_credit_sale: boolean;
   /** Rama «con factura» de `onPaymentReceived`. */
   has_invoice: boolean;
+  /**
+   * QUI-1451: entidad contable donde quedó la cartera de la venta. Después de
+   * pasar al modo de la organización, el cobro de una factura anterior la salda
+   * ahí y no en la organización. `undefined`: la vigente, como siempre (también
+   * con un borrador, que aún no ha registrado nada).
+   */
+  receivable_entity_id?: number;
 }
 
 export async function resolvePaymentInvoiceBranch(
@@ -54,7 +61,7 @@ export async function resolvePaymentInvoiceBranch(
           : ['cancelled', 'voided'],
       },
     },
-    select: { id: true },
+    select: { id: true, status: true, accounting_entity_id: true },
   });
   const has_real_invoice = !!invoice;
   // Venta a crédito: `credit_sale.created` ya reconoció el ingreso +
@@ -69,12 +76,17 @@ export async function resolvePaymentInvoiceBranch(
       source_id: params.order_id,
       status: 'posted',
     },
-    select: { id: true },
+    select: { id: true, accounting_entity_id: true },
   });
   const has_credit_sale = !!credit_sale;
   return {
     has_real_invoice,
     has_credit_sale,
     has_invoice: has_real_invoice || has_credit_sale,
+    receivable_entity_id:
+      credit_sale?.accounting_entity_id ??
+      (invoice && invoice.status !== 'draft'
+        ? (invoice.accounting_entity_id ?? undefined)
+        : undefined),
   };
 }

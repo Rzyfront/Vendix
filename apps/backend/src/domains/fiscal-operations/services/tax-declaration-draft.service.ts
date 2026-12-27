@@ -36,6 +36,7 @@ import { FiscalAuditService } from './fiscal-audit.service';
 import { FiscalRulesService } from './fiscal-rules.service';
 import { PlatformOrgService } from '@common/services/platform-org.service';
 import { LOCKED_DECLARATION_STATUSES } from './fiscal-declaration-status.util';
+import { declaredEntityIds, entityIdFilter } from './declared-entities.util';
 import { loadPlatformSupportDocuments } from './platform-support-documents.util';
 import {
   BLOCKED_FORMAT_NOTICE,
@@ -63,6 +64,11 @@ interface PreparedDeclarationCalculation {
   period: ReturnType<typeof resolveFiscalPeriodRange>;
   calculation: DeclarationCalculation;
 }
+
+/** Contexto con las entidades del NIT cuyos documentos se declaran (QUI-1451). */
+type DeclarationContext = FiscalOperationsContext & {
+  declared_entities: number | { in: number[] };
+};
 
 const DEFAULT_FISCAL_JURISDICTION_KEY = 'CO-DIAN';
 
@@ -746,6 +752,7 @@ export class TaxDeclarationDraftService {
 
   private async assertReceivedVatCoverageCurrent(draft: {
     organization_id: number;
+    store_id: number | null;
     accounting_entity_id: number;
     period_start: Date;
     period_end: Date;
@@ -786,11 +793,22 @@ export class TaxDeclarationDraftService {
       throw new BadRequestException(recalculateMessage);
     }
 
+    // Las mismas entidades que leyó el cálculo del borrador.
+    const declared_entities = entityIdFilter(
+      await declaredEntityIds(this.prisma, {
+        organization_id: draft.organization_id,
+        accounting_entity_id: draft.accounting_entity_id,
+        fiscal_scope: draft.store_id == null ? 'ORGANIZATION' : 'STORE',
+        declaration_type: 'vat',
+        period_start: draft.period_start,
+        period_end: draft.period_end,
+      }),
+    );
     const [currentSources, currentUndatedCount] = await Promise.all([
       this.prisma.received_documents.findMany({
         where: {
           organization_id: draft.organization_id,
-          accounting_entity_id: draft.accounting_entity_id,
+          accounting_entity_id: declared_entities,
           issue_date: buildDateRangeFilter(
             draft.period_start,
             draft.period_end,
@@ -801,7 +819,7 @@ export class TaxDeclarationDraftService {
       this.prisma.received_documents.count({
         where: {
           organization_id: draft.organization_id,
-          accounting_entity_id: draft.accounting_entity_id,
+          accounting_entity_id: declared_entities,
           issue_date: null,
         },
       }),
@@ -1124,18 +1142,29 @@ export class TaxDeclarationDraftService {
     type: tax_declaration_type_enum,
     period: ReturnType<typeof resolveFiscalPeriodRange>,
   ): Promise<DeclarationCalculation> {
-    if (type === 'vat') return this.calculateVat(context, period);
-    if (type === 'inc') return this.calculateInc(context, period);
-    if (type === 'withholding' || type === 'reteiva' || type === 'reteica') {
-      return this.calculateWithholding(context, type, period);
+    if (type !== 'exogenous' && type !== 'income_tax_precierre') {
+      const declared: DeclarationContext = {
+        ...context,
+        declared_entities: entityIdFilter(
+          await declaredEntityIds(this.prisma, {
+            ...context,
+            declaration_type: type,
+            period_start: period.period_start,
+            period_end: period.period_end,
+          }),
+        ),
+      };
+      if (type === 'vat') return this.calculateVat(declared, period);
+      if (type === 'inc') return this.calculateInc(declared, period);
+      if (type === 'ica') return this.calculateIca(declared, period);
+      return this.calculateWithholding(declared, type, period);
     }
-    if (type === 'ica') return this.calculateIca(context, period);
     if (type === 'exogenous') return this.calculateExogenous(context, period);
     return this.calculateIncomePreclose(context, period);
   }
 
   private async calculateVat(
-    context: FiscalOperationsContext,
+    context: DeclarationContext,
     period: ReturnType<typeof resolveFiscalPeriodRange>,
   ): Promise<DeclarationCalculation> {
     // Received supplier documents are deliberately coverage-only until their
@@ -1144,7 +1173,7 @@ export class TaxDeclarationDraftService {
     const receivedDocuments = await this.prisma.received_documents.findMany({
       where: {
         organization_id: context.organization_id,
-        accounting_entity_id: context.accounting_entity_id,
+        accounting_entity_id: context.declared_entities,
         issue_date: buildDateRangeFilter(
           period.period_start,
           period.period_end,
@@ -1178,7 +1207,7 @@ export class TaxDeclarationDraftService {
         ? await this.prisma.received_tax_qualifications.findMany({
             where: {
               organization_id: context.organization_id,
-              accounting_entity_id: context.accounting_entity_id,
+              accounting_entity_id: context.declared_entities,
               tax_type: 'iva',
               document_id: { in: receivedDocuments.map((document) => document.id) },
             },
@@ -1202,7 +1231,7 @@ export class TaxDeclarationDraftService {
     const undatedReceivedDocumentCount = await this.prisma.received_documents.count({
       where: {
         organization_id: context.organization_id,
-        accounting_entity_id: context.accounting_entity_id,
+        accounting_entity_id: context.declared_entities,
         issue_date: null,
       },
     });
@@ -1210,7 +1239,7 @@ export class TaxDeclarationDraftService {
     const invoices = await this.prisma.invoices.findMany({
       where: {
         organization_id: context.organization_id,
-        accounting_entity_id: context.accounting_entity_id,
+        accounting_entity_id: context.declared_entities,
         issue_date: buildDateRangeFilter(
           period.period_start,
           period.period_end,
@@ -1489,7 +1518,7 @@ export class TaxDeclarationDraftService {
       await this.prisma.received_tax_effects.findMany({
         where: {
           organization_id: context.organization_id,
-          accounting_entity_id: context.accounting_entity_id,
+          accounting_entity_id: context.declared_entities,
           tax_type: 'iva',
           effective_date: buildDateRangeFilter(
             period.period_start,
@@ -1949,7 +1978,7 @@ export class TaxDeclarationDraftService {
     // ReteIVA suffered (practiced on our sales) is a credit against the VAT payable.
     const sufferedReteiva = await this.prisma.withholding_calculations.findMany({
       where: {
-        accounting_entity_id: context.accounting_entity_id,
+        accounting_entity_id: context.declared_entities,
         role: 'suffered',
         withholding_type: 'reteiva',
         OR: this.documentDateWindow(period),
@@ -2300,12 +2329,12 @@ export class TaxDeclarationDraftService {
    * since INC usually applies to a subset of lines).
    */
   private async calculateInc(
-    context: FiscalOperationsContext,
+    context: DeclarationContext,
     period: ReturnType<typeof resolveFiscalPeriodRange>,
   ): Promise<DeclarationCalculation> {
     const invoices = await this.prisma.invoices.findMany({
       where: {
-        accounting_entity_id: context.accounting_entity_id,
+        accounting_entity_id: context.declared_entities,
         invoice_type: {
           in: [
             'sales_invoice',
@@ -2433,7 +2462,7 @@ export class TaxDeclarationDraftService {
   }
 
   private async calculateWithholding(
-    context: FiscalOperationsContext,
+    context: DeclarationContext,
     type: tax_declaration_type_enum,
     period: ReturnType<typeof resolveFiscalPeriodRange>,
   ): Promise<DeclarationCalculation> {
@@ -2444,7 +2473,7 @@ export class TaxDeclarationDraftService {
     // declaración. Se filtran de raíz aquí.
     const calculations = await this.prisma.withholding_calculations.findMany({
       where: {
-        accounting_entity_id: context.accounting_entity_id,
+        accounting_entity_id: context.declared_entities,
         role: 'practiced',
         // The retention belongs to the period of its source document date;
         // rows without invoice (payroll) use their own creation date.
@@ -2616,7 +2645,7 @@ export class TaxDeclarationDraftService {
   }
 
   private async calculateIca(
-    context: FiscalOperationsContext,
+    context: DeclarationContext,
     period: ReturnType<typeof resolveFiscalPeriodRange>,
   ): Promise<DeclarationCalculation> {
     // El ICA se declara en el municipio donde se ejerce la actividad → código
@@ -2643,7 +2672,7 @@ export class TaxDeclarationDraftService {
     // `LEFT(?, 5)` para no replanificar.
     const invoices = await this.prisma.invoices.findMany({
       where: {
-        accounting_entity_id: context.accounting_entity_id,
+        accounting_entity_id: context.declared_entities,
         invoice_type: {
           in: [
             'sales_invoice',
@@ -2952,7 +2981,7 @@ export class TaxDeclarationDraftService {
     // ReteICA suffered (withheld by our customers) is a credit against the ICA.
     const sufferedReteica = await this.prisma.withholding_calculations.findMany({
       where: {
-        accounting_entity_id: context.accounting_entity_id,
+        accounting_entity_id: context.declared_entities,
         role: 'suffered',
         withholding_type: 'reteica',
         OR: this.documentDateWindow(period),

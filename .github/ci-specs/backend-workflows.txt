@@ -89,6 +89,7 @@ src/domains/ecommerce/workflows-public/workflow-public-captcha.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-form.p3.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-form.service.spec.ts
 src/domains/ecommerce/workflows-public/workflow-tracking.spec.ts
+src/domains/fiscal-operations/services/declared-entities.util.spec.ts
 src/domains/fiscal-operations/services/fiscal-config-checklist.service.spec.ts
 src/domains/fiscal-operations/services/tax-declaration-excluded.spec.ts
 src/domains/organization/api-partner/documents/documents.service.spec.ts
@@ -111,6 +112,7 @@ src/domains/store/accounting/auto-entries/auto-entry.return-decision.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.return-lanes.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.settlement-provision.spec.ts
 src/domains/store/accounting/auto-entries/manual-refund-accounting.util.spec.ts
+src/domains/store/accounting/auto-entries/payment-invoice-branch.util.spec.ts
 src/domains/store/accounting/auto-entries/sale-return-union.util.spec.ts
 src/domains/store/accounting/bank-reconciliation/bank-reconciliation-findings.spec.ts
 src/domains/store/accounting/bank-reconciliation/bank-statements.service.spec.ts
@@ -236,6 +238,7 @@ src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.service.spec.ts
+src/domains/store/invoicing/invoice-flow/invoice-flow.order-refund-race.spec.ts
 src/domains/store/invoicing/invoicing.guest-request-emission.spec.ts
 src/domains/store/invoicing/invoicing.service.calculator-wiring.spec.ts
 src/domains/store/invoicing/invoicing.service.line-taxes.spec.ts

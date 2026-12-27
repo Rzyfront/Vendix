@@ -7,6 +7,8 @@ import {
   describeDestructiveE2E,
 } from '../../testing/destructive-e2e.guard';
 import { FiscalProductionReadinessService } from '../../domains/store/invoicing/providers/fiscal-production-readiness.service';
+import { TaxDeclarationDraftService } from '../../domains/fiscal-operations/services/tax-declaration-draft.service';
+import { InvoiceFlowService } from '../../domains/store/invoicing/invoice-flow/invoice-flow.service';
 import { InvoiceNumberGenerator } from '../../domains/store/invoicing/utils/invoice-number-generator';
 import { FiscalScopeMigrationService } from './fiscal-scope-migration.service';
 import { FiscalScopeScheduleService } from './fiscal-scope-schedule.service';
@@ -57,6 +59,7 @@ describeDestructiveE2E(
     );
     let pool: Pool;
     let sequence = 0;
+    let manager_role_id: number;
 
     async function createStore(
       organization_id: number,
@@ -159,6 +162,9 @@ describeDestructiveE2E(
           last_name: 'QUI-1451',
         },
       });
+      await db.user_roles.create({
+        data: { user_id: user.id, role_id: manager_role_id },
+      });
       const north = await createStore(org.id, 'Norte', prefixes[0], 37);
       const south = await createStore(org.id, 'Sur', prefixes[1], 120);
       return { org, user, north, south };
@@ -186,6 +192,23 @@ describeDestructiveE2E(
       const sql = readFileSync(MIGRATION, 'utf8');
       await pool.query(sql);
       await pool.query(sql);
+      // El programado comprueba el día del cambio el permiso de quien lo pidió.
+      const permission = await db.permissions.upsert({
+        where: { name: 'organization:settings:fiscal_scope:write' },
+        update: {},
+        create: {
+          name: 'organization:settings:fiscal_scope:write',
+          path: `/qui-1451-${run}`,
+          method: 'POST',
+        },
+      });
+      const role = await db.roles.create({
+        data: {
+          name: `qui-1451-${run}`,
+          role_permissions: { create: { permission_id: permission.id, granted: true } },
+        },
+      });
+      manager_role_id = role.id;
     });
 
     afterAll(async () => {
@@ -291,6 +314,198 @@ describeDestructiveE2E(
       // Un borrador de antes del cambio sigue la misma numeración.
       expect((await nextNumber(org.id, north)).invoice_number).toBe('NOR39');
       expect(await scopeOf(org.id)).toBe('ORGANIZATION');
+    });
+
+    it('lo emitido después del cambio (un borrador y una nota de antes) entra en la declaración de IVA', async () => {
+      const { org, user, north } = await createOrganization();
+      const document = (data: {
+        invoice_type: 'sales_invoice' | 'credit_note';
+        status: 'draft' | 'accepted';
+        base: number;
+        invoice_number?: string;
+        issue_date: Date;
+        related_invoice_id?: number;
+      }) => {
+        const { base, ...rest } = data;
+        return db.invoices.create({
+          data: {
+            ...rest,
+            organization_id: org.id,
+            store_id: north.store.id,
+            accounting_entity_id: north.entity.id,
+            fiscal_document_type: data.invoice_type,
+            dian_status: data.status === 'accepted' ? 'accepted' : 'pending',
+            subtotal_amount: base,
+            tax_amount: base * 0.19,
+            total_amount: base * 1.19,
+            invoice_items: {
+              create: [{ description: 'Producto', quantity: 1, unit_price: base, total_amount: base }],
+            },
+            invoice_taxes: {
+              create: [
+                {
+                  tax_name: 'IVA',
+                  tax_type: 'iva',
+                  tax_rate: 19,
+                  taxable_amount: base,
+                  tax_amount: base * 0.19,
+                },
+              ],
+            },
+          },
+        });
+      };
+      // Mediodía UTC del día de hoy en Colombia: siempre dentro del mismo mes.
+      const bogota = new Date(Date.now() - 5 * 60 * 60 * 1000);
+      const today = new Date(
+        Date.UTC(bogota.getUTCFullYear(), bogota.getUTCMonth(), bogota.getUTCDate(), 12),
+      );
+      const previous = await document({
+        invoice_type: 'sales_invoice',
+        status: 'accepted',
+        base: 500_000,
+        invoice_number: 'NOR37',
+        issue_date: new Date(Date.now() - 70 * DAY_MS),
+      });
+      const draft = await document({
+        invoice_type: 'sales_invoice',
+        status: 'draft',
+        base: 1_000_000,
+        issue_date: today,
+      });
+
+      await migration.applyChange(org.id, 'ORGANIZATION', user.id, undefined, false, {
+        principal_store_id: north.store.id,
+      });
+      const entity = await db.accounting_entities.findFirstOrThrow({
+        where: { organization_id: org.id, store_id: null },
+      });
+
+      const flow = new InvoiceFlowService(
+        { withoutScope: () => db, invoices: db.invoices } as any,
+        {} as any,
+        events as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {
+          generateNextNumber: (input: any) =>
+            generator.generateNextNumber({ ...input, organization_id: org.id }),
+        } as any,
+        {} as any,
+      );
+      // Las demás puertas tienen sus propios specs.
+      for (const gate of ['assertDraftNumberable', 'assertFiscalDocumentEmittable']) {
+        jest.spyOn(flow as any, gate).mockResolvedValue(undefined);
+      }
+      await flow.validate(draft.id);
+      expect(
+        await db.invoices.findUniqueOrThrow({ where: { id: draft.id } }),
+      ).toMatchObject({
+        status: 'validated',
+        invoice_number: 'NOR38',
+        accounting_entity_id: entity.id,
+      });
+      await db.invoices.update({
+        where: { id: draft.id },
+        data: { status: 'accepted', dian_status: 'accepted' },
+      });
+      // La nota queda con su factura, en la entidad de la tienda.
+      await document({
+        invoice_type: 'credit_note',
+        status: 'accepted',
+        base: 100_000,
+        invoice_number: 'NC1',
+        issue_date: today,
+        related_invoice_id: previous.id,
+      });
+
+      const declarations = new TaxDeclarationDraftService(
+        prisma,
+        {} as any,
+        {} as any,
+        { resolveEffectiveRules: async () => ({}) } as any,
+        events as any,
+        { getPlatformOrganizationId: async () => null } as any,
+      );
+      const { totals } = await declarations.preview(
+        {
+          organization_id: org.id,
+          store_id: null,
+          fiscal_scope: 'ORGANIZATION',
+          operating_scope: 'ORGANIZATION',
+          accounting_entity_id: entity.id,
+          accounting_entity: entity,
+        },
+        {
+          declaration_type: 'vat',
+          period_year: bogota.getUTCFullYear(),
+          period_month: bogota.getUTCMonth() + 1,
+        } as any,
+      );
+      // 190.000 del borrador menos 19.000 de la nota.
+      expect(totals.generated_tax_amount).toBe(171_000);
+    });
+
+    it('copia el plan de cuentas de la tienda principal, con su jerarquía y sus mapeos', async () => {
+      const { org, user, north } = await createOrganization();
+      const account = (code: string, parent_id: number | null, level: number) =>
+        db.chart_of_accounts.create({
+          data: {
+            organization_id: org.id,
+            accounting_entity_id: north.entity.id,
+            code,
+            name: `Cuenta ${code}`,
+            account_type: 'asset',
+            nature: 'debit',
+            parent_id,
+            level,
+            accepts_entries: level === 3,
+          },
+        });
+      const root = await account('1', null, 1);
+      const group = await account('11', root.id, 2);
+      const cash = await account('110505', group.id, 3);
+      await db.accounting_account_mappings.create({
+        data: {
+          organization_id: org.id,
+          store_id: north.store.id,
+          mapping_key: 'payment.received.cash',
+          account_id: cash.id,
+        },
+      });
+
+      await migration.applyChange(org.id, 'ORGANIZATION', user.id, undefined, false, {
+        principal_store_id: north.store.id,
+      });
+
+      const entity = await db.accounting_entities.findFirstOrThrow({
+        where: { organization_id: org.id, store_id: null },
+      });
+      const copies = await db.chart_of_accounts.findMany({
+        where: { accounting_entity_id: entity.id },
+        include: { parent: { select: { code: true, accounting_entity_id: true } } },
+        orderBy: { code: 'asc' },
+      });
+      expect(copies.map((c) => [c.code, c.parent?.code ?? null, c.accepts_entries])).toEqual([
+        ['1', null, false],
+        ['11', '1', false],
+        ['110505', '11', true],
+      ]);
+      expect(copies[2].parent?.accounting_entity_id).toBe(entity.id);
+      expect(
+        await db.accounting_account_mappings.findFirstOrThrow({
+          where: { organization_id: org.id, store_id: null },
+        }),
+      ).toMatchObject({ mapping_key: 'payment.received.cash', account_id: copies[2].id });
+      // El de la tienda sigue igual: su contabilidad anterior lo usa.
+      expect(
+        await db.chart_of_accounts.count({ where: { accounting_entity_id: north.entity.id } }),
+      ).toBe(3);
     });
 
     it('sin elegir la tienda principal no cambia nada', async () => {

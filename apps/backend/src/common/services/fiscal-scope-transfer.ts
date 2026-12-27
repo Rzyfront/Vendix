@@ -128,6 +128,8 @@ export interface FiscalScopeTransferPlan {
   sources: StoreIssuer[];
   configs_to_copy: any[];
   resolutions_to_move: Array<{ row: ResolutionRow; store_id: number }>;
+  /** Tienda cuyo plan de cuentas se copia: la organización no tiene ninguno. */
+  chart_source: { entity_id: number; store_id: number } | null;
   fiscal_data: Record<string, unknown> | null;
   blockers: FiscalScopeBlocker[];
   warnings: string[];
@@ -443,6 +445,8 @@ export async function planFiscalScopeTransfer(
   const types = Object.keys(CONFIGURATION_LABEL) as ConfigurationType[];
   const missing: FiscalScopeTransferSummary['missing'] = [];
   const conserved_types: string[] = [];
+  /** Con las pruebas aprobadas, pero todavía sin activar. */
+  const tested_types: string[] = [];
   for (const type of types) {
     const current = organization_configs.find(
       (c) => c.configuration_type === type && ofNit(c),
@@ -457,7 +461,15 @@ export async function planFiscalScopeTransfer(
     const chosen = options_of_type.find(isLive) ?? options_of_type[0];
     if (chosen) {
       configs_to_copy.push(chosen);
-      conserved_types.push(CONFIGURATION_LABEL[type]);
+      (isLive(chosen) ? conserved_types : tested_types).push(
+        CONFIGURATION_LABEL[type],
+      );
+      if (!isLive(chosen)) {
+        missing.push({
+          message: `Activar ${CONFIGURATION_LABEL[type]} en la organización: las pruebas ya están aprobadas.`,
+          link: LINKS.organization_dian,
+        });
+      }
     } else if (by_preference.some((i) => i.configs.some((c) => c.configuration_type === type))) {
       missing.push({
         message: `Terminar la habilitación de ${CONFIGURATION_LABEL[type]} en la organización: ninguna tienda la completó.`,
@@ -588,27 +600,41 @@ export async function planFiscalScopeTransfer(
     );
   }
 
+  if (resolutions_to_move.length > 0) {
+    warnings.push(
+      'Volver después a «Cada tienda con su NIT» no es inmediato: tendrías que archivar estas numeraciones o pedir a la DIAN una nueva para cada tienda.',
+    );
+  }
+
   // El plan de cuentas es por empresa. Sin él se vende y se factura igual, pero
-  // los asientos quedan pendientes.
-  const [organization_accounts, any_account] = await Promise.all([
-    client.chart_of_accounts.findFirst({
-      where: {
-        organization_id,
-        OR: [
-          { accounting_entity_id: null },
-          ...(organization_entity
-            ? [{ accounting_entity_id: organization_entity.id }]
-            : []),
-        ],
-      },
+  // los asientos quedan pendientes: si la organización no tiene, se copia el de
+  // la tienda principal (o el de otra del mismo NIT).
+  const hasAccounts = async (where: object): Promise<boolean> =>
+    (await client.chart_of_accounts.findFirst({
+      where: { organization_id, ...where },
       select: { id: true },
-    }),
-    client.chart_of_accounts.findFirst({
-      where: { organization_id },
-      select: { id: true },
-    }),
-  ]);
-  if (any_account && !organization_accounts) {
+    })) != null;
+  let chart_source: FiscalScopeTransferPlan['chart_source'] = null;
+  const organization_has_accounts = await hasAccounts({
+    OR: [
+      { accounting_entity_id: null },
+      ...(organization_entity
+        ? [{ accounting_entity_id: organization_entity.id }]
+        : []),
+    ],
+  });
+  if (!organization_has_accounts) {
+    for (const issuer of by_preference) {
+      if (
+        issuer.entity_id != null &&
+        (await hasAccounts({ accounting_entity_id: issuer.entity_id }))
+      ) {
+        chart_source = { entity_id: issuer.entity_id, store_id: issuer.store.id };
+        break;
+      }
+    }
+  }
+  if (nit && !organization_has_accounts && !chart_source && (await hasAccounts({}))) {
     missing.push({
       message:
         'Cargar el plan de cuentas de la organización justo después del cambio. Mientras tanto se vende y se factura igual, pero los asientos nuevos quedan pendientes.',
@@ -642,11 +668,23 @@ export async function planFiscalScopeTransfer(
       ...(conserved_types.length > 0
         ? [
             `La habilitación ante la DIAN de ${list(conserved_types)}. No repites las pruebas.`,
-            'El certificado digital que ya subiste.',
           ]
+        : []),
+      ...(tested_types.length > 0
+        ? [
+            `Las pruebas aprobadas de ${list(tested_types)}. Falta activarla para facturar de verdad.`,
+          ]
+        : []),
+      ...(conserved_types.length + tested_types.length > 0
+        ? ['El certificado digital que ya subiste.']
         : []),
       ...(moved_usable.length > 0
         ? ['La numeración de cada tienda, que sigue en el mismo número y es solo suya.']
+        : []),
+      ...(chart_source
+        ? [
+            `El plan de cuentas de «${nameOf(chart_source.store_id)}»: la organización empieza con una copia.`,
+          ]
         : []),
       'Las facturas y la contabilidad anteriores quedan como están. Puedes corregirlas con notas y reenviarlas.',
     ],
@@ -669,6 +707,7 @@ export async function planFiscalScopeTransfer(
     sources,
     configs_to_copy,
     resolutions_to_move,
+    chart_source,
     fiscal_data,
     blockers,
     warnings,
@@ -792,6 +831,13 @@ export async function applyFiscalScopeTransfer(
     });
   }
 
+  if (plan.chart_source) {
+    await copyChartOfAccounts(tx, plan.chart_source, {
+      organization_id,
+      organization_entity_id,
+    });
+  }
+
   for (const { row, store_id } of plan.resolutions_to_move) {
     // Solo cambia de entidad. El consecutivo no se nombra a propósito.
     await tx.invoice_resolutions.update({
@@ -845,6 +891,92 @@ async function writeOrganizationIdentity(
         : {}),
       updated_at: now,
     },
+  });
+}
+
+/**
+ * Copia el plan de cuentas de una tienda, con su jerarquía, y las cuentas que
+ * eligió en Mapeos. El de la tienda no se toca: su contabilidad anterior lo usa.
+ */
+async function copyChartOfAccounts(
+  tx: any,
+  source: { entity_id: number; store_id: number },
+  target: { organization_id: number; organization_entity_id: number },
+): Promise<void> {
+  const { organization_id, organization_entity_id } = target;
+  const accounts: Array<{
+    id: number;
+    parent_id: number | null;
+    code: string;
+    [column: string]: unknown;
+  }> = await tx.chart_of_accounts.findMany({
+    where: { organization_id, accounting_entity_id: source.entity_id },
+    select: {
+      id: true,
+      parent_id: true,
+      code: true,
+      name: true,
+      account_type: true,
+      nature: true,
+      level: true,
+      is_active: true,
+      accepts_entries: true,
+      is_intercompany: true,
+    },
+    orderBy: { id: 'asc' },
+  });
+  const known = new Set(accounts.map((a) => a.id));
+  const copies = new Map<number, number>();
+  // Por niveles: una cuenta se crea cuando la que la agrupa ya existe.
+  let pending = accounts;
+  while (pending.length > 0) {
+    const ready = pending.filter(
+      (a) =>
+        a.parent_id == null || !known.has(a.parent_id) || copies.has(a.parent_id),
+    );
+    if (ready.length === 0) {
+      throw new Error(
+        `Chart of accounts of entity #${source.entity_id} has a parent cycle`,
+      );
+    }
+    const created: Array<{ id: number; code: string }> =
+      await tx.chart_of_accounts.createManyAndReturn({
+        data: ready.map(({ id: _id, parent_id, ...account }) => ({
+          ...account,
+          organization_id,
+          accounting_entity_id: organization_entity_id,
+          parent_id: parent_id == null ? null : (copies.get(parent_id) ?? null),
+        })),
+        select: { id: true, code: true },
+      });
+    const by_code = new Map(created.map((c) => [c.code, c.id]));
+    for (const account of ready) copies.set(account.id, by_code.get(account.code)!);
+    pending = pending.filter((a) => !copies.has(a.id));
+  }
+
+  const [mappings, existing] = await Promise.all([
+    tx.accounting_account_mappings.findMany({
+      where: { organization_id, store_id: source.store_id, is_active: true },
+      select: { mapping_key: true, account_id: true, origin: true },
+    }) as Promise<
+      Array<{ mapping_key: string; account_id: number; origin: string }>
+    >,
+    tx.accounting_account_mappings.findMany({
+      where: { organization_id, store_id: null },
+      select: { mapping_key: true },
+    }) as Promise<Array<{ mapping_key: string }>>,
+  ]);
+  const taken = new Set(existing.map((m) => m.mapping_key));
+  await tx.accounting_account_mappings.createMany({
+    data: mappings
+      .filter((m) => !taken.has(m.mapping_key) && copies.has(m.account_id))
+      .map((m) => ({
+        organization_id,
+        store_id: null,
+        mapping_key: m.mapping_key,
+        account_id: copies.get(m.account_id)!,
+        origin: m.origin,
+      })),
   });
 }
 

@@ -139,7 +139,11 @@ describe('FiscalScopeMigrationService', () => {
       expect(where).toEqual({
         organization_id: 1,
         status: { not: 'draft' },
-        issue_date: { gte: startOfCurrentMonthBogota(new Date()) },
+        OR: [
+          { issue_date: { gte: startOfCurrentMonthBogota(new Date()) } },
+          // Un documento del día 1 guardado sin hora también cuenta.
+          { issue_date: new Date(`${startOfCurrentMonthBogota(new Date()).toISOString().slice(0, 10)}T00:00:00.000Z`) },
+        ],
       });
     });
 
@@ -147,7 +151,15 @@ describe('FiscalScopeMigrationService', () => {
       const client = upClient({
         invoices: { count: jest.fn().mockResolvedValue(3) },
         fiscal_periods: { count: jest.fn().mockResolvedValue(2) },
-        accounting_entry_failures: { count: jest.fn().mockResolvedValue(4) },
+        accounting_entry_failures: {
+          count: jest.fn().mockResolvedValue(4),
+          findMany: jest.fn().mockResolvedValue([{ store_id: 10 }]),
+        },
+        stores: {
+          findMany: jest.fn(async ({ where }: any) =>
+            where.id ? [{ name: 'Norte' }] : [],
+          ),
+        },
       });
       const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
 
@@ -160,6 +172,7 @@ describe('FiscalScopeMigrationService', () => {
       expect(preview.blockers[0].message).toContain(
         'solo se cambia al inicio de un periodo',
       );
+      expect(preview.blockers[2].message).toContain('en «Norte»');
       expect(client.fiscal_periods.count.mock.calls[0][0].where).toEqual({
         organization_id: 1,
         status: { in: ['open', 'closing'] },
@@ -253,7 +266,7 @@ describe('FiscalScopeMigrationService', () => {
         noActiveStores?: boolean;
       }) => {
         const invoicesCount = jest.fn(async ({ where }: any) =>
-          where.issue_date
+          where.OR
             ? opts.documentsThisMonth ?? 0
             : where.send_status?.in
               ? opts.pendingInvoices ?? 0

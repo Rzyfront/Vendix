@@ -249,6 +249,7 @@ export class FiscalScopeMigrationService {
           noop: true,
           forced: false,
           forcedBlockerSnapshot: null as any,
+          pending: [] as string[],
         };
       }
 
@@ -378,6 +379,7 @@ export class FiscalScopeMigrationService {
         noop: false,
         forced: canForce && hadBlockers,
         forcedBlockerSnapshot,
+        pending: plan?.summary.missing.map((m) => m.message) ?? [],
       };
     }, {
       maxWait: FISCAL_SCOPE_TX_LIMITS.maxWait,
@@ -399,6 +401,8 @@ export class FiscalScopeMigrationService {
         audit_log_id: result.audit_log_id,
         forced: result.forced,
         applied_at: result.applied_at,
+        // Lo que queda por hacer: el programado se aplica sin nadie mirando.
+        pending: result.pending,
       });
 
       try {
@@ -547,7 +551,12 @@ export class FiscalScopeMigrationService {
       where: {
         organization_id,
         status: { not: 'draft' },
-        issue_date: { gte: month_start },
+        OR: [
+          { issue_date: { gte: month_start } },
+          // Fecha sin hora: se guarda a medianoche UTC, que en Colombia todavía
+          // es el día anterior. El documento es del día 1.
+          { issue_date: startOfCurrentMonthDate(month_start) },
+        ],
       },
     });
     if (documentsThisMonth > 0) {
@@ -580,12 +589,40 @@ export class FiscalScopeMigrationService {
       where: { organization_id, resolved_at: null },
     });
     if (pendingEntries > 0) {
+      const store_names = await this.storesWithPendingEntries(
+        organization_id,
+        client,
+      );
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PENDING_ACCOUNTING_ENTRIES,
-        message: `Hay ${pendingEntries} asientos contables pendientes. Entra a la contabilidad de cada tienda, resuélvelos y vuelve aquí.`,
-        details: { count: pendingEntries, remediation_link: '/admin/stores' },
+        message: `Hay ${pendingEntries} asientos contables pendientes${store_names.length > 0 ? ` en ${store_names.map((name) => `«${name}»`).join(', ')}` : ''}. Entra a la contabilidad de ${store_names.length === 1 ? 'esa tienda' : 'cada tienda'}, resuélvelos y vuelve aquí.`,
+        details: {
+          count: pendingEntries,
+          store_names,
+          remediation_link: '/admin/stores',
+        },
       });
     }
+  }
+
+  /** Para nombrar las tiendas: la persona sabe a cuál entrar. */
+  private async storesWithPendingEntries(
+    organization_id: number,
+    client: any,
+  ): Promise<string[]> {
+    const rows: Array<{ store_id: number | null }> =
+      await client.accounting_entry_failures.findMany({
+        where: { organization_id, resolved_at: null, store_id: { not: null } },
+        distinct: ['store_id'],
+        select: { store_id: true },
+      });
+    if (rows.length === 0) return [];
+    const stores: Array<{ name: string }> = await client.stores.findMany({
+      where: { organization_id, id: { in: rows.map((r) => r.store_id) } },
+      select: { name: true },
+      orderBy: { id: 'asc' },
+    });
+    return stores.map((s) => s.name);
   }
 
   private async collectDownBlockers(
@@ -910,6 +947,11 @@ export function startOfCurrentMonthBogota(now: Date): Date {
   return new Date(
     Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), 1) + BOGOTA_OFFSET_MS,
   );
+}
+
+/** El día 1 de ese mes como fecha sin hora: medianoche UTC. */
+function startOfCurrentMonthDate(month_start: Date): Date {
+  return new Date(`${month_start.toISOString().slice(0, 10)}T00:00:00.000Z`);
 }
 
 /** Primer día del mes siguiente en Colombia, `AAAA-MM-DD`. */

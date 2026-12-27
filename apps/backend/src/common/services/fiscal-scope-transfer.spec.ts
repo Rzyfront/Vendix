@@ -58,6 +58,8 @@ function plan(
   input: {
     organization_nit?: string;
     platform_nit?: string;
+    /** Entidades que ya tienen plan de cuentas. */
+    charts?: number[];
     stores: any[];
     configs?: any[];
     resolutions?: any[];
@@ -100,7 +102,16 @@ function plan(
       findMany: jest.fn(async ({ where }: any) => (where.organization_id === 99 ? [] : configs)),
     },
     invoice_resolutions: { findMany: jest.fn(async () => input.resolutions ?? []) },
-    chart_of_accounts: { findFirst: jest.fn(async () => null) },
+    chart_of_accounts: {
+      findFirst: jest.fn(async ({ where }: any) => {
+        const charts = input.charts ?? [];
+        if (where.OR) return null;
+        const found = where.accounting_entity_id
+          ? charts.includes(where.accounting_entity_id)
+          : charts.length > 0;
+        return found ? { id: 1 } : null;
+      }),
+    },
   };
   return planFiscalScopeTransfer(client, 1, options, NOW);
 }
@@ -194,6 +205,44 @@ describe('planFiscalScopeTransfer (QUI-1451)', () => {
     expect(codes(await plan(input, { nit: OTHER_NIT }))).toEqual([
       'FISCAL_SCOPE_DIFFERENT_NIT_STORES',
     ]);
+  });
+
+  it('sin plan de cuentas en la organización, copia el de la principal o el de otra del mismo NIT', async () => {
+    const input = {
+      stores: [store(1, 'Norte', NIT), store(2, 'Sur', NIT), store(3, 'Otra', OTHER_NIT)],
+      configs: [config(5, 1, NIT)],
+    };
+    const own = await plan({ ...input, charts: [10, 20] });
+    expect(own.chart_source).toEqual({ entity_id: 10, store_id: 1 });
+    expect(own.summary.conserved.join(' ')).toContain('El plan de cuentas de «Norte»');
+    expect((await plan({ ...input, charts: [20] })).chart_source).toEqual({
+      entity_id: 20,
+      store_id: 2,
+    });
+
+    // El de una tienda con otro NIT no se copia: se dice que falta.
+    const foreign = await plan({ ...input, charts: [30] });
+    expect(foreign.chart_source).toBeNull();
+    expect(foreign.summary.missing.map((m) => m.message).join(' ')).toContain('plan de cuentas');
+  });
+
+  it('con las pruebas aprobadas sin activar, lo dice y no promete que ya factura', async () => {
+    const result = await plan({
+      stores: [store(1, 'Norte', NIT)],
+      configs: [config(5, 1, NIT, { enablement_status: 'test_set_passed', environment: 'test' })],
+    });
+    expect(result.summary.conserved.join(' ')).toContain('Falta activarla');
+    expect(result.summary.conserved.join(' ')).not.toContain('La habilitación ante la DIAN');
+    expect(result.summary.missing.map((m) => m.message).join(' ')).toContain('Activar facturación');
+  });
+
+  it('antes de confirmar avisa que volver a un NIT por tienda no es inmediato', async () => {
+    const result = await plan({
+      stores: [store(1, 'Norte', NIT)],
+      configs: [config(5, 1, NIT)],
+      resolutions: [resolution(7, 1, 'NOR')],
+    });
+    expect(result.warnings.join(' ')).toContain('Volver después');
   });
 
   it('una tienda de demostración con el NIT de Vendix no se mezcla', async () => {

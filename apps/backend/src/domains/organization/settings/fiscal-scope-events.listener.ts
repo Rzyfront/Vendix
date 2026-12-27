@@ -26,12 +26,17 @@ function humanDate(date: string): string {
   return `${day} de ${MONTHS[month - 1]} de ${year}`;
 }
 
+/** « Después del cambio te falta: …», o nada. */
+const todoText = (items: string[] | undefined): string =>
+  items?.length ? ` Después del cambio te falta: ${items.join(' ')}` : '';
+
 function scheduleText(notice: FiscalScopeScheduleNotice): {
   title: string;
   body: string;
 } {
   const date = humanDate(notice.scheduled_for);
   const pending = notice.pending.length > 0 ? ` ${notice.pending.join(' ')}` : '';
+  const afterwards = todoText(notice.afterwards);
   switch (notice.kind) {
     case 'scheduled':
       return {
@@ -41,7 +46,7 @@ function scheduleText(notice: FiscalScopeScheduleNotice): {
     case 'reminder':
       return {
         title: 'Mañana cambia la forma de facturar',
-        body: `El ${date} todas las tiendas pasan a facturar como una sola empresa, con su misma numeración. Cierra el mes en contabilidad apenas termine el día y antes de la primera factura.${pending}`,
+        body: `El ${date} todas las tiendas pasan a facturar como una sola empresa, con su misma numeración. Cierra el mes en contabilidad apenas termine el día y antes de la primera factura.${pending}${afterwards}`,
       };
     case 'blocked':
       return {
@@ -69,6 +74,8 @@ interface FiscalScopeChangedEvent {
   audit_log_id?: number | null;
   forced?: boolean;
   applied_at?: string | Date;
+  /** Lo que queda por hacer después del cambio (QUI-1451). */
+  pending?: string[];
 }
 
 @Injectable()
@@ -166,10 +173,12 @@ export class FiscalScopeEventsListener {
         ? new Date(event.applied_at).toISOString()
         : new Date().toISOString();
       const title = 'Cambió la forma de facturar';
-      const body =
+      const todo = todoText(event.pending);
+      const summary =
         event.new_fiscal_scope === 'ORGANIZATION'
           ? `${orgName} ahora factura como una sola empresa. Cada tienda sigue con su misma numeración.`
           : `${orgName} ahora factura con un NIT por tienda.`;
+      const body = `${summary}${todo}`;
       const data = {
         organization_id: event.organization_id,
         organization_name: orgName,
@@ -213,6 +222,7 @@ export class FiscalScopeEventsListener {
                   changedBy.email
                 : null,
               forced: Boolean(event.forced),
+              todo,
             }),
             this.buildEmailText({
               organizationName: orgName,
@@ -224,6 +234,7 @@ export class FiscalScopeEventsListener {
                   changedBy.email
                 : null,
               forced: Boolean(event.forced),
+              todo,
             }),
           ),
         ),
@@ -288,6 +299,7 @@ export class FiscalScopeEventsListener {
     appliedAt: string;
     changedBy: string | null;
     forced: boolean;
+    todo: string;
   }) {
     const changedBy = input.changedBy
       ? `<p><strong>Usuario:</strong> ${this.escapeHtml(input.changedBy)}</p>`
@@ -301,6 +313,7 @@ export class FiscalScopeEventsListener {
         <p><strong>Antes:</strong> ${SCOPE_LABEL[input.previousScope]}</p>
         <p><strong>Ahora:</strong> ${SCOPE_LABEL[input.newScope]}</p>
         <p><strong>Aplicado:</strong> ${input.appliedAt}</p>
+        ${input.todo ? `<p>${this.escapeHtml(input.todo.trim())}</p>` : ''}
         ${changedBy}
         <p><strong>Cambio forzado:</strong> ${input.forced ? 'Sí' : 'No'}</p>
       </div>
@@ -314,6 +327,7 @@ export class FiscalScopeEventsListener {
     appliedAt: string;
     changedBy: string | null;
     forced: boolean;
+    todo: string;
   }) {
     return [
       'Cambió la forma de facturar',
@@ -321,6 +335,7 @@ export class FiscalScopeEventsListener {
       `Antes: ${SCOPE_LABEL[input.previousScope]}`,
       `Ahora: ${SCOPE_LABEL[input.newScope]}`,
       `Aplicado: ${input.appliedAt}`,
+      input.todo.trim() || null,
       input.changedBy ? `Usuario: ${input.changedBy}` : null,
       `Cambio forzado: ${input.forced ? 'Sí' : 'No'}`,
     ]

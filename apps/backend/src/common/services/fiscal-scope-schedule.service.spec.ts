@@ -21,7 +21,7 @@ const row = (extra: object = {}) => ({
 const blocked = (...codes: string[]) =>
   new ConflictException({ blockers: codes.map((code) => ({ code, message: `Falta ${code}.` })) });
 
-function setup(rows: any[], migration: object = {}) {
+function setup(rows: any[], migration: object = {}, allowed = true) {
   const table = {
     findMany: jest.fn(async () => rows),
     findFirst: jest.fn(async () => rows[0] ?? null),
@@ -38,6 +38,7 @@ function setup(rows: any[], migration: object = {}) {
   const db = {
     fiscal_scope_scheduled_changes: table,
     organizations: { findUnique: jest.fn(async () => ({ is_platform: false })) },
+    users: { findFirst: jest.fn(async () => (allowed ? { id: 10 } : null)) },
   };
   const service = new FiscalScopeScheduleService(
     { withoutScope: () => db } as any,
@@ -103,6 +104,20 @@ describe('FiscalScopeScheduleService (QUI-1451)', () => {
     expect(kinds()).toEqual(['failed']);
   });
 
+  it('si quien lo programó ya no tiene permiso, no se aplica y se avisa por qué', async () => {
+    const { service, migrationService, events, statuses } = setup([row()], {}, false);
+    await service.applyDue(new Date('2027-02-01T06:00:00Z'));
+    expect(migrationService.applyChange).not.toHaveBeenCalled();
+    expect(statuses()).toEqual(['failed']);
+    expect(events.emit).toHaveBeenCalledWith(
+      'organization.fiscal_scope_schedule_notice',
+      expect.objectContaining({
+        kind: 'failed',
+        pending: ['Quien lo programó ya no tiene permiso para cambiar la forma de facturar.'],
+      }),
+    );
+  });
+
   it('una falla pasajera no lo da por perdido', async () => {
     const { service, table, events } = setup([row()], {
       applyChange: jest.fn().mockRejectedValue(new Error('base ocupada')),
@@ -119,13 +134,20 @@ describe('FiscalScopeScheduleService (QUI-1451)', () => {
           { code: 'FISCAL_SCOPE_NOT_PERIOD_START', message: 'Ya facturaste.' },
           { code: 'FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES', message: 'Hay 2 asientos.' },
         ],
+        transfer: { missing: [{ message: 'Asignar una numeración a «Sur».', link: null }] },
       })),
     });
     expect(await service.sendReminders(new Date('2027-01-31T12:00:00Z'))).toBe(0);
     expect(await service.sendReminders(new Date('2027-01-31T13:00:00Z'))).toBe(1);
     expect(events.emit).toHaveBeenCalledWith(
       'organization.fiscal_scope_schedule_notice',
-      { kind: 'reminder', organization_id: 1, scheduled_for: '2027-02-01', pending: ['Hay 2 asientos.'] },
+      {
+        kind: 'reminder',
+        organization_id: 1,
+        scheduled_for: '2027-02-01',
+        pending: ['Hay 2 asientos.'],
+        afterwards: ['Asignar una numeración a «Sur».'],
+      },
     );
   });
 

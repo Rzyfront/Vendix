@@ -92,6 +92,16 @@ describe('FiscalScopeEventsListener — correo según el flujo de las tiendas', 
     expect(email.sendEmail).toHaveBeenCalledTimes(1);
   });
 
+  // QUI-1451 — el programado se aplica de madrugada: el aviso dice qué queda por hacer.
+  it('al aplicarse, la campana y el correo dicen lo que falta', async () => {
+    const { listener, notifications, email } = setup([{ id: 10, email_enabled: true }]);
+    const pending = ['Asignar una numeración a «Sur».'];
+    await listener.handleFiscalScopeChanged({ ...EVENT, pending });
+    expect(notifications.createAndBroadcast.mock.calls[0][3]).toContain(pending[0]);
+    expect(email.sendEmail.mock.calls[0][2]).toContain(pending[0]);
+    expect(email.sendEmail.mock.calls[0][3]).toContain(pending[0]);
+  });
+
   // QUI-1451 — el cambio programado se avisa un día antes y si algo lo impide.
   it.each([
     ['reminder' as const, 'Mañana cambia la forma de facturar', 'El 1 de febrero de 2027'],
@@ -103,6 +113,7 @@ describe('FiscalScopeEventsListener — correo según el flujo de las tiendas', 
       organization_id: 5,
       scheduled_for: '2027-02-01',
       pending: ['Hay 2 asientos por contabilizar.'],
+      afterwards: [],
     });
     const [store_id, type, sent_title, body] = notifications.createAndBroadcast.mock.calls[0];
     expect([store_id, type, sent_title]).toEqual([10, 'fiscal_scope_changed', title]);
@@ -121,6 +132,7 @@ describe('FiscalScopeEventsListener — correo según el flujo de las tiendas', 
       organization_id: 5,
       scheduled_for: '2027-02-01',
       pending: [],
+      afterwards: [],
     });
     expect(flowPolicy.resolveFlow).toHaveBeenCalledWith(10, 'fiscal_scope_changed');
     expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(2);

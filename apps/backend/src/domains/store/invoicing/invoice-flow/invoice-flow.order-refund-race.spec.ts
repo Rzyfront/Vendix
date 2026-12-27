@@ -181,6 +181,39 @@ describe('InvoiceFlowService.validate — borrador contra la orden vigente (QUI-
     expect(db.invoice.invoice_number).toBe('FV-1');
   });
 
+  // QUI-1451 — la numeración pasó a la organización con el cambio de modo.
+  describe('borrador anterior al paso al modo de la organización', () => {
+    const migrated = (ctx: ReturnType<typeof setup>, organization_nit = '900111222') => {
+      const entities = [
+        { id: 77, organization_id: 1, store_id: 2, fiscal_scope: 'STORE', tax_id: '900111222' },
+        { id: 20, organization_id: 1, store_id: null, fiscal_scope: 'ORGANIZATION', tax_id: organization_nit },
+      ];
+      Object.assign(ctx.db, {
+        organizations: { findUnique: async () => ({ fiscal_scope: 'ORGANIZATION' }) },
+        accounting_entities: {
+          findUnique: async ({ where }: any) => entities.find((e) => e.id === where.id),
+          findFirst: async ({ where }: any) =>
+            entities.find((e) => (where.id ? e.id === where.id : e.store_id === null)),
+          findMany: async () => entities,
+        },
+      });
+      ctx.db.invoice.resolution = { accounting_entity_id: 20 };
+      return ctx;
+    };
+
+    it('al validarse queda en la entidad que declara', async () => {
+      const { db, service } = migrated(setup());
+      await service.validate(100);
+      expect(db.invoice).toMatchObject({ status: 'validated', accounting_entity_id: 20 });
+    });
+
+    it('con otro NIT no se mueve', async () => {
+      const { db, service } = migrated(setup(), '800333444');
+      await service.validate(100);
+      expect(db.invoice).toMatchObject({ status: 'validated', accounting_entity_id: 77 });
+    });
+  });
+
   it('un borrador editado a mano en una orden sin reembolsos no se juzga', async () => {
     const { db, service } = setup();
     db.invoice.invoice_items[0].quantity = 5;

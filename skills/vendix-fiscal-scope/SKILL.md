@@ -49,6 +49,7 @@ Fiscal scope is independent from operating scope. Operating scope controls opera
 - Force is allowed only for fiscal DOWN with an explicit reason of at least 10 characters and blocker snapshot audit.
 - UP fiscal migration (`STORE -> ORGANIZATION`) cannot be forced through invalid operating/fiscal combinations.
 - UP transfers what is already enabled (QUI-1451, `common/services/fiscal-scope-transfer.ts`), in the same transaction: DIAN configs are COPIED to the org row (`store_id: null`, `inherited_from_dian_configuration_id`), resolutions are MOVED (same row, only `accounting_entity_id`/`store_id` + establishment). Never touch `current_number`, reservations or recycles; issued invoices and their accounting stay in the store entity.
+- UP also copies the main store's chart of accounts and its mappings (`store_id: null`) when the org entity has no chart; the store chart stays for its past entries.
 - A document whose entity is a former STORE entity of an ORGANIZATION org resolves numbering and DIAN config through `currentFiscalEntityId()` (`invoicing/utils/current-fiscal-entity.util.ts`). Any new path that numbers or transmits must use it.
 - Scheduled change: `fiscal_scope_scheduled_changes` + `FiscalScopeScheduleService` (one pending per org). It re-checks every blocker on the day; if something prevents it, nothing changes and the org is notified.
 
@@ -92,6 +93,7 @@ Detail: `references/fiscal-identity.md` (read on demand).
 ## Reporting Rules
 
 - Fiscal reports by NIT should filter by `accounting_entries.accounting_entity_id`.
+- After UP, documents of one period live in two entities with the same NIT. Declarations read `declaredEntityIds` (`fiscal-operations/services/declared-entities.util.ts`), which skips an entity whose own declaration for that period is already LOCKED. A collection posts to the entity that holds the receivable (`resolvePaymentInvoiceBranch().receivable_entity_id`), not to the current one.
 - `store_id` filters are operational breakdowns; `accounting_entity_id` filters are fiscal/legal filters.
 - When both filters are provided, validate that the entity belongs to the organization and matches the store when the entity is store-scoped.
 
