@@ -469,8 +469,8 @@ import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
       align-items: center;
       gap: 6px;
       padding: 4px 10px;
-      background: #fff1f2;
-      border: 1px solid #fecdd3;
+      background: var(--dark-tint-error, #fff1f2);
+      border: 1px solid var(--dark-line, #fecdd3);
       border-radius: 12px;
       box-shadow: var(--shadow-2xs, 0 1px 2px rgb(0 0 0 / 0.05));
     }
@@ -486,7 +486,7 @@ import { PanelDatePipe } from '../../../../../shared/pipes/panel-date.pipe';
     .sbc-name-closed {
       font-size: 12px;
       font-weight: 600;
-      color: #be123c;
+      color: var(--dark-ink-error, #be123c);
       white-space: nowrap;
     }
 

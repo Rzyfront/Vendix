@@ -46,7 +46,7 @@
 }
 
 .receivables-tfoot tr {
-  background: linear-gradient(180deg, rgba(248, 250, 252, 0.6) 0%, rgba(241, 245, 249, 0.85) 100%);
+  background: var(--dark-paper-soft, linear-gradient(180deg, rgba(248, 250, 252, 0.6) 0%, rgba(241, 245, 249, 0.85) 100%));
   border-top: 2px solid var(--color-border, #e2e8f0);
 }
 

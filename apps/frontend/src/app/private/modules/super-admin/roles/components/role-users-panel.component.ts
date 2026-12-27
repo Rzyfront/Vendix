@@ -66,10 +66,10 @@ const ORG_WIDE = '';
         <div
           class="flex items-start gap-3 rounded-lg border border-[var(--color-border)] p-3"
         >
-          <app-icon
+          <app-icon class="vx-ink"
             [name]="scopeIcon()"
             size="18"
-            [style.color]="scopeColor()"
+            [style.--vx-ink]="scopeColor()"
           ></app-icon>
           <div class="min-w-0">
             <p class="text-sm font-medium text-text-primary">
@@ -178,8 +178,8 @@ const ORG_WIDE = '';
                   </div>
                   <div class="flex items-center gap-2 shrink-0">
                     <span
-                      class="text-[11px] px-2 py-0.5 rounded-full border"
-                      [style.color]="scopeColor()"
+                      class="vx-ink text-[11px] px-2 py-0.5 rounded-full border"
+                      [style.--vx-ink]="scopeColor()"
                       [style.borderColor]="scopeColor() + '40'"
                       [style.backgroundColor]="scopeColor() + '26'"
                     >

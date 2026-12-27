@@ -14,7 +14,7 @@
 
 .product-name {
   font-weight: 500;
-  color: #374151;
+  color: var(--dark-ink, #374151);
 }
 
 .product-sku {
@@ -22,7 +22,7 @@
     ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo,
     monospace;
   font-size: 0.875rem;
-  color: #6b7280;
+  color: var(--dark-ink-soft, #6b7280);
 }
 
 .product-price {
@@ -36,7 +36,7 @@
 }
 
 .stock-out {
-  color: #dc2626;
+  color: var(--dark-ink-error, #dc2626);
   font-weight: 500;
 }
 
@@ -72,7 +72,7 @@
 
 .category-name,
 .brand-name {
-  color: #6b7280;
+  color: var(--dark-ink-soft, #6b7280);
   font-size: 0.875rem;
 }
 

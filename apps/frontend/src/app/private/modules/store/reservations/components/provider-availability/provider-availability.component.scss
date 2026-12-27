@@ -402,7 +402,7 @@ $touch-min: 2.75rem;
     // el operador no crea que todavía puede tomar una reserva acá.
     &--past {
       background: rgba(100, 116, 139, 0.12);
-      color: #64748b;
+      color: var(--dark-ink-soft, #64748b);
       border: 1px dashed rgba(100, 116, 139, 0.35);
       opacity: 0.75;
       text-decoration: line-through;

@@ -143,11 +143,11 @@ import {
         height: 84px;
         border-radius: 9999px;
         color: #ffffff;
-        background: linear-gradient(
+        background: var(--dark-hero, linear-gradient(
           135deg,
           rgb(var(--vx-neon, 46, 204, 113)) 0%,
           rgb(var(--color-secondary-rgb, 47, 111, 78)) 100%
-        );
+        ));
         border: 1px solid rgba(var(--vx-mint, 161, 244, 217), 0.7);
         box-shadow:
           0 12px 30px -8px rgba(var(--vx-neon, 46, 204, 113), 0.6),

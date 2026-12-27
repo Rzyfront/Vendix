@@ -158,7 +158,7 @@ export type QuickStatusTable = Pick<Table, 'id' | 'name'> & {
         font-weight: 600;
         text-transform: uppercase;
         letter-spacing: 0.025em;
-        color: #fff;
+        color: var(--dark-on-fill, #fff);
       }
 
       .history-group {

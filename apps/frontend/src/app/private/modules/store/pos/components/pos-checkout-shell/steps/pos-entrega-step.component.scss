@@ -82,7 +82,7 @@
   height: 48px;
   border-radius: 12px;
   background: var(--color-surface-secondary);
-  color: #475467;
+  color: var(--dark-ink-soft, #475467);
   border: 1px solid transparent;
   transition:
     background-color 150ms ease,
