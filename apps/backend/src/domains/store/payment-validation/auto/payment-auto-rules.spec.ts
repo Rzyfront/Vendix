@@ -49,7 +49,7 @@ describe('decideAutoValidation (QUI-1449)', () => {
     ['registrado antes de activar', 'before_activation', payment({ registered_at: new Date(ACTIVATED.getTime() - 1) })],
     ['no cubre la orden', 'partial_payment', { covers_order: false }],
     ['inventario de la bodega de la caja', 'register_stock', { register_stock: true }],
-    ['supera el tope', 'above_cap', payment({ amount: 2_000_000.01 })],
+    ['supera el tope', 'above_cap', { ...payment({ amount: 2_000_000.01 }), ...notice({ amount: 2_000_000.01 }) }],
     ['hay dos avisos', 'not_unique', { candidates: [candidate(), candidate({ notice_id: 2 })] }],
     ['hay otro pago igual', 'not_unique', { candidates: [candidate({ ambiguous: true })] }],
     ['otra transferencia igual ya cobrada', 'other_payment_same_amount', { other_payment_same_amount: true }],

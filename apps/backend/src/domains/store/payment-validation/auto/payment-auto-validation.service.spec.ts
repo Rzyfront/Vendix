@@ -130,21 +130,28 @@ function build() {
   });
 
   const hooks = { beforeLock: () => undefined as void, afterCommit: () => undefined as void };
+  // Como el confirmador real, que bloquea la orden: la segunda llamada espera a la primera.
+  let orderLock: Promise<unknown> = Promise.resolve();
   const orderFlow = {
-    confirmPayment: jest.fn(async (_orderId: number, opts: any) => {
-      hooks.beforeLock();
-      if (state.payment.state !== 'pending') return { payment_confirmation_applied: false };
-      const before = { ...state, notices: state.notices.map((n) => ({ ...n })), uses: [...state.uses], records: [...state.records], events: [...state.events] };
-      try {
-        await opts.automatic.guard(tx);
-      } catch (error) {
-        Object.assign(state, before);
-        throw error;
-      }
-      state.payment.state = 'succeeded';
-      hooks.afterCommit();
-      return { payment_confirmation_applied: true };
+    confirmPayment: jest.fn((_orderId: number, opts: any) => {
+      const turn = orderLock.then(() => confirmLocked(opts));
+      orderLock = turn.catch(() => undefined);
+      return turn;
     }),
+  };
+  const confirmLocked = async (opts: any) => {
+    hooks.beforeLock();
+    if (state.payment.state !== 'pending') return { payment_confirmation_applied: false };
+    const before = { ...state, notices: state.notices.map((n) => ({ ...n })), uses: [...state.uses], records: [...state.records], events: [...state.events] };
+    try {
+      await opts.automatic.guard(tx);
+    } catch (error) {
+      Object.assign(state, before);
+      throw error;
+    }
+    state.payment.state = 'succeeded';
+    hooks.afterCommit();
+    return { payment_confirmation_applied: true };
   };
   const notifications = { createAndBroadcast: jest.fn().mockResolvedValue(undefined) };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
@@ -243,6 +250,7 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     const other = t.run(() => t.service.validateOne(REF));
     const mine = t.run(() => t.service.validateOne(REF));
     expect((await Promise.all([other, mine])).filter(Boolean)).toHaveLength(1);
+    expect(t.orderFlow.confirmPayment).toHaveBeenCalledTimes(2);
     expect(t.state.uses).toHaveLength(1);
     expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
