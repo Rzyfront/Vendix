@@ -605,6 +605,7 @@
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
 **/settings/templates/email/email-template-draft.spec.ts
 **/settings/templates/email/email-template-editor.page.spec.ts
+**/settings/templates/print/lib/canvas-region.spec.ts
 **/settings/templates/print/print-paper-preview.component.spec.ts
 **/settings/templates/print/print-template-editor.page.spec.ts
 **/settings/templates/print/ticket-logo-size.component.spec.ts

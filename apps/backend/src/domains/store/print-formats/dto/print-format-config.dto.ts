@@ -1,4 +1,4 @@
-import { IsBoolean, IsEnum, IsIn, IsInt, Max, IsOptional, IsObject, ValidateIf, ValidateNested, IsNumber, Min } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsInt, Max, IsOptional, IsObject, ValidateBy, ValidateIf, ValidateNested, IsNumber, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { print_format_type_enum } from '@prisma/client';
 import { MaxSerializedLength } from '@common/decorators/max-serialized-length.decorator';
@@ -61,6 +61,15 @@ export class ApplyTicketLogoSizeDto {
 
   /** A la medida: los mismos milímetros en todos, sin pasar del ancho del papel. */
   @ValidateIf((dto: ApplyTicketLogoSizeDto) => dto.size_mm !== undefined)
+  @ValidateBy(
+    {
+      name: 'logoSizeWithoutPreset',
+      validator: {
+        validate: (_value, args) => (args?.object as ApplyTicketLogoSizeDto | undefined)?.preset === undefined,
+      },
+    },
+    { message: 'Elige un tamaño con nombre o una medida en milímetros, no los dos.' },
+  )
   @IsNumber({}, { message: 'La medida del logo debe ser un número de milímetros.' })
   @Min(PRINT_LOGO_MIN_SIZE_MM, { message: `El logo mide como mínimo ${PRINT_LOGO_MIN_SIZE_MM} mm.` })
   @Max(PRINT_LOGO_MAX_SIZE_MM, { message: `El logo mide como máximo ${PRINT_LOGO_MAX_SIZE_MM} mm.` })

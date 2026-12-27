@@ -428,7 +428,6 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     expect(facade.previewHtml()).toBe('<p>ok</p>');
   });
 
-  // QUI-1199 r5 H8: a late answer of «Usar otra plantilla» must not step on what is open now.
   it('QUI-1442 · aplicar el logo a todos dice cuántos cambiaron y nombra los que no', async () => {
     const row = (format_type: string, name: string) => ({ format_type: format_type as StorePrintFormatDetail['format_type'], name });
     client.applyTicketLogoSize.and.returnValue(
@@ -456,6 +455,7 @@ describe('PrintFormatsFacade POS legacy draft preparation', () => {
     expect(facade.isSaving()).toBeFalse();
   });
 
+  // QUI-1199 r5 H8: a late answer of «Usar otra plantilla» must not step on what is open now.
   it('r5 H8: la respuesta tardía de cloneTemplate se ignora si el editor abrió otra cosa', async () => {
     const late = new Subject<StorePrintFormatDetail>();
     client.cloneLibraryTemplate.and.returnValue(late);

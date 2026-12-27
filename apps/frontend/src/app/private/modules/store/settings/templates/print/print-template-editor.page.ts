@@ -737,7 +737,7 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
 
   private readonly regions = computed<CanvasRegion[]>(() => {
     const draft = this.facade.draftDefinition();
-    return draft ? definitionToRegions(draft) : [];
+    return draft ? definitionToRegions(draft, this.facade.editorFormatType()) : [];
   });
 
   protected readonly selectedRegion = computed<CanvasRegion | null>(() => {

@@ -1,5 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { Test, TestingModule } from '@nestjs/testing';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import { PrintFormatsService, ALL_FORMAT_TYPES } from './print-formats.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
@@ -10,6 +12,7 @@ import { TemplatesUsageService } from '../../templates/core/templates-usage.serv
 import { DocumentDataProviderRegistry } from '../providers/document-data-provider.registry';
 import { FormatAdapterRegistryService } from './format-adapter-registry.service';
 import { PrintFormatDefinition } from '../interfaces/print-format.interface';
+import { ApplyTicketLogoSizeDto } from '../dto/print-format-config.dto';
 
 /**
  * E.1 «Distintos formatos de vista» — el contrato de lectura/persistencia que
@@ -198,6 +201,18 @@ describe('PrintFormatsService — contrato de lectura y persistencia del selecto
       expect(saved['dispatch_ticket'].overrides?.logo).toEqual({ size_mm: 30, sizing: 'fit' });
       // Un ticket apagado sigue apagado.
       expect(saved['dispatch_ticket']).toMatchObject({ is_active: false, gateway_enabled: false });
+    });
+
+    it('acepta un tamaño con nombre o una medida, no los dos ni ninguno', () => {
+      const messages = (body: object) =>
+        validateSync(plainToInstance(ApplyTicketLogoSizeDto, body)).flatMap((e) => Object.values(e.constraints ?? {}));
+
+      expect(messages({ preset: 'large' })).toEqual([]);
+      expect(messages({ size_mm: 33 })).toEqual([]);
+      expect(messages({ preset: 'large', size_mm: 33 })).toEqual([
+        'Elige un tamaño con nombre o una medida en milímetros, no los dos.',
+      ]);
+      expect(messages({})).toEqual(['Elige un tamaño de logo: Pequeño, Mediano o Grande.']);
     });
 
     it('un ticket que no se puede guardar no detiene a los demás', async () => {
