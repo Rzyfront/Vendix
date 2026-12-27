@@ -126,6 +126,7 @@ src/domains/store/accounting/listeners/dispatch-settlement.listener.spec.ts
 src/domains/store/accounts-payable/accounts-payable.cartera-screen.spec.ts
 src/domains/store/accounts-payable/accounts-payable.late-withholding.spec.ts
 src/domains/store/accounts-payable/accounts-payable.schedules.spec.ts
+src/domains/store/accounts-payable/utils/ap-due-date.util.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.given-back.spec.ts
 src/domains/store/accounts-receivable/accounts-receivable.lifecycle.spec.ts
 src/domains/store/accounts-receivable/jobs/credit-installment-reminders.job.spec.ts
@@ -136,6 +137,7 @@ src/domains/store/ai-chat/turn-announcement.util.spec.ts
 src/domains/store/analytics/sale-reversals-report.spec.ts
 src/domains/store/analytics/services/financial-analytics.service.spec.ts
 src/domains/store/analytics/services/payments-analytics.service.spec.ts
+src/domains/store/analytics/services/purchases-analytics.service.spec.ts
 src/domains/store/analytics/services/sale-reversals/cash-session-attribution.spec.ts
 src/domains/store/analytics/services/sale-reversals/refund-split.util.spec.ts
 src/domains/store/analytics/services/sale-reversals/sale-reversals.signals.spec.ts

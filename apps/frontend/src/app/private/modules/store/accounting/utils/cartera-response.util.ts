@@ -1,3 +1,4 @@
+import { storeToday } from '../../../../../shared/utils/date.util';
 import {
   AccountPayable,
   AccountReceivable,
@@ -121,6 +122,19 @@ export function installmentRemaining(schedule: ApPaymentSchedule): number | null
   const { status, pending_amount } = schedule;
   if (status !== 'scheduled' || pending_amount === undefined) return null;
   return pending_amount === Number(schedule.amount) ? null : pending_amount;
+}
+
+/** El día con el que el servidor decide la mora de una cuenta por pagar. */
+const PAYABLES_TIMEZONE = 'America/Bogota';
+
+/** QUI-1453 — una cuota por pagar está al día hasta el final de su fecha. */
+export function installmentDue(
+  schedule: ApPaymentSchedule,
+  today = storeToday(PAYABLES_TIMEZONE),
+): 'current' | 'overdue' | null {
+  const pending = schedule.pending_amount ?? Number(schedule.amount) - Number(schedule.paid_amount ?? 0);
+  if (schedule.status !== 'scheduled' || pending <= 0) return null;
+  return schedule.scheduled_date.slice(0, 10) < today ? 'overdue' : 'current';
 }
 
 /** «Próximos vencimientos» de CxP llega como cuotas, con la cuenta adentro. */
