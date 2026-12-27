@@ -187,7 +187,7 @@ describe.each(['support_document', 'payroll'])(
 );
 
 it('la factura de venta no cambia: no se busca herencia al enviar el set', async () => {
-  const { service, findMany, queue } = buildTestService(
+  const { service, prisma, findMany, queue } = buildTestService(
     target({
       configuration_type: 'invoicing',
       certificate_s3_key: 'certs/27.p12',
@@ -196,6 +196,14 @@ it('la factura de venta no cambia: no se busca herencia al enviar el set', async
     }),
     [source()],
   );
+  prisma.invoice_resolutions.findFirst.mockResolvedValue({
+    id: 9,
+    document_type: 'sales_invoice',
+    resolution_number: '18760000001',
+    prefix: 'SETP',
+    range_from: 990000000,
+    range_to: 995000000,
+  });
   await service.enqueueTestSet(27, 9);
   expect(findMany).not.toHaveBeenCalled();
   expect(queue.add).toHaveBeenCalledTimes(1);
