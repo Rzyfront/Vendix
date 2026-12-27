@@ -62,7 +62,7 @@ Source of truth (the list grows often): `grep -n "@OnEvent(" apps/backend/src/do
 
 - `invoice.accepted` → `handleInvoiceAccepted` → `AutoEntryService.onInvoiceValidated()`; the persisted `source_type` is still `'invoice.validated'` (event name and `source_type` differ on purpose). Credit notes arrive on the same event (`invoice_type === 'credit_note'`) and branch to `onCreditNoteAccepted` (reversal, never extra revenue).
 - `intercompany_transfer.shipped|received` are not events: they are generated inside `stock_transfer.completed` (see Intercompany below).
-- `credit_sale.created` also posts the interest of the sale in its own entry (`credit_sale.interest`, DR receivable / CR `credit_sale.created.interest_income`, 421005), recognized with the sale. Cancelling, emptying or reactivating the sale goes through `syncCreditSaleInterest`, which posts only the difference (`credit_sale.interest_adjusted`).
+- `credit_sale.created` also posts the interest of the sale in its own entry (`credit_sale.interest`, DR receivable / CR `credit_sale.created.interest_income`, 421005), recognized with the sale. Cancelling, emptying or reactivating the sale goes through `syncCreditSaleInterest`, which posts only the difference (`credit_sale.interest_adjusted`): unpaid interest leaves the receivable, interest given back in money leaves the returns account.
 - `dispatch_route.closed` posts only the driver cash variance.
 - No `payroll.approved` event is emitted: payroll accrual enters via `payroll.dian_accepted` and payment via `payroll.paid`; `'payroll.approved'` remains only as `source_type`/mapping-key prefix.
 - Every handler checks the fiscal gate (`isFlowEnabled(store_id, <subflow>)`); an inactive fiscal area silently skips the entry by design.

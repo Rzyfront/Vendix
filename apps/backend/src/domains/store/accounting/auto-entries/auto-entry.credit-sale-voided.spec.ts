@@ -1433,6 +1433,81 @@ describe('Intereses de una venta a crédito (QUI-1398)', () => {
     expect(h.adjustments()).toHaveLength(0);
   });
 
+  it('cancelar devolviendo también los intereses pagados: salen del ingreso y no quedan como devolución', async () => {
+    const h = await build_with_interest();
+    await h.abono(1, 130900);
+    // Los productos se devolvieron antes; al cancelar sale el resto del dinero.
+    h.refundRow(80, 100000, 15966.39);
+    await h.bookRefund(80);
+    expect(h.income()).toBe(11900);
+    h.refundRow(81, 30900, 3033.61);
+    await h.bookRefund(81);
+    await h.cancel();
+    await h.cancel();
+    h.expectNoSale();
+    expect(h.income()).toBe(0);
+    expect(h.adjustments()).toHaveLength(1);
+    // Reactivar no trae de vuelta el dinero que ya se le entregó.
+    await h.reactivate();
+    expect(h.balance('130505')).toBe(0);
+    expect(h.income()).toBe(0);
+  });
+
+  it('si ese reembolso falla después, los intereses salen de lo que debía el cliente', async () => {
+    const h = await build_with_interest();
+    await h.abono(1, 130900);
+    h.refundRow(80, 130900, 19000, { state: 'processing' });
+    await h.cancel();
+    expect(h.balance('417505')).toBe(-11900);
+    h.t.refunds[0].state = 'failed';
+    await h.cancel();
+    expect(h.income()).toBe(0);
+    expect(h.balance(...INCOME)).toBe(0);
+    // Queda a favor del cliente todo lo que pagó.
+    expect(h.balance('130505')).toBe(-130900);
+  });
+
+  it('una parte devuelta y otra castigada: solo lo castigado sigue como ingreso', async () => {
+    const h = await build_with_interest();
+    await h.abono(1, 125000);
+    h.t.accounts_receivable.push({ id: 90, source_id: ORDER, source_type: 'credit_sale' });
+    await h.service.onArWrittenOff({ ar_id: 90, organization_id: ORG, store_id: STORE, amount: 5900 } as any);
+    h.refundRow(80, 125000, 19000);
+    await h.bookRefund(80);
+    await h.cancel();
+    h.expectNoSale();
+    expect(h.income()).toBe(5900);
+    expect(h.balance('519910')).toBe(5900);
+  });
+
+  // Pendiente de decisión: hoy Cartera y los libros conservan los intereses.
+  it.each([
+    ['sin pagarlos, se siguen debiendo', 119000, 11900],
+    ['ya pagados, no se devuelven', 130900, 0],
+  ])('devolver toda la venta entregada conserva los intereses, igual que Cartera: %s', async (_case, paid, owed) => {
+    const h = await build_with_interest();
+    await h.abono(1, paid);
+    h.refundRow(80, 119000, 19000);
+    await h.bookRefund(80);
+    h.t.orders[0].state = 'refunded';
+    await h.service.voidRetriedCreditSale({ order_id: ORDER, organization_id: ORG });
+    expect(h.balance('130505')).toBe(owed);
+    expect(h.balance('110505')).toBe(paid - 119000);
+    expect(h.balance(...INCOME)).toBe(0);
+    expect(h.balance('240802')).toBe(0);
+    expect(h.income()).toBe(11900);
+  });
+
+  it('si la cancelación se procesó antes que los intereses, no quedan en la venta cancelada', async () => {
+    const h = build();
+    h.t.orders.push({ id: ORDER, state: 'cancelled', stores: { organization_id: ORG } });
+    await h.sale();
+    await h.cancel();
+    await h.service.onCreditSaleInterest({ ...h.order, interest_amount: 11900 });
+    h.expectNoSale();
+    expect(h.balance('421005')).toBe(0);
+  });
+
   it('si la reversa de la venta falla, la de los intereses entra igual', async () => {
     const h = await build_with_interest();
     const post = h.create.getMockImplementation()!;

@@ -514,6 +514,8 @@ export const CREDIT_SALE_INTEREST_SOURCE = 'credit_sale.interest';
  */
 const CREDIT_SALE_INTEREST_ADJUSTED_SOURCE = 'credit_sale.interest_adjusted';
 const CREDIT_SALE_INTEREST_LINE = 'Intereses venta a crédito';
+/** Takes out of the returns the interest a refund had booked there as products. */
+const REFUNDED_INTEREST_LINE = 'Intereses devueltos al cliente';
 
 /**
  * Its id as a `ReturnDocument`: refunds use theirs and return orders the negative
@@ -8651,6 +8653,7 @@ export class AutoEntryService {
     const debits = new Map<string, bigint>();
     const credits = new Map<string, bigint>();
     let booked_cents = 0n;
+    let write_off_cents = 0n;
     let note_cents = 0n;
     let covered_cents = 0n;
     const covered_refunds = new Map<number, bigint>();
@@ -8676,7 +8679,10 @@ export class AutoEntryService {
         }
         // A write-off credits the receivable against an expense: it takes
         // value from the sale, not from its taxes or withholdings.
-        if (write_off) continue;
+        if (write_off) {
+          write_off_cents += debit;
+          continue;
+        }
         addComponents(debits, new Map([[line.account_code, debit]]));
         addComponents(credits, new Map([[line.account_code, credit]]));
       }
@@ -8752,6 +8758,7 @@ export class AutoEntryService {
       waiting_cents > 0n ? (cents * own_waiting) / waiting_cents : 0n;
     return {
       cents: booked_cents + own_waiting,
+      write_off_cents,
       debits,
       credits,
       waiting: {
@@ -8925,6 +8932,8 @@ export class AutoEntryService {
    * QUI-1398 — posts the difference between the interest in the books and the one
    * the sale keeps today: all of it while the sale is alive (cancelling a product
    * keeps what was agreed), none when it is cancelled or left without products.
+   * What the customer no longer owes leaves the receivable; what was paid and
+   * given back leaves the returns, where the refund booked it as products.
    * Sales without an interest entry (no interest, or sold before it existed) are
    * not touched. Repeating it posts nothing.
    */
@@ -8941,18 +8950,20 @@ export class AutoEntryService {
         select: { state: true },
       });
       if (!order) return null;
-      const incomeOf = (entry: CreditSaleEntry) =>
+      const creditOf = (entry: CreditSaleEntry, label: string) =>
         entry.accounting_entry_lines
-          .filter((line) => (line.description ?? '').startsWith(CREDIT_SALE_INTEREST_LINE))
+          .filter((line) => (line.description ?? '').startsWith(label))
           .reduce((sum, line) => sum + toCents(line.credit_amount) - toCents(line.debit_amount), 0n);
-      const agreed = incomeOf(first);
+      const agreed = creditOf(first, CREDIT_SALE_INTEREST_LINE);
       let last: CreditSaleEntry = first;
-      let booked = agreed;
+      const booked = { unowed: 0n, refunded: 0n };
       for (;;) {
         const next = await find(CREDIT_SALE_INTEREST_ADJUSTED_SOURCE, last.id);
         if (!next) break;
         last = next;
-        booked += incomeOf(next);
+        const refunded = creditOf(next, REFUNDED_INTEREST_LINE);
+        booked.refunded += refunded;
+        booked.unowed -= creditOf(next, CREDIT_SALE_INTEREST_LINE) + refunded;
       }
       // One waiting in the tray is replaced by today's difference.
       const waiting = await this.pendingEntries(organization_id, {
@@ -8966,56 +8977,79 @@ export class AutoEntryService {
           last.id,
         );
       }
-      const kept = await this.interestKeptBySale(order_id, organization_id, order.state, agreed);
-      const change = kept - booked;
-      if (change === 0n) return null;
-      const amount = Number(formatCents(change < 0n ? -change : change));
+      const today =
+        order.state === 'cancelled'
+          ? await this.interestOutOfCancelledSale(order_id, organization_id, agreed)
+          : {
+              // Reactivating the sale does not take back the money given to the customer.
+              refunded: booked.refunded,
+              unowed: (await this.creditSaleEmptied(order_id)) ? agreed - booked.refunded : 0n,
+            };
+      const unowed = today.unowed - booked.unowed;
+      const refunded = today.refunded - booked.refunded;
+      if (unowed === 0n && refunded === 0n) return null;
+      const out = unowed + refunded;
+      const store_id = first.store_id ?? data.store_id;
+      const amount = (cents: bigint) => Number(formatCents(cents > 0n ? cents : 0n));
+      // The mirror debits the income and credits the receivable.
+      const lines: (AutoEntryLine | null)[] = AutoEntryService.mirrorLines(first).flatMap((line) => {
+        const credit = line.debit_amount > 0 ? -out : unowed;
+        return credit === 0n
+          ? []
+          : [{ ...line, debit_amount: amount(-credit), credit_amount: amount(credit) }];
+      });
+      if (refunded !== 0n) {
+        lines.push(
+          await this.resolveAccountLine(
+            organization_id,
+            'refund.completed.revenue',
+            REFUNDED_INTEREST_LINE,
+            amount(-refunded),
+            amount(refunded),
+            store_id,
+          ),
+        );
+      }
       return this.createAutoEntry({
         source_type: CREDIT_SALE_INTEREST_ADJUSTED_SOURCE,
         source_id: last.id,
         source_document: { type: 'order', id: order_id },
         organization_id,
-        store_id: first.store_id ?? data.store_id,
+        store_id,
         accounting_entity_id: first.accounting_entity_id ?? undefined,
-        description: `${change < 0n ? 'Reversa de intereses' : 'Intereses'} de venta a crédito${data.order_number ? ` - Orden ${data.order_number}` : ` #${order_id}`}`,
-        // The mirror of the interest takes it out; the other way round, it comes back.
-        lines: AutoEntryService.mirrorLines(first).map((line) => {
-          const on_debit = (line.debit_amount > 0) === (change < 0n);
-          return {
-            ...line,
-            debit_amount: on_debit ? amount : 0,
-            credit_amount: on_debit ? 0 : amount,
-          };
-        }),
+        description: `${out < 0n ? 'Intereses' : 'Reversa de intereses'} de venta a crédito${data.order_number ? ` - Orden ${data.order_number}` : ` #${order_id}`}`,
+        lines,
         user_id: data.user_id,
       });
     });
   }
 
+  /** The last product was cancelled: nobody owes anything of the sale any more. */
+  private async creditSaleEmptied(order_id: number): Promise<boolean> {
+    const reductions = await this.prisma.withoutScope().order_events.findMany({
+      where: { order_id, event_type: CREDIT_DEBT_REDUCED_EVENT },
+      select: { payload: true },
+    });
+    return reductions.some(
+      (row) => (row.payload as { closes_sale?: boolean } | null)?.closes_sale === true,
+    );
+  }
+
   /**
-   * Interest that stays as income. In a cancelled sale, only the part a write-off
-   * already took out of the receivable: what refunds, notes and write-offs take
-   * back is first of the sale, and what exceeds it is interest.
+   * How the interest of a cancelled sale stops being income. What refunds, notes
+   * and write-offs take back is first of the sale, and what exceeds it is
+   * interest: `refunded` if it was money given back; if a write-off took it out
+   * of the receivable, it stays as income, against its expense. The rest is
+   * `unowed`: the customer never paid it.
    */
-  private async interestKeptBySale(
+  private async interestOutOfCancelledSale(
     order_id: number,
     organization_id: number,
-    state: string,
     agreed: bigint,
-  ): Promise<bigint> {
-    if (state !== 'cancelled') {
-      const reductions = await this.prisma.withoutScope().order_events.findMany({
-        where: { order_id, event_type: CREDIT_DEBT_REDUCED_EVENT },
-        select: { payload: true },
-      });
-      const emptied = reductions.some(
-        (row) => (row.payload as { closes_sale?: boolean } | null)?.closes_sale === true,
-      );
-      return emptied ? 0n : agreed;
-    }
+  ): Promise<{ unowed: bigint; refunded: bigint }> {
     const standing = await this.creditSaleStanding(order_id, organization_id);
     // The sale waits in the tray: its retry comes back here.
-    if (!standing) return 0n;
+    if (!standing) return { unowed: agreed, refunded: 0n };
     const returned = await this.creditSaleReturned(
       order_id,
       organization_id,
@@ -9028,9 +9062,15 @@ export class AutoEntryService {
           !SALE_LINE_ROLE.discounts.some((text) => (line.description ?? '').startsWith(text)),
       )
       .reduce((sum, line) => sum + toCents(line.credit_amount), 0n);
-    const beyond = returned.cents - sale;
-    if (beyond <= 0n) return 0n;
-    return beyond < agreed ? beyond : agreed;
+    /** Part of the interest in what exceeds the sale. */
+    const beyondSale = (cents: bigint) => {
+      const beyond = cents > sale ? cents - sale : 0n;
+      return beyond < agreed ? beyond : agreed;
+    };
+    return {
+      unowed: agreed - beyondSale(returned.cents),
+      refunded: beyondSale(returned.cents - returned.write_off_cents),
+    };
   }
 
   private async postCreditSaleVoid(data: CreditSaleLifecycleEvent) {
@@ -9629,7 +9669,7 @@ export class AutoEntryService {
     const { order_id, organization_id, store_id, interest_amount } = data;
     if (!(interest_amount > 0)) return null;
     const order_ref = data.order_number ? ` - Orden ${data.order_number}` : '';
-    return this.createAutoEntry({
+    const entry = await this.createAutoEntry({
       source_type: CREDIT_SALE_INTEREST_SOURCE,
       source_id: order_id,
       organization_id,
@@ -9655,6 +9695,13 @@ export class AutoEntryService {
       ],
       user_id: data.user_id,
     });
+    // A cancellation processed just before found no interest to take out.
+    try {
+      await this.syncCreditSaleInterest(data);
+    } catch (error) {
+      await this.recordCreditSaleLifecycleFailure(data, error);
+    }
+    return entry;
   }
 
   /**
