@@ -401,5 +401,18 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
       expect(data.software_id).toBe('9547');
       expect(data).not.toHaveProperty('test_set_id');
     });
+
+    it('en documento soporte, borrar el Test Set ID sí lo quita', async () => {
+      const { service, update } = buildOrg({
+        ...orgConfig,
+        environment: 'test',
+        configuration_type: 'support_document',
+        enablement_status: 'testing',
+      });
+
+      await service.update(20, { test_set_id: null } as any);
+
+      expect(update.mock.calls[0][0].data.test_set_id).toBeNull();
+    });
   });
 });
