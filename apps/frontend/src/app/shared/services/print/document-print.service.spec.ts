@@ -10,7 +10,7 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
 import { DocumentPrintService, PRE_BILL_NOTICE_HTML, PRINT_IFRAME_SANDBOX } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
-import { DirectPrintService } from '../vendix-print/direct-print.service';
+import { DirectPrintService, PrintUnansweredError } from '../vendix-print/direct-print.service';
 import { PrintJob } from '../vendix-print/vendix-print.models';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
 
@@ -19,6 +19,8 @@ describe('DocumentPrintService Print Formats gates', () => {
   let gateway: jasmine.SpyObj<PrintGatewayClientService>;
   let settings: { receipts: jasmine.Spy; pos: jasmine.Spy; settings: jasmine.Spy };
   let sendDirect: jasmine.Spy;
+  let sendLocal: jasmine.Spy;
+  let announce: jasmine.Spy;
 
   const formatDetail = (
     formatType: PrintFormatType,
@@ -72,13 +74,15 @@ describe('DocumentPrintService Print Formats gates', () => {
 
     // Una tienda sin Vendix Print: todo lo de este archivo sale por el navegador.
     sendDirect = jasmine.createSpy('send').and.resolveTo(null);
+    sendLocal = jasmine.createSpy('sendLocal').and.resolveTo(null);
+    announce = jasmine.createSpy('announce').and.resolveTo(false);
     TestBed.configureTestingModule({
       providers: [
         DocumentPrintService,
         { provide: PrintGatewayClientService, useValue: gateway },
         { provide: StoreSettingsFacade, useValue: settings },
         { provide: MmToPxService, useValue: {} },
-        { provide: DirectPrintService, useValue: { send: sendDirect } },
+        { provide: DirectPrintService, useValue: { send: sendDirect, sendLocal, announce } },
       ],
     });
     service = TestBed.inject(DocumentPrintService);
@@ -478,7 +482,7 @@ describe('DocumentPrintService Print Formats gates', () => {
     it('la comanda sale directo en cada área, sin cuadro ni armarla aquí', async () => {
       sendDirect.and.resolveTo({ jobs: [job(1), job(2, 2)], browserDocuments: [], announced: true });
       expect(await kitchen()).toEqual({
-        documents: 1, pages: 3, copies: 1, format: 'kitchen_ticket' as any, announced: true,
+        documents: 1, pages: 3, copies: 1, format: 'kitchen_ticket' as any, announced: true, direct: true,
       });
       expect(sendDirect).toHaveBeenCalledOnceWith({
         formatType: 'kitchen_ticket', documentId: 10, automatic: false, quiet: false,
@@ -508,6 +512,118 @@ describe('DocumentPrintService Print Formats gates', () => {
       await expectAsync(
         service.resolveAndPrint({ documentType: 'pos_order', documentId: 81 }),
       ).toBeRejected();
+      expect(printer()).not.toHaveBeenCalled();
+    });
+
+    it('quien tiene otro camino se entera de que nadie contestó', async () => {
+      sendDirect.and.rejectWith(new Error('timeout'));
+      spyOn(console, 'error');
+      await expectAsync(kitchen({ throwIfUnanswered: true })).toBeRejected();
+    });
+
+    it('una hoja de rollo armada aquí va a la impresora; en hoja carta, al navegador', async () => {
+      const sheet = {
+        document: 'layaway' as const,
+        body: '<p>Plan</p>',
+        title: 'Plan 1',
+        direct: { document: 'layaway' as const, documentId: 4 },
+      };
+      sendLocal.and.resolveTo({ jobs: [job(1, 2)], browserDocuments: [], announced: true });
+      await service.print({ ...sheet, overrides: { format: 'letter' } });
+      expect(sendLocal).not.toHaveBeenCalled();
+      expect(printer()).toHaveBeenCalledTimes(1);
+
+      const result = await service.print({ ...sheet, overrides: { format: 'thermal_80', copies: 2 } });
+      expect(result).toEqual(jasmine.objectContaining({ documents: 1, pages: 2, announced: true }));
+      const [sent] = sendLocal.calls.mostRecent().args;
+      expect(sent).toEqual(
+        jasmine.objectContaining({ document: 'layaway', documentId: 4, copies: 2, widthMm: 80 }),
+      );
+      // Las copias las saca la impresora: la hoja va una vez.
+      expect(sent.html.match(/<p>Plan<\/p>/g)?.length).toBe(1);
+      expect(printer()).toHaveBeenCalledTimes(1);
+    });
+
+    it('un separado en A4 de fábrica sale en el rollo de los tickets si hay impresora', async () => {
+      const sheet = {
+        document: 'layaway' as const,
+        body: '<div class="container">Plan</div>',
+        title: 'Plan 1',
+        styles: '.hoja{}',
+        direct: { document: 'layaway' as const, documentId: 4, rollStyles: '.rollo{}' },
+      };
+      // Sin impresora: el navegador, en su hoja de siempre.
+      const browser = await service.print(sheet);
+      expect(browser.format).toBe('a4');
+      const [html] = printer().calls.mostRecent().args;
+      expect(html).not.toContain('.rollo{}');
+
+      sendLocal.and.resolveTo({ jobs: [job(1)], browserDocuments: [], announced: true });
+      const result = await service.print(sheet);
+      expect(result.format).toBe('thermal_80');
+      const [sent] = sendLocal.calls.mostRecent().args;
+      expect(sent).toEqual(jasmine.objectContaining({ widthMm: 80, contentWidthMm: 72 }));
+      expect(sent.html).toContain('.hoja{}.rollo{}');
+      expect(printer()).toHaveBeenCalledTimes(1);
+    });
+
+    it('en la masiva, una rechazada va al navegador y las demás siguen directo', async () => {
+      gateway.renderDocument.and.returnValue(
+        of({ html: '<html><head></head><body>R2</body></html>', copies: 1 } as any),
+      );
+      sendDirect.and.callFake(({ documentId }) =>
+        Promise.resolve({
+          jobs: documentId === 2 ? [] : [job(Number(documentId))],
+          browserDocuments: [],
+          announced: false,
+        }),
+      );
+      const result = await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3] });
+      expect(result).toEqual({ printedIds: [1, 3, 2], failedIds: [] });
+      expect(gateway.renderDocument).toHaveBeenCalledOnceWith('dispatch_note', 2, 'html');
+      expect(printer()).toHaveBeenCalledTimes(1);
+    });
+
+    it('varias seguidas: en orden, directo, y un solo aviso', async () => {
+      sendDirect.and.callFake(({ documentId }) =>
+        Promise.resolve({ jobs: [job(Number(documentId))], browserDocuments: [], announced: false }),
+      );
+      const result = await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [3, 1, 2] });
+      expect(result).toEqual({ printedIds: [3, 1, 2], failedIds: [] });
+      expect(announce).toHaveBeenCalledOnceWith([job(3), job(1), job(2)], null);
+      expect(gateway.renderDocument).not.toHaveBeenCalled();
+      expect(printer()).not.toHaveBeenCalled();
+    });
+
+    it('en la masiva, la que nadie contestó queda como fallida y no sale por el navegador', async () => {
+      spyOn(console, 'error');
+      sendDirect.and.callFake(({ documentId }) =>
+        documentId === 2
+          ? Promise.reject(new PrintUnansweredError())
+          : Promise.resolve({ jobs: [job(Number(documentId))], browserDocuments: [], announced: false }),
+      );
+      const result = await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3] });
+      expect(result).toEqual({ printedIds: [1, 3], failedIds: [2], unansweredIds: [2] });
+      expect(printer()).not.toHaveBeenCalled();
+    });
+
+    it('si nadie contesta dos seguidas, no insiste con el resto', async () => {
+      spyOn(console, 'error');
+      sendDirect.and.callFake(() => Promise.reject(new PrintUnansweredError()));
+      const result = await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3, 4] });
+      expect(result).toEqual({ printedIds: [], failedIds: [1, 2, 3, 4], unansweredIds: [1, 2] });
+      expect(sendDirect).toHaveBeenCalledTimes(2);
+      expect(printer()).not.toHaveBeenCalled();
+    });
+
+    it('solo directo: dice si salió y nunca abre el navegador', async () => {
+      sendDirect.and.resolveTo({ jobs: [job(1)], browserDocuments: [], announced: true });
+      expect(await service.printDirectOnly('dispatch_note', 7)).toBeTrue();
+      expect(sendDirect).toHaveBeenCalledOnceWith({ formatType: 'dispatch_note', documentId: 7, automatic: false });
+      // Plantilla en hoja carta, sin impresora o sin permiso.
+      sendDirect.and.resolveTo(null);
+      expect(await service.printDirectOnly('dispatch_note', 7)).toBeFalse();
+      expect(gateway.renderDocument).not.toHaveBeenCalled();
       expect(printer()).not.toHaveBeenCalled();
     });
 

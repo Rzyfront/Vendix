@@ -110,6 +110,102 @@ describe('FiscalProductionReadinessService', () => {
         environment: 'production',
       }),
       orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
+      // QUI-1439: los registros completos del set no viajan en cada emisión.
+      omit: { enablement_evidence: true, last_test_result: true },
+    });
+  });
+
+  it('lee una vez las resoluciones propias y las dos sondas de la clave siguen bloqueando (QUI-1439)', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.DIAN_ENCRYPTION_KEY = 'test-key';
+    const row = (id: number, fingerprint: string) => ({
+      id,
+      prefix: `F${id}`,
+      resolution_number: `R${id}`,
+      technical_key: null,
+      technical_key_fingerprint: fingerprint,
+      accounting_entity: { tax_id: '900123456' },
+    });
+    const resolveWith = async (own: unknown[], foreign: unknown[]) => {
+      const { service, client } = createService(readyConfig());
+      const findMany = client.invoice_resolutions.findMany;
+      findMany.mockImplementation(async ({ where }: any) => (where.OR ? foreign : own));
+      const evaluate = jest.spyOn(service, 'evaluateProductionReadiness');
+      const error = await service
+        .resolveOwnSoftwareConfig({
+          organization_id: 1,
+          store_id: 2,
+          accounting_entity_id: 77,
+          configuration_type: 'invoicing',
+        })
+        .then(
+          () => null,
+          (e: any) => e,
+        );
+      const ownReads = findMany.mock.calls.filter(([args]: any) => !args.where.OR);
+      expect(ownReads).toHaveLength(1);
+      expect(ownReads[0][0].where).toEqual({
+        organization_id: 1,
+        accounting_entity_id: 77,
+        document_type: 'sales_invoice',
+        is_active: true,
+      });
+      const uniqueness = evaluate.mock.results[0].value.checks.find(
+        (check: any) => check.key === 'technical_key_uniqueness',
+      );
+      return {
+        blocked: error && JSON.stringify(error.getResponse()),
+        action: uniqueness.action,
+      };
+    };
+
+    expect((await resolveWith([row(9, 'b'), row(8, 'a')], [])).blocked).toBeNull();
+    // Clave repetida entre dos rangos propios: el error bloquea y solo lleva el
+    // requisito que falta; los rangos los nombra la lista que evalúa el gate,
+    // primero el más antiguo.
+    const repeated = await resolveWith([row(9, 'a'), row(8, 'a')], []);
+    expect(repeated.blocked).toContain('"missing":["technical_key_uniqueness"]');
+    expect(repeated.action).toMatch(/R8.*R9/);
+    // Clave de otro NIT.
+    expect(
+      (await resolveWith([row(9, 'a')], [{ id: 5, prefix: 'X', accounting_entity: { tax_id: '901' } }])).blocked,
+    ).toContain('technical_key_per_nit');
+  });
+
+  describe('prueba del set leída aparte (QUI-1439)', () => {
+    const resolveWith = async (evidence: unknown, last: unknown) => {
+      process.env.NODE_ENV = 'production';
+      process.env.DIAN_ENCRYPTION_KEY = 'test-key';
+      const { service, client } = createService();
+      const { enablement_evidence: _e, last_test_result: _l, ...row } = readyConfig();
+      const verdict = evidence as any;
+      const proven = verdict?.success === true || verdict?.dian_response?.success === true;
+      client.dian_configurations.findFirst.mockImplementation(async ({ where, omit }: any) => {
+        if (omit) return row;
+        if (where.OR) return proven ? { id: 1 } : null;
+        return { enablement_evidence: evidence, last_test_result: last };
+      });
+      return service.resolveOwnSoftwareConfig({
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        configuration_type: 'invoicing',
+      });
+    };
+
+    it('con el veredicto favorable en la evidencia, deja emitir', async () => {
+      await expect(
+        resolveWith({ dian_response: { success: true } }, { success: false }),
+      ).resolves.toMatchObject({ id: 1 });
+    });
+
+    it('con una evidencia sin veredicto decide el último lote, como siempre', async () => {
+      await expect(resolveWith({ track_id: 't' }, { success: true })).resolves.toMatchObject({ id: 1 });
+      await expect(resolveWith({ track_id: 't' }, { success: false })).rejects.toBeDefined();
+    });
+
+    it('sin evidencia bloquea aunque el último lote haya pasado', async () => {
+      await expect(resolveWith(null, { success: true })).rejects.toBeDefined();
     });
   });
 

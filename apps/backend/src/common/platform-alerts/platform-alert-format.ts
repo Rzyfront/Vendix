@@ -259,9 +259,28 @@ export function fallbackContext(alert: ContextAlert): ResolvedAlertContext {
   };
 }
 
+/** Tope de detalles en Telegram; el resto se ve en Superadmin. */
+const MAX_DETAIL_LINES = 8;
+
+/**
+ * QUI-1439: el reparto del tiempo sale siempre completo y no gasta cupo. Dentro
+ * del tope, la consulta que frenó la acción se perdía o desplazaba a otros
+ * detalles, según el orden en que la base devuelve las claves del JSON.
+ */
+const TIMING_DETAIL_KEYS = new Set([
+  'Duración (ms)',
+  'Espera por conexión (ms)',
+  'Base de datos (ms)',
+  'Servidor ocupado (ms)',
+  'Consultas',
+  'Consulta más lenta (ms)',
+  'Consulta más lenta',
+]);
+
 function detailLines(details: unknown): string[] {
+  let others = 0;
   return Object.entries(displayDetails(details))
-    .slice(0, 8)
+    .filter(([key]) => TIMING_DETAIL_KEYS.has(key) || ++others <= MAX_DETAIL_LINES)
     .map(([key, value]) => `${escapeHtml(key)}: ${escapeHtml(value)}`);
 }
 
