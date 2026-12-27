@@ -5,6 +5,7 @@ import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import type { FieldSpec, ImportTargetKey } from '../contracts/imports-contract';
+import { TAX_NOT_APPROVED } from '../adapters/products-tax-change';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
@@ -54,6 +55,16 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   price_set: 'Precio fijado',
   linked: 'Vinculado',
 };
+
+/**
+ * Notices of rows that did load and still leave something to do: a NIT another
+ * supplier took during the load (the one «Revisar» showed is already known),
+ * and a tax only its approver may change.
+ */
+const LOADED_NOTICES = [{ code: 'tax_id_other_supplier', stage: 'apply' }, { code: TAX_NOT_APPROVED.code }] as const;
+
+const isLoadedNotice = (issue: Record<string, unknown>): boolean =>
+  LOADED_NOTICES.some((notice) => Object.entries(notice).every(([key, value]) => issue[key] === value));
 
 /**
  * State of an imported row from the `revert_status` of its items: every item
@@ -108,7 +119,8 @@ export function importItemRows(
  *   `now < undo_until`: at `undo_until` D15 clears those rows, so it answers
  *   409 `IMPORT_UNDO_WINDOW_CLOSED`.
  * - «Filas con error» (`export/errors`): one line per row error of the
- *   staging and per product saved without its stock, with the readable place
+ *   staging, per product saved without its stock and per row loaded with a
+ *   notice to check (`LOADED_NOTICES`), with the readable place
  *   (file · locator · row), the row_ref,
  *   the column, the value, its `IMPORT_*` code and the message. Available
  *   for 7 days (`undo_until`; before the load the staging lives with the
@@ -245,13 +257,15 @@ export class ImportReportsService {
             OR: [
               { status: { in: ['error', 'excluded'] } },
               { errors: { array_contains: [{ code: IMPORT_STOCK_NOT_LOADED }] } },
+              // And, once loaded, the ones that kept something to check.
+              ...(run.undo_until ? LOADED_NOTICES.map((notice) => ({ errors: { array_contains: [{ ...notice }] } })) : []),
             ],
             ...(lastId !== null ? { id: { gt: lastId } } : {}),
           },
-          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true },
+          select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, errors: true, excluded: true, action: true, status: true },
           orderBy: { id: 'asc' },
           take: IMPORT_REPORT_PAGE_SIZE,
-        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean }[];
+        })) as { id: bigint; table_id: bigint; row_ref: string; row_number: number; data: unknown; errors: unknown; excluded: boolean; action: string | null; status: string }[];
         for (const staged of page) {
           const table = tableById.get(String(staged.table_id));
           if (!table || !Array.isArray(staged.errors)) continue;
@@ -260,7 +274,8 @@ export class ImportReportsService {
           for (const issue of staged.errors) {
             if (!isRecord(issue)) continue;
             const withoutStock = issue.code === IMPORT_STOCK_NOT_LOADED;
-            if (issue.severity === 'warning' && !withoutStock) continue;
+            const notice = !!run.undo_until && staged.status !== 'error' && !staged.excluded && isLoadedNotice(issue);
+            if (issue.severity === 'warning' && !withoutStock && !notice) continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
             const spec = field ? specsByTable.get(String(staged.table_id))?.get(field) : undefined;
             // «Detalle» explains the module's own code in words; a code without a text leaves it to «Mensaje».
@@ -277,7 +292,11 @@ export class ImportReportsService {
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),
               textCell(typeof issue.suggestion === 'string' ? issue.suggestion : null),
-              textCell(withoutStock ? 'Creado sin inventario' : staged.excluded ? 'Excluida' : 'Con error'),
+              textCell(
+                withoutStock
+                  ? staged.action === 'update' ? 'Ya existía: sin su inventario' : 'Creado sin inventario'
+                  : notice ? 'Cargada con aviso' : staged.excluded ? 'Excluida' : 'Con error',
+              ),
             ]);
           }
         }

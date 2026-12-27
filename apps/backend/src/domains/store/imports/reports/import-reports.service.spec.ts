@@ -27,7 +27,7 @@ function delegate(rows: Row[]) {
       if (key === 'OR') return cond.some((either: Row) => matches(row, either));
       if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
         if ('in' in cond && !cond.in.some((v: unknown) => String(v) === String(row[key]))) return false;
-        if ('array_contains' in cond) return cond.array_contains.every((want: Row) => (row[key] ?? []).some((have: Row) => have.code === want.code));
+        if ('array_contains' in cond) return cond.array_contains.every((want: Row) => (row[key] ?? []).some((have: Row) => Object.entries(want).every(([k, v]) => have[k] === v)));
         if ('gt' in cond && !(BigInt(row[key]) > BigInt(cond.gt))) return false;
         return true;
       }
@@ -368,6 +368,38 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
       'Creado; inventario sin cargar: tiene variantes',
       'Creado sin inventario',
     ]);
+  });
+
+  it('una fila cargada que dejó algo por revisar también va: el NIT que otro tomó y el impuesto sin aprobar (u6-29)', async () => {
+    const loaded = (id: bigint, over: Row): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${id}`, row_number: Number(id), status: 'imported', excluded: false, action: 'update', data: { sku: `S-${id}` }, ...over,
+    });
+    const nit = { field: 'tax_id', code: 'tax_id_other_supplier', message: 'El NIT ya lo tiene «Molinos»', severity: 'warning' };
+    const staging = [
+      loaded(21n, { errors: [{ ...nit, stage: 'apply' }] }),
+      // «Revisar» showed it: the person already knew.
+      loaded(22n, { errors: [nit] }),
+      loaded(23n, { errors: [{ field: 'tax_category_names', code: 'tax_not_approved', message: 'El impuesto no cambió: lo aprueba el dueño o el contador', severity: 'warning' }] }),
+      loaded(24n, { errors: [{ field: 'stock_quantity', code: 'stock_not_loaded', reason: 'stock_busy', message: 'Se guardó el producto, pero no su inventario', severity: 'warning', stage: 'apply' }] }),
+      loaded(25n, { action: 'create', errors: [{ field: 'stock_quantity', code: 'stock_not_loaded', reason: 'stock_no_time', message: 'Se guardó el producto, pero no su inventario', severity: 'warning', stage: 'apply' }] }),
+    ];
+    const { service } = setup({ staging });
+    const { buffer } = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    const text = rowsOf(await sheetsOf(buffer), 'Filas con error').slice(1).map((row) => row.map((v) => String(v ?? '')).join(' | '));
+    expect(text).toHaveLength(4);
+    expect(text[0]).toContain('Molinos');
+    expect(text[0]).toMatch(/Cargada con aviso$/);
+    expect(text[1]).toContain('El impuesto no cambió: lo aprueba el dueño o el contador');
+    expect(text[1]).toMatch(/Cargada con aviso$/);
+    expect(text[2]).toMatch(/Ya existía: sin su inventario$/);
+    expect(text[3]).toMatch(/Creado sin inventario$/);
+    for (const line of text) expect(line).not.toMatch(/stock_busy|stock_no_time|tax_not_approved|tax_id_other_supplier/);
+
+    // Before loading there is nothing loaded with a notice.
+    const draft = setup({ staging, run: { status: 'ready', undo_until: null, completed_at: null, expires_at: new Date(NOW.getTime() + 86_400_000) } });
+    const before = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => draft.service.errors(PUBLIC_ID, NOW));
+    const shown = rowsOf(await sheetsOf(before.buffer), 'Filas con error').slice(1).map((row) => row.join(' '));
+    expect(shown.join()).not.toContain('Cargada con aviso');
   });
 
   it('«Detalle» y «Columna» nunca muestran un código ni una clave interna (u5-04a)', async () => {
