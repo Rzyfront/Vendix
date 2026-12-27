@@ -124,7 +124,7 @@ export class HeroBannerComponent implements OnInit {
     }
   }
 
-  get banner_config(): HeroBannerConfig {
+  get banner_config(): HeroBannerConfig & { background_color: string } {
     const tenantConfig = this.domain_service.getCurrentTenantConfig();
     const current_slide = this.currentSlide();
     const bannerVal = this.banner();
