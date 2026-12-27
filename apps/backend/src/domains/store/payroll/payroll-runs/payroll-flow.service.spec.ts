@@ -816,6 +816,44 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         ]);
       });
 
+      it('el detalle lo sigue diciendo hasta que quede registrada', async () => {
+        const pending = async (overrides: any, plan = fullPlan()) => {
+          const { service } = createService(accepted(overrides), null, plan, { id: 1 });
+          const run = accepted(overrides);
+          return ((await service.withTransmission(run)) as any).withholdings_pending;
+        };
+        await expect(pending({})).resolves.toBe(true);
+        await expect(pending({ status: 'paid' })).resolves.toBe(true);
+        await expect(
+          pending({ applied_rules: { withholdings_booked: true } }),
+        ).resolves.toBe(false);
+        // Before the cutoff it may be recorded without the marker.
+        await expect(
+          pending({ sent_at: new Date('2025-12-01T00:00:00Z') }),
+        ).resolves.toBe(false);
+        // Not sent yet: DIAN acceptance records it, unless the store does not transmit.
+        const unsent = { status: 'approved', dian_status: null, sent_at: null };
+        await expect(pending(unsent)).resolves.toBe(false);
+        await expect(pending(unsent, blockedPlan())).resolves.toBe(true);
+        await expect(
+          pending({ ...unsent, status: 'calculated' }, blockedPlan()),
+        ).resolves.toBe(false);
+      });
+
+      it('enviar responde si quedó pendiente, sin leer la marca vieja', async () => {
+        for (const missing of [false, true]) {
+          const { service, prisma } = createService(
+            withRetention({ status: 'approved' }),
+            null,
+            fullPlan(),
+            { id: 1 },
+          );
+          if (missing) prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+          const sent: any = await RequestContextService.run(ctx, () => service.send(50));
+          expect(sent.withholdings_pending).toBe(missing);
+        }
+      });
+
       it('«Enviar a la DIAN» avisa; en una nómina ya pagada no promete otro intento', async () => {
         for (const [status, text] of [
           ['approved', 'Se vuelve a intentar al marcar la nómina como pagada'],

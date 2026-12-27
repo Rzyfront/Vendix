@@ -498,7 +498,11 @@ export class PayrollFlowService {
   >(
     run: T,
   ): Promise<
-    T & { can_transmit: boolean; withholdings_regularization_required?: boolean }
+    T & {
+      can_transmit: boolean;
+      withholdings_regularization_required?: boolean;
+      withholdings_pending?: boolean;
+    }
   > {
     const can_transmit = await this.canTransmitPayroll(run);
     // QUI-1125: only runs with their items (detail) can be judged.
@@ -507,7 +511,7 @@ export class PayrollFlowService {
     return {
       ...run,
       can_transmit,
-      ...(await this.describeWithholdingsRegularization(run as any)),
+      ...(await this.describeWithholdings(run as any, can_transmit)),
     };
   }
 
@@ -578,13 +582,56 @@ export class PayrollFlowService {
       : 'not_needed';
   }
 
-  /** Run-detail flags of {@link getWithholdingsRegularizationState}. */
-  private async describeWithholdingsRegularization(run: any) {
+  /**
+   * Run-detail flags: {@link getWithholdingsRegularizationState} and, when the
+   * run is not one of those, {@link hasPendingWithholdings}.
+   */
+  private async describeWithholdings(run: any, can_transmit: boolean) {
     const state = await this.getWithholdingsRegularizationState(run);
     return {
+      withholdings_pending:
+        state === 'not_needed' &&
+        (await this.hasPendingWithholdings(run, can_transmit)),
       withholdings_regularization_required: state === 'required',
       withholdings_cutoff_unverifiable: state === 'cutoff_unverifiable',
     };
+  }
+
+  /**
+   * QUI-1417: the run's withholding should already be recorded and it is not,
+   * so the detail keeps saying it. Same rule as the retry on payment. A run
+   * DIAN accepted before the cutoff (or with an unreadable one) proves nothing
+   * without the marker, so it is not reported.
+   */
+  private async hasPendingWithholdings(
+    run: any,
+    can_transmit: boolean,
+  ): Promise<boolean> {
+    if (
+      !PAYROLL_REGULARIZABLE_STATUSES.includes(run.status) ||
+      !this.lacksBookedWithholdings(run)
+    ) {
+      return false;
+    }
+    return run.dian_status === 'accepted'
+      ? this.wasSentAfterWithholdingsCutoff(run)
+      : !can_transmit;
+  }
+
+  /** The run withheld from someone and carries no «already recorded» marker. */
+  private lacksBookedWithholdings(run: any): boolean {
+    return (
+      !run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY] &&
+      (run.payroll_items || []).some(
+        (item: any) => Number(item?.deductions?.retention || 0) > 0,
+      )
+    );
+  }
+
+  /** From the cutoff on, every booking made on DIAN acceptance stamps the marker. */
+  private async wasSentAfterWithholdingsCutoff(run: any): Promise<boolean> {
+    const cutoff = await this.getWithholdingsTrackingFrom();
+    return !!cutoff && !!run.sent_at && new Date(run.sent_at) >= cutoff;
   }
 
   /** Refuses a run whose regularization state forbids paying/regularizing. */
@@ -750,14 +797,8 @@ export class PayrollFlowService {
     can_transmit: boolean,
   ): Promise<string | null> {
     if (run.dian_status === 'accepted') {
-      const has_retention = (run.payroll_items || []).some(
-        (item: any) => Number(item?.deductions?.retention || 0) > 0,
-      );
-      if (!has_retention || run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) {
-        return null;
-      }
-      const cutoff = await this.getWithholdingsTrackingFrom();
-      if (!cutoff || !run.sent_at || new Date(run.sent_at) < cutoff) {
+      if (!this.lacksBookedWithholdings(run)) return null;
+      if (!(await this.wasSentAfterWithholdingsCutoff(run))) {
         return WITHHOLDINGS_UNVERIFIED_ON_PAY_ES;
       }
     } else if (can_transmit) {
@@ -1049,6 +1090,7 @@ export class PayrollFlowService {
     return {
       ...booked,
       can_transmit,
+      ...(await this.describeWithholdings(booked, can_transmit)),
       ...(withholdings_problem && {
         accounting_warnings: [withholdingsPendingWarning(withholdings_problem)],
       }),
@@ -1137,6 +1179,10 @@ export class PayrollFlowService {
 
     return {
       ...(await this.withTransmission(updated)),
+      // `updated` was read before the booking: its marker is not there yet.
+      ...(provider_response.success && {
+        withholdings_pending: accounting_warnings.length > 0,
+      }),
       ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
@@ -1216,6 +1262,7 @@ export class PayrollFlowService {
     return {
       ...updated,
       can_transmit,
+      ...(await this.describeWithholdings(updated, can_transmit)),
       ...(withholdings_warning && {
         accounting_warnings: [withholdings_warning],
       }),

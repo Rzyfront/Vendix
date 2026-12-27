@@ -7,7 +7,7 @@ import {
 } from '../interfaces/tool.interface';
 import { toolErrorMessage } from '../tool-error-guide';
 import { pageInfo, pageParameters, pageRows } from '../tool-page';
-import { readBack } from './read-back';
+import { cautionSummary, readBack, warningsLine } from './read-back';
 import {
   ADVANCE_STATUS_LABELS,
   NOVELTY_STATUS_LABELS,
@@ -408,6 +408,17 @@ function projectFiscalProfile(profile: Record<string, any>) {
   };
 }
 
+/** QUI-1417: what the operation left undone (the withholding), for the person. */
+function accountingWarnings(source: { accounting_warnings?: string[] }) {
+  const warnings = source.accounting_warnings ?? [];
+  return warnings.length > 0
+    ? {
+        accounting_warnings: warnings,
+        ...cautionSummary(warningsLine(warnings)),
+      }
+    : {};
+}
+
 export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
   const {
     payrollRunsService,
@@ -678,6 +689,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ...dian,
               status_code: (raw_response as any)?.status_code,
             },
+            ...accountingWarnings(status),
             ...(args.detail === true &&
               raw_response !== undefined && {
                 respuesta_completa: JSON.stringify(raw_response).slice(0, 4000),
@@ -931,6 +943,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
+            ...accountingWarnings(updated),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1031,6 +1044,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
+            ...accountingWarnings(updated),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1156,6 +1170,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: boolean;
               message?: string;
             };
+            accounting_warnings?: string[];
           };
           return JSON.stringify({
             id: result.payroll_run.id,
@@ -1169,6 +1184,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               all_success: result.dian_summary.all_success,
               message: result.dian_summary.message ?? null,
             },
+            ...accountingWarnings(result),
             ...(await readSavedRun(runId)),
             next_step:
               'Verifica el estado con get_payroll_dian_status.',

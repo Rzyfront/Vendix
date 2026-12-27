@@ -464,6 +464,22 @@ export const PAYROLL_PLAN_NOTICE =
             </div>
           }
 
+          <!-- 7a''. RETENCION PENDIENTE (QUI-1417): sigue aquí hasta que quede registrada -->
+          @if (withholdingsPending()) {
+            <div class="mt-4 p-3 bg-warning-light rounded-xl border border-warning" data-testid="withholdings-pending">
+              <p class="text-sm font-semibold text-text-primary">La retención de esta nómina no llegó a la declaración de retenciones</p>
+              <p class="text-xs text-text-secondary mt-1">
+                @if (payrollRun()!.status === 'paid') {
+                  La nómina ya está pagada y no se vuelve a intentar: tu contador debe sumarla al presentar la declaración.
+                } @else {
+                  Antes de marcarla como pagada, revisa que haya un solo concepto activo «Salarios y pagos laborales»,
+                  tipo «Retefuente» y aplica a «Otros», en Contabilidad → Retenciones y declaraciones → Tipos de retención.
+                  Se vuelve a intentar al marcarla como pagada.
+                }
+              </p>
+            </div>
+          }
+
           <!-- 7b. REVERTIR APROBACION (FQ3 r2 · P2-2): aprobada por error, sin pagar ni transmitir -->
           @if (canRevertApproval) {
             <div class="mt-4 pt-4 border-t border-[var(--color-border)]" data-testid="revert-approval">
@@ -924,9 +940,14 @@ private fastTrackCancel$ = new Subject<void>(); // LEGÍTIMO — cancellation to
     return !!this.payrollRun()?.withholdings_cutoff_unverifiable;
   }
 
+  /** QUI-1417: backend rule, sent with the run detail. */
+  readonly withholdingsPending = computed(
+    () => this.payrollRun()?.withholdings_pending === true,
+  );
+
+  /** «Pagada», «Cancelada» and «Rechazada» have no next step to offer. */
   get canProcess(): boolean {
-    const run = this.payrollRun();
-    return !!run && !['paid', 'cancelled'].includes(run.status);
+    return this.nextStepLabel !== '';
   }
 
   get nextStepLabel(): string {

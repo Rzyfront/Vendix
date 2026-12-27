@@ -325,6 +325,43 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       });
     }
 
+    for (const [status, says, omits] of [
+      ['approved', 'Se vuelve a intentar al marcarla como pagada', 'tu contador'],
+      ['paid', 'tu contador debe sumarla', 'Se vuelve a intentar al marcarla'],
+    ] as const) {
+      it(`retención pendiente en «${status}»: el detalle lo dice y se quita al registrarse`, async () => {
+        await setup(status, false, false);
+        const show = async (withholdings_pending: boolean) => {
+          fixture.componentRef.setInput('payrollRun', {
+            ...run(status),
+            can_transmit: false,
+            withholdings_pending,
+          });
+          fixture.detectChanges();
+          await fixture.whenStable();
+          fixture.detectChanges();
+        };
+        const notice = () =>
+          (fixture.nativeElement as HTMLElement)
+            .querySelector('[data-testid="withholdings-pending"]')
+            ?.textContent?.replace(/\s+/g, ' ');
+        await show(true);
+        expect(notice()).toContain(says);
+        expect(notice()).not.toContain(omits);
+        await show(false);
+        expect(notice()).toBeUndefined();
+      });
+    }
+
+    it('una nómina «Rechazada» no muestra un botón vacío', async () => {
+      await setup('rejected', false, false);
+      expect(fixture.componentInstance.canProcess).toBeFalse();
+      const empty = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('[slot="footer"] app-button'),
+      ).filter((button) => !button.textContent?.trim());
+      expect(empty).toEqual([]);
+    });
+
     it('una nómina ya aceptada por la DIAN lo dice al recargar y no ofrece enviarla otra vez', async () => {
       await setup('paid', true, true);
       expect(text()).toContain('Enviar a la DIAN');

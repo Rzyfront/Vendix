@@ -85,6 +85,11 @@ export interface PayrollRun {
    * run cannot be paid nor regularized until support fixes it.
    */
   withholdings_cutoff_unverifiable?: boolean;
+  /**
+   * QUI-1417: the withholding should already be in the declaration and it is
+   * not. Paying the run retries it; once paid nothing does. Absent on list rows.
+   */
+  withholdings_pending?: boolean;
   /** Accounting side effects that did not complete (e.g. labor withholding). */
   accounting_warnings?: string[];
   items?: PayrollItem[];

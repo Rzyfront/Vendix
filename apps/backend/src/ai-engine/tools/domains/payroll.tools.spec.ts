@@ -944,6 +944,45 @@ describe('payroll.tools · contrato canónico T4', () => {
     });
   });
 
+  describe('QUI-1417: el aviso de la retención que no se registró', () => {
+    const accounting_warnings = ['Falta el concepto «Salarios y pagos laborales».'];
+    const cases: Array<[string, string, string, (run: any) => any]> = [
+      ['approve_payroll', 'approve', 'calculated', (r) => r],
+      ['pay_payroll', 'pay', 'approved', (r) => r],
+      [
+        'send_payroll_dian',
+        'sendToDian',
+        'approved',
+        (r) => ({
+          payroll_run: r,
+          dian_summary: { total_items: 1, sent: 1, failed: 0, all_success: true },
+        }),
+      ],
+      [
+        'get_payroll_dian_status',
+        'getDianStatus',
+        'sent',
+        () => ({ payroll_run_id: 12, dian_status: { status: 'accepted' } }),
+      ],
+    ];
+
+    it.each(cases)('%s lo entrega, y sin aviso no agrega nada', async (name, method, status, answer) => {
+      const saved = { ...calculatedRun, status };
+      for (const warned of [true, false]) {
+        const { deps, tools } = buildTools();
+        deps.payrollRunsService.findOne.mockResolvedValue(saved);
+        deps.payrollFlowService[method].mockResolvedValue({
+          ...answer(saved),
+          ...(warned && { accounting_warnings }),
+        });
+        const out = await run(tools, name, { payroll_run_id: 12 });
+        expect(out.error).toBeUndefined();
+        expect(out.accounting_warnings).toEqual(warned ? accounting_warnings : undefined);
+        expect(out.summary).toBe(warned ? accounting_warnings[0] : undefined);
+      }
+    });
+  });
+
   // ─── F-55: send_payroll_dian ───────────────────────────────────────────
   describe('send_payroll_dian (F-55)', () => {
     it('(e) preview warning con frase irreversible + cadena F-56+F-51', async () => {
