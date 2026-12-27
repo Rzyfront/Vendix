@@ -1,6 +1,7 @@
 import type {
   ImportRunStatus,
   ImportRunView,
+  ImportTargetKey,
   NeedsInputReason,
 } from '../../../../../../shared/constants/imports-contract';
 import { IMPORT_ACTION_LABELS, IMPORT_SCREEN_PRIMARY } from '../constants/copy/common';
@@ -85,6 +86,17 @@ const DISCARDABLE_REASONS: readonly NeedsInputReason[] = [
   'ai_unavailable',
   'subscription_state',
 ];
+
+/** `items` in the order their modules load (`load_modules`); without it, as they come. */
+export function importInLoadOrder<T>(
+  view: Pick<ImportRunView, 'load_modules'>,
+  items: readonly T[],
+  targetOf: (item: T) => ImportTargetKey,
+): T[] {
+  const order = new Map((view.load_modules ?? []).map(({ target }, index) => [target, index]));
+  const rank = (item: T): number => order.get(targetOf(item)) ?? order.size;
+  return [...items].sort((a, b) => rank(a) - rank(b));
+}
 
 type LoadPosition = Pick<ImportRunView, 'completed_at'> & Partial<Pick<ImportRunView, 'counters' | 'approval'>>;
 

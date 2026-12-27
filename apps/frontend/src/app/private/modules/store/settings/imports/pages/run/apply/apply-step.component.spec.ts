@@ -677,7 +677,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('barra, tiempo, módulos y contadores del servidor; se puede salir', async () => {
       await open(loading());
-      await emit({});
+      await emit({ load_modules: [{ target: 'products', state: 'loading', written: 1, errors: 0 }, { target: 'customers', state: 'waiting', written: 0, errors: 0 }] });
       expect(h1()).toBe('Cargando tus datos');
       expect(el().querySelector('[role="progressbar"]')!.getAttribute('aria-valuenow')).toBe('47');
       expect(part('time')).toBe('Faltan 3–5 min');
@@ -687,38 +687,72 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       expect(part('counters')).toContain('2 con error');
       expect(text()).toContain('Puedes salir: te avisamos en la campana al terminar.');
 
-      await emit({ percent: 80, target: 'customers' });
+      await emit({
+        percent: 80,
+        target: 'customers',
+        load_modules: [{ target: 'products', state: 'done', written: 1, errors: 0 }, { target: 'customers', state: 'loading', written: 0, errors: 0 }],
+      });
       expect(state('Productos')).toBe('done');
       expect(state('Clientes')).toBe('current');
     });
 
-    it('cada módulo dice cuánto lleva, y al terminar uno se anuncia una sola vez (u5-04)', async () => {
+    describe('cada módulo dice lo que el servidor cuenta de él (u5-04)', () => {
+      const counts = (create: number, update = 0) => ({ total: create + update, create, update, skip: 0, error: 0, warning: 0, excluded: 0 });
+      // En el archivo, Clientes va primero; Productos se carga antes.
       const tables = [
-        importTableFixture({ target: 'products', counts: { total: 409, create: 377, update: 32, skip: 0, error: 0, warning: 0, excluded: 0 } }),
-        importTableFixture({ table_id: '11', target: 'customers', counts: { total: 230, create: 230, update: 0, skip: 0, error: 0, warning: 0, excluded: 0 } }),
+        importTableFixture({ table_id: '11', target: 'customers', counts: counts(230) }),
+        importTableFixture({ target: 'products', counts: counts(377, 32) }),
       ];
-      const counters = (created: number, errors: number) =>
-        ({ created, updated: 0, skipped: 0, errors, reverted: 0, blocked: 0, ai_tokens: 0 }) as ImportRunView['counters'];
-      const lines = (): string[] => Array.from(el().querySelectorAll('[data-testid="table-rows"]')).map(clean);
+      type Module = NonNullable<ImportRunView['load_modules']>[number];
+      const modules = (products: Partial<Module>, customers: Partial<Module> = {}): Module[] => [
+        { target: 'products', state: 'loading', written: 0, errors: 0, ...products },
+        { target: 'customers', state: 'waiting', written: 0, errors: 0, ...customers },
+      ];
+      const lines = (): string[] =>
+        Array.from(el().querySelectorAll('[data-state]')).map((li) => Array.from(li.querySelectorAll(':scope > span')).map(clean).join(' '));
       const said = (): string => clean(el().querySelector('p.sr-only[aria-live]'));
-      await open(loading({ tables }));
-      expect(lines()).toEqual(['en espera', 'en espera']);
-      await emit({ counters: counters(220, 2) });
-      expect(lines()).toEqual(['220 de 409 · 2 con error', 'en espera']);
-      expect(said()).toBe('Cargando Productos');
-      await emit({ counters: counters(407, 2) });
-      await emit({ counters: counters(507, 2), target: 'customers' });
-      expect(lines()).toEqual(['407 de 409 · 2 con error', '100 de 230']);
-      expect(said()).toBe('Productos: cargado. Cargando Clientes');
-      fixture.destroy();
-      // Another tab, half way: what it did not see it does not guess.
-      sessionStorage.clear();
-      store.reset();
-      await open(loading({ tables, counters: counters(300, 0) }));
-      await emit({ counters: counters(407, 0) });
-      expect(lines()).toEqual(['en espera']);
-      await emit({ counters: counters(427, 0), target: 'customers' });
-      expect(lines()).toEqual(['20 de 230']);
+
+      it('en orden de carga, y al terminar uno se anuncia una sola vez', async () => {
+        await open(loading({ tables, load_modules: modules({ state: 'waiting' }) }));
+        expect(lines()).toEqual(['Productos en espera', 'Clientes en espera']);
+        await emit({ load_modules: modules({ written: 220, errors: 2 }) });
+        expect(lines()).toEqual(['Productos, cargando 220 de 409 · 2 con error', 'Clientes en espera']);
+        expect(said()).toBe('Cargando Productos');
+        await emit({ target: 'customers', load_modules: modules({ state: 'done', written: 407, errors: 2 }, { state: 'loading', written: 100 }) });
+        expect(lines()).toEqual(['Productos, cargado 407 de 409 · 2 con error', 'Clientes, cargando 100 de 230']);
+        expect(said()).toBe('Productos: cargado. Cargando Clientes');
+      });
+
+      it('salir con Productos en 100 y volver con Clientes en curso: 409 y 50, no lo que esta pestaña dejó de ver', async () => {
+        await open(loading({ tables, load_modules: modules({ state: 'waiting' }) }));
+        await emit({ load_modules: modules({ written: 100 }) });
+        fixture.destroy();
+        const later = modules({ state: 'done', written: 409 }, { state: 'loading', written: 50 });
+        const expected = ['Productos, cargado 409 de 409', 'Clientes, cargando 50 de 230'];
+        await open(loading({ tables, load_modules: later }));
+        expect(lines()).toEqual(expected);
+        await emit({ target: 'customers', load_modules: later });
+        expect(lines()).toEqual(expected);
+      });
+
+      it('en otra pestaña, con Productos ya terminado: nunca «en espera», también sin conexión en vivo', async () => {
+        await open(loading({ tables, load_modules: modules({ state: 'done', written: 409 }, { state: 'loading', written: 50 }) }));
+        expect(lines()).toEqual(['Productos, cargado 409 de 409', 'Clientes, cargando 50 de 230']);
+        // El sondeo de respaldo relee la importación.
+        const reading = store.refresh();
+        http.expectOne(RUN).flush(ok(loading({ tables, load_modules: modules({ state: 'done', written: 409 }, { state: 'loading', written: 150, errors: 1 }) })));
+        await reading;
+        fixture.detectChanges();
+        expect(lines()).toEqual(['Productos, cargado 409 de 409', 'Clientes, cargando 150 de 230 · 1 con error']);
+      });
+
+      it('sin el dato del servidor no inventa cifras ni dice «en espera»', async () => {
+        await open(loading({ tables }));
+        await emit({});
+        expect(lines()).toEqual(['Clientes', 'Productos, cargando']);
+        await emit({ load_modules: [{ target: 'products', state: 'loading' }, { target: 'customers', state: 'waiting', written: 0, errors: 0 }] });
+        expect(lines()).toEqual(['Productos, cargando', 'Clientes en espera']);
+      });
     });
 
     it('esperando aprobación: cuántas van, «Revisar aprobaciones» vuelve a consultar y la carga sigue sola (u5-04)', async () => {
@@ -744,7 +778,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       http.expectOne(RUN).flush(ok(waiting(10)));
       await settle(2);
       fixture.detectChanges();
-      expect(toast.info).toHaveBeenCalledOnceWith('Todavía no hay cambios en las aprobaciones');
+      expect(toast.info).toHaveBeenCalledOnceWith('Aún no vemos cambios en las aprobaciones; pueden tardar unos minutos en verse aquí');
       button('Revisar aprobaciones')!.click();
       http.expectOne(RUN).flush(ok(loading()));
       await settle(2);
@@ -1253,7 +1287,7 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
     it('el avance del deshacer no hereda el de la carga', () => {
       const load = { public_id: 'imp_test_1', revision: 5, status: 'applying' as const };
-      rememberApplyProgress(load, { percent: 100, current: 'products', done: [], figures: {}, seen: null });
+      rememberApplyProgress(load, { percent: 100, current: 'products' });
       expect(recallApplyProgress({ ...load, status: 'reverting' }).percent).toBe(0);
     });
   });

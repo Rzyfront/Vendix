@@ -32,6 +32,7 @@ import { IMPORT_REVIEW_COPY, importChoicesOn } from '../../constants/copy/review
 import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
 import { importBlockedTables, importReplacedRows, importReviewSummary, importTableStaysOut } from '../../pages/run/review/review-model';
 import { ImportApplyApi } from '../../services/apply.api';
+import { importInLoadOrder } from '../../state/import-run-screen';
 import type { ImportReviewTable, ImportReviewView } from '../../services/review.api';
 import { importOriginalNotices } from '../import-original-file/import-original-notices';
 
@@ -296,7 +297,7 @@ export class ImportConfirmModalComponent {
     return tables.filter((table) => !!table.target && !importTableStaysOut(table) && !blocked.has(table.table_id));
   });
 
-  /** One line per module that writes something. */
+  /** One line per module that writes something, in load order (§14.4). */
   private modules(): ConfirmLine[] {
     const byTarget = new Map<ImportTargetKey, { create: number; update: number; replace: number }>();
     for (const table of this.loading()) {
@@ -308,7 +309,7 @@ export class ImportConfirmModalComponent {
       sum.replace += replaced;
       byTarget.set(table.target, sum);
     }
-    return [...byTarget]
+    return importInLoadOrder(this.view(), [...byTarget], ([target]) => target)
       .filter(([, sum]) => sum.create + sum.update + sum.replace > 0)
       .map(([target, sum]) => ({
         key: target,

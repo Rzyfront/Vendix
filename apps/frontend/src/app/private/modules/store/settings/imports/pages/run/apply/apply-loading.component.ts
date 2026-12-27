@@ -15,7 +15,7 @@ import { ButtonComponent } from '../../../../../../../../shared/components/butto
 import { ConfirmationModalComponent } from '../../../../../../../../shared/components/confirmation-modal/confirmation-modal.component';
 import { IconComponent } from '../../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
-import type { ImportTargetKey } from '../../../../../../../../shared/constants/imports-contract';
+import type { ImportLoadModule, ImportTargetKey } from '../../../../../../../../shared/constants/imports-contract';
 import { importOriginalNotices } from '../../../components/import-original-file/import-original-notices';
 import { ImportProgressBarComponent } from '../../../components/import-progress-bar/import-progress-bar.component';
 import { IMPORT_ANALYZE_COPY } from '../../../constants/copy/analyze';
@@ -23,7 +23,7 @@ import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
 import { IMPORT_SCREEN_PRIMARY, IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
 import { IMPORT_REVERT_COPY } from '../../../constants/copy/revert';
 import { ImportRunApi } from '../../../services/import-run.api';
-import { importLoadWrote, isForeignImport } from '../../../state/import-run-screen';
+import { importInLoadOrder, importLoadWrote, isForeignImport } from '../../../state/import-run-screen';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importTableStaysOut } from '../review/review-model';
 import {
@@ -34,6 +34,12 @@ import {
 } from './apply-progress';
 
 type TableState = 'done' | 'current' | 'waiting';
+
+const MODULE_STATES: Readonly<Record<ImportLoadModule['state'], TableState>> = {
+  done: 'done',
+  loading: 'current',
+  waiting: 'waiting',
+};
 
 const STATE_ICONS: Readonly<Record<TableState, { name: string; css: string }>> = {
   done: { name: 'check-circle', css: 'text-success' },
@@ -263,35 +269,41 @@ export class ApplyLoadingComponent {
     return range ? `${percent}, ${this.time.timeLeftSpoken(range)}` : percent;
   });
 
-  /** One line per module: the stream says which one is being written, not which sheet. */
+  /** What the server says of each module; the stream keeps it up to date in the view. */
+  private readonly modules = computed(() => this.view()?.load_modules ?? []);
+  /** One line per module, in the order they load. */
   readonly tables = computed(() => {
+    const view = this.view();
     // An undo may be only of some modules, and its figures are not the ones of the load.
-    if (this.reverting()) return [];
-    const { current, done, figures } = this.progress();
+    if (!view || this.reverting()) return [];
     const totals = new Map<ImportTargetKey, number>();
-    for (const table of this.view()?.tables ?? []) {
+    for (const table of view.tables) {
       if (!table.target || importTableStaysOut(table)) continue;
       totals.set(table.target, (totals.get(table.target) ?? 0) + table.counts.create + table.counts.update);
     }
-    return [...totals].map(([target, total]) => {
-      const state: TableState = target === current ? 'current' : done.includes(target) ? 'done' : 'waiting';
-      const seen = figures[target];
+    const modules = new Map(this.modules().map((module) => [module.target, module]));
+    const { current } = this.progress();
+    return importInLoadOrder(view, [...totals], ([target]) => target).map(([target, total]) => {
+      const module = modules.get(target);
+      const state: TableState = module ? MODULE_STATES[module.state] : target === current ? 'current' : 'waiting';
+      const { written, errors } = module ?? {};
       const rows =
-        state === 'waiting'
-          ? this.copy.tableWaiting
-          : seen && total > 0
-            ? this.copy.tableRows(Math.min(seen.written, total), total, seen.errors)
-            : '';
+        written === undefined || errors === undefined
+          ? ''
+          : state === 'waiting' && written + errors === 0
+            ? this.copy.tableWaiting
+            : total > 0
+              ? this.copy.tableRows(Math.min(written, total), total, errors)
+              : '';
       return { target, state, rows, label: IMPORT_TARGET_LABELS[target], icon: STATE_ICONS[state] };
     });
   });
   /** Changes only with the module: never read out per percentage (P7). */
   readonly announcement = computed(() => {
-    const { current, done } = this.progress();
-    const finished = done.at(-1);
-    return current
-      ? this.copy.tableAnnouncement(finished ? IMPORT_TARGET_LABELS[finished] : '', IMPORT_TARGET_LABELS[current])
-      : '';
+    const tables = this.tables();
+    const current = tables.find((table) => table.state === 'current');
+    const finished = tables.filter((table) => table.state === 'done').at(-1);
+    return current ? this.copy.tableAnnouncement(finished?.label ?? '', current.label) : '';
   });
 
   readonly counters = computed(() => {
@@ -343,13 +355,16 @@ export class ApplyLoadingComponent {
   /** «Revisar aprobaciones»: reads how they are now; with none left the load goes on by itself (§5.3.2). */
   async checkApprovals(): Promise<void> {
     if (this.checking()) return;
-    const before = this.view()?.approval?.approved;
+    const seen = (): string => {
+      const { approved, required } = this.view()?.approval ?? {};
+      return `${approved}/${required}`;
+    };
+    const before = seen();
     this.checking.set(true);
     const read = await this.store.refresh();
     this.checking.set(false);
     // The server looks at them every few minutes: without this the button seems to do nothing.
-    const view = this.view();
-    if (read && view?.status === 'needs_input' && view.approval?.approved === before) this.toast.info(this.copy.approvalUnchanged);
+    if (read && this.view()?.status === 'needs_input' && seen() === before) this.toast.info(this.copy.approvalUnchanged);
   }
 
   stop(): void {

@@ -122,6 +122,20 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     expect(button('Cargar 8 registros')).toBeDefined();
   });
 
+  it('los módulos salen en el orden en que se cargan, no en el del archivo (u5-04)', () => {
+    const tables = [
+      importTableFixture({ table_id: '3', target: 'customers', counts: importCountsFixture({ total: 1, create: 1 }) }),
+      importTableFixture({ table_id: '1', counts: importCountsFixture({ total: 5, create: 5 }) }),
+    ];
+    const keys = (): (string | null)[] =>
+      Array.from(el().querySelectorAll('[data-line]')).map((node) => node.getAttribute('data-line')).filter((key) => key === 'products' || key === 'customers');
+    render(importReviewFixture({ tables, load_modules: [{ target: 'products', state: 'waiting' }, { target: 'customers', state: 'waiting' }] }));
+    expect(keys()).toEqual(['products', 'customers']);
+    fixture.destroy();
+    render(importReviewFixture({ tables }));
+    expect(keys()).toEqual(['customers', 'products']);
+  });
+
   it('con stock inicial: cambia el inventario, cuántos asientos, total y cuentas, y que todavía no se anulan en bloque', () => {
     render(file412({ stock_entry: stockEntry({ without_cost: 2 }) }));
     expect(line('stock:0')).toBe('Se cargan existencias: cambia tu inventario');

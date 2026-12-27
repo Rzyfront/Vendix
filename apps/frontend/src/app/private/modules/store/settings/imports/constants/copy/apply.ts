@@ -156,7 +156,7 @@ export const IMPORT_APPLY_COPY = {
       n > 0 ? `: ${plural(n, 'fila espera', 'filas esperan')} aprobación` : ''
     }`,
   approved: (done: number, total: number): string => `Aprobadas ${importThousands(done)} de ${importThousands(total)}`,
-  approvalUnchanged: 'Todavía no hay cambios en las aprobaciones',
+  approvalUnchanged: 'Aún no vemos cambios en las aprobaciones; pueden tardar unos minutos en verse aquí',
   approvalNext: 'La carga sigue sola cuando se aprueben; puede tardar unos minutos en verse aquí',
 
   // Listo
