@@ -80,7 +80,8 @@ export interface EmployeeIncomeCertificateData {
 /**
  * QUI-1422 — lo que «Pagar» avisa sobre la retención de una compra. Solo
  * informa: no cambia el valor propuesto ni el pago.
- *  - `none`: nada que avisar. También si quedó tardía y ya se descontó o la
+ *  - `none`: nada que avisar de esta compra (sí las aplazadas de otras, en
+ *    `payment_deductions`). También si quedó tardía y ya se descontó o la
  *    resolvió el contador (`late_withholdings`).
  *  - `late`: quedó tardía y el próximo pago de la compra la descuenta solo;
  *    `amount` es 0 si aún no se puede calcular (falta la UVT del año).

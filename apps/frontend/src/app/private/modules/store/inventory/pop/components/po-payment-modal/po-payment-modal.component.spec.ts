@@ -186,6 +186,30 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
     expect(notice()).toBe('');
   });
 
+  it('QUI-1422: el abono del plan no promete descontar; el pago sí', () => {
+    getPurchaseNotice.and.returnValue(
+      of({ status: 'late', amount: 107, paid_on_document: 0, paid_on_order: 0, purchase_balance: 1000, payment_deductions: [{ amount: 50, own: false }, { amount: 107, own: true }], has_adjustments: false, only_withholding_left: false }),
+    );
+    const notice = () =>
+      fixture.nativeElement.querySelector('[data-testid="purchase-withholding-notice"]')
+        ?.textContent ?? '';
+    setMode('partial');
+    fixture.detectChanges();
+    expect(notice()).toContain('Este abono no la descuenta');
+    expect(notice()).toContain('Este abono no las descuenta');
+    expect(notice()).not.toContain('se descuentan');
+
+    component.setView('pay');
+    fixture.detectChanges();
+    expect(notice()).toContain('se descuentan $157.00 en total y salen $843.00');
+
+    // Con la cuenta castigada y mercancía por llegar no se puede pagar.
+    fixture.componentRef.setInput('order', { ...ORDER, payable_written_off: true });
+    fixture.detectChanges();
+    expect(component.awaitingReception()).toBeTrue();
+    expect(notice()).toBe('');
+  });
+
   function setMode(
     mode: 'immediate' | 'partial' | 'deferred' | 'installments',
   ): void {

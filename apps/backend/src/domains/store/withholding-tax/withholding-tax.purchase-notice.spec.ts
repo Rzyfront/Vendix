@@ -207,6 +207,12 @@ describe('WithholdingTaxService.getPurchaseNotice', () => {
       status: 'late',
       payment_deductions,
     });
+    // Sin retención propia el pago también las descuenta: la pantalla lo avisa.
+    lateList.mockResolvedValue([{ status: 'pending', estimated_amount: 0 }]);
+    await expect(service.getPurchaseNotice(3)).resolves.toMatchObject({
+      status: 'none',
+      payment_deductions,
+    });
     expect(paymentDeductions).toHaveBeenCalledWith({
       organization_id: 1,
       purchase_order_id: 3,

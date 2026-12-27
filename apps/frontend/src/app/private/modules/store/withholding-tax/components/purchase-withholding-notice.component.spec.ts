@@ -123,6 +123,55 @@ describe('Aviso de retención al pagar una compra (QUI-1422)', () => {
     expect(text(await render())).toContain('Entrégale al proveedor el monto del pago menos ese valor');
   });
 
+  it('sin aviso propio: igual dice las aplazadas que el pago descuenta', async () => {
+    const payment_deductions = [{ amount: 50000, own: false }];
+    for (const status of ['none', 'unknown'] as const) {
+      get.and.returnValue(of(notice({ status, amount: 0, payment_deductions })));
+      expect(text(await render(500000))).toContain(
+        'si registras $500000, se descuentan $50000 en total y salen $450000',
+      );
+      // No cabe en el pago: no se descuenta ni se anuncia.
+      expect(text(await render(40000))).not.toContain('aplazadas');
+    }
+    // Lo que queda es la retención de esta compra: el pago también las descuenta.
+    for (const settled of [
+      notice({ status: 'estimated', only_withholding_left: true, payment_deductions }),
+      notice({ payment_deductions }),
+    ]) {
+      get.and.returnValue(of(settled));
+      expect(text(await render(107000))).toContain('se descuentan $50000 en total y salen $57000');
+    }
+  });
+
+  it('abono del plan: no promete descuentos que el abono no hace', async () => {
+    const own = { amount: 107000, own: true };
+    const other = { amount: 50000, own: false };
+    const advance = async (over: Partial<PurchaseWithholdingNotice>) => {
+      get.and.returnValue(of(notice(over)));
+      const fixture = await render();
+      fixture.componentRef.setInput('advance', true);
+      await fixture.whenStable();
+      const message = text(fixture);
+      expect(message).not.toContain('se descuenta sola');
+      expect(message).not.toContain('se descuentan');
+      expect(message).not.toContain('menos ese valor');
+      return message;
+    };
+    const full = 'entrégale al proveedor el mismo valor que registres';
+
+    const late = await advance({ status: 'late', payment_deductions: [own] });
+    expect(late).toContain(`retención pendiente de $107000. Este abono no la descuenta: ${full}`);
+    expect(late).not.toContain('aplazadas');
+    expect(await advance({ status: 'late', amount: 0 })).toContain('falta la UVT del año');
+
+    for (const status of ['late', 'none', 'unknown', 'estimated', 'practiced'] as const) {
+      expect(await advance({ status, payment_deductions: [other] })).toContain(
+        `aplazadas de otras compras. Este abono no las descuenta: ${full}`,
+      );
+    }
+    expect(await advance({ status: 'none' })).toBe('');
+  });
+
   it('estimada: es de toda la compra y dice dónde se practica', async () => {
     get.and.returnValue(of(notice({ status: 'estimated' })));
     const message = text(await render());

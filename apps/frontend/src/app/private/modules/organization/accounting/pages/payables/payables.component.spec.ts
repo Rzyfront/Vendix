@@ -97,6 +97,22 @@ describe('OrgPayablesComponent — aviso de retención al pagar', () => {
     expect(fixture.componentInstance.payment_form.value.amount).toBe(2380000);
   });
 
+  it('sin retención propia, avisa las aplazadas del proveedor', async () => {
+    const fixture = await openPayment('purchase_order');
+    answer('purchase-notice/3', {
+      status: 'none',
+      amount: 0,
+      paid_on_document: 0,
+      paid_on_order: 0,
+      purchase_balance: 2380000,
+      payment_deductions: [{ amount: 50000, own: false }],
+      has_adjustments: false,
+      only_withholding_left: false,
+    });
+    await fixture.whenStable();
+    expect(notice()).toContain('se descuentan $50000 en total y salen $2330000');
+  });
+
   it('la del documento soporte avisa lo ya pagado en la orden', async () => {
     const fixture = await openPayment('support_document');
     answer('support-document-notice/3', {

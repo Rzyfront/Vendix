@@ -173,6 +173,7 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
         <app-purchase-withholding-notice
           [sourceId]="order()?.id ?? null"
           [balance]="remaining()"
+          [advance]="activeView() === 'plan'"
         />
       }
 
@@ -1160,6 +1161,7 @@ export class PoPaymentModalComponent {
     () =>
       this.isOpen() &&
       this.remaining() > 0 &&
+      !this.awaitingReception() &&
       (this.activeView() === 'pay' || this.mode() === 'partial'),
   );
 
