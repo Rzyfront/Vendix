@@ -3282,7 +3282,7 @@ export const ErrorCodes = {
     code: 'REFUND_INTEREST_USE_RETURNS_001',
     httpStatus: 409,
     devMessage:
-      'Esta venta a crédito tiene intereses y aquí no se puede elegir qué hacer con ellos. Regístrala con «Devolver» en el detalle de la orden.',
+      'Esta venta a crédito tiene intereses y así no se puede elegir qué hacer con ellos. En el detalle de la orden usa «Devolver», elige los productos y devuelve todo su dinero, no una parte.',
   },
   RET_DECISION_CHANGED_001: {
     code: 'RET_DECISION_CHANGED_001',

@@ -3237,6 +3237,17 @@ export function createOrdersTools(deps: OrdersToolDeps): RegisteredTool[] {
               return {
                 estado: refund.state,
                 monto: num(refund.amount),
+                // QUI-1398 — lo que aprobó la persona incluye los intereses, que van aparte.
+                ...(num(refund.interest_refund) > 0 && {
+                  intereses_devueltos: num(refund.interest_refund),
+                  total_al_cliente:
+                    Math.round(
+                      (num(refund.amount) -
+                        num(refund.withholding_reversed) +
+                        num(refund.interest_refund)) *
+                        100,
+                    ) / 100,
+                }),
                 metodo: refund.refund_method,
               };
             },

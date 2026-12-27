@@ -408,6 +408,7 @@ src/domains/store/print-formats/providers/__tests__/kitchen-ticket.provider.spec
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts
 src/domains/store/print-formats/providers/pos-sale-ticket-paid-amount.spec.ts
 src/domains/store/print-formats/providers/ticket-credit-section.spec.ts
+src/domains/store/print-formats/providers/ticket-refunds-section.spec.ts
 src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
 src/domains/store/print-formats/services/print-fiscal-gate.service.spec.ts
 src/domains/store/print-formats/services/print-gateway.early-data.spec.ts

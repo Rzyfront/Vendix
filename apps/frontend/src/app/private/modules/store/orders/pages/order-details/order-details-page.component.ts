@@ -1954,6 +1954,14 @@ export class OrderDetailsPageComponent {
     return Math.round(sum * 100) / 100;
   });
 
+  /** QUI-1398 — intereses devueltos: van aparte, porque el total de la venta no los incluye. */
+  readonly interestRefunded = computed(() => {
+    const cents = this.orderRefunds()
+      .filter((r) => r.state === 'completed')
+      .reduce((acc, r) => acc + Math.round((Number(r.interest_refund) || 0) * 100), 0);
+    return cents / 100;
+  });
+
   /** Lo devuelto que ya salió del total guardado (productos devueltos sin entregar). */
   readonly refundedOutOfTotal = computed(() => refundedOutOfTotal(this.orderRefunds()));
 

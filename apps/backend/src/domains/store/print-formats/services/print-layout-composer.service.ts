@@ -86,6 +86,9 @@ interface ComposerRefundsSection {
     tip_refund_formatted?: string;
     order_tip_amount?: number;
     order_tip_amount_formatted?: string;
+    /** QUI-1398 — intereses de la venta a crédito devueltos, fuera de `refunded_amount`. */
+    interest_refund?: number;
+    interest_refund_formatted?: string;
   };
   refunds: Array<{
     id: number;
@@ -2026,6 +2029,15 @@ export class PrintLayoutComposerService {
       }
     }
 
+    const interestRow =
+      Number(totals.interest_refund || 0) > 0
+        ? `
+          <tr data-element-id="rf_interest" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+            <td class="total-label">Intereses devueltos:</td>
+            <td class="total-val">-${esc(money(totals.interest_refund_formatted, totals.interest_refund))}</td>
+          </tr>`
+        : '';
+
     // Con líneas la salida es byte-idéntica a la de siempre (fixtures de paridad).
     const productsTable =
       lines.length > 0
@@ -2058,7 +2070,7 @@ export class PrintLayoutComposerService {
           <tr data-element-id="rf_net" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
             <td class="total-label">Neto:</td>
             <td class="total-val">${esc(netFormatted)}</td>
-          </tr>
+          </tr>${interestRow}
         </table>
       </div>
     `;
