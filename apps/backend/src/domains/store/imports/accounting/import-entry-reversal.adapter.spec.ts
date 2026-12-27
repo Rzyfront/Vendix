@@ -11,6 +11,7 @@ import {
   entryNumberLockKey,
   isEntryReversalRetryable,
   withEntryReversalRetry,
+  REVERSAL_LINES_IN_MEMORY,
 } from './import-entry-reversal.adapter';
 
 /**
@@ -218,6 +219,30 @@ describe('ImportEntryReversalAdapter', () => {
     expect(tx.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
       tx.accounting_entries.update.mock.invocationCallOrder[0],
     );
+  });
+
+  it('an entry of more than 1,000 lines: the database copies them, they are neither read whole nor sent back (u5-37)', async () => {
+    const [line] = baseEntry().accounting_entry_lines;
+    const many = (n: number) => ({ ...baseEntry(), accounting_entry_lines: Array.from({ length: n }, () => line) });
+    const copiesOf = (tx: any) => tx.$executeRaw.mock.calls.map(([q]: any) => q).filter((q: any) => q.sql.includes('INSERT INTO accounting_entry_lines'));
+
+    const big = mockTx({ entry: many(REVERSAL_LINES_IN_MEMORY + 1), lock_rows: 50_000 });
+    expect(await adapter.revert(input, ctxOf(big))).toMatchObject({ status: 'reverted', compensation: { ref_id: 71 } });
+    expect(big.accounting_entries.findFirst.mock.calls[0][0].select.accounting_entry_lines.take).toBe(REVERSAL_LINES_IN_MEMORY + 1);
+    expect(big.accounting_entry_lines.createMany).not.toHaveBeenCalled();
+    const [copy, ...more] = copiesOf(big);
+    expect(more).toEqual([]);
+    expect(copy.values).toEqual(expect.arrayContaining([71, 70, ORG]));
+
+    // At the limit, exactly as «Anular».
+    const small = mockTx({ entry: many(REVERSAL_LINES_IN_MEMORY) });
+    await adapter.revert(input, ctxOf(small));
+    expect(small.accounting_entry_lines.createMany.mock.calls[0][0].data).toHaveLength(REVERSAL_LINES_IN_MEMORY);
+    expect(copiesOf(small)).toEqual([]);
+
+    // A copy that wrote nothing undoes the transaction: no reversal without its lines.
+    const lost = mockTx({ entry: many(REVERSAL_LINES_IN_MEMORY + 1), lock_rows: 1 });
+    await expect(adapter.revert(input, ctxOf(lost))).rejects.toThrow('lines of entry #70 copied');
   });
 
   it('«Anular» commits while the undo waits on the row lock (Read Committed): the read after the lock sees voided, no second reversal', async () => {

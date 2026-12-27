@@ -13,6 +13,7 @@ import { FiscalPeriodsService } from '../../../accounting/fiscal-periods/fiscal-
 import {
   JournalEntriesService,
   OPENING_SOURCE_TYPE,
+  blocksNewOpening,
   findExistingOpenings,
   isEntryNumberConflict,
   openingLockKey,
@@ -114,7 +115,9 @@ import {
  *   before the table through `FiscalPeriodsService.create`; it stays even if
  *   the load fails or is undone (the card says so).
  * - «Reemplazar»: `ImportRevertService.revertItemsInTx` inside the same
- *   transaction, before writing. Blocked = nothing is written.
+ *   transaction, in {@link finishTable}: the reversal takes the numbering lock
+ *   of the entity and Postgres keeps it until the commit, so the 50,000 lines
+ *   of the new entry are written before it (u5-37). Blocked = nothing stays.
  * - The undo reverses the entry with `ImportEntryReversalAdapter`.
  * - Accounts: the balancing one only through `AccountMappingService`; never a
  *   fixed code nor the suspense account.
@@ -265,6 +268,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   private readonly logger = new Logger(OpeningBalancesImportTarget.name);
   /** Moves of the runs a load replaced, told once it commits. */
   private readonly replaced = new Map<string, { move: ImportRunMove; revert_public_id: string }>();
+  /** Replacements whose new entry is written, by run: {@link finishTable} does them. */
+  private readonly replacing = new Map<string, Replacement>();
 
   private readonly reader: AccountingTableReader;
 
@@ -660,7 +665,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     try {
       return await this.write(rows, ctx as ImportApplyPageCtx);
     } catch (error) {
-      this.replaced.delete(ctx.run_public_id);
+      this.forget(ctx.run_public_id);
       if (isEntryNumberConflict(error)) throw numberConflict();
       throw refusal(error) ?? error;
     }
@@ -669,7 +674,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   private async write(rows: ImportStagingRow[], ctx: ImportApplyPageCtx): Promise<ImportApplyRowResult[]> {
     const { tx, snapshot } = ctx;
     // An earlier attempt that rolled back replaced nothing.
-    this.replaced.delete(ctx.run_public_id);
+    this.forget(ctx.run_public_id);
     const person: Person = { user_id: snapshot.user_id, granted: ctx.options.granted ?? [] };
     const tenant = { organization_id: snapshot.organization_id, store_id: snapshot.store_id };
     const decisions = ctx.options.decisions;
@@ -707,8 +712,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       select: { id: true, public_id: true, number: true },
     });
     const own = openings.find((o) => o.kind === 'import');
-    if (own) await this.replace(own, ctx, person, shared, { public_id: run.public_id, number: run.number });
-
+    if (own && !this.mayReplace(person.granted, shared)) throw replaceForbidden();
+    const accepted = decisions.opening_exists ? await this.acceptedOpenings(tx, tenant.store_id, run.id, table_id) : [];
     const parties = await this.reader.partiesOf(tx, tenant, plan.lines);
     const day = formatDay(cutoff.date);
     const [entry] = await this.entries.importEntries(
@@ -733,11 +738,22 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         entry_type: 'adjustment',
         source_type: OPENING_SOURCE_TYPE,
         source_id: run.id,
-        enforce_opening_uniqueness: true,
-        accepted_opening_entry_ids: decisions.opening_exists ? await this.acceptedOpenings(tx, tenant.store_id, run.id, table_id) : [],
+        // The one being replaced is still there: `finishTable` takes it out and
+        // applies the same rule before the commit.
+        ...(own ? {} : { enforce_opening_uniqueness: true, accepted_opening_entry_ids: accepted }),
         provisional_number_prefix: provisionalPrefix(ctx.run_public_id),
       },
     );
+    if (own) {
+      this.replacing.set(ctx.run_public_id, {
+        opening: own,
+        entry_id: entry.entry_id,
+        accepted,
+        person,
+        shared,
+        by: { public_id: run.public_id, number: run.number },
+      });
+    }
     // One item, the entry; the other rows say they are in it.
     return [
       ...written.map((r, index): ImportApplyRowResult => index > 0
@@ -767,10 +783,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   }
 
   /** «Reemplazar»: undoes the opening of the other import in this transaction, or throws. */
-  private async replace(opening: OpeningFound, ctx: ImportApplyPageCtx, person: Person, shared: number | null, by: ImportReplacedBy): Promise<void> {
-    if (!this.mayReplace(person.granted, shared)) {
-      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, 'No tienes permiso para reemplazar los saldos iniciales de otra importación.');
-    }
+  private async replace({ opening, person, shared, by }: Replacement, ctx: ApplyCtx): Promise<void> {
+    if (!this.mayReplace(person.granted, shared)) throw replaceForbidden();
     const [item] = await query<ImportRunItem & { id: unknown; table_id: unknown; applied_at: unknown }>(
       ctx.tx,
       importScopedSql`SELECT i.* FROM "import_run_items" i
@@ -791,16 +805,43 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     if (result.move) this.replaced.set(ctx.run_public_id, { move: result.move, revert_public_id: result.revert_public_id });
   }
 
-  /** The final number, last step before the commit (§6.1). */
+  /** The rule of `enforce_opening_uniqueness`, once the replaced opening is out: only the new one stays. */
+  private async assertOnlyOpening(tx: Db, organization_id: number, accounting_entity_id: number, { entry_id, accepted }: Replacement): Promise<void> {
+    const other = (await findExistingOpenings(tx, { organization_id, accounting_entity_id })).find(
+      (o) => o.entry_id !== entry_id && blocksNewOpening(o) && !(o.kind === 'legacy' && accepted.includes(o.entry_id)),
+    );
+    if (!other) return;
+    throw new ImportTableError(
+      ErrorCodes.IMPORT_TABLE_OPENING_EXISTS.code,
+      `Ya tienes saldos iniciales al ${formatDay(other.entry_date)} (${other.entry_number}).`,
+    );
+  }
+
+  private forget(run_public_id: string): void {
+    this.replaced.delete(run_public_id);
+    this.replacing.delete(run_public_id);
+  }
+
+  /**
+   * Last step before the commit (§6.1): the replaced opening goes out, then
+   * the new entry gets its final number, the one after the reversal. From the
+   * reversal on, the numbering of the entity is taken until the commit.
+   */
   async finishTable(ctx: ApplyCtx): Promise<void> {
     const { organization_id, store_id } = ctx.snapshot;
     const { id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id, tx: ctx.tx });
+    const replacement = this.replacing.get(ctx.run_public_id);
+    this.replacing.delete(ctx.run_public_id);
     try {
+      if (replacement) {
+        await this.replace(replacement, ctx);
+        await this.assertOnlyOpening(ctx.tx, organization_id, id, replacement);
+      }
       await this.entries.renumberProvisionalEntries(ctx.tx, id, provisionalPrefix(ctx.run_public_id));
     } catch (error) {
-      this.replaced.delete(ctx.run_public_id);
+      this.forget(ctx.run_public_id);
       if (isEntryNumberConflict(error)) throw numberConflict();
-      throw error;
+      throw (replacement && refusal(error)) || error;
     }
   }
 
@@ -909,6 +950,21 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     return { item_id: item.id, status: 'blocked', reason, message_key: `imports.revert.blocked.${reason}`, ...(ref ? { ref } : {}) };
   }
 }
+
+/** «Reemplazar» of a table whose new entry is already written, until {@link OpeningBalancesImportTarget.finishTable}. */
+interface Replacement {
+  opening: OpeningFound;
+  /** The new entry. */
+  entry_id: number;
+  /** Openings by hand the person accepted to keep. */
+  accepted: readonly number[];
+  person: Person;
+  shared: number | null;
+  by: ImportReplacedBy;
+}
+
+const replaceForbidden = (): VendixHttpException =>
+  new VendixHttpException(ErrorCodes.AUTH_PERM_001, 'No tienes permiso para reemplazar los saldos iniciales de otra importación.');
 
 /** Why the previous opening stays, in the words of the accountant. */
 const REPLACE_BLOCKS: Readonly<Record<string, string>> = {
