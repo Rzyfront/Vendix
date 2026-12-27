@@ -1,5 +1,7 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import {
+  dateOnlyString,
+  daysBetweenDateStrings,
   localDateString,
   resolveStoreTimezoneOrDefault,
 } from '../../../../common/utils/store-timezone.util';
@@ -12,6 +14,18 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * que una suma o lista de cuotas también debe mirar el estado de su cuenta.
  */
 export const AP_OWED_STATUSES = ['open', 'partial', 'overdue'];
+
+/**
+ * Días de mora hasta `today` (medianoche UTC del día de la tienda). Se calculan
+ * y no se leen de `days_overdue`: ese dato se guarda al vencer la cuenta y no
+ * vuelve a subir.
+ */
+export function apDaysOverdue(dueDate: Date, today: Date): number {
+  return Math.max(
+    daysBetweenDateStrings(dateOnlyString(dueDate), dateOnlyString(today)),
+    0,
+  );
+}
 
 /**
  * De hoy a `days` días, incluidos ambos. Las fechas de vencimiento no tienen

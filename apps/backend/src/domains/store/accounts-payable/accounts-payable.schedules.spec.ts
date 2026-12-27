@@ -171,6 +171,8 @@ describe('AccountsPayableService — cuotas de la OC con abonos (QUI-714)', () =
         },
         accounts_payable: {
           update: jest.fn().mockResolvedValue({ ...ap, status: 'partial' }),
+          // Nada castigado en la compra.
+          aggregate: jest.fn().mockResolvedValue({ _sum: { balance: null } }),
         },
         purchase_order_payments: {
           findFirst: jest.fn().mockResolvedValue(null),

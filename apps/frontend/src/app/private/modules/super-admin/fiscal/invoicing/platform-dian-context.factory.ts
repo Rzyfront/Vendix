@@ -85,6 +85,24 @@ export function createPlatformDianContext(auth: AuthFacade): DianApiContext {
 }
 
 /**
+ * El mismo contexto, sobre la configuración de NÓMINA de la plataforma: rutas
+ * propias, para que nada de lo que se haga aquí toque la que factura.
+ */
+export function providePlatformPayrollDianApi(): Provider[] {
+  return [
+    {
+      provide: DIAN_API_CONTEXT,
+      useFactory: (): DianApiContext => ({
+        ...createPlatformDianContext(inject(AuthFacade)),
+        basePath: () => `${PLATFORM_FISCAL_API_BASE}/payroll`,
+        issuerManaged: true,
+      }),
+    },
+    DianConfigApiService,
+  ];
+}
+
+/**
  * Providers que hacen que los componentes DIAN compartidos hablen con la
  * configuración de la PLATAFORMA.
  *

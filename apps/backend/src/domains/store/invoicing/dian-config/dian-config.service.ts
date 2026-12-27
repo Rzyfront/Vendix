@@ -1184,11 +1184,16 @@ export class DianConfigService {
           )[0]
       : null;
 
-    const checks = [
-      ...report.checks,
-      resolution_check,
-      ...(range_warning ? [range_warning] : []),
-    ];
+    // The DIAN authorizes no numbering for payroll (same rule as the emission
+    // gate, `resolveOwnSoftwareConfig`): asking for one would block it forever.
+    const checks =
+      config.configuration_type === 'payroll'
+        ? report.checks
+        : [
+            ...report.checks,
+            resolution_check,
+            ...(range_warning ? [range_warning] : []),
+          ];
     const unsatisfied = checks.filter((c) => !c.satisfied);
     const missing = unsatisfied.filter(isBlockingCheck).map((c) => c.key);
     const warnings = unsatisfied.filter((c) => !isBlockingCheck(c));

@@ -561,7 +561,7 @@ export class PaymentCenterQueryService {
           where: { id: use.notice_id, store_id: storeId },
           select: {
             id: true, bank: true, amount: true, currency: true, occurred_at: true,
-            payer_name: true, destination_account_last4: true, reference: true,
+            payer_name: true, payer_bank: true, destination_account_last4: true, reference: true,
           },
         })
       : null;
@@ -696,6 +696,7 @@ export class PaymentCenterQueryService {
             currency: notice.currency,
             occurred_at: toIso(notice.occurred_at),
             payer_name: notice.payer_name,
+            payer_bank: notice.payer_bank ?? null,
             destination_account_last4: notice.destination_account_last4,
             reference: notice.reference,
             used_at: toIso(use.used_at),
