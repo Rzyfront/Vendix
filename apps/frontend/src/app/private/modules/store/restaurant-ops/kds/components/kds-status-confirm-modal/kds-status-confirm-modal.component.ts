@@ -206,7 +206,8 @@ export class KdsStatusConfirmModalComponent implements OnInit {
       .getTicketVerification(this.ticket().id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: ({ items }) => {
+        next: (verification) => {
+          const items: VerifiedItem[] = verification.items;
           this.verified.set(new Map(items.map((item) => [item.order_item_id, item])));
           this.recipesState.set('ready');
         },
