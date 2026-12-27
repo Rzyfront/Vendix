@@ -54,6 +54,7 @@ import {
   CrmBoardStage,
   CrmOpportunity,
   CrmOpportunitySource,
+  CrmCustomer,
   CrmPerson,
   CrmSegmentOrigin,
   CRM_DEFAULT_LOST_REASONS,
@@ -835,7 +836,7 @@ export class PipelineComponent {
   private readonly detailId = signal<number | null>(null);
   protected readonly toDelete = signal<CrmOpportunity | null>(null);
   protected readonly taskFormOpen = signal(false);
-  protected readonly taskCustomer = signal<CrmPerson | null>(null);
+  protected readonly taskCustomer = signal<CrmCustomer | null>(null);
   protected readonly taskOpportunityId = signal<number | null>(null);
   /** True while a card is being dragged, so the trailing click opens nothing. */
   protected dragging = false;

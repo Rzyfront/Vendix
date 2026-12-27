@@ -44,6 +44,7 @@ import {
   BulkEditableCustomerChanges,
   MAX_BULK_EDIT_CUSTOMER_IDS,
 } from './bulk-edit-customers.interface';
+import { UNNAMED_CUSTOMER_LABEL } from '../../../../../shared/utils/customer-display-name.util';
 
 /** Envoltorio estándar de `ResponseService` del backend. */
 interface ApiEnvelope<T> {
@@ -247,7 +248,7 @@ export class CustomersBulkEditService {
     const { errorCode, userMessage } = parseApiError(err);
     const items: BulkCustomerPreviewItem[] = batch.map((id) => ({
       id,
-      name: resolveName?.(id) ?? `Cliente #${id}`,
+      name: resolveName?.(id) ?? UNNAMED_CUSTOMER_LABEL,
       document_number: null,
       status: 'error',
       changes: [],
@@ -273,7 +274,7 @@ export class CustomersBulkEditService {
     const { errorCode, userMessage } = parseApiError(err);
     const results: BulkCustomerResultItem[] = batch.map((id) => ({
       id,
-      name: resolveName?.(id) ?? `Cliente #${id}`,
+      name: resolveName?.(id) ?? UNNAMED_CUSTOMER_LABEL,
       status: 'error',
       code: errorCode ?? undefined,
       message: userMessage,

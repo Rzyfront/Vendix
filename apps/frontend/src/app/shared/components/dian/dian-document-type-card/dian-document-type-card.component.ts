@@ -13,8 +13,8 @@ import { CardComponent } from '../../card/card.component';
 import { IconComponent } from '../../icon/icon.component';
 import { DIAN_API_CONTEXT } from '../../../services/dian';
 import {
-  DIAN_ENABLEMENT_STATUS_LABELS,
   DIAN_ENVIRONMENT_LABELS,
+  dianAxisStatusLabel,
   type FiscalReadinessAxis,
 } from '../fiscal-readiness.interface';
 import {
@@ -351,10 +351,7 @@ export class DianDocumentTypeCardComponent {
     () => STATUS_BADGE[this.axis().enablement_status] ?? 'neutral',
   );
 
-  readonly statusLabel = computed(() => {
-    const status = this.axis().enablement_status;
-    return DIAN_ENABLEMENT_STATUS_LABELS[status] ?? status;
-  });
+  readonly statusLabel = computed(() => dianAxisStatusLabel(this.axis()));
 
   readonly environmentLabel = computed(() => {
     const environment = this.axis().environment;

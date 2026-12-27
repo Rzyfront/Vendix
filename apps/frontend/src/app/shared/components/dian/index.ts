@@ -51,6 +51,7 @@ export {
   CERTIFICATE_EXPIRY_ALERT_DAYS,
   RESOLUTION_RANGE_WARNING_PERCENT,
   DIAN_ENABLEMENT_STATUS_LABELS,
+  dianAxisStatusLabel,
   DIAN_ENVIRONMENT_LABELS,
 } from './fiscal-readiness.interface';
 export type {
