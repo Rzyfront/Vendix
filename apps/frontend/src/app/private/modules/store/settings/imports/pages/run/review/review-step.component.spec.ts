@@ -323,7 +323,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(match.textContent).toContain('mismo código de barras 7701234567890');
     expect(match.querySelector('a')!.getAttribute('href')).toBe('/admin/products/edit/55');
     expect(match.querySelector('[data-testid="match-changes"]')!.textContent).toContain('48000');
-    expect(match.textContent).toContain('Se deja como está. Pronto podrás actualizarlo o reemplazarlo');
+    expect(match.textContent).toContain('Se deja como está');
   });
 
   it('todo repetido o fuera de alcance: «Guardar archivo», dice por qué y pide confirmar solo guardar', async () => {

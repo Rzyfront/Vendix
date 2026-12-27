@@ -46,7 +46,8 @@ describe('AdjustmentListComponent · Importar y Carga con plantilla (u5-08)', ()
     localStorage.clear();
   });
 
-  it('hoy (B1) no hay «Importar» ni aviso; la carga de siempre se llama «Carga con plantilla»', async () => {
+  it('sin encender (B1) no hay «Importar» ni aviso; la carga de siempre se llama «Carga con plantilla»', async () => {
+    restore = launchTargets(['products', 'customers']);
     const root = await render();
     expect(menuLabels(await openActionsMenu(fixture))).toEqual([
       'Refrescar',
@@ -57,8 +58,7 @@ describe('AdjustmentListComponent · Importar y Carga con plantilla (u5-08)', ()
     expect(importNotice(root)).toBeNull();
   });
 
-  it('al encenderse: Refrescar · Escanear Reconteo · Importar · Carga con plantilla · Nuevo Ajuste', async () => {
-    restore = launchTargets(['inventory_adjustments']);
+  it('hoy (O2): Refrescar · Escanear Reconteo · Importar · Carga con plantilla · Nuevo Ajuste', async () => {
     const root = await render();
     expect(menuLabels(await openActionsMenu(fixture))).toEqual([
       'Refrescar',

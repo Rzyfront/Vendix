@@ -288,11 +288,8 @@ describe('ImportHistoryService (u5-05)', () => {
   });
 
   describe('«Deshacer» con la entrega encendida', () => {
-    const scope = IMPORT_ENABLED_SCOPE as { undo: boolean };
     const REVERT = 'store:imports:revert';
     const open = { undo_until: new Date('2026-12-11T00:00:00Z'), counters: { created: 398 } };
-    beforeEach(() => void (scope.undo = true));
-    afterEach(() => void (scope.undo = false));
     const undoable = (data: { number: number | null; available_actions: string[] }[]) =>
       data.filter((r) => r.available_actions.includes('revert')).map((r) => r.number).sort();
 
@@ -322,10 +319,14 @@ describe('ImportHistoryService (u5-05)', () => {
     });
 
     it('apagada en esta entrega, nunca sale', async () => {
-      scope.undo = false;
-      const w = world();
-      w.run({ status: 'completed', ...open });
-      expect(undoable((await w.as([...ALL, REVERT]).list()).data)).toEqual([]);
+      const scope = jest.replaceProperty(IMPORT_ENABLED_SCOPE, 'undo', false);
+      try {
+        const w = world();
+        w.run({ status: 'completed', ...open });
+        expect(undoable((await w.as([...ALL, REVERT]).list()).data)).toEqual([]);
+      } finally {
+        scope.restore();
+      }
     });
   });
 
@@ -474,14 +475,14 @@ describe('ImportHistoryService (u5-05)', () => {
     expect(stats).toEqual({ imports: 1, records: 5, ai_percent: null, undoable: null });
   });
 
-  it('IA y «Se pueden deshacer» salen con su entrega (B1: apagados)', async () => {
+  it('IA y «Se pueden deshacer» salen con su entrega: la IA, apagada; deshacer, a quien puede (O2)', async () => {
     const w = world();
     w.run({ ai_usage: { llm_tokens: 1800 }, counters: { created: 5 }, undo_until: new Date('2026-12-11T00:00:00Z') });
     w.run({ undo_until: new Date('2026-12-09T00:00:00Z') });
     expect((await w.as(ALL).list()).stats).toMatchObject({ ai_percent: null, undoable: null });
+    expect((await w.as([...ALL, 'store:imports:revert']).list()).stats).toMatchObject({ ai_percent: null, undoable: 1 });
 
-    const scope = IMPORT_ENABLED_SCOPE as { undo: boolean; free_text: boolean };
-    scope.undo = true;
+    const scope = IMPORT_ENABLED_SCOPE as { free_text: boolean };
     scope.free_text = true;
     try {
       const page = await w.as([...ALL, 'store:imports:revert']).list();
@@ -490,7 +491,6 @@ describe('ImportHistoryService (u5-05)', () => {
       w.pool.getStatus.mockRejectedValue(new Error('redis'));
       expect((await w.as(ALL).list()).stats.ai_percent).toBeNull();
     } finally {
-      scope.undo = false;
       scope.free_text = false;
     }
   });

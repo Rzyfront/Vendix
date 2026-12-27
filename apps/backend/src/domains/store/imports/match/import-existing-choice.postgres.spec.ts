@@ -21,9 +21,8 @@ import { bulkImportApp } from '../apply/import-apply.module.fakes-spec';
 import { PrismaImportApplyTransactions, SystemImportApplyClock } from '../apply/import-apply.providers';
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { ImportApplyRunner } from '../apply/import-apply.runner';
-import type { ImportExistingChoice } from '../contracts/import-decisions';
+import { IMPORT_ENABLED_SCOPE, type ImportExistingChoice } from '../contracts/import-decisions';
 import type { ImportTargetKey } from '../contracts/imports-contract';
-import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { PrismaImportRevertInterruptedPages } from '../revert/import-revert-interrupted';
 import { ImportRevertRunner } from '../revert/import-revert.runner';
@@ -109,8 +108,10 @@ class MemoryQueue extends ImportRevertQueuePort {
 
 describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte o dejar como está (Postgres)', () => {
   jest.setTimeout(120_000);
-  // A later phase lights it (u6-29).
-  useImportScope();
+  // With the gate as it is (u6-29): the choices, the undo and nothing else.
+  it('la compuerta de O2 está abierta sin que este spec la toque', () => {
+    expect(IMPORT_ENABLED_SCOPE).toMatchObject({ existing_choices: ['keep', 'update', 'replace', 'create_separate'], undo: true, free_text: false, classifier: false });
+  });
 
   let app: TestingModule;
   let prisma: StorePrismaService;
@@ -124,6 +125,8 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   let queue: MemoryQueue;
   /** What the person who loads may do. */
   const granted = new FixedPermissions('all');
+  /** What the person who undoes may do. */
+  const undoing = new FixedPermissions('all');
   let current: SpecStore;
 
   const db = () => prisma.withoutScope() as any;
@@ -154,7 +157,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   }
 
   /** One file, with a sheet per entry, read and validated as «Revisar» shows it. */
-  async function previewSheets(store: SpecStore, target_key: ImportTargetKey, sheets: Sheet[]): Promise<Preview[]> {
+  async function previewSheets(store: SpecStore, target_key: ImportTargetKey, sheets: Sheet[], movement = 'create', permissions = PERMISSIONS): Promise<Preview[]> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
     const run = await db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready' } });
     const source = await db().import_sources.create({
@@ -171,7 +174,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
           table_key: key,
           locator: `Hoja ${index + 1}`,
           target_key,
-          movement: 'create',
+          movement,
           status: 'ready',
           layout: 'grid',
           row_ledger: { first_row: 2, last_row: rows.length + 1, discarded: [] },
@@ -185,7 +188,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
           action: 'create', status: 'valid', data: {}, raw: { cells: cells.map(String) },
         })),
       });
-      await inStore(store, () => validation.revalidateTable(run, table.id));
+      await inStore(store, () => validation.revalidateTable(run, table.id), permissions);
       out.push({ run, table_id: table.id, refs });
     }
     return out;
@@ -350,7 +353,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     queue = new MemoryQueue();
     const engine = new ImportRevertEngine(registry, store, tx, clock);
     undoService = new ImportRevertService(engine, store, tx, queue, clock, { notify: async () => [] } as any, new PrismaImportRevertInterruptedPages(new ImportApplyRepository(), registry));
-    undoRunner = new ImportRevertRunner(engine, store, tx, new ImportApplyLockService(new FakeRedis() as any), new FixedPermissions('all'), new ManualSignals(), clock);
+    undoRunner = new ImportRevertRunner(engine, store, tx, new ImportApplyLockService(new FakeRedis() as any), undoing, new ManualSignals(), clock);
   });
   beforeEach(() => {
     // Global in the application, a double in this graph: the real one, for the stock the undo takes out.
@@ -361,6 +364,7 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
   });
   afterEach(() => {
     granted.granted = 'all';
+    undoing.granted = 'all';
     jest.restoreAllMocks();
   });
   afterAll(async () => {
@@ -1162,6 +1166,285 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     } finally {
       runner = own;
     }
+  });
+
+  /**
+   * A POS sale with the real stock service: first the lines of the cart (each
+   * one holds its product by the foreign key), then the reservations in the
+   * order of the cart.
+   */
+  const posSale = (store: SpecStore, cart: any[], between: (reserved: number) => Promise<unknown>): Promise<void> => {
+    const manager = app.get(StockLevelManager, { strict: false });
+    return inStore(store, () =>
+      db().$transaction(
+        async (tx: any) => {
+          const location = await tx.inventory_locations.findFirstOrThrow({ where: { store_id: store.store_id } });
+          const order = await tx.orders.create({ data: { store_id: store.store_id, order_number: `POS-${uid()}` } });
+          await tx.order_items.createMany({
+            data: cart.map((r) => ({ order_id: order.id, product_id: r.id, product_name: r.name, quantity: 1, unit_price: 1_000, total_price: 1_000 })),
+          });
+          for (const [reserved, r] of cart.entries()) {
+            await between(reserved);
+            await manager.reserveStock(r.id, undefined, location.id, 1, 'order', order.id, store.user_id, false, tx, undefined, false, undefined, true);
+          }
+        },
+        { maxWait: 10_000, timeout: 60_000 },
+      ),
+    );
+  };
+  const reservedOf = async (product_id: number): Promise<number> =>
+    (await db().stock_levels.findMany({ where: { product_id } })).reduce((sum: number, l: any) => sum + Number(l.quantity_reserved), 0);
+  /** The load starts inside the sale, which goes on once the page waits for it or has ended. */
+  const crossed = async (store: SpecStore, p: Preview, cart: any[], at: number) => {
+    const warned = jest.spyOn(Logger.prototype, 'warn');
+    let loading: Promise<any> | undefined;
+    await posSale(store, cart, async (reserved) => {
+      if (reserved !== at) return;
+      loading = load(store, p);
+      loading.catch(() => undefined);
+      await Promise.race([waiting().catch(() => undefined), loading.catch(() => undefined)]);
+    });
+    const loaded = await (loading as Promise<any>);
+    expect(warned.mock.calls.map(([message]) => String(message)).filter((m) => /deadlock/i.test(m))).toEqual([]);
+    return loaded;
+  };
+
+  it('u6-29 · una venta que ya anotó su línea y luego reserva, a la vez que el conteo del mismo producto: las dos terminan', async () => {
+    const a = await createStore('A');
+    const old = await product(a);
+    await stocked(a, old.id, 7);
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[old.sku, old.name, 1_500, 12]]);
+    await chooseAll(a, p, 'update');
+    expect((await crossed(a, p, [old], 0)).counters).toMatchObject({ updated: 1, errors: 0 });
+    expect([await stockOf(old.id), await reservedOf(old.id)]).toEqual([12, 1]);
+    expect((await photo('products', [old.id]))[0].base_price).toBe('1500');
+  });
+
+  it('u6-29 · una venta de varios productos en el orden contrario al de la página: ni la venta ni la carga se pierden', async () => {
+    const a = await createStore('A');
+    const old = [await product(a), await product(a), await product(a)];
+    for (const r of old) await stocked(a, r.id, 7);
+    const sheet = () => preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], old.map((r) => [r.sku, r.name, 1_500, 12]));
+    // With only its lines, and with one product already reserved.
+    for (const [at, reserved] of [[0, 1], [1, 2]] as const) {
+      for (const r of old) await db().stock_levels.updateMany({ where: { product_id: r.id }, data: { quantity_on_hand: 7 } });
+      await db().products.updateMany({ where: { id: { in: old.map((r) => r.id) } }, data: { base_price: 1_000 } });
+      const p = await sheet();
+      await chooseAll(a, p, 'update');
+      expect([at, (await crossed(a, p, [...old].reverse(), at)).counters]).toMatchObject([at, { updated: 3, errors: 0 }]);
+      for (const r of old) expect([at, await stockOf(r.id), await reservedOf(r.id)]).toEqual([at, 12, reserved]);
+    }
+  });
+
+  it('u6-29 · un producto que todavía no tiene existencias en la bodega: el conteo espera la venta y entra', async () => {
+    const a = await createStore('A');
+    const old = await product(a, { stock_quantity: 0 });
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price', 'stock_quantity'], [[old.sku, old.name, 1_500, 12]]);
+    await chooseAll(a, p, 'update');
+    expect((await crossed(a, p, [old], 0)).counters).toMatchObject({ updated: 1, errors: 0 });
+    expect([await stockOf(old.id), await reservedOf(old.id)]).toEqual([12, 1]);
+  });
+
+  it('u6-29 · un producto que otra operación no suelta queda como estaba y lo dice; los demás de la página se cargan', async () => {
+    const a = await createStore('A');
+    const old = [await product(a), await product(a), await product(a)];
+    const p = await preview(a, 'products', ['sku', 'name', 'base_price'], old.map((r) => [r.sku, r.name, 1_500]));
+    await chooseAll(a, p, 'update');
+    const { results, counters } = await held('products', { id: old[1].id }, () => load(a, p));
+    expect(results.map((r: any) => [r.outcome, r.failure_code])).toEqual([['updated', null], ['error', 'record_busy'], ['updated', null]]);
+    expect(counters).toMatchObject({ updated: 2, errors: 1 });
+    expect((await photo('products', old.map((r) => r.id))).map((r) => r.base_price)).toEqual(['1500', '1000', '1500']);
+  });
+
+  // ─── El impuesto de un producto que ya existe (u6-29, T37.5) ─────────────
+
+  describe('cambiar el impuesto lo aprueba el dueño o el contador', () => {
+    const TAX_FIELDS = ['sku', 'name', 'base_price', 'tax_category_names'];
+    const TAXES = [...PERMISSIONS, 'store:products:taxes:approve'];
+    const NOT_APPROVED = 'El impuesto no cambió: lo aprueba el dueño o el contador';
+
+    async function taxed(store: SpecStore) {
+      // Responsible for IVA: otherwise no product may have it.
+      const settings = { fiscal_data: { tax_regime: 'COMUN', tax_responsibilities: ['O-48'] } };
+      await db().store_settings.upsert({ where: { store_id: store.store_id }, create: { store_id: store.store_id, settings }, update: { settings } });
+      const make = (name: string, tax_type: string, rate: number) =>
+        db().tax_categories.create({
+          data: { store_id: store.store_id, organization_id: store.organization_id, name, tax_type, tax_rates: { create: { store_id: store.store_id, name, rate } } },
+        });
+      return { inc: await make('INC 8 %', 'inc', 0.08), iva: await make('IVA 19 %', 'iva', 0.19) };
+    }
+    const assign = (product_id: number, tax_category_id: number, is_inclusive = true) => db().product_tax_assignments.create({ data: { product_id, tax_category_id, is_inclusive } });
+    const taxOf = async (id: number) => {
+      const found = await db().products.findUniqueOrThrow({ where: { id }, include: { product_tax_assignments: { include: { tax_categories: true }, orderBy: { tax_category_id: 'asc' } } } });
+      return { price: Number(found.base_price), excluded: found.iva_excluded, taxes: found.product_tax_assignments.map((t: any) => [t.tax_categories.name, t.is_inclusive]) };
+    };
+    const audits = async (store: SpecStore): Promise<any[]> =>
+      db().audit_logs.findMany({ where: { store_id: store.store_id, action: 'PRODUCT_TAX_CHANGED' }, orderBy: { id: 'asc' } });
+    const undoneItems = async (p: Preview) =>
+      (await db().import_run_items.findMany({ where: { run_id: p.run.id }, orderBy: { id: 'asc' } })).map((i: any) => [i.entity, i.revert_status, i.revert_reason]);
+
+    /** The two ways a file reaches a product of the store. */
+    const WAYS = [
+      {
+        way: 'elegido en Revisar',
+        open: async (store: SpecStore, rows: Cells[], permissions: string[]) => {
+          const p = (await previewSheets(store, 'products', [{ fields: TAX_FIELDS, rows }], 'create', permissions))[0];
+          await chooseAll(store, p, 'update', undefined, permissions);
+          return p;
+        },
+      },
+      {
+        way: 'con una hoja que actualiza',
+        open: async (store: SpecStore, rows: Cells[], permissions: string[]) =>
+          (await previewSheets(store, 'products', [{ fields: TAX_FIELDS, rows }], 'upsert', permissions))[0],
+      },
+    ];
+
+    describe.each(WAYS)('$way', ({ open }) => {
+      it('con permiso: el impuesto cambia, queda un registro por producto en un solo lote y deshacer lo devuelve exacto', async () => {
+        const [a, b] = [await createStore('A'), await createStore('B')];
+        const { inc, iva } = await taxed(a);
+        const [one, two, same] = [await product(a), await product(a), await product(a)];
+        await assign(one.id, inc.id);
+        await assign(same.id, iva.id);
+        const p = await open(a, [one, two, same].map((r): Cells => [r.sku, r.name, 2_000, iva.name]), TAXES);
+        expect((await rowsOf(a, p)).flatMap(codes)).not.toContain('tax_not_approved');
+        const before = await Promise.all([one, two, same].map((r) => taxOf(r.id)));
+
+        granted.granted = TAXES;
+        expect((await load(a, p)).counters).toMatchObject({ updated: 3, errors: 0 });
+        expect((await taxOf(one.id)).taxes.map(([name]: any[]) => name)).toEqual([iva.name]);
+        expect(await taxOf(two.id)).toMatchObject({ price: 2_000, taxes: [[iva.name, expect.any(Boolean)]] });
+        const logs = await audits(a);
+        expect(logs.map((l) => [l.resource, l.resource_id, l.user_id, l.metadata.via])).toEqual([
+          ['products', one.id, a.user_id, 'excel'],
+          ['products', two.id, a.user_id, 'excel'],
+        ]);
+        expect(new Set(logs.map((l) => l.metadata.batch_id))).toEqual(new Set([p.run.public_id]));
+        expect(JSON.stringify(logs[0].old_values)).toContain(inc.name);
+        expect(JSON.stringify(logs[0].new_values)).toContain(iva.name);
+
+        await undo(a, p);
+        expect(await Promise.all([one, two, same].map((r) => taxOf(r.id)))).toEqual(before);
+        const back = (await audits(a)).slice(2);
+        expect(back.map((l) => [l.resource_id, l.metadata.via, l.metadata.reverts_batch_id]).sort()).toEqual([
+          [one.id, 'revert', p.run.public_id],
+          [two.id, 'revert', p.run.public_id],
+        ].sort());
+        expect(new Set(back.map((l) => l.metadata.batch_id)).size).toBe(1);
+        expect(await audits(b)).toEqual([]);
+      });
+
+      it('sin permiso: el precio cambia, el impuesto no, y la fila lo dice desde Revisar', async () => {
+        const a = await createStore('A');
+        const { inc, iva } = await taxed(a);
+        const [old, only] = [await product(a), await product(a, { base_price: 2_000 })];
+        await assign(old.id, inc.id);
+        const p = await open(a, [[old.sku, old.name, 2_000, iva.name], [only.sku, only.name, 2_000, iva.name]], PERMISSIONS);
+        expect((await rowsOf(a, p)).map((r) => messageOf(r, 'tax_not_approved'))).toEqual([NOT_APPROVED, NOT_APPROVED]);
+        granted.granted = PERMISSIONS;
+        expect((await load(a, p)).counters).toMatchObject({ errors: 0 });
+        expect(await taxOf(old.id)).toEqual({ price: 2_000, excluded: false, taxes: [[inc.name, true]] });
+        expect((await taxOf(only.id)).taxes).toEqual([]);
+        // Said once, not twice.
+        expect((await stagedCodes(p)).map((found) => found.filter((c) => c === 'tax_not_approved').length)).toEqual([1, 1]);
+        expect(await audits(a)).toEqual([]);
+      });
+
+      it('manda el permiso de quien confirma: el que se perdió después de Revisar, o el que no se puede comprobar, no cambia el impuesto', async () => {
+        const a = await createStore('A');
+        const { iva } = await taxed(a);
+        for (const now of [PERMISSIONS, undefined]) {
+          const old = await product(a);
+          const p = await open(a, [[old.sku, old.name, 2_000, iva.name]], TAXES);
+          expect((await rowsOf(a, p)).flatMap(codes)).not.toContain('tax_not_approved');
+          granted.granted = now ?? PERMISSIONS;
+          if (!now) {
+            // The page does not know what the person may do.
+            const handler = registry.require('products') as any;
+            for (const method of ['applyPage', 'applyExisting']) {
+              const real = handler[method].bind(handler);
+              jest.spyOn(handler, method).mockImplementation((...args: any[]) =>
+                real(...args.map((arg) => (arg?.options ? { ...arg, options: { ...arg.options, granted: undefined } } : arg))),
+              );
+            }
+          }
+          expect((await load(a, p)).counters).toMatchObject({ updated: 1, errors: 0 });
+          expect(await taxOf(old.id)).toEqual({ price: 2_000, excluded: false, taxes: [] });
+          expect((await stagedCodes(p))[0].filter((c) => c === 'tax_not_approved')).toHaveLength(1);
+          jest.restoreAllMocks();
+        }
+        expect(await audits(a)).toEqual([]);
+      });
+
+      it('excluido de IVA + un IVA en el archivo: deja de estarlo, Revisar lo dice, y deshacer devuelve los dos juntos', async () => {
+        const a = await createStore('A');
+        const { inc, iva } = await taxed(a);
+        const [old, other, empty] = [await product(a, { iva_excluded: true }), await product(a, { iva_excluded: true }), await product(a)];
+        await assign(old.id, inc.id);
+        const p = await open(a, [[old.sku, old.name, 2_000, iva.name], [other.sku, other.name, 2_000, inc.name], [empty.sku, empty.name, 2_000, '']], TAXES);
+        const said = (await rowsOf(a, p)).map((r) => JSON.stringify([changed(r), r.issues]));
+        expect(said[0]).toMatch(/[Ee]xcluido de IVA/);
+        expect(said[2]).not.toMatch(/[Ee]xcluido de IVA/);
+        granted.granted = TAXES;
+        expect((await load(a, p)).counters).toMatchObject({ updated: 3, errors: 0 });
+        expect(await taxOf(old.id)).toMatchObject({ excluded: false, taxes: [[iva.name, expect.any(Boolean)]] });
+        // Only an IVA ends it, and an empty cell never starts it.
+        expect(await taxOf(other.id)).toMatchObject({ excluded: true, taxes: [[inc.name, expect.any(Boolean)]] });
+        expect(await taxOf(empty.id)).toMatchObject({ excluded: false, taxes: [] });
+        await undo(a, p);
+        expect(await taxOf(old.id)).toEqual({ price: 1_000, excluded: true, taxes: [[inc.name, true]] });
+        expect(await taxOf(other.id)).toEqual({ price: 1_000, excluded: true, taxes: [] });
+      });
+
+      it('deshacer sin el permiso: ese producto queda completo como lo dejó la carga; el otro sí vuelve', async () => {
+        const a = await createStore('A');
+        const { iva } = await taxed(a);
+        const [old, free] = [await product(a), await product(a)];
+        const p = await open(a, [[old.sku, old.name, 2_000, iva.name], [free.sku, free.name, 2_000, '']], TAXES);
+        granted.granted = TAXES;
+        expect((await load(a, p)).counters).toMatchObject({ updated: 2, errors: 0 });
+        undoing.granted = PERMISSIONS;
+        await undo(a, p);
+        expect(await taxOf(old.id)).toMatchObject({ price: 2_000, taxes: [[iva.name, expect.any(Boolean)]] });
+        expect((await taxOf(free.id)).price).toBe(1_000);
+        expect(await undoneItems(p)).toEqual([['products', 'blocked', 'tax_not_approved'], ['products', 'reverted', null]]);
+        expect(await audits(a)).toHaveLength(1);
+      });
+    });
+
+    it('deshacer sin el permiso deja también sus variantes y sus existencias', async () => {
+      const a = await createStore('A');
+      const { iva } = await taxed(a);
+      const parent = await product(a, { track_inventory: true });
+      const size = await db().product_variants.create({ data: { product_id: parent.id, sku: `${parent.sku}-S`, name: 'S', attributes: { Talla: 'S' } } });
+      await stocked(a, parent.id, 7, size.id);
+      const single = await product(a);
+      await stocked(a, single.id, 7);
+      const p = (
+        await previewSheets(a, 'products', [{
+          fields: ['sku', 'name', 'base_price', 'tax_category_names', 'parent_sku', 'variant_size', 'stock_quantity'],
+          rows: [
+            [parent.sku, parent.name, 2_000, iva.name, '', '', ''],
+            [size.sku, parent.name, 2_500, '', parent.sku, 'S', 12],
+            [single.sku, single.name, 2_000, iva.name, '', '', 12],
+          ],
+        }], 'create', TAXES)
+      )[0];
+      await chooseAll(a, p, 'update', undefined, TAXES);
+      granted.granted = TAXES;
+      expect((await load(a, p)).counters).toMatchObject({ errors: 0 });
+      expect([await stockOf(parent.id, size.id), await stockOf(single.id)]).toEqual([12, 12]);
+      undoing.granted = PERMISSIONS;
+      await undo(a, p);
+      expect((await undoneItems(p)).filter(([, status]: any[]) => status !== 'blocked')).toEqual([]);
+      expect([await stockOf(parent.id, size.id), await stockOf(single.id)]).toEqual([12, 12]);
+      // Whoever may approve it undoes the rest.
+      undoing.granted = 'all';
+      await undo(a, p);
+      expect([await stockOf(parent.id, size.id), await stockOf(single.id)]).toEqual([7, 7]);
+      expect((await taxOf(single.id)).taxes).toEqual([]);
+    });
   });
 
   // ─── Productos con variantes ────────────────────────────────────────────

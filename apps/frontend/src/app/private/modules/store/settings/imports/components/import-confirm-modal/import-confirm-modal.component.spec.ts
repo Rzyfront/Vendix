@@ -85,18 +85,20 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     expect(line('products')).toBe('Productos: 369 se crean');
     expect(line('existing')).toBe('40 ya existen y se dejan como están');
     expect(line('errors')).toBe('3 filas con error no se cargarán');
-    expect(text()).toContain('Esta versión todavía no deshace la carga. Revisa antes de cargar: lo que ya existe no se toca');
   });
 
-  it('con el deshacer encendido dice hasta qué día se puede', () => {
+  it('dice hasta qué día se puede deshacer; sin el deshacer encendido, que no se puede', () => {
     const scope = IMPORT_ENABLED_SCOPE as { undo: boolean };
     jasmine.clock().install().mockDate(new Date('2026-12-08T17:00:00.000Z'));
-    scope.undo = true;
     try {
       render(file412());
       expect(text()).toContain('Podrás deshacerlo hasta el 15 dic., salvo lo que ya tenga ventas o movimientos');
-    } finally {
       scope.undo = false;
+      fixture.destroy();
+      render(file412());
+      expect(text()).toContain('Esta versión todavía no deshace la carga. Revisa antes de cargar: lo que ya existe no se toca');
+    } finally {
+      scope.undo = true;
       jasmine.clock().uninstall();
     }
   });
@@ -122,7 +124,7 @@ describe('Confirmar (u5-04a, §14.4 · §14.9 «Entrega básica»)', () => {
     render(file412({ stock_entry: stockEntry({ without_cost: 2 }) }));
     expect(line('stock:0')).toBe('Se cargan existencias: cambia tu inventario');
     expect(line('stock:1')).toBe(
-      'Se registrarán 367 asientos, uno por producto o variante, por $4.200.000 en total: D-1 Mercancías contra C-1 Apertura. Esta versión todavía no los anula en bloque',
+      'Se registrarán 367 asientos, uno por producto o variante, por $4.200.000 en total: D-1 Mercancías contra C-1 Apertura. Si deshaces la carga, también se anulan',
     );
     expect(line('stock:2')).toContain('Sin costo no se registra asiento');
   });

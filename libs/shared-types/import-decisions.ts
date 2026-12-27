@@ -234,7 +234,7 @@ export type ImportScopePhase = 'B1' | 'O2' | 'O3' | 'O4' | 'O5' | 'O6';
 
 /**
  * What a person may do with a row that already exists in the store (§18.4.1,
- * §18.4.3). B1 only leaves it as it is.
+ * §18.4.3). B1 only left it as it is; O2 offers the four.
  */
 export const IMPORT_EXISTING_CHOICES = [
   'keep',
@@ -268,16 +268,16 @@ export interface ImportEnabledScope {
  * screen only reads it. The other half is `IMPORT_DEFERRED_KINDS`
  * (imports-contract.ts): a target is on when it is not in that list. Each
  * phase changes it with one line (table of §16.1); there are no flags per
- * store. Values of B1.
+ * store. Values of O2.
  */
 export const IMPORT_ENABLED_SCOPE: ImportEnabledScope = {
   formats: ['xlsx', 'xls', 'csv', 'tsv', 'txt'],
   max_rows: 10_000,
-  launch_targets: ['products', 'customers'],
-  existing_choices: ['keep'],
+  launch_targets: ['products', 'customers', 'inventory_adjustments'],
+  existing_choices: IMPORT_EXISTING_CHOICES,
   classifier: false,
   free_text: false,
-  undo: false,
+  undo: true,
 };
 
 /**

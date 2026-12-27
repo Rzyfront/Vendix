@@ -1,6 +1,6 @@
 import { ImportAiController } from '../ai/import-ai.controller';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
-import { assertFileFormat, assertImportUndoOn, declaredFormatRefusal } from './import-scope';
+import { assertFileFormat, assertImportMovementOn, assertImportUndoOn, declaredFormatRefusal } from './import-scope';
 
 /** u6-00 · la compuerta del servidor donde ningún otro spec la ejercita. */
 describe('compuerta única del importador (§16.1)', () => {
@@ -22,8 +22,29 @@ describe('compuerta única del importador (§16.1)', () => {
     expect(consent.read).toHaveBeenCalledTimes(1);
   });
 
-  it('deshacer está apagado', () => {
-    expect(() => assertImportUndoOn()).toThrow(expect.objectContaining({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' }));
+  it('O2 · se puede deshacer y cambiar lo que ya existe; los archivos de otras entregas siguen cerrados', () => {
+    expect(() => assertImportUndoOn()).not.toThrow();
+    for (const movement of ['update', 'upsert', 'price_update', 'stock_count', 'stock_adjustment'] as const) {
+      expect(() => assertImportMovementOn(movement)).not.toThrow();
+    }
+    for (const [name, mime] of [
+      ['compras.pdf', 'application/pdf'],
+      ['foto.jpeg', 'image/jpeg'],
+      ['foto.heic', 'image/heic'],
+      ['fotos.zip', 'application/zip'],
+      ['notas.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+      ['factura.xml', 'application/xml'],
+    ]) {
+      expect([name, declaredFormatRefusal(name, mime)]).toMatchObject([name, { reason: 'format_off' }]);
+    }
+  });
+
+  describe('con la compuerta sin deshacer', () => {
+    useImportScope({ undo: false, existing_choices: ['keep'] }, []);
+    it('deshacer y cambiar lo que ya existe se rechazan', () => {
+      expect(() => assertImportUndoOn()).toThrow(expect.objectContaining({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' }));
+      expect(() => assertImportMovementOn('upsert')).toThrow();
+    });
   });
 
   it('un archivo sin extensión se reconoce por su tipo', () => {
