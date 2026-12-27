@@ -216,6 +216,15 @@ describe('posterior-activity probe · pure rules', () => {
       };
       expect(held(state('active', 'active'))).toEqual([2]);
       expect(held(state('active', 'active'), { ...sizeS, group_key: 'other-sheet' })).toEqual([2]);
+      // The file did not touch its state: the item only keeps the columns it wrote.
+      const untouched = { ...product, action: 'updated' as const, before: { base_price: '30000' }, after: { base_price: '33000' } };
+      expect(held(untouched)).toEqual([2]);
+      // Only one side says it: not known to stay.
+      expect(held({ ...untouched, after: { state: 'active', base_price: '33000' } })).toEqual([1, 2]);
+      // The plan reads it without its data: what the store says is what counts.
+      const light = { ...product, action: 'updated' as const, before: null, after: null };
+      expect(held({ ...light, state_kept: true } as ImportRunItem)).toEqual([2]);
+      expect(held({ ...light, state_kept: false } as ImportRunItem)).toEqual([1, 2]);
       // Its undo archives the product again, or nothing says it will not.
       expect(held(state('archived', 'active'))).toEqual([1, 2]);
       expect(held(state(null, null))).toEqual([1, 2]);

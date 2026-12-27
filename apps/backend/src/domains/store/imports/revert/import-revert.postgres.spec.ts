@@ -793,6 +793,18 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
       expect(Number(stock._sum.quantity_on_hand)).toBe(0);
       const held = (await itemsOf(job)).filter((i) => i.revert_status !== 'reverted');
       expect(held).toEqual([expect.objectContaining({ entity: 'product_variants', entity_id: size.id, ...ZEROED })]);
+      // What the plan reads, without `before`/`after`: only a product whose state the file left alone lets go of its new size.
+      const kept = async () => {
+        const run = (await store.loadRun(db(), who.store_id, job.run_id)) as any;
+        const item = ((await store.allItems(db(), run)) as any[]).find((i) => i.entity === 'products');
+        return [item.before, item.after, item.state_kept];
+      };
+      expect(await kept()).toEqual([null, null, true]);
+      await db().import_run_items.updateMany({
+        where: { run_id: job.run_id, entity: 'products' },
+        data: { before: { state: 'archived' }, after: { state: 'active' } },
+      });
+      expect(await kept()).toEqual([null, null, false]);
     });
 
     it('sold afterwards: neither its stock nor the size are touched', async () => {

@@ -526,19 +526,34 @@ export function propagateRevertBlocks(
 }
 
 /**
- * A variant the run added to a product that was already there. Without both
- * states, or if they differ (its undo archives the product again), it is not
- * known to stay and the variant keeps holding it.
+ * An item as the group rule reads it. The plan of an undo loads the items
+ * without `before`/`after`, so the store says apart whether the run left the
+ * `state` of the record as it was.
  */
-function addedToStayingProduct(variant: ImportRunItem, product: ImportRunItem): boolean {
-  const before = product.before?.state;
+export type RevertRuleItem = ImportRunItem & { state_kept?: boolean };
+
+/**
+ * The run left the `state` of the record as it was. An `updated` item only
+ * keeps the columns the file wrote, so no `state` on either side means it was
+ * not touched; a reactivated product always keeps both. Without its data it is
+ * not known. Same rule as `state_kept` of the store.
+ */
+function keptItsState(item: RevertRuleItem): boolean {
+  return item.state_kept ?? (!!item.before && !!item.after && item.before.state === item.after.state);
+}
+
+/**
+ * A variant the run added to a product that was already there. If the undo
+ * archives the product again (its `state` changed), or it is not known, the
+ * variant keeps holding it.
+ */
+function addedToStayingProduct(variant: ImportRunItem, product: RevertRuleItem): boolean {
   return (
     variant.entity === PROBE_VARIANT_ENTITY &&
     variant.action === 'created' &&
     product.entity === 'products' &&
     product.action === 'updated' &&
-    typeof before === 'string' &&
-    before === product.after?.state
+    keptItsState(product)
   );
 }
 
