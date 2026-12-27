@@ -4216,6 +4216,8 @@ export class ProductsService {
           // QUI-993 — el buscador de adiciones precarga la unidad de stock;
           // sin ella la adición quedaba con la unidad vacía.
           stock_uom: product.stock_uom ? { code: product.stock_uom.code } : null,
+          // QUI-1459 — unidad en texto de productos sin unidad del catálogo.
+          stock_unit: product.stock_unit ?? null,
           // QUI-993 — a prepared add-on component needs an active recipe to save.
           has_active_recipe: ((product as any).recipes?.length ?? 0) > 0,
           // QUI-978 — el POP precarga la UoM de compra al recomprar (idem).

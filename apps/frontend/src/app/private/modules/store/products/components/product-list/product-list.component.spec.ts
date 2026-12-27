@@ -264,6 +264,26 @@ describe('ProductListComponent · filtros rápidos (QUI-1315)', () => {
     });
   });
 
+  // QUI-1459 · cuánto queda, en lugar de la marca.
+  it('cambia la columna Marca por Existencias, entre Precio y Unidad de medida', () => {
+    const labels = () => component.tableColumns().map((c) => c.label);
+    expect(labels()).not.toContain('Marca');
+    expect(component.filterConfigs().map((f) => f.label)).toContain('Marca');
+    let at = labels().indexOf('Existencias');
+    expect(labels().slice(at - 1, at + 2)).toEqual(['Precio', 'Existencias', 'Unidad de medida']);
+
+    // Donde se muestra el costo, queda después del costo.
+    fixture.componentRef.setInput('products', [
+      { id: 1, name: 'Harina', base_price: 0, cost_price: 20, state: 'active',
+        track_inventory: true, total_stock_available: 750, stock_uom: { code: 'g' } },
+    ]);
+    tap('Insumos');
+    at = labels().indexOf('Existencias');
+    expect(labels().slice(at - 2, at + 1)).toEqual(['Precio', 'Costo', 'Existencias']);
+    expect(component.rows()[0].stock_display.label).toBe('750 g');
+    expect(component.cardConfig().footerSecondary?.label).toBe('Existencias');
+  });
+
   // QUI-1209 · la misma puerta que la edición masiva: solo quien puede editar.
   it('«Impuestos por Excel» solo aparece con permiso de edición y abre el modal', () => {
     const actions = () => component.dropdownActions().map((a) => a.action);
