@@ -47,6 +47,15 @@ const money = (value: unknown): string => {
   return `$${amount.toLocaleString('es-CO', { maximumFractionDigits: 2 })}`;
 };
 
+interface TransferShortageEvent {
+  transfer_id: number;
+  transfer_number?: string | null;
+  from_store_id?: number;
+  to_store_id?: number;
+  /** Tienda desde la que se registró; vacía si fue desde la organización. */
+  actor_store_id?: number;
+}
+
 /**
  * Staff notices of the operational flows added by QUI-1196 (S8.1): payments,
  * stock, purchases, reviews, invoicing, cash, payroll and the Vendix account.
@@ -59,15 +68,6 @@ const money = (value: unknown): string => {
  * Events that already had a listener for their own flow (`credit.completed`,
  * `installment.overdue`) are handled in `NotificationsEventsListener`.
  */
-interface TransferShortageEvent {
-  transfer_id: number;
-  transfer_number?: string | null;
-  from_store_id?: number;
-  to_store_id?: number;
-  /** Tienda desde la que se registró; vacía si fue desde la organización. */
-  actor_store_id?: number;
-}
-
 @Injectable()
 export class OperationalNoticesListener {
   private readonly logger = new Logger(OperationalNoticesListener.name);
