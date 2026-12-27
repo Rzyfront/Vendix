@@ -446,6 +446,12 @@ export interface CartState {
    */
   hasUnsavedChanges?: boolean;
   /**
+   * QUI-1404 — la orden se abrió para editarla: antes de cobrar se guarda con
+   * `PUT /editor`, que vuelve a calcular las promociones. Las demás órdenes
+   * enlazadas se cobran por el total que ya tienen guardado.
+   */
+  repricedBeforeCharge?: boolean;
+  /**
    * Fulfillment snapshot de la orden en edición. Lo escribe
    * `PosCartService.loadFromOrder`; lo consumen el shell (PUT /editor) y
    * `buildEditorRequest`. Undefined = carrito libre (no venimos de una

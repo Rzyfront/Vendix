@@ -4009,6 +4009,29 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         expect(summary().total).toBe(39860);
       });
 
+      it('QUI-1404: al editar un borrador guardado con el cálculo anterior, muestra lo que se va a cobrar', async () => {
+        const tenPercent = {
+          ...cookiePromo, id: 4, type: 'percentage', value: 10, promotion_products: [{ product_id: 1 }],
+        };
+        open(tenPercent, 3000);
+        expect(summary().total).toBe(37700);
+        service.cartState.update((state) => ({ ...state, repricedBeforeCharge: true }));
+        // La segunda vez es la recarga periódica.
+        for (let i = 0; i < 2; i++) {
+          await firstValueFrom(service.applyPromotions([tenPercent]));
+          expect(summary().total).toBe(37130);
+          expect(service.getCurrentState().appliedDiscounts.length).toBe(1);
+          expect(service.getCurrentState().hasUnsavedChanges).toBeTrue();
+        }
+
+        // Con el monto al día no cambia nada ni queda pendiente de guardar.
+        open(tenPercent, 3570);
+        service.cartState.update((state) => ({ ...state, repricedBeforeCharge: true }));
+        await firstValueFrom(service.applyPromotions([tenPercent]));
+        expect(summary().total).toBe(37130);
+        expect(service.getCurrentState().hasUnsavedChanges).toBeFalse();
+      });
+
       it('conserva la que se puso con código y la de categoría que no se puede recalcular', async () => {
         open(cookiePromo);
         changeQuantity();

@@ -311,6 +311,24 @@ describe('executeApplyOrderCoupon & ApplyOrderCouponDto', () => {
   });
 
   describe('draft orders (quota deferred to payment)', () => {
+    it('QUI-1404: la promoción de la orden se cotiza por todo el peso y por la escala del precio', async () => {
+      const [item] = baseOrder().order_items;
+      prisma.orders.findFirst.mockResolvedValue(baseOrder({
+        state: 'draft',
+        order_promotions: [{ promotion_id: 4, discount_amount: 100 }],
+        order_items: [
+          { ...item, weight: 2.5 },
+          { ...item, id: 102, product_id: 8, quantity: 3000, price_unit_quantity: 1000 },
+        ],
+      }));
+      promotionEngine.quoteDiscounts.mockResolvedValue({ total_discount: 0, order_promotions_snapshot: [] });
+
+      await executeApplyOrderCoupon(deps, ORDER_ID, { coupon_code: null });
+
+      const { items } = promotionEngine.quoteDiscounts.mock.calls[0][0];
+      expect(items.map((i: any) => [i.unit_price, i.price_units])).toEqual([[1190, 2.5], [1190, 3]]);
+    });
+
     it('applies 10% coupon on draft, recalculates base discount/VAT/total, without burning quota', async () => {
       prisma.orders.findFirst.mockResolvedValue(baseOrder({ state: 'draft' }));
       couponsService.validate.mockResolvedValue({

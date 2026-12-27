@@ -34,7 +34,12 @@ export function lineMultiplier(item: any): number {
     : resolvePriceUnits(Number(item.quantity || 1), item.price_unit_quantity);
 }
 
-/** Multiplicador con el que se cobra la línea: el peso, o la cantidad entre la escala del precio. */
+/**
+ * Multiplicador con el que se cobra la línea: el peso, o la cantidad entre la
+ * escala del precio. Va para cotizar promociones sobre `final_unit_price`;
+ * `lineMultiplier` (1 en una pesada) va para `tax_amount_item`, que en una
+ * línea por peso ya es el impuesto de toda la pesada.
+ */
 export function promotionPriceUnits(item: any): number {
   const weight = Number(item.weight || 0);
   return weight > 0

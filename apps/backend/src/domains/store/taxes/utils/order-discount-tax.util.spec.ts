@@ -7,6 +7,7 @@ import {
   DiscountableLine,
   GrossDiscountableLine,
 } from './order-discount-tax.util';
+import { resolveLineTotals } from './tax-inclusive-math.util';
 
 describe('order-discount-tax.util', () => {
   describe('projectOrderLineDiscount — percentage', () => {
@@ -236,6 +237,44 @@ describe('applyGrossDiscountRetax — cierre a centavo contra el bruto del clien
     expect(result.lines[1].base).toBe(13991.6);
     expect(result.lines[2].base).toBe(7563.02);
     expect(result.lines[0].base).not.toBe(44621.85);
+  });
+
+  it('QUI-1404: $1.000 con IVA incluido y 15 % cierra en $850, no en $850,01', () => {
+    const result = applyGrossDiscountRetax(
+      [{ base: 840.34, grossOriginal: 1000, taxRows: [{ rate: 0.19 }] }],
+      [150],
+    );
+    expect(result).toMatchObject({ totalBase: 714.29, totalBaseDiscount: 126.05, totalTax: 135.71 });
+  });
+
+  it('QUI-1404: siempre cierra contra bruto − descuento, con el impuesto a 1 ¢ como máximo', () => {
+    const cents = (n: number) => Math.round(n * 100);
+    const failures: unknown[] = [];
+    for (const rates of [[0.19], [0.05], [0.08], [0.19, 0.08]]) {
+      for (let price = 1000; price <= 60000; price += 700) {
+        for (const pct of [5, 10, 15, 35, 50]) {
+          for (const units of [1, 3]) {
+            const unit = resolveLineTotals(price, rates.map((rate) => ({ rate, is_inclusive: true })));
+            const taxed = cents(unit.base * units) / 100;
+            const tax = unit.taxes.reduce((sum, row) => sum + cents(row.amount * units) / 100, 0);
+            const lines = [
+              { base: taxed, grossOriginal: cents(taxed + tax) / 100, taxRows: rates.map((rate) => ({ rate })) },
+              { base: 5000, grossOriginal: 5000, taxRows: [] },
+            ];
+            const discount = cents((lines[0].grossOriginal * pct) / 100) / 100;
+            const result = applyGrossDiscountRetax(lines, [discount, 0]);
+            const closes =
+              cents(result.totalBase + result.totalTax) ===
+              cents(lines[0].grossOriginal + 5000 - discount);
+            const nearRate = result.lines[0].taxes.every(
+              (row) => Math.abs(cents(row.amount) - cents(result.lines[0].base * row.rate)) <= 1,
+            );
+            if (!closes || !nearRate) failures.push({ rates, price, pct, units });
+          }
+        }
+      }
+    }
+    expect(failures).toEqual([]);
   });
 });
 

@@ -372,7 +372,7 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
   const target = Math.round((sum(lines.map((l) => l.gross)) - discountTotal) * 100);
   const actual = Math.round(sum(lines.map((l, i) => bases[i] + taxOf(l, bases[i]))) * 100);
   const residual = target - actual;
-  // El centavo suelto lo absorbe la base de la línea mayor, nunca el impuesto.
+  // El centavo suelto lo absorbe la base de la línea mayor.
   const largest = lines.reduce((best, l, i) => (l.base > (lines[best]?.base ?? 0) ? i : best), -1);
   if (residual !== 0 && largest >= 0) {
     const line = lines[largest];
@@ -392,9 +392,15 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
     }
     bases[largest] = best.base;
   }
+  const tax = round2(sum(lines.map((line, i) => taxOf(line, bases[i]))));
+  // Si ninguna base lo cierra, sale del impuesto: 1 ¢ por tarifa como máximo.
+  const left = target - Math.round((sum(bases) + tax) * 100);
+  const taxRows = lines.flatMap((line, i) =>
+    line.rates.filter((rate) => bases[i] > 0 && round2(bases[i] * rate) > 0),
+  ).length;
   return {
     discount: round2(sum(lines.map((line, i) => round2(line.base - bases[i])))),
-    tax: round2(sum(lines.map((line, i) => taxOf(line, bases[i])))),
+    tax: round2(tax + (Math.sign(left) * Math.min(Math.abs(left), taxRows)) / 100),
   };
 }
 

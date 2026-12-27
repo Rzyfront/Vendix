@@ -186,10 +186,9 @@ describe('PaymentsService — reparto por línea de la promoción (F1)', () => {
       split,
     );
     expect(result).toEqual({ tax_amount: 17100, discount_amount_base: 10000 });
-    expect(tx.order_items.update).toHaveBeenCalledWith({
-      where: { id: 50 },
-      data: expect.objectContaining({ discount_amount: 0 }),
-    });
+    // La línea guardada no recibe descuento y, como ya lo dice, no se reescribe (QUI-1396).
+    expect(tx.order_items.update).not.toHaveBeenCalled();
+    expect(existing[0].discount_amount).toBe(0);
     expect((fresh[0] as any).discount_amount).toBe(10000);
   });
 

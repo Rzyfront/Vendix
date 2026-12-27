@@ -115,6 +115,80 @@ describe('PaymentsService — promoción sobre el precio con IVA (QUI-1404)', ()
     ).resolves.toEqual(expected);
   });
 
+  it('IVA incluido, $1.000 con 15 %: la orden queda en $850 y no en $850,01', async () => {
+    const line = {
+      quantity: 1,
+      final_unit_price: 1000,
+      total_price: 840.34,
+      tax_amount_item: 159.66,
+      order_item_taxes: { create: [{ tax_rate: 0.19, tax_amount: 159.66, tax_type: 'iva', is_inclusive: true }] },
+    };
+    const result = await charge(
+      service([promotion({ value: 15 })]),
+      [{ product_id: 1, product_name: 'Jabón', quantity: 1, unit_price: 1000 }],
+      [line],
+    );
+    expect(Math.round(result.total * 100)).toBe(85000);
+    // La línea suma lo mismo que la cabecera: de ahí lee la factura.
+    expect(line).toMatchObject({ discount_amount: 126.05, tax_amount_item: 135.71 });
+    expect(line.order_item_taxes.create[0].tax_amount).toBe(135.71);
+  });
+
+  it('orden adoptada: cobra el precio y el peso de la línea guardada', async () => {
+    const svc = service([promotion()]);
+    const quote = jest.spyOn(svc.promotionEngine, 'quoteDiscounts');
+    svc.promotionEngine.resolveDiscountCode = jest.fn().mockResolvedValue({ kind: 'none' });
+    jest.spyOn(svc, 'orderHasSerializedItems').mockResolvedValue(false);
+    jest.spyOn(svc, 'buildPosOrderItem').mockResolvedValue({
+      quantity: 1, final_unit_price: 9999, total_price: 9999, order_item_taxes: { create: [] },
+    });
+    jest.spyOn(svc, 'calculatePosCouponDiscount').mockResolvedValue({
+      coupon_id: null, coupon_code: null, discount_amount: 0,
+    });
+    // 2,5 kg de queso a $20.000 + IVA el kilo.
+    const saved = {
+      id: 70, product_id: 1, product_variant_id: null, quantity: 1, weight: 2.5,
+      final_unit_price: 23800, total_price: 50000, tax_amount_item: 9500, discount_amount: 0,
+      order_item_taxes: [{ id: 700, tax_rate: 0.19, tax_amount: 9500, tax_type: 'iva' }],
+    };
+    const order = { id: 41, order_number: 'POS-41', state: 'draft', subtotal_amount: 50000, tax_amount: 9500 };
+    const tx: any = {
+      $queryRaw: jest.fn().mockResolvedValue([{ id: 41, state: 'draft' }]),
+      table_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      orders: {
+        findFirst: jest.fn().mockResolvedValue(order),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        update: jest.fn().mockImplementation(({ data }: any) =>
+          Promise.resolve({ ...order, ...data, id: 41, store_id: 1, order_items: [], stores: { id: 1 } }),
+        ),
+      },
+      payments: { findFirst: jest.fn().mockResolvedValue(null) },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
+      bookings: { updateMany: jest.fn() },
+      order_items: { findMany: jest.fn().mockResolvedValue([saved]), update: jest.fn() },
+      order_item_options: { count: jest.fn().mockResolvedValue(0) },
+      order_item_taxes: { update: jest.fn() },
+      stores: { findUnique: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
+      products: { findMany: jest.fn().mockResolvedValue([]) },
+      order_promotions: { findMany: jest.fn().mockResolvedValue([]), upsert: jest.fn(), deleteMany: jest.fn() },
+      promotions: { updateMany: jest.fn(), update: jest.fn() },
+    };
+    await svc.createOrUpdateOrderFromPos(
+      tx,
+      {
+        store_id: 1, order_id: 41, currency: 'COP', requires_payment: true, delivery_type: 'direct_delivery',
+        items: [{ product_id: 1, product_name: 'Queso', quantity: 1, weight: 2.5, unit_price: 20000 }],
+      },
+      { id: 1, roles: ['super_admin'] },
+    );
+
+    expect((quote.mock.calls[0][0] as any).items[0]).toMatchObject({ unit_price: 23800, price_units: 2.5 });
+    // 10 % de $59.500.
+    expect(tx.orders.update.mock.calls[0][0].data).toMatchObject({
+      discount_amount: 5000, tax_amount: 8550, grand_total: 53550,
+    });
+  });
+
   it('tienda que acumula, dos automáticas: $36.130', async () => {
     const cookiePromo = promotion({
       id: 2,

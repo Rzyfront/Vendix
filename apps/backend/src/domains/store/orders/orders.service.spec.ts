@@ -4414,6 +4414,36 @@ describe('OrdersService', () => {
       });
     });
 
+    it('QUI-1404: la promoción se cotiza por todo el peso y por la escala del precio', async () => {
+      setupContext();
+      const contextSpy = spyContext();
+      try {
+        mockPrismaService.orders.findFirst.mockResolvedValue(editableOrder);
+        mockPrismaService.store_users.findFirst.mockResolvedValue({ id: 1 });
+        mockPrismaService.products.findMany.mockResolvedValue([
+          { id: 1, price_unit_quantity: null },
+          { id: 2, price_unit_quantity: 1000 },
+        ] as any);
+        // Se detiene al reservar la orden: aquí solo importa lo que se cotizó.
+        mockPrismaService.orders.updateMany.mockResolvedValue({ count: 0 } as any);
+        mockPromotionEngine.quoteDiscounts.mockClear();
+        const line = { ...minimalDto.items[0], final_unit_price: 119 };
+        await service
+          .updateOrderFromEditor(500, {
+            ...minimalDto,
+            items: [
+              { ...line, weight: 2.5, total_price: 250 },
+              { ...line, product_id: 2, quantity: 3000, total_price: 300 },
+            ],
+          } as any)
+          .catch(() => undefined);
+        const [input] = mockPromotionEngine.quoteDiscounts.mock.calls[0] as any[];
+        expect(input.items.map((i: any) => [i.unit_price, i.price_units])).toEqual([[119, 2.5], [119, 3]]);
+      } finally {
+        contextSpy.mockRestore();
+      }
+    });
+
     describe('H13: non-sales category on the editor', () => {
       const icaCategory = {
         id: 999,

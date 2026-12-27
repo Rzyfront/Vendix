@@ -184,6 +184,39 @@ export interface GrossDiscountableLine {
   taxRows: DiscountTaxRow[];
 }
 
+/**
+ * QUI-1404 — con IVA 19 % hay totales que ninguna base alcanza: $1.000 con
+ * 15 % daba $850,01 y se rechazaban los $850 exactos de la pantalla. Lo que
+ * falte sale del impuesto, máximo 1 ¢ por fila: la tolerancia que ya acepta la
+ * factura (`settleToTarget` en `order-invoice-lines.util.ts`). Primero las
+ * líneas con descuento, la de mayor base y su mayor tarifa. MUTA `outLines`.
+ */
+function closeWithTaxCents(
+  outLines: DiscountedLine[],
+  discounted: ReadonlyArray<boolean>,
+  residualCents: number,
+): void {
+  let left = residualCents;
+  if (left === 0) return;
+  const step = Math.sign(left);
+  const rows = outLines
+    .flatMap((line, i) => line.taxes.map((tax) => ({ line, tax, i })))
+    .filter(({ line, tax }) => line.base > 0 && tax.rate > 0 && tax.amount > 0)
+    .sort(
+      (a, b) =>
+        Number(discounted[b.i]) - Number(discounted[a.i]) ||
+        b.line.base - a.line.base ||
+        a.i - b.i ||
+        b.tax.rate - a.tax.rate,
+    );
+  for (const { line, tax } of rows) {
+    if (left === 0) return;
+    tax.amount = round2(tax.amount + step / 100);
+    line.taxTotal = round2(line.taxTotal + step / 100);
+    left -= step;
+  }
+}
+
 export function applyGrossDiscountRetax(
   lines: GrossDiscountableLine[],
   grossDiscountByLine: number[],
@@ -217,8 +250,8 @@ export function applyGrossDiscountRetax(
   // Cierre a centavo contra lo que ve el cliente: `Σ bruto original − Σ
   // descuento bruto`. Sumar base y tarifa redondeadas por línea puede
   // diferir en centavos (78.749,99 vs 78.750). El residuo se absorbe en el
-  // DESCUENTO DE BASE de la línea mayor (nunca en el impuesto, que sigue
-  // siendo `base × tarifa`), para que la aritmética DIAN no se rompa.
+  // DESCUENTO DE BASE de la línea mayor. Sólo si ninguna base lo cierra se
+  // mueve 1 ¢ del impuesto (`closeWithTaxCents`).
   const targetCents = Math.round(
     (lines.reduce((s, l) => s + l.grossOriginal, 0) - grossDiscountTotal) * 100,
   );
@@ -261,6 +294,11 @@ export function applyGrossDiscountRetax(
         taxTotal,
       };
     }
+    closeWithTaxCents(
+      outLines,
+      lines.map((_, i) => (grossDiscountByLine[i] || 0) > 0),
+      targetCents - actualCents(),
+    );
   }
 
   const totalBaseDiscount = round2(

@@ -1242,12 +1242,22 @@ export class PosCartService {
    *    {@link buildShippingContextFromOrder}.
    */
   loadFromOrder(order: any): Observable<CartState> {
-    return this.hydrateOrderState(order, true);
+    return this.hydrateOrderState(order, true).pipe(
+      map((state) => ({ ...state, repricedBeforeCharge: true })),
+      tap((state) => this.cartState.set(state)),
+    );
   }
 
   private hydrateOrderState(order: any, commit: boolean): Observable<CartState> {
     return this.restorablePresentations(order).pipe(
       switchMap((tiers) => this.hydrateOrderLines(order, commit, tiers)),
+      // Recargar la orden que se está editando no la saca de la edición.
+      map((state) => {
+        const current = this.cartState();
+        return current.repricedBeforeCharge && current.linkedOrderId === state.linkedOrderId
+          ? { ...state, repricedBeforeCharge: true }
+          : state;
+      }),
     );
   }
 
@@ -2951,7 +2961,12 @@ export class PosCartService {
           affected_products: discount.line_scope ? this.productNames(items) : undefined,
         }));
 
-        // La orden sin tocar conserva los montos que guardó el servidor.
+        // La orden sin tocar conserva los montos que guardó el servidor. La que
+        // se abrió para editar se recalcula al cobrar: si el monto cambió, se
+        // muestra el nuevo y queda pendiente de guardar.
+        const isCurrent = (applies: CartDiscount, d: CartDiscount) =>
+          !currentState.repricedBeforeCharge ||
+          Math.round(Math.abs(d.amount - applies.amount) * 100) <= 1;
         const saved = manualDiscounts.filter((d) => this.isSavedPromotion(d));
         if (
           currentState.linkedOrderId != null &&
@@ -2959,7 +2974,10 @@ export class PosCartService {
           saved.length > 0 &&
           manualDiscounts.length === currentState.appliedDiscounts.length &&
           promoDiscounts.every((applies) =>
-            saved.some((d) => Number(d.promotion_id) === Number(applies.promotion_id)),
+            saved.some(
+              (d) =>
+                Number(d.promotion_id) === Number(applies.promotion_id) && isCurrent(applies, d),
+            ),
           )
         ) {
           return currentState;
@@ -2976,6 +2994,9 @@ export class PosCartService {
           ...currentState,
           appliedDiscounts: updatedDiscounts,
           summary: this.calculateSummary(currentState.items, updatedDiscounts),
+          ...(currentState.repricedBeforeCharge && saved.length > 0
+            ? { hasUnsavedChanges: true }
+            : {}),
           updatedAt: new Date(),
         } as CartState;
       }),

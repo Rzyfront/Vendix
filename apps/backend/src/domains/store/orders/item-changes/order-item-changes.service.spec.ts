@@ -684,6 +684,16 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(ctx.orderFlow.recalcOrderTotalsFromActiveLinesInTx).toHaveBeenCalledWith(ctx.db, expect.anything(), ORDER_ID, undefined);
   });
 
+  it('QUI-1404: al modificar la orden, la promoción se cotiza por todo el peso y por la escala del precio', async () => {
+    const ctx = build([
+      mkLine(1, { quantity: 1, weight: 2.5, total_price: 25 }),
+      mkLine(2, { quantity: 2000, price_unit_quantity: 1000 }),
+    ]);
+    await ctx.service.preview(ORDER_ID, { update: [{ order_item_id: 2, quantity: 3000 }] });
+    const { items } = ctx.promotionEngine.quoteDiscounts.mock.calls[0][0];
+    expect(items.map((i: any) => [i.unit_price, i.price_units])).toEqual([[11, 2.5], [11, 3]]);
+  });
+
   it('d) un cupón que deja de ser válido bloquea el plan (no se descarta solo)', async () => {
     const mk = (id: number) => mkLine(id, {
       quantity: 1, unit_price: 100, total_price: 100, discount_amount: 5, order_item_taxes: [],
