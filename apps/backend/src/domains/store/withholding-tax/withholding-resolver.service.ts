@@ -217,10 +217,19 @@ export class WithholdingResolverService {
    * puede duplicar.
    */
   evaluate(params: EvaluateParams): WithholdingLine[] {
-    const { role, base, uvtValue, concepts } = params;
+    const { role, base, uvtValue } = params;
+    // QUI-1417: the labor concept is only for payroll; it never takes part in
+    // a purchase, a sale or a self-withholding.
+    const concepts = params.concepts.filter(
+      (concept) => !isLaborWithholdingConcept(concept),
+    );
     const ivaAmount = Number(params.ivaAmount ?? 0);
     const appliesToSet = this.normalizeAppliesTo(params.appliesTo);
-    const fallbackSets = this.resolveFallback(params, appliesToSet);
+    const fallbackSets = this.resolveFallback(
+      params,
+      concepts,
+      appliesToSet,
+    );
     const threshold_base =
       (params.role === 'practiced' ? params.thresholdBase : undefined) ?? base;
     // Collect every concept that passes the gates, then keep AT MOST ONE per
@@ -304,9 +313,6 @@ export class WithholdingResolverService {
         // CASO 3 — self (autorretención). Ver la nota del doc-comment.
         // (a) sólo se autorretiene quien tiene la calidad de autorretenedor.
         if (params.tenant.is_self_withholder !== true) continue;
-
-        // (a2) QUI-1417: los salarios no se venden; su concepto es solo de nómina.
-        if (isLaborWithholdingConcept(concept)) continue;
 
         // (b) no hay autorretención de IVA: la figura del art. 437-2 E.T. la
         // practica siempre la contraparte.
@@ -560,6 +566,7 @@ export class WithholdingResolverService {
    */
   private resolveFallback(
     params: EvaluateParams,
+    concepts: EvaluableConcept[],
     appliesToSet: Set<string> | null,
   ): Map<WithholdingTypeValue, Set<string>> {
     const result = new Map<WithholdingTypeValue, Set<string>>();
@@ -572,7 +579,7 @@ export class WithholdingResolverService {
     );
     for (const type of Object.keys(params.fallback) as WithholdingTypeValue[]) {
       const exists = (operations: Set<string>) =>
-        params.concepts.some(
+        concepts.some(
           (c) =>
             c.withholding_type === type &&
             operations.has(c.applies_to) &&

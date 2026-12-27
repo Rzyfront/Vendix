@@ -54,7 +54,7 @@ describe('WithholdingResolverService.evaluate (pure core)', () => {
     is_self_withholder: false,
   };
 
-  describe('QUI-1417: el concepto de salarios no autorretiene ventas', () => {
+  describe('QUI-1417: el concepto de salarios es solo de nómina', () => {
     const sale = (concepts: EvaluableConcept[]) =>
       resolver.evaluate({
         role: 'self',
@@ -81,6 +81,19 @@ describe('WithholdingResolverService.evaluate (pure core)', () => {
       expect(sale([concept, retefuente]).map((l) => l.concept_code)).toEqual([
         'RF-SERVICIOS',
       ]);
+    });
+
+    it('tampoco lo usa el cliente que retiene a la tienda', () => {
+      expect(
+        resolver.evaluate({
+          role: 'suffered',
+          base: 10_000_000,
+          uvtValue: UVT,
+          concepts: [labor({})],
+          tenant: agentTenant,
+          customer: { is_withholding_agent: true },
+        }),
+      ).toEqual([]);
     });
   });
 
