@@ -147,8 +147,8 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
     return { storeId: store.id, locationId: await addLocation(store.id) };
   }
 
-  /** 10 unidades a $50.000 = $500.000. */
-  async function move(from: Shop, to_location_id: number) {
+  /** 10 unidades a $50.000 = $500.000. Sin `context_store`: panel de la organización. */
+  async function move(from: Shop, to_location_id: number, context_store?: number) {
     const product = await db.products.create({
       data: {
         store_id: from.storeId,
@@ -167,7 +167,7 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
         },
       },
     });
-    const transfer: any = await inContext(undefined, () =>
+    const transfer: any = await inContext(context_store, () =>
       transfers.createAndComplete({
         from_location_id: from.locationId,
         to_location_id,
@@ -327,13 +327,50 @@ describeDestructiveE2E('Traslado entre tiendas con contabilidad propia (QUI-1400
     ).toBe(0);
   });
 
+  /** Un solo asiento, en la contabilidad de la tienda, que no cambia su inventario total. */
+  async function expectSingleEntry(transferId: number, shop: Shop) {
+    const [destination, origin] = await Promise.all([
+      code('stock_transfer.completed.inventory_destination', shop.storeId),
+      code('stock_transfer.completed.inventory_origin', shop.storeId),
+    ]);
+    expect(await book(transferId)).toEqual([
+      {
+        source: 'stock_transfer',
+        store: shop.storeId,
+        entity_store: shop.storeId,
+        own_accounts: true,
+        lines: [`${destination} D 500000`, `${origin} C 500000`],
+      },
+    ]);
+    expect(await balances(transferId)).toEqual([]);
+  }
+
   it('entre bodegas de la misma tienda queda un solo asiento, como siempre', async () => {
     const shop = await openShop();
+    const id = await move(shop, await addLocation(shop.storeId), shop.storeId);
+    await expectSingleEntry(id, shop);
+  });
+
+  // Sin tienda en contexto, el cliente con alcance rechaza las consultas
+  // contables (`resolveFiscalEntityForContext`): el asiento va a pendientes y lo
+  // registra el reintento de la cola, que aquí es un doble y se corre a mano.
+  it('entre bodegas de la misma tienda desde el panel de la organización, lo registra el reintento', async () => {
+    const shop = await openShop();
     const id = await move(shop, await addLocation(shop.storeId));
-    const [entry, ...rest] = await book(id);
-    expect(rest).toEqual([]);
-    expect(entry).toMatchObject({ source: 'stock_transfer', store: shop.storeId });
-    expect(await balances(id)).toEqual([]);
+    const pending = () => inContext(shop.storeId, () => failures.listUnresolved());
+
+    const { data } = await pending();
+    expect(data).toHaveLength(1);
+    expect(data[0]).toMatchObject({
+      store_id: shop.storeId,
+      source_type: 'stock_transfer',
+      source_id: id,
+    });
+    expect(data[0].error_message).toContain('store context required');
+
+    await retry.process({ data: { failure_id: data[0].id } } as any);
+    await expectSingleEntry(id, shop);
+    expect((await pending()).total).toBe(0);
   });
 
   it('si la otra tienda no lo registra, queda pendiente solo en ella y al reintentar se completa', async () => {
