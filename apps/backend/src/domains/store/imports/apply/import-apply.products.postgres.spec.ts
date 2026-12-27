@@ -12,13 +12,14 @@ import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.s
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import type { ImportTransactionOptions } from '../contracts/import-decisions';
 import type { MovementKind } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { FakeRedis, FixedPermissions, ManualSignals } from './import-apply.fakes-spec';
 import { bulkImportApp } from './import-apply.module.fakes-spec';
 import { ImportApplyLockService } from './import-apply-lock.service';
 import { PrismaImportApplyTransactions, SystemImportApplyClock } from './import-apply.providers';
-import { ImportApplyRepository } from './import-apply.repository';
+import { ImportApplyRepository, type ImportApplyDb } from './import-apply.repository';
 import { ImportApplyRunner } from './import-apply.runner';
 import type { ImportApplyHandler, ImportApplyJobData } from './import-apply.types';
 
@@ -271,12 +272,12 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     b = await createStore('B');
   });
 
-  const runnerWith = (clock: SystemImportApplyClock) =>
+  const runnerWith = (clock: SystemImportApplyClock, transactions = new PrismaImportApplyTransactions(prisma)) =>
     new ImportApplyRunner(
       new ImportApplyRepository(),
       new ImportApplyLockService(new FakeRedis() as any),
       registry,
-      new PrismaImportApplyTransactions(prisma),
+      transactions,
       new FixedPermissions('all'),
       signals,
       clock,
@@ -735,18 +736,16 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     expect(await entriesOf(a, job, 2)).toHaveLength(2);
   });
 
-  it('a product another transaction keeps busy loads without its stock and says so: the page and the other rows stay', async () => {
+  it('a product another transaction keeps busy while its page is open gets its stock right after it (u5-37)', async () => {
     const rows = products(2);
     // The other transaction waits for the first product, whose stock the load
     // already wrote: only the end of the page lets it go.
     const job = await crossedLoad(rows, (first) => ({ model: 'products', id: first.id }));
-    const notices = await noticesOf(job);
-    expect(Object.keys(notices)).toEqual(['2']);
-    expect(notices[2]).toMatchObject({ severity: 'warning', reason: 'stock_busy' });
+    expect(await noticesOf(job)).toEqual({});
     expect((await rowsOf(job)).map((r) => r.status)).toEqual(['valid', 'valid']);
     expect(await itemsOf(job, 'products')).toHaveLength(2);
-    expect(await adjustmentIds(job)).toHaveLength(1);
-    expect(await entriesOf(a, job, 1)).toHaveLength(1);
+    expect(await adjustmentIds(job)).toHaveLength(2);
+    expect(await entriesOf(a, job, 2)).toHaveLength(2);
   });
 
   /**
@@ -772,7 +771,7 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
     }
 
     /** Every stock takes `ms`: how many of a page fit is decided here, not by the machine. */
-    function slowStock(ms: number, before?: (dto: any, tx: any) => Promise<void>) {
+    function slowStock(ms: number, before?: (dto: any, tx: any) => Promise<void>): WorkClock {
       const clock = new WorkClock();
       runner = runnerWith(clock);
       const service = app.get(InventoryAdjustmentsService, { strict: false });
@@ -782,7 +781,15 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
         await before?.(args.find((arg) => arg && typeof arg === 'object' && 'product_id' in arg), args.find((arg) => arg?.$executeRawUnsafe));
         return (real as any)(...args);
       });
+      return clock;
     }
+
+    /** Only a table with its count has reasons in the tally. */
+    const withLedger = (job: ImportApplyJobData, received: number) =>
+      db().import_tables.updateMany({
+        where: { run_id: job.run_id },
+        data: { row_ledger: { received, first_row: 1, last_row: received, discarded: [] } },
+      });
 
     const pagesOf = (): number[][] => {
       const pages: number[][] = [];
@@ -819,34 +826,90 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
       await checkStock(job, rows, []);
     });
 
-    it('not even 50 fit: what fits stays, and the rest says there was no time', async () => {
-      slowStock(400);
-      const rows = products(50);
-      const job = await load(a, rows);
-      const notices = await noticesOf(job);
-      const without = Object.keys(notices).map(Number);
-      // 13 s hold 32 stocks; finding the pace may cost some of them.
-      expect(50 - without.length).toBeGreaterThanOrEqual(20);
-      expect(without.length).toBeGreaterThan(0);
-      expect(new Set(Object.values(notices).map((n) => n.reason))).toEqual(new Set(['stock_no_time']));
-      expect(notices[without[0]].message).toBe('Se guardó el producto, pero no su inventario: no alcanzó el tiempo para cargar su cantidad');
-      await checkStock(job, rows, without);
-    });
-
-    it('50 rows at 500 ms: almost all the ones that fit go in (u6-29)', async () => {
+    it('not even 50 fit in the page: the rest gets its stock right after it, and nobody is left without (u5-37)', async () => {
+      // 13 s hold 26 of 50; the others go in transactions of their own.
       slowStock(500);
       const rows = products(50);
-      const job = await load(a, rows);
-      const notices = await noticesOf(job);
-      const without = Object.keys(notices).map(Number);
-      // 13 s hold 26.
-      expect(50 - without.length).toBeGreaterThanOrEqual(24);
-      expect(50 - without.length).toBeLessThanOrEqual(26);
-      expect(new Set(Object.values(notices).map((n) => n.reason))).toEqual(new Set(['stock_no_time']));
-      await checkStock(job, rows, without);
+      const job = await createRun(a, rows);
+      await withLedger(job, rows.length);
+      expect(await execute(a, job)).toBe('completed');
+      expect(await noticesOf(job)).toEqual({});
+      await checkStock(job, rows, []);
+      const outcomes = await db().import_row_outcomes.findMany({ where: { run_id: job.run_id } });
+      expect(outcomes.map((o: any) => [o.outcome, o.failure_code])).toEqual(rows.map(() => ['created', null]));
+      expect((await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } })).tally.tables[0].stock_reasons ?? {}).toEqual({});
     });
 
-    it('a busy product and others without time in the same page: each one with its reason (u6-29)', async () => {
+    /** With other loads on the server, saving the products alone took the time of the page (H5 of u5-15). */
+    function slowProducts(clock: WorkClock): void {
+      const writer = handlerOf('products');
+      const apply = writer.applyPage.bind(writer);
+      jest.spyOn(writer, 'applyPage').mockImplementation(async (page, ctx) => {
+        const out = await apply(page, ctx);
+        clock.pass(14_000);
+        return out;
+      });
+    }
+
+    const expired = () => Object.assign(new Error('Transaction already closed: a query cannot be executed on an expired transaction.'), { code: 'P2028' });
+
+    it('saving the products took all the time of the page: their stock goes in after it (u5-37)', async () => {
+      slowProducts(slowStock(100));
+      const rows = products(20);
+      const job = await load(a, rows);
+      expect(await noticesOf(job)).toEqual({});
+      await checkStock(job, rows, []);
+    });
+
+    it('P2028 while that stock is written, or with its commit in doubt: it is repeated and loaded once (u5-37)', async () => {
+      for (const when of ['before', 'after'] as const) {
+        let stocks = 0;
+        let failed = 0;
+        const clock = slowStock(100, async () => void (stocks += 1));
+        class ExpiringTransactions extends PrismaImportApplyTransactions {
+          override async run<T>(fn: (tx: ImportApplyDb) => Promise<T>, options: ImportTransactionOptions): Promise<T> {
+            const seen = stocks;
+            const cut = () => stocks > seen && failed === 0;
+            const out = await super.run(async (tx) => {
+              const done = await fn(tx);
+              if (when === 'before' && cut()) {
+                failed += 1;
+                throw expired();
+              }
+              return done;
+            }, options);
+            if (when === 'after' && cut()) {
+              failed += 1;
+              throw expired();
+            }
+            return out;
+          }
+        }
+        runner = runnerWith(clock, new ExpiringTransactions(prisma));
+        slowProducts(clock);
+        const rows = products(3);
+        const job = await load(a, rows);
+        expect(failed).toBe(1);
+        expect(await noticesOf(job)).toEqual({});
+        await checkStock(job, rows, []);
+        jest.restoreAllMocks();
+      }
+    });
+
+    it('P2028 while the page writes the stock: the products are recognised and get their stock once (u5-37)', async () => {
+      let stocks = 0;
+      slowStock(1, async () => {
+        stocks += 1;
+        if (stocks === 3) throw expired();
+      });
+      const rows = products(5);
+      const job = await load(a, rows);
+      expect(stocks).toBeGreaterThan(5);
+      expect(await noticesOf(job)).toEqual({});
+      await checkStock(job, rows, []);
+    });
+
+    it('a busy product and others without time in the same page: only the busy one stays without its stock (u6-29, u5-37)', async () => {
       const rows = products(50);
       let first: number | undefined;
       slowStock(500, async ({ product_id }) => {
@@ -854,20 +917,13 @@ describeDestructiveE2E('u6-25 · products, catalogue and stock through the real 
         if (product_id === first) throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
       });
       const job = await createRun(a, rows);
-      // Only a table with its count has reasons in the tally.
-      await db().import_tables.updateMany({
-        where: { run_id: job.run_id },
-        data: { row_ledger: { received: rows.length, first_row: 1, last_row: rows.length, discarded: [] } },
-      });
+      await withLedger(job, rows.length);
       expect(await execute(a, job)).toBe('completed');
       const notices = await noticesOf(job);
-      expect(notices[1].reason).toBe('stock_busy');
-      const { 1: _busy, ...others } = notices;
-      expect(Object.keys(others).length).toBeGreaterThan(0);
-      expect(new Set(Object.values(others).map((n) => n.reason))).toEqual(new Set(['stock_no_time']));
-      await checkStock(job, rows, Object.keys(notices).map(Number));
+      expect(Object.entries(notices).map(([n, e]) => [n, e.reason])).toEqual([['1', 'stock_busy']]);
+      await checkStock(job, rows, [1]);
       const { tally } = await db().import_runs.findUniqueOrThrow({ where: { id: job.run_id } });
-      expect(tally.tables[0].stock_reasons).toEqual({ stock_busy: 1, stock_no_time: Object.keys(others).length });
+      expect(tally.tables[0].stock_reasons).toEqual({ stock_busy: 1 });
     });
 
     it('the time ends with a row halfway: it says there was no time, not that the product was busy', async () => {

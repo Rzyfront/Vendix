@@ -282,6 +282,14 @@ const CHOSEN_ROWS_BUDGET_MS = IMPORT_LIMITS.tx.applyPage.timeout - 5_000;
  */
 const STOCK_BUDGET_MS = IMPORT_LIMITS.tx.applyPage.timeout - 2_000;
 
+/**
+ * Transactions of its own that a page gives, after its commit, to the stock
+ * that did not fit in it (u5-37). With other loads on the server, saving the
+ * products alone may take the 13 s: 747 of 12,000 products stayed without
+ * their stock (u5-15). Bounded so a page never holds the job more than a minute.
+ */
+const LATE_STOCK_ROUNDS = 4;
+
 /** What a row of the file says when its stock failed without a reason of its own. */
 const STOCK_FAILED: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
   reason: 'write_failed',
@@ -300,6 +308,19 @@ const STOCK_NO_TIME: Pick<ImportStockNotLoaded, 'reason' | 'message'> = {
   message: 'no alcanzó el tiempo para cargar su cantidad',
 };
 
+/** Reasons that say nothing of the row: its stock may go in as soon as there is time for it. */
+const LATE_STOCK_REASONS: ReadonlySet<string> = new Set([STOCK_BUSY.reason, STOCK_NO_TIME.reason]);
+
+/** A row already committed whose stock is tried again on its own ({@link LATE_STOCK_ROUNDS}). */
+interface LateStockRow {
+  row: ImportStagingRow;
+  derived: ImportDerivedRow;
+  /** Result of the row once its stock is in. */
+  loaded: ImportLoadedRow;
+  /** Its page left it as «sin cambios» because it only brings the count. */
+  count_only: boolean;
+}
+
 /** How the try of a part of the stock ended; `rejected` = the target threw over its data. */
 type StockAttempt = 'written' | 'busy' | 'deadlock' | 'no_time' | 'rejected';
 
@@ -314,6 +335,9 @@ const addDelta = (a: ImportApplyCountersDelta, b: ImportApplyCountersDelta): Imp
   skipped: a.skipped + b.skipped,
   errors: a.errors + b.errors,
 });
+
+const lateRowsOf = (notices: readonly ImportStockNotLoaded[]): Set<number> =>
+  new Set(notices.filter((notice) => LATE_STOCK_REASONS.has(notice.reason)).map((notice) => notice.row_id));
 
 /** `error_detail.approval.table_id` of a run that waited for approval. */
 const approvalTableOf = (detail: Record<string, unknown> | null | undefined): string | null => {
@@ -1383,7 +1407,7 @@ export class ImportApplyRunner {
         return null;
       }
       const { rows } = next;
-      let page: { cursor: ImportApplyCursor; delta: ImportApplyCountersDelta; stock?: boolean };
+      let page: { cursor: ImportApplyCursor; delta: ImportApplyCountersDelta; stock?: boolean; late?: LateStockRow[] };
       /** Rows with an error of their own (two keys of two records) keep it. */
       let opened = newPage();
       try {
@@ -1459,8 +1483,9 @@ export class ImportApplyRunner {
       await this.afterCommit(handler, state);
       if (page.stock) await this.afterStockCommit(state);
       await this.progress(state, plan.target);
-      const renewed = await this.renewAfterCommit(state);
+      const renewed = (await this.renewAfterCommit(state)) ?? (await this.loadLateStock(plan, page.late ?? [], decisions, state));
       if (renewed) return renewed;
+      cursor = plan.table.cursor;
       if (!next.last) {
         const yielded = await this.yieldPoint(state);
         if (yielded) return yielded;
@@ -1618,6 +1643,8 @@ export class ImportApplyRunner {
     delta: ImportApplyCountersDelta;
     errors: { row_id: bigint; error: ImportApplyRowError }[];
     stock: boolean;
+    /** Rows of the page whose stock may still go in, once it commits. */
+    late: LateStockRow[];
   }> {
     const handler = plan.handler as ImportApplyHandler;
     const { run } = state;
@@ -1794,6 +1821,11 @@ export class ImportApplyRunner {
     }
     errors.push(...unanswered);
     const stock = await this.writeStock(tx, plan, rows, results, ctx, state, started + STOCK_BUDGET_MS, countOnly);
+    const late_stock = stock.late.flatMap((derived): LateStockRow[] => {
+      const row = byId.get(String(derived.row_id));
+      const loaded = outcomes.get(derived.row_id);
+      return row && loaded ? [{ row, derived, loaded: { ...loaded }, count_only: countOnly.has(derived.row_id) }] : [];
+    });
     for (const id of countOnly) {
       if (stock.rows.has(id) || !outcomes.has(id)) continue;
       outcomes.set(id, { row_id: id, outcome: 'unchanged' });
@@ -1826,7 +1858,7 @@ export class ImportApplyRunner {
       await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { cursor: next, page_mark: remainingMark(plan.table.page_mark, page.rows) });
       await this.repo.addCounters(tx, run.store_id, run.id, delta);
     }
-    return { cursor: next, delta, errors, stock: stock.rows.size > 0 };
+    return { cursor: next, delta, errors, stock: stock.rows.size > 0, late: late_stock };
   }
 
   /** Rows whose record the person chose to change; a target that cannot do it leaves them with an error. */
@@ -1859,13 +1891,41 @@ export class ImportApplyRunner {
     deadline: number,
     /** Rows that bring nothing else: without their stock, nothing was saved. */
     countOnly: ReadonlySet<number>,
-  ): Promise<{ rows: Set<number>; not_loaded: number[] }> {
+  ): Promise<{ rows: Set<number>; not_loaded: number[]; late: ImportDerivedRow[] }> {
     const source = plan.handler as ImportApplyHandler;
-    const written = new Set<number>();
-    if (!source.stockRows) return { rows: written, not_loaded: [] };
+    if (!source.stockRows) return { rows: new Set(), not_loaded: [], late: [] };
     const { run } = state;
     const derived: ImportDerivedRow[] = source.stockRows(rows, results);
-    const notices: ImportStockNotLoaded[] = rowsWithoutStockOwner(rows, results, derived);
+    const stock = await this.writeDerivedStock(tx, plan, rows, derived, pageCtx, state, deadline);
+    const notices = [...rowsWithoutStockOwner(rows, results, derived), ...stock.notices];
+    if (notices.length > 0) {
+      const told = notices.map((notice) => (countOnly.has(notice.row_id) ? { ...notice, nothing_saved: true } : notice));
+      await this.repo.addStockNotices(tx, run.store_id, run.id, told);
+    }
+    const waiting = lateRowsOf(stock.notices);
+    return {
+      rows: stock.written,
+      not_loaded: notices.map((notice) => Number(notice.row_id)),
+      late: derived.filter((row) => waiting.has(row.row_id)),
+    };
+  }
+
+  /**
+   * The derived rows through the stock target, with the item and the effects
+   * of each one that went in; the others come back with their reason.
+   */
+  private async writeDerivedStock(
+    tx: ImportApplyDb,
+    plan: ImportApplyTablePlan,
+    rows: readonly ImportStagingRow[],
+    derived: readonly ImportDerivedRow[],
+    pageCtx: ImportApplyPageCtx,
+    state: LoadState,
+    deadline: number,
+  ): Promise<{ written: Set<number>; notices: ImportStockNotLoaded[] }> {
+    const { run } = state;
+    const written = new Set<number>();
+    const notices: ImportStockNotLoaded[] = [];
     if (derived.length > 0) {
       const handler = this.stockHandler();
       // The initial stock of what is new, then the count of what the store already had.
@@ -1923,11 +1983,96 @@ export class ImportApplyRunner {
         if (result.effects?.length) await this.repo.insertEffects(tx, run, itemId, result.effects);
       }
     }
-    if (notices.length > 0) {
-      const told = notices.map((notice) => (countOnly.has(notice.row_id) ? { ...notice, nothing_saved: true } : notice));
-      await this.repo.addStockNotices(tx, run.store_id, run.id, told);
+    return { written, notices };
+  }
+
+  /**
+   * The stock that did not fit in its page (`stock_no_time`) or whose product
+   * was busy (`stock_busy`), tried again right after the page commits, in
+   * transactions of its own (u5-37): the products are already saved, so all
+   * the time goes to their stock.
+   *
+   * It is never loaded twice: each transaction takes only the rows that still
+   * say «sin inventario» in the database, and the notice goes away together
+   * with the stock, its item and its effects. So a transaction that expired
+   * (`P2028`), also with its commit in doubt, is simply repeated. A round that
+   * loads nothing is the last one; what stays out keeps its notice, counted
+   * and shown as before. A failure here never undoes nor stops the load.
+   */
+  private async loadLateStock(
+    plan: ImportApplyTablePlan,
+    late: LateStockRow[],
+    decisions: Partial<Record<string, string>>,
+    state: LoadState,
+  ): Promise<LoopStop | null> {
+    const { run } = state;
+    let left = late;
+    for (let round = 0; left.length > 0 && round < LATE_STOCK_ROUNDS; round += 1) {
+      const waiting = left;
+      let done: { cursor: ImportApplyCursor; delta: ImportApplyCountersDelta; written: number; left: LateStockRow[] } | null = null;
+      try {
+        done = await this.retryTransient(IMPORT_RETRY_BACKOFF_MS, () =>
+          this.tx.run((tx) => this.writeLateStock(tx, plan, waiting, decisions, state), IMPORT_LIMITS.tx.applyPage),
+        );
+      } catch (error) {
+        if (error instanceof ImportApplyOwnershipLostError) return { kind: 'lost' };
+        this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id} late stock of ${waiting.length} row(s): ${(error as Error)?.message}`);
+      }
+      // Always: a round may have committed even when its answer was lost.
+      await this.afterStockCommit(state);
+      if (!done) return null;
+      plan.table.cursor = done.cursor;
+      state.delta = addDelta(state.delta, done.delta);
+      left = done.left;
+      if (done.written === 0) return null;
+      const stop = await this.renewAfterCommit(state);
+      if (stop) return stop;
     }
-    return { rows: written, not_loaded: notices.map((notice) => Number(notice.row_id)) };
+    return null;
+  }
+
+  /** One round of {@link loadLateStock}, inside `tx`. */
+  private async writeLateStock(
+    tx: ImportApplyDb,
+    plan: ImportApplyTablePlan,
+    late: readonly LateStockRow[],
+    decisions: Partial<Record<string, string>>,
+    state: LoadState,
+  ): Promise<{ cursor: ImportApplyCursor; delta: ImportApplyCountersDelta; written: number; left: LateStockRow[] }> {
+    const { run } = state;
+    const started = this.clock.now();
+    await this.assertOwner(tx, state);
+    const open = await this.repo.rowsWithoutStock(tx, run.store_id, run.id, late.map(({ row }) => row.id));
+    const waiting = late.filter(({ row }) => open.has(row.id));
+    const stock = await this.writeDerivedStock(
+      tx,
+      plan,
+      waiting.map(({ row }) => row),
+      waiting.map(({ derived }) => derived),
+      this.pageCtx(tx, plan, decisions, state),
+      state,
+      started + STOCK_BUDGET_MS,
+    );
+    const still = lateRowsOf(stock.notices);
+    const loaded = waiting.filter(({ row }) => stock.written.has(row.id));
+    // A new reason (its data, not the time) replaces the old one.
+    const told = stock.notices.filter((notice) => !still.has(notice.row_id));
+    await this.repo.clearStockNotices(tx, run.store_id, run.id, [...loaded.map(({ row }) => row.id), ...told.map((notice) => notice.row_id)]);
+    const counts = new Set(waiting.filter((r) => r.count_only).map((r) => r.row.id));
+    await this.repo.addStockNotices(tx, run.store_id, run.id, told.map((notice) => (counts.has(notice.row_id) ? { ...notice, nothing_saved: true } : notice)));
+    await saveLoadedRows(tx, run, plan.table.id, loaded.map((r) => r.loaded));
+    // Its page counted it as left alone: now its count did change the product.
+    const moved = (n: number): ImportApplyCountersDelta => ({ ...emptyDelta(), updated: n, skipped: -n });
+    const changed = loaded.filter((r) => r.count_only).length;
+    // What an attempt with its answer lost did commit is already in the counters of the run.
+    const known = late.filter((r) => r.count_only && !open.has(r.row.id)).length;
+    const delta = moved(changed + known);
+    const cursor = countInCursor(plan.table.cursor, delta);
+    if (changed > 0) {
+      await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { cursor });
+      await this.repo.addCounters(tx, run.store_id, run.id, moved(changed));
+    }
+    return { cursor, delta, written: loaded.length, left: waiting.filter(({ row }) => still.has(row.id)) };
   }
 
   /** The derived rows as the stock target reads them: its fields, the row of the file. */
@@ -1971,7 +2116,8 @@ export class ImportApplyRunner {
    * No lock is waited for more than `STOCK_LOCK_WAIT_MS`, and no query starts
    * when its wait could go past `deadline`. What stays out keeps its product
    * and gets the notice: `stock_busy` when another operation held it,
-   * `stock_no_time` when the page ran out of time. Any other database failure
+   * `stock_no_time` when the page ran out of time; both are tried again after
+   * the commit ({@link loadLateStock}). Any other database failure
    * stops the page.
    */
   private async applyStock(
