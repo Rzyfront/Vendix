@@ -1476,6 +1476,13 @@ describe('StockTransfersService — P2 transporte, remisión y recepción', () =
           { id: 11, product_id: 1, quantity: 10, quantity_received: received, quantity_dispatched: 10, quantity_lost: 0 },
         ],
       });
+      // Copias, como la base: el servicio suma lo recibido sobre lo que leyó.
+      h.tx.stock_transfers.findUnique.mockImplementation(() =>
+        Promise.resolve({
+          ...h.transfer,
+          stock_transfer_items: h.items.map((line) => ({ ...line })),
+        }),
+      );
       // Salieron 10 por $400.000; hoy el origen cuesta otra cosa.
       h.tx.inventory_transactions.findMany.mockImplementation(({ where }: any) =>
         Promise.resolve(
