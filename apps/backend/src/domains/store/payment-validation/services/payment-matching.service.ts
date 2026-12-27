@@ -518,7 +518,8 @@ export class PaymentMatchingService {
     // solo si la tienda recibe en una cuenta de ese banco.
     const banks = [...new Set([...accounts.values()].map((account) => findBank(account.bank ?? '')?.code ?? ''))].filter(neverSendsAccount);
     if (!banks.length) return rows;
-    const byBank = await this.findNotices({ bank: { in: banks } }, range, settings.ai_enabled);
+    const byBank = await this.findNotices({ bank: { in: banks } }, range, settings.ai_enabled, { payer_bank: true });
+    // Los de `byBank` pisan a los repetidos: traen además el banco de origen.
     const all = new Map([...rows, ...byBank].map((notice) => [notice.id, notice]));
     return (await this.withProvenAccount([...all.values()], settings)).filter((notice) =>
       this.reachesDestination(notice, accounts),
@@ -559,6 +560,7 @@ export class PaymentMatchingService {
     reach: Record<string, unknown>,
     range: { from: Date; to: Date },
     includeAiNotices: boolean,
+    extraSelect: { payer_bank?: true } = {},
   ): Promise<NoticeRow[]> {
     return (await this.prisma.bank_payment_notices.findMany({
       where: {
@@ -581,7 +583,7 @@ export class PaymentMatchingService {
         payer_name: true,
         reference: true,
         bank: true,
-        payer_bank: true,
+        ...extraSelect,
         ...(includeAiNotices ? { parse_status: true } : {}),
       },
     })) as unknown as NoticeRow[];
