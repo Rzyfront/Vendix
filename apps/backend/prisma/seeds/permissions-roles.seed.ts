@@ -84,6 +84,12 @@ export const MANUFACTURING_READ_GAPS_F2 = {
   production_operator: ['store:products:read'],
 } as const;
 
+/** Saldos iniciales de cartera del Importador (u3-12). */
+export const OPENING_PORTFOLIO_PERMISSIONS: readonly string[] = [
+  'store:accounts_receivable:import_opening',
+  'store:accounts_payable:import_opening',
+];
+
 export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   // Tienda
   'invoicing:read',
@@ -3984,6 +3990,14 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/accounts-receivable/:id/collection-activities',
       method: 'POST',
     },
+    {
+      // Importador universal (u3-12, D17): lo pide junto con crear y publicar
+      // asientos. Dueño, administrador y supervisor fiscal; el gerente no.
+      name: 'store:accounts_receivable:import_opening',
+      description: 'Importar los saldos iniciales de cartera de clientes',
+      path: '/api/store/accounts-receivable/import-opening',
+      method: 'POST',
+    },
 
     // ──── Cuentas por Pagar (CxP) ────
     {
@@ -4014,6 +4028,14 @@ export async function seedPermissionsAndRoles(
       name: 'store:accounts_payable:write_off',
       description: 'Castigo de CxP',
       path: '/api/store/accounts-payable/:id/write-off',
+      method: 'POST',
+    },
+    {
+      // Importador universal (u3-12, D17): lo pide junto con crear y publicar
+      // asientos. Dueño, administrador y supervisor fiscal; el gerente no.
+      name: 'store:accounts_payable:import_opening',
+      description: 'Importar los saldos iniciales de cuentas por pagar',
+      path: '/api/store/accounts-payable/import-opening',
       method: 'POST',
     },
 
@@ -5944,6 +5966,8 @@ export async function seedPermissionsAndRoles(
       // con la bitácora de Vex, exógena, consolidación y Cartera de
       // organización quedan «Para decidir».
       FISCAL_SUPERVISOR_READ_GAPS_F2.includes(p.name) ||
+      // Importador universal (u3-12, §5.5): saldos iniciales de cartera.
+      OPENING_PORTFOLIO_PERMISSIONS.includes(p.name) ||
       p.name === ATTENDANCE_SELF,
   );
 
@@ -5997,6 +6021,9 @@ export async function seedPermissionsAndRoles(
       p.name !== 'store:orders:seller:update' &&
       // QUI-1330 (P11): reabrir lo conciliado es del dueño, el administrador o el contador.
       p.name !== 'store:accounting:bank_reconciliation:reopen' &&
+      // Importador (u3-12): crear deuda sin una venta ni una compra detrás es
+      // del dueño, el administrador o el supervisor fiscal.
+      !OPENING_PORTFOLIO_PERMISSIONS.includes(p.name) &&
       // T37.5 y T37.7: impuestos en lista y ajustes, solo dueño o contador.
       !OWNER_OR_ACCOUNTANT_ONLY.includes(p.name) &&
       // Campañas masivas gastan dinero (SMS/WhatsApp): solo owner/admin
