@@ -56,6 +56,10 @@ type StepState = 'done' | 'current' | 'pending';
                 Si este mes ya facturaste, lo dejas programado para el día 1.
               </li>
               <li>
+                Si alguna tienda ya emite documento soporte o nómina
+                electrónica, también se conservan.
+              </li>
+              <li>
                 Si alguna tienda factura con otro NIT, el cambio no se puede
                 hacer: esa tienda dejaría de facturar.
               </li>
@@ -118,8 +122,8 @@ type StepState = 'done' | 'current' | 'pending';
                 3. Revisa la facturación de la organización
               </p>
               <p class="text-sm text-[var(--color-text-secondary)]">
-                Lo que ya tenías habilitado pasa solo. Aquí activas lo que falte
-                y le das numeración a las tiendas que no tenían.
+                Lo que ya tenías habilitado pasa solo. Aquí activas los documentos
+                que falten y le das numeración a las tiendas que no tenían.
               </p>
               @if (steps()[2] === 'current') {
                 <ul class="space-y-1">
@@ -152,7 +156,10 @@ export class SameNitGuideComponent {
   readonly guideParams = SAME_NIT_GUIDE_PARAMS;
   readonly manualLinks = [
     { label: 'Activar la factura electrónica', route: '/admin/invoicing/activation' },
-    { label: 'Dar a cada tienda su numeración', route: '/admin/invoicing/resolutions' },
+    {
+      label: 'Activar los demás documentos y dar a cada tienda su numeración',
+      route: '/admin/invoicing/establishments',
+    },
   ];
 
   readonly steps = computed<[StepState, StepState, StepState]>(() => {

@@ -13,6 +13,7 @@ import { Store } from '@ngrx/store';
 import { Subscription, map } from 'rxjs';
 
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { ManagedInvoicingComponent } from '../managed-invoicing/managed-invoicing.component';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 import { DianConfig } from '../../interfaces/invoice.interface';
@@ -110,6 +111,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
     DianNumberingRangePanelComponent,
     DianPayrollEnablementComponent,
     DianSetupGuideComponent,
+    ManagedInvoicingComponent,
     ResolutionCreateComponent,
   ],
   template: `
@@ -160,6 +162,8 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
         <app-card>
           <p class="text-sm text-[var(--color-error)]">{{ message }}</p>
         </app-card>
+      } @else if (fiscalScope() === 'ORGANIZATION') {
+        <app-managed-invoicing />
       } @else {
         <!-- Identidad del eje + requisitos. Van juntos porque el título sin el
              estado no dice nada: lo que el comerciante viene a mirar es si este

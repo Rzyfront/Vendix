@@ -35,6 +35,7 @@ describe('SameNitGuideComponent', () => {
       'se conservan',
     );
     expect(host.textContent).toContain('lo dejas programado para el día 1');
+    expect(host.textContent).toContain('documento soporte o nómina');
   });
 
   it('con el operativo listo pide cambiar el modo fiscal', () => {
@@ -52,7 +53,7 @@ describe('SameNitGuideComponent', () => {
     const links = Array.from(host.querySelectorAll('a')).map((a) => a.getAttribute('href'));
     expect(links).toEqual([
       '/admin/invoicing/activation',
-      '/admin/invoicing/resolutions',
+      '/admin/invoicing/establishments',
     ]);
   });
 });
