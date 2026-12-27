@@ -146,7 +146,7 @@ export class StationBookingOfferService {
   async freezeLiveBookings(stationIds: number[]): Promise<number[]> {
     const store_id = this.storeId;
     const [stations, windows, rows] = await Promise.all([
-      this.prisma.service_stations.findMany({ where: { store_id, id: { in: stationIds } } }),
+      this.loadMany(stationIds),
       this.prisma.service_station_rate_windows.findMany({
         where: { store_id, station_id: { in: stationIds }, is_active: true },
         orderBy: [{ weekday: 'asc' }, { block_order: 'asc' }],
@@ -336,6 +336,11 @@ export class StationBookingOfferService {
     const station = await this.prisma.service_stations.findFirst({ where: { id, store_id: this.storeId } });
     if (!station) throw new NotFoundException('Estación no encontrada');
     return station;
+  }
+
+  /** The scoped client is untyped: the declared return is what gives these rows their type. */
+  private loadMany(ids: number[]): Promise<service_stations[]> {
+    return this.prisma.service_stations.findMany({ where: { store_id: this.storeId, id: { in: ids } } });
   }
 
   private groupMates(tx: Pick<Tx, 'service_stations'>, station: service_stations) {
