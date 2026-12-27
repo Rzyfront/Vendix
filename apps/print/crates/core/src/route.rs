@@ -77,9 +77,7 @@ pub fn choose(
 /// Alto del papel que tiene puesto el controlador, si es de ese rollo. Con una página de
 /// ese alto WebView2 no centra la hoja.
 pub fn own_roll_mm(usual: Option<DriverPage>, paper_mm: u32) -> Option<f64> {
-    usual
-        .filter(|u| matches_paper(*u, paper_mm))
-        .map(|u| u.paper_height_mm)
+    usual.filter(|u| matches_paper(*u, paper_mm)).map(|u| u.paper_height_mm)
 }
 
 /// Familias de impresoras de tickets que entienden ESC/POS con imágenes. Solo las
