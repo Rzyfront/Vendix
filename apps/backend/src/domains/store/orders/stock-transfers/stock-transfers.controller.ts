@@ -26,6 +26,12 @@ import {
   DispatchTransferDto,
   ReceiveTransferDto,
 } from './dto/transfer-advanced.dto';
+import {
+  RecoverLossDto,
+  ResendShortageDto,
+  ResolveShortagesDto,
+} from './dto/transfer-shortage.dto';
+import { StoreTransferShortageService } from './store-transfer-shortage.service';
 
 // Base permissions (:create, :update, :read, :delete) are enforced per-method
 // with @Permissions. The cross-store policy `store:stock-transfers:cross-store`
@@ -36,7 +42,10 @@ import {
 @Controller('store/stock-transfers')
 @UseGuards(PermissionsGuard)
 export class StockTransfersController {
-  constructor(private readonly stockTransfersService: StockTransfersService) {}
+  constructor(
+    private readonly stockTransfersService: StockTransfersService,
+    private readonly shortageService: StoreTransferShortageService,
+  ) {}
 
   @Post()
   @Permissions('store:stock-transfers:create')
@@ -216,7 +225,28 @@ export class StockTransfersController {
     @Param('id') id: string,
     @Body() dto: ReceiveTransferDto,
   ) {
-    return this.stockTransfersService.receive(+id, dto.items, dto.notes);
+    return this.shortageService.receive(+id, dto);
+  }
+
+  /** QUI-1452 — decidir qué pasa con lo que falta, sin recibir nada más. */
+  @Post(':id/shortages')
+  @Permissions('store:stock-transfers:update')
+  resolveShortage(@Param('id') id: string, @Body() dto: ResolveShortagesDto) {
+    return this.shortageService.resolveShortage(+id, dto.shortages);
+  }
+
+  /** Envío de ajuste: el origen manda de nuevo lo que faltó. */
+  @Post(':id/resend')
+  @Permissions('store:stock-transfers:update')
+  resendShortage(@Param('id') id: string, @Body() dto: ResendShortageDto) {
+    return this.shortageService.resendShortage(+id, dto.items);
+  }
+
+  /** Llegó algo que se había dado por perdido. */
+  @Post(':id/recover-loss')
+  @Permissions('store:stock-transfers:update')
+  recoverLoss(@Param('id') id: string, @Body() dto: RecoverLossDto) {
+    return this.shortageService.recoverLoss(+id, dto.items);
   }
 
   /**

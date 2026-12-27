@@ -59,6 +59,15 @@ const money = (value: unknown): string => {
  * Events that already had a listener for their own flow (`credit.completed`,
  * `installment.overdue`) are handled in `NotificationsEventsListener`.
  */
+interface TransferShortageEvent {
+  transfer_id: number;
+  transfer_number?: string | null;
+  from_store_id?: number;
+  to_store_id?: number;
+  /** Tienda desde la que se registró; vacía si fue desde la organización. */
+  actor_store_id?: number;
+}
+
 @Injectable()
 export class OperationalNoticesListener {
   private readonly logger = new Logger(OperationalNoticesListener.name);
@@ -289,6 +298,80 @@ export class OperationalNoticesListener {
           transfer_number: event.transfer_number ?? null,
           from_store_id: event.from_store_id ?? null,
           to_location_id: event.to_location_id ?? null,
+          route: '/admin/inventory/transfers',
+        },
+        flow,
+      );
+    });
+  }
+
+  /** QUI-1452 — el destino pide de nuevo lo que faltó: le toca al origen. */
+  @OnEvent('stock_transfer.resend_requested')
+  handleStockTransferResendRequested(
+    event: TransferShortageEvent & { quantity: number },
+  ): Promise<void> {
+    return this.notifyTransferShortage(
+      'stock_transfer.resend_requested',
+      event,
+      event.from_store_id,
+      'Te piden enviar lo que faltó',
+      (label) =>
+        `En el traslado ${label} faltaron ${event.quantity} unidad(es) y la otra tienda pide que las envíes de nuevo.`,
+    );
+  }
+
+  @OnEvent('stock_transfer.resent')
+  handleStockTransferResent(
+    event: TransferShortageEvent & { quantity: number },
+  ): Promise<void> {
+    return this.notifyTransferShortage(
+      'stock_transfer.resent',
+      event,
+      event.to_store_id,
+      'Viene en camino lo que faltaba',
+      (label) =>
+        `Te enviaron ${event.quantity} unidad(es) que faltaban del traslado ${label}. Confírmalas cuando lleguen.`,
+    );
+  }
+
+  /** A quien le cargan una pérdida que registró otra persona. */
+  @OnEvent('stock_transfer.loss_declared')
+  handleStockTransferLossDeclared(
+    event: TransferShortageEvent & {
+      loss_bearer: 'sender' | 'receiver';
+      amount: number;
+    },
+  ): Promise<void> {
+    return this.notifyTransferShortage(
+      'stock_transfer.loss_declared',
+      event,
+      event.loss_bearer === 'sender' ? event.from_store_id : event.to_store_id,
+      'Pérdida en un traslado a cargo de tu tienda',
+      (label) =>
+        `En el traslado ${label} se registró una pérdida de ${money(event.amount)} que asume tu tienda.`,
+    );
+  }
+
+  private notifyTransferShortage(
+    name: string,
+    event: TransferShortageEvent,
+    store_id: number | undefined,
+    title: string,
+    body: (label: string) => string,
+  ): Promise<void> {
+    return this.safely(name, async () => {
+      // Quien lo registró ya lo sabe.
+      if (!store_id || store_id === event.actor_store_id) return;
+      const flow = await this.flowFor(store_id, 'stock_transfer_shortage');
+      if (!flow) return;
+      await this.notify(
+        store_id,
+        'stock_transfer_shortage',
+        title,
+        body(event.transfer_number ?? `#${event.transfer_id}`),
+        {
+          transfer_id: event.transfer_id,
+          transfer_number: event.transfer_number ?? null,
           route: '/admin/inventory/transfers',
         },
         flow,

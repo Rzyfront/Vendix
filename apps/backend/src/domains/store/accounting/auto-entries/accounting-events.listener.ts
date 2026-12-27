@@ -2559,6 +2559,21 @@ export class AccountingEventsListener {
     }
   }
 
+  /** QUI-1452 — gasto de lo perdido en un traslado, o su corrección. */
+  @OnEvent('stock_transfer.loss_booked')
+  async handleStockTransferLossBooked(
+    event: Parameters<AutoEntryService['onStockTransferLossBooked']>[0],
+  ) {
+    try {
+      await this.auto_entry_service.onStockTransferLossBooked(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for stock_transfer.loss_booked #${event.event_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   // ===== DISPATCH NOTES (remisiones bidireccionales — Fase 4) =====
 
   /**

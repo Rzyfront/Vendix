@@ -16,7 +16,12 @@ export const transferExitReason = {
     `Transfer ${transfer_number} dispatched`,
 };
 
+/** Motivo con el que vuelve al origen lo que nunca salió (QUI-1452). */
+export const transferReturnReason = (transfer_number: string) =>
+  `Transfer ${transfer_number} returned to origin`;
+
 export interface TransferCostSource {
+  id?: number;
   organization_id: number;
   transfer_number: string;
   from_location_id: number;
@@ -26,6 +31,8 @@ export interface TransferCostSource {
 export interface TransferCostLine {
   product_id: number;
   product_variant_id?: number | null;
+  /** Unidades repuestas: salieron después, quizá con otro costo. */
+  quantity_replaced?: number | null;
 }
 
 /** Costo unitario de salida por producto y variante; solo trae salidas con costo. */
@@ -79,10 +86,68 @@ export async function transferExitCosts(
     total.cost += Number(exit.total_cost || 0);
     totals.set(lineKey(exit), total);
   }
+  // Con unidades repuestas hubo dos salidas, quizá a costos distintos. Lo perdido
+  // y lo devuelto ya se registró a su propio costo: se resta, para que lo que
+  // llega valga exactamente lo que queda de lo que salió.
+  if (lines.some((line) => Number(line.quantity_replaced ?? 0) > 0)) {
+    for (const gone of await settledTransferCosts(client, transfer, lines)) {
+      const total = totals.get(lineKey(gone));
+      if (!total) continue;
+      total.units -= gone.units;
+      total.cost -= gone.cost;
+    }
+  }
   for (const [key, { units, cost }] of totals) {
     if (units > 0 && cost > 0) costs.set(key, cost / units);
   }
   return costs;
+}
+
+/** Unidades que salieron y ya no van a llegar por la recepción, con su costo. */
+async function settledTransferCosts(
+  client: any,
+  transfer: TransferCostSource,
+  lines: TransferCostLine[],
+): Promise<Array<TransferCostLine & { units: number; cost: number }>> {
+  const losses = await client.stock_transfer_events.findMany({
+    where: { stock_transfer_id: transfer.id, event_type: 'lost' },
+    select: {
+      quantity: true,
+      unit_cost: true,
+      stock_transfer_items: {
+        select: { product_id: true, product_variant_id: true },
+      },
+    },
+  });
+  const returns = await client.inventory_transactions.findMany({
+    where: {
+      organization_id: transfer.organization_id,
+      product_id: { in: [...new Set(lines.map((line) => line.product_id))] },
+      quantity_change: { gt: 0 },
+      notes: transferReturnReason(transfer.transfer_number),
+    },
+    select: {
+      product_id: true,
+      product_variant_id: true,
+      quantity_change: true,
+      total_cost: true,
+    },
+  });
+  return [
+    ...losses
+      .filter((loss: any) => loss.stock_transfer_items)
+      .map((loss: any) => ({
+        ...loss.stock_transfer_items,
+        units: loss.quantity,
+        cost: loss.quantity * Number(loss.unit_cost || 0),
+      })),
+    ...returns.map((entry: any) => ({
+      product_id: entry.product_id,
+      product_variant_id: entry.product_variant_id,
+      units: entry.quantity_change,
+      cost: Number(entry.total_cost || 0),
+    })),
+  ];
 }
 
 /**
@@ -118,23 +183,36 @@ export async function transferUnitCost(
   );
 }
 
+/**
+ * Unidades recibidas que van en el asiento del traslado. Lo que llegó después de
+ * darse por perdido tiene su propio asiento (QUI-1452).
+ */
+export const receivedForEntry = (line: {
+  quantity_received?: number | null;
+  quantity_recovered?: number | null;
+}): number =>
+  Number(line.quantity_received ?? 0) - Number(line.quantity_recovered ?? 0);
+
 /** Valor de lo que llegó al destino, al costo con el que salió del origen. */
 export async function transferReceivedCost(
   client: any,
   transfer: TransferCostSource & {
     stock_transfer_items: Array<
-      TransferCostLine & { quantity_received?: number | null }
+      TransferCostLine & {
+        quantity_received?: number | null;
+        quantity_recovered?: number | null;
+      }
     >;
   },
 ): Promise<number> {
   const received = transfer.stock_transfer_items.filter(
-    (line) => Number(line.quantity_received ?? 0) > 0,
+    (line) => receivedForEntry(line) > 0,
   );
   const exitCosts = await transferExitCosts(client, transfer, received);
   let total = 0;
   for (const line of received) {
     total +=
-      Number(line.quantity_received) *
+      receivedForEntry(line) *
       (await transferUnitCost(client, transfer, line, exitCosts));
   }
   return total;
@@ -171,12 +249,13 @@ export async function transferCostForAccounting(
 export function endedPartiallyReceived(transfer: {
   from_location?: { store_id?: number | null } | null;
   to_location?: { store_id?: number | null } | null;
-  stock_transfer_items: Array<{ quantity_received?: number | null }>;
+  stock_transfer_items: Array<{
+    quantity_received?: number | null;
+    quantity_recovered?: number | null;
+  }>;
 }): boolean {
   return (
     transfer.from_location?.store_id !== transfer.to_location?.store_id &&
-    transfer.stock_transfer_items.some(
-      (line) => Number(line.quantity_received ?? 0) > 0,
-    )
+    transfer.stock_transfer_items.some((line) => receivedForEntry(line) > 0)
   );
 }

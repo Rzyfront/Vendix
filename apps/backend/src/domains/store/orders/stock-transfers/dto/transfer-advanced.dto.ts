@@ -1,4 +1,5 @@
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsBoolean,
@@ -22,6 +23,7 @@ import {
   type TransferSupportDocumentType,
   type TransferTransportMethod,
 } from '../transfer-transport';
+import { ShortageDecisionDto } from './transfer-shortage.dto';
 
 /**
  * Campos compartidos de la orden avanzada (D3–D8) por las dos superficies de
@@ -220,6 +222,12 @@ export class ReceiveTransferItemDto {
   @IsInt()
   @Min(0)
   quantity_received!: number;
+
+  /** Pendiente que veía la persona: si cambió, la recepción se rechaza. */
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  expected_pending?: number;
 }
 
 export class ReceiveTransferDto {
@@ -228,6 +236,14 @@ export class ReceiveTransferDto {
   @ValidateNested({ each: true })
   @Type(() => ReceiveTransferItemDto)
   items!: ReceiveTransferItemDto[];
+
+  /** QUI-1452 — qué pasa con lo que no llegó. Sin esto, sigue pendiente. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @ValidateNested({ each: true })
+  @Type(() => ShortageDecisionDto)
+  shortages?: ShortageDecisionDto[];
 
   @IsOptional()
   @IsString()

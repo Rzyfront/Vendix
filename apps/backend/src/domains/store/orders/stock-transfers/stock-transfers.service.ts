@@ -40,7 +40,6 @@ import {
   cleanText,
   computeNoSupportAlert,
   createTransferNoteInTx,
-  dispatchedQuantity,
   hasDeliveryDeadlinePassed,
   noSupportAlertNote,
   pendingQuantity,
@@ -63,6 +62,16 @@ import {
   transferCostForAccounting,
   transferUnitCost,
 } from './transfer-cost';
+import {
+  assertExpectedPending,
+  clampResendRequest,
+  recordCancelledReturn,
+  recordTransferEvent,
+  transferClosingData,
+  transferStatusFromLines,
+  withSerialOptions,
+} from './transfer-shortage';
+import { TRANSFER_HISTORY_INCLUDE } from './transfer-history';
 import { DispatchTransferDto } from './dto/transfer-advanced.dto';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
@@ -736,11 +745,14 @@ export class StockTransfersService {
     });
   }
 
-  findOne(id: number) {
-    return this.prisma.stock_transfers.findUnique({
+  async findOne(id: number) {
+    const transfer = await this.prisma.stock_transfers.findUnique({
       where: { id },
-      include: TRANSFER_FLOW_INCLUDE,
+      include: { ...TRANSFER_FLOW_INCLUDE, ...TRANSFER_HISTORY_INCLUDE },
     });
+    // Los seriales que viajan siguen en la bodega de origen, quizá de otra
+    // tienda: se buscan solo en las dos bodegas de este traslado.
+    return withSerialOptions(this.prisma.withoutScope(), transfer);
   }
 
   async update(id: number, updateTransferDto: UpdateTransferDto) {
@@ -1273,7 +1285,11 @@ export class StockTransfersService {
    */
   async receive(
     id: number,
-    items: Array<{ id: number; quantity_received: number }>,
+    items: Array<{
+      id: number;
+      quantity_received: number;
+      expected_pending?: number;
+    }>,
     notes?: string,
   ) {
     const outcome = await this.prisma.$transaction(async (tx) => {
@@ -1366,6 +1382,7 @@ export class StockTransfersService {
             `La cantidad recibida de la línea #${received.id} debe ser un entero mayor o igual a cero`,
           );
         }
+        assertExpectedPending(line, received.expected_pending);
         const pending = pendingQuantity(line);
         if (received.quantity_received > pending) {
           throw new BadRequestException(
@@ -1453,6 +1470,15 @@ export class StockTransfersService {
         });
         line.quantity_received =
           Number(line.quantity_received ?? 0) + entry.quantity;
+        await clampResendRequest(tx, line);
+        await recordTransferEvent(tx, {
+          stock_transfer_id: stockTransfer.id,
+          stock_transfer_item_id: line.id,
+          event_type: 'received',
+          quantity: entry.quantity,
+          unit_cost: unitCost,
+          created_by_user_id: context?.user_id,
+        });
       }
 
       let receiptNoteId = stockTransfer.receipt_note_id ?? null;
@@ -1485,17 +1511,18 @@ export class StockTransfersService {
       const refreshed = await tx.stock_transfer_items.findMany({
         where: { stock_transfer_id: id },
       });
-      const fullyReceived = refreshed.every(
-        (line: any) => line.quantity_received >= dispatchedQuantity(line),
-      );
+      const status = transferStatusFromLines(refreshed);
+      const fullyReceived = status === transfer_status_enum.received;
 
       const updated = await tx.stock_transfers.update({
         where: { id },
         data: {
-          status: fullyReceived
-            ? transfer_status_enum.received
-            : transfer_status_enum.partially_received,
-          completed_date: fullyReceived ? new Date() : null,
+          ...(await transferClosingData(
+            tx,
+            id,
+            status,
+            context?.user_id as number,
+          )),
           receipt_note_id: receiptNoteId,
           notes: appendTransferNote(stockTransfer.notes, notes),
         },
@@ -1776,6 +1803,7 @@ export class StockTransfersService {
             },
             tx,
           );
+          await recordCancelledReturn(tx, item, pending, RequestContextService.getUserId());
         }
       } else if (stockTransfer.status === transfer_status_enum.in_transit) {
         await this.stockLevelManager.releaseReservationsByReference(

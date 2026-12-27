@@ -723,8 +723,80 @@ export function suspenseNoticeType(source_type: string, key: string): string {
 export const INTERCOMPANY_SHIPPED_SOURCE = 'intercompany_transfer.shipped';
 export const INTERCOMPANY_RECEIVED_SOURCE = 'intercompany_transfer.received';
 
+/**
+ * QUI-1452 — lo que se perdió de un traslado, o apareció después, cuando la
+ * tienda que asume la pérdida no es la que tiene (o recibe) la mercancía.
+ * `source_id` es `stock_transfer_events.id`, no el traslado.
+ */
+export const TRANSFER_LOSS_CHARGED_SOURCE = 'stock_transfer.loss_charged';
+export const TRANSFER_LOSS_ASSUMED_SOURCE = 'stock_transfer.loss_assumed';
+export const TRANSFER_RECOVERY_CHARGED_SOURCE =
+  'stock_transfer.recovery_charged';
+export const TRANSFER_RECOVERY_RECEIVED_SOURCE =
+  'stock_transfer.recovery_received';
+
 const INTERCOMPANY_LEGS = {
+  // La que recibe asume la pérdida: la que envió le cobra lo que salió.
+  [TRANSFER_LOSS_CHARGED_SOURCE]: {
+    counterpart: TRANSFER_LOSS_ASSUMED_SOURCE,
+    side: 'sender',
+    of_event: true,
+    description: 'Pérdida en traslado cobrada a la otra tienda',
+    debit: {
+      key: 'intercompany_transfer.shipped.receivable',
+      description: 'Cuenta por cobrar intercompany',
+    },
+    credit: {
+      key: 'intercompany_transfer.shipped.inventory',
+      description: 'Inventario perdido en el traslado',
+    },
+  },
+  [TRANSFER_LOSS_ASSUMED_SOURCE]: {
+    counterpart: TRANSFER_LOSS_CHARGED_SOURCE,
+    side: 'receiver',
+    of_event: true,
+    description: 'Pérdida en traslado asumida',
+    debit: {
+      key: 'inventory.adjusted.shrinkage',
+      description: 'Pérdida de inventario en traslado',
+    },
+    credit: {
+      key: 'intercompany_transfer.received.payable',
+      description: 'Cuenta por pagar intercompany',
+    },
+  },
+  // La que envió había asumido la pérdida y la mercancía llegó a la otra.
+  [TRANSFER_RECOVERY_CHARGED_SOURCE]: {
+    counterpart: TRANSFER_RECOVERY_RECEIVED_SOURCE,
+    side: 'sender',
+    of_event: true,
+    description: 'Mercancía perdida que llegó a la otra tienda',
+    debit: {
+      key: 'intercompany_transfer.shipped.receivable',
+      description: 'Cuenta por cobrar intercompany',
+    },
+    credit: {
+      key: 'inventory.adjusted.shrinkage',
+      description: 'Pérdida de inventario que se corrige',
+    },
+  },
+  [TRANSFER_RECOVERY_RECEIVED_SOURCE]: {
+    counterpart: TRANSFER_RECOVERY_CHARGED_SOURCE,
+    side: 'receiver',
+    of_event: true,
+    description: 'Mercancía que llegó después de darse por perdida',
+    debit: {
+      key: 'intercompany_transfer.received.inventory',
+      description: 'Inventario recibido',
+    },
+    credit: {
+      key: 'intercompany_transfer.received.payable',
+      description: 'Cuenta por pagar intercompany',
+    },
+  },
   [INTERCOMPANY_SHIPPED_SOURCE]: {
+    side: 'sender',
+    of_event: false,
     counterpart: INTERCOMPANY_RECEIVED_SOURCE,
     description: 'Transferencia intercompany enviada',
     debit: {
@@ -737,6 +809,8 @@ const INTERCOMPANY_LEGS = {
     },
   },
   [INTERCOMPANY_RECEIVED_SOURCE]: {
+    side: 'receiver',
+    of_event: false,
     counterpart: INTERCOMPANY_SHIPPED_SOURCE,
     description: 'Transferencia intercompany recibida',
     debit: {
@@ -5018,6 +5092,12 @@ export class AutoEntryService {
       stock_transfer: 'auto_inventory',
       'intercompany_transfer.shipped': 'auto_inventory',
       'intercompany_transfer.received': 'auto_inventory',
+      'stock_transfer.lost': 'auto_inventory',
+      'stock_transfer.recovered': 'auto_inventory',
+      [TRANSFER_LOSS_CHARGED_SOURCE]: 'auto_inventory',
+      [TRANSFER_LOSS_ASSUMED_SOURCE]: 'auto_inventory',
+      [TRANSFER_RECOVERY_CHARGED_SOURCE]: 'auto_inventory',
+      [TRANSFER_RECOVERY_RECEIVED_SOURCE]: 'auto_inventory',
       // Remisiones bidireccionales (Fase 4)
       'dispatch_note.delivered': 'auto_inventory',
       'dispatch_note.received': 'auto_inventory',
@@ -16007,6 +16087,131 @@ export class AutoEntryService {
     });
   }
 
+  /**
+   * QUI-1452 — lo perdido de un traslado es gasto de la tienda que lo asume; si
+   * después aparece, el gasto se corrige y la mercancía entra al destino.
+   *
+   *   Pérdida:     DR Pérdida de inventario  → CR Inventario (origen)
+   *   Recuperada:  DR Inventario (destino)   → CR Pérdida de inventario
+   *
+   * Con contabilidades separadas, cuando la mercancía es de una tienda y el
+   * gasto de la otra, son dos asientos unidos por la cuenta entre tiendas.
+   * Idempotente por `event_id`: el mismo registro no se contabiliza dos veces.
+   */
+  async onStockTransferLossBooked(data: {
+    event_id: number;
+    kind: 'lost' | 'recovered';
+    loss_bearer: 'sender' | 'receiver';
+    amount: number;
+    transfer_id: number;
+    transfer_number: string;
+    organization_id: number;
+    from_store_id?: number;
+    to_store_id?: number;
+    user_id?: number;
+  }) {
+    const amount = Math.round(data.amount * 100) / 100;
+    if (amount <= 0) return null; // Sin costo no hay inventario ni gasto.
+    const { organization_id, from_store_id, to_store_id, kind } = data;
+    const lost = kind === 'lost';
+
+    // La mercancía sale de la tienda que envía y, si aparece, entra a la que
+    // recibe: solo hay cuenta entre tiendas cuando el gasto es de la otra.
+    const crosses = data.loss_bearer === (lost ? 'receiver' : 'sender');
+    if (crosses && (await this.isIntercompanyStockTransfer(data))) {
+      return this.postIntercompanyPair({
+        organization_id,
+        source_id: data.event_id,
+        document_number: data.transfer_number,
+        user_id: data.user_id,
+        amount,
+        from_store_id: from_store_id as number,
+        to_store_id: to_store_id as number,
+        shipped_source: lost
+          ? TRANSFER_LOSS_CHARGED_SOURCE
+          : TRANSFER_RECOVERY_CHARGED_SOURCE,
+      });
+    }
+
+    const bearer =
+      data.loss_bearer === 'sender'
+        ? (from_store_id ?? to_store_id)
+        : (to_store_id ?? from_store_id);
+    if (
+      !(await this.fiscal_gate.isSubflowEnabled(
+        organization_id,
+        bearer,
+        'stock_transfers',
+      ))
+    ) {
+      this.logger.debug(
+        `Skipping transfer loss #${data.event_id}: stock_transfers accounting flow disabled for store=${bearer ?? 'n/a'}`,
+      );
+      return null;
+    }
+
+    const post = async () => {
+      const [expense, inventory] = await Promise.all([
+        this.resolveAccountLine(
+          organization_id,
+          'inventory.adjusted.shrinkage',
+          lost
+            ? `Pérdida en traslado ${data.transfer_number}`
+            : `Pérdida que se corrige (traslado ${data.transfer_number})`,
+          lost ? amount : 0,
+          lost ? 0 : amount,
+          bearer,
+        ),
+        this.resolveAccountLine(
+          organization_id,
+          lost
+            ? 'stock_transfer.completed.inventory_origin'
+            : 'stock_transfer.completed.inventory_destination',
+          lost
+            ? `Inventario perdido (traslado ${data.transfer_number})`
+            : `Inventario recibido (traslado ${data.transfer_number})`,
+          lost ? 0 : amount,
+          lost ? amount : 0,
+          bearer,
+        ),
+      ]);
+      // El gasto es de quien lo asume; el inventario, de la bodega que lo tenía.
+      const expense_line = expense && { ...expense, store_id: bearer };
+      const inventory_line = inventory && {
+        ...inventory,
+        store_id: (lost ? from_store_id : to_store_id) ?? bearer,
+      };
+      return this.createAutoEntry({
+        source_type: lost ? 'stock_transfer.lost' : 'stock_transfer.recovered',
+        source_id: data.event_id,
+        organization_id,
+        store_id: bearer,
+        description: lost
+          ? `Pérdida en el traslado ${data.transfer_number}`
+          : `Llegó lo que se había perdido en el traslado ${data.transfer_number}`,
+        document_number: data.transfer_number,
+        lines: lost
+          ? [expense_line, inventory_line]
+          : [inventory_line, expense_line],
+        user_id: data.user_id,
+      });
+    };
+    if (bearer == null) return post();
+    // Quien decide puede estar en la otra tienda o en la organización: las
+    // cuentas y el período se leen en la tienda que asume la pérdida.
+    return RequestContextService.runIsolated(
+      {
+        is_super_admin: false,
+        is_owner: false,
+        store_id: bearer,
+        organization_id,
+        user_id: data.user_id,
+        request_id: RequestContextService.getRequestId(),
+      },
+      post,
+    );
+  }
+
   /** Transfer between two stores that keep separate books (QUI-1400). */
   async isIntercompanyStockTransfer(data: {
     organization_id: number;
@@ -16034,12 +16239,36 @@ export class AutoEntryService {
     total_cost: number;
     user_id?: number;
   }) {
-    const { from_store_id, to_store_id, organization_id, transfer_id } = data;
+    const { from_store_id, to_store_id } = data;
     if (!from_store_id || !to_store_id) {
       throw new Error(
         'Intercompany transfer requires source and destination store ids',
       );
     }
+    return this.postIntercompanyPair({
+      organization_id: data.organization_id,
+      source_id: data.transfer_id,
+      document_number: data.transfer_number,
+      user_id: data.user_id,
+      amount: Math.round(data.total_cost * 100) / 100,
+      from_store_id,
+      to_store_id,
+      shipped_source: INTERCOMPANY_SHIPPED_SOURCE,
+    });
+  }
+
+  /** The entry of each store plus the balance between them. */
+  private async postIntercompanyPair(data: {
+    organization_id: number;
+    source_id: number;
+    document_number: string;
+    user_id?: number;
+    amount: number;
+    from_store_id: number;
+    to_store_id: number;
+    shipped_source: IntercompanySource;
+  }) {
+    const { from_store_id, to_store_id, organization_id, source_id } = data;
 
     // The event brings no single store, so each store's own switch decides.
     const shipped_enabled = await this.fiscal_gate.isSubflowEnabled(
@@ -16054,24 +16283,29 @@ export class AutoEntryService {
     );
     if (!shipped_enabled && !received_enabled) {
       this.logger.debug(
-        `Skipping intercompany transfer #${transfer_id}: neither store posts stock transfers`,
+        `Skipping ${data.shipped_source} #${source_id}: neither store posts stock transfers`,
       );
       return null;
     }
 
-    const amount = Math.round(data.total_cost * 100) / 100;
-    const base = { ...data, amount };
+    const base = {
+      organization_id,
+      source_id,
+      document_number: data.document_number,
+      user_id: data.user_id,
+      amount: data.amount,
+    };
     const shipped = await this.postIntercompanyLeg({
       ...base,
       enabled: shipped_enabled,
       store_id: from_store_id,
-      source_type: INTERCOMPANY_SHIPPED_SOURCE,
+      source_type: data.shipped_source,
     });
     const received = await this.postIntercompanyLeg({
       ...base,
       enabled: received_enabled,
       store_id: to_store_id,
-      source_type: INTERCOMPANY_RECEIVED_SOURCE,
+      source_type: INTERCOMPANY_LEGS[data.shipped_source].counterpart,
     });
 
     const error = shipped.error ?? received.error;
@@ -16084,7 +16318,8 @@ export class AutoEntryService {
         received_entry: received.entry,
         intercompany_transaction: await this.linkIntercompanyTransfer({
           organization_id,
-          transfer_id,
+          transfer_id: source_id,
+          source_type: data.shipped_source,
         }),
       };
     } catch (link_error) {
@@ -16100,8 +16335,9 @@ export class AutoEntryService {
   /** Posts one store's entry inside that store's context; never throws. */
   private async postIntercompanyLeg(leg: {
     organization_id: number;
-    transfer_id: number;
-    transfer_number: string;
+    /** The transfer, or its loss event (`of_event`). */
+    source_id: number;
+    document_number: string;
     user_id?: number;
     amount: number;
     enabled: boolean;
@@ -16115,11 +16351,11 @@ export class AutoEntryService {
     const { organization_id, store_id, amount } = leg;
     const event_data: AutoEntryEventData = {
       source_type: leg.source_type,
-      source_id: leg.transfer_id,
+      source_id: leg.source_id,
       organization_id,
       store_id,
-      description: `${INTERCOMPANY_LEGS[leg.source_type].description} ${leg.transfer_number}`,
-      document_number: leg.transfer_number,
+      description: `${INTERCOMPANY_LEGS[leg.source_type].description} ${leg.document_number}`,
+      document_number: leg.document_number,
       lines: [],
       user_id: leg.user_id,
     };
@@ -16140,13 +16376,13 @@ export class AutoEntryService {
         // another month than the other store's.
         event_data.entry_date = await this.resolveEntryDate(store_id);
         if (amount <= 0) {
-          await this.skipIntercompanyWithoutCost(event_data, leg.transfer_number);
+          await this.skipIntercompanyWithoutCost(event_data, leg.document_number);
           return { event_data, entry: null };
         }
 
         event_data.lines = await this.intercompanyLines(
           event_data,
-          leg.transfer_number,
+          leg.document_number,
           amount,
         );
 
@@ -16155,10 +16391,10 @@ export class AutoEntryService {
             organization_id,
             store_id,
             source_type: leg.source_type,
-            source_id: leg.transfer_id,
+            source_id: leg.source_id,
             cause: 'SKIPPED_FLOW_DISABLED',
             detail:
-              `El traslado ${leg.transfer_number} con otra tienda no quedó registrado: ` +
+              `El traslado ${leg.document_number} con otra tienda no quedó registrado: ` +
               `esta tienda tiene apagada la contabilidad o el flujo de transferencias.`,
             event_payload: event_data,
           });
@@ -16228,8 +16464,18 @@ export class AutoEntryService {
    * wins: both books must carry the same value.
    */
   async retryIntercompanyTransfer(payload: AutoEntryEventData) {
-    const { organization_id, source_id: transfer_id } = payload;
+    const { organization_id, source_id } = payload;
     const db = this.prisma.withoutScope();
+    const leg = INTERCOMPANY_LEGS[payload.source_type as IntercompanySource];
+    const event = leg.of_event
+      ? await db.stock_transfer_events.findFirst({
+          where: { id: source_id, stock_transfers: { organization_id } },
+        })
+      : null;
+    if (leg.of_event && !event) {
+      throw new Error(`Transfer event #${source_id} not found`);
+    }
+    const transfer_id = event ? event.stock_transfer_id : source_id;
     const transfer = await db.stock_transfers.findFirst({
       where: { id: transfer_id, organization_id },
       include: { stock_transfer_items: true },
@@ -16242,10 +16488,8 @@ export class AutoEntryService {
         debit_amount: { gt: 0 },
         entry: {
           organization_id,
-          source_type:
-            INTERCOMPANY_LEGS[payload.source_type as IntercompanySource]
-              .counterpart,
-          source_id: transfer_id,
+          source_type: leg.counterpart,
+          source_id,
           status: 'posted',
         },
       },
@@ -16256,7 +16500,12 @@ export class AutoEntryService {
       Number(counterpart?.debit_amount ?? 0) ||
       Number(payload.lines?.find((l) => l && l.debit_amount > 0)?.debit_amount ?? 0);
     const amount =
-      known || Math.round((await transferReceivedCost(db, transfer)) * 100) / 100;
+      known ||
+      Math.round(
+        (event
+          ? event.quantity * Number(event.unit_cost ?? 0)
+          : await transferReceivedCost(db, transfer)) * 100,
+      ) / 100;
     if (amount <= 0) {
       await this.skipIntercompanyWithoutCost(payload, transfer.transfer_number);
       return null;
@@ -16288,7 +16537,8 @@ export class AutoEntryService {
     if (entry) {
       await this.linkIntercompanyTransfer({
         organization_id,
-        transfer_id: transfer.id,
+        transfer_id: source_id,
+        source_type: payload.source_type as IntercompanySource,
       });
     }
     return entry;
@@ -16301,17 +16551,26 @@ export class AutoEntryService {
    */
   async linkIntercompanyTransfer(params: {
     organization_id: number;
+    /** The transfer, or its loss event when `source_type` is one of those. */
     transfer_id: number;
+    /** Either leg of the pair; by default, the transfer itself. */
+    source_type?: IntercompanySource;
   }) {
     const { organization_id, transfer_id } = params;
+    const own = params.source_type ?? INTERCOMPANY_SHIPPED_SOURCE;
+    const { side, counterpart, of_event } = INTERCOMPANY_LEGS[own];
+    const [shipped_source, received_source] =
+      side === 'sender' ? [own, counterpart] : [counterpart, own];
+    const document = of_event ? 'stock_transfer_event' : 'stock_transfer';
     return this.prisma.withoutScope().$transaction(async (tx) => {
       // Two retries at once must not register the balance twice.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(471400, ${transfer_id}::integer)`;
+      const lock = of_event ? 471452 : 471400;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${lock}::integer, ${transfer_id}::integer)`;
       const linked = await tx.intercompany_transactions.findFirst({
         where: {
           organization_id,
           origin: 'stock_transfer',
-          source_type: 'stock_transfer',
+          source_type: document,
           source_id: transfer_id,
         },
       });
@@ -16321,7 +16580,7 @@ export class AutoEntryService {
         where: {
           organization_id,
           source_type: {
-            in: [INTERCOMPANY_SHIPPED_SOURCE, INTERCOMPANY_RECEIVED_SOURCE],
+            in: [shipped_source, received_source],
           },
           source_id: transfer_id,
           status: 'posted',
@@ -16329,10 +16588,10 @@ export class AutoEntryService {
         select: { id: true, source_type: true, store_id: true },
       });
       const shipped = entries.find(
-        (entry) => entry.source_type === INTERCOMPANY_SHIPPED_SOURCE,
+        (entry) => entry.source_type === shipped_source,
       );
       const received = entries.find(
-        (entry) => entry.source_type === INTERCOMPANY_RECEIVED_SOURCE,
+        (entry) => entry.source_type === received_source,
       );
       if (!shipped?.store_id || !received?.store_id) return null;
 
@@ -16355,7 +16614,7 @@ export class AutoEntryService {
         data: {
           organization_id,
           origin: 'stock_transfer',
-          source_type: 'stock_transfer',
+          source_type: document,
           source_id: transfer_id,
           status: 'open',
           from_store_id: shipped.store_id,
