@@ -206,6 +206,27 @@ const NOT_EDITABLE_HERE_NOTE =
           </div>
         }
 
+        @if (offersNewKitchenDesign()) {
+          <div
+            class="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
+            role="note"
+            data-testid="print-editor-new-kitchen-design"
+          >
+            <app-icon name="sparkles" [size]="16" class="shrink-0 text-primary" />
+            <p class="min-w-0 flex-1">
+              Hay una comanda nueva, con la mesa y los platos más grandes. La tuya sigue igual hasta que la cambies.
+            </p>
+            <app-button
+              size="sm"
+              variant="outline"
+              [disabled]="unsavedChanges() || vex.previewing() || facade.isSaving()"
+              (clicked)="useNewKitchenDesign()"
+            >
+              Usar la nueva comanda
+            </app-button>
+          </div>
+        }
+
         @if (directPrint()) {
           <div
             class="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
@@ -532,6 +553,11 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
     return '';
   });
 
+  /** QUI-1443: the store customized its kitchen ticket before the new design existed. */
+  protected readonly offersNewKitchenDesign = computed(
+    () => this.canEdit() && this.facade.selectedFormatDetail()?.new_design_available === true,
+  );
+
   protected readonly validation = injectTemplateVariableValidation(() => {
     const formatType = this.facade.editorFormatType();
     const draft = this.facade.draftDefinition();
@@ -761,6 +787,12 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected onLibraryApplied(): void {
     this.vex.reset();
     this.vexRejection.set('');
+  }
+
+  protected async useNewKitchenDesign(): Promise<void> {
+    // Unsaved changes would be lost without a warning: save or discard them first.
+    if (this.unsavedChanges() || this.vex.previewing()) return;
+    if (await this.facade.useNewKitchenDesign()) this.onLibraryApplied();
   }
 
   protected async open(target: EditorTarget): Promise<void> {
