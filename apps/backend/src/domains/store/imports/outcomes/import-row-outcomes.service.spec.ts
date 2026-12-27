@@ -79,3 +79,43 @@ describe('motivos guardados del inventario que no se cargó (u6-29)', () => {
     expect([now.stock_reasons, now.updated_stock_reasons]).toEqual([[{ code: 'stock_busy', count: 2, text }], [{ code: 'stock_busy', count: 1, text }]]);
   });
 });
+
+/**
+ * Como dueño de una tienda, quiero ver cuáles son los 2 productos que
+ * quedaron sin inventario y por qué, sin descargar un archivo (u5-04).
+ */
+describe('filas guardadas sin su inventario (u5-04)', () => {
+  const row = (row_number: number) => ({
+    source_id: 1, table_key: 's1', row_number, outcome: 'created', failure_code: 'stock_not_loaded', matched_by: null, entity: 'products', entity_id: row_number,
+  });
+  const world = (staged: unknown[]) => ({
+    import_tables: { findMany: jest.fn(async () => [{ id: 5n, source_id: 1, table_key: 's1', target_key: 'products', locator: 'Hoja1' }]) },
+    import_sources: { findMany: jest.fn(async () => [{ id: 1, file_name: 'lista.xlsx' }]) },
+    import_row_outcomes: { findMany: jest.fn(async () => [row(14), row(20)]), count: jest.fn(async () => 2) },
+    import_staging_rows: { findMany: jest.fn(async () => staged) },
+  });
+  const page = (prisma: unknown, query: object) => new ImportRowOutcomesService(prisma as any).page({ id: 1 }, query as any);
+  const notice = (reason?: string) => ({ code: 'stock_not_loaded', ...(reason ? { reason } : {}) });
+
+  it('solo esas filas, cada una con el motivo que dejó la carga', async () => {
+    const prisma = world([
+      { table_id: 5n, row_number: 14, errors: [notice(), notice('multi_variant_cell')] },
+      { table_id: 5n, row_number: 20, errors: [notice('stock_busy'), { code: 'otro', reason: 'x' }] },
+    ]);
+    const { data, total } = await page(prisma, { outcome: 'created', without_stock: 'true' });
+    expect(prisma.import_row_outcomes.count).toHaveBeenCalledWith({ where: { run_id: 1, outcome: 'created', failure_code: 'stock_not_loaded' } });
+    expect(total).toBe(2);
+    expect(data.map((r) => [r.locator, r.row_number, r.reason])).toEqual([
+      ['Hoja1', 14, 'La fila trae varias variantes en una celda y no se sabe de cuál es la cantidad.'],
+      ['Hoja1', 20, 'Otra operación estaba usando el producto en ese momento.'],
+    ]);
+  });
+
+  it('sin el detalle de las filas (más de 7 días) se dice el motivo general; sin el filtro no se lee', async () => {
+    const purged = world([]);
+    expect((await page(purged, { without_stock: 'true' })).data[0].reason).toBe('Se guardó el producto, pero no su inventario.');
+    const plain = world([]);
+    await page(plain, { outcome: 'created' });
+    expect(plain.import_staging_rows.findMany).not.toHaveBeenCalled();
+  });
+});

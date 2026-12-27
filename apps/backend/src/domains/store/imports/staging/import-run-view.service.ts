@@ -1,6 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { parseBooleanCell } from '../../products/services/product-type-cell.util';
 import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
 import { stockColumnMovement, type ImportApplyHandlerHooks } from '../apply/import-apply.types';
 import { AiConsentService } from '../ai/ai-consent.service';
@@ -129,6 +130,8 @@ export interface StagingTableColumnSummary {
   column: string;
   field: string | null;
   movement?: MovementKind;
+  /** Name of the column in the file, only of one with its own `movement`. */
+  header?: string;
 }
 
 /** `ImportTableView` plus the mapped columns (`columns[].movement`, §7.6). */
@@ -144,6 +147,8 @@ export type StagingTableView = ImportTableView & {
   received_rows?: number;
   /** Only an electronic document (XML): it is registered in Received documents, not loaded (u3-18). */
   received_document?: ReceivedXmlView;
+  /** Employees only: accesses to Vendix the load creates, each with its email (§14.4). */
+  new_accesses?: number;
 };
 
 export interface ImportExistingCounts {
@@ -468,10 +473,11 @@ export class ImportRunViewService {
     // Every document registered and the import still open: its original could not be kept (u3-18).
     const xmlUnclosed = status === 'ready' && onlyReceivedXmlLeft(tables, sources, openDecisions);
     const unwritten = await this.unwrittenTables(run.id, tables);
+    const accesses = this.access.isEditable(run) ? await this.newAccesses(run, tables) : new Map<bigint, number>();
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
       const received_rows = received.get(t.id.toString());
-      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
+      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...(accesses.has(t.id) ? { new_accesses: accesses.get(t.id) } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
     const stockEntry = await this.stockEntryOf(run, tables);
@@ -570,8 +576,36 @@ export class ImportRunViewService {
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
+      ...this.loadStop(run, status, reason),
       ...(await this.outcomes?.count(run)),
     };
+  }
+
+  /** Why the load is not going on: it waits for approvals, or it stopped with nothing written. */
+  private loadStop(
+    run: StagingRunRecord,
+    status: ImportRunStatus,
+    reason: NeedsInputReason | null,
+  ): Pick<ImportRunView, 'approval' | 'load_interrupted'> {
+    const detail = record(run.error_detail);
+    if (status === 'needs_input' && reason === 'approval') {
+      const { required, approved } = record(detail.approval);
+      return typeof required === 'number' && typeof approved === 'number' ? { approval: { required, approved } } : {};
+    }
+    // Only a load leaves a `code` here: an analysis writes `sources` and `row_limit`.
+    return status === 'ready' && typeof detail.code === 'string' ? { load_interrupted: true } : {};
+  }
+
+  /** New employees of the file that ask for an access: each one receives an email (§14.4 «Confirmar»). */
+  private async newAccesses(run: StagingRunRecord, tables: readonly StagingTableRecord[]): Promise<Map<bigint, number>> {
+    const out = new Map<bigint, number>();
+    for (const table of tables) {
+      if (table.target_key !== 'employees' || !this.isIncluded(table)) continue;
+      const answers = await this.repo.createdValues(this.access.tenantOf(run), run.id, table.id, 'is_user');
+      const n = answers.reduce((sum, { value, n }) => sum + (parseBooleanCell(value) === true ? n : 0), 0);
+      if (n > 0) out.set(table.id, n);
+    }
+    return out;
   }
 
   /** Entries of the initial stock: what it will make, or what it made (§18.4.2). */
@@ -1202,7 +1236,9 @@ export class ImportRunViewService {
       out.push({
         column: ref,
         field: entry.field ?? null,
-        ...(isImportMovementKind(entry.movement) ? { movement: entry.movement } : {}),
+        ...(isImportMovementKind(entry.movement)
+          ? { movement: entry.movement, ...(entry.header ? { header: entry.header } : {}) }
+          : {}),
       });
     }
     return out;

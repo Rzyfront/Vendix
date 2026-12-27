@@ -476,6 +476,23 @@ export class ImportStagingRepository {
     return rows.map((r) => ({ ...r, table_id: BigInt(r.table_id), n: Number(r.n) }));
   }
 
+  /** Values of a field in the rows of a table that create a record, with how many rows have each. */
+  async createdValues(
+    tenant: StagingTenant,
+    runId: number,
+    tableId: bigint,
+    field: string,
+  ): Promise<{ value: string; n: number }[]> {
+    return importScopedQueryRaw<{ value: string; n: number }[]>(
+      this.client,
+      importScopedSql`
+      SELECT s.data ->> ${field}::text AS value, count(*)::int AS n FROM import_staging_rows s
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId} AND s.table_id = ${tableId}
+        AND s.excluded = false AND s.action = 'create' AND s.data ->> ${field}::text IS NOT NULL
+      GROUP BY 1`,
+    );
+  }
+
   /** Distinct non-empty values of a field in a table (relation counts). */
   async distinctValues(
     tenant: StagingTenant,

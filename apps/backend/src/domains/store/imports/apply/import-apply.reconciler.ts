@@ -15,7 +15,7 @@ import {
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from '../accounting/initial-stock-period';
-import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import { importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
 import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
@@ -470,6 +470,9 @@ export class ImportApplyReconciler {
     if (!table || !handler?.requestApprovals) return false;
     const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
     let after = table.cursor.last_row_id;
+    let waiting = false;
+    let required = 0;
+    let approved = 0;
     for (;;) {
       const rows = await this.repo.pageRows(db, run.store_id, run.id, table.id, after, IMPORT_LIMITS.validatePageSize);
       if (rows.length === 0) break;
@@ -477,10 +480,29 @@ export class ImportApplyReconciler {
         await handler.requestApprovals(rows, { movement: table.movement ?? undefined, decisions });
       } catch (error) {
         if (!isImportApprovalRequiredError(error)) throw error;
-        if (error.status === 'pending') return false;
+        if (error.status === 'pending') {
+          waiting = true;
+          required += error.required;
+          approved += error.approved;
+        }
       }
       after = rows.reduce((max, r) => (BigInt(r.id) > BigInt(max) ? String(r.id) : max), String(rows[0].id));
       if (rows.length < IMPORT_LIMITS.validatePageSize) break;
+    }
+    if (waiting) {
+      // «Aprobadas n de m» (§14.4) says how it is now, not how it was when the load stopped.
+      if (required !== approval.required || approved !== approval.approved) {
+        await db.import_runs.updateMany({
+          where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'needs_input', needs_input_reason: 'approval' }),
+          data: {
+            error_detail: {
+              ...record(run.error_detail),
+              approval: { ...approval, required, approved, pending: Math.max(0, required - approved) },
+            } as Prisma.InputJsonValue,
+          },
+        });
+      }
+      return false;
     }
     const from = { status: 'needs_input' as const, needs_input_reason: 'approval' as NeedsInputReason, job_id: null };
     if (!(await this.repo.moveRun(db, run, from, { status: 'queued' }, new Date()))) return false;

@@ -274,6 +274,24 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
     });
   });
 
+  it('createdValues agrupa lo que traen las filas que crean, sin excluidas ni las de otra tienda (u5-04)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportStagingRepository(h.tx as any);
+      const run = await h.createRun(h.a, { status: 'analyzing' });
+      const t = BigInt(run.table_id);
+      const base = await repo.maxRowNumber(tenantOf(h.a), run.id, t);
+      await repo.insertChunk(tenantOf(h.a), run.id, t, rows(base + 1, base + 5), ['analyzing']);
+      const set = (n: number, sql: string) =>
+        h.tx.$executeRawUnsafe(`UPDATE import_staging_rows SET ${sql} WHERE table_id = $1 AND row_number = $2`, t, base + n);
+      for (const n of [1, 2]) await set(n, `action = 'create', data = '{"is_user":"Sí"}'`);
+      await set(3, `action = 'create', excluded = true, data = '{"is_user":"Sí"}'`);
+      await set(4, `action = 'update', data = '{"is_user":"Sí"}'`);
+      await set(5, `action = 'create', data = '{"sku":"X"}'`);
+      expect(await repo.createdValues(tenantOf(h.a), run.id, t, 'is_user')).toEqual([{ value: 'Sí', n: 2 }]);
+      expect(await repo.createdValues(tenantOf(h.b), run.id, t, 'is_user')).toEqual([]);
+    });
+  });
+
   it('revertedCreations de registros de la organización busca por organización', async () => {
     await withTwoStores(async (h) => {
       const repo = new ImportStagingRepository(h.tx as any);

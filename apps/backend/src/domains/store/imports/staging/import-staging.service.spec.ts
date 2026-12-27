@@ -1781,6 +1781,52 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     await expectHttp(asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision, ai_review_ack: true })), 409);
   });
 
+  /**
+   * Como dueño de una tienda, quiero que la pantalla de la carga me diga
+   * cuántas aprobaciones faltan, si se interrumpió y cuántos accesos crea.
+   */
+  describe('lo que lee la pantalla de la carga (u5-04, §14.4)', () => {
+    const viewOf = async (w: World, run: any) => asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+
+    it('approval dice cuántas van aprobadas; en otro estado, o sin el dato, no viene', async () => {
+      const w = build();
+      const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+      const row = w.db.rows('import_runs', { id: run.id })[0];
+      const approval = { table_id: '1', required: 412, approved: 3, pending: 409, row_ids: ['1'] };
+      Object.assign(row, { status: 'needs_input', needs_input_reason: 'approval', error_detail: { approval } });
+      expect((await viewOf(w, run)).approval).toEqual({ required: 412, approved: 3 });
+      row.error_detail = null;
+      expect((await viewOf(w, run)).approval).toBeUndefined();
+      Object.assign(row, { status: 'ready', needs_input_reason: null, error_detail: { approval } });
+      expect((await viewOf(w, run)).approval).toBeUndefined();
+    });
+
+    it('load_interrupted solo cuando una carga volvió a «Listo» sin escribir nada', async () => {
+      const w = build();
+      const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+      const row = w.db.rows('import_runs', { id: run.id })[0];
+      expect((await viewOf(w, run)).load_interrupted).toBeUndefined();
+      row.error_detail = { sources: [{ source_id: 9, code: 'file_unreadable' }] };
+      expect((await viewOf(w, run)).load_interrupted).toBeUndefined();
+      row.error_detail = { code: 'interrupted' };
+      expect((await viewOf(w, run)).load_interrupted).toBe(true);
+      row.status = 'partial';
+      expect((await viewOf(w, run)).load_interrupted).toBeUndefined();
+    });
+
+    it('new_accesses cuenta los empleados nuevos que piden acceso, no los excluidos ni los que dicen que no', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3), productRow(4)]);
+      const answers: [unknown, Record<string, unknown>][] = [['Sí', {}], ['x', { excluded: true }], ['no', {}], ['si', { action: 'update' }]];
+      w.db.rows('import_staging_rows', { table_id: tableId }).forEach((r: any, i: number) => {
+        Object.assign(r, { action: 'create', excluded: false, data: { is_user: answers[i][0] } }, answers[i][1]);
+      });
+      expect((await viewOf(w, run)).tables[0]).not.toHaveProperty('new_accesses');
+      w.db.rows('import_tables', { id: tableId })[0].target_key = 'employees';
+      expect((await viewOf(w, run)).tables[0].new_accesses).toBe(1);
+    });
+  });
+
   describe('presupuesto de staging (§4.3)', () => {
     const seedLive = (w: World, status: string, rows: number, extra: Record<string, unknown> = {}) => {
       const other = seedRun(w, AUTHOR, { status, ...extra });

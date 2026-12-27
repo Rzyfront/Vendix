@@ -2141,6 +2141,10 @@ export interface ImportRunView extends Partial<ImportRunCountView> {
   relations: ImportRelationView[];
   /** `null` when the run loads no initial stock. */
   stock_entry?: ImportStockEntryView | null;
+  /** Only in `needs_input(approval)`: adjustments that need an approval, and the ones that have it. */
+  approval?: { required: number; approved: number };
+  /** The last load stopped before writing anything and the import is `ready` again (§13.4). */
+  load_interrupted?: true;
 }
 
 export interface ImportSourceView {

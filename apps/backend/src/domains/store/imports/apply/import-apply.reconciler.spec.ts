@@ -640,12 +640,13 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
   it('«Revisar aprobaciones» del reconciliador: sin solicitudes pendientes → queued y relanza la carga; con pendientes no se toca', async () => {
     await withTwoStores(async (h) => {
       let pending = true;
+      let approved = 0;
       const requestApprovals = jest.fn(async () => {
         if (pending) {
           throw Object.assign(new Error('Esperando aprobación'), {
             name: 'ImportApprovalRequiredError',
             required: 2,
-            approved: 0,
+            approved,
             status: 'pending',
           });
         }
@@ -667,6 +668,12 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ approval_resumed: 0 });
       expect((await runRow(h, run.id)).status).toBe('needs_input');
       expect(env.launcher.launch).not.toHaveBeenCalled();
+
+      // u5-04: «Aprobadas 1 de 2» is what is approved now, not when the load stopped.
+      approved = 1;
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ approval_resumed: 0 });
+      const [{ error_detail }] = await h.tx.$queryRawUnsafe<any[]>(`SELECT error_detail FROM import_runs WHERE id = $1`, run.id);
+      expect(error_detail.approval).toEqual({ table_id: String(table), required: 2, approved: 1, pending: 1, row_ids: [] });
 
       pending = false;
       expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ approval_resumed: 1 });

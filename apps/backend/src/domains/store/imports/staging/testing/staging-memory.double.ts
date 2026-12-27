@@ -421,6 +421,15 @@ export class MemoryStagingRepository {
     return [...groups.values()] as StagingRowCount[];
   }
 
+  async createdValues(tenant: StagingTenant, runId: number, tableId: bigint, field: string): Promise<{ value: string; n: number }[]> {
+    const out = new Map<string, number>();
+    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false, action: 'create' })) {
+      const value = r.data?.[field];
+      if (value !== null && value !== undefined) out.set(String(value), (out.get(String(value)) ?? 0) + 1);
+    }
+    return [...out].map(([value, n]) => ({ value, n }));
+  }
+
   async distinctValues(tenant: StagingTenant, runId: number, tableId: bigint, field: string, limit: number): Promise<string[]> {
     const set = new Set<string>();
     for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false })) {
