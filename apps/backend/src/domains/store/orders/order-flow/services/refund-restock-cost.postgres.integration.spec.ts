@@ -18,6 +18,10 @@ import { StockValidatorService } from '../../../inventory/shared/services/stock-
 import { InventoryTransactionsService } from '../../../inventory/transactions/inventory-transactions.service';
 import { RecipesService } from '../../../recipes/recipes.service';
 import {
+  DIGITAL_PAYMENT_SALE_NOTE,
+  ITEM_DELIVERY_NOTE,
+} from '../../shared/booked-sale-cost.util';
+import {
   ORDER_ITEM_RESTOCK_COST_EVENT,
   REFUND_RESTOCK_COST_EVENT,
   type OrderItemRestockCostEvent,
@@ -161,18 +165,28 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
   }
 
   /** Venta pagada en efectivo y entregada. `cost` es el del asiento de costo de venta. */
-  async function sell(shop: Shop, item: Item, quantity: number) {
-    const total = quantity * 5000;
+  async function sell(shop: Shop, item: Item, quantity: number, reason = 'Venta', other?: Item) {
+    const total = quantity * 5000 * (other ? 2 : 1);
     const order = await db.orders.create({
       data: {
         store_id: shop.storeId, order_number: `V-${run}-${++sequence}`, state: 'processing',
         channel: 'pos', subtotal_amount: total, grand_total: total, total_paid: total, remaining_balance: 0,
         order_items: {
-          create: [{ ...item, product_name: 'Café', quantity, unit_price: 5000, total_price: total }],
+          create: [item, ...(other ? [other] : [])].map((sold) => ({
+            ...sold, product_name: 'Café', quantity, unit_price: 5000, total_price: quantity * 5000,
+          })),
         },
       } as any,
-      include: { order_items: true },
+      include: { order_items: { orderBy: { id: 'asc' } } },
     });
+    // Con otro producto, el primero se entrega solo antes de finalizar.
+    if (other) {
+      await as(shop, () =>
+        commit.commitOrderLines(order.id, [order.order_items[0].id], {
+          blockOnInsufficient: true, reason: ITEM_DELIVERY_NOTE,
+        }),
+      );
+    }
     const method = await db.store_payment_methods.upsert({
       where: {
         store_id_system_payment_method_id: {
@@ -190,11 +204,13 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
     });
     const { totalCost } = await as(shop, () =>
       commit.commitOrderDelivery(order.id, {
-        movementType: 'sale', blockOnInsufficient: true, consumeSerials: true, reason: 'Venta',
+        movementType: 'sale', blockOnInsufficient: true, consumeSerials: true, reason,
       }),
     );
     await db.orders.update({ where: { id: order.id }, data: { state: 'finished' } });
-    return { id: order.id, item: order.order_items[0].id, cost: totalCost };
+    return {
+      id: order.id, item: order.order_items[0].id, other: order.order_items[1]?.id, cost: totalCost,
+    };
   }
 
   const giveBack = (
@@ -356,6 +372,30 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
     expect(restocked).toEqual([]);
   });
 
+  it('de dos productos, el que se entregó solo no resta costo; el que salió al finalizar, sí', async () => {
+    const shop = await openShop();
+    const [alone, rest] = [await addProduct(shop, 5, 6000), await addProduct(shop, 5, 4000)];
+    const sale = await sell(shop, alone, 1, 'Venta', rest);
+    expect(sale.cost).toBe(4000);
+
+    await giveBack(shop, sale, 1);
+    expect(await books(shop, alone)).toMatchObject({ units: 5, units_with_cost: 5, value: 30000 });
+    expect(restocked).toEqual([]);
+
+    await giveBack(shop, { id: sale.id, item: sale.other }, 1);
+    expect(await books(shop, rest)).toMatchObject({ units: 5, units_with_cost: 5, value: 20000 });
+    expect(restocked.map((event) => event.total_cost)).toEqual([4000]);
+  });
+
+  it('una venta con pago digital confirmado después vuelve con su costo, sin restar uno en los libros', async () => {
+    const shop = await openShop();
+    const coffee = await addProduct(shop, 5, 3000);
+    const sale = await sell(shop, coffee, 1, DIGITAL_PAYMENT_SALE_NOTE);
+    await giveBack(shop, sale, 1);
+    expect(await books(shop, coffee)).toMatchObject({ units: 5, units_with_cost: 5, value: 15000 });
+    expect(restocked).toEqual([]);
+  });
+
   /** Venta entregada y sin cobrar. `alone`: la línea se entregó sola, sin asiento de costo. */
   async function deliverUnpaid(shop: Shop, item: Item, quantity: number, alone = false) {
     const total = quantity * 5000;
@@ -370,7 +410,7 @@ describeDestructiveE2E('Costo de lo que se devuelve y reabastece (QUI-1419)', ()
       include: { order_items: true },
     });
     const line = order.order_items[0].id;
-    const reason = alone ? 'Entrega de item de orden' : 'Venta';
+    const reason = alone ? ITEM_DELIVERY_NOTE : 'Venta';
     await as(shop, () =>
       commit.commitOrderLines(order.id, [line], { blockOnInsufficient: true, reason }),
     );

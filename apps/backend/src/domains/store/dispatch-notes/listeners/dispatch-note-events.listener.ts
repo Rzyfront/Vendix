@@ -25,11 +25,31 @@ import { isAnnexedReplacementNote } from '../utils/return-replacement.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { resolveLineStockUnits } from '../../products/services/packaging.util';
 import { loadComboLeaves } from '../../inventory/shared/helpers/combo-availability.helper';
+import { restockAtSoldCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
 import { runStockBatch, stockBatchOf } from '../../inventory/shared/helpers/stock-batch.helper';
 import { claimDeliveryRows } from '../../inventory/shared/helpers/stock-lock.helper';
 
 /** Líneas por transacción al recibir: acota cuánto duran tomadas las filas. */
 const RECEIVE_BATCH_LINES = 50;
+
+/** Nota de los movimientos con que sale una remisión. */
+const deliveryNoteOf = (dispatch_note_id: number): string =>
+  `Despacho remisión #${dispatch_note_id}`;
+
+/**
+ * QUI-1419 — movimientos con que salió lo que ahora vuelve: los de su línea del pedido o,
+ * si la remisión no tiene pedido, los de esa remisión.
+ */
+function soldWith(
+  order_item_id: number | null,
+  related_dispatch_id: number | null | undefined,
+): Prisma.inventory_transactionsWhereInput {
+  if (order_item_id != null) return { order_item_id };
+  if (related_dispatch_id == null) return { id: { in: [] } };
+  const note = deliveryNoteOf(related_dispatch_id);
+  // Un combo agrega su nombre después de la nota.
+  return { OR: [{ notes: note }, { notes: { startsWith: `${note} ` } }] };
+}
 
 interface DispatchNoteEvent {
   dispatch_note_id: number;
@@ -707,7 +727,7 @@ export class DispatchNoteEventsListener {
       ) {
         return;
       }
-      const reason = `Despacho remisión #${dispatch_note.id}`;
+      const reason = deliveryNoteOf(dispatch_note.id);
       const alreadyOut = event.replayed
         ? await this.movedCost(reason, 'stock_out')
         : null;
@@ -1584,7 +1604,7 @@ export class DispatchNoteEventsListener {
     // mercancía que nunca entró.
     const originalMarker =
       direction === 'outbound'
-        ? `Despacho remisión #${id}`
+        ? deliveryNoteOf(id)
         : `remisión #${id}`;
     const originalCandidates = await this.prisma
       .withoutScope()
@@ -1679,6 +1699,8 @@ export class DispatchNoteEventsListener {
             location_id,
             quantity_change: qty,
             movement_type: 'return',
+            // QUI-1419 — lo que vuelve repone su capa de costo.
+            restores_cost: true,
             reason,
             user_id: userId ?? undefined,
             create_movement: true,
@@ -1881,6 +1903,8 @@ export class DispatchNoteEventsListener {
       product_id: number;
       product_variant_id: number | null;
       quantity: number;
+      /** Línea del pedido de la que salió. */
+      order_item_id: number | null;
     }>
   > {
     const db: any = this.prisma.withoutScope();
@@ -1943,6 +1967,7 @@ export class DispatchNoteEventsListener {
             product_id: item.product_id,
             product_variant_id: item.product_variant_id ?? null,
             quantity: units,
+            order_item_id: line?.id ?? null,
           },
         ];
       }
@@ -1953,6 +1978,7 @@ export class DispatchNoteEventsListener {
           product_id: leaf.product_id,
           product_variant_id: null,
           quantity: Number((leaf.quantity * Number(units)).toFixed(6)),
+          order_item_id: line?.id ?? null,
         }));
     });
   }
@@ -2090,22 +2116,23 @@ export class DispatchNoteEventsListener {
           }
           const location_id = resolveLocationId(item);
           if (!location_id || !(move.quantity > 0)) continue;
-          const r = await this.stockLevelManager.updateStock(
+          // QUI-1419 — vuelve al costo con el que salió, no al de hoy.
+          const back = await restockAtSoldCost(
+            tx as Prisma.TransactionClient,
+            this.stockLevelManager,
+            soldWith(move.order_item_id, dispatch_note.related_dispatch_id),
             {
               product_id: move.product_id,
               variant_id: move.product_variant_id ?? undefined,
               location_id,
               quantity_change: move.quantity,
-              movement_type: 'return',
-              restores_cost: true,
               reason: `Customer return remisión #${dispatch_note.id}`,
               user_id,
               create_movement: true,
               afterCommit,
             },
-            tx as Prisma.TransactionClient,
           );
-          cost += Number(r.cost_snapshot?.total_cost || 0);
+          cost += back.cost;
         }
       });
       await this.settleReturnedSerials(

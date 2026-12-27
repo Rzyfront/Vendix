@@ -14,6 +14,7 @@ import {
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
 import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import { bookedPartOfReturnedCost } from '../../shared/booked-sale-cost.util';
 import {
   REFUND_RESTOCK_COST_EVENT,
   type RefundRestockCostEvent,
@@ -2965,6 +2966,7 @@ export class RefundFlowService {
           : Math.round((refundedStockUnits * units) / item.quantity);
 
       if (item.inventory_action === 'restock' && item.location_id) {
+        let returnedCost = 0;
         if (units > 0) {
           const { cost } = await restockAtSoldCost(tx, this.stockLevelManager, { order_item_id: orderItem.id }, {
             product_id: orderItem.products.id,
@@ -2976,7 +2978,7 @@ export class RefundFlowService {
             order_item_id: orderItem.id,
             create_movement: true,
           });
-          postCommit.restockedCost += cost;
+          returnedCost += cost;
         }
 
         // Con el producto vuelven las adiciones que salieron con él. Las
@@ -2990,14 +2992,20 @@ export class RefundFlowService {
           refund_id: refundId,
           ledger_states: REFUND_LEDGER_STATES,
         });
-        postCommit.restockedCost += await restockStockLineAddons(tx, this.stockLevelManager, {
+        const unitsBack = Number(item.quantity) - back.discarded;
+        returnedCost += await restockStockLineAddons(tx, this.stockLevelManager, {
           order_item_id: orderItem.id,
-          units: Number(item.quantity) - back.discarded,
+          units: unitsBack,
           units_before: returnedBefore,
           reason: `reembolso #${refundId}`,
           source_module: 'refund_addons',
           user_id: userId,
           at_sold_cost: true,
+        });
+        postCommit.restockedCost += await bookedPartOfReturnedCost(tx, orderItem, {
+          units: unitsBack,
+          units_before: returnedBefore,
+          cost: returnedCost,
         });
 
         // QUI-431 — serialized product returning to sellable stock: move

@@ -166,6 +166,18 @@ describe('WorkflowPurchasingActions', () => {
       expect(expenseFlow.pay).not.toHaveBeenCalled();
     });
 
+    it('QUI-1419: with the month closed, the accounting warning is not lost', async () => {
+      const accounting_warnings = ['El gasto quedó aprobado, pero noviembre está cerrado.'];
+      expenseFlow.approve.mockResolvedValue({ id: 32, accounting_warnings });
+      expenseFlow.pay.mockResolvedValue({ id: 33, accounting_warnings });
+      expect(await run('vendix.expense.approve', { expense_id: 12 })).toEqual({
+        record_id: 32, warnings: accounting_warnings,
+      });
+      expect(await run('vendix.expense.pay', { expense_id: 12 })).toEqual({
+        record_id: 33, warnings: accounting_warnings,
+      });
+    });
+
     it('a service without an id never reports success', async () => {
       expenseFlow.approve.mockResolvedValue({});
       await expect(run('vendix.expense.approve', { expense_id: 1 })).rejects.toThrow(

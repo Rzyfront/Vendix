@@ -19,6 +19,7 @@ import { StockValidatorService } from '../../../inventory/shared/services/stock-
 import { InventoryTransactionsService } from '../../../inventory/transactions/inventory-transactions.service';
 import { RecipesService } from '../../../recipes/recipes.service';
 import { OrderHistoryService } from '../../order-history/order-history.service';
+import { ITEM_DELIVERY_NOTE } from '../../shared/booked-sale-cost.util';
 import {
   RETURN_DECISION_COST_EVENT,
   type ReturnDecisionCostEvent,
@@ -161,7 +162,7 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
   async function sell(
     shop: Shop,
     lines: Array<{ product_id: number; quantity?: number; extra?: object }>,
-    opts: { paid?: number; state?: string; order?: object; deliver?: boolean } = {},
+    opts: { paid?: number; state?: string; order?: object; deliver?: boolean; note?: string } = {},
   ): Promise<Sale> {
     const total = lines.reduce((sum, line) => sum + (line.quantity ?? 1) * 1000, 0);
     const paid = opts.paid ?? total;
@@ -202,7 +203,8 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
     if (opts.deliver !== false) {
       await as(shop, () =>
         commit.commitOrderDelivery(order.id, {
-          movementType: 'sale', blockOnInsufficient: true, consumeSerials: true, reason: 'Venta',
+          movementType: 'sale', blockOnInsufficient: true, consumeSerials: true,
+          reason: opts.note ?? 'Venta',
         }),
       );
     }
@@ -349,6 +351,22 @@ describeDestructiveE2E('Decidir en cada devolución contra Postgres real (QUI-14
       expect(costs.map((cost) => [cost.movement, cost.total_cost])).toEqual([
         ['returned', 600], ['delivered', 600],
       ]);
+    });
+
+    it('QUI-1419: lo entregado solo no resta un costo que no se asentó; su reposición, sí', async () => {
+      const shop = await openShop();
+      const product = await addProduct(shop);
+      const sale = await sell(shop, [{ product_id: product }], { note: ITEM_DELIVERY_NOTE });
+      await decide(sale, [line(sale.items[0], 'replace', 'restock')]);
+      expect(await onHand(shop, product)).toBe(9);
+      expect(costs.map((cost) => [cost.movement, cost.total_cost])).toEqual([['delivered', 600]]);
+      // En los reportes la unidad que volvió sigue contando.
+      expect(Number((await rowsOf(sale))[0].returned_cost)).toBe(600);
+
+      costs = [];
+      await decide(sale, [line(sale.items[0], 'customer_assumes', 'restock')]);
+      expect(await onHand(shop, product)).toBe(10);
+      expect(costs.map((cost) => [cost.movement, cost.total_cost])).toEqual([['returned', 600]]);
     });
 
     it('con adiciones que vuelven a la venta la tienda tampoco asume nada', async () => {

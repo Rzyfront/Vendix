@@ -1307,6 +1307,7 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
       dispatch_notes: { findFirst: jest.fn() },
       withoutScope: jest.fn(() => prismaMock),
       inventory_movements: { findMany: jest.fn().mockResolvedValue([]) },
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['retail'] }) },
       products: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: { findMany: jest.fn().mockResolvedValue([]) },
@@ -1360,6 +1361,38 @@ describe('DispatchNoteEventsListener — handleReceived customer_return (QUI-112
     expect(stockLevelManagerMock.updateStock.mock.calls[0][0]).toMatchObject({
       product_id: 71,
       quantity_change: 50,
+    });
+  });
+
+  it.each<[string, number | null, object]>([
+    ['con pedido', 3000, { order_item_id: 1 }],
+    ['sin pedido', null, {
+      OR: [
+        { notes: 'Despacho remisión #900' },
+        { notes: { startsWith: 'Despacho remisión #900 ' } },
+      ],
+    }],
+  ])('QUI-1419: vuelve al costo con el que salió, no al de hoy (%s)', async (_, order_id, sold) => {
+    const note = buildReturnNote([item({ return_disposition: 'restock' })], {
+      related_dispatch_id: 900,
+    });
+    prismaMock.dispatch_notes.findFirst
+      .mockResolvedValueOnce(note)
+      .mockResolvedValue({ order_id });
+    prismaMock.order_items.findMany.mockResolvedValue([
+      { id: 1, product_id: 71, product_variant_id: null, quantity: 1, stock_units_consumed: null },
+    ]);
+    prismaMock.inventory_transactions.findMany.mockResolvedValue([
+      { quantity_change: -2, total_cost: 6000 },
+    ]);
+
+    await listener.handleReceived(event(note));
+
+    expect(prismaMock.inventory_transactions.findMany.mock.calls[0][0].where).toMatchObject({
+      ...sold, product_id: 71,
+    });
+    expect(stockLevelManagerMock.updateStock.mock.calls[0][0]).toMatchObject({
+      movement_unit_cost: 3000, restores_cost: true, quantity_change: 1,
     });
   });
 

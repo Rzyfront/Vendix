@@ -28,6 +28,12 @@ function today(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+/** QUI-1419: what the service says about an entry that waits for a closed month. */
+function accountingWarnings(updated: unknown): Pick<WorkflowActionResult, 'warnings'> {
+  const warnings = (updated as { accounting_warnings?: string[] } | null)?.accounting_warnings;
+  return warnings?.length ? { warnings } : {};
+}
+
 function paymentAmount(amount: number | undefined, max?: number): number {
   const value = must(amount, 'amount');
   if (value < PAYMENT_MIN_AMOUNT || (max !== undefined && value > max)) {
@@ -77,13 +83,13 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
   private async approveExpense(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const id = must(actionInputs('vendix.expense.approve', ctx.map).id('expense_id'), 'expense_id');
     const updated = await ctx.asPublisher(() => this.expenseFlow.approve(id));
-    return { record_id: returnedId(updated, 'Expense approval') };
+    return { record_id: returnedId(updated, 'Expense approval'), ...accountingWarnings(updated) };
   }
 
   private async payExpense(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const id = must(actionInputs('vendix.expense.pay', ctx.map).id('expense_id'), 'expense_id');
     const updated = await ctx.asPublisher(() => this.expenseFlow.pay(id));
-    return { record_id: returnedId(updated, 'Expense payment') };
+    return { record_id: returnedId(updated, 'Expense payment'), ...accountingWarnings(updated) };
   }
 
   /** One-line draft; the service decides the status (it is born as draft). */

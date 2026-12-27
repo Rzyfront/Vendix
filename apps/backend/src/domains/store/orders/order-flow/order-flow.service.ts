@@ -195,8 +195,11 @@ import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper'
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
 import {
-  lineAddonsNote,
-  lineAddonsSold,
+  bookedPartOfReturnedCost,
+  ITEM_DELIVERY_NOTE,
+  SPLIT_ACCOUNTS_SALE_NOTE,
+} from '../shared/booked-sale-cost.util';
+import {
   restockedDecisionUnits,
   restockStockLineAddons,
 } from '../../kitchen-fire/addon-return';
@@ -767,9 +770,6 @@ interface ReturnNotePart {
   returnId: number;
   orderId: number | null;
 }
-
-/** Nota del movimiento con que sale una línea entregada sola (`deliverOrderItem`). */
-const ITEM_DELIVERY_NOTE = 'Entrega de item de orden';
 
 @Injectable()
 export class OrderFlowService {
@@ -4748,7 +4748,7 @@ export class OrderFlowService {
             )
           : undefined,
         consumeSerials: true,
-        reason: 'POS Sale (cuentas financieras cobradas)', userId: actorUserId ?? context?.user_id,
+        reason: SPLIT_ACCOUNTS_SALE_NOTE, userId: actorUserId ?? context?.user_id,
       });
     }
   }
@@ -9652,23 +9652,11 @@ export class OrderFlowService {
         });
       }
       // Lo entregado ítem por ítem salió sin asiento de costo: no hay costo que devolver.
-      if (
-        restockedCost > 0 &&
-        (await tx.inventory_transactions.findFirst({
-          where: {
-            OR: [
-              { order_item_id: orderItemId, notes: { startsWith: ITEM_DELIVERY_NOTE } },
-              {
-                ...lineAddonsSold(orderItem),
-                notes: lineAddonsNote(orderItemId, ITEM_DELIVERY_NOTE),
-              },
-            ],
-          },
-          select: { id: true },
-        }))
-      ) {
-        restockedCost = 0;
-      }
+      restockedCost = await bookedPartOfReturnedCost(tx, orderItem, {
+        units: Number(orderItem.quantity),
+        units_before: 0,
+        cost: restockedCost,
+      });
 
       // Sincronía cancelado orden↔cocina: la fila KDS (incluso `delivered`)
       // queda `cancelled` en la misma tx. La disposición de inventario

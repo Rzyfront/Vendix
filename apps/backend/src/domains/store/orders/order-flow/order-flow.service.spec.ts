@@ -4228,7 +4228,9 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
 
     it('entregado ítem por ítem salió sin asiento de costo: vuelve a la bodega sin restar uno', async () => {
       const { txMock, stockLevelManager, announced, reverse } = build();
-      txMock.inventory_transactions.findFirst.mockResolvedValue({ id: 1 });
+      txMock.inventory_transactions.findMany.mockResolvedValue([
+        { ...sold[0], notes: 'Entrega de item de orden' },
+      ]);
       await reverse();
       expect(stockLevelManager.updateStock).toHaveBeenCalledTimes(1);
       expect(announced()).toEqual([]);

@@ -630,6 +630,7 @@ export class WorkflowCapabilityToolsService {
       mode,
       args: map,
       record_id: result.record_id,
+      ...(result.warnings?.length && { warnings: result.warnings }),
     });
     return {
       status: 'done',

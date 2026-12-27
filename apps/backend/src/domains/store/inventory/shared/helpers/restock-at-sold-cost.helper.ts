@@ -30,8 +30,8 @@ async function soldUnitCost(
 
 /**
  * QUI-1419 — devuelve a la bodega algo vendido, al costo con el que salió, y repone
- * su capa de costo. `sold`: los movimientos con que lo sacó la venta. `cost` es lo que regresó al inventario: 0 si el
- * producto no lleva inventario o salió sin costo.
+ * su capa de costo. `sold`: los movimientos con que lo sacó la venta. `cost` es lo que
+ * regresó al inventario: 0 si el producto no lleva inventario o salió sin costo.
  */
 export async function restockAtSoldCost(
   tx: Prisma.TransactionClient,

@@ -314,6 +314,14 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
     });
   });
 
+  it('QUI-1419: a warning of the action stays in the timeline', async () => {
+    createDraft.mockResolvedValueOnce({ record_id: 501, warnings: ['Noviembre está cerrado.'] });
+    await inStore(() => executor.execute(outboxRow('vendix.purchase_order.create_draft', {})));
+    expect(actionEvents('action_executed')[0].payload).toMatchObject({
+      created_id: 501, warnings: ['Noviembre está cerrado.'],
+    });
+  });
+
   describe('QUI-1225 · runCapability (the same capability as an AI tool)', () => {
     it('runs the SAME handler with the same publisher context and result as the node', async () => {
       const map = { supplier_id: 7, location_id: 3, product_id: 4, quantity: 2, unit_price: 10 };
