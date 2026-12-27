@@ -18,6 +18,10 @@ import {
   UpcomingPayable,
 } from '../../../store/accounting/interfaces/cartera.interface';
 import {
+  PurchaseNoticeSource,
+  PurchaseWithholdingNotice,
+} from '../../../store/withholding-tax/interfaces/withholding.interface';
+import {
   AgingReportResponse,
   CarteraDashboardResponse,
   NO_CUSTOMER_NAME,
@@ -172,6 +176,20 @@ export class OrgCarteraService {
       params: this.toParams({ days, store_id: storeId }),
     })
       .pipe(map((res) => ({ ...res, data: res.data.map(toUpcomingPayable) })));
+  }
+
+  /** QUI-1422 — el aviso de retención, en la misma tienda que usará el pago. */
+  getPurchaseNotice(
+    source: PurchaseNoticeSource,
+    sourceId: number,
+    storeId?: number | string | null,
+  ): Observable<PurchaseWithholdingNotice> {
+    const path = source === 'support_document' ? 'support-document-notice' : 'purchase-notice';
+    return this.http
+      .get<{ data: PurchaseWithholdingNotice }>(`${this.ap_url}/${path}/${sourceId}`, {
+        params: this.toParams({ store_id: storeId }),
+      })
+      .pipe(map((res) => res.data));
   }
 
   registerApPayment(
