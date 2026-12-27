@@ -32,6 +32,7 @@ import {
   findInheritableCertificate,
   type InheritableCertificate,
 } from './certificates/inheritance.util';
+import { findCertificateSiblings } from './certificates/certificate-siblings.util';
 import {
   findStoreWithSameNit,
   sameNitExplanation,
@@ -2540,7 +2541,18 @@ export class DianConfigService {
 
     const config = await client.dian_configurations.findUnique({
       where: { id: config_id },
-      select: { id: true, nit: true, nit_dv: true, name: true },
+      select: {
+        id: true,
+        nit: true,
+        nit_dv: true,
+        name: true,
+        organization_id: true,
+        store_id: true,
+        accounting_entity_id: true,
+        certificate_s3_key: true,
+        certificate_fingerprint: true,
+        certificate_kms_key_id: true,
+      },
     });
     if (!config) {
       throw new VendixHttpException(ErrorCodes.DIAN_CONFIG_001);
@@ -2573,22 +2585,36 @@ export class DianConfigService {
       });
     }
 
-    const updated = await client.dian_configurations.update({
-      where: { id: config_id },
-      data: {
-        certificate_s3_key: s3_key,
-        certificate_password_encrypted: this.encryption.encrypt(password),
-        certificate_expiry: expiry,
-        certificate_fingerprint: certificate_info?.fingerprint,
-        certificate_subject: certificate_info?.subject,
-        certificate_issuer: certificate_info?.issuer,
-        certificate_serial_number: certificate_info?.serial_number,
-        certificate_nit: certificate_info?.tax_id,
-        certificate_source: 'issuer_adapter',
-        certificate_uploaded_at: new Date(),
-        certificate_provisioning_status: 'issued',
-      },
-    });
+    const certificate_data = {
+      certificate_s3_key: s3_key,
+      certificate_password_encrypted: this.encryption.encrypt(password),
+      certificate_expiry: expiry,
+      certificate_fingerprint: certificate_info?.fingerprint,
+      certificate_subject: certificate_info?.subject,
+      certificate_issuer: certificate_info?.issuer,
+      certificate_serial_number: certificate_info?.serial_number,
+      certificate_nit: certificate_info?.tax_id,
+      certificate_source: 'issuer_adapter' as const,
+      certificate_uploaded_at: new Date(),
+    };
+    // QUI-1451 · Un solo certificado para los documentos de la organización,
+    // igual que cuando lo sube ella. El trámite solo se cierra en el suyo.
+    const siblings = await findCertificateSiblings(client, config, s3_key);
+    const [updated] = await client.$transaction([
+      client.dian_configurations.update({
+        where: { id: config_id },
+        data: { ...certificate_data, certificate_provisioning_status: 'issued' },
+      }),
+      ...siblings.map((sibling) =>
+        client.dian_configurations.update({
+          where: { id: sibling.id },
+          data: {
+            ...certificate_data,
+            inherited_from_dian_configuration_id: config_id,
+          },
+        }),
+      ),
+    ]);
 
     this.events.emit('dian.certificate.issued', {
       dian_configuration_id: config_id,
@@ -2598,6 +2624,12 @@ export class DianConfigService {
     this.recordOnboardingTransition('certificate_uploaded', updated, {
       certificate_source: 'issuer_adapter',
     });
+    for (const sibling of siblings) {
+      this.recordOnboardingTransition('certificate_uploaded', sibling, {
+        certificate_source: 'inherited',
+        inherited_from_dian_configuration_id: config_id,
+      });
+    }
 
     this.logger.log(
       `QUI-657: certificado expedido cargado por plataforma para dian_configuration_id=${config_id} ` +

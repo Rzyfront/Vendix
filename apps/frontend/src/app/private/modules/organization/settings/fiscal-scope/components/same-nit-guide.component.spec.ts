@@ -34,7 +34,7 @@ describe('SameNitGuideComponent', () => {
     expect(host.querySelector('[data-testid="same-nit-guide-warning"]')?.textContent).toContain(
       'no pasan solos',
     );
-    expect(host.textContent).toContain('solo puede activar la factura');
+    expect(host.textContent).toContain('documento soporte o nómina');
   });
 
   it('con el operativo listo pide cambiar el modo fiscal', () => {
@@ -52,7 +52,7 @@ describe('SameNitGuideComponent', () => {
     const links = Array.from(host.querySelectorAll('a')).map((a) => a.getAttribute('href'));
     expect(links).toEqual([
       '/admin/invoicing/activation',
-      '/admin/invoicing/resolutions',
+      '/admin/invoicing/establishments',
     ]);
   });
 });
