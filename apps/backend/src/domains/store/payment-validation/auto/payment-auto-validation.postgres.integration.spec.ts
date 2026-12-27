@@ -28,7 +28,7 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
   let transferId: number;
   let sequence = 0;
 
-  const events = { emit: jest.fn() };
+  const events = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
   const audit = { log: jest.fn().mockResolvedValue(undefined), logCustom: jest.fn().mockResolvedValue(undefined) };
   const notifications = { createAndBroadcast: jest.fn().mockResolvedValue(undefined) };
   const orderFlow = new OrderFlowService(
@@ -92,7 +92,7 @@ describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)'
 
   const paymentState = async (id: number) => (await db.payments.findUniqueOrThrow({ where: { id } })).state;
   const receivedEvents = (orderId: number) =>
-    events.emit.mock.calls.filter(([name, payload]) => name === 'payment.received' && payload.order_id === orderId);
+    events.emitAsync.mock.calls.filter(([name, payload]) => name === 'payment.received' && payload.order_id === orderId);
 
   beforeAll(async () => {
     assertDisposableDatabase();
