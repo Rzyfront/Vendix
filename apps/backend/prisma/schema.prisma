@@ -739,6 +739,7 @@ model order_events {
 
   @@index([order_id, created_at])
   @@index([store_id, created_at])
+  @@index([payment_id])
 }
 
 model organizations {
@@ -2398,6 +2399,7 @@ model orders {
   // QUI-995: production orders created for this sale's `production` lines.
   production_orders production_orders[]
   @@index([store_id, created_at])
+  // Además, solo en SQL: orders_store_pos_sequence_idx, el último número POS (QUI-1439).
 }
 
 model order_installments {
@@ -2916,6 +2918,7 @@ model products {
   /// `store_id_sku` / `store_id_slug` / `store_id_barcode` / `store_id_scale_code` como where-unique;
   /// usa findFirst con `state: { not: 'archived' }`.
   service_station_services_product_fkey service_station_services[] @relation("service_station_services_product_fkey")
+  service_stations_booking_product_fkey service_stations[] @relation("service_stations_booking_product_fkey")
   service_sessions_product_fkey service_sessions[] @relation("service_sessions_product_fkey")
   booking_series_product_fkey booking_series[] @relation("booking_series_product_fkey")
   service_plan_departures_product_fkey service_plan_departures[] @relation("service_plan_departures_product_fkey")
@@ -6406,6 +6409,9 @@ model notifications {
   @@index([store_id])
   @@index([store_id, is_read])
   @@index([store_id, created_at(sort: Desc)])
+  @@index([store_id, type, created_at(sort: Desc)])
+  // Además, solo en SQL (Prisma no los expresa): notifications_store_broadcast_idx
+  // y notifications_store_target_user_idx, que cuentan los avisos (QUI-1439).
   @@index([store_id, severity, is_read])
   @@index([created_at(sort: Desc)])
   @@index([scope, is_read])
@@ -12195,6 +12201,7 @@ model cash_register_movements {
   @@index([session_id, type])
   @@index([store_id])
   @@index([order_id])
+  @@index([payment_id])
 }
 
 // ===== KDS (ESTACIONES DE PREPARACIÓN) =====
@@ -13692,6 +13699,7 @@ model bookings {
   @@unique([store_id, id])
   @@index([store_id, date])
   @@index([store_id, status])
+  @@index([date, status])
   @@index([store_id, product_id, product_variant_id, date])
   @@index([customer_id])
   @@index([provider_id])
@@ -16571,6 +16579,7 @@ model kitchen_tickets {
   @@unique([store_id, kds_id, business_date, daily_number])
   @@index([store_id, status])
   @@index([store_id, order_id])
+  @@index([order_id])
   @@index([store_id, fired_at])
   @@index([store_id, business_date])
   @@index([kds_id, status])
@@ -17933,11 +17942,17 @@ model service_stations {
   provider_optional Boolean @default(false)
   intake_template_id Int?
   intake_template data_collection_templates? @relation("station_intake_template", fields: [intake_template_id], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  /// QUI-1413: true = la estación se reserva con su servicio automático (`booking_product_id`). false = estaciones anteriores y las que no se reservan.
+  is_bookable Boolean @default(false)
+  /// QUI-1413: servicio automático que vende la reserva. Lo mantiene la estación y está bloqueado en Productos. Las estaciones iguales comparten el mismo.
+  booking_product_id Int?
   public_id  String   @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @default(now()) @updatedAt @db.Timestamptz(6)
 
   store stores @relation("service_stations_store_fkey", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "service_stations_store_fkey")
+
+  booking_product products? @relation("service_stations_booking_product_fkey", fields: [store_id, booking_product_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_stations_booking_product_fkey")
 
   service_station_services_station_fkey service_station_services[] @relation("service_station_services_station_fkey")
   service_station_providers_station_fkey service_station_providers[] @relation("service_station_providers_station_fkey")
@@ -17953,6 +17968,7 @@ model service_stations {
   @@unique([store_id, name], map: "service_stations_store_name_key")
   @@unique([store_id, id])
   @@index([store_id, status], map: "service_stations_store_status_idx")
+  @@index([store_id, booking_product_id], map: "service_stations_store_booking_product_idx")
   @@index([intake_template_id])
   @@index([rental_tax_category_id])
   @@index([reservation_fee_tax_category_id])
@@ -18043,6 +18059,8 @@ model service_allocations {
   state       String   @default("held") @db.VarChar(24)
   /// QUI-1168: the provider attends simultaneous services; excluded from the SQL provider no-overlap constraint.
   provider_concurrent Boolean @default(false)
+  /// QUI-1413: condiciones de la estación al reservar su servicio automático (anticipo, cancelación, tarifa). La reserva las conserva aunque la estación cambie. NULL = se leen de la estación.
+  station_terms Json?
   /// SQL-only CHECK: exactly one allocation owner (booking XOR session).
   created_at  DateTime @default(now()) @db.Timestamptz(6)
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)

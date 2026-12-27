@@ -383,7 +383,7 @@ app-table-floor-search {
 .crew {
   display: flex;
   min-width: 0;
-  color: color-mix(in srgb, var(--cell-text) 82%, transparent);
+  color: var(--dark-ink, color-mix(in srgb, var(--cell-text) 82%, transparent));
   font-size: 14.3px;
   font-weight: 550;
   line-height: 18px;
@@ -431,6 +431,7 @@ app-table-floor-search {
 
   &:hover,
   &.is-open {
+    color: var(--dark-ink, var(--cell-ink));
     background: color-mix(in srgb, var(--cell-color) 42%, var(--color-surface, #fff));
     box-shadow: inset 0 0 0 2px var(--cell-ink), var(--shadow-lg);
   }

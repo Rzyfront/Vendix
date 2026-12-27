@@ -225,10 +225,12 @@ import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
 
         &.whatsapp {
           background: linear-gradient(135deg, #25d366, #128c7e);
+          color: var(--dark-on-fill, white);
         }
 
         &.email {
           background: linear-gradient(135deg, #f59e0b, #d97706);
+          color: var(--dark-on-fill, white);
         }
       }
 

@@ -429,13 +429,13 @@ class BrandingAssetUploadError {
       }
 
       .section-icon--blue {
-        color: #2563eb;
+        color: var(--dark-ink-info, #2563eb);
         background: var(--color-info-50, #eff6ff);
       }
 
       .section-icon--pink {
-        color: #db2777;
-        background: var(--color-pink-50, #fdf2f8);
+        color: color-mix(in srgb, #db2777 var(--dark-ink-share, 100%), var(--color-text-primary));
+        background: var(--color-pink-50, var(--dark-tint-pink, #fdf2f8));
       }
 
       .section-title {

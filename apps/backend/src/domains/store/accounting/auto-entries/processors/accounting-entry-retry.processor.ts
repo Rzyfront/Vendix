@@ -3,7 +3,12 @@ import { Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Job } from 'bullmq';
 import { RequestContextService } from '../../../../../common/context/request-context.service';
-import { AutoEntryService, AutoEntryEventData, CREDIT_SALE_LIFECYCLE_SOURCE } from '../auto-entry.service';
+import {
+  AutoEntryService,
+  AutoEntryEventData,
+  CREDIT_SALE_LIFECYCLE_SOURCE,
+  isIntercompanySource,
+} from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
   ACCOUNTING_ENTRY_RETRY_QUEUE,
@@ -176,6 +181,10 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       const entry = await RequestContextService.run(
         context,
         async () => {
+          // QUI-1400: also completes the balance between the two stores.
+          if (isIntercompanySource(payload.source_type)) {
+            return this.auto_entry_service.retryIntercompanyTransfer(payload);
+          }
           const posted = await this.auto_entry_service.postAutoEntry(payload);
           // Before closing the failure, so an error here is retried too.
           if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {

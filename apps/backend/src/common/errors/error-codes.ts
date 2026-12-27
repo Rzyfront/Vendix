@@ -778,6 +778,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esa impresión ya cambió de estado. Actualiza y vuelve a intentar.',
   },
+  VENDIX_PRINT_SHEET_INVALID_001: {
+    code: 'VENDIX_PRINT_SHEET_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',
@@ -8413,6 +8418,12 @@ export const ErrorCodes = {
     code: 'STATION_017',
     httpStatus: 400,
     devMessage: 'The service duration must be a multiple of the station booking block',
+  },
+  // QUI-1413 — the service a station keeps for its bookings is edited only from the station.
+  STATION_PRODUCT_LOCKED_001: {
+    code: 'STATION_PRODUCT_LOCKED_001',
+    httpStatus: 409,
+    devMessage: 'The service belongs to a station and is managed from it',
   },
   STATION_018: {
     code: 'STATION_018',

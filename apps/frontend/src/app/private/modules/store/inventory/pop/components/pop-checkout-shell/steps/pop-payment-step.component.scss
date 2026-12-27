@@ -159,7 +159,7 @@
   background: rgba(239, 68, 68, 0.08);
 
   &.balanced {
-    color: #059669;
+    color: var(--dark-ink-success, #059669);
     background: rgba(5, 150, 105, 0.08);
   }
 }

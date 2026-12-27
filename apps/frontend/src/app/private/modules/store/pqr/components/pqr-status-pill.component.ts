@@ -31,16 +31,16 @@ import { PqrStatus } from '../../../../../shared/services/pqr.service';
       }
       .pqr-status-pill[data-status='NEW'] {
         background: var(--color-warning-100, #fef3c7);
-        color: #92400e;
+        color: var(--dark-ink-warning, #92400e);
       }
       .pqr-status-pill[data-status='OPEN'],
       .pqr-status-pill[data-status='IN_PROGRESS'] {
         background: var(--color-info-100, #dbeafe);
-        color: #1e40af;
+        color: var(--dark-ink-info, #1e40af);
       }
       .pqr-status-pill[data-status='WAITING_RESPONSE'] {
         background: var(--color-violet-100, #ede9fe);
-        color: #5b21b6;
+        color: var(--dark-ink-tint, #5b21b6);
       }
       .pqr-status-pill[data-status='RESOLVED'] {
         background: #d1fae5;
@@ -48,11 +48,11 @@ import { PqrStatus } from '../../../../../shared/services/pqr.service';
       }
       .pqr-status-pill[data-status='CLOSED'] {
         background: var(--color-neutral-200);
-        color: #374151;
+        color: var(--dark-ink, #374151);
       }
       .pqr-status-pill[data-status='REOPENED'] {
         background: var(--color-error-100, #fee2e2);
-        color: #991b1b;
+        color: var(--dark-ink-error, #991b1b);
       }
     `,
   ],

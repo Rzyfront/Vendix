@@ -1695,7 +1695,7 @@ export interface GuestOrderSummary {
       .tool-btn--whatsapp {
         border: 1px solid #25d366;
         background: #25d366;
-        color: #fff;
+        color: var(--dark-on-fill, #fff);
       }
 
       .tool-btn--whatsapp:hover {

@@ -15,7 +15,11 @@ import { DialogService, ToastService, ResponsiveDataViewComponent, TableAction }
 import { ItemListComponent } from '../../../../../../shared/components/item-list/item-list.component';
 import { TableComponent } from '../../../../../../shared/components/table/table.component';
 import { KitchenTicketsService } from '../../../restaurant-ops/kds/services/kitchen-tickets.service';
-import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import {
+  KITCHEN_PRINT_UNANSWERED,
+  KitchenTicketPrintService,
+} from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import { PrintUnansweredError } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { Order, OrderItem, OrderState } from '../../interfaces/order.interface';
 
 describe('OrdersListComponent semantic mobile actions', () => {
@@ -213,6 +217,12 @@ describe('OrdersListComponent semantic mobile actions', () => {
     const item = await enableKitchen(); component.kitchenAction.action(item); component.kitchenAction.action(item);
     expect(ticketPrint.printAfterFire).toHaveBeenCalledOnceWith([55, 56], jasmine.any(Function));
     expect(toast.warning).toHaveBeenCalledTimes(1); expect(kitchen.fireOrderItems).toHaveBeenCalledTimes(1);
+  });
+  it('si nadie contestó la comanda, pide mirar la impresora antes de repetir', async () => {
+    kitchen.fireOrderItems.and.returnValue(of({ kitchen_ticket_ids: [55] }));
+    ticketPrint.printAfterFire.and.callFake((_ids, failed) => failed(55, new PrintUnansweredError()));
+    component.kitchenAction.action(await enableKitchen());
+    expect(toast.warning).toHaveBeenCalledOnceWith(KITCHEN_PRINT_UNANSWERED);
   });
   for (const status of ['pending', 'in_preparation', 'ready', 'delivered', 'cancelled']) {
     it(`KDS ${status} fired state stays informational with zero POSTs`, async () => {

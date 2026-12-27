@@ -455,7 +455,7 @@ import { AppImageDirective } from '../../../../../../shared/directives/app-image
         gap: 4px;
         padding: 6px 12px;
         background: var(--color-warning, #f59e0b);
-        color: white;
+        color: var(--dark-on-fill, white);
         border: none;
         border-radius: 6px;
         font-size: 12px;
@@ -898,7 +898,7 @@ import { AppImageDirective } from '../../../../../../shared/directives/app-image
 
       .modal-actions .receive-btn {
         background: var(--color-success, #22c55e);
-        color: white;
+        color: var(--dark-on-fill, white);
       }
 
       .modal-actions .receive-btn:hover:not(:disabled) {

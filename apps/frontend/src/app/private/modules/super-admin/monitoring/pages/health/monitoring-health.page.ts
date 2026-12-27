@@ -41,7 +41,7 @@ import { formatBytes as _formatBytes } from '../../../../../../core/utils/format
             </div>
             <div class="p-3 rounded-lg text-center" style="background: var(--color-background);">
               <p class="text-[10px] uppercase tracking-wider font-medium mb-1" style="color: var(--color-text-muted);">Uso</p>
-              <p class="font-mono text-sm font-bold" [style.color]="serverInfo()!.memory.usedPercent > 80 ? '#ef4444' : serverInfo()!.memory.usedPercent > 60 ? '#eab308' : '#22c55e'">{{ serverInfo()!.memory.usedPercent.toFixed(1) }}%</p>
+              <p class="font-mono text-sm font-bold" [style.color]="serverInfo()!.memory.usedPercent > 80 ? 'var(--dark-ink-error, #ef4444)' : serverInfo()!.memory.usedPercent > 60 ? 'var(--dark-ink-warning, #eab308)' : 'var(--dark-ink-success, #22c55e)'">{{ serverInfo()!.memory.usedPercent.toFixed(1) }}%</p>
             </div>
           </div>
           <div class="w-full h-2.5 rounded-full overflow-hidden" style="background: var(--color-border);">

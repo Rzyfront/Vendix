@@ -49,7 +49,7 @@ import { IconComponent } from '../../../../shared/components/icon/icon.component
             <div
               class="w-9 h-9 sm:w-10 sm:h-10 bg-[var(--color-primary)] rounded-xl flex items-center justify-center"
             >
-              <app-icon name="key" [size]="20" color="white"></app-icon>
+              <app-icon name="key" [size]="20" color="var(--dark-on-primary, white)"></app-icon>
             </div>
             <h1 class="text-lg sm:text-xl font-semibold text-[var(--color-text-primary)]">
               Vendix

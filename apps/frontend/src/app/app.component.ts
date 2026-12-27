@@ -79,11 +79,6 @@ import { VexiPublicWidgetComponent } from './public/vexi-public/vexi-public-widg
       <app-loading />
     }
   `,
-  styles: `
-    :host {
-      color-scheme: light;
-    }
-  `,
 })
 export class AppComponent {
   private routeManager = inject(RouteManagerService);

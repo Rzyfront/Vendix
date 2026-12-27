@@ -24,6 +24,7 @@ import { type AddiAttempt, readAddiAttempt } from '../../payments/utils/addi-att
 import { MovementsService } from '../../cash-registers/movements/movements.service';
 import { SessionsService } from '../../cash-registers/sessions/sessions.service';
 import { toCents } from '../../service-deposits/utils/service-deposit-math';
+import { withStationTerms } from '../../service-stations/booking-offer/booking-offer.util';
 import { formatMoneyEs, stationBookingCharge, stationPrepayCents } from '../../service-stations/station-booking-charge.util';
 import {
   isPlanSale,
@@ -279,9 +280,10 @@ export class RentalPrepayService {
       const allocation = await tx.service_allocations.findFirst({
         where: { store_id: storeId, booking_id: bookingId },
         orderBy: { id: 'desc' },
-        select: { id: true, state: true, station: { select: STATION_SELECT } },
+        select: { id: true, state: true, station_terms: true, station: { select: STATION_SELECT } },
       });
-      const station = allocation?.station;
+      // QUI-1413: the booking pays what was asked when it was made.
+      const station = allocation?.station ? withStationTerms(allocation.station, allocation.station_terms) : undefined;
       const charge = stationBookingCharge(station, booking.quoted_amount as Prisma.Decimal | null);
       // A prepay rule without a quoted rental still answers RENTAL_PREPAY_002 below.
       if (!station || (charge.mode !== 'rental' && (station.booking_prepay_mode ?? 'none') === 'none')) {
@@ -437,7 +439,7 @@ export class RentalPrepayService {
       this.prisma.service_allocations.findFirst({
         where: { store_id: storeId, booking_id: bookingId },
         orderBy: { id: 'desc' },
-        select: { station: { select: STATION_SELECT } },
+        select: { station_terms: true, station: { select: STATION_SELECT } },
       }),
       booking.order_id != null
         ? this.prisma.orders.findFirst({
@@ -451,7 +453,7 @@ export class RentalPrepayService {
         select: { id: true, amount: true, status: true, expires_at: true },
       }),
     ]);
-    const station = allocation?.station ?? null;
+    const station = allocation?.station ? withStationTerms(allocation.station, allocation.station_terms) : null;
     const charge = stationBookingCharge(station, booking.quoted_amount as Prisma.Decimal | null);
     const charges = charge.mode === 'rental';
     const money = order && order.state !== 'cancelled' ? bookingOrderPaid(order) : null;

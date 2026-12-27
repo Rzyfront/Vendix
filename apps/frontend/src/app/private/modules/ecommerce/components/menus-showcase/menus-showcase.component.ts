@@ -425,7 +425,7 @@ export const LOADING_SKELETON_CARDS = 8;
         margin: 0.25rem 0;
       }
       .section-header .subtitle {
-        color: #6b7280;
+        color: var(--dark-ink-soft, #6b7280);
         margin: 0;
       }
       .carta-block {

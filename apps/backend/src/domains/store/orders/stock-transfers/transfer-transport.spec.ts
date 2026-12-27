@@ -107,6 +107,7 @@ function buildHarness(overrides: {
         product_variants: null,
       }),
     },
+    inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
     inventory_batches: {
       findMany: jest.fn().mockResolvedValue([]),
       findFirst: jest.fn().mockResolvedValue(null),
@@ -193,6 +194,7 @@ function buildHarness(overrides: {
   const prisma: any = {
     $transaction: jest.fn((callback: any) => callback(tx)),
     stock_levels: tx.stock_levels,
+    inventory_transactions: tx.inventory_transactions,
     stock_transfers: {
       findUnique: tx.stock_transfers.findUnique,
       update: tx.stock_transfers.update,
@@ -1457,5 +1459,85 @@ describe('StockTransfersService — P2 transporte, remisión y recepción', () =
     await expect(h.service.dispatch(999, {})).rejects.toThrow(
       NotFoundException,
     );
+  });
+
+  // QUI-1400 · Como dueño de dos tiendas, quiero que lo que sí llegó quede
+  // registrado, al costo con el que salió, aunque el resto se pierda.
+  describe('costo de salida y cierre después de recibir una parte', () => {
+    const partial = (from_store: number, to_store: number, received = 6) => {
+      const h = buildHarness({
+        transfer: {
+          status: 'partially_received',
+          dispatched_at: new Date(),
+          from_location: { id: 7, store_id: from_store },
+          to_location: { id: 9, store_id: to_store },
+        },
+        items: [
+          { id: 11, product_id: 1, quantity: 10, quantity_received: received, quantity_dispatched: 10, quantity_lost: 0 },
+        ],
+      });
+      // Copias, como la base: el servicio suma lo recibido sobre lo que leyó.
+      h.tx.stock_transfers.findUnique.mockImplementation(() =>
+        Promise.resolve({
+          ...h.transfer,
+          stock_transfer_items: h.items.map((line) => ({ ...line })),
+        }),
+      );
+      // Salieron 10 por $400.000; hoy el origen cuesta otra cosa.
+      h.tx.inventory_transactions.findMany.mockImplementation(({ where }: any) =>
+        Promise.resolve(
+          where.notes.in.includes('Stock transfer TRF-20261119-0001 - source')
+            ? [{ product_id: 1, product_variant_id: null, quantity_change: -10, total_cost: 400000 }]
+            : [],
+        ),
+      );
+      return h;
+    };
+    const accounting = (h: any) =>
+      h.events.emit.mock.calls.map(([name, event]: any[]) => [name, event.total_cost]);
+
+    it('cerrar con pérdida avisa a contabilidad por lo recibido', async () => {
+      const h = partial(3, 4);
+      await h.service.closeWithLoss(1, 'Se perdió en ruta');
+      expect(accounting(h)).toEqual([['stock_transfer.ended_partially', 240000]]);
+      expect(h.events.emit.mock.calls[0][1]).toMatchObject({
+        transfer_id: 1,
+        from_store_id: 3,
+        to_store_id: 4,
+      });
+    });
+
+    it('cancelar avisa a contabilidad por lo recibido', async () => {
+      const h = partial(3, 4);
+      await h.service.cancel(1);
+      expect(accounting(h)).toEqual([['stock_transfer.ended_partially', 240000]]);
+    });
+
+    it('si el costo no se puede leer, el traslado queda cerrado y contabilidad recibe el aviso en cero para dejar el pendiente', async () => {
+      const h = partial(3, 4);
+      h.tx.inventory_transactions.findMany.mockRejectedValue(new Error('base caída'));
+      await expect(h.service.closeWithLoss(1, 'Se perdió en ruta')).resolves.toBeDefined();
+      expect(accounting(h)).toEqual([['stock_transfer.ended_partially', 0]]);
+    });
+
+    it('sin nada recibido, o en la misma tienda, no avisa', async () => {
+      const nothing = partial(3, 4, 0);
+      await nothing.service.closeWithLoss(1, 'Se perdió en ruta');
+      const same = partial(3, 3);
+      await same.service.closeWithLoss(1, 'Se perdió en ruta');
+      expect(nothing.events.emit).not.toHaveBeenCalled();
+      expect(same.events.emit).not.toHaveBeenCalled();
+    });
+
+    it('recibir entra al destino y a contabilidad con el costo de salida', async () => {
+      const h = partial(3, 4, 4);
+      await h.service.receive(1, [{ id: 11, quantity_received: 6 }]);
+      expect(h.stockLevelManager.updateStock.mock.calls[0][0]).toMatchObject({
+        location_id: 9,
+        quantity_change: 6,
+        unit_cost: 40000,
+      });
+      expect(accounting(h)).toEqual([['stock_transfer.completed', 400000]]);
+    });
   });
 });

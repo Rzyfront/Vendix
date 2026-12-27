@@ -15,3 +15,14 @@ export function stationChargesOnline(station: {
   if (station.deposit_policy === 'required') return true;
   return station.booking_prepay_mode != null && station.booking_prepay_mode !== 'none';
 }
+
+/**
+ * QUI-1413: the station's own booking service, when nothing is asked to book it. Online it is booked right away
+ * and paid at the store: the checkout would ask for a payment method and could charge it in full.
+ */
+export function stationPaysAtStore(
+  station: { is_bookable?: boolean | null; booking_product_id?: number | null; deposit_policy?: string | null; booking_prepay_mode?: string | null },
+  productId: number,
+): boolean {
+  return station.is_bookable === true && station.booking_product_id === productId && !stationChargesOnline(station);
+}

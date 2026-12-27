@@ -87,7 +87,7 @@ import { RouterLink } from '@angular/router';
         @if (searchStatus() === 'found') {
           <div class="bg-[var(--color-surface)] rounded-2xl shadow-lg p-6 text-center space-y-4">
             <div class="w-20 h-20 rounded-full bg-blue-100 flex items-center justify-center mx-auto">
-              <app-icon name="check-circle" [size]="40" color="#3b82f6"></app-icon>
+              <app-icon name="check-circle" [size]="40" color="color-mix(in srgb, #3b82f6 var(--dark-ink-share, 100%), var(--color-text-primary))"></app-icon>
             </div>
             <h2 class="text-xl font-bold text-[var(--color-text-primary)]">¡Entrada Encontrada!</h2>
             <div class="bg-[var(--color-primary-light)] rounded-xl p-4">
@@ -122,7 +122,7 @@ import { RouterLink } from '@angular/router';
         @if (searchStatus() === 'not_found') {
           <div class="bg-[var(--color-surface)] rounded-2xl shadow-lg p-6 text-center space-y-4">
             <div class="w-20 h-20 rounded-full bg-red-100 flex items-center justify-center mx-auto">
-              <app-icon name="x-circle" [size]="40" color="#dc2626"></app-icon>
+              <app-icon name="x-circle" [size]="40" color="color-mix(in srgb, #dc2626 var(--dark-ink-share, 100%), var(--color-text-primary))"></app-icon>
             </div>
             <h2 class="text-xl font-bold text-[var(--color-text-primary)]">No Encontrada</h2>
             <p class="text-sm text-[var(--color-text-secondary)]">
