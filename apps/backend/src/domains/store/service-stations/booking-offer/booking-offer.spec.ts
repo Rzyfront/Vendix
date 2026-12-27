@@ -10,6 +10,7 @@ import {
   termsRateWindows,
   withStationTerms,
 } from './booking-offer.util';
+import { withStationOfferLock } from './station-offer-lock.util';
 import { assertNotStationProduct } from './station-product-lock.util';
 import { ServiceStationsService } from '../service-stations.service';
 import { PriceTiersService } from '../../price-tiers/price-tiers.service';
@@ -82,6 +83,7 @@ function setup(stations: Row[]) {
     service_station_rate_windows: table([]),
   };
   prisma.$transaction = (run: (tx: Row) => unknown) => run(prisma);
+  prisma.$queryRaw = jest.fn(async () => [{ locked: true }]);
   let nextId = 100;
   const products = {
     create: jest.fn(async (dto: Row) => {
@@ -216,6 +218,47 @@ describe('StationBookingOfferService (QUI-1413)', () => {
     expect(own.state).toBe('active');
   });
 
+  it('a price or a name is never published by a save that fails: the station, its windows and its hours come back', async () => {
+    const [one, two] = [station(1), station(2, { rental_block_price: '30000' })];
+    const { service, products, products_rows, prisma } = setup([one, two]);
+    await service.apply(1, { enabled: true, name: 'Mesa de billar' });
+    prisma.service_station_rate_windows.rows.push(
+      { store_id: STORE, station_id: 1, weekday: 6, block_price: '50000' },
+      { store_id: STORE, station_id: 2, weekday: 5, block_price: '45000' },
+    );
+    const published = { ...products_rows[0] };
+    const before = await service.snapshot(2);
+    before.stations = before.stations.map((row) => ({ ...row }));
+    products.update.mockRejectedValueOnce(new Error('photo not saved'));
+
+    await expect(service.apply(2, { enabled: true, join_station_id: 1, name: 'Otra' })).rejects.toThrow('photo not saved');
+    await service.restore(before);
+    expect(products_rows).toEqual([published]);
+    expect(two).toMatchObject({ is_bookable: false, booking_product_id: null, rental_block_price: '30000' });
+    expect(prisma.service_station_rate_windows.rows.filter((row: Row) => row.station_id === 2)).toEqual([
+      expect.objectContaining({ weekday: 5, block_price: '45000' }),
+    ]);
+    expect(prisma.service_station_schedules.rows.filter((row: Row) => row.station_id === 2)).toHaveLength(0);
+    expect(prisma.service_station_services.rows).toEqual([expect.objectContaining({ station_id: 1 })]);
+  });
+
+  it('grouping with another price is refused before writing; once grouped, the new price reaches all', async () => {
+    const [one, two] = [station(1), station(2)];
+    const { service } = setup([one, two]);
+    await service.apply(1, { enabled: true });
+    await expect(service.assertJoinKeepsPrice({ rental_block_price: 25000 }, 1, 2)).rejects.toThrow('«Billar 1» tiene otro precio');
+    await expect(service.assertJoinKeepsPrice({ rental_block_price: 25000 }, 1)).rejects.toThrow('otro precio');
+    await expect(service.assertJoinKeepsPrice({ rental_block_minutes: null, rental_block_price: null }, 1, 2)).rejects.toThrow('otro precio');
+    await expect(service.assertJoinKeepsPrice({ rental_block_minutes: 60, rental_block_price: 20000 }, 1, 2)).resolves.toBeUndefined();
+    await expect(service.assertJoinKeepsPrice({}, 1, 2)).resolves.toBeUndefined();
+
+    await service.apply(2, { enabled: true, join_station_id: 1 });
+    await expect(service.assertJoinKeepsPrice({ rental_block_price: 25000 }, 1, 2)).resolves.toBeUndefined();
+    two.rental_block_price = '25000';
+    await service.apply(2);
+    expect(one.rental_block_price).toBe('25000');
+  });
+
   it('new rules of a type reach every service even if one fails, and name the one that was not updated', async () => {
     const rows = [station(1), station(2), station(3)].map((row) => ({
       ...row, station_type: 'cava', inherits_type_rules: true, is_bookable: true, booking_product_id: 100 + row.id,
@@ -237,6 +280,44 @@ describe('StationBookingOfferService (QUI-1413)', () => {
     await service.apply(1);
     expect(products.create).not.toHaveBeenCalled();
     expect(row.is_bookable).toBe(false);
+  });
+});
+
+describe('withStationOfferLock', () => {
+  /** Store-level lock like the one PostgreSQL gives: free again when its transaction ends. */
+  function lockable() {
+    let taken = false;
+    return {
+      $transaction: async (run: (tx: Row) => Promise<void>) => {
+        let mine = false;
+        try {
+          await run({ $queryRaw: async () => { mine = !taken; taken = true; return [{ locked: mine }]; } });
+        } finally {
+          if (mine) taken = false;
+        }
+      },
+    };
+  }
+
+  it('two saves at once run one after the other', async () => {
+    const prisma = lockable();
+    const log: string[] = [];
+    const save = (name: string) => withStationOfferLock(prisma, STORE, async () => {
+      log.push(`${name} starts`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      log.push(`${name} ends`);
+      return name;
+    });
+    await expect(Promise.all([save('a'), save('b')])).resolves.toEqual(['a', 'b']);
+    expect(log).toEqual(['a starts', 'a ends', 'b starts', 'b ends']);
+  });
+
+  it('a save that fails is not repeated, and one already done does not fail when the lock closes', async () => {
+    const work = jest.fn().mockRejectedValue(new Error('no'));
+    await expect(withStationOfferLock(lockable(), STORE, work)).rejects.toThrow('no');
+    expect(work).toHaveBeenCalledTimes(1);
+    const closing = { $transaction: async (run: (tx: Row) => Promise<void>) => { await run({ $queryRaw: async () => [{ locked: true }] }); throw new Error('timeout'); } };
+    await expect(withStationOfferLock(closing, STORE, async () => 'saved')).resolves.toBe('saved');
   });
 });
 

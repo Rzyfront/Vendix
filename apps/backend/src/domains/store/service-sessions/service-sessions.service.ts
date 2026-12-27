@@ -2491,6 +2491,7 @@ export class ServiceSessionsService {
           newEnd: plannedEndAt,
           tz,
           now,
+          terms: allocation.station_terms,
         }, this.shippingTax);
         if (charged) await this.recalcOrderTotals(tx, session.order_id!, now);
       }

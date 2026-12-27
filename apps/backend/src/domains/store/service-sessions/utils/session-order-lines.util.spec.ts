@@ -220,6 +220,20 @@ describe('addSessionExtensionLine (S10)', () => {
     );
     expect(taxes.taxRowsForCategory).toHaveBeenLastCalledWith(tx, { tax_category_id: 3, tax_is_inclusive: false, store_id: 1 });
   });
+
+  it('QUI-1413: the added time of a booking keeps the tax it was made with', async () => {
+    const tx = buildTx();
+    tx.service_stations.findFirst.mockResolvedValue({ ...station, rental_tax_category_id: 3, rental_tax_is_inclusive: false });
+    await addSessionExtensionLine(
+      tx,
+      {
+        storeId: 1, sessionId: 21, orderId: 149, stationId: 9, snapshot: snap, oldEnd, newEnd: new Date(oldEnd.getTime() + 60 * 60_000), tz: null, now: oldEnd,
+        terms: { product_id: 5, rules: { rental_tax_category_id: 3, rental_tax_is_inclusive: true } },
+      },
+      taxes,
+    );
+    expect(taxes.taxRowsForCategory).toHaveBeenLastCalledWith(tx, { tax_category_id: 3, tax_is_inclusive: true, store_id: 1 });
+  });
 });
 
 // QUI-1362 — $100.000 de consumo y la propina de $10.000 de un cobro anulado.

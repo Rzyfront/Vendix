@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import type { Prisma, service_stations } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { S3Service } from '@common/services/s3.service';
@@ -14,6 +14,7 @@ import {
   offerDurationMinutes,
   offerPrice,
   offerSlugSuffix,
+  OfferStation,
   stationChargesSpace,
 } from './booking-offer.util';
 
@@ -23,6 +24,27 @@ type Tx = Prisma.TransactionClient;
 export interface OfferSnapshot {
   stations: service_stations[];
   links: Array<{ station_id: number; product_id: number }>;
+  /** Own rate windows and schedule of the saved station: joining a group or publishing it may write them. */
+  station_id: number;
+  windows: RateWindowRow[];
+  had_schedule: boolean;
+}
+
+const RATE_WINDOW_SELECT = {
+  weekday: true,
+  block_order: true,
+  start_time: true,
+  end_time: true,
+  block_price: true,
+  is_active: true,
+} as const;
+
+type RateWindowRow = Prisma.service_station_rate_windowsGetPayload<{ select: typeof RATE_WINDOW_SELECT }>;
+
+/** What a save says the station costs; an absent field is not being changed. */
+interface SentRate {
+  rental_block_minutes?: number | null;
+  rental_block_price?: number | null;
 }
 
 /** Week used when the store never configured its hours: the same fallback the booking validator applies. */
@@ -99,11 +121,39 @@ export class StationBookingOfferService {
           where: { store_id: this.storeId, OR: [{ id: stationId }, { booking_product_id: station.booking_product_id }] },
         })
       : [station];
-    const links = await this.prisma.service_station_services.findMany({
-      where: { store_id: this.storeId, station_id: { in: stations.map((row) => row.id) } },
-      select: { station_id: true, product_id: true },
-    });
-    return { stations, links };
+    const [links, windows, schedules] = await Promise.all([
+      this.prisma.service_station_services.findMany({
+        where: { store_id: this.storeId, station_id: { in: stations.map((row) => row.id) } },
+        select: { station_id: true, product_id: true },
+      }),
+      this.prisma.service_station_rate_windows.findMany({
+        where: { store_id: this.storeId, station_id: stationId },
+        select: RATE_WINDOW_SELECT,
+      }),
+      this.prisma.service_station_schedules.count({ where: { store_id: this.storeId, station_id: stationId } }),
+    ]);
+    return { stations, links, station_id: stationId, windows, had_schedule: schedules > 0 };
+  }
+
+  /**
+   * Joining a group takes its price. A save that brings another one is refused before writing anything, so nobody
+   * believes a price was saved when the group kept its own.
+   */
+  async assertJoinKeepsPrice(sent: SentRate, targetId: number, stationId?: number): Promise<void> {
+    if (sent.rental_block_minutes === undefined && sent.rental_block_price === undefined) return;
+    const [target, station] = await Promise.all([this.load(targetId), stationId ? this.load(stationId) : null]);
+    // Already in that group: what is written reaches every station of it.
+    if (station?.booking_product_id && station.booking_product_id === target.booking_product_id) return;
+    const wanted = {
+      rental_block_minutes: sent.rental_block_minutes === undefined ? target.rental_block_minutes : sent.rental_block_minutes,
+      rental_block_price: sent.rental_block_price === undefined ? target.rental_block_price : sent.rental_block_price,
+    };
+    const rate = (row: OfferStation) => (stationChargesSpace(row) ? `${row.rental_block_minutes}:${Number(row.rental_block_price)}` : 'free');
+    if (rate(wanted) !== rate(target)) {
+      throw new ConflictException(
+        `«${target.name}» tiene otro precio y las estaciones iguales cobran lo mismo. Actualiza la página, agrúpalas primero y después cambia el precio: llegará a todas.`,
+      );
+    }
   }
 
   async restore(snapshot: OfferSnapshot): Promise<void> {
@@ -118,6 +168,12 @@ export class StationBookingOfferService {
       if (snapshot.links.length) {
         await tx.service_station_services.createMany({ data: snapshot.links.map((link) => ({ store_id, ...link })) });
       }
+      const own = { store_id, station_id: snapshot.station_id };
+      await tx.service_station_rate_windows.deleteMany({ where: own });
+      if (snapshot.windows.length) {
+        await tx.service_station_rate_windows.createMany({ data: snapshot.windows.map((window) => ({ ...own, ...window })) });
+      }
+      if (!snapshot.had_schedule) await tx.service_station_schedules.deleteMany({ where: own });
     });
     // The failed save may have hidden the service it was leaving: its visibility follows the restored stations.
     for (const productId of new Set(snapshot.stations.map((row) => row.booking_product_id))) {
@@ -148,11 +204,26 @@ export class StationBookingOfferService {
     }
 
     await this.shareWithGroup(station);
-    const { id: productId, created } = await this.saveProduct(station, offer, previousName);
+    const linked = station.booking_product_id
+      ? await this.prisma.products.findFirst({
+          where: { id: station.booking_product_id, store_id: this.storeId },
+          select: { id: true, name: true, service_duration_minutes: true },
+        })
+      : null;
+    const data = await this.productData(station, offer, linked, previousName);
+    const existing = linked ?? (await this.findOwnProduct(station.id));
+    if (existing) {
+      // The service is saved last and in one transaction: if anything fails, what is published was never touched.
+      await this.publish(station, existing.id, sharesWith);
+      const dto = linked ? data : { available_for_ecommerce: true, ...data };
+      await this.products.update(existing.id, dto as UpdateProductDto, { lean: true, from_station: true });
+      return;
+    }
+    const { id, created } = await this.createProduct(station, { available_for_ecommerce: true, ...data } as CreateProductDto);
     try {
-      await this.publish(station, productId, sharesWith);
+      await this.publish(station, id, sharesWith);
     } catch (error) {
-      if (created) await this.archiveOrphan(productId);
+      if (created) await this.archiveOrphan(id);
       throw error;
     }
   }
@@ -272,20 +343,20 @@ export class StationBookingOfferService {
     });
   }
 
-  private async saveProduct(station: service_stations, offer: StationBookingOfferDto | undefined, previousName?: string) {
-    const current = station.booking_product_id
-      ? await this.prisma.products.findFirst({
-          where: { id: station.booking_product_id, store_id: this.storeId },
-          select: { id: true, name: true, service_duration_minutes: true },
-        })
-      : null;
+  /** The service as the station says it must be. `current` = the one it is linked to. */
+  private async productData(
+    station: service_stations,
+    offer: StationBookingOfferDto | undefined,
+    current: { name: string; service_duration_minutes: number | null } | null,
+    previousName?: string,
+  ) {
     const mates = current ? await this.groupMates(this.prisma, station) : [];
     const duration = offerDurationMinutes(station, offer?.duration_minutes ?? current?.service_duration_minutes);
     const taxId = stationChargesSpace(station) ? station.rental_tax_category_id : null;
     const activeStations = await this.prisma.service_stations.count({
       where: { store_id: this.storeId, booking_product_id: station.booking_product_id ?? -1, status: 'active', id: { not: station.id } },
     });
-    const data = {
+    return {
       name: this.offerName(station, offer, current?.name, mates.length > 0, previousName),
       base_price: offerPrice(station, duration),
       product_type: ProductType.SERVICE,
@@ -304,11 +375,6 @@ export class StationBookingOfferService {
       }),
       ...(offer?.online !== undefined && { available_for_ecommerce: offer.online }),
     };
-    if (current) {
-      await this.products.update(current.id, data as UpdateProductDto, { lean: true, from_station: true });
-      return { id: current.id, created: false };
-    }
-    return this.createProduct(station, { available_for_ecommerce: true, ...data } as CreateProductDto);
   }
 
   private offerName(
@@ -327,17 +393,9 @@ export class StationBookingOfferService {
     return currentName;
   }
 
-  /**
-   * One service per station even if two saves run at once: the slug carries the station id and is unique in
-   * the store, so the second save finds the service of the first and takes it.
-   */
+  /** The slug carries the station id and is unique in the store: a repeated creation takes the service it finds. */
   private async createProduct(station: service_stations, dto: CreateProductDto) {
     const suffix = offerSlugSuffix(station.id);
-    const existing = await this.findOwnProduct(station.id, suffix);
-    if (existing) {
-      await this.products.update(existing.id, dto as unknown as UpdateProductDto, { lean: true, from_station: true });
-      return { id: existing.id, created: false };
-    }
     const base = generateSlug(dto.name) || 'estacion';
     // The service this station founded may now belong to its former group: that slug is taken for good.
     const taken = await this.prisma.products.findFirst({
@@ -349,17 +407,18 @@ export class StationBookingOfferService {
       const product = await this.products.create({ ...dto, slug } as CreateProductDto);
       return { id: product.id as number, created: true };
     } catch (error) {
-      const winner = await this.findOwnProduct(station.id, suffix);
+      const winner = await this.findOwnProduct(station.id);
       if (winner) return { id: winner.id, created: false };
       throw error;
     }
   }
 
-  private findOwnProduct(stationId: number, suffix: string) {
+  /** The service this station founded and no other station uses, even if its link was lost. */
+  private findOwnProduct(stationId: number) {
     return this.prisma.products.findFirst({
       where: {
         store_id: this.storeId,
-        slug: { endsWith: suffix },
+        slug: { endsWith: offerSlugSuffix(stationId) },
         product_type: ProductType.SERVICE,
         requires_station: true,
         state: { not: ProductState.ARCHIVED },
@@ -414,7 +473,7 @@ export class StationBookingOfferService {
     const store_id = this.storeId;
     const windows = await tx.service_station_rate_windows.findMany({
       where: { store_id, station_id: fromStationId },
-      select: { weekday: true, block_order: true, start_time: true, end_time: true, block_price: true, is_active: true },
+      select: RATE_WINDOW_SELECT,
     });
     await tx.service_station_rate_windows.deleteMany({ where: { store_id, station_id: toStationId } });
     if (windows.length) {
