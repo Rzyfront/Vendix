@@ -794,7 +794,7 @@ export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
       ...gate,
       requiresConfirmation: true,
       description:
-        'Crea una importación con los archivos adjuntos del chat (Excel, CSV, PDF, fotos) o con un texto pegado y la analiza SIN leer con IA los escaneados ni las fotos. Pasa el attachment_id directo, sin llamar antes a read_attachment. No carga nada: devuelve los conteos por módulo, las decisiones pendientes o el enlace al Importador (requires_importer). Si responde status "analyzing", sigue con import_status.',
+        'Crea una importación con adjuntos del chat (Excel, CSV, PDF, fotos) o un texto pegado y la analiza SIN leer con IA escaneados ni fotos. Úsala para «importa este archivo» o «pasa mis clientes a Vendix». No la uses para cargar (import_confirm) ni para ver cómo va (import_status). Requiere el attachment_id directo, sin read_attachment antes, o el texto. No carga nada. Devuelve conteos por módulo, decisiones pendientes o el enlace al Importador (requires_importer); con status "analyzing", sigue con import_status.',
       discovery: {
         synonyms: ['importar archivo', 'subir excel', 'cargar listado de clientes', 'importar productos', 'pasar mis datos a vendix', 'analizar archivo para cargar'],
       },
@@ -833,7 +833,7 @@ export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
       ...gate,
       readOnly: true,
       description:
-        'Consulta una importación: etapa, conteos por módulo, decisiones pendientes, costo de IA y resultado de la carga. Nunca devuelve el contenido del archivo. Si requires_importer es true, muestra handoff.message y handoff.url.',
+        'Consulta una importación: etapa, conteos por módulo, decisiones pendientes, costo de IA y resultado de la carga. Úsala para «cómo va la importación» o «ya terminó de cargar». No la uses para responder decisiones (import_resolve) ni para cargar (import_confirm). Requiere el public_id de import_start. Devuelve esa vista, nunca el contenido del archivo; si requires_importer es true, muestra handoff.message y handoff.url.',
       discovery: { synonyms: ['estado de la importación', 'cómo va la carga', 'terminó de importar', 'resultado de la importación'] },
       parameters: { type: 'object', properties: { public_id: PUBLIC_ID }, required: ['public_id'] },
       handler: async (args, context) => {
@@ -848,7 +848,7 @@ export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
       ...gate,
       requiresConfirmation: true,
       description:
-        'Responde decisiones pendientes de bajo impacto de una importación (módulo de una tabla, columna, filas repetidas, cambios de precio), con los id y las opciones que devolvió import_status. Las de inventario o contabilidad se responden en el Importador. No carga nada.',
+        'Responde decisiones pendientes de bajo impacto de una importación (módulo de una tabla, columna, filas repetidas, cambios de precio). Úsala cuando la persona elige una opción. No la uses para las de inventario o contabilidad: van en el Importador. Requiere los id y las opciones que devolvió import_status. No carga nada. Devuelve el estado actualizado y cuántas respuestas quedaron aplicadas.',
       discovery: { synonyms: ['resolver decisiones de la importación', 'elegir módulo de la tabla', 'filas repetidas del archivo'] },
       parameters: {
         type: 'object',
@@ -879,7 +879,7 @@ export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
       ...gate,
       requiresConfirmation: true,
       description:
-        'Carga en la tienda una importación ya analizada. El resumen de la tarjeta lo arma el servidor. Usa la revision de la última respuesta de import_status; si cambió, vuelve a resumir. No confirma inventario, contabilidad ni datos leídos con IA: esos llevan al Importador.',
+        'Carga en la tienda una importación ya analizada; el resumen de la tarjeta lo arma el servidor. Úsala cuando la persona aprueba cargar. No la uses para inventario, contabilidad ni datos leídos con IA: esos llevan al Importador. Requiere la revision de la última respuesta de import_status; si cambió, vuelve a resumir. Devuelve la carga en cola y el enlace; sigue con import_status.',
       discovery: { synonyms: ['confirmar importación', 'cargar los datos importados', 'aplicar la importación'] },
       parameters: {
         type: 'object',
