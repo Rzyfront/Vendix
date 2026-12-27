@@ -29,6 +29,8 @@ import { VexiVoicePipelineService } from './vexi-voice-pipeline.service';
 
 /** Cada cuánto vuelve a mirar si ya puede hablar. */
 const QUIET_CHECK_MS = 1_000;
+/** Mientras habla: cada cuánto mira si empezó una venta o un cobro. */
+const SALE_CHECK_MS = 250;
 /** Donde se está vendiendo o atendiendo: ahí Vex no habla. */
 const BUSY_ROUTES = /^\/admin\/(pos|restaurant-ops\/(kds|tables))(\/|\?|#|$)/;
 
@@ -94,6 +96,11 @@ export class VexVoiceAnnouncerService {
       if (!this.hosts() || this.blocked() || !this.activity.unsaid().length)
         return;
       untracked(() => void this.run());
+    });
+    effect((onCleanup) => {
+      if (!this.speaking()) return;
+      const timer = setInterval(() => this.yieldToSale(), SALE_CHECK_MS);
+      onCleanup(() => clearInterval(timer));
     });
   }
 
@@ -221,10 +228,27 @@ export class VexVoiceAnnouncerService {
           ),
       onStartTurn: (id) => {
         started = true;
+        // Con el audio ya listo: si hay que repetirlo, no se vuelve a generar.
+        this.current.set({ ...item, segments });
         this.playback_id.set(id);
       },
     });
     if (postponed && !started) this.held = { ...item, segments };
+  }
+
+  /** Empezó una venta o un cobro mientras hablaba: calla y lo dice después. */
+  private yieldToSale(): void {
+    if (!this.speaking() || !this.selling()) return;
+    this.held = this.current();
+    this.pipeline.interrupt();
+    void this.run();
+  }
+
+  /** La persona vende, atiende o tiene una ventana abierta. */
+  private selling(): boolean {
+    return (
+      BUSY_ROUTES.test(this.router.url) || this.work.openDialogs().length > 0
+    );
   }
 
   private busy(): boolean {
@@ -234,8 +258,7 @@ export class VexVoiceAnnouncerService {
       this.pipeline.activeTurnId() !== null ||
       this.speech.isSpeaking() ||
       this.sounds.isPlaying() ||
-      BUSY_ROUTES.test(this.router.url) ||
-      this.work.openDialogs().length > 0 ||
+      this.selling() ||
       Array.from(
         document.querySelectorAll<HTMLMediaElement>('audio, video'),
       ).some((media) => !media.paused && !media.ended && !media.muted)

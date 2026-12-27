@@ -1235,8 +1235,9 @@ export class VexChatStore {
 
   /**
    * The decision finished applying with nobody in front: asks for the turn
-   * that follows without opening it (the server runs it alone; if they left in
-   * voice mode, only its short summary is said at the end) and follows it from outside like any other.
+   * that follows without opening it (the server runs it alone) and follows it
+   * from outside like any other. If they left in voice mode, only its short
+   * summary is said at the end.
    */
   private continueFromOutside(
     numeric: number,

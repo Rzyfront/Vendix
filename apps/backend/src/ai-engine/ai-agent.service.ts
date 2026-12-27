@@ -461,6 +461,12 @@ export interface AgentResult {
   execution?: AgentExecutionSummary;
   error_code?: string;
   exhausted?: boolean;
+  /**
+   * The loop was cut while the model still wanted to work, and a tool-free
+   * closing told what it had. `content` is a real answer, but the task is not
+   * known to be finished: never announce it as done.
+   */
+  cut_short?: boolean;
   awaiting_input?: boolean;
   /** The turn was superseded by a newer one (`shouldAbort`); nothing was emitted. */
   aborted?: boolean;
@@ -5657,6 +5663,7 @@ export class AIAgentService {
           tools_used: toolsUsed,
           total_tokens: totalTokens,
           success: true,
+          cut_short: true,
           pending_confirmation: pendingConfirmation,
         };
       }

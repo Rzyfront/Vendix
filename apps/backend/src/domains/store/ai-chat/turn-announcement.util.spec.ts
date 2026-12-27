@@ -25,6 +25,10 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
     });
     for (const result of [
       { success: false },
+      // Se quedó sin tiempo o sin vueltas, con o sin texto de cierre.
+      { success: true, exhausted: true },
+      { success: true, exhausted: true, execution: { outcome: 'partial' } },
+      { success: true, cut_short: true, execution: { outcome: 'partial' } },
       { plan_continue: true },
       { pending_continuation: true },
       { execution: { outcome: 'unknown_effect' } },
@@ -32,6 +36,10 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
       expect(shown(result)).toEqual({ status: 'failed' });
     expect(shown({ success: true }, 'partially_applied').status).toBe('failed');
     expect(shown({ success: true }, 'applied').status).toBe('done');
+    // Una pregunta sigue siendo una pregunta aunque el turno se haya cortado.
+    expect(
+      shown({ cut_short: true, execution: { outcome: 'needs_user_input' } }),
+    ).toEqual({ status: 'needs_approval', needs: 'answer' });
     // Una tarjeta por aprobar manda sobre lo demás.
     expect(
       announcedOutcome({ status: 'needs_approval', closing: 'incomplete' }),
@@ -71,6 +79,17 @@ describe('cómo se anuncia un turno de Vex fuera de su pantalla (QUI-1446)', () 
     const long = shortSpokenSummary('palabra '.repeat(200));
     expect(long.length).toBeLessThanOrEqual(261);
     expect(long.endsWith('palabra…')).toBe(true);
+  });
+
+  it('no corta el resumen en una abreviatura', () => {
+    const address =
+      'El cliente Sr. Pérez de la Cra. 15 debe $5.000. Escríbele.';
+    expect(shortSpokenSummary(address)).toBe(address);
+    expect(
+      shortSpokenSummary(
+        'Abrió a las 8:00 a. m. en Café S.A.S. de Cali. Vendió 5. Cerró tarde.',
+      ),
+    ).toBe('Abrió a las 8:00 a. m. en Café S.A.S. de Cali. Vendió 5.');
   });
 
   it('con «sin datos en voz alta» no sale nada de la respuesta', () => {

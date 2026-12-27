@@ -194,6 +194,26 @@ describe('VexVoiceAnnouncerService (QUI-1446)', () => {
     expect(spoken).toEqual(['Listo.']);
   });
 
+  it('si empieza un cobro mientras habla, calla y lo dice al cerrarlo', async () => {
+    service.attach();
+    unsaid.set([turn]);
+    await flush();
+    claims()[0].flush({ data: { text: 'Listo.' } });
+    await flush();
+    expect(service.speaking()).toBeTrue();
+    dialogs = [document.body];
+    jasmine.clock().tick(250);
+    await flush();
+    expect(interrupt).toHaveBeenCalledTimes(1);
+    expect(service.speaking()).toBeFalse();
+    await later();
+    expect(spoken).toEqual(['Listo.']);
+    dialogs = [];
+    await later();
+    expect(spoken).toEqual(['Listo.', 'Listo.']);
+    expect(claims().length).toBe(0);
+  });
+
   it('si el navegador pide un toque, lo ofrece y suena al tocar', async () => {
     needsTouch = true;
     service.attach();

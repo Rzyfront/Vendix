@@ -1711,5 +1711,24 @@ describe('VexFloatingAvatarComponent', () => {
         window.innerHeight,
       );
     });
+
+    it('a tablet lying down keeps the size chosen for phone and tablet', async () => {
+      spyOnProperty(window, 'innerWidth', 'get').and.returnValue(1180);
+      const real = window.matchMedia.bind(window);
+      const touch = spyOn(window, 'matchMedia').and.callFake((query) =>
+        real(query === '(pointer: coarse)' ? 'all' : query),
+      );
+      preferences.set({ ...DEFAULT_VEX_PREFERENCES, size_mobile: 'xlarge' });
+      await create();
+      const onTablet = byId('vex-floating-avatar').offsetWidth;
+      touch.and.callFake((query) =>
+        real(query === '(pointer: coarse)' ? 'not all' : query),
+      );
+      window.dispatchEvent(new Event('resize'));
+      render();
+      expect(onTablet).toBeGreaterThan(
+        byId('vex-floating-avatar').offsetWidth * 1.7,
+      );
+    });
   });
 });

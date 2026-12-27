@@ -218,10 +218,11 @@ export class VexFabPositionService {
   private syncSize(): void {
     const width = window.innerWidth;
     const { size_desktop, size_mobile } = this.preferences();
-    const factor =
-      VEX_AVATAR_SCALES[
-        width >= VEX_FAB_DESKTOP_MIN_WIDTH_PX ? size_desktop : size_mobile
-      ];
+    // A tablet lying down is as wide as a computer, but it is used by touch.
+    const desktop =
+      width >= VEX_FAB_DESKTOP_MIN_WIDTH_PX &&
+      !window.matchMedia?.('(pointer: coarse)').matches;
+    const factor = VEX_AVATAR_SCALES[desktop ? size_desktop : size_mobile];
     this.factor.set(factor);
     this.size.set(vexFabSizeFor(width, factor));
     this.figure.set(vexFabFigureFor(width, factor));

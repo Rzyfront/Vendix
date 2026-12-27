@@ -2221,6 +2221,7 @@ describe('AIAgentService.runAgentStream', () => {
       expect(chat.mock.calls[1][1]?.tools).toBeUndefined();
       expect(result.content).toBe('Encontré 3 cosas.');
       expect(result.exhausted).not.toBe(true);
+      expect(result.cut_short).toBe(true);
       expect(result.execution?.next_action).toBeTruthy();
     });
     // Prod (Vexi): the model answers `stop` with an empty body right after its

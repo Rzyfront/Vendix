@@ -32,6 +32,8 @@ const OPEN = ['pending', 'in_progress', 'running', 'waiting_user'];
 export function closingOf(
   result: {
     success?: boolean;
+    exhausted?: boolean;
+    cut_short?: boolean;
     aborted?: boolean;
     awaiting_input?: boolean;
     plan_continue?: boolean;
@@ -48,6 +50,8 @@ export function closingOf(
     return 'answer';
   const unfinished =
     result.success === false ||
+    result.exhausted === true ||
+    result.cut_short === true ||
     result.plan_continue === true ||
     result.pending_continuation === true ||
     UNFINISHED_OUTCOMES.includes(result.execution?.outcome ?? '') ||
@@ -85,6 +89,9 @@ export function progressOf(steps: unknown): TurnProgress | undefined {
 
 const MAX_SPOKEN_CHARS = 260;
 const MAX_SPOKEN_SENTENCES = 2;
+/** Fin de frase; el punto de «Sr.», «Cra.», «S.A.S.» o «p. m.» no lo es. */
+const SENTENCE_END =
+  /(?<=[.!?…])(?<!(?<![\p{L}\p{N}])(?:\p{L}|sra?|srta|sres|dra?|ing|lic|cra|cr|kra|cll?|calle|dg|tv|av|avda|apto|n[or]o?|núm|tel|cel|uds?|ref|art|pág|aprox|máx|mín|cant|ltda|cía)\.)\s+/iu;
 
 /** Una o dos frases del resultado, sin tablas, código, títulos ni formato. */
 export function shortSpokenSummary(content: string): string {
@@ -96,7 +103,7 @@ export function shortSpokenSummary(content: string): string {
     .filter((line) => /[\p{L}\p{N}]/u.test(line))
     .map((line) => (/[.!?…:;,]$/.test(line) ? line : `${line}.`))
     .join(' ');
-  const sentences = prose.split(/(?<=[.!?…])\s+/).filter(Boolean);
+  const sentences = prose.split(SENTENCE_END).filter(Boolean);
   let summary = '';
   for (const sentence of sentences.slice(0, MAX_SPOKEN_SENTENCES)) {
     const next = summary ? `${summary} ${sentence}` : sentence;
