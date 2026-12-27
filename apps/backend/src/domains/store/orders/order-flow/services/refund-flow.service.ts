@@ -4226,7 +4226,7 @@ export class RefundFlowService {
           ...(replacedExits.length > 0
             ? { replaced_exits: replacedExits, replaced_sale_cost: replacedSaleCost }
             : {}),
-        } as Prisma.InputJsonValue,
+        } as unknown as Prisma.InputJsonValue,
       },
     });
 

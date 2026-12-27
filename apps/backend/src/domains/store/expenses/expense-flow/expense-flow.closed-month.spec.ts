@@ -26,7 +26,9 @@ describe('ExpenseFlowService · fecha del asiento y mes cerrado', () => {
       }),
     } as any;
     const emitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
-    const service = new ExpenseFlowService(prisma, emitter as any, {} as any);
+    const service = new ExpenseFlowService(prisma, emitter as any, {
+      isCashRegisterEnabled: jest.fn().mockResolvedValue(false),
+    } as any);
     const as = <T>(work: () => Promise<T>) =>
       RequestContextService.run({ organization_id: 1, store_id: 3, user_id: 9 } as any, work);
     return { service, emitter, as };
