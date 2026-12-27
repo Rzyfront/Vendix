@@ -243,6 +243,24 @@ export class PaymentAssistantSettingsService {
     if (data.authorized_forwarder_email) {
       data.authorized_forwarder_email = String(data.authorized_forwarder_email).trim().toLowerCase();
     }
+    const previousForwarder = before.authorized_forwarder_email?.toLowerCase();
+    if (
+      previousForwarder &&
+      data.authorized_forwarder_email !== undefined &&
+      (data.authorized_forwarder_email || null) !== previousForwarder
+    ) {
+      // Lo que llegó por el correo anterior no prueba el nuevo (QUI-1447): se
+      // vence su código de Gmail y el reenvío queda por confirmar.
+      data.gmail_code_encrypted = null;
+      data.gmail_code_received_at = null;
+      data.gmail_code_expires_at = null;
+      const guide = current?.connection_guide;
+      data.connection_guide = {
+        ...(guide && typeof guide === 'object' && !Array.isArray(guide) ? guide : {}),
+        forwarding_for: null,
+        changed_at: new Date().toISOString(),
+      };
+    }
 
     let mailboxGenerated = false;
     // Encender el correo exige recepción, aunque ya exista una dirección guardada.

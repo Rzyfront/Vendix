@@ -38,6 +38,7 @@ const guide = (over: Partial<BankGuideProgress> = {}): BankGuideProgress => ({
   changed_at: null,
   accepted_at: null,
   bank_accepted_at: null,
+  bank_accepted_id: null,
   refused: null,
   ...over,
 });
@@ -90,6 +91,16 @@ describe('Conectar mi banco · estado de la conexión (QUI-1447)', () => {
     const fixed = guide({ changed_at: '2026-12-27T14:10:00Z', forwarding_confirmed: true });
     expect(connectionOverview(settings(), fixed, null, NOW).label).toBe('Esperando el primer aviso');
     expect(currentProblem(fixed, refused('manual_forward'))).toBeNull();
+  });
+
+  it('a refused notice from before a newer accepted one no longer counts', () => {
+    const latest: AssistantTestResult = {
+      state: 'notice', notice_id: 1, bank: 'bancolombia', bank_name: 'Bancolombia', readable: true, trusted: false,
+      untrusted_reason: 'unsigned', received_at: '2026-12-27T13:00:00Z',
+    };
+    const g = guide({ accepted_at: '2026-12-27T14:00:00Z' });
+    expect(connectionOverview(settings(), g, latest, NOW).label).toBe('Conectado');
+    expect(currentProblem(g, latest)).toBeNull();
   });
 
   it('a bank whose signature cannot be checked yet is not a refusal', () => {

@@ -277,6 +277,29 @@ describe('PaymentAssistantSettingsService', () => {
       expect(update).not.toHaveProperty('mailbox_local_part');
     });
 
+    it('al cambiar el correo autorizado vence el código de Gmail y pide confirmar el reenvío (QUI-1447)', async () => {
+      const guide = { bank: 'bancolombia', forwarding_for: 'x|viejo@gmail.com' };
+      settingsDb.findFirst.mockResolvedValue(row({ authorized_forwarder_email: 'viejo@gmail.com', connection_guide: guide }));
+      await run(() => service.update({ authorized_forwarder_email: 'nuevo@gmail.com' }));
+      expect(settingsDb.upsert.mock.calls[0][0].update).toMatchObject({
+        gmail_code_encrypted: null,
+        gmail_code_received_at: null,
+        gmail_code_expires_at: null,
+        connection_guide: { bank: 'bancolombia', forwarding_for: null, changed_at: expect.any(String) },
+      });
+    });
+
+    it.each([
+      ['el mismo correo', 'viejo@gmail.com', ' Viejo@Gmail.com '],
+      ['el primer correo', null, 'nuevo@gmail.com'],
+    ])('guardar %s no toca el código ni la guía', async (_caso, saved, sent) => {
+      settingsDb.findFirst.mockResolvedValue(row({ authorized_forwarder_email: saved }));
+      await run(() => service.update({ authorized_forwarder_email: sent }));
+      const { update } = settingsDb.upsert.mock.calls[0][0];
+      expect(update).not.toHaveProperty('gmail_code_encrypted');
+      expect(update).not.toHaveProperty('connection_guide');
+    });
+
     it('sin cuentas en el cuerpo no toca las cuentas de destino', async () => {
       settingsDb.findFirst.mockResolvedValue(row());
       await run(() => service.update({ enabled: false }));

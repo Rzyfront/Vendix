@@ -41,20 +41,45 @@ export interface BankGuideProgress {
   /** Último aviso aceptado de cualquier banco, y del banco elegido en la guía. */
   accepted_at: string | null;
   bank_accepted_at: string | null;
+  /** Ese último aviso del banco elegido, para mostrarlo en la prueba. */
+  bank_accepted_id: number | null;
   /** El último aviso del banco no se aceptó, y por qué. */
   refused: { reason: string; received_at: string } | null;
 }
 
-type NoticeFacts = Pick<BankGuideProgress, 'accepted_at' | 'bank_accepted_at' | 'refused'>;
+type NoticeFacts = Pick<BankGuideProgress, 'accepted_at' | 'bank_accepted_at' | 'bank_accepted_id' | 'refused'>;
 
 interface NoticeRow {
+  id: number;
   bank: string | null;
+  status: string;
   status_reason: string | null;
+  forwarder_authorized: boolean;
   received_at: Date;
 }
 
 /** Bancos cuya firma aún no se puede comprobar: sus avisos llegan bien y los revisa una persona. */
 const SIGNER_PENDING_BANKS = SUPPORTED_BANKS.filter(signerPending).map((bank) => bank.key);
+
+/** Llegó bien y una persona lo descartó (la transferencia de prueba no es una venta): la conexión funciona. */
+const DISCARDED_BY_HAND = {
+  status: 'discarded',
+  status_reason: 'manual',
+  forwarder_authorized: true,
+  OR: [{ signature_verified: true }, { bank: { in: SIGNER_PENDING_BANKS } }],
+};
+/** Avisos que dicen cómo está la conexión. Los correos descartados al recibirlos no cuentan. */
+const COUNTED = [{ status: { not: 'discarded' } }, DISCARDED_BY_HAND];
+const ACCEPTED = [
+  { status: { not: 'discarded' }, status_reason: null },
+  {
+    status: { not: 'discarded' },
+    status_reason: 'unsigned',
+    forwarder_authorized: true,
+    bank: { in: SIGNER_PENDING_BANKS },
+  },
+  DISCARDED_BY_HAND,
+];
 
 interface GuideRow {
   connection_guide: unknown;
@@ -102,40 +127,40 @@ export class PaymentBankGuideService {
       : null;
   }
 
-  private accepted(notice: NoticeRow): boolean {
-    return !notice.status_reason || (notice.status_reason === 'unsigned' && signerPending(supportedBank(notice.bank)));
+  /** `null` si se aceptó. Sin firma comprobable (Nequi), el correo que lo reenvió sí tiene que ser el autorizado. */
+  private refusal(notice: NoticeRow): string | null {
+    if (notice.status === 'discarded') return null;
+    if (notice.status_reason === 'unsigned' && signerPending(supportedBank(notice.bank))) {
+      return notice.forwarder_authorized ? null : 'forwarder_not_authorized';
+    }
+    return notice.status_reason;
   }
 
-  /** Lo que dicen los avisos recibidos desde la última corrección. Los descartados no cuentan. */
+  /** Lo que dicen los avisos recibidos desde la última corrección. */
   private async noticeFacts(storeId: number, guide: StoredGuide): Promise<NoticeFacts> {
-    const latest = (where: Record<string, unknown> = {}): Promise<NoticeRow | null> =>
+    const latest = (where: Record<string, unknown>): Promise<NoticeRow | null> =>
       this.prisma.bank_payment_notices.findFirst({
         where: {
           store_id: storeId,
-          status: { not: 'discarded' },
           ...(guide.changed_at ? { received_at: { gt: new Date(guide.changed_at) } } : {}),
           ...where,
         },
         orderBy: [{ received_at: 'desc' }, { id: 'desc' }],
-        select: { bank: true, status_reason: true, received_at: true },
+        select: { id: true, bank: true, status: true, status_reason: true, forwarder_authorized: true, received_at: true },
       });
-    const acceptedOnly = {
-      OR: [{ status_reason: null }, { status_reason: 'unsigned', bank: { in: SIGNER_PENDING_BANKS } }],
-    };
-    const last = await latest();
-    const refused = last && !this.accepted(last) ? last : null;
-    const accepted = refused ? await latest(acceptedOnly) : last;
+    const last = await latest({ OR: COUNTED });
+    const reason = last && this.refusal(last);
+    const accepted = reason ? await latest({ OR: ACCEPTED }) : last;
     const ofBank =
       !accepted || !guide.bank || accepted.bank === guide.bank
         ? accepted
-        : await latest({ ...acceptedOnly, bank: guide.bank });
+        : await latest({ OR: ACCEPTED, bank: guide.bank });
     const iso = (notice: NoticeRow | null) => (notice ? new Date(notice.received_at).toISOString() : null);
     return {
       accepted_at: iso(accepted),
       bank_accepted_at: iso(ofBank),
-      refused: refused
-        ? { reason: refused.status_reason as string, received_at: new Date(refused.received_at).toISOString() }
-        : null,
+      bank_accepted_id: ofBank?.id ?? null,
+      refused: last && reason ? { reason, received_at: new Date(last.received_at).toISOString() } : null,
     };
   }
 

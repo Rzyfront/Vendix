@@ -298,6 +298,12 @@
                       [control]="emailCtrl"
                       (inputBlur)="onEmailInput()"
                     />
+                    @if (replacedEmail(); as current) {
+                      <app-alert-banner class="mt-3" variant="warning" icon="alert-triangle" data-testid="replaced-email">
+                        Vendix recibe los avisos de un solo correo. Si lo cambias, dejan de llegar los que hoy salen de
+                        <strong class="break-all">{{ current }}</strong>. Si usas varios bancos, haz que todos te escriban al mismo correo.
+                      </app-alert-banner>
+                    }
                   } @else {
                     <p class="mt-3 text-sm font-semibold">{{ s.authorized_forwarder_email ?? 'Sin escribir' }}</p>
                   }
@@ -344,7 +350,7 @@
                   } @else if (testNotice(); as notice) {
                     <div class="rounded-xl border border-border bg-background p-4 text-center" aria-live="polite" data-testid="test-notice">
                       <app-icon name="check-circle" [size]="32" class="mx-auto text-success" />
-                      <p class="mt-2 text-sm font-semibold text-text-primary">Llegó el aviso</p>
+                      <p class="mt-2 text-sm font-semibold text-text-primary">{{ overview()?.state === 'quiet' ? 'Último aviso que llegó' : 'Llegó el aviso' }}</p>
                       <p class="font-mono text-2xl font-black text-text-primary">{{ money(notice.amount) }}</p>
                       <p class="text-sm text-text-secondary">
                         {{ notice.payer_name ? 'De ' + notice.payer_name : 'El aviso no dice quién pagó' }}

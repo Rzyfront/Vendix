@@ -43,7 +43,7 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     let current = settings(opts.settings);
     let guide: BankGuideProgress = {
       bank: 'bancolombia', step: null, mail_provider: 'gmail', alerts_ready: true, forwarding_confirmed: false, requested_banks: [],
-      changed_at: null, accepted_at: null, bank_accepted_at: null, refused: null, ...opts.guide,
+      changed_at: null, accepted_at: null, bank_accepted_at: null, bank_accepted_id: null, refused: null, ...opts.guide,
     };
     api = jasmine.createSpyObj<PaymentAssistantService>('PaymentAssistantService', [
       'settings', 'update', 'bankGuide', 'updateBankGuide', 'bankGuideImages', 'gmailCode', 'testResult',
@@ -219,6 +219,100 @@ describe('BankGuidePageComponent (QUI-1447)', () => {
     await settle();
     expect(page.testNotice()).toBeNull();
     expect(page.listening()).toBeTrue();
+  });
+
+  const waiting = { state: 'waiting' as const, since: '2026-12-27T13:59:00.000Z' };
+  const accepted = { ...refusedNotice, trusted: true, untrusted_reason: null };
+  const notice = { id: 9, status: 'unassigned' as const, received_at: NOTICE_AT, amount: 1000, payer_name: 'PERSONA DE EJEMPLO' };
+
+  /** The wait is over its time limit when the next check runs (the phone slept, or 10 minutes went by). */
+  async function timeRunsOut(page: BankGuidePageComponent): Promise<void> {
+    const session = page['session'];
+    if (!session) throw new Error('not listening');
+    session.startedAt = 0;
+    await page['check'](session);
+    await settle();
+  }
+
+  it('looks once more before saying nothing arrived', async () => {
+    const page = await open({ step: 6 });
+    api.testResult.and.returnValue(of(accepted));
+    center.notice.and.returnValue(of(notice));
+    await timeRunsOut(page);
+    expect(text()).toContain('$ 1000');
+    expect(text()).not.toContain('No llegó ningún aviso');
+  });
+
+  it('a failed last look does not say nothing arrived', async () => {
+    const page = await open({ step: 6 });
+    api.testResult.and.returnValue(throwError(() => new Error('offline')));
+    await timeRunsOut(page);
+    expect(page.listening()).toBeTrue();
+  });
+
+  it('waiting again continues the same wait: a notice that came meanwhile is shown', async () => {
+    const page = await open({ step: 6 });
+    await timeRunsOut(page);
+    expect(text()).toContain('No llegó ningún aviso en 10 minutos');
+    api.testResult.calls.reset();
+    api.testResult.and.returnValue(of(accepted));
+    center.notice.and.returnValue(of(notice));
+    page.listenAgain();
+    await settle();
+    expect(api.testResult.calls.first().args).toEqual([waiting.since]);
+    expect(text()).toContain('$ 1000');
+    // Another test starts from now on.
+    api.testResult.calls.reset();
+    api.testResult.and.returnValue(of(waiting));
+    page.listenAgain();
+    await settle();
+    expect(api.testResult.calls.first().args).toEqual([undefined]);
+    expect(page.testNotice()).toBeNull();
+  });
+
+  it('coming back to the test shows the notice already accepted, and allows another test', async () => {
+    const page = await open({ step: 5, guide: { accepted_at: NOTICE_AT, bank_accepted_at: NOTICE_AT, bank_accepted_id: 9 } });
+    center.notice.and.returnValue(of(notice));
+    page.goTo(GUIDE_STEP.test);
+    await settle();
+    await settle();
+    expect(center.notice).toHaveBeenCalledOnceWith(9);
+    expect(text()).toContain('$ 1000');
+    expect(text()).toContain('Probar otra vez');
+    expect(page.listening()).toBeFalse();
+  });
+
+  it('another mail that arrives right after does not hide the accepted notice', async () => {
+    const page = await open({ step: 6 });
+    center.notice.and.returnValue(of(notice));
+    api.bankGuide.and.returnValue(of({ ...page.guide(), accepted_at: NOTICE_AT, bank_accepted_at: NOTICE_AT, bank_accepted_id: 9 }));
+    api.testResult.and.returnValue(
+      of({ state: 'discarded', reason: 'not_payment_notice', received_at: '2026-12-27T14:00:02.000Z', since: waiting.since }),
+    );
+    const session = page['session'];
+    if (session) await page['check'](session);
+    await settle();
+    expect(text()).toContain('$ 1000');
+    expect(page.listening()).toBeFalse();
+  });
+
+  it('reloading stays in the current step', async () => {
+    const page = await open({ step: 1 });
+    page.goTo(GUIDE_STEP.alerts);
+    await settle();
+    expect(router.url).toContain('paso=3');
+  });
+
+  it('warns before replacing the mail that works today', async () => {
+    const page = await open({ step: 4, guide: { accepted_at: NOTICE_AT } });
+    const warning = () => fixture?.nativeElement.querySelector('[data-testid="replaced-email"]');
+    expect(warning()).toBeNull();
+    page.emailCtrl.setValue('nequi@gmail.com');
+    await settle();
+    expect(warning()?.textContent).toContain('pagos@gmail.com');
+    page.emailCtrl.setValue('Pagos@gmail.com');
+    await settle();
+    expect(warning()).toBeNull();
   });
 
   it('the steps are sent by WhatsApp only when they carry the address', async () => {

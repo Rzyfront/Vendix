@@ -1,6 +1,6 @@
 import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, DestroyRef, computed, effect, inject, signal, untracked } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Subscription, firstValueFrom, timer } from 'rxjs';
@@ -58,6 +58,7 @@ const EMPTY_GUIDE: BankGuideProgress = {
   changed_at: null,
   accepted_at: null,
   bank_accepted_at: null,
+  bank_accepted_id: null,
   refused: null,
 };
 /** The Gmail step is long: it listens for the code longer than a test. */
@@ -66,7 +67,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** One listening session of the mailbox (Gmail code or test). */
 interface Listening {
+  /** Where the wait began, and the next mail to look at (server clock). */
+  from: string | undefined;
   since: string | undefined;
+  /** First show the accepted notice of this bank that already arrived. */
+  showAccepted: boolean;
   startedAt: number;
   maxMs: number;
   busy: boolean;
@@ -211,10 +216,21 @@ export class BankGuidePageComponent {
     nonNullable: true,
     validators: [Validators.required, Validators.email, Validators.maxLength(254)],
   });
+  private readonly typedEmail = toSignal(this.emailCtrl.valueChanges, { initialValue: '' });
+  /** The mail that works today, when another one is being written: only one is authorized. */
+  readonly replacedEmail = computed(() => {
+    const s = this.settings();
+    const current = s?.authorized_forwarder_email;
+    const typed = this.typedEmail().trim().toLowerCase();
+    if (!s || !current || !this.mailOn() || !typed || typed === current.toLowerCase()) return null;
+    return currentNotice(s, this.guide().accepted_at) ? current : null;
+  });
   readonly otherBankCtrl = new FormControl('', { nonNullable: true, validators: [Validators.maxLength(60)] });
 
   private poll: Subscription | null = null;
   private session: Listening | null = null;
+  /** A wait that ran out of time: «Esperar de nuevo» continues it, so what arrived meanwhile is not lost. */
+  private timedOut: Pick<Listening, 'from' | 'since'> | null = null;
   private pendingSave: Promise<unknown> = Promise.resolve();
 
   constructor() {
@@ -226,12 +242,13 @@ export class BankGuidePageComponent {
       const gmail = this.provider() === 'gmail';
       untracked(() => {
         this.stopListening();
+        this.timedOut = null;
         if (!ready) return;
         if (step === GUIDE_STEP.forwarding && gmail) {
           void this.refreshCode();
           this.listen(GMAIL_LISTEN_MS);
         } else if (step === GUIDE_STEP.test && !this.testNotice()) {
-          this.listen(ASSISTANT_TEST_MAX_MS);
+          this.listen(ASSISTANT_TEST_MAX_MS, { showAccepted: true });
         }
       });
     });
@@ -273,6 +290,12 @@ export class BankGuidePageComponent {
     if (step < 1 || step > GUIDE_STEPS.length) return;
     this.step.set(step);
     window.scrollTo?.({ top: 0 });
+    // Reloading the page stays in this step.
+    void this.router.navigate([], {
+      queryParams: { [BANK_GUIDE_STEP_PARAM]: step },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
     if (this.canEdit()) void this.saveGuide({ step });
   }
 
@@ -403,7 +426,10 @@ export class BankGuidePageComponent {
     });
     if (!saved) return;
     // What arrived through the previous mail says nothing about the new one.
-    if (changed) this.forgetTest();
+    if (changed) {
+      this.forgetTest();
+      this.gmailCode.set(null);
+    }
     await this.advance(
       { mail_provider: this.provider(), ...(changed ? { forwarding_confirmed: false } : {}) },
       GUIDE_STEP.forwarding,
@@ -459,17 +485,21 @@ export class BankGuidePageComponent {
 
   // ---------- listening to the mailbox (steps 5 and 6) ----------
 
-  /** «Buscar de nuevo» after the time ran out, or another test. */
+  /** «Buscar de nuevo» after the time ran out (it continues that wait), or another test from now on. */
   listenAgain(): void {
     if (!this.canEdit()) return;
+    const continued = this.testNotice() ? {} : (this.timedOut ?? {});
     this.testNotice.set(null);
     if (this.step() === GUIDE_STEP.forwarding) void this.refreshCode();
-    this.listen(this.step() === GUIDE_STEP.forwarding ? GMAIL_LISTEN_MS : ASSISTANT_TEST_MAX_MS);
+    this.listen(this.step() === GUIDE_STEP.forwarding ? GMAIL_LISTEN_MS : ASSISTANT_TEST_MAX_MS, continued);
   }
 
-  private listen(maxMs: number): void {
+  private listen(maxMs: number, options: Partial<Pick<Listening, 'from' | 'since' | 'showAccepted'>> = {}): void {
     this.stopListening();
-    const session: Listening = { since: undefined, startedAt: Date.now(), maxMs, busy: false };
+    this.timedOut = null;
+    const session: Listening = {
+      from: undefined, since: undefined, showAccepted: false, ...options, startedAt: Date.now(), maxMs, busy: false,
+    };
     this.session = session;
     this.listening.set(true);
     this.poll = timer(0, ASSISTANT_TEST_POLL_MS)
@@ -486,33 +516,55 @@ export class BankGuidePageComponent {
 
   private async check(session: Listening): Promise<void> {
     if (session.busy || session !== this.session) return;
-    if (Date.now() - session.startedAt >= session.maxMs) {
-      this.stopListening();
-      return;
-    }
+    // The phone may have slept past the limit: it always looks once more before saying nothing arrived.
+    const last = Date.now() - session.startedAt >= session.maxMs;
     session.busy = true;
     try {
+      if (session.showAccepted) {
+        await this.pendingSave;
+        if (session !== this.session) return;
+        session.showAccepted = false;
+        const { bank_accepted_id, bank_accepted_at } = this.guide();
+        if (bank_accepted_id && this.receivedAt() && !this.refused()) {
+          await this.showNotice(session, bank_accepted_id, bank_accepted_at);
+          return;
+        }
+      }
       const result = await firstValueFrom(this.api.testResult(session.since));
       if (session !== this.session) return;
       session.since ??= result.since;
-      if (result.state === 'waiting' || result.state === 'disabled') return;
-      // Keep listening from the next mail on: a refused one does not end the test.
-      session.since = new Date(new Date(result.received_at).getTime() + 1).toISOString();
-      // Only the newest mail is returned: a notice may hide the code that came just before it.
-      if (result.state === 'gmail_code' || this.step() === GUIDE_STEP.forwarding) await this.refreshCode();
-      if (result.state === 'gmail_code') return;
-      this.latest.set(result);
-      if (result.state !== 'notice') return;
-      if (this.passesTest(result)) {
-        await this.onNotice(result.notice_id);
-        return;
+      session.from ??= result.since;
+      await this.onMail(session, result);
+      if (last && session === this.session) {
+        this.stopListening();
+        this.timedOut = { from: session.from, since: session.since };
       }
-      if (!acceptedNotice(result)) this.testNotice.set(null);
-      await this.refreshGuide();
     } catch {
       // A network blip does not end the wait; the next check tries again.
     } finally {
       session.busy = false;
+    }
+  }
+
+  private async onMail(session: Listening, result: AssistantTestResult): Promise<void> {
+    if (result.state === 'waiting' || result.state === 'disabled') return;
+    // Keep listening from the next mail on: a refused one does not end the test.
+    session.since = new Date(new Date(result.received_at).getTime() + 1).toISOString();
+    if (result.state === 'gmail_code' || this.step() === GUIDE_STEP.forwarding) await this.refreshCode();
+    if (session !== this.session) return;
+    if (result.state !== 'gmail_code') this.latest.set(result);
+    if (result.state === 'notice' && !acceptedNotice(result)) this.testNotice.set(null);
+    await this.refreshGuide();
+    if (session !== this.session) return;
+    if (result.state === 'notice' && this.passesTest(result)) {
+      await this.showNotice(session, result.notice_id, result.received_at);
+      return;
+    }
+    // Only the newest mail is returned: another one may hide the notice that came just before it.
+    const { bank_accepted_id, bank_accepted_at, refused } = this.guide();
+    if (!bank_accepted_id || !bank_accepted_at || !session.from || refused) return;
+    if (new Date(bank_accepted_at).getTime() >= new Date(session.from).getTime()) {
+      await this.showNotice(session, bank_accepted_id, bank_accepted_at);
     }
   }
 
@@ -522,13 +574,13 @@ export class BankGuidePageComponent {
     return acceptedNotice(result) && (!bank || !result.bank || result.bank === bank);
   }
 
-  private async onNotice(id: number): Promise<void> {
-    if (this.step() === GUIDE_STEP.test) this.stopListening();
-    const [notice] = await Promise.all([
-      firstValueFrom(this.center.notice(id)).catch((): BankNotice => ({ id, status: 'unassigned', received_at: null })),
-      this.refreshGuide(),
-    ]);
+  private async showNotice(session: Listening, id: number, receivedAt: string | null): Promise<void> {
+    const notice = await firstValueFrom(this.center.notice(id)).catch(
+      (): BankNotice => ({ id, status: 'unassigned', received_at: receivedAt }),
+    );
+    if (session !== this.session) return;
     this.testNotice.set(notice);
+    if (this.step() === GUIDE_STEP.test) this.stopListening();
   }
 
   // ---------- helpers ----------

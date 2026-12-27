@@ -20,6 +20,8 @@ export interface BankGuideProgress {
   /** Latest accepted notice, of any bank and of the chosen one. */
   accepted_at: string | null;
   bank_accepted_at: string | null;
+  /** That notice of the chosen bank, to show it in the test. */
+  bank_accepted_id: number | null;
   /** The latest notice of the bank was not accepted. */
   refused: { reason: string; received_at: string } | null;
 }
@@ -101,8 +103,13 @@ export function currentProblem(guide: BankGuideProgress | null, latest: Assistan
   return noticeProblem(latest);
 }
 
+/** From before a correction, or before a newer accepted notice. */
 function isOld(guide: BankGuideProgress | null, receivedAt: string): boolean {
-  return !!guide?.changed_at && new Date(receivedAt).getTime() <= new Date(guide.changed_at).getTime();
+  const at = new Date(receivedAt).getTime();
+  return (
+    (!!guide?.changed_at && at <= new Date(guide.changed_at).getTime()) ||
+    (!!guide?.accepted_at && at < new Date(guide.accepted_at).getTime())
+  );
 }
 
 const plain = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();

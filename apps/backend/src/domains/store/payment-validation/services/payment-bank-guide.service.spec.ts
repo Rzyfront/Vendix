@@ -1,18 +1,31 @@
 import { mockRequestContext } from 'src/testing/prisma-mock';
+import { signerPending, supportedBank } from '../payment-validation.types';
 import { BANK_GUIDE_IMAGES_PREFIX, PaymentBankGuideService } from './payment-bank-guide.service';
 
 describe('PaymentBankGuideService (QUI-1447)', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  type Notice = { bank: string; status_reason: string | null; received_at: Date; status?: string };
+  type Notice = {
+    bank: string;
+    status_reason: string | null;
+    received_at: Date;
+    id?: number;
+    status?: string;
+    signature_verified?: boolean;
+    forwarder_authorized?: boolean;
+  };
 
-  /** Applies the filters the service uses, over the notices of the store (newest first). */
-  const matches = (notice: Notice, where: any): boolean =>
-    (notice.status ?? 'untrusted') !== where.status.not &&
-    (!where.received_at || notice.received_at > where.received_at.gt) &&
-    (!where.bank || notice.bank === where.bank) &&
-    (!where.OR ||
-      where.OR.some((o: any) => notice.status_reason === o.status_reason && (!o.bank || o.bank.in.includes(notice.bank))));
+  /** Applies the Prisma filters the service uses, over the notices of the store (newest first). */
+  const matches = (notice: any, where: any): boolean =>
+    Object.entries(where).every(([key, want]: [string, any]) => {
+      if (key === 'store_id') return true;
+      if (key === 'OR') return want.some((option: any) => matches(notice, option));
+      if (want === null || typeof want !== 'object') return notice[key] === want;
+      if ('not' in want) return notice[key] !== want.not;
+      if ('in' in want) return want.in.includes(notice[key]);
+      if ('gt' in want) return notice[key] > want.gt;
+      throw new Error(`unknown filter ${key}`);
+    });
 
   function build(initial: Record<string, unknown> | null = null, notices: Notice[] = []) {
     mockRequestContext({ store_id: 7, organization_id: 1 });
@@ -25,7 +38,10 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
       bank_payment_notices: {
         findFirst: jest.fn(async ({ where }: any) => {
           expect(where.store_id).toBe(7);
-          return notices.find((notice) => matches(notice, where)) ?? null;
+          const rows = notices.map((notice) => ({
+            id: 1, status: 'untrusted', signature_verified: false, forwarder_authorized: false, ...notice,
+          }));
+          return rows.find((notice) => matches(notice, where)) ?? null;
         }),
       },
       $transaction: jest.fn(async (fn: any) => fn({ payment_assistant_settings: { upsert } })),
@@ -40,7 +56,7 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
     const { service, upsert } = build();
     expect(await service.get()).toEqual({
       bank: null, step: null, mail_provider: null, alerts_ready: false, forwarding_confirmed: false, requested_banks: [],
-      changed_at: null, accepted_at: null, bank_accepted_at: null, refused: null,
+      changed_at: null, accepted_at: null, bank_accepted_at: null, bank_accepted_id: null, refused: null,
     });
     await service.update({ bank: 'bancolombia', step: 2 });
     expect(upsert).toHaveBeenCalledWith({
@@ -102,6 +118,30 @@ describe('PaymentBankGuideService (QUI-1447)', () => {
     const { service } = build(connected(), [{ bank: 'bancolombia', status_reason: null, received_at: at(5) }]);
     expect(await service.update({ bank: 'nequi' })).toMatchObject({ accepted_at: expect.any(String), bank_accepted_at: null });
     expect((await service.update({ bank: 'bancolombia' })).bank_accepted_at).not.toBeNull();
+  });
+
+  it('the test notice discarded by a person still proves the connection; one that never was accepted does not', async () => {
+    const byHand: Notice = { id: 5, bank: 'bancolombia', status: 'discarded', status_reason: 'manual', received_at: at(5) };
+    const good = build(connected(), [{ ...byHand, signature_verified: true, forwarder_authorized: true }]);
+    expect(await good.service.update({ bank: 'bancolombia' })).toMatchObject({
+      accepted_at: byHand.received_at.toISOString(), bank_accepted_at: byHand.received_at.toISOString(), bank_accepted_id: 5, refused: null,
+    });
+    for (const proof of [{ signature_verified: true }, { forwarder_authorized: true }]) {
+      const { service } = build(connected(), [{ ...byHand, ...proof }]);
+      expect(await service.get()).toMatchObject({ accepted_at: null, bank_accepted_id: null, refused: null });
+    }
+  });
+
+  // Nequi today: its signature cannot be checked, the mail that forwarded it can.
+  const itPendingSigner = signerPending(supportedBank('nequi')) ? it : it.skip;
+  itPendingSigner('a bank without a checkable signature still needs the authorized mail', async () => {
+    const notice: Notice = { id: 6, bank: 'nequi', status_reason: 'unsigned', received_at: at(5) };
+    expect(await build(connected(), [notice]).service.get()).toMatchObject({
+      accepted_at: null, refused: { reason: 'forwarder_not_authorized' },
+    });
+    expect(await build(connected(), [{ ...notice, forwarder_authorized: true }]).service.get()).toMatchObject({
+      accepted_at: expect.any(String), bank_accepted_id: 6, refused: null,
+    });
   });
 
   it('ignores an empty list of requested banks sent as null', async () => {
