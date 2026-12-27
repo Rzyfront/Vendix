@@ -332,26 +332,22 @@
   </app-modal>
 
   <!--
-    QUI-651 — gate de turno. El tablero se LEE sin turno abierto; gestionar un
-    ticket consume inventario y genera COGS, y eso necesita un responsable. Misma
-    convencion que caja: la sesion se exige AL ACTUAR, no al entrar.
-
-    Nada se muto al llegar aca: la accion quedo pendiente y se reintenta sola tras
-    abrir el turno, para que el operador no tenga que volver a buscar el ticket.
+    QUI-1457 — la cocina revisa el ticket antes de «Iniciar» o «Listo». Va dentro
+    del tablero para verse también en pantalla completa, y después del detalle,
+    desde donde también se abre.
   -->
-  <!--
-    QUI-655 — confirmacion de ticket antes de cocinar. Muestra cada platillo con su
-    receta y lo que ya venia quitado, TACHADO.
-  -->
-  <app-kitchen-confirm-modal
-    [isOpen]="cookConfirmOpen()"
-    [preview]="cookPreview()"
-    [isLoading]="cookPreviewLoading()"
-    [initialExclusions]="cookSeed()"
-    mode="cook"
-    (confirmed)="onCookConfirmed($event)"
-    (cancelled)="onCookCancelled()"
-  />
+  @if (statusConfirm(); as confirm) {
+    @if (confirmTicket(); as ticket) {
+      <app-kds-status-confirm-modal
+        [ticket]="ticket"
+        [action]="confirm.action"
+        [saving]="confirmSaving()"
+        [problem]="confirmProblem()"
+        (confirmed)="confirmStatusChange($event)"
+        (dismissed)="closeStatusConfirm()"
+      />
+    }
+  }
 
   <!--
     QUI-651 — resumen del turno ACTUAL, en modal. Sacar al cocinero del tablero para
@@ -454,6 +450,14 @@
     "Iniciar turno" de la barra de estado y en ningún otro sitio. Este modal
     existe para que tocar un ticket sin turno no falle en silencio, y para
     decir dónde está el botón que falta pulsar.
+  -->
+  <!--
+    QUI-651 — gate de turno. El tablero se LEE sin turno abierto; gestionar un
+    ticket consume inventario y genera COGS, y eso necesita un responsable. Misma
+    convencion que caja: la sesion se exige AL ACTUAR, no al entrar.
+
+    Nada se muto al llegar aca: la accion quedo pendiente y se reintenta sola tras
+    abrir el turno, para que el operador no tenga que volver a buscar el ticket.
   -->
   <app-modal
     [isOpen]="sessionGateOpen()"

@@ -178,6 +178,20 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         return;
       }
 
+      // QUI-1399: igual con el paso de un anticipo que falló antes de su asiento.
+      if (payload.employee_advance) {
+        const { step, event } = payload.employee_advance;
+        const done = await RequestContextService.run(context, () =>
+          this.auto_entry_service.retryEmployeeAdvance(step, event),
+        );
+        if (done) await this.failure_service.markResolved(failure_id);
+        this.logger.log(
+          `Retry of auto-entry failure #${failure_id} (${payload.source_type}#${payload.source_id}): ` +
+            (done ? 'resolved' : 'no entry, left open'),
+        );
+        return;
+      }
+
       // QUI-1419: en orden y con las mismas comprobaciones de la primera vez. No se
       // relanza: entra cuando entre el asiento que espera, o al reintentarlo a mano.
       const hold = await this.auto_entry_service.retryHoldReason(payload);

@@ -52,7 +52,7 @@ export type ModalSize = 'sm' | 'md' | 'lg' | 'xl-mid' | 'xl' | 'xxl' | 'full';
           [class.opacity-0]="!isOpen()"
           [attr.role]="dialog() ? 'dialog' : null"
           [attr.aria-modal]="dialog() ? 'true' : null"
-          [attr.aria-labelledby]="dialog() && titleId() ? titleId() : null"
+          [attr.aria-labelledby]="dialog() ? (titleId() ?? labelledBy() ?? null) : null"
           [attr.aria-describedby]="dialog() && describedBy() ? describedBy() : null"
         >
           <!-- Modal content con diseño mejorado -->
@@ -170,6 +170,8 @@ export class ModalComponent {
   readonly title = input<string>();
   readonly subtitle = input<string>();
   readonly describedBy = input<string>();
+  /** Id del encabezado propio de un modal sin `title`: le da nombre al diálogo. */
+  readonly labelledBy = input<string>();
   readonly size = input<ModalSize>('md');
   readonly centered = input<boolean>(true);
   // QUI-438: default `false` para no cerrar al hacer click fuera del modal

@@ -107,6 +107,8 @@ export interface AccountingEntryRetryJob {
  *                              no se puede comprobar). El abono quedó
  *                              registrado; asentarlo acreditaría una cartera
  *                              nunca debitada. Sin reintento automático.
+ *                              QUI-1399: también el pago o la cancelación de
+ *                              un anticipo cuya entrega se omitió.
  */
 export type AutoEntrySkipCause =
   | 'SKIPPED_ZERO_AMOUNT'
@@ -214,11 +216,15 @@ export class AccountingEntryFailureService {
               source_id: event_data.source_id,
               resolved_at: null,
             },
-            select: { id: true },
+            select: { id: true, event_payload: true },
           })
         : null;
+      // QUI-1399: la fila apartada de un asiento en camino pasa a ser este fallo.
+      const is_reserved =
+        (existing?.event_payload as { reserved?: boolean } | null | undefined)
+          ?.reserved === true;
 
-      if (existing) {
+      if (existing && !is_reserved) {
         await db.accounting_entry_failures.update({
           where: { id: existing.id },
           data: {
@@ -238,20 +244,28 @@ export class AccountingEntryFailureService {
         return;
       }
 
-      const row = await db.accounting_entry_failures.create({
-        data: {
-          organization_id: event_data.organization_id,
-          store_id: event_data.store_id ?? null,
-          handler_key: event_data.source_type,
-          source_type: event_data.source_type,
-          source_id: event_data.source_id ?? null,
-          event_payload: {
-            ...event_data,
-            accounts_validated: true,
-          } as unknown as Prisma.InputJsonValue,
-          error_message: error.message ?? String(error),
-        },
-      });
+      const failure = {
+        event_payload: {
+          ...event_data,
+          accounts_validated: true,
+        } as unknown as Prisma.InputJsonValue,
+        error_message: error.message ?? String(error),
+      };
+      const row = existing
+        ? await db.accounting_entry_failures.update({
+            where: { id: existing.id },
+            data: failure,
+          })
+        : await db.accounting_entry_failures.create({
+            data: {
+              organization_id: event_data.organization_id,
+              store_id: event_data.store_id ?? null,
+              handler_key: event_data.source_type,
+              source_type: event_data.source_type,
+              source_id: event_data.source_id ?? null,
+              ...failure,
+            },
+          });
       if (is_closed_period) {
         // C2: NO encolar reintento. La fila queda como bitácora de auditoría.
         this.logger.warn(
@@ -276,6 +290,53 @@ export class AccountingEntryFailureService {
           `#${event_data.source_id ?? '?'}: ${persistError.message}`,
       );
     }
+  }
+
+  /**
+   * QUI-1399 — aparta la fila de un asiento que se hará al terminar la
+   * transacción. Si el servidor se detiene antes, queda en la bandeja para
+   * reintentarla. Se escribe dentro de `transaction` y lanza si no puede.
+   * `releaseReserved` la cierra al asentar; un fallo o una omisión la reemplaza.
+   */
+  async reserve(
+    event_data: AutoEntryEventData,
+    transaction: Prisma.TransactionClient,
+  ): Promise<void> {
+    await transaction.accounting_entry_failures.create({
+      data: {
+        organization_id: event_data.organization_id,
+        store_id: event_data.store_id ?? null,
+        handler_key: event_data.source_type,
+        source_type: event_data.source_type,
+        source_id: event_data.source_id ?? null,
+        event_payload: {
+          ...event_data,
+          accounts_validated: true,
+          reserved: true,
+        } as unknown as Prisma.InputJsonValue,
+        error_message:
+          `${event_data.description}: su asiento se está registrando. ` +
+          'Si sigue aquí después de unos minutos, reinténtalo.',
+      },
+    });
+  }
+
+  /** El asiento ya quedó: cierra la fila que se había apartado para él. */
+  async releaseReserved(source: {
+    organization_id: number;
+    source_type: string;
+    source_id: number;
+  }): Promise<void> {
+    await this.prisma.withoutScope().accounting_entry_failures.updateMany({
+      where: {
+        organization_id: source.organization_id,
+        source_type: source.source_type,
+        source_id: source.source_id,
+        resolved_at: null,
+        event_payload: { path: ['reserved'], equals: true },
+      },
+      data: { resolved_at: new Date() },
+    });
   }
 
   /**
