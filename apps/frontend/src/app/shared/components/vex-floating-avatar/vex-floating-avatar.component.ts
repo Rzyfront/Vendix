@@ -346,6 +346,9 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         left: 0;
         width: var(--vex-fab-size, 3.5rem);
         height: var(--vex-fab-size, 3.5rem);
+        /* The host is 0px wide: a page-wide max-width:100% (the old orders
+           stylesheet leaks one) would flatten Vex and its bubble. */
+        max-width: none;
         will-change: transform;
       }
       /* Only while gliding back to a side after a drag. Never permanent: the
@@ -509,6 +512,7 @@ type VexFabGesture = 'idle' | 'pending' | 'drag';
         position: absolute;
         right: 0;
         bottom: calc(100% + 10px);
+        max-width: none;
       }
       .vex-fab__live--left {
         right: auto;
