@@ -9,6 +9,7 @@ import {
 } from '../../../../testing/destructive-e2e.guard';
 import { AccountsPayableService } from '../../accounts-payable/accounts-payable.service';
 import { ApEventsListener } from '../../accounts-payable/listeners/ap-events.listener';
+import { pendingInstallments } from '../../accounts-payable/utils/ap-pending-installments.util';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import { CostingService } from '../../inventory/shared/services/costing.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
@@ -1141,7 +1142,7 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
         const detail = await asStaff(() => purchases.findOne(po.id));
         expect(detail.written_off_amount).toBe(40_000);
         await expect(pay(po, 60_001)).rejects.toThrow(
-          'lo máximo que puedes pagar es $60000',
+          'lo máximo que puedes pagar es $60.000.',
         );
         expect(await payments(po)).toBe(1);
         await pay(po, 60_000);
@@ -1149,6 +1150,67 @@ describeDestructiveE2E('Recibir una compra en partes contra Postgres', () => {
           ['written_off', 60_000, 20_000, 40_000],
           ['paid', 60_000, 60_000, 0],
         ]);
+      });
+
+      it('avisa que no se puede pagar hasta recibir lo que falta', async () => {
+        const po = await order({ lines: SILLAS });
+        const blocked = async () =>
+          (await asStaff(() => purchases.findOne(po.id))).payable_written_off;
+        await receiveNow(po, 1);
+        expect(await blocked()).toBe(false);
+        await castigar((await account(po)).id);
+        expect(await blocked()).toBe(true);
+        await receiveNow(po, 1);
+        expect(await blocked()).toBe(false);
+      });
+
+      it('las cuotas que no cubrió el castigo pasan a la cuenta nueva', async () => {
+        const po = await order({ lines: SILLAS });
+        await configure(po, {
+          payment_plan: 'installments',
+          payment_installments: ['2099-02-01', '2099-03-01', '2099-04-01'].map(
+            (scheduled_date) => ({ scheduled_date, amount: 40_000 }),
+          ),
+        });
+        await receiveNow(po, 1);
+        const written_off = await account(po);
+        await castigar(written_off.id);
+        await receiveNow(po, 1);
+
+        const fresh = await db.accounts_payable.findFirstOrThrow({
+          where: {
+            source_type: 'purchase_order',
+            source_id: po.id,
+            status: { not: 'written_off' },
+          },
+        });
+        const owed = async () =>
+          (await pendingInstallments(db as any, { id: fresh.id })).map((s) => [
+            s.scheduled_date.toISOString().slice(0, 10),
+            s.pending_amount,
+          ]);
+        const plan = async () =>
+          (
+            await db.purchase_order_payment_schedules.findMany({
+              where: { purchase_order_id: po.id },
+              orderBy: { scheduled_date: 'asc' },
+            })
+          ).map((s) => s.status);
+        // Los $60.000 castigados cubren la primera cuota y parte de la segunda.
+        expect(await plan()).toEqual(['written_off', 'materialized', 'materialized']);
+        expect(await owed()).toEqual([
+          ['2099-03-01', 40_000],
+          ['2099-04-01', 20_000],
+        ]);
+        expect(
+          await db.ap_payment_schedules.count({
+            where: { accounts_payable_id: written_off.id, status: 'scheduled' },
+          }),
+        ).toBe(0);
+
+        await pay(po, 40_000);
+        expect(await plan()).toEqual(['written_off', 'paid', 'materialized']);
+        expect(await owed()).toEqual([['2099-04-01', 20_000]]);
       });
 
       it('el aviso repetido de lo que llegó después del castigo no suma otra vez', async () => {

@@ -5359,6 +5359,10 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
       purchase_orders: { findUnique: jest.fn() },
       accounts_payable: {
         aggregate: jest.fn().mockResolvedValue({ _sum: { balance: '60000' } }),
+        // No hay otra cuenta que la castigada.
+        findFirst: jest.fn(async ({ where }: any) =>
+          where.status ? null : { id: 60, status: 'written_off' },
+        ),
       },
       $transaction: jest.fn(),
     };
@@ -5497,6 +5501,7 @@ describe('PurchaseOrdersService.findOne() — un recurso ausente es 404, no un s
       purchase_order_items: [{ id: 1, receipt_uom_block: null }],
       // QUI-1421 — lo castigado, para que la ventana de pago no lo proponga.
       written_off_amount: 60_000,
+      payable_written_off: true,
     });
 
     // El include no cambió: proveedor, ubicación, líneas y el calendario de

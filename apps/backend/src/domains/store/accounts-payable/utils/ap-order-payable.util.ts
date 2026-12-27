@@ -8,16 +8,16 @@ import type { Prisma } from '@prisma/client';
 export async function findOrderPayable(
   tx: Pick<Prisma.TransactionClient, 'accounts_payable'>,
   purchaseOrderId: number,
-): Promise<{ id: number } | null> {
+): Promise<{ id: number; status: string } | null> {
   const order = { source_type: 'purchase_order', source_id: purchaseOrderId };
   return (
     (await tx.accounts_payable.findFirst({
       where: { ...order, status: { not: 'written_off' } },
-      select: { id: true },
+      select: { id: true, status: true },
     })) ??
     (await tx.accounts_payable.findFirst({
       where: order,
-      select: { id: true },
+      select: { id: true, status: true },
     }))
   );
 }

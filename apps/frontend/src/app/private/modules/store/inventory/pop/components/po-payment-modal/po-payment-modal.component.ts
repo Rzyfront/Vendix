@@ -72,6 +72,8 @@ export interface PoPaymentModalOrder {
   paid_amount: number | string;
   /** Lo castigado en Cuentas por Pagar: el servidor no deja pagarlo. */
   written_off_amount?: number | string | null;
+  /** Solo existe la cuenta castigada: el servidor rechaza todo pago o abono. */
+  payable_written_off?: boolean;
   payment_plan?: string | null;
   status?: string | null;
 }
@@ -241,7 +243,9 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
                 desde RegisterPaymentDto (Min 0.01): cero también es un pago
                 inválido, no solo los negativos.
               -->
-              @if (amountValue() <= 0) {
+              @if (awaitingReception()) {
+                <p class="text-xs text-destructive mt-1" data-testid="po-awaiting-reception">{{ awaitingReceptionText }}</p>
+              } @else if (amountValue() <= 0) {
                 <p class="text-xs text-destructive mt-1">El monto debe ser mayor que cero.</p>
               } @else if (amountValue() > remaining()) {
                 <p class="text-xs text-destructive mt-1">El monto no puede superar el saldo pendiente.</p>
@@ -444,6 +448,9 @@ const PO_SCHEDULE_PENDING_STATUSES = ['planned', 'materialized', 'partial'];
                   Total: {{ formatCurrency(total()) }} · Queda debiendo:
                   {{ formatCurrency(pendingBalance()) }}
                 </p>
+                @if (awaitingReception()) {
+                  <p class="text-xs text-destructive" data-testid="po-awaiting-reception">{{ awaitingReceptionText }}</p>
+                }
               </section>
             }
             @case ('deferred') {
@@ -919,6 +926,13 @@ export class PoPaymentModalComponent {
     Math.max(0, round2(this.total() - this.paidAmount() - this.writtenOff())),
   );
 
+  /** La cuenta de lo recibido se castigó y falta mercancía: aún no hay qué pagar. */
+  readonly awaitingReception = computed<boolean>(
+    () => !!this.order()?.payable_written_off && this.remaining() > 0,
+  );
+  readonly awaitingReceptionText =
+    'La cuenta de lo que ya recibiste fue castigada. Podrás pagar el resto de la compra cuando lo recibas.';
+
   /**
    * `amount` (vista `pay`) — signal mutable directo. El OCR lo escribe vía
    * `applyScanResult`, los presets al abrir el modal, y los inputs manuales
@@ -1052,7 +1066,12 @@ export class PoPaymentModalComponent {
   readonly isPayValid = computed<boolean>(() => {
     this.formTick();
     const a = this.amountValue();
-    return a > 0 && a <= this.remaining() && !!this.paymentDate();
+    return (
+      !this.awaitingReception() &&
+      a > 0 &&
+      a <= this.remaining() &&
+      !!this.paymentDate()
+    );
   });
 
   readonly isPlanValid = computed<boolean>(() => {
@@ -1060,6 +1079,7 @@ export class PoPaymentModalComponent {
     const m = this.mode();
     if (m === 'immediate') return !!this.paymentMethod() && !!this.paymentDate();
     if (m === 'partial') {
+      if (this.awaitingReception()) return false;
       const d = this.downPayment();
       const total = this.total();
       if (!(d > 0 && d < total)) return false;

@@ -14,14 +14,16 @@ export class ApAgingUpdateJob {
 
   constructor(private readonly prisma: GlobalPrismaService) {}
 
-  @Cron(CronExpression.EVERY_DAY_AT_1AM)
+  // En hora de Colombia: el servidor corre en UTC y la 1 a. m. de allá son las
+  // 8 p. m. de acá, casi un día después de que la cuenta venció.
+  @Cron(CronExpression.EVERY_DAY_AT_1AM, { timeZone: DEFAULT_STORE_TIMEZONE })
   async handleAgingUpdate() {
     this.logger.log('Starting AP aging update...');
 
     try {
       const now = new Date();
       // `due_date` no tiene hora: lo que vence hoy sigue al día hasta que el día
-      // termina en Colombia. A la 1 a. m. UTC allá todavía es el día anterior.
+      // termina en Colombia.
       const today = localDateString(now, DEFAULT_STORE_TIMEZONE);
       const start_of_today = new Date(`${today}T00:00:00.000Z`);
 
@@ -45,11 +47,17 @@ export class ApAgingUpdateJob {
           today,
         );
 
-        await this.prisma.accounts_payable.update({
-          where: { id: record.id },
+        // Se repite la condición: entre la lectura y este turno alguien pudo
+        // pagarla, castigarla o cambiarle la fecha, y no se debe reabrir.
+        const { count } = await this.prisma.accounts_payable.updateMany({
+          where: {
+            id: record.id,
+            status: { in: ['open', 'partial'] },
+            due_date: record.due_date,
+          },
           data: { days_overdue, status: 'overdue', updated_at: now },
         });
-        updated++;
+        updated += count;
       }
 
       this.logger.log(

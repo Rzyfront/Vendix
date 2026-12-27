@@ -39,6 +39,7 @@ import {
   FiscalPeriodLifecycleSource,
   lockFiscalYear,
 } from '../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
+import { AP_OWED_STATUSES } from '../../store/accounts-payable/utils/ap-due-window.util';
 import {
   CreateFiscalCloseSessionDto,
   FiscalCloseQueryDto,
@@ -1391,8 +1392,8 @@ export class FiscalCloseService {
         where: {
           organization_id: session.organization_id,
           ...(session.store_id ? { store_id: session.store_id } : {}),
-          // Un abono deja la cuenta «parcial»: se sigue debiendo.
-          status: { in: ['open', 'partial'] },
+          // Con un abono («parcial») o ya marcada vencida se sigue debiendo.
+          status: { in: AP_OWED_STATUSES },
           due_date: { lt: session.period_end },
         },
       }),

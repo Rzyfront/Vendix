@@ -3811,13 +3811,18 @@ export class PurchaseOrdersService {
       );
     }
 
+    const written_off_amount = await writtenOffForOrder(this.prisma, id);
     return {
       ...order,
       purchase_order_items: await this.withReceiptUomBlocks(
         order.purchase_order_items,
       ),
       // QUI-1421 — la ventana de pago no propone lo que ya se castigó.
-      written_off_amount: await writtenOffForOrder(this.prisma, id),
+      written_off_amount,
+      // Solo existe la cuenta castigada: no se puede pagar hasta recibir más.
+      payable_written_off:
+        written_off_amount > 0 &&
+        (await findOrderPayable(this.prisma, id))?.status === 'written_off',
     };
   }
 
@@ -8389,7 +8394,7 @@ export class PurchaseOrdersService {
         0,
       );
       throw new BadRequestException(
-        `Una parte de esta compra ya fue castigada: lo máximo que puedes pagar es $${payable}.`,
+        `Una parte de esta compra ya fue castigada: lo máximo que puedes pagar es $${payable.toLocaleString('es-CO', { maximumFractionDigits: 2 })}.`,
       );
     }
   }
@@ -9720,7 +9725,9 @@ export class PurchaseOrdersService {
       await tx.purchase_order_payment_schedules.deleteMany({
         where: {
           purchase_order_id: orderId,
-          status: { in: payable ? ['planned', 'materialized'] : ['planned'] },
+          status: {
+            in: payable ? ['planned', 'materialized', 'written_off'] : ['planned'],
+          },
         },
       });
 

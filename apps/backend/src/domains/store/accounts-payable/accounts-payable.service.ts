@@ -10,7 +10,7 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { withPurchaseOrderNumber } from './utils/ap-source-number.util';
 import { apDueWindow } from './utils/ap-due-window.util';
-import { findOrderPayable } from './utils/ap-order-payable.util';
+import { findOrderPayable, writtenOffForOrder } from './utils/ap-order-payable.util';
 import { pendingInstallments, sumInstallments } from './utils/ap-pending-installments.util';
 import { ApQueryDto } from './dto/ap-query.dto';
 import { RegisterApPaymentDto } from './dto/register-ap-payment.dto';
@@ -23,8 +23,10 @@ import {
 import { lockPurchaseOrderRow } from '../orders/purchase-orders/purchase-order-row-lock';
 import {
   applyPaymentToPoSchedulesInTx,
+  PO_SCHEDULE_PENDING_STATUSES,
   syncApSchedulesFromPoInTx,
 } from '../orders/purchase-orders/purchase-order-schedule-payment';
+import { toCents } from '../orders/purchase-orders/purchase-order-schedule-allocation';
 import {
   LateWithholdingService,
   LatePaymentDeduction,
@@ -688,6 +690,9 @@ export class AccountsPayableService {
         // pagos marquen ambas (D3). Una fila por cuota (no createMany) porque
         // el enlace necesita el id creado; un plan tiene pocas cuotas.
         if (data.source_id) {
+          if (current) {
+            await this.releaseSchedulesFromWrittenOff(data.source_id, current.id, tx);
+          }
           await this.materializePoSchedules(data.source_id, result_ap.id, tx);
         }
 
@@ -803,6 +808,59 @@ export class AccountsPayableService {
           materialized_at: new Date(),
           ...(p.status === 'planned' ? { status: 'materialized' } : {}),
         },
+      });
+    }
+  }
+
+  /**
+   * QUI-1421 — la cuenta de la compra se castigó y lo que llega después nace en
+   * otra: suelta las cuotas pendientes para que se copien a la nueva.
+   *
+   * Lo castigado era lo recibido primero, así que cubre las cuotas más antiguas:
+   * las que quedan cubiertas enteras pasan a `written_off` y no se cobran otra
+   * vez. Una cubierta a medias se suelta completa; Cartera nunca muestra más
+   * cuotas que el saldo de la cuenta.
+   */
+  private async releaseSchedulesFromWrittenOff(
+    purchase_order_id: number,
+    written_off_payable_id: number,
+    tx: any,
+  ): Promise<void> {
+    await this.cancelPoSchedulesInAp(purchase_order_id, written_off_payable_id, tx);
+    const schedules: Array<{
+      id: number;
+      amount: unknown;
+      paid_amount: unknown;
+      status: string;
+    }> = await tx.purchase_order_payment_schedules.findMany({
+      where: {
+        purchase_order_id,
+        status: { in: [...PO_SCHEDULE_PENDING_STATUSES, 'written_off'] },
+      },
+      orderBy: [{ scheduled_date: 'asc' }, { id: 'asc' }],
+      select: { id: true, amount: true, paid_amount: true, status: true },
+    });
+    const pending = (s: { amount: unknown; paid_amount: unknown }) =>
+      toCents(Number(s.amount)) - toCents(Number(s.paid_amount ?? 0));
+
+    // Un castigo anterior ya pudo cubrir algunas cuotas.
+    let forgiven = toCents(await writtenOffForOrder(tx, purchase_order_id));
+    for (const s of schedules) {
+      if (s.status === 'written_off') forgiven -= pending(s);
+    }
+    let covered = true;
+    for (const s of schedules) {
+      if (s.status === 'written_off') continue;
+      covered = covered && pending(s) <= forgiven;
+      if (covered) forgiven -= pending(s);
+      await tx.purchase_order_payment_schedules.update({
+        where: { id: s.id },
+        data: covered
+          ? { status: 'written_off' }
+          : {
+              ap_payment_schedule_id: null,
+              status: s.status === 'partial' ? 'partial' : 'planned',
+            },
       });
     }
   }
