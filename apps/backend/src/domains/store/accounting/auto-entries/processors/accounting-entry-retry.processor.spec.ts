@@ -20,6 +20,7 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       reconcilePurchaseVatContributionEntry: jest.fn(),
       voidRetriedCreditSale: jest.fn(),
       settleSupportDocumentEntry: jest.fn(),
+      retryIntercompanyTransfer: jest.fn(),
       retryCreditSaleLifecycle: jest.fn(),
       retryHoldReason: jest.fn().mockResolvedValue(null),
       refreshExpenseRefund: jest.fn(async (payload: object) => payload),
@@ -302,6 +303,28 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       expect.objectContaining(event_payload),
     );
     expect(failure_service.markResolved).toHaveBeenCalledWith(FAILURE_ID);
+  });
+
+  it.each([
+    [{ id: 501 }, 1],
+    [null, 0],
+  ])('QUI-1400: un traslado entre tiendas se vuelve a armar (asiento %j)', async (entry, resolved) => {
+    const { processor, auto_entry_service, failure_service } = createProcessor();
+    const event_payload = {
+      source_type: 'intercompany_transfer.received',
+      source_id: 7,
+      organization_id: 1,
+      store_id: 4,
+      lines: [],
+    };
+    failure_service.findOne.mockResolvedValue({ id: FAILURE_ID, resolved_at: null, event_payload });
+    auto_entry_service.retryIntercompanyTransfer.mockResolvedValue(entry);
+    await processor.process({ data: { failure_id: FAILURE_ID } } as any);
+    expect(auto_entry_service.retryIntercompanyTransfer).toHaveBeenCalledWith(
+      expect.objectContaining(event_payload),
+    );
+    expect(auto_entry_service.postAutoEntry).not.toHaveBeenCalled();
+    expect(failure_service.markResolved).toHaveBeenCalledTimes(resolved);
   });
 
   describe('purchase_vat_contribution retry reconciliation', () => {

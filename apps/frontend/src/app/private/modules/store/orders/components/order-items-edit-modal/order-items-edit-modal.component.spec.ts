@@ -8,7 +8,11 @@ import {
   ItemChangesPreviewLine,
   Order,
 } from '../../interfaces/order.interface';
-import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import {
+  KITCHEN_PRINT_UNANSWERED,
+  KitchenTicketPrintService,
+} from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
+import { PrintUnansweredError } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { StoreOrdersService } from '../../services/store-orders.service';
 import { ProductsService } from '../../../products/services/products.service';
 import { Product } from '../../../products/interfaces/product.interface';
@@ -381,6 +385,18 @@ describe('OrderItemsEditModalComponent (cambios por diferencias)', () => {
     expect(toast.warning).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
     expect(component.isOpen()).toBeFalse();
+  });
+
+  it('si nadie contestó la comanda, pide mirar la impresora antes de repetir', async () => {
+    ordersService.applyItemChanges.and.returnValue(
+      of({ order: { id: 77 } as Order, summary: previewOf(), kitchen: { kitchen_ticket_ids: [8] } }),
+    );
+    ticketPrint.printAfterFire.and.callFake((_ids, failed) => failed?.(8, new PrintUnansweredError()));
+    const { fixture, component } = create();
+    component.increment(component.draft()[0]);
+    await settle(fixture);
+    component.save();
+    expect(toast.warning).toHaveBeenCalledOnceWith(KITCHEN_PRINT_UNANSWERED);
   });
 
   it('does not print when there are no kitchen tickets', async () => {

@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { Injectable, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import Decimal from 'decimal.js';
@@ -247,6 +248,7 @@ export class DispatchTicketPrintService {
           title: `Despacho #${data.orderNumber}`,
           trigger,
           fallbackRequest,
+          throwIfUnanswered: true,
         });
 
         this.logPrintOutcome(data, trigger, result);
@@ -302,7 +304,8 @@ export class DispatchTicketPrintService {
       // con trigger 'automatic' significa que el comercio pidió no imprimir
       // (no es fallo, no se avisa); una plantilla con `documents >= 1` pero
       // `copies === 0` no debe mostrar un "enviado a imprimir" engañoso.
-      if ((result?.copies ?? 0) > 0 && (result?.documents ?? 0) > 0) {
+      // Con Vendix Print puede que ya se haya avisado (equipo desconectado).
+      if (!result?.announced && (result?.copies ?? 0) > 0 && (result?.documents ?? 0) > 0) {
         this.toast.success('Tiquete de despacho enviado a imprimir');
       }
       // `copies === 0` con trigger 'automatic' significa que el comercio pidió
@@ -310,7 +313,10 @@ export class DispatchTicketPrintService {
       // log ya lo registra como omitido.
     } catch (err) {
       this.toast.error(
-        'No se pudo imprimir el tiquete de despacho. Puedes reintentarlo con el botón «Imprimir» de la orden.',
+        printFailureMessage(
+          err,
+          'No se pudo imprimir el tiquete de despacho. Puedes reintentarlo con el botón «Imprimir» de la orden.',
+        ),
         'Tiquete de despacho',
         0, // persistente: no se auto-descarta
       );
