@@ -41,6 +41,7 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
   let organizationId: number;
   let userId: number;
   let sequence = 0;
+  let sharedChart: number | undefined;
 
   const events = new EventEmitter2();
   const running: Promise<unknown>[] = [];
@@ -148,10 +149,16 @@ describeDestructiveE2E('Traslado recibido incompleto (QUI-1452)', () => {
         store_settings: { create: { settings: settings as any } },
       },
     });
-    await new DefaultChartOfAccountsSeederService(global, scope).seed({
-      organization_id: organizationId,
-      store_id: store.id,
-    });
+    // Con una sola contabilidad el plan de cuentas es de todas: se crea una vez.
+    if (sharedChart !== organizationId) {
+      await new DefaultChartOfAccountsSeederService(global, scope).seed({
+        organization_id: organizationId,
+        store_id: store.id,
+      });
+      if ((await scope.getFiscalScope(organizationId)) === 'ORGANIZATION') {
+        sharedChart = organizationId;
+      }
+    }
     return { storeId: store.id, locationId: await addLocation(store.id) };
   }
 
