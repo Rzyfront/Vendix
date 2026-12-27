@@ -34,6 +34,8 @@ describe('POS: al terminar con una orden guardada, la venta siguiente es nueva',
         getCurrentState: cart,
         loading: signal(false),
         applyingTier: signal(false),
+        couponChecking: signal(false),
+        couponBlocksCharge: () => false,
         restoreEditAfterUpdate: () => false,
         loadFromOrder: (order: { id: number }) => {
           cart.set(cartOf(order));

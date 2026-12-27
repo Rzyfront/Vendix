@@ -1,7 +1,7 @@
 import { signal, type EnvironmentProviders, type Provider, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
@@ -747,8 +747,10 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
   let printTicket: jasmine.Spy;
   let toast: { warning: jasmine.Spy; error: jasmine.Spy };
   let cartState: WritableSignal<CartState>;
+  let coupon: Subject<unknown>;
 
   beforeEach(async () => {
+    coupon = new Subject<unknown>();
     const summary = { subtotal: 7200, taxAmount: 0, discountAmount: 0, total: 7200, itemCount: 1, totalItems: 12 };
     cartState = signal<CartState>({
       items: [docenaLine(12)],
@@ -775,6 +777,9 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
           allowNegativeStock: () => false,
           getOversellWarningForItem: () => null,
           getOversellDetailForItem: () => null,
+          getAppliedCoupon: () => null,
+          couponChecking: signal(false),
+          applyCode: () => coupon,
         }),
       ),
     });
@@ -810,6 +815,28 @@ describe('PosCartComponent · Imprimir ticket (QUI-1324)', () => {
 
     expect(toast.error).toHaveBeenCalledOnceWith('No se pudo imprimir el ticket');
     expect(fixture.componentInstance.ticketPrinting()).toBeFalse();
+  });
+
+  it('QUI-1435: un cupón que no sirve suelta la ventana y deja el código para corregirlo', async () => {
+    const field = () =>
+      document.querySelector<HTMLInputElement>('input[aria-label="Código de cupón o promoción"]')!;
+    const show = async () => {
+      TestBed.tick();
+      await fixture.whenStable();
+    };
+    fixture.componentInstance.openCouponModal();
+    await show();
+    field().value = 'pwnoexiste';
+    field().dispatchEvent(new Event('input'));
+    fixture.componentInstance.applyCoupon();
+    await show();
+    expect(field().disabled).toBeTrue();
+
+    coupon.error(new Error('El cupón no existe'));
+    await show();
+    expect(field().disabled).toBeFalse();
+    expect(field().value).toBe('pwnoexiste');
+    expect(toast.error).toHaveBeenCalledOnceWith('El cupón no existe');
   });
 });
 

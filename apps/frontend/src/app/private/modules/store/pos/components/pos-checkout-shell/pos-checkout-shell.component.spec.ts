@@ -5326,7 +5326,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           useValue: { planSwitch: (key: string) => (key === 'electronic_emission_enabled' ? emission() : null) },
         },
         { provide: PlanPaywallService, useValue: { goToPlans: () => {} } },
-        { provide: PosCartService, useValue: { couponChecking: () => false } },
+        { provide: PosCartService, useValue: { couponChecking: () => false, couponBlocksCharge: () => false } },
         { provide: PosPaymentService, useValue: {} },
         // QUI-1284 — el real inyecta HttpClient; aquí la función está apagada.
         { provide: PosSellerCodeService, useValue: { ready: () => true, payload: () => ({}), clear: () => {} } },
@@ -5502,7 +5502,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
             tipPolicy: signal({ manualEnabled: false, suggested: null }),
           },
         },
-        { provide: PosCartService, useValue: { couponChecking: () => false } },
+        { provide: PosCartService, useValue: { couponChecking: () => false, couponBlocksCharge: () => false } },
         {
           provide: PosPaymentService,
           useValue: { getPaymentMethods: () => methods$, processSaleWithPayment: sale },

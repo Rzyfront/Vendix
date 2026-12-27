@@ -2410,7 +2410,7 @@ describe('PaymentsService', () => {
 
       // 4.º argumento = id de la orden existente: habilita conservar su cupón
       // aunque se haya desactivado después de aplicarse.
-      expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41);
+      expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41, expect.any(Array));
     });
 
     it('assigns a fresh POS order to the locked active session of its cashier', async () => {

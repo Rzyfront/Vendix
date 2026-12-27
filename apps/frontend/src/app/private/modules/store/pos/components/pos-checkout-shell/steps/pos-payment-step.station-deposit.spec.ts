@@ -39,6 +39,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     };
     const cart = { items, customer, summary: { total: 100 }, linkedOrderId: null };
     const step = Object.assign(Object.create(PosPaymentStepComponent.prototype), {
+      cartService: { couponBlocksCharge: () => false },
       sellerCode: { ready: () => true },
       cartState: () => cart,
       autoExecute: () => true,
@@ -280,7 +281,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
 
     it('reads the quote again BEFORE sending: a station that asks a deposit opens the modal and sends nothing', () => {
       const { step, charge } = makeStep([noQuote]);
-      step.cartService = { refreshMissingStationCharges: refreshTo(step, freeLine) };
+      step.cartService = { couponBlocksCharge: () => false, refreshMissingStationCharges: refreshTo(step, freeLine) };
       step.onCollectorSubmit(cash);
       expect(step.cartService.refreshMissingStationCharges).toHaveBeenCalledTimes(1);
       expect(step.depositModalOpen()).toBeTrue();
@@ -290,7 +291,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
 
     it('a quote that still cannot be read blocks the sale with a clear message (nothing is sent)', () => {
       const { step, charge, toastService } = makeStep([noQuote]);
-      step.cartService = { refreshMissingStationCharges: refreshTo(step, null, 1) };
+      step.cartService = { couponBlocksCharge: () => false, refreshMissingStationCharges: refreshTo(step, null, 1) };
       step.onCollectorSubmit(cash);
       expect(toastService.error).toHaveBeenCalledWith('No se pudo consultar el anticipo de la estación. Intenta de nuevo.');
       expect(step.depositModalOpen()).toBeFalse();
@@ -299,7 +300,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
 
     it('a failed re-read (error) also blocks the sale', () => {
       const { step, charge, toastService } = makeStep([noQuote]);
-      step.cartService = { refreshMissingStationCharges: () => throwError(() => new Error('offline')) };
+      step.cartService = { couponBlocksCharge: () => false, refreshMissingStationCharges: () => throwError(() => new Error('offline')) };
       step.onCollectorSubmit(cash);
       expect(toastService.error).toHaveBeenCalledWith('No se pudo consultar el anticipo de la estación. Intenta de nuevo.');
       expect(charge).not.toHaveBeenCalled();
@@ -309,7 +310,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
       const { step } = makeStep([noQuote]);
       step.autoExecute = () => false;
       step.paymentReady = { emit: jasmine.createSpy('paymentReady') };
-      step.cartService = { refreshMissingStationCharges: refreshTo(step, null, 1) };
+      step.cartService = { couponBlocksCharge: () => false, refreshMissingStationCharges: refreshTo(step, null, 1) };
       step.onCollectorSubmit(cash);
       expect(step.cartService.refreshMissingStationCharges).toHaveBeenCalledTimes(1);
       expect(step.paymentReady.emit).not.toHaveBeenCalled();
@@ -318,7 +319,7 @@ describe('PosPaymentStepComponent — anticipo de la estación (QUI-1193)', () =
     it('regression: once read, a station that asks nothing sends the sale once', () => {
       const { step, charge } = makeStep([noQuote]);
       const none = { ...freeLine, booking: { ...freeLine.booking, station_charge: { mode: 'none', min_amount: 0 } } };
-      step.cartService = { refreshMissingStationCharges: refreshTo(step, none) };
+      step.cartService = { couponBlocksCharge: () => false, refreshMissingStationCharges: refreshTo(step, none) };
       step.onCollectorSubmit(cash);
       expect(step.depositModalOpen()).toBeFalse();
       expect(charge).toHaveBeenCalledTimes(1);
