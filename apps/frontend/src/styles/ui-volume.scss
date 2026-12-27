@@ -765,6 +765,13 @@ $dark-surface: #0f1724;
   }
 }
 
+/* Los tintes de monocromo son más claros: la letra sube un tono. */
+@each $name, $tones in $hues {
+  :where(#{$dark}[data-theme-preset="monocromo"]) :is(.text-#{$name}-500, .text-#{$name}-600):where(:not([class*="dark:text-"], .vx-keep-white *)) {
+    color: list.nth($tones, 3);
+  }
+}
+
 /* Letra clara sobre el aviso de color de la suscripción: no es un tinte. */
 #{$dark} :is(.text-orange-50, .text-orange-100) {
   color: #ffedd5;

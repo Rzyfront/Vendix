@@ -524,11 +524,14 @@ export class ThemeService {
   private applyMonocromoScale(): void {
     if (!this.isBrowser) return;
     const root = this.document.documentElement;
-    const primary =
+    const isDark = this.isDarkMode();
+    const brand =
       this.currentBranding?.colors?.primary ||
       getComputedStyle(root).getPropertyValue('--color-primary').trim() ||
       '#2ecc71';
-    const isDark = this.isDarkMode();
+    // En oscuro, la misma marca aclarada de la que sale la superficie: con una marca
+    // muy oscura los grises quedaban en 3.3:1 y no se leían (QUI-1414).
+    const primary = isDark ? this.adaptPrimaryForDark(brand) : brand;
     const scale = this.buildMonoScale(primary, isDark);
     // ── Tramo claro COMPRIMIDO, solo en modo claro ──
     // `bg-gray-50/100/200` y `border-gray-200/300` son "un matiz por encima de la

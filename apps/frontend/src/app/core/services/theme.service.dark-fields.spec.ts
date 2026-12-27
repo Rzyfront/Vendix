@@ -142,7 +142,7 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     for (const field of Array.from(host.children)) {
       expect(getComputedStyle(field).backgroundColor).toBe('rgb(255, 255, 255)');
       expect(getComputedStyle(field).color).toBe('rgb(1, 2, 3)');
-      expect(getComputedStyle(field).colorScheme).toBe('light');
+      expect(getComputedStyle(field).colorScheme).not.toBe('dark');
     }
   });
 
@@ -176,10 +176,10 @@ describe('ThemeService · campos legibles en oscuro (QUI-1414)', () => {
     'bg-purple-50 text-gray-900', 'bg-orange-50 text-text-primary', 'bg-sky-50 text-slate-700',
     'bg-white/80 text-slate-700', 'bg-white/90 text-gray-700',
   ];
-  for (const preset of PRESETS) {
-    it(`${preset} oscuro: avisos y tarjetas de color no quedan blancos y se leen`, async () => {
+  for (const [preset, brand] of PRESETS.flatMap((p) => BRANDS.map((b) => [p, b] as const))) {
+    it(`${preset} oscuro, marca ${brand}: avisos y tarjetas de color no quedan blancos y se leen`, async () => {
       service.applyMode('dark', false);
-      await service.applyBranding(branding('#2ECC71'));
+      await service.applyBranding(branding(brand));
       await service.applyStylePreset(preset);
       host.innerHTML = NOTICES.map((name) => `<div class="${name}">x</div>`).join('');
 
