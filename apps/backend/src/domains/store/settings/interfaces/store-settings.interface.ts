@@ -661,7 +661,7 @@ export interface StoreSettings {
   bank_reconciliation?: BankReconciliationSettings;
 
   // Compras a cuotas (QUI-1453): sin clave = vencen a los 30 días. Se guarda por
-  // `PUT store/accounts-payable/purchase-due-rule`, no por el PATCH de ajustes.
+  // `PUT store/purchase-due-rule`, no por el PATCH de ajustes.
   purchases?: PurchasesSettings;
 
   // Secciones existentes
