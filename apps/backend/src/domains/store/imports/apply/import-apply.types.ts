@@ -216,7 +216,7 @@ export interface ImportApplyHandlerHooks {
    * for a table that did not load, or what the undo leaves for the end, is put
    * in its place (§6.5.1). Idempotent; the reconciler calls it again after a cut.
    */
-  settle?(run: { id: number; store_id: number }): Promise<unknown>;
+  settle?(run: { id: number; store_id: number }): Promise<{ restored: number; waiting: number }>;
 }
 
 /** What a long {@link ImportApplyHandlerHooks.prepareTable} needs of the load. */

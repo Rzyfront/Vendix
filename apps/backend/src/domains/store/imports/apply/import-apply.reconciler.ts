@@ -316,8 +316,14 @@ export class ImportApplyReconciler {
           entity: INITIAL_STOCK_REGISTER,
           effects: { some: { kind: INITIAL_STOCK_REGISTER_EFFECT, compensated_by_ref_id: null, ref_status: 'posted' } },
         },
-        none: { entity: 'journal_entries', action: 'posted', revert_status: { not: 'reverted' } },
       },
+      // Not every run that keeps its entries: with one undone, or a sheet that
+      // did not load, only the target knows whether something has to come back.
+      OR: [
+        { items: { none: { entity: 'journal_entries', action: 'posted', revert_status: { not: 'reverted' } } } },
+        { items: { some: { entity: 'journal_entries', action: 'posted', revert_status: 'reverted' } } },
+        { tables: { some: { target_key: 'journal_entries', status: { not: 'applied' } } } },
+      ],
     };
     for await (const run of this.candidates(settleDue)) {
       await this.isolated(run, async () => {
@@ -510,13 +516,12 @@ export class ImportApplyReconciler {
   }
 
   private async settle(run: CandidateRun): Promise<boolean> {
-    let any = false;
+    let restored = 0;
     for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
       if (!handler.settle) continue;
-      await handler.settle({ id: run.id, store_id: run.store_id });
-      any = true;
+      restored += (await handler.settle({ id: run.id, store_id: run.store_id })).restored;
     }
-    return any;
+    return restored > 0;
   }
 
   private async closeApproval(run: CandidateRun, now: Date): Promise<boolean> {

@@ -725,7 +725,7 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
 
   it('una carga que sacó el inventario inicial y se cortó antes de reponerlo: el destino lo repone; si publicó sus asientos, no (u3-11)', async () => {
     await withTwoStores(async (h) => {
-      const settle = jest.fn(async () => ({ waiting: 0 }));
+      const settle = jest.fn(async () => ({ restored: 1, waiting: 0 }));
       const env = await makeEnv(h, [{ ...widgetHandler('products'), settle }]);
       const { run } = await setupRun(h, h.a, skus('IS', 1));
       const tenant = { run_id: run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
@@ -744,6 +744,12 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       await h.tx.import_run_items.create({ data: { ...tenant, table_id, entity: 'journal_entries', entity_id: 7, action: 'posted' } });
       expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ settled: 0 });
       expect(settle).not.toHaveBeenCalled();
+
+      // Another entry undone: the target decides, and what still waits is not counted as done.
+      settle.mockResolvedValue({ restored: 0, waiting: 1 });
+      await h.tx.import_run_items.create({ data: { ...tenant, table_id, entity: 'journal_entries', entity_id: 8, action: 'posted', revert_status: 'reverted' } });
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ settled: 0 });
+      expect(settle).toHaveBeenCalledTimes(1);
     });
   });
 
