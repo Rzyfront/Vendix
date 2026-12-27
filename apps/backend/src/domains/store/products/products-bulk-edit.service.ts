@@ -2173,7 +2173,10 @@ export class ProductsBulkEditService {
     const gated = this.enforceIngredientCapability(
       {
         ...batch.payload,
-        ...usageNatureCompanions(batch.payload, product),
+        ...usageNatureCompanions(
+          batch.payload,
+          product as Record<string, any>,
+        ),
       },
       product.store_id,
       ingredientCapableStores,
