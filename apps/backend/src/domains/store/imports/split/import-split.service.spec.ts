@@ -220,6 +220,25 @@ describe('planImportSplit · un documento nunca se reparte (u5-27)', () => {
     expect(partsOf([bank(1n, 100, 5, { ai: true }), bank(2n, 60_000, 59_000)])).toEqual([1, 1]);
   });
 
+  it('los movimientos iguales toman su lugar antes de responder que no se puede dividir (u5-35)', () => {
+    const bank = (id: bigint, twins: (string | undefined)[], ai = false): ImportSplitTable => ({
+      id, label: 'Extracto', target_key: 'bank_statement', atomicity: 'page', ai,
+      groups: twins.map((twin, i) => ({ key: `${id}-${i}`, rows: 1, twin })),
+    });
+    const alone = (n: number): undefined[] => Array.from({ length: n }, () => undefined);
+    const check = (tables: ImportSplitTable[]) => {
+      const plan = planImportSplit(tables, new Set(), 6);
+      expect(plan).toMatchObject({ ok: true, part1_rows: 6, part2_rows: 6 });
+      const parts = new Map<string, Set<number>>();
+      for (const t of tables) for (const g of t.groups) if (g.twin) parts.set(g.twin, (parts.get(g.twin) ?? new Set()).add(partOf(plan)(g.key)));
+      expect([...parts.values()].map((p) => p.size)).toEqual([...parts].map(() => 1));
+    };
+    // Two big sets after the lone ones: in file order the second fits nowhere.
+    check([bank(1n, [...alone(4), 'x', 'x', 'x', 'x', 'y', 'y', 'y', 'y'])]);
+    // Identical to one read with AI, which is in part 1: their room is kept.
+    check([bank(1n, ['x', undefined, undefined], true), bank(2n, [...alone(7), 'x', 'x'])]);
+  });
+
   it('un documento de más de 50.000 líneas no se puede dividir, con el motivo', () => {
     expect(planImportSplit([list(1n, 60_000, { document: 'table:1' })], new Set())).toEqual({
       ok: false,

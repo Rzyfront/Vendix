@@ -598,19 +598,18 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
     const saved = async (accountId: number): Promise<string[]> =>
       (await db().bank_transactions.findMany({ where: { bank_account_id: accountId } })).map((t: any) => t.external_id).sort();
     /** The ids of the whole file: the k-th identical row takes the ordinal k. */
-    const idsOf = (accountId: number, rows: Cells[]): string[] => {
+    const idsInOrder = (accountId: number, rows: Cells[]): string[] => {
       const seen = new Map<string, number>();
-      return rows
-        .map(([date, description, amount]) => {
+      return rows.map(([date, description, amount]) => {
           const key = `${date}|${description}|${amount}`;
           seen.set(key, (seen.get(key) ?? 0) + 1);
           const parsed = {
             date: String(date).split('/').reverse().join('-'), description, amount, type: 'debit', reference: null,
           } as unknown as ParsedBankRow;
           return bankStatementGeneratedId(accountId, parsed, seen.get(key) as number);
-        })
-        .sort();
+        });
     };
+    const idsOf = (accountId: number, rows: Cells[]): string[] => idsInOrder(accountId, rows).sort();
 
     it.each([
       ['en una hoja', false, false],
@@ -642,6 +641,63 @@ describeDestructiveE2E('u2-10 · las dos partes de una importación dividida, ca
       // The other store loads its own.
       await load(b, await review(b, book));
       expect(await saved(foreign)).toEqual(idsOf(foreign, rows));
+    });
+
+    /** «No importar esta hoja». */
+    const leaveOut = async (run: Run, index: number): Promise<Run> => {
+      await db().import_tables.update({ where: { id: run.tables[index] }, data: { status: 'skipped' } });
+      return run;
+    };
+    const LOADS = [other(1), other(2), other(3), TWICE];
+
+    it.each([
+      ['después', 1, false],
+      ['después, con las filas de la parte 1 ya borradas', 1, true],
+      ['antes', 0, false],
+      ['antes, con las filas de la parte 1 ya borradas', 0, true],
+    ])('una hoja omitida con un movimiento igual (%s): los mismos identificadores que sin dividir; recargar → 0 nuevos', async (_name, out, purged) => {
+      const [a, b] = [await createStore('A'), await createStore('B')];
+      const [mine, foreign] = [await account(a), await account(b)];
+      const sheets = out === 0 ? [[TWICE], LOADS] : [LOADS, [TWICE]];
+      const book = sheets.map(statement);
+      const idsLoaded = (id: number) => {
+        const all = idsInOrder(id, sheets.flat());
+        return (out === 0 ? all.slice(1) : all.slice(0, -1)).sort();
+      };
+      const [part1, part2] = await divide(a, await leaveOut(await review(a, book), out));
+      expect((await rowsOf(part2)).filter((r) => r.data.description === TWICE[1])).toHaveLength(2);
+      expect((await rowsOf(part1)).length + (await rowsOf(part2)).length).toBe(5);
+      // Left out in part 2 too, and outside what each part counts.
+      const omitted = await db().import_tables.findMany({ where: { run_id: part2.id, status: 'skipped' } });
+      expect(omitted.map((t: any) => t.row_count)).toEqual([1]);
+      expect(await current(part2)).toMatchObject({ row_count: 2, table_count: 1 });
+
+      await load(a, part1);
+      if (purged) await db().import_staging_rows.deleteMany({ where: { run_id: part1.id } });
+      await load(a, part2);
+      expect(await saved(mine)).toEqual(idsLoaded(mine));
+
+      const again = await leaveOut(await review(a, book), out);
+      const live = again.tables[out === 0 ? 1 : 0];
+      expect((await rowsOf(again)).filter((r) => r.table_id === live).map((r) => r.action)).toEqual(LOADS.map(() => 'skip'));
+      await load(a, again);
+      expect(await saved(mine)).toHaveLength(LOADS.length);
+      // The other store, without dividing: the same ones.
+      await load(b, await leaveOut(await review(b, book), out));
+      expect(await saved(foreign)).toEqual(idsLoaded(foreign));
+    });
+
+    it('una fila de la parte 2 corregida, igual a la de una hoja omitida que va después: el identificador del archivo entero', async () => {
+      const a = await createStore('A');
+      const mine = await account(a);
+      const sheet = [other(1), other(2), other(3), ['05/12/2026', 'Pago ariendo', 90_000] as Cells];
+      const [part1, part2] = await divide(a, await leaveOut(await review(a, [statement(sheet), statement([TWICE])]), 1));
+      const typo = (await rowsOf(part2)).find((r) => r.data.description === 'Pago ariendo');
+      await db().import_staging_rows.update({ where: { id: typo.id }, data: { raw: { cells: TWICE.map(String) } } });
+      await inStore(a, async () => validation.revalidateTable(await current(part2), part2.tables[0]));
+      await load(a, part1);
+      await load(a, part2);
+      expect(await saved(mine)).toEqual(idsOf(mine, LOADS));
     });
 
     it('una fila de la parte 2 que al corregirla queda igual a una de la parte 1 también se carga', async () => {

@@ -44,6 +44,7 @@ import {
 } from '../../extract/tabular/bank-statement.fields';
 import { cellText, parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
+import { STAGING_IGNORED_TABLE_STATUSES } from '../../staging/staging.types';
 import { contextStoreId } from '../import-adapter.helpers';
 
 /**
@@ -345,7 +346,7 @@ export function bankStatementGeneratedId(accountId: number, row: ParsedBankRow, 
   return `${BANK_STATEMENT_GENERATED_ID_PREFIX}${digest}`;
 }
 
-/** Place of a row in its file: part of «Dividir», page or sheet, table of the page, row number. */
+/** Place of a row in its file: page or sheet, table of the page, row number. */
 type FilePosition = number[];
 
 /**
@@ -628,9 +629,10 @@ export class BankStatementImportTarget implements ImportTargetHandler {
    * movements on both sides of a page break never share one. Without a run
    * only the given rows count.
    *
-   * In part 2 of «Dividir en 2» the rows of part 1 of the same file come
-   * first. The cut leaves identical rows in one part; this covers the ones that
-   * became identical afterwards (a cell or a column changed in Revisar).
+   * In part 2 of «Dividir en 2» the rows of part 1 of the same file count in
+   * their place too, also the ones of a sheet left out. The cut leaves
+   * identical rows in one part; when some became identical afterwards (a cell
+   * or a column changed in Revisar), the ordinals part 1 loads with are taken.
    */
   private async ordinals(
     db: unknown,
@@ -640,7 +642,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
   ): Promise<Map<number, number>> {
     const pending = planned.filter((p) => p.parsed.file_external_id === null);
     if (pending.length === 0) return new Map();
-    type Entry = { id: number; position: FilePosition; key: string; own: boolean };
+    type Entry = { id: number; position: FilePosition; key: string; own: boolean; previous?: boolean; loads?: boolean };
     let ownTable: { table_key: string; source_id: number; split_part: number | null } | undefined;
     let previous: { run_id: number; source_id: number }[] = [];
     if (target.runId !== null) {
@@ -659,7 +661,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
     const timeline: Entry[] = pending.map((p) => ({
       id: p.row.id,
       // Without a run the given rows keep their staging order.
-      position: ownTable ? [1, ...ownTablePosition, p.row.row_number] : [0, 0, p.row.id],
+      position: ownTable ? [...ownTablePosition, p.row.row_number] : [0, 0, p.row.id],
       key: tupleKey(p.account.id, p.parsed),
       own: true,
     }));
@@ -672,11 +674,13 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         row_number: number;
         table_key: string;
         source_id: number;
+        table_status: string;
+        excluded: boolean;
         data: Record<string, unknown> | null;
       }>(
         db,
         importScopedSql`
-          SELECT s."id"::text AS id, s."row_number", t."table_key", t."source_id", s."data"
+          SELECT s."id"::text AS id, s."row_number", t."table_key", t."source_id", t."status" AS table_status, s."excluded", s."data"
           FROM "import_staging_rows" s
           JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
           WHERE ${tenantSql({ store_id: target.storeId }, 's')}
@@ -687,8 +691,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       );
       for (const row of others) {
         const id = Number(row.id);
-        const part = Number(row.source_id) === Number(ownTable.source_id) ? 1 : 0;
-        const position: FilePosition = [part, ...tableFilePosition(row.table_key), Number(row.row_number)];
+        const position: FilePosition = [...tableFilePosition(row.table_key), Number(row.row_number)];
         if (ownIds.has(id)) {
           // The given rows take their place in the file from the staging.
           const own = byId.get(id);
@@ -700,15 +703,40 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         if (!parsed || parsed.file_external_id !== null) continue;
         const account = await resolveOther(data);
         if (!account) continue;
-        timeline.push({ id, position, key: tupleKey(account.id, parsed), own: false });
+        timeline.push({
+          id,
+          position,
+          key: tupleKey(account.id, parsed),
+          own: false,
+          previous: Number(row.source_id) !== Number(ownTable.source_id),
+          loads: !row.excluded && !STAGING_IGNORED_TABLE_STATUSES.includes(row.table_status),
+        });
       }
     }
-    const counts = new Map<string, number>();
+    timeline.sort((a, b) => compareFilePositions(a.position, b.position) || a.id - b.id);
+    const counter = () => {
+      const counts = new Map<string, number>();
+      return (key: string): number => {
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+        return counts.get(key) as number;
+      };
+    };
+    // Part 1 counted its own rows alone: those ordinals are already its movements.
+    const taken = new Set<string>();
+    const inPrevious = counter();
+    for (const entry of timeline) {
+      if (!entry.previous) continue;
+      const ordinal = inPrevious(entry.key);
+      if (entry.loads) taken.add(`${ordinal}|${entry.key}`);
+    }
     const out = new Map<number, number>();
-    for (const entry of timeline.sort((a, b) => compareFilePositions(a.position, b.position) || a.id - b.id)) {
-      const next = (counts.get(entry.key) ?? 0) + 1;
-      counts.set(entry.key, next);
-      if (entry.own) out.set(entry.id, next);
+    const inFile = counter();
+    for (const entry of timeline) {
+      let ordinal = inFile(entry.key);
+      if (entry.previous) continue;
+      while (taken.has(`${ordinal}|${entry.key}`)) ordinal += 1;
+      taken.add(`${ordinal}|${entry.key}`);
+      if (entry.own) out.set(entry.id, ordinal);
     }
     return out;
   }
