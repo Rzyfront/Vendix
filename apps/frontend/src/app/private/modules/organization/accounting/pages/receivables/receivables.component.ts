@@ -441,6 +441,7 @@ export class OrgReceivablesComponent {
         { value: 'overdue', label: 'Vencida' },
         { value: 'paid', label: 'Pagada' },
         { value: 'written_off', label: 'Castigada' },
+        { value: 'cancelled', label: 'Cancelada' },
       ],
     },
   ];
@@ -461,7 +462,7 @@ export class OrgReceivablesComponent {
       priority: 1,
       badgeConfig: {
         type: 'status',
-        colorMap: { open: 'info', partial: 'warn', overdue: 'danger', paid: 'success', written_off: 'default' },
+        colorMap: { open: 'info', partial: 'warn', overdue: 'danger', paid: 'success', written_off: 'default', cancelled: 'default' },
       },
       transform: (val: string) => this.getStatusLabel(val),
     },
@@ -474,7 +475,7 @@ export class OrgReceivablesComponent {
     badgeConfig: {
       type: 'status',
       size: 'sm',
-      colorMap: { open: 'info', partial: 'warn', overdue: 'danger', paid: 'success', written_off: 'default' },
+      colorMap: { open: 'info', partial: 'warn', overdue: 'danger', paid: 'success', written_off: 'default', cancelled: 'default' },
     },
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
@@ -696,6 +697,7 @@ export class OrgReceivablesComponent {
       overdue: 'bg-error-light text-error',
       paid: 'bg-success-light text-success',
       written_off: 'bg-[var(--color-surface-secondary)] text-text-secondary',
+      cancelled: 'bg-[var(--color-surface-secondary)] text-text-secondary',
     };
     return classes[status] || 'bg-[var(--color-surface-secondary)] text-text-secondary';
   }

@@ -88,6 +88,7 @@ private carteraService = inject(CarteraService);
         { value: 'overdue', label: 'Vencida' },
         { value: 'paid', label: 'Pagada' },
         { value: 'written_off', label: 'Castigada' },
+        { value: 'cancelled', label: 'Cancelada' },
       ]},
   ];
 
@@ -147,7 +148,8 @@ private carteraService = inject(CarteraService);
           partial: 'warn',
           overdue: 'danger',
           paid: 'success',
-          written_off: 'default'}},
+          written_off: 'default',
+          cancelled: 'default'}},
       transform: (val: string) => this.getStatusLabel(val)},
   ];
 
@@ -164,7 +166,8 @@ private carteraService = inject(CarteraService);
         partial: 'warn',
         overdue: 'danger',
         paid: 'success',
-        written_off: 'default'}},
+        written_off: 'default',
+        cancelled: 'default'}},
     badgeTransform: (val: string) => this.getStatusLabel(val),
     detailKeys: [
       {
