@@ -2,7 +2,7 @@ import { providerDisplayName } from '../../../../../shared/utils/provider-displa
 import { bookingNoteText } from '../../../../../shared/utils/booking-note.util';
 import { posProductNeedsSchedule } from '../utils/pos-service-schedule.util';
 import { Injectable, InjectionToken, signal, computed, inject, DestroyRef, effect, untracked } from '@angular/core';
-import { Observable, ReplaySubject, defer, of, throwError, forkJoin } from 'rxjs';
+import { Observable, ReplaySubject, defer, of, throwError, forkJoin, timer } from 'rxjs';
 import { linesMissingStationCharge, stationLineAmount } from '../utils/pos-station-deposit.util';
 import {
   catchError,
@@ -3248,6 +3248,23 @@ export class PosCartService {
   }
 
   /**
+   * Lo que decide cuánto vale un código: las líneas y lo que descuentan las
+   * promociones. Poner o quitar el código no la cambia.
+   */
+  purchaseKey(): string {
+    return JSON.stringify([
+      this.promotionsTotal(),
+      this.cartState().items.map((i) => [
+        i.product.id,
+        i.variant_id ?? null,
+        i.quantity,
+        i.finalPrice,
+        i.totalPrice,
+      ]),
+    ]);
+  }
+
+  /**
    * Pick the items that fall inside the promotion's scope (product, category,
    * or order-wide). Como el motor: sin ítems libres y, si la tienda lo pide, sin
    * precio mayorista en las de producto o categoría.
@@ -3456,7 +3473,8 @@ export class PosCartService {
 
   /** Valida un código (cupón o promoción) sobre la compra actual del carrito. */
   validateDiscountCode(code: string): Observable<any> {
-    const { items, customer } = this.cartState();
+    const { items, customer, linkedOrderId } = this.cartState();
+    const purchase = this.purchaseKey();
     const lines = items
       .filter((item) => item.itemType !== 'custom')
       .map((item) => ({
@@ -3477,15 +3495,24 @@ export class PosCartService {
         lines.map((line) => line.product_id),
         [...new Set(lines.flatMap((line) => line.category_ids))],
         lines,
+        linkedOrderId,
       )
-      .pipe(map((response: any) => response?.data || response));
+      .pipe(
+        map((response: any) => response?.data || response),
+        // La compra cambió mientras respondía: ese monto ya no sirve.
+        switchMap((validation) =>
+          this.cartState().items.length === 0 || this.purchaseKey() === purchase
+            ? of(validation)
+            : this.validateDiscountCode(code),
+        ),
+      );
   }
 
   /**
    * QUI-1404 — el código puesto se calculó sobre la compra menos las
-   * promociones de ese momento: si cambian, se valida de nuevo para mostrar lo
-   * que se cobrará. Si ya no se puede usar, se quita y emite el aviso para el
-   * cajero; en los demás casos emite `null`.
+   * promociones de ese momento: si algo cambia, se valida de nuevo para mostrar
+   * lo que se cobrará. Si ya no se puede usar, se quita y emite el aviso para el
+   * cajero; en los demás casos emite `null`. Un fallo de red se reintenta una vez.
    */
   refreshDiscountCode(): Observable<string | null> {
     const { appliedDiscounts, items } = this.cartState();
@@ -3507,6 +3534,11 @@ export class PosCartService {
           this.applyCouponDiscount(validation);
         }
         return null;
+      }),
+      retry({
+        count: 1,
+        delay: (error) =>
+          error?.status === 0 || error?.status >= 500 ? timer(1000) : throwError(() => error),
       }),
       catchError((error) => of(drop(error?.error?.message))),
     );

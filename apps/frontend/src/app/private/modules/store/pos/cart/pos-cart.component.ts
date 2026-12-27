@@ -763,6 +763,7 @@ export class PosCartComponent {
   protected readonly needsSchedule = posProductNeedsSchedule;
   protected destroyRef = inject(DestroyRef);
   private static readonly PROMOTIONS_REFRESH_MS = 15 * 60 * 1000;
+  private static readonly COUPON_REFRESH_DELAY_MS = 300;
 protected cartService = inject(PosCartService);
   /** PSVERSION0001 paso 4 — solo lectura de activeSession() para la tira. */
   readonly cashRegisterService = inject(PosCashRegisterService);
@@ -890,7 +891,7 @@ protected cartService = inject(PosCartService);
         a.selection === b.selection,
     },
   );
-  private readonly promotionsTotal = computed(() => this.cartService.promotionsTotal());
+  private readonly purchaseKey = computed(() => this.cartService.purchaseKey());
   couponCode = '';
   couponLoading = false;
 
@@ -1100,12 +1101,17 @@ protected cartService = inject(PosCartService);
           .subscribe();
       });
 
-    // El cupón se calcula sobre lo que dejan las promociones: si ese total
-    // cambia, se valida otra vez. Aplicarlo no lo cambia, así que no hay ciclo.
-    toObservable(this.promotionsTotal)
+    // El cupón se calcula sobre la compra que dejan las promociones: si cambia,
+    // se valida otra vez, cuando el cajero deja de tocarla. Aplicarlo no la
+    // cambia, así que no hay ciclo.
+    toObservable(this.purchaseKey)
       .pipe(
         skip(1),
-        switchMap(() => this.cartService.refreshDiscountCode()),
+        switchMap(() =>
+          timer(PosCartComponent.COUPON_REFRESH_DELAY_MS).pipe(
+            switchMap(() => this.cartService.refreshDiscountCode()),
+          ),
+        ),
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe((warning) => {

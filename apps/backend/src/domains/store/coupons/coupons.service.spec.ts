@@ -112,6 +112,30 @@ describe('CouponsService.validate — cupón desactivado que la orden ya usa (QU
   });
 });
 
+describe('CouponsService.validateForOrder — orden abierta en la caja (QUI-1404)', () => {
+  const open = (order: { coupon_id: number | null; state: string } | null, own: number) => {
+    const svc = build({ max_uses: 1, current_uses: 1 }, { total: own, own });
+    (svc as any).prisma.orders = { findFirst: jest.fn().mockResolvedValue(order) };
+    return svc;
+  };
+
+  it('la orden guardada que ya consumió el último uso conserva su cupón', async () => {
+    await expect(open({ coupon_id: 1, state: 'created' }, 1).validateForOrder(dto, 55)).resolves.toMatchObject({
+      valid: true, coupon_id: 1, discount_amount: 10,
+    });
+  });
+
+  it('si el uso es de otra orden, sigue agotado', async () => {
+    await expect(open({ coupon_id: null, state: 'created' }, 0).validateForOrder(dto, 55)).rejects.toMatchObject({
+      errorCode: 'CPN_LIMIT_001',
+    });
+  });
+
+  it('una orden que no es de la tienda no libera ningún uso', async () => {
+    await expect(open(null, 1).validateForOrder(dto, 55)).rejects.toMatchObject({ errorCode: 'CPN_LIMIT_001' });
+  });
+});
+
 describe('CouponsService.create — código compartido con promociones', () => {
   it('rechaza el código de una promoción existente (la casilla es la misma)', async () => {
     const prisma: any = {

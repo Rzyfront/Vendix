@@ -56,6 +56,18 @@ describe('PosApiService · promociones activas', () => {
     expect(next).toHaveBeenCalledOnceWith({ data: [5] });
   });
 
+  it('valida el código sin contar el uso de la orden abierta', () => {
+    service.validateCoupon('DIEZ', 100, 99, [], [], [], 700).subscribe();
+    const saved = http.expectOne((r) => r.url.endsWith('/store/promotions/discount-code/validate'));
+    expect(saved.request.params.toString()).toBe('exclude_order_id=700');
+    saved.flush({ data: null });
+
+    service.validateCoupon('DIEZ', 100, 99, [], [], [], null).subscribe();
+    const fresh = http.expectOne((r) => r.url.endsWith('/store/promotions/discount-code/validate'));
+    expect(fresh.request.params.toString()).toBe('');
+    fresh.flush({ data: null });
+  });
+
   it('un fallo no queda pegado: se puede volver a pedir', () => {
     const failed = jasmine.createSpy('error');
     service.getActivePromotions().subscribe({ error: failed });

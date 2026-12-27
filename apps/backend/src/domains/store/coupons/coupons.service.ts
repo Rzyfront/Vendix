@@ -312,7 +312,8 @@ export class CouponsService {
 
   /**
    * `opts.excludeOrderId` (aditivo, SOLO uso interno — deliberadamente fuera
-   * del DTO HTTP para que un cliente no pueda saltarse los límites): al
+   * del DTO HTTP para que un cliente no pueda saltarse los límites; la caja
+   * pasa por `validateForOrder`, que comprueba la orden): al
    * revalidar el cupón YA aplicado a una orden, los usos que esa misma orden
    * registró (`coupon_uses`/`current_uses`) no cuentan contra los límites
    * global ni por cliente. Sin la opción el comportamiento es el de siempre.
@@ -416,6 +417,26 @@ export class CouponsService {
         : null,
       ...(keptInactive ? { kept_inactive: true as const } : {}),
     };
+  }
+
+  /**
+   * Vista previa del código sobre una orden abierta en la caja, con las mismas
+   * reglas del editor al guardar: su propio uso no cuenta contra los límites.
+   * La orden se busca en la tienda actual; si no es de ella, valida como venta
+   * nueva.
+   */
+  async validateForOrder(dto: ValidateCouponDto, orderId: number) {
+    const order = await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: { coupon_id: true, state: true },
+    });
+    if (!order) return this.validate(dto);
+    return this.validate(dto, {
+      excludeOrderId: orderId,
+      orderCouponId: order.coupon_id,
+      orderState: order.state,
+      keepInactiveUsedByOrder: true,
+    });
   }
 
   /** Vigencia, cupos global/por cliente y compra mínima de un cupón activo. */

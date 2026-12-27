@@ -1,7 +1,7 @@
 import { signal, type EnvironmentProviders, type Provider, type WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { of, Subject, throwError } from 'rxjs';
+import { defer, of, Subject, throwError } from 'rxjs';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideRouter } from '@angular/router';
@@ -937,7 +937,13 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
       } });
     const chooseAna = () => {
       service.setCustomer({ id: 99, first_name: 'Ana' } as any).subscribe();
+      settle();
+    };
+    /** Deja pasar la espera entre cambios seguidos. */
+    const settle = () => {
       TestBed.tick();
+      TestBed.tick();
+      jasmine.clock().tick(300);
       TestBed.tick();
     };
 
@@ -979,6 +985,59 @@ describe('PosCartComponent · promociones al cambiar lista de precios o precio',
       tenPercent('DIEZ', 40700).subscribe((response) => reply.next(response));
       expect(service.getAppliedCoupon()).toBeNull();
       expect(summary().total).toBe(40700);
+    });
+
+    it('quitar y volver a poner la galleta recalcula el cupón aunque la promoción no cambie', () => {
+      service.removeFromCart('b').subscribe();
+      settle();
+      expect(service.promotionsTotal()).toBe(3570);
+      expect(summary().total).toBe(28917);
+
+      service.cartState.update((state) => ({ ...state, items: [...state.items, cookie] }));
+      settle();
+      expect(summary().total).toBe(33417);
+      expect(validateCoupon).toHaveBeenCalledTimes(3);
+      settle();
+      expect(validateCoupon).toHaveBeenCalledTimes(3);
+    });
+
+    it('dos cambios seguidos hacen una sola consulta, con la compra final', () => {
+      service.updateCartItem({ itemId: 'b', quantity: 3 }).subscribe();
+      TestBed.tick();
+      jasmine.clock().tick(100);
+      service.updateCartItem({ itemId: 'b', quantity: 2 }).subscribe();
+      settle();
+      expect(validateCoupon).toHaveBeenCalledTimes(2);
+      expect(summary().total).toBe(37917);
+    });
+
+    it('si la compra cambia mientras se valida el código, se usa la compra nueva', () => {
+      service.removeCoupon();
+      const reply = new Subject<any>();
+      validateCoupon.and.returnValue(reply);
+      service.validateDiscountCode('DIEZ').subscribe((v) => service.applyCouponDiscount(v));
+      service.removeFromCart('b').subscribe();
+      validateCoupon.and.callFake(tenPercent);
+      tenPercent('DIEZ', 37130).subscribe((response) => reply.next(response));
+      expect(summary().total).toBe(28917);
+    });
+
+    it('la orden abierta viaja en la validación para no contar su propio uso', () => {
+      service.cartState.update((state) => ({ ...state, linkedOrderId: 700 }));
+      service.refreshDiscountCode().subscribe();
+      expect(validateCoupon.calls.mostRecent().args[6]).toBe(700);
+    });
+
+    it('un fallo de red se reintenta y el cupón sigue puesto', () => {
+      let failures = 1;
+      validateCoupon.and.callFake((code: string, base: number) =>
+        defer(() => (failures-- > 0 ? throwError(() => ({ status: 0 })) : tenPercent(code, base))),
+      );
+      service.removeFromCart('b').subscribe();
+      settle();
+      jasmine.clock().tick(1000);
+      expect(summary().total).toBe(28917);
+      expect(warning).not.toHaveBeenCalled();
     });
   });
 

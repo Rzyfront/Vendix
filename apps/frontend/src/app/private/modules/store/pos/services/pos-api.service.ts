@@ -199,9 +199,11 @@ export class PosApiService {
       quantity?: number;
       unit_price?: number;
     }>,
+    orderId?: number | null,
   ): Observable<any> {
     // Casilla única: valida un cupón o, si no hay cupón con ese código, una
-    // promoción con ese código (mismo permiso y mismo cuerpo que cupones).
+    // promoción con ese código (mismo permiso y mismo cuerpo que cupones). El
+    // uso que ya registró la orden abierta no cuenta contra ella misma.
     return this.http.post(`${this.apiUrl}/store/promotions/discount-code/validate`, {
       code,
       cart_subtotal: cartSubtotal,
@@ -209,6 +211,6 @@ export class PosApiService {
       product_ids: productIds,
       category_ids: categoryIds,
       items,
-    });
+    }, { params: orderId != null ? { exclude_order_id: orderId } : {} });
   }
 }

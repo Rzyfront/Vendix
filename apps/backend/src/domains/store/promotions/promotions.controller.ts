@@ -119,12 +119,18 @@ export class PromotionsController {
    * cupones. Primero busca un cupón (comportamiento idéntico al de
    * `/store/coupons/validate`, incluido `CPN_FIND_001` si no existe ningún
    * código); si no hay cupón con ese código, valida la promoción que lo tenga
-   * (fechas, días, hora de la tienda, límites y alcance).
+   * (fechas, días, hora de la tienda, límites y alcance). `exclude_order_id`:
+   * orden abierta en la caja, cuyo propio uso no cuenta. Es solo la vista
+   * previa: guardar y cobrar vuelven a validar contra la orden real.
    */
   @Post('discount-code/validate')
   @Permissions('store:coupons:validate')
   @HttpCode(HttpStatus.OK)
-  async validateDiscountCode(@Body() dto: ValidateCouponDto) {
+  async validateDiscountCode(
+    @Body() dto: ValidateCouponDto,
+    @Query('exclude_order_id', new ParseIntPipe({ optional: true }))
+    excludeOrderId?: number,
+  ) {
     const target = await this.promotion_engine_service.resolveDiscountCode(
       dto.code,
     );
@@ -132,10 +138,14 @@ export class PromotionsController {
       const result = await this.promotion_engine_service.previewPromotionCode(
         target.promotion_id,
         dto,
+        excludeOrderId,
       );
       return this.response_service.success(result, 'Promoción aplicada');
     }
-    const coupon = await this.coupons_service.validate(dto);
+    const coupon =
+      excludeOrderId != null
+        ? await this.coupons_service.validateForOrder(dto, excludeOrderId)
+        : await this.coupons_service.validate(dto);
     return this.response_service.success(
       { ...coupon, kind: 'coupon', coupon_code: coupon.code },
       'Cupón validado exitosamente',

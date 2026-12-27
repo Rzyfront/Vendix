@@ -434,6 +434,7 @@ export class PromotionEngineService {
         unit_price?: number;
       }>;
     },
+    excludeOrderId?: number,
   ) {
     const items = (dto.items ?? [])
       .filter((item) => Number(item.product_id) > 0)
@@ -458,7 +459,11 @@ export class PromotionEngineService {
         };
       });
     const { code_discount, applied } = await this.quoteWithPromotionCode(
-      { items, customer_id: dto.customer_id ?? null },
+      {
+        items,
+        customer_id: dto.customer_id ?? null,
+        exclude_order_id: excludeOrderId ?? null,
+      },
       promotionId,
     );
     return {
