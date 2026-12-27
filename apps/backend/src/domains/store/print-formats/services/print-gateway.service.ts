@@ -55,7 +55,7 @@ import {
 import { StandardPrintDataModel } from '../interfaces/standard-print-data.model';
 import {
   DEFAULT_STORE_TIMEZONE,
-  resolveStoreTimezone,
+  readStoreTimezoneAndSettings,
 } from '../../../../common/utils/store-timezone.util';
 import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
@@ -169,17 +169,23 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
 
   /**
    * Zona horaria de la tienda para el helper `{{date}}` del compositor
-   * (Step 8). Nunca lanza: los specs que construyen este gateway a mano
-   * (engine-pdf, profile-template, dispatch-note-pdf) mockean
+   * (Step 8) y su RNT (QUI-1441), de una sola lectura: viven en la misma fila
+   * y cada impresión tiene tope de consultas. Nunca lanza: los specs que
+   * construyen este gateway a mano (engine-pdf, profile-template,
+   * dispatch-note-pdf) mockean
    * `PrintLayoutComposerService` entero y no siempre traen `store_settings`
    * en su doble de `prisma`, así que una resolución fallida degrada al
-   * default en vez de romper el render.
+   * default, sin RNT, en vez de romper el render.
    */
-  private async resolveGatewayTimezone(storeId: number): Promise<string> {
+  private async readStorePrintSettings(storeId: number): Promise<{ timezone: string; rnt: string | null }> {
     try {
-      return await resolveStoreTimezone(this.prisma, storeId);
-    } catch {
-      return DEFAULT_STORE_TIMEZONE;
+      const { timezone, settings } = await readStoreTimezoneAndSettings(this.prisma, storeId);
+      return { timezone, rnt: rntFromSettings(settings) };
+    } catch (error) {
+      this.logger.warn(
+        `PrintGateway: no se pudieron leer los ajustes de la tienda ${storeId}: ${(error as Error)?.message}`,
+      );
+      return { timezone: DEFAULT_STORE_TIMEZONE, rnt: null };
     }
   }
 
@@ -196,39 +202,17 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     formatType: print_format_type_enum,
     mode: 'dummy' | 'tokenized' = 'dummy',
     preview = false,
-    timezone = this.resolveGatewayTimezone(storeId),
+    storeSettings = this.readStorePrintSettings(storeId),
   ): Promise<string> {
-    const [tz, images, printData] = await Promise.all([
-      timezone,
+    const [{ timezone: tz, rnt }, images] = await Promise.all([
+      storeSettings,
       this.resolvePrintImages(storeId, definition, preview, FISCAL_FORMATS.has(formatType as string)),
-      this.withCurrentRnt(storeId, formatType, data),
     ]);
+    const printData = RNT_PRINT_FORMATS.has(formatType) ? withStoreRnt(data, rnt) : data;
     const printed = withTicketLogoDefault(definition, formatType, printData?.store?.logo_url);
     return images
       ? this.composer.compose(printed, printData, mode, tz, images)
       : this.composer.compose(printed, printData, mode, tz);
-  }
-
-  /**
-   * QUI-1441 — puts the store's current RNT on the print data. A failed read
-   * prints the document without it: the RNT never stops a ticket.
-   */
-  private async withCurrentRnt(
-    storeId: number,
-    formatType: print_format_type_enum,
-    data: StandardPrintDataModel,
-  ): Promise<StandardPrintDataModel> {
-    if (!RNT_PRINT_FORMATS.has(formatType)) return data;
-    try {
-      const row = await this.prisma.store_settings.findFirst({
-        where: { store_id: storeId },
-        select: { settings: true },
-      });
-      return withStoreRnt(data, rntFromSettings(row?.settings));
-    } catch (error) {
-      this.logger.warn(`PrintGateway: no se pudo leer el RNT de la tienda ${storeId}: ${(error as Error)?.message}`);
-      return withStoreRnt(data, null);
-    }
   }
 
   /**
@@ -534,7 +518,7 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
     const dataRead = startEarly(async () =>
       this.registry.getProvider(formatType).fetchDocumentData(storeId, documentId),
     );
-    const timezone = this.resolveGatewayTimezone(storeId);
+    const storeSettings = this.readStorePrintSettings(storeId);
     const profileTemplateId = await this.resolveProfileTemplateId(
       storeId,
       formatType,
@@ -640,7 +624,7 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
       formatType,
       'dummy',
       false,
-      timezone,
+      storeSettings,
     );
 
     const elapsed = Date.now() - start;

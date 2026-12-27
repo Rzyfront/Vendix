@@ -24,9 +24,13 @@ export const RNT_PRINT_FORMATS: ReadonlySet<string> = new Set([
 
 const HEADER_SECTION_TYPES: ReadonlySet<string> = new Set(['header', 'fiscal_header']);
 
-/** RNT inside a `store_settings.settings` JSON; `null` when the store has none. */
+/** "RNT" typed as part of the number: every print already puts it in front. */
+const TYPED_RNT_PREFIX = /^RNT[\s:.#-]*/i;
+
+/** RNT to print from a `store_settings.settings` JSON; `null` when the store has none. */
 export function rntFromSettings(settings: unknown): string | null {
-  return storeRnt((settings as { hospitality?: RntSettings } | null | undefined)?.hospitality);
+  const rnt = storeRnt((settings as { hospitality?: RntSettings } | null | undefined)?.hospitality);
+  return rnt?.replace(TYPED_RNT_PREFIX, '') || null;
 }
 
 /** The print data with the store's current RNT, or without any when it has none. */

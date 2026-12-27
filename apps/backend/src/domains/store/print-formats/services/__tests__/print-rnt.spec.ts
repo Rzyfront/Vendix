@@ -8,7 +8,7 @@ import { PDFDocument } from '@common/pdf/pdfkit';
 import { InvoicePdfBuilder, type InvoicePdfData } from '../../../invoicing/services/invoice-pdf.builder';
 import type { PrintFormatDefinition } from '../../interfaces/print-format.interface';
 import { attachPdfPrintDesignMedia, planPdfPrintDesign, withPdfPrintDesign } from '../../lib/pdf-print-design';
-import { RNT_FIELD_ID, RNT_PRINT_FORMATS } from '../../lib/print-rnt';
+import { RNT_FIELD_ID, RNT_PRINT_FORMATS, rntFromSettings } from '../../lib/print-rnt';
 import { DOCUMENT_ID, STORE_ID, buildPrintGateway, factoryDefinition, printHtml } from './print-output.harness';
 
 const RNT = '12345';
@@ -70,6 +70,34 @@ describe('RNT en el papel (QUI-1441)', () => {
     const formatType = 'pos_sale_ticket' as print_format_type_enum;
     expect(await print(formatType, factoryDefinition(formatType), '67890', 'preview')).toContain('RNT 67890');
     expect(await print(formatType, factoryDefinition(formatType), '', 'preview')).not.toContain('RNT');
+  });
+
+  it('imprimir lee los ajustes de la tienda una sola vez: zona horaria y RNT salen de la misma fila', async () => {
+    const formatType = 'pos_sale_ticket' as print_format_type_enum;
+    const service = await buildPrintGateway(formatType, factoryDefinition(formatType));
+    const { prisma } = service as unknown as { prisma: { store_settings: { findFirst: jest.Mock } } };
+    prisma.store_settings.findFirst.mockClear();
+    prisma.store_settings.findFirst.mockResolvedValue({ settings: { hospitality: { rnt_number: RNT } } });
+    expect((await service.renderDocument(STORE_ID, formatType, DOCUMENT_ID)).html).toContain('RNT 12345');
+    expect(prisma.store_settings.findFirst).toHaveBeenCalledTimes(1);
+  });
+
+  it('si no se pueden leer los ajustes, el ticket sale igual, sin RNT', async () => {
+    const formatType = 'pos_sale_ticket' as print_format_type_enum;
+    const service = await buildPrintGateway(formatType, factoryDefinition(formatType));
+    const { prisma } = service as unknown as { prisma: { store_settings: { findFirst: jest.Mock } } };
+    prisma.store_settings.findFirst.mockRejectedValue(new Error('sin base'));
+    expect((await service.renderDocument(STORE_ID, formatType, DOCUMENT_ID)).html).toBe(
+      await printHtml(formatType, factoryDefinition(formatType)),
+    );
+  });
+
+  it.each(['RNT 12345', 'rnt: 12345', 'RNT12345', '12345'])('escrito como «%s» se imprime una sola vez «RNT»', (typed) => {
+    expect(rntFromSettings({ hospitality: { rnt_number: typed } })).toBe(RNT);
+  });
+
+  it('escribir solo «RNT» es no tener número', () => {
+    expect(rntFromSettings({ hospitality: { rnt_number: ' RNT ' } })).toBeNull();
   });
 
   it('la cotización y la comanda no lo imprimen', async () => {
