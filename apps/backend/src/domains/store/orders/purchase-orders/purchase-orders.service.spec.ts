@@ -5994,6 +5994,7 @@ describe('PurchaseOrdersService.findNewItemConflicts()', () => {
     expect(res.conflicts[0]).toMatchObject({
       product_id: 5,
       requires_serial_numbers: true,
+      purchase_factor: 1,
     });
   });
 

@@ -147,7 +147,7 @@ export class SerialNumberEnforcementService {
     if (validCount !== requested_qty) {
       throw new VendixHttpException(
         ErrorCodes.SERIAL_REQUIRED_001,
-        `Hay números de serie de ${await this.productLabel(product_id, tx)} que no se pueden usar: ya salieron del inventario o son de otro producto (${validCount} de ${requested_qty} sirven).`,
+        `Hay números de serie de ${await this.productLabel(product_id, tx)} que no se pueden usar: ya salieron del inventario, todavía no han llegado o son de otro producto (${validCount} de ${requested_qty} sirven).`,
         {
           product_id,
           requested_qty,

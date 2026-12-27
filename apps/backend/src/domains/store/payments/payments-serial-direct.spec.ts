@@ -21,7 +21,8 @@ describe('PaymentsService E.1 immediate serial preflight', () => {
         id: 77, store_id: 10, track_inventory: true, product_type: 'physical',
       }]) },
       inventory_serial_numbers: { findMany: jest.fn().mockResolvedValue(rows) },
-      sales_document_serials: { count: jest.fn().mockResolvedValue(0) },
+      sales_document_serials: { findMany: jest.fn().mockResolvedValue([]) },
+      dispatch_note_items: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const validate = (items: ReturnType<typeof selection>) =>
       (service as any).assertImmediatePosSerials(tx, order, items);
@@ -34,7 +35,7 @@ describe('PaymentsService E.1 immediate serial preflight', () => {
       errorCode: 'SERIAL_REQUIRED_001',
     });
     await expect(validate(selection([1, 1]))).rejects.toThrow();
-    expect(tx.sales_document_serials.count).not.toHaveBeenCalled();
+    expect(tx.sales_document_serials.findMany).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -48,9 +49,21 @@ describe('PaymentsService E.1 immediate serial preflight', () => {
 
   it('rejects reused document links and duplicate free text', async () => {
     const { validate, tx } = setup();
-    tx.sales_document_serials.count.mockResolvedValue(1);
+    tx.sales_document_serials.findMany.mockResolvedValue([
+      { id: 9, document_item_type: 'order_item', document_item_id: 500 },
+    ]);
     await expect(validate(selection([1], ['IMEI-2']))).rejects.toThrow();
     await expect(validate(selection([], ['IMEI-2', 'IMEI-2']))).rejects.toThrow();
+  });
+
+  it('QUI-1424: vende el serial enlazado a su compra, no el de una remisión de salida', async () => {
+    const { validate, tx } = setup();
+    tx.sales_document_serials.findMany.mockResolvedValue([
+      { id: 9, document_item_type: 'dispatch_note_item', document_item_id: 700 },
+    ]);
+    await expect(validate(selection([1], ['IMEI-2']))).rejects.toThrow('otro documento');
+    tx.dispatch_note_items.findMany.mockResolvedValue([{ id: 700 }]);
+    await expect(validate(selection([1], ['IMEI-2']))).resolves.toBeUndefined();
   });
 
   it('rejects the same serial selected by id and text across two order lines', async () => {

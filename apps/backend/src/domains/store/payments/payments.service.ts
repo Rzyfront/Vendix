@@ -160,6 +160,7 @@ import {
 import { stripBookingMarker } from '../../../common/utils/booking-note-marker.util';
 import { SerialNumberEnforcementService } from '../inventory/serial-numbers/serial-number-enforcement.service';
 import { InventorySerialNumbersService } from '../inventory/serial-numbers/inventory-serial-numbers.service';
+import { splitSerialLinks } from '../inventory/serial-numbers/receipt-link.util';
 import {
   AuditService,
   AuditResource,
@@ -10223,9 +10224,9 @@ export class PaymentsService {
         }
         usedTexts.add(text);
       }
-      if (existing.length && await tx.sales_document_serials.count({
-        where: { serial_number_id: { in: existing.map((row: any) => row.id) } },
-      })) {
+      // QUI-1424 — el enlace con la compra que lo trajo no impide venderlo.
+      const links = await splitSerialLinks(tx, existing.map((row: any) => row.id));
+      if (links.committed.length > 0) {
         throw new VendixHttpException(ErrorCodes.SERIAL_REQUIRED_001, 'Un serial ya está asociado a otro documento.');
       }
     }

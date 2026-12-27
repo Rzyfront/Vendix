@@ -13,6 +13,7 @@ import {
   PatchSerialNumberDto,
   SummarySerialNumbersDto,
 } from '../dto/create-inventory-serial-number.dto';
+import { splitSerialLinks } from './receipt-link.util';
 
 /**
  * QUI-431 — Serial-number pool service (rewritten against the real schema).
@@ -291,7 +292,8 @@ export class InventorySerialNumbersService {
    * product/variant at a location.
    *
    * - `receipt_serial_ids` are the serials already typed when the purchase
-   *   remisión was confirmed: those same rows enter the stock.
+   *   remisión was confirmed: those same rows enter the stock. They must cover
+   *   `qty`: otherwise it is rejected (SERIAL_REQUIRED_001), never filled.
    * - Provided `serial_numbers` go next (trimmed, blanks dropped). A repeated or
    *   already registered one is rejected (SERIAL_DUP_001).
    * - If fewer real serials are provided than `qty`, the gap is filled with
@@ -324,6 +326,14 @@ export class InventorySerialNumbersService {
           tx,
         )
       : 0;
+    // Una remisión con seriales escritos nunca se completa con inventados.
+    if (receipt_serial_ids?.length && entered !== qty) {
+      throw new VendixHttpException(
+        ErrorCodes.SERIAL_REQUIRED_001,
+        `La remisión trae ${entered} número(s) de serie y entran ${qty} unidades. Anúlala y vuelve a recibir la compra con un número de serie por unidad.`,
+        { product_id, provided_count: entered, requested_qty: qty },
+      );
+    }
     const pending = Math.max(0, qty - entered);
 
     // Normalize provided serials: trim, drop blanks, cap at what is pending.
@@ -770,7 +780,7 @@ export class InventorySerialNumbersService {
     if (serial.status !== serial_status_enum.in_stock) {
       throw new VendixHttpException(
         ErrorCodes.SERIAL_DELETE_BLOCKED_409,
-        undefined,
+        `El número de serie «${serial.serial_number}» no se puede eliminar: solo se eliminan los que están «En stock».`,
         { serial_id: id, status: serial.status },
       );
     }
@@ -783,7 +793,7 @@ export class InventorySerialNumbersService {
     if (linkedCount > 0) {
       throw new VendixHttpException(
         ErrorCodes.SERIAL_DELETE_BLOCKED_409,
-        undefined,
+        `El número de serie «${serial.serial_number}» no se puede eliminar: está en una compra o una venta. Si quedó mal escrito, edítalo.`,
         { serial_id: id, linked_documents: linkedCount },
       );
     }
@@ -961,22 +971,10 @@ export class InventorySerialNumbersService {
     serial_id: number,
     prisma: any,
   ): Promise<void> {
-    const link = await prisma.sales_document_serials.findFirst({
-      where: {
-        serial_number_id: serial_id,
-        document_item_type: sales_document_item_type_enum.dispatch_note_item,
-      },
-      select: { id: true, document_item_id: true },
+    const { receipt } = await splitSerialLinks(prisma, [serial_id]);
+    if (receipt.length === 0) return;
+    await prisma.sales_document_serials.deleteMany({
+      where: { id: { in: receipt } },
     });
-    if (!link) return;
-    const receipt = await prisma.dispatch_note_items.findFirst({
-      where: {
-        id: link.document_item_id,
-        dispatch_note: { direction: 'inbound', subtype: 'purchase_receipt' },
-      },
-      select: { id: true },
-    });
-    if (!receipt) return;
-    await prisma.sales_document_serials.deleteMany({ where: { id: link.id } });
   }
 }

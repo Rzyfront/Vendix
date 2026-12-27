@@ -117,6 +117,119 @@ export function resolvePurchaseUomFactor(
   };
 }
 
+/** Producto con lo que decide su conversión de compra a existencias. */
+export interface PurchaseFactorProduct extends PurchaseUomProductLite {
+  is_ingredient?: boolean | null;
+  stock_uom_id?: number | null;
+  purchase_uom_id?: number | null;
+}
+
+/** Unidades capturadas en la línea de la orden. */
+export interface LineUomIds {
+  purchase_uom_id?: number | null;
+  stock_uom_id?: number | null;
+}
+
+/**
+ * Cuántas unidades de existencias trae cada unidad de compra; `null` si el
+ * producto no convierte. Es el factor con el que la recepción mueve las existencias.
+ */
+export function purchaseFactor(
+  product: PurchaseFactorProduct | null | undefined,
+): number | null {
+  // QUI-1017 — stock en masa/volumen con las dos unidades resueltas: el
+  // factor sale del catálogo (o del contenido por envase), sea o no insumo.
+  // Un `purchase_to_stock_factor` vacío ya no cae a 1 (kg recibido como g).
+  // Solo aplica cuando la fila trae las relaciones de unidad; el resto del
+  // catálogo sigue exactamente igual que antes.
+  if (product && ('stock_uom' in product || 'purchase_uom' in product)) {
+    const resolution = resolvePurchaseUomFactor(product);
+    if (resolution.kind === 'ok') return resolution.factor;
+  }
+
+  const factor = Number(product?.purchase_to_stock_factor ?? 1);
+  // QUI-648 — la conversión al recibir deja de ser exclusiva del insumo:
+  // comprar 5 rollos y almacenar 100.000 mm es el mismo mecanismo que
+  // comprar un saco y almacenar gramos. Lo que decide es tener las dos
+  // unidades declaradas y un factor real; un producto sin factor sigue
+  // recibiendo uno a uno, exactamente como hoy.
+  const declaresBothUoms =
+    product?.stock_uom_id != null && product?.purchase_uom_id != null;
+  return (!!product?.is_ingredient || declaresBothUoms) &&
+    factor > 0 &&
+    Number.isFinite(factor)
+    ? factor
+    : null;
+}
+
+/** Cantidad comprada, en unidades de existencias (enteras). */
+export function toStockUnits(quantity: number, factor: number | null): number {
+  return factor == null ? quantity : Math.round(quantity * factor);
+}
+
+/**
+ * QUI-978 — El producto con las unidades capturadas en la línea encima de las
+ * guardadas, igual que `receiptUomBlockMessages` y que la recepción (que las
+ * sella antes de convertir). Con las dos unidades de la misma dimensión el
+ * factor sale del catálogo, como en `syncIngredientConfigOnReceipt`. Sin
+ * unidades en la línea devuelve el mismo producto: el resto del catálogo no
+ * cambia.
+ */
+export function withLineUoms<T extends object>(
+  product: T | null | undefined,
+  line: LineUomIds,
+  uoms: ReadonlyMap<number, PurchaseUomLite>,
+): T | null | undefined {
+  if (!product) return product;
+  const purchase =
+    line.purchase_uom_id != null
+      ? uoms.get(Number(line.purchase_uom_id))
+      : undefined;
+  const stock =
+    line.stock_uom_id != null ? uoms.get(Number(line.stock_uom_id)) : undefined;
+  if (!purchase && !stock) return product;
+  const ratio =
+    purchase && stock && purchase.dimension === stock.dimension
+      ? Math.round(uomRatio(purchase, stock) ?? 0)
+      : 0;
+  return {
+    ...product,
+    ...(purchase
+      ? { purchase_uom_id: Number(line.purchase_uom_id), purchase_uom: purchase }
+      : {}),
+    ...(stock
+      ? { stock_uom_id: Number(line.stock_uom_id), stock_uom: stock }
+      : {}),
+    ...(ratio >= 1 ? { purchase_to_stock_factor: ratio } : {}),
+  };
+}
+
+export interface UomReader {
+  units_of_measure: { findMany: (args: any) => Promise<any[]> };
+}
+
+/** Unidades capturadas en las líneas, por id. Sin ninguna no consulta. */
+export async function loadLineUoms(
+  reader: UomReader,
+  lines: ReadonlyArray<LineUomIds | null | undefined>,
+): Promise<Map<number, PurchaseUomLite>> {
+  const ids = Array.from(
+    new Set(
+      lines
+        .flatMap((l) => [l?.purchase_uom_id, l?.stock_uom_id])
+        .filter((v): v is number => v != null)
+        .map(Number),
+    ),
+  );
+  if (ids.length === 0) return new Map();
+  const rows: Array<PurchaseUomLite & { id: number }> =
+    await reader.units_of_measure.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, code: true, dimension: true, factor_to_base: true },
+    });
+  return new Map(rows.map((row) => [Number(row.id), row]));
+}
+
 /** Select de Prisma con lo que necesita {@link resolvePurchaseUomFactor}. */
 export const PURCHASE_UOM_RELATIONS_SELECT = {
   stock_uom: { select: { code: true, dimension: true, factor_to_base: true } },
@@ -124,3 +237,77 @@ export const PURCHASE_UOM_RELATIONS_SELECT = {
     select: { code: true, dimension: true, factor_to_base: true },
   },
 } as const;
+
+/** Select de Prisma con lo que necesita {@link purchaseFactor}. */
+export const PURCHASE_FACTOR_SELECT = {
+  is_ingredient: true,
+  purchase_to_stock_factor: true,
+  stock_uom_id: true,
+  purchase_uom_id: true,
+  ...PURCHASE_UOM_RELATIONS_SELECT,
+} as const;
+
+interface ReceiptNoteLine {
+  id: number;
+  product_id: number;
+  product_variant_id?: number | null;
+  purchase_order_item_id?: number | null;
+  dispatched_quantity: number;
+}
+
+/**
+ * QUI-1424 — Unidades de existencias que entran por cada línea de una remisión de
+ * compra: son los números de serie que lleva. La remisión de una orden viaja en
+ * unidades de compra (1 docena) y al recibirla entran 12; sin orden ya viaja en
+ * unidades de existencias.
+ */
+export async function receiptStockUnits(
+  db: UomReader & {
+    purchase_order_items: { findMany: (args: any) => Promise<any[]> };
+  },
+  purchase_order_id: number | null | undefined,
+  lines: ReadonlyArray<ReceiptNoteLine>,
+): Promise<Map<number, number>> {
+  const orderLines: Array<
+    LineUomIds & {
+      id: number;
+      product_id: number | null;
+      product_variant_id: number | null;
+      products: PurchaseFactorProduct | null;
+    }
+  > =
+    purchase_order_id == null || lines.length === 0
+      ? []
+      : await db.purchase_order_items.findMany({
+          where: {
+            purchase_order_id,
+            product_id: { in: lines.map((line) => line.product_id) },
+          },
+          select: {
+            id: true,
+            product_id: true,
+            product_variant_id: true,
+            purchase_uom_id: true,
+            stock_uom_id: true,
+            products: { select: PURCHASE_FACTOR_SELECT },
+          },
+          orderBy: { id: 'asc' },
+        });
+  const uoms = await loadLineUoms(db, orderLines);
+  return new Map(
+    lines.map((line) => {
+      // Misma línea de la orden que recibe la remisión: la fijada, o en las
+      // remisiones viejas la del mismo producto y variante.
+      const orderLine = orderLines.find((o) =>
+        line.purchase_order_item_id != null
+          ? o.id === line.purchase_order_item_id
+          : o.product_id === line.product_id &&
+            (o.product_variant_id ?? null) === (line.product_variant_id ?? null),
+      );
+      const factor = orderLine
+        ? purchaseFactor(withLineUoms(orderLine.products, orderLine, uoms))
+        : null;
+      return [line.id, toStockUnits(Number(line.dispatched_quantity), factor)];
+    }),
+  );
+}

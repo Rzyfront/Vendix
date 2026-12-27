@@ -39,6 +39,7 @@ import {
 } from '../../dispatch-routes/utils/release-note-stops';
 import { emitCarrierRouteUpdated } from '../../dispatch-routes/utils/carrier-route-guard';
 import { lockOrderLifecycle } from '../../orders/order-flow/order-lifecycle-lock.util';
+import { receiptStockUnits } from '../../orders/purchase-orders/purchase-uom-factor.util';
 import { assertReturnNoteFits } from '../../orders/order-flow/utils/return-decision-limits.util';
 
 /** Espacio del candado por remisión: `pg_try_advisory_xact_lock(KEY, id)`. */
@@ -394,6 +395,13 @@ export class DispatchNoteFlowService {
           (dto?.item_serials ?? []).flatMap((s) => s.serial_numbers ?? []),
         );
       }
+      const receiptUnits = isPurchaseReceipt
+        ? await receiptStockUnits(
+            tx,
+            dispatch_note.purchase_order_id,
+            dispatch_note.dispatch_note_items,
+          )
+        : null;
       for (const item of dispatch_note.dispatch_note_items) {
         const isSerialized = await this.serialEnforcement.isSerialized(
           item.product_id,
@@ -422,6 +430,7 @@ export class DispatchNoteFlowService {
             tx,
             { ...item, purchase_order_id: dispatch_note.purchase_order_id },
             location_id,
+            receiptUnits?.get(item.id) ?? item.dispatched_quantity,
             serialsByItem.get(item.id)?.serial_numbers,
           );
           continue;
@@ -462,22 +471,22 @@ export class DispatchNoteFlowService {
     return updated;
   }
 
-  /** The serials typed for ONE line of a purchase receipt, one per unit. */
+  /** The serials typed for ONE line of a purchase receipt, one per stock unit. */
   private async registerReceiptLineSerials(
     tx: Prisma.TransactionClient,
     item: {
       id: number;
       product_id: number;
       product_variant_id?: number | null;
-      dispatched_quantity: number;
       purchase_order_id: number | null;
     },
     location_id: number,
+    units: number,
     serial_numbers: string[] | undefined,
   ): Promise<void> {
     const typed = await this.serialEnforcement.requireTypedSerials(
       item.product_id,
-      item.dispatched_quantity,
+      units,
       serial_numbers,
       tx,
     );

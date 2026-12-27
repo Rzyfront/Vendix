@@ -12,10 +12,13 @@ import { InventorySerialNumbersService } from '../../inventory/serial-numbers/in
 import { SerialNumberEnforcementService } from '../../inventory/serial-numbers/serial-number-enforcement.service';
 import { CostingMethodResolverService } from '../../inventory/shared/services/costing-method-resolver.service';
 import { CostingService } from '../../inventory/shared/services/costing.service';
+import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
 import { PurchaseOrdersService } from '../../orders/purchase-orders/purchase-orders.service';
+import { PaymentsService } from '../../payments/payments.service';
 import { DispatchNoteEventsListener } from '../listeners/dispatch-note-events.listener';
+import { DispatchNotesService } from '../dispatch-notes.service';
 import { DispatchNoteFlowService } from './dispatch-note-flow.service';
 
 /**
@@ -65,6 +68,9 @@ describeDestructiveE2E('Seriales al recibir una compra contra Postgres real', ()
   const listener = new DispatchNoteEventsListener(
     prisma, stock, {} as any, serials, events, purchases,
   );
+  const notes = new DispatchNotesService(
+    prisma, {} as any, {} as any, events, {} as any, {} as any, {} as any, {} as any, purchases,
+  );
   let voided: Promise<unknown> = Promise.resolve();
   events.on('dispatch_note.received', (e) => listener.handleReceived(e));
   events.on('dispatch_note.voided', (e) => {
@@ -86,9 +92,32 @@ describeDestructiveE2E('Seriales al recibir una compra contra Postgres real', ()
       fn,
     );
 
+  /** Unidad y Docena del catálogo; en CI la base nace sin sembrar. */
+  async function dozenUoms() {
+    const id = async (code: string, name: string, factor_to_base: number) =>
+      (
+        await db.units_of_measure.upsert({
+          where: { code },
+          create: { code, name, dimension: 'count', factor_to_base, is_base: factor_to_base === 1 },
+          update: {},
+        })
+      ).id;
+    return {
+      stock_uom_id: await id('unit', 'Unidad', 1),
+      purchase_uom_id: await id('doc', 'Docena', 12),
+    };
+  }
+
   /** Tienda propia con una compra aprobada: una línea por cada entrada. */
   async function world(
-    lines: Array<{ kind: Kind; qty: number; variant?: boolean; same?: boolean }>,
+    lines: Array<{
+      kind: Kind;
+      qty: number;
+      variant?: boolean;
+      same?: boolean;
+      /** Se compra por docena y se cuenta por unidad, según el producto o la línea. */
+      dozen?: 'product' | 'line';
+    }>,
   ) {
     sequence += 1;
     const tag = `sr${run}-${sequence}`;
@@ -101,7 +130,13 @@ describeDestructiveE2E('Seriales al recibir una compra contra Postgres real', ()
     const supplier = await db.suppliers.create({
       data: { organization_id, store_id: store.id, name: 'Proveedor', code: tag },
     });
-    const items: Array<{ product_id: number; product_variant_id: number | null; qty: number }> = [];
+    const uoms = lines.some((line) => line.dozen) ? await dozenUoms() : null;
+    const items: Array<{
+      product_id: number;
+      product_variant_id: number | null;
+      qty: number;
+      line_uoms?: { stock_uom_id: number; purchase_uom_id: number };
+    }> = [];
     for (const [index, line] of lines.entries()) {
       if (line.same) {
         items.push({ ...items[index - 1], qty: line.qty });
@@ -115,6 +150,7 @@ describeDestructiveE2E('Seriales al recibir una compra contra Postgres real', ()
           base_price: 2000,
           track_inventory: true,
           requires_serial_numbers: line.kind === 'serial',
+          ...(line.dozen === 'product' && { ...uoms, purchase_to_stock_factor: 12 }),
         },
       });
       const variant = line.variant
@@ -126,6 +162,7 @@ describeDestructiveE2E('Seriales al recibir una compra contra Postgres real', ()
         product_id: product.id,
         product_variant_id: variant?.id ?? null,
         qty: line.qty,
+        ...(line.dozen === 'line' && { line_uoms: uoms! }),
       });
     }
     const po = await db.purchase_orders.create({
@@ -141,6 +178,7 @@ describeDestructiveE2E('Seriales al recibir una compra contra Postgres real', ()
             product_variant_id: i.product_variant_id,
             quantity_ordered: i.qty,
             unit_cost: 1000,
+            ...i.line_uoms,
           })),
         },
       },
@@ -294,6 +332,35 @@ describeDestructiveE2E('Seriales al recibir una compra contra Postgres real', ()
     expect(after.rows.every((r) => r.product_variant_id === w.lines[0].product_variant_id)).toBe(true);
   });
 
+  it.each(['product', 'line'] as const)(
+    'comprado por docena (unidades en: %s): 12 seriales por docena, ninguno inventado',
+    async (dozen) => {
+      const w = await world([{ kind: 'serial', qty: 2, dozen }]);
+      const dozenOf = (start: number) => sn(w, ...Array.from({ length: 12 }, (_, i) => start + i));
+      const order: any = await as(w, () => purchases.findOne(w.po.id));
+      expect(order.purchase_order_items[0].purchase_factor).toBe(12);
+
+      const first = await entry(w, [1]);
+      const shown: any = await as(w, () => notes.findOne(first.id));
+      expect(shown.dispatch_note_items[0].serial_units).toBe(12);
+      await expect(confirm(w, first, [sn(w, 1)])).rejects.toMatchObject({
+        errorCode: 'SERIAL_REQUIRED_001',
+        message: expect.stringContaining('Faltan números de serie de «Taladro»: 11 de 12.'),
+      });
+      await confirm(w, first, [dozenOf(100)]);
+      await receive(w, first);
+      expect(await pool(w)).toMatchObject({ serials: inStock(dozenOf(100)), units: 12 });
+
+      const second = await entry(w, [1]);
+      await confirm(w, second, [dozenOf(200)]);
+      await receive(w, second);
+      expect(await pool(w)).toMatchObject({
+        serials: inStock([...dozenOf(100), ...dozenOf(200)]),
+        units: 24,
+      });
+    },
+  );
+
   it('dos líneas del mismo producto: cada una con los suyos', async () => {
     const w = await world([{ kind: 'serial', qty: 1 }, { kind: 'serial', qty: 2, same: true }]);
     const note = await entry(w, [1, 2]);
@@ -412,6 +479,70 @@ describeDestructiveE2E('Seriales al recibir una compra contra Postgres real', ()
     // La misma unidad no sale dos veces.
     await expect(confirm(w, await sale(), [sn(w, 1)])).rejects.toMatchObject({
       errorCode: 'SERIAL_DUP_001',
+    });
+  });
+
+  it('el serial recibido se cobra en el POS, elegido o escrito, y una sola vez', async () => {
+    const w = await world([{ kind: 'serial', qty: 2 }]);
+    const note = await entry(w, [2]);
+    await confirm(w, note, [sn(w, 1, 2)]);
+    const product_id = w.lines[0].product_id!;
+    // Los dos pasos del cobro inmediato que tocan seriales: el control y la salida.
+    const charge = (selection: { serial_ids?: number[]; serial_numbers?: string[] }) => {
+      sequence += 1;
+      const line = {
+        id: Number(String(run).slice(-6)) * 100 + sequence,
+        product_id,
+        product_variant_id: null,
+        quantity: 1,
+      };
+      return as(w, () =>
+        prisma.$transaction(async (tx: any) => {
+          await (PaymentsService.prototype as any).assertImmediatePosSerials(
+            tx, { store_id: w.store_id, order_items: [line] }, [{ product_id, ...selection }],
+          );
+          const commit = Object.assign(Object.create(OrderStockCommitService.prototype), {
+            prisma, serialEnforcement: enforcement, serialNumbers: serials,
+          });
+          await commit.consumeSerialsForLine(
+            product_id, undefined, 1, line.id,
+            [{ location_id: w.location_id, quantity: 1 }], selection, tx,
+          );
+        }),
+      );
+    };
+    await expect(charge({ serial_numbers: sn(w, 1) })).rejects.toMatchObject({
+      errorCode: 'SERIAL_REQUIRED_001',
+    });
+
+    await receive(w, note);
+    const [first] = (await pool(w)).rows;
+    await charge({ serial_ids: [first.id] });
+    await charge({ serial_numbers: sn(w, 2) });
+    expect((await pool(w)).serials).toEqual(sn(w, 1, 2).map((n) => `${n}:sold`));
+    await expect(charge({ serial_ids: [first.id] })).rejects.toMatchObject({
+      errorCode: 'SERIAL_REQUIRED_001',
+    });
+  });
+
+  it('si los seriales de la remisión no alcanzan para lo que entra, no se inventan', async () => {
+    const w = await world([{ kind: 'serial', qty: 1, dozen: 'product' }]);
+    const note = await entry(w, [1]);
+    const typed = sn(w, ...Array.from({ length: 12 }, (_, i) => 100 + i));
+    await confirm(w, note, [typed]);
+    // Cambió la conversión del producto entre confirmar y recibir.
+    await db.products.update({
+      where: { id: w.lines[0].product_id! },
+      data: { purchase_to_stock_factor: 24 },
+    });
+    await expect(receive(w, note)).rejects.toMatchObject({
+      errorCode: 'SERIAL_REQUIRED_001',
+      message: expect.stringContaining('trae 12 número(s) de serie y entran 24 unidades'),
+    });
+    expect(await status(note)).toBe('confirmed');
+    expect(await pool(w)).toMatchObject({
+      serials: typed.map((n) => `${n}:in_transit`),
+      units: 0,
     });
   });
 
