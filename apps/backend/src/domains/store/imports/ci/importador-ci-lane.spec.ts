@@ -369,7 +369,7 @@ describe('CI · carril «Importador» (u0-07)', () => {
 
   it('includes the settings/imports Karma glob in the list the Frontend job runs', () => {
     expect(fs.readFileSync(FRONTEND_LIST, 'utf8').split('\n')).toContain('**/settings/imports/**/*.spec.ts');
-    expect(stepRun(jobBlock(ci, 'frontend'), '- name: Karma zoneless (.github/ci-specs/frontend.txt)')).toContain(
+    expect(stepRun(jobBlock(ci, 'frontend-karma'), '- name: Karma zoneless (.github/ci-specs/frontend.txt)')).toContain(
       'specs.cjs lista frontend',
     );
   });
