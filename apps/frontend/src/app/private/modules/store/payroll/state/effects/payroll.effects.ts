@@ -3,6 +3,7 @@ import { Actions, createEffect, ofType } from '@ngrx/effects';
 import { Store } from '@ngrx/store';
 import { of, timer, merge } from 'rxjs';
 import {
+  groupBy,
   map,
   switchMap,
   exhaustMap,
@@ -237,18 +238,24 @@ export class PayrollEffects {
   loadPayrollRun$ = createEffect(() =>
     this.actions$.pipe(
       ofType(PayrollActions.loadPayrollRun),
-      switchMap(({ id }) =>
-        this.payrollService.getPayrollRun(id).pipe(
-          map((response) =>
-            PayrollActions.loadPayrollRunSuccess({ payrollRun: response.data })
-          ),
-          catchError((error) =>
-            of(PayrollActions.loadPayrollRunFailure({
-              error: parseApiError(error).userMessage
-            }))
+      // Only a newer load of the SAME run replaces it: refreshing one run (DIAN)
+      // must not cancel the detail of another that was just opened.
+      groupBy(({ id }) => id),
+      mergeMap((loads$) => loads$.pipe(
+        switchMap(({ id }) =>
+          this.payrollService.getPayrollRun(id).pipe(
+            map((response) =>
+              PayrollActions.loadPayrollRunSuccess({ payrollRun: response.data })
+            ),
+            catchError((error) =>
+              of(PayrollActions.loadPayrollRunFailure({
+                error: parseApiError(error).userMessage,
+                id,
+              }))
+            )
           )
         )
-      )
+      ))
     )
   );
 

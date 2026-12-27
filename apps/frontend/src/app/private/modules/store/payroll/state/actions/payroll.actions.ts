@@ -146,7 +146,7 @@ export const loadPayrollRunSuccess = createAction(
 );
 export const loadPayrollRunFailure = createAction(
   '[Payroll] Load Payroll Run Failure',
-  props<{ error: string }>(),
+  props<{ error: string; id?: number }>(),
 );
 
 // ─── Create Payroll Run ───────────────────────────────────
