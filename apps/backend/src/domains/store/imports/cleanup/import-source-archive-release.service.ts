@@ -207,8 +207,8 @@ export class ImportSourceArchiveReleaseService {
 
   /**
    * The rows as read (u6-23) go with the copy of their file. Each part of
-   * «Dividir» has its own, so no sibling is asked; a retry never lets go of
-   * its parent's.
+   * «Dividir» has its own, so no sibling is asked; a retry never deletes its
+   * parent's, it only forgets them (or every sweep would find it again).
    */
   private async releaseRows(run: ReleaseRun, summary: ImportArchiveReleaseSummary, now: Date): Promise<void> {
     const db = this.prisma.withoutScope();
@@ -218,10 +218,8 @@ export class ImportSourceArchiveReleaseService {
       select: { archive_rows_key: true },
     })) as { archive_rows_key: string | null }[];
     for (const key of new Set(sources.map((s) => s.archive_rows_key as string))) {
-      if (!ownsImportArchiveKey(run, key)) continue;
       try {
-        const purged = await purgeImportArchiveKey(this.s3, run, key);
-        if (!purged.complete) continue;
+        if (ownsImportArchiveKey(run, key) && !(await purgeImportArchiveKey(this.s3, run, key)).complete) continue;
       } catch (error) {
         summary.failed++;
         this.reportFailure(run, key, error, now);

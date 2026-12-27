@@ -42,7 +42,7 @@ function world() {
   /** A file of `run` read by the AI: its batches and the rows each one left. */
   const read = async (run: any, batches: { pages: number[]; rows: ImportReadRow[] | null; status?: string; mode?: string }[], extra = {}) => {
     const source = w.source(run, FILE, { file_name: 'factura.jpg', format_class: 'image', archive_rows_key: null, ...extra });
-    const ai_batches = [];
+    const ai_batches: any[] = [];
     for (const [i, { rows, status = 'saved', mode = 'image', pages }] of batches.entries()) {
       const dedup_id = importAiBatchDedupId(run.public_id, source.id, i + 1, 1);
       if (rows) await writeReadBatch(w.s3, run, dedup_id, rows);
@@ -197,6 +197,27 @@ describe('Copia de las filas leídas al confirmar (u6-23)', () => {
   });
 });
 
+it('una página que la parte 1 volvió a leer después de «Dividir» no cambia las filas de la parte 2 (u6-23)', async () => {
+  const w = world();
+  const group = uuid();
+  const one = w.run({ split_group_id: group });
+  const two = w.run({ split_group_id: group });
+  const s1 = await w.read(one, [
+    { pages: [1, 2], rows: [row(1), row(1, 2)] },
+    { pages: [1], rows: [row(1, 1, 'antes de dividir')], mode: 'reread' },
+    { pages: [2], rows: [row(1, 2, 'después de dividir')], mode: 'reread' },
+  ]);
+  const batches = w.rowOf('import_sources', s1.id).ai_batches;
+  batches[1].accepted_at = '2026-12-20T09:00:00.000Z';
+  batches[2].accepted_at = '2026-12-20T11:00:00.000Z';
+  const s2 = w.source(two, FILE, { s3_key: s1.s3_key, ai_batches: null, archive_rows_key: null });
+  w.manual(two, s2, [['A-1', 'Café']], { created_at: new Date('2026-12-20T10:00:00.000Z') });
+  await w.confirm(one);
+  await w.confirm(two);
+  expect((await w.rowsOf(one, s1)).map((r) => r.cells[0])).toEqual(['antes de dividir', 'después de dividir']);
+  expect((await w.rowsOf(two, s2)).map((r) => r.cells[0])).toEqual(['Línea 1', 'antes de dividir', 'A-1']);
+});
+
 describe('Quién las ve y cuándo se borran (u6-23)', () => {
   const kept = async () => {
     const w = world();
@@ -313,6 +334,17 @@ describe('Lo escrito a mano en un reintento (u6-23)', () => {
     await w.finish(child, 'completed');
     await w.as(['store:imports:read'], () => w.archive.remove(parent.public_id, String(source.id), 'ELIMINAR'));
     expect(w.archiveKeys()).toEqual([]);
+  });
+
+  it('cancelado sin tablas nuevas: suelta las de origen sin borrarlas, y el barrido no lo vuelve a encontrar', async () => {
+    const { w, source, child, inherited, parentKey } = await retry();
+    await w.finish(child, 'cancelled');
+    expect(w.rowOf('import_sources', inherited.id).archive_rows_key).toBeNull();
+    expect(w.rowOf('import_sources', source.id).archive_rows_key).toBe(parentKey);
+    expect(w.bucket.versionsOf(parentKey)).toHaveLength(1);
+    const visited = jest.spyOn(w.release, 'releaseRun');
+    await w.release.sweep(new Date(Date.now() + 6 * 3_600_000));
+    expect(visited).not.toHaveBeenCalled();
   });
 
   it('cancelado con S3 caído: el barrido borra las suyas y deja las de origen', async () => {

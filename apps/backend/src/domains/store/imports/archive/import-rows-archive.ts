@@ -418,7 +418,12 @@ export class ImportRowsArchive {
     if (run.split_group_id) {
       // «Dividir» leaves the batches in the part that was analyzed.
       parts = await this.samePartsOf(run, source);
-      if (!batches.length) batches = parts.map((p) => batchesOf(p.ai_batches)).find((b) => b.length > 0) ?? [];
+      if (!batches.length) {
+        batches = parts.map((p) => batchesOf(p.ai_batches)).find((b) => b.length > 0) ?? [];
+        // A page that part read again once divided is only of that part.
+        const cut = batches.some((b) => b.mode === 'reread') ? await this.dividedAt(run, source) : null;
+        if (cut) batches = batches.filter((b) => !(b.mode === 'reread' && b.accepted_at && new Date(b.accepted_at) > cut));
+      }
     }
     const saved = batches.filter((b) => b.status === 'saved');
     try {
@@ -446,6 +451,16 @@ export class ImportRowsArchive {
       if (kept) return (await this.read(kept)).filter((row) => !isHandWritten(row));
       throw new ImportReadRowsGoneError(`rows read from source ${source.id} are not in imports/ any more`);
     }
+  }
+
+  /** When «Dividir» made the part 2: its first table of the file is born in the cut (its run keeps the date of part 1). */
+  private async dividedAt(run: ImportRowsRun, source: ImportRowsSource): Promise<Date | null> {
+    const first = await this.prisma.import_tables.findFirst({
+      where: { run_id: run.id, store_id: run.store_id, source_id: source.id },
+      select: { created_at: true },
+      orderBy: { id: 'asc' },
+    });
+    return first?.created_at ?? null;
   }
 
   private async samePartsOf(
