@@ -278,6 +278,7 @@ describeDestructiveE2E('«Deshacer» y la entrega automática contra Postgres re
       commit.commitOrderDelivery(order.id, {
         movementType: 'sale',
         blockOnInsufficient: true,
+        consumeSerials: true,
         reason: 'Venta',
       }),
     );
