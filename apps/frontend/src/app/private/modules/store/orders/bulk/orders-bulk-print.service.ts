@@ -63,8 +63,10 @@ import {
 } from 'rxjs';
 
 import type { PrintFormatType } from '../../../../../core/models/print-formats.model';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
   PosTicketService,
+  TicketBatchPrintCancelledError,
   TicketBatchPrintError,
   type TicketBatchPrintResult,
 } from '../../pos/services/pos-ticket.service';
@@ -149,7 +151,7 @@ export function describeBulkPrintOutcome(
   const failedCount =
     outcome.failedIds.length + (outcome.failedWithoutIdCount ?? 0);
 
-  if (skippedCount === 0 && failedCount === 0) {
+  if (skippedCount === 0 && failedCount === 0 && !outcome.unansweredMessage) {
     return {
       level: 'success',
       message:
@@ -159,6 +161,7 @@ export function describeBulkPrintOutcome(
   }
 
   const parts = [`${sent}.`];
+  if (outcome.unansweredMessage) parts.push(outcome.unansweredMessage);
   if (skippedCount > 0) {
     // Se nombran hasta 3 órdenes concretas: la lista completa puede ser de 80
     // y un toast no es un informe. El conteo sí es siempre el total real.
@@ -197,6 +200,7 @@ export class OrdersBulkPrintService {
   private readonly orderTicket = inject(OrderTicketService);
   private readonly posTicket = inject(PosTicketService);
   private readonly storeSettings = inject(StoreSettingsFacade);
+  private readonly toast = inject(ToastService);
 
   private readonly renderProgressState = signal<BulkPrintRenderProgress>(
     IDLE_RENDER_PROGRESS,
@@ -287,7 +291,13 @@ export class OrdersBulkPrintService {
             subscriber.next(result);
             subscriber.complete();
           },
-          (error: unknown) => subscriber.error(error),
+          (error: unknown) => {
+            // La persona ya está en otra pantalla, pero esas hojas salen igual.
+            if (error instanceof TicketBatchPrintCancelledError && error.notice) {
+              this.toast.warning(error.notice);
+            }
+            subscriber.error(error);
+          },
         );
       return () => controller.abort();
     });
@@ -304,14 +314,15 @@ export class OrdersBulkPrintService {
         // porque "Cannot read properties of undefined…" no le dice nada a quien
         // está en el mostrador.
         console.error(
-          '[orders-bulk-print] el render del lote falló; no se imprimió nada',
+          '[orders-bulk-print] no se confirmó ninguna orden del lote',
           error,
           error instanceof TicketBatchPrintError ? error.detail : undefined,
         );
-        // Si `printTicketsBatch` rechazó, NADA llegó al papel, así que los ids
-        // de las órdenes que sí eran imprimibles pasan a fallidos. El mensaje
-        // del render pisa el del backend: es el fallo que el operador acaba de
-        // ver, y el otro ya quedó en la consola.
+        // Si `printTicketsBatch` rechazó, ninguna orden se confirmó (si alguna
+        // pudo salir, el mensaje pide mirar la impresora), así que los ids de las
+        // órdenes que sí eran imprimibles pasan a fallidos. El mensaje del render
+        // pisa el del backend: es el fallo que el operador acaba de ver, y el
+        // otro ya quedó en la consola.
         return of({
           rendered: 0,
           pages: 0,
@@ -362,6 +373,7 @@ export class OrdersBulkPrintService {
       printJobs: result.groups,
       printJobLabels: labels,
       ...(result.direct && { direct: result.direct }),
+      ...(result.unansweredMessage && { unansweredMessage: result.unansweredMessage }),
     };
   }
 

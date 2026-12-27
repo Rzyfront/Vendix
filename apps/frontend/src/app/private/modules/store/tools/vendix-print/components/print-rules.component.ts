@@ -178,7 +178,6 @@ export class PrintRulesComponent {
 
   private group(base: Omit<RuleGroup, 'rows'>, allLabel: string, scopes: PrintScope[]): RuleGroup {
     const routes = this.routes().filter((r) => base.formats.includes(r.format_type));
-    const general = this.row(base, routes, null, allLabel, false);
     // Con una sola área o caja, la regla general ya lo dice todo.
     const own = scopes.filter((s) => scopes.length > 1 || routes.some((r) => r[base.field] === s.id));
     // Un área o caja apagada con regla sigue aplicando: se muestra para poder quitarla.
@@ -191,6 +190,13 @@ export class PrintRulesComponent {
     // Con todas las comandas en una sola impresora, el área sin asignar también sale ahí.
     const sharedPrinter =
       base.field === 'kds_id' && new Set(routes.map((r) => r.printer_id)).size === 1;
+    const general = this.row(
+      base,
+      routes,
+      null,
+      allLabel,
+      sharedPrinter && routes.every((r) => r[base.field] !== null),
+    );
     const inherits = (scopeId: number) =>
       general.printerId !== NONE ||
       (sharedPrinter && routes.some((r) => r[base.field] !== scopeId));
@@ -224,7 +230,9 @@ export class PrintRulesComponent {
         value: NONE,
         label: inherits
           ? field === 'kds_id'
-            ? 'La misma de las demás áreas'
+            ? scopeId === null
+              ? 'La de las áreas ya asignadas'
+              : 'La misma de las demás áreas'
             : 'La misma de todas las cajas'
           : 'Sin impresora (cuadro del navegador)',
       },

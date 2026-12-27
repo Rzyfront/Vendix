@@ -261,6 +261,8 @@ export interface BulkPrintOutcome {
    * `failedIds`. Se suman al conteo de fallidas que ve el operador.
    */
   failedWithoutIdCount?: number;
+  /** Nombra las órdenes que pudieron salir sin confirmarlo y pide mirar la impresora. */
+  unansweredMessage?: string;
   /**
    * Documentos (diálogos) en que salió la impresión. Mayor que 1 cuando la
    * selección mezcla formatos que no caben en un solo documento (factura

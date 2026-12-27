@@ -19,6 +19,7 @@ import {
   DirectPrintResult,
   DirectPrintService,
   LocalPrintRequest,
+  MAX_UNANSWERED_IN_A_ROW,
   PrintUnansweredError,
 } from '../vendix-print/direct-print.service';
 import { LocalPrintDocument, PrintJob, PrintNotice } from '../vendix-print/vendix-print.models';
@@ -222,6 +223,8 @@ export interface PrintResult {
   format: PrintFormat;
   /** Vendix Print already told the person how the job went; do not repeat it. */
   announced?: boolean;
+  /** It went out through Vendix Print, without the browser dialog. */
+  direct?: boolean;
 }
 
 export interface PrintBatchResult {
@@ -773,7 +776,8 @@ export class DocumentPrintService {
   /**
    * Sends a batch to Vendix Print one by one, in the requested order, and says it
    * once at the end. Without a printer the rest goes to the browser: they share
-   * format and template. One the server rejected goes there alone.
+   * format and template. One the server rejected goes there alone. When nobody
+   * answers several in a row it stops: the ones left were not sent and count as failed.
    */
   private async sendBatchDirect(
     formatType: PrintFormatType,
@@ -784,6 +788,7 @@ export class DocumentPrintService {
     const unansweredIds: (number | string)[] = [];
     const jobs: PrintJob[] = [];
     const rest: (number | string)[] = [];
+    let unansweredInARow = 0;
     for (const [index, documentId] of documentIds.entries()) {
       try {
         const sent = await this.directPrint.send({
@@ -792,6 +797,7 @@ export class DocumentPrintService {
           automatic: false,
           silent: true,
         });
+        unansweredInARow = 0;
         if (!sent) {
           rest.push(...documentIds.slice(index));
           break;
@@ -806,7 +812,12 @@ export class DocumentPrintService {
         // Nobody answered: it may be queued already, so the browser must not print it.
         console.error(`[DocumentPrintService] Vendix Print sin respuesta (${formatType}):`, err);
         failedIds.push(documentId);
-        if (err instanceof PrintUnansweredError) unansweredIds.push(documentId);
+        if (!(err instanceof PrintUnansweredError)) continue;
+        unansweredIds.push(documentId);
+        if (++unansweredInARow === MAX_UNANSWERED_IN_A_ROW) {
+          failedIds.push(...documentIds.slice(index + 1));
+          break;
+        }
       }
     }
     if (jobs.length) await this.directPrint.announce(jobs, null);
@@ -881,6 +892,8 @@ export class DocumentPrintService {
      * papel sale como siempre.
      */
     markPreBill?: boolean;
+    /** The caller reports the result: Vendix Print only warns about an offline computer. */
+    quiet?: boolean;
   }): Promise<PrintResult> {
     const resolved = await this.resolveForPrint(
       params.documentType,
@@ -913,7 +926,7 @@ export class DocumentPrintService {
       formatType: resolved.format_type,
       documentId: resolved.document_id,
       automatic: params.trigger === 'automatic',
-      quiet: params.trigger === 'automatic',
+      quiet: params.quiet === true || params.trigger === 'automatic',
       notices,
     });
     if (direct) return direct.result;
@@ -972,6 +985,7 @@ export class DocumentPrintService {
         copies: copies(sent.jobs[0]),
         format: request.formatType as PrintFormat,
         announced: sent.announced,
+        direct: true,
       },
       browserDocuments: sent.browserDocuments,
     };

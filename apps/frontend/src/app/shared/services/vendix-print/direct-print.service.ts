@@ -14,6 +14,8 @@ const SEND_TIMEOUT_MS = 12_000;
 const SEND_RETRY_DELAY_MS = 1_000;
 /** Tras un envío sin respuesta, volver a tocar «Imprimir» repite el mismo envío. */
 const UNRESOLVED_MS = 2 * 60_000;
+/** En una masiva: tantas seguidas sin respuesta y el resto ya no se intenta. */
+export const MAX_UNANSWERED_IN_A_ROW = 2;
 /** Dos toques seguidos al mismo botón son la misma impresión. */
 const DOUBLE_TAP_MS = 3_000;
 

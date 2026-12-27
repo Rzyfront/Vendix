@@ -12,6 +12,7 @@
  * tributaria que no tiene.
  */
 import { firstValueFrom, of } from 'rxjs';
+import { PrintUnansweredError } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {
   PosTicketService,
   TicketBatchPrintCancelledError,
@@ -247,6 +248,67 @@ describe('PosTicketService — gateway batch copies', () => {
     expect(documentPrint.announceDirect).toHaveBeenCalledTimes(1);
   });
 
+  describe('Vendix Print sin respuesta', () => {
+    const tickets = (...ids: number[]) =>
+      ids.map((id) => ({ id: `POS-${id}`, orderId: id }) as TicketData);
+    const direct = (id: number) => ({ jobs: [{ id, copies: 1 }], browserDocuments: [], announced: false });
+
+    it('nombra la orden dudosa, no la cuenta como fallida y sigue con las demás', async () => {
+      const { service, documentPrint } = createBatchService({});
+      documentPrint.sendOneOfBatch.and.callFake((_format: string, id: number) =>
+        id === 22 ? Promise.reject(new PrintUnansweredError()) : Promise.resolve(direct(id)),
+      );
+      const result = await service.printTicketsBatch(tickets(11, 22, 33));
+      expect(result).toEqual(jasmine.objectContaining({ rendered: 2, direct: 2, failedOrderIds: [] }));
+      expect(result.unansweredMessage).toContain('la orden POS-22. Mira la impresora');
+      expect(result.failureMessage).toBeUndefined();
+      expect(documentPrint.printGatewayHtml).not.toHaveBeenCalled();
+    });
+
+    it('tras dos seguidas deja de insistir y nunca dice que no se envió nada', async () => {
+      const { service, documentPrint } = createBatchService({});
+      documentPrint.sendOneOfBatch.and.callFake(() => Promise.reject(new PrintUnansweredError()));
+      const error = await service.printTicketsBatch(tickets(11, 22, 33, 44)).catch((e: Error) => e);
+      expect(error).toBeInstanceOf(TicketBatchPrintError);
+      const { message } = error as Error;
+      expect(message).toContain('las órdenes POS-11, POS-22. Mira la impresora');
+      expect(message).toContain('2 órdenes no se enviaron porque Vendix Print dejó de responder.');
+      expect(message).not.toContain('no se envió nada');
+      expect(documentPrint.sendOneOfBatch).toHaveBeenCalledTimes(2);
+    });
+
+    it('con una sola orden también pide mirar la impresora', async () => {
+      const { service, documentPrint } = createBatchService({});
+      documentPrint.resolveAndPrint.and.callFake(() => Promise.reject(new PrintUnansweredError()));
+      await expectAsync(service.printTicketsBatch(tickets(11))).toBeRejectedWithError(
+        TicketBatchPrintError,
+        /la orden POS-11\. Mira la impresora/,
+      );
+    });
+
+    it('con una sola orden directa no habla del diálogo', async () => {
+      const { service, documentPrint } = createBatchService({});
+      documentPrint.resolveAndPrint.and.resolveTo({ pages: 1, direct: true });
+      expect((await service.printTicketsBatch(tickets(11))).direct).toBe(1);
+    });
+
+    it('al salir de la pantalla dice cuántas ya se enviaron y revisa el equipo', async () => {
+      const { service, documentPrint } = createBatchService({});
+      const controller = new AbortController();
+      documentPrint.sendOneOfBatch.and.callFake((_format: string, id: number) => {
+        controller.abort();
+        return Promise.resolve(direct(id));
+      });
+      const error = await service
+        .printTicketsBatch(tickets(11, 22, 33), { signal: controller.signal })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(TicketBatchPrintCancelledError);
+      expect((error as TicketBatchPrintCancelledError).notice).toContain('1 de 3 órdenes ya se enviaron');
+      expect(documentPrint.announceDirect).toHaveBeenCalledTimes(1);
+      expect(documentPrint.sendOneOfBatch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('normalizes missing/zero copy metadata to one copy', async () => {
     const { service, documentPrint } = createBatchService({
       11: { copies: 0 },
@@ -398,6 +460,7 @@ describe('PosTicketService — gateway batch copies', () => {
     expect(documentPrint.resolveAndPrint).toHaveBeenCalledOnceWith({
       documentType: 'pos_order',
       documentId: 11,
+      quiet: true,
     });
     expect(gatewayClient.renderDocument).not.toHaveBeenCalled();
   });

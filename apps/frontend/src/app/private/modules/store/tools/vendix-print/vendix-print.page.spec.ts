@@ -355,6 +355,7 @@ describe('VendixPrintPage', () => {
     const none = (label: string) => row(label).selectors[0].options()[0].label;
     expect(none('Parrilla')).toBe('La misma de las demás áreas');
     expect(none('Barra')).toContain('Sin impresora');
+    expect(none('Todas las áreas')).toBe('La de las áreas ya asignadas');
   });
 
   it('quitar la impresora borra las dos reglas y vuelve a como hoy', async () => {

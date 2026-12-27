@@ -6832,7 +6832,7 @@ export class OrderDetailsPageComponent {
       await this.ticketService.printOrderTicket(orderData.id);
     } catch (err) {
       console.error('Error generating ticket:', err);
-      this.toastService.error('Error al generar el ticket');
+      this.toastService.error(printFailureMessage(err, 'Error al generar el ticket'));
     }
   }
 

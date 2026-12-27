@@ -607,6 +607,15 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(printer()).not.toHaveBeenCalled();
     });
 
+    it('si nadie contesta dos seguidas, no insiste con el resto', async () => {
+      spyOn(console, 'error');
+      sendDirect.and.callFake(() => Promise.reject(new PrintUnansweredError()));
+      const result = await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3, 4] });
+      expect(result).toEqual({ printedIds: [], failedIds: [1, 2, 3, 4], unansweredIds: [1, 2] });
+      expect(sendDirect).toHaveBeenCalledTimes(2);
+      expect(printer()).not.toHaveBeenCalled();
+    });
+
     it('la impresión automática apagada tampoco sale por Vendix Print', async () => {
       gateway.getFormatDetail.and.returnValue(of(formatDetail('kitchen_ticket', { autoPrint: false })));
       expect((await kitchen({ trigger: 'automatic' }))?.documents).toBe(0);

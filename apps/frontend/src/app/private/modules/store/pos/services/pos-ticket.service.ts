@@ -17,6 +17,10 @@ import {
 } from '../../../../../shared/services/print';
 import { PrintGatewayClientService } from '../../../../../shared/services/print/print-gateway-client.service';
 import type { PrintTrigger } from '../../../../../shared/services/print';
+import {
+  MAX_UNANSWERED_IN_A_ROW,
+  PrintUnansweredError,
+} from '../../../../../shared/services/vendix-print/direct-print.service';
 import type { PrintJob } from '../../../../../shared/services/vendix-print/vendix-print.models';
 import { normalizeFiscalResponsibilityCode } from '../../../../../shared/constants/fiscal-responsibilities.constants';
 import { POS_DATE_TIME_FORMAT } from '../utils/pos-date-time.util';
@@ -121,7 +125,18 @@ export interface TicketBatchPrintResult {
   failedWithoutIdCount: number;
   /** Mensaje legible para el operador del primer fallo, si hubo alguno. */
   failureMessage?: string;
+  /**
+   * Vendix Print no contestó por estas órdenes: pudieron salir. No van en
+   * `failedOrderIds`; el mensaje las nombra y pide mirar la impresora.
+   */
+  unansweredMessage?: string;
 }
+
+/** Pide mirar la impresora, y nombra las órdenes, antes de repetirlas. */
+const unansweredOrdersMessage = (orders: readonly string[]): string =>
+  orders.length === 1
+    ? `No sabemos si salió la orden ${orders[0]}. Mira la impresora antes de volver a imprimirla.`
+    : `No sabemos si salieron las órdenes ${orders.join(', ')}. Mira la impresora antes de volver a imprimirlas.`;
 
 /**
  * Error de dominio de la impresión por lote: su `message` está redactado para
@@ -140,10 +155,11 @@ export class TicketBatchPrintError extends Error {
 
 /**
  * La impresión por lote se canceló desde fuera (el operador navegó a otra
- * pantalla). No es un fallo que mostrar: quien canceló ya no escucha.
+ * pantalla). No es un fallo que mostrar, salvo `notice`: lo que ya se le había
+ * mandado a Vendix Print sale igual, y la persona tiene que saberlo.
  */
 export class TicketBatchPrintCancelledError extends Error {
-  constructor() {
+  constructor(readonly notice?: string) {
     super('La impresión por lote se canceló.');
     this.name = 'TicketBatchPrintCancelledError';
   }
@@ -1357,7 +1373,8 @@ export class PosTicketService {
    * before every group's dialog and before every `onProgress`, so a caller
    * that went away (navigation) never opens another dialog nor writes
    * progress. Aborting rejects with {@link TicketBatchPrintCancelledError}.
-   * A dialog already open cannot be closed; the loop stops after it.
+   * A dialog already open cannot be closed; the loop stops after it. Orders
+   * already sent to Vendix Print still come out: the error's `notice` says so.
    */
   async printTicketsBatch(
     tickets: readonly TicketData[],
@@ -1402,12 +1419,23 @@ export class PosTicketService {
         // [print-fiscal-gate P4] — El batch unitario pasa por el gate como
         // cualquier impresión individual: `resolveAndPrint` decide formato +
         // documentId y eleva el error si el gateway falla (no hay red legacy).
-        const result = await this.documentPrint.resolveAndPrint({
-          documentType: 'pos_order',
-          documentId: candidateDocId,
-        });
+        let result: PrintResult;
+        try {
+          result = await this.documentPrint.resolveAndPrint({
+            documentType: 'pos_order',
+            documentId: candidateDocId,
+            quiet: true,
+          });
+        } catch (err) {
+          if (!(err instanceof PrintUnansweredError)) throw err;
+          const message = unansweredOrdersMessage([tickets[0].id]);
+          throw signal?.aborted
+            ? new TicketBatchPrintCancelledError(message)
+            : new TicketBatchPrintError(message);
+        }
         return {
           rendered: 1,
+          ...(result.direct && { direct: 1 }),
           pages: result.pages,
           groups: 1,
           groupFormats: [],
@@ -1434,10 +1462,14 @@ export class PosTicketService {
     }> = [];
 
     const directJobs: PrintJob[] = [];
+    /** Números de las órdenes por las que nadie contestó. */
+    const unanswered: string[] = [];
+    let unansweredInARow = 0;
+    let notSent = 0;
     let direct = 0;
     let done = 0;
-    for (const ticket of tickets) {
-      throwIfCancelled();
+    for (const [index, ticket] of tickets.entries()) {
+      if (signal?.aborted) break;
       const candidateDocId =
         ticket.orderId ??
         (Number.isInteger(Number(ticket.id)) && Number(ticket.id) > 0
@@ -1460,11 +1492,12 @@ export class PosTicketService {
         const resolved = await firstValueFrom(
           this.gatewayClient.resolveDocument('pos_order', candidateDocId, 'html'),
         );
-        throwIfCancelled();
+        if (signal?.aborted) break;
         const sent = await this.documentPrint.sendOneOfBatch(
           resolved.format_type,
           resolved.document_id,
         );
+        unansweredInARow = 0;
         if (sent) {
           directJobs.push(...sent.jobs);
           direct++;
@@ -1500,13 +1533,31 @@ export class PosTicketService {
           body: shell.body,
         });
       } catch (err) {
-        if (err instanceof TicketBatchPrintCancelledError) throw err;
-        results.push({
-          orderId: candidateDocId,
-          html: null,
-          copies: 1,
-          error: err instanceof Error ? err.message : String(err),
-        });
+        if (err instanceof PrintUnansweredError) {
+          unanswered.push(ticket.id);
+          if (++unansweredInARow === MAX_UNANSWERED_IN_A_ROW) {
+            // Nadie contesta: insistir con cada orden solo deja más dudosas.
+            const left = tickets.slice(index + 1);
+            notSent = left.length;
+            results.push(
+              ...left.map((t) => ({
+                orderId: t.orderId ?? (Number(t.id) > 0 ? Number(t.id) : null),
+                html: null,
+                copies: 1,
+                error: 'no se envió: Vendix Print dejó de responder',
+              })),
+            );
+            reportProgress(total, total);
+            break;
+          }
+        } else {
+          results.push({
+            orderId: candidateDocId,
+            html: null,
+            copies: 1,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
 
       done++;
@@ -1519,6 +1570,15 @@ export class PosTicketService {
     }
 
     if (directJobs.length) await this.documentPrint.announceDirect(directJobs);
+    const unansweredMessage = unanswered.length ? unansweredOrdersMessage(unanswered) : undefined;
+    if (signal?.aborted) {
+      const notice = [
+        direct > 0 &&
+          `Saliste de la pantalla: ${direct} de ${total} órdenes ya se enviaron a la impresora.`,
+        unansweredMessage,
+      ].filter(Boolean);
+      throw new TicketBatchPrintCancelledError(notice.join(' ') || undefined);
+    }
 
     // Type guard explícito para conservar un HTML completo y metadatos válidos.
     type ResultWithHtml = (typeof results)[number] & {
@@ -1538,7 +1598,42 @@ export class PosTicketService {
       (f) => `doc ${f.orderId ?? '?'}: ${f.error}`,
     );
 
+    // Resumen legible de lo que no salió. Los ids concretos viajan en `failedOrderIds`.
+    let groupFailures = 0;
+    const failureSummary = (): string[] => {
+      const parts: string[] = [];
+      const unprepared = failed.length - notSent;
+      if (unprepared > 0) {
+        parts.push(
+          unprepared === 1
+            ? '1 orden no se pudo preparar para imprimir.'
+            : `${unprepared} órdenes no se pudieron preparar para imprimir.`,
+        );
+      }
+      if (notSent > 0) {
+        parts.push(
+          notSent === 1
+            ? '1 orden no se envió porque Vendix Print dejó de responder.'
+            : `${notSent} órdenes no se enviaron porque Vendix Print dejó de responder.`,
+        );
+      }
+      if (groupFailures > 0) {
+        parts.push(
+          groupFailures === 1
+            ? 'Una de las tandas no se pudo enviar a la impresora.'
+            : `${groupFailures} tandas no se pudieron enviar a la impresora.`,
+        );
+      }
+      return parts;
+    };
+
     if (succeeded.length === 0 && direct === 0) {
+      if (unansweredMessage) {
+        throw new TicketBatchPrintError(
+          [unansweredMessage, ...failureSummary()].join(' '),
+          failureDetails.join('; '),
+        );
+      }
       // Ninguno resolvió: nada que imprimir. El mensaje es para el operador; el
       // detalle técnico (errores HTTP, HTML incompleto…) queda en `detail`.
       throw new TicketBatchPrintError(
@@ -1566,7 +1661,6 @@ export class PosTicketService {
     let rendered = direct;
     let pages = directJobs.reduce((sum, job) => sum + job.copies, 0);
     const groupFormats: PrintFormatType[] = [];
-    let groupFailures = 0;
 
     // Secuencial a propósito: cada tanda abre su propio diálogo, y dos
     // diálogos simultáneos se pisan en el navegador.
@@ -1612,6 +1706,12 @@ export class PosTicketService {
     }
 
     if (rendered === 0) {
+      if (unansweredMessage) {
+        throw new TicketBatchPrintError(
+          [unansweredMessage, ...failureSummary()].join(' '),
+          failureDetails.join('; '),
+        );
+      }
       throw new TicketBatchPrintError(
         groups.size === 1
           ? 'No se pudo enviar el documento a la impresora. Vuelve a intentarlo.'
@@ -1620,24 +1720,7 @@ export class PosTicketService {
       );
     }
 
-    // Resumen legible de lo que no salió: órdenes que no resolvieron y tandas
-    // que no se pudieron enviar. Los ids concretos viajan en `failedOrderIds`.
-    const failureParts: string[] = [];
-    if (failed.length > 0) {
-      failureParts.push(
-        failed.length === 1
-          ? '1 orden no se pudo preparar para imprimir.'
-          : `${failed.length} órdenes no se pudieron preparar para imprimir.`,
-      );
-    }
-    if (groupFailures > 0) {
-      failureParts.push(
-        groupFailures === 1
-          ? 'Una de las tandas no se pudo enviar a la impresora.'
-          : `${groupFailures} tandas no se pudieron enviar a la impresora.`,
-      );
-    }
-
+    const failureParts = failureSummary();
     return {
       rendered,
       pages,
@@ -1646,6 +1729,7 @@ export class PosTicketService {
       failedOrderIds,
       failedWithoutIdCount,
       ...(direct > 0 && { direct }),
+      ...(unansweredMessage && { unansweredMessage }),
       ...(failureParts.length ? { failureMessage: failureParts.join(' ') } : {}),
     };
   }
