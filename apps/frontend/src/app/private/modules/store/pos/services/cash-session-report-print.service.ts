@@ -61,8 +61,11 @@ export class CashSessionReportPrintService {
   /**
    * Imprime por el Print Gateway (formato configurable `cash_session_close`).
    * Si el gateway no está disponible o falla (resuelve null), cae al render
-   * local. Si Vendix Print no contestó no: el papel pudo salir y saldría dos veces. Si ambos fallan, el error del render local se propaga y el caller
+   * local; si ambos fallan, el error del render local se propaga y el caller
    * muestra el toast.
+   *
+   * Si Vendix Print no contestó, no cae al render local: el papel pudo salir y
+   * saldría dos veces. El error se propaga.
    */
   async print(report: CashSessionCloseReport): Promise<void> {
     const viaGateway = await this.tryGateway(report.session.id);

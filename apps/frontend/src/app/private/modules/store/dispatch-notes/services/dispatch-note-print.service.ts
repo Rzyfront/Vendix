@@ -1,5 +1,6 @@
 import { Injectable, inject } from '@angular/core';
 import { DocumentPrintService } from '../../../../../shared/services/print';
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import {
   DispatchNote,
@@ -42,14 +43,24 @@ export class DispatchNotePrintService {
    * (Subtotal/IVA/Total) sin base declarada. Si el gateway falla, se dice.
    */
   async printDispatchNote(dispatch_note: DispatchNote): Promise<void> {
-    const result = await this.documentPrint.printViaGateway({
-      formatType: 'dispatch_note',
-      documentId: dispatch_note.id,
-      title: `Remisión ${dispatch_note.dispatch_number}`,
-    });
+    let failure: unknown;
+    const result = await this.documentPrint
+      .printViaGateway({
+        formatType: 'dispatch_note',
+        documentId: dispatch_note.id,
+        title: `Remisión ${dispatch_note.dispatch_number}`,
+        throwIfUnanswered: true,
+      })
+      .catch((error: unknown) => {
+        failure = error;
+        return null;
+      });
     if (!result) {
       this.toast.error(
-        `No se pudo imprimir la remisión: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
+        printFailureMessage(
+          failure,
+          `No se pudo imprimir la remisión: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
+        ),
       );
       throw new Error('print-gateway-unavailable(dispatch_note)');
     }
@@ -88,9 +99,18 @@ export class DispatchNotePrintService {
     }
 
     const numberById = new Map(printable.map((note) => [note.id, note.dispatch_number]));
-    const failed = result.failedIds.map((id) => numberById.get(Number(id)) ?? String(id));
-    if (failed.length > 0) {
-      this.toast.error(`No se pudieron imprimir: ${failed.join(', ')}.`);
+    const numbers = (ids: readonly (number | string)[]) =>
+      ids.map((id) => numberById.get(Number(id)) ?? String(id));
+    const unanswered = result.unansweredIds ?? [];
+    const failed = numbers(result.failedIds);
+    const rejected = numbers(result.failedIds.filter((id) => !unanswered.includes(id)));
+    if (rejected.length > 0) {
+      this.toast.error(`No se pudieron imprimir: ${rejected.join(', ')}.`);
+    }
+    if (unanswered.length > 0) {
+      this.toast.warning(
+        `No sabemos si salieron: ${numbers(unanswered).join(', ')}. Mira la impresora antes de volver a imprimirlas.`,
+      );
     }
     if (skipped.length > 0) {
       this.toast.warning(`Omitidas por estado (borrador o anulada): ${skipped.join(', ')}.`);

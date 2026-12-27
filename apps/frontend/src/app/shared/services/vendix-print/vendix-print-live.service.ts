@@ -49,6 +49,7 @@ export class VendixPrintLiveService {
   private firstLoad: Promise<void> = Promise.resolve();
   private lastCheck = 0;
   private missingPrinterAt = 0;
+  private missingRegisterAt = 0;
   private rejectedAt = 0;
   private watchers = 0;
   /** Cambia al parar o reconectar: lo que llegue de antes se ignora. */
@@ -172,6 +173,17 @@ export class VendixPrintLiveService {
     this.toast.warning(
       'Hay un área sin impresora: su comanda se imprime desde el navegador. Asígnale una en Configuración → Plantillas → Impresoras.',
       'Área sin impresora',
+      6000,
+    );
+  }
+
+  /** Lo mismo para una hoja de caja: no se sabe a qué caja va o esa no tiene impresora. */
+  announceMissingRegister(): void {
+    if (Date.now() - this.missingRegisterAt < RECHECK_MS) return;
+    this.missingRegisterAt = Date.now();
+    this.toast.warning(
+      'Esta hoja se imprime desde el navegador. Para que salga directo, asigna una impresora a «Todas las cajas» en Configuración → Plantillas → Impresoras.',
+      'Caja sin impresora',
       6000,
     );
   }

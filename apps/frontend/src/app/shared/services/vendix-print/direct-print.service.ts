@@ -178,8 +178,10 @@ export class DirectPrintService {
           .pipe(patient()),
       ),
     );
+    if (job === undefined) return null;
     if (!job) {
       this.recent.delete(key);
+      this.live.announceMissingRegister();
       return null;
     }
     return { jobs: [job], browserDocuments: [], announced: await this.announce([job]) };
@@ -190,8 +192,8 @@ export class DirectPrintService {
     return this.live.announceSent(jobs, message);
   }
 
-  /** `null` si el servidor lo rechazó: nada quedó en la cola. */
-  private async deliver<T>(key: string, request: () => Promise<T>): Promise<T | null> {
+  /** `undefined` si el servidor lo rechazó: nada quedó en la cola. */
+  private async deliver<T>(key: string, request: () => Promise<T>): Promise<T | undefined> {
     try {
       const answer = await request();
       const entry = this.recent.get(key);
@@ -206,7 +208,7 @@ export class DirectPrintService {
       console.error('[DirectPrintService] Vendix Print rechazó el envío:', error);
       // 403: la persona no puede imprimir directo; para ella todo sigue como siempre.
       if ((error as { status?: unknown }).status !== 403) this.live.announceRejected();
-      return null;
+      return undefined;
     }
   }
 

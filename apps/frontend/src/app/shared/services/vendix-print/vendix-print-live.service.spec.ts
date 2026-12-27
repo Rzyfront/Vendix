@@ -183,6 +183,13 @@ describe('VendixPrintLiveService', () => {
     expect(toast.warning.calls.mostRecent().args[0]).toContain('«PC caja» y «PC barra» están');
   });
 
+  it('una caja sin impresora se explica una vez, no en cada pre-cuenta', () => {
+    live.announceMissingRegister();
+    live.announceMissingRegister();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(toast.warning.calls.mostRecent().args[0]).toContain('«Todas las cajas»');
+  });
+
   describe('qué sale directo', () => {
     const direct = summary({ printers: [PRINTER], direct_formats: ['kitchen_ticket'] });
 

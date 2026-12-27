@@ -10,6 +10,7 @@ import {
   DocumentPrintService,
   type PrintTrigger,
 } from '../../../../../../shared/services/print/document-print.service';
+import { PrintUnansweredError } from '../../../../../../shared/services/vendix-print/direct-print.service';
 import { KitchenTicketsService } from './kitchen-tickets.service';
 
 /**
@@ -23,6 +24,18 @@ const KITCHEN_CORRECTION_DOCUMENT_RE = /^(\d+):correction:\d+:\d+(?::\d+)?$/;
 export const KITCHEN_CORRECTION_PRINT_FAILED =
   'No se pudo imprimir la corrección para cocina. Avísale a cocina las unidades canceladas o reimprime con «Imprimir comanda».';
 
+/** Nadie contestó: la hoja pudo salir. Repetirla sin mirar deja dos en cocina. */
+export const KITCHEN_PRINT_UNANSWERED =
+  'No sabemos si la impresora recibió la comanda. Mira la impresora antes de volver a imprimirla.';
+export const KITCHEN_CORRECTION_UNANSWERED =
+  'No sabemos si la corrección para cocina salió. Mira la impresora; si no está, avísale a cocina las unidades canceladas.';
+
+/** Aviso de una comanda que no salió o de la que no hubo respuesta. */
+const failureText = (error: unknown, failed: string, unanswered = KITCHEN_PRINT_UNANSWERED) =>
+  error instanceof PrintUnansweredError ? unanswered : failed;
+
+type PrintFailureHandler = (ticketId: number, error?: unknown) => void;
+
 /**
  * QUI-1333 r4 — la comanda salió a mano en híbrida, pero tras los reintentos
  * no quedó registrada como impresa: una cancelación parcial posterior no
@@ -33,7 +46,7 @@ export const kitchenManualPrintMarkFailed = (ticketId: number): string =>
   `La comanda #${ticketId} salió, pero no quedó registrada como impresa. Si cancelas unidades de ese pedido, avísale a cocina: la hoja de corrección no saldrá sola.`;
 
 interface EnqueueOptions {
-  onFailure?: (ticketId: number) => void;
+  onFailure?: PrintFailureHandler;
   /** Se llama solo si la hoja salió (el gateway renderizó un documento). */
   onPrinted?: (ticketId: number) => void;
   documentId?: number | string;
@@ -118,7 +131,7 @@ export class KitchenTicketPrintService {
    */
   printAfterFire(
     ticketIds: Array<number | null | undefined> | null | undefined,
-    onFailure?: (ticketId: number) => void,
+    onFailure?: PrintFailureHandler,
   ): void {
     if (!ticketIds?.length) return;
     if (this.isPhysicalKitchen()) {
@@ -131,13 +144,16 @@ export class KitchenTicketPrintService {
     if (this.isHybridKitchen() && this.hybridPrintTrigger() === 'on_fire') {
       // Fallos agrupados en un solo aviso: el pedido ya está en el KDS.
       let warned = false;
-      const warn =
+      const warn: PrintFailureHandler =
         onFailure ??
-        (() => {
+        ((_ticketId, error) => {
           if (warned) return;
           warned = true;
           this.toast.warning(
-            'Se envió a cocina, pero no se pudo imprimir la comanda. Imprímela con «Imprimir comanda».',
+            failureText(
+              error,
+              'Se envió a cocina, pero no se pudo imprimir la comanda. Imprímela con «Imprimir comanda».',
+            ),
           );
         });
       void this.claimAndPrint(this.collapseForMode(ticketIds), warn);
@@ -150,9 +166,12 @@ export class KitchenTicketPrintService {
    */
   printOnPreparation(ticketId: number): void {
     this.enqueue(ticketId, 'automatic', {
-      onFailure: () =>
+      onFailure: (_ticketId, error) =>
         this.toast.warning(
-          `El ticket #${ticketId} pasó a preparación, pero no se pudo imprimir la comanda. Reimprímela desde el detalle del ticket.`,
+          failureText(
+            error,
+            `El ticket #${ticketId} pasó a preparación, pero no se pudo imprimir la comanda. Reimprímela desde el detalle del ticket.`,
+          ),
         ),
     });
   }
@@ -176,7 +195,10 @@ export class KitchenTicketPrintService {
       const match = documentId ? KITCHEN_CORRECTION_DOCUMENT_RE.exec(documentId) : null;
       if (!match || !documentId) continue;
       this.enqueue(Number(match[1]), 'explicit', {
-        onFailure: () => this.toast.warning(KITCHEN_CORRECTION_PRINT_FAILED),
+        onFailure: (_ticketId, error) =>
+          this.toast.warning(
+            failureText(error, KITCHEN_CORRECTION_PRINT_FAILED, KITCHEN_CORRECTION_UNANSWERED),
+          ),
         documentId,
         quiet: true,
       });
@@ -225,7 +247,7 @@ export class KitchenTicketPrintService {
 
   private async claimAndPrint(
     ticketIds: number[],
-    onFailure: (ticketId: number) => void,
+    onFailure: PrintFailureHandler,
   ): Promise<void> {
     if (ticketIds.length === 0) return;
     let claimed: number[];
@@ -276,6 +298,7 @@ export class KitchenTicketPrintService {
         title: `Comanda #${ticketId}`,
         trigger,
         timeoutMs: KitchenTicketPrintService.PRINT_REQUEST_TIMEOUT_MS,
+        throwIfUnanswered: true,
         ...(quiet && { quiet }),
       });
       // `null` = el gateway fallo o el formato esta inactivo (sin fallback).
@@ -288,13 +311,17 @@ export class KitchenTicketPrintService {
       }
     } catch (err) {
       console.error('[KitchenTicketPrint] fallo la impresion', { ticketId, err });
-      this.reportFailure(ticketId, onFailure);
+      this.reportFailure(ticketId, onFailure, err);
     }
   }
 
-  private reportFailure(ticketId: number, onFailure?: (ticketId: number) => void): void {
-    if (onFailure) onFailure(ticketId);
-    else this.toast.error('No se pudo imprimir la comanda');
+  private reportFailure(
+    ticketId: number,
+    onFailure?: PrintFailureHandler,
+    error?: unknown,
+  ): void {
+    if (onFailure) onFailure(ticketId, error);
+    else this.toast.error(failureText(error, 'No se pudo imprimir la comanda'));
   }
 
   private isDuplicateAutoPrint(ticketId: number): boolean {

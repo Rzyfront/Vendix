@@ -19,6 +19,7 @@ import {
   DirectPrintResult,
   DirectPrintService,
   LocalPrintRequest,
+  PrintUnansweredError,
 } from '../vendix-print/direct-print.service';
 import { LocalPrintDocument, PrintJob, PrintNotice } from '../vendix-print/vendix-print.models';
 import {
@@ -221,6 +222,13 @@ export interface PrintResult {
   format: PrintFormat;
   /** Vendix Print already told the person how the job went; do not repeat it. */
   announced?: boolean;
+}
+
+export interface PrintBatchResult {
+  printedIds: (number | string)[];
+  failedIds: (number | string)[];
+  /** Those of `failedIds` nobody answered for: the sheet may be out already. */
+  unansweredIds?: (number | string)[];
 }
 
 /**
@@ -707,13 +715,14 @@ export class DocumentPrintService {
     timeoutMs?: number;
     /** Skips Vendix Print: it already said these have no printer. */
     browserOnly?: boolean;
-  }): Promise<{ printedIds: (number | string)[]; failedIds: (number | string)[] } | null> {
-    const direct = params.browserOnly
+  }): Promise<PrintBatchResult | null> {
+    const direct: PrintBatchResult & { rest: readonly (number | string)[] } = params.browserOnly
       ? { printedIds: [], failedIds: [], rest: params.documentIds }
       : await this.sendBatchDirect(params.formatType, params.documentIds);
     const printedIds: (number | string)[] = [...direct.printedIds];
     const failedIds: (number | string)[] = [...direct.failedIds];
-    if (!direct.rest.length) return { printedIds, failedIds };
+    const unanswered = direct.unansweredIds && { unansweredIds: direct.unansweredIds };
+    if (!direct.rest.length) return { printedIds, failedIds, ...unanswered };
     const blocks: string[] = [];
     let shell: string | null = null;
 
@@ -745,7 +754,7 @@ export class DocumentPrintService {
     }
 
     if (!shell || blocks.length === 0) {
-      return { printedIds: direct.printedIds, failedIds };
+      return { printedIds: direct.printedIds, failedIds, ...unanswered };
     }
 
     const parts = this.splitGatewayBody(shell)!;
@@ -758,7 +767,7 @@ export class DocumentPrintService {
     await this.sendToPrinter(this.withGatewayPrintGuard(combined), {
       detectDialog: false,
     });
-    return { printedIds, failedIds };
+    return { printedIds, failedIds, ...unanswered };
   }
 
   /**
@@ -769,13 +778,10 @@ export class DocumentPrintService {
   private async sendBatchDirect(
     formatType: PrintFormatType,
     documentIds: readonly (number | string)[],
-  ): Promise<{
-    printedIds: (number | string)[];
-    failedIds: (number | string)[];
-    rest: (number | string)[];
-  }> {
+  ): Promise<PrintBatchResult & { rest: (number | string)[] }> {
     const printedIds: (number | string)[] = [];
     const failedIds: (number | string)[] = [];
+    const unansweredIds: (number | string)[] = [];
     const jobs: PrintJob[] = [];
     const rest: (number | string)[] = [];
     for (const [index, documentId] of documentIds.entries()) {
@@ -800,10 +806,11 @@ export class DocumentPrintService {
         // Nobody answered: it may be queued already, so the browser must not print it.
         console.error(`[DocumentPrintService] Vendix Print sin respuesta (${formatType}):`, err);
         failedIds.push(documentId);
+        if (err instanceof PrintUnansweredError) unansweredIds.push(documentId);
       }
     }
     if (jobs.length) await this.directPrint.announce(jobs, null);
-    return { printedIds, failedIds, rest };
+    return { printedIds, failedIds, ...(unansweredIds.length && { unansweredIds }), rest };
   }
 
   /** Splits a gateway HTML document into its `<body>` tag pair and content. */

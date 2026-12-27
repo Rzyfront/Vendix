@@ -10,7 +10,7 @@ import { StoreSettingsFacade } from '../../../core/store/store-settings/store-se
 import { DocumentPrintService, PRE_BILL_NOTICE_HTML, PRINT_IFRAME_SANDBOX } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
-import { DirectPrintService } from '../vendix-print/direct-print.service';
+import { DirectPrintService, PrintUnansweredError } from '../vendix-print/direct-print.service';
 import { PrintJob } from '../vendix-print/vendix-print.models';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
 
@@ -599,11 +599,11 @@ describe('DocumentPrintService Print Formats gates', () => {
       spyOn(console, 'error');
       sendDirect.and.callFake(({ documentId }) =>
         documentId === 2
-          ? Promise.reject(new Error('timeout'))
+          ? Promise.reject(new PrintUnansweredError())
           : Promise.resolve({ jobs: [job(Number(documentId))], browserDocuments: [], announced: false }),
       );
       const result = await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3] });
-      expect(result).toEqual({ printedIds: [1, 3], failedIds: [2] });
+      expect(result).toEqual({ printedIds: [1, 3], failedIds: [2], unansweredIds: [2] });
       expect(printer()).not.toHaveBeenCalled();
     });
 

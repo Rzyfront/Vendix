@@ -22,7 +22,11 @@ describe('DirectPrintService', () => {
   const COMANDA = { formatType: 'kitchen_ticket', documentId: 10, automatic: true };
   let api: { send: jasmine.Spy; sendLocal: jasmine.Spy };
   let live: Record<
-    'printsDirect' | 'announceSent' | 'announceMissingPrinter' | 'announceRejected',
+    | 'printsDirect'
+    | 'announceSent'
+    | 'announceMissingPrinter'
+    | 'announceMissingRegister'
+    | 'announceRejected',
     jasmine.Spy
   >;
   let direct: DirectPrintService;
@@ -44,6 +48,7 @@ describe('DirectPrintService', () => {
       printsDirect: jasmine.createSpy('printsDirect').and.resolveTo(true),
       announceSent: jasmine.createSpy('announceSent').and.resolveTo(true),
       announceMissingPrinter: jasmine.createSpy('announceMissingPrinter'),
+      announceMissingRegister: jasmine.createSpy('announceMissingRegister'),
       announceRejected: jasmine.createSpy('announceRejected'),
     };
     TestBed.configureTestingModule({
@@ -151,8 +156,12 @@ describe('DirectPrintService', () => {
     it('sin impresora o rechazada, el navegador; sin respuesta, ninguno', async () => {
       api.sendLocal.and.returnValue(of(null));
       expect(await direct.sendLocal(SHEET)).toBeNull();
+      expect(live.announceMissingRegister).toHaveBeenCalledTimes(1);
       api.sendLocal.and.returnValue(http(413));
       expect(await direct.sendLocal(SHEET)).toBeNull();
+      // Un rechazo ya trae su propio aviso.
+      expect(live.announceMissingRegister).toHaveBeenCalledTimes(1);
+      expect(live.announceRejected).toHaveBeenCalledTimes(1);
 
       api.sendLocal.and.returnValue(http(0));
       const sent = direct.sendLocal(SHEET);

@@ -161,6 +161,17 @@ describe('Vendix Print — reglas de destino', () => {
       expect(sent()).toEqual([['70', 'Cocina'], ['71', 'Cocina']]);
     });
 
+    it('apagar la impresora de un área no manda sus comandas a la de otra', async () => {
+      setMode('hybrid');
+      ticket(71, [item(5, BARRA)], BARRA);
+      t.route(STORE, 'kitchen_ticket', cocina, { kds_id: COCINA });
+      t.route(STORE, 'kitchen_ticket', barra, { kds_id: BARRA });
+      barra.is_active = false;
+      expect(await send({ document_id: '71' })).toEqual(TODAY('71'));
+      await send();
+      expect(sent()).toEqual([['70', 'Cocina']]);
+    });
+
     it('un área apagada que aún recibe platos sale por la del área principal', async () => {
       setMode('hybrid');
       t.db.rows('kds').forEach((k) => {
@@ -257,6 +268,11 @@ describe('Vendix Print — reglas de destino', () => {
       t.db.tables.print_routes = t.db.rows('print_routes').filter((r) => r.printer_id === caja.id);
       await pos({}, 9);
       expect(sent()).toEqual([['50', 'Caja']]);
+    });
+
+    it('sin caja conocida y con la otra impresora apagada: navegador, no se adivina', async () => {
+      terraza.is_active = false;
+      expect(await pos({}, 9)).toEqual(TODAY('50'));
     });
 
     it('la factura usa la caja que cobró su orden', async () => {
