@@ -26,7 +26,7 @@ import { FiscalScopeService } from './fiscal-scope.service';
  */
 const MIGRATION = join(
   __dirname,
-  '../../../prisma/migrations/20270608143000_fiscal_scope_scheduled_changes/migration.sql',
+  '../../../prisma/migrations/20270609150000_fiscal_scope_scheduled_changes/migration.sql',
 );
 const NIT = '900111222';
 const CLTEC = 'fc8eac422eba16e22ffd8c6f94b3f40a6e38162c';
