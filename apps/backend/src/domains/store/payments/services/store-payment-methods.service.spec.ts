@@ -394,4 +394,67 @@ describe('StorePaymentMethodsService', () => {
       expect(single.display_name).toBe('Wompi');
     });
   });
+
+  describe('pasarelas conectadas en Conectores (QUI-1405)', () => {
+    const wompi = (custom_config: unknown, state = 'disabled') => ({
+      id: 42,
+      state,
+      custom_config,
+      system_payment_method: { id: 7, type: 'wompi', is_active: true },
+    });
+    const KEYS = {
+      public_key: 'pub_test_1',
+      private_key: 'prv_test_1',
+      events_secret: 'e',
+      integrity_secret: 'i',
+      environment: 'SANDBOX',
+    };
+    const as = (permissions: string[]) =>
+      jest
+        .spyOn(RequestContextService, 'getContext')
+        .mockReturnValue({ store_id: 1, permissions } as any);
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it('solo quien configura pagos recibe las llaves; los demás saben que está conectada', async () => {
+      mockPrismaService.store_payment_methods.findMany.mockResolvedValue([wompi(KEYS)]);
+      as([]);
+      const [hidden] = await service.getEnabledForStore();
+      expect(hidden).toMatchObject({ custom_config: null, gateway_connected: true });
+      as(['store:payment_methods:manage']);
+      const [shown] = await service.getEnabledForStore();
+      expect(shown).toMatchObject({ custom_config: KEYS, gateway_connected: true });
+    });
+
+    it('no se activa sin conexión; conectada, sí', async () => {
+      as(['store:payment_methods:manage']);
+      const { update, findFirst, findUnique } = mockPrismaService.store_payment_methods;
+      update.mockReset().mockResolvedValue(wompi({ ...KEYS, previous_keys: [KEYS] }));
+      const found = (row: unknown) => {
+        findFirst.mockResolvedValue(row);
+        findUnique.mockResolvedValue(row);
+      };
+      found(wompi(null, 'requires_configuration'));
+      await expect(service.reEnableForStore(42)).rejects.toThrow('Conecta Wompi');
+      expect(update).not.toHaveBeenCalled();
+      found(wompi(KEYS));
+      expect((await service.reEnableForStore(42)).custom_config).toEqual(KEYS);
+      expect(update).toHaveBeenCalledTimes(1);
+      expect((await service.disableForStore(42)).custom_config).toEqual(KEYS);
+    });
+
+    it('las llaves no se guardan por aquí ni se muestran las de la cuenta anterior', async () => {
+      as(['store:payment_methods:manage']);
+      const { update, findFirst, findMany } = mockPrismaService.store_payment_methods;
+      update.mockReset();
+      findFirst.mockResolvedValue(wompi(KEYS));
+      await expect(service.updateStoreMethod(42, { custom_config: KEYS } as any)).rejects.toThrow('Conectores');
+      mockPrismaService.system_payment_methods.findUnique.mockResolvedValue({ id: 9, type: 'wompi', is_active: true });
+      await expect(service.enableForStore(9, { custom_config: KEYS } as any)).rejects.toThrow('Conectores');
+      expect(update).not.toHaveBeenCalled();
+      findMany.mockResolvedValue([wompi({ ...KEYS, previous_keys: [{ ...KEYS, replaced_at: '2026-12-20' }] })]);
+      const [shown] = await service.getEnabledForStore();
+      expect(shown.custom_config).toEqual(KEYS);
+    });
+  });
 });

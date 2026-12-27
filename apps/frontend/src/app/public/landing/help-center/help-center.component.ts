@@ -99,7 +99,7 @@ export const HELP_CENTER_FAQS: FaqItem[] = [
     category: 'online-store',
     question: '¿Qué métodos de pago aceptan?',
     answer:
-      'Con Wompi puedes recibir tarjetas débito y crédito, PSE, Nequi, Daviplata y Bancolombia. También puedes ofrecer efectivo, transferencia bancaria, datáfono y pago contra entrega. Actívalos en Configuración → Métodos de pago; las pasarelas requieren tus credenciales.',
+      'Con Wompi puedes recibir tarjetas débito y crédito, PSE, Nequi, Daviplata y Bancolombia. También puedes ofrecer efectivo, transferencia bancaria, datáfono y pago contra entrega. Actívalos en Configuración → Métodos de pago. Las pasarelas se conectan antes, con tus llaves, en Conectores → Pagos.',
   },
   {
     id: 'store-4',

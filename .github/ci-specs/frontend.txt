@@ -57,7 +57,9 @@
 **/core/services/theme.service.readable-tones.spec.ts
 **/core/services/ui-scale.mobile.spec.ts
 **/core/services/ui-scale.service.spec.ts
+**/core/services/vex-preferences.service.spec.ts
 **/core/services/vex-turn-activity.service.spec.ts
+**/core/services/vex-voice-announcer.service.spec.ts
 **/core/services/vexi-stream-transport.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
@@ -137,14 +139,15 @@
 **/data-collection/utils/template-editor.util.spec.ts
 **/data-collection/utils/template-json-import.util.spec.ts
 **/data-collection/utils/template-json.contract.spec.ts
-**/dian-config/dian-axis-detail.component.spec.ts
 **/dian-config/dian-axis-detail.component.inheritance.spec.ts
+**/dian-config/dian-axis-detail.component.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
 **/dian-config/dian-config-wizard.component.inheritance.spec.ts
 **/dian-config/dian-config.component.redirect.spec.ts
 **/dian-test-set-panel/dian-test-set-panel.component.spec.ts
 **/dispatch-note-list/dispatch-note-list.import.spec.ts
 **/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
+**/dispatch-notes/components/dispatch-note-serials-modal/dispatch-note-serials-modal.component.spec.ts
 **/dispatch-notes/components/undelivered-returns/undelivered-returns.component.spec.ts
 **/dispatch-notes/components/wizard/item-picker-step.component.import-run.spec.ts
 **/dispatch-notes/components/wizard/route-step.component.spec.ts
@@ -233,6 +236,7 @@
 **/integrations/messaging-prices/services/messaging-prices.service.spec.ts
 **/integrations/meta-whatsapp/meta-whatsapp-config.component.spec.ts
 **/integrations/meta-whatsapp/services/meta-whatsapp-config.service.spec.ts
+**/integrations/payments/*.spec.ts
 **/integrations/vendix-whatsapp/vendix-whatsapp-admin.component.spec.ts
 **/interceptors/auth.interceptor.spec.ts
 **/inventory/inventory-dashboard.component.spec.ts
@@ -366,6 +370,7 @@
 **/planillas-rutas/utils/dispatchable-orders-picker.spec.ts
 **/pop-checkout-shell/steps/pop-confirm-step.component.spec.ts
 **/pop/components/pop-product-selection.import.spec.ts
+**/pop/utils/receipt-serials.util.spec.ts
 **/pop/utils/receipt-uom-block.util.spec.ts
 **/pos/cart/pos-cart.component.spec.ts
 **/pos/components/cash-session-reversals.component.spec.ts
@@ -438,6 +443,8 @@
 **/price-tiers/services/price-tier-cache.service.spec.ts
 **/price-tiers/utils/price-tier-rule.util.spec.ts
 **/print-formats/services/print-annex-validator.service.spec.ts
+**/print-formats/services/print-formats.facade.spec.ts
+**/print-properties-panel/__tests__/logo-panel.component.spec.ts
 **/private/layouts/store-admin/apps-menu.util.spec.ts
 **/private/layouts/store-admin/settings-menu.util.spec.ts
 **/private/layouts/store-admin/store-admin-accountant-menu.spec.ts
@@ -588,11 +595,14 @@
 **/routes/private/ui-scale-shells.spec.ts
 **/scheduled-orders/pages/production-list-page/production-list-page.notes.spec.ts
 **/selector/selector.ui-scale.spec.ts
+**/serial-bulk-load-modal/serial-bulk-load-modal.component.spec.ts
 **/serial-numbers-list-page/serial-numbers-list-page.component.spec.ts
 **/service-stations/catalog-search.util.spec.ts
 **/service-stations/checkin-draft.util.spec.ts
 **/service-stations/session-page/service-session-page.component.spec.ts
 **/service-stations/session-page/utils/session-pre-bill.util.spec.ts
+**/service-stations/station-quick-setup/station-quick-setup.component.spec.ts
+**/service-stations/station-quick-setup/station-quick-setup.util.spec.ts
 **/session-items-panel/session-items-panel.component.spec.ts
 **/session-page/components/session-cancel-modal/session-cancel-modal.reason-chips.spec.ts
 **/settings/center/**/*.spec.ts
@@ -608,7 +618,10 @@
 **/settings/shipping/components/method-zones-inline/method-zones-inline.component.spec.ts
 **/settings/templates/email/email-template-draft.spec.ts
 **/settings/templates/email/email-template-editor.page.spec.ts
+**/settings/templates/print/lib/canvas-region.spec.ts
+**/settings/templates/print/print-paper-preview.component.spec.ts
 **/settings/templates/print/print-template-editor.page.spec.ts
+**/settings/templates/print/ticket-logo-size.component.spec.ts
 **/settings/templates/shared/template-editor-layout.component.spec.ts
 **/settings/templates/shared/template-removal.component.spec.ts
 **/settings/users/components/store-user-edit-modal.component.spec.ts
@@ -670,6 +683,7 @@
 **/shared/components/table/table.component.spec.ts
 **/shared/components/update-notice/update-notice.component.spec.ts
 **/shared/components/user-dropdown/user-dropdown.component.spec.ts
+**/shared/components/vex-floating-avatar/vex-floating-avatar.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours.util.spec.ts
 **/shared/constants/module-industries.spec.ts
@@ -796,6 +810,7 @@
 **/store/scheduling/services/scheduling-api.service.spec.ts
 **/store/scheduling/utils/scheduling-calendar.util.spec.ts
 **/store/settings/ai-agents/memory/store-memory.component.spec.ts
+**/store/settings/ai-agents/vex-avatar-preferences.component.spec.ts
 **/store/settings/ai-agents/vex-settings.component.spec.ts
 **/store/settings/ai-agents/vex-whatsapp.component.spec.ts
 **/store/settings/domains/components/domain-form-modal.component.spec.ts

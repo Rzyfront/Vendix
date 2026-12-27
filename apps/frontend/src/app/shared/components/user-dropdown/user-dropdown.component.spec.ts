@@ -13,6 +13,7 @@ import { StartMenuService } from '../../../core/services/start-menu.service';
 import { FullscreenService } from '../../services/fullscreen.service';
 import { UserUiService } from '../../services/user-ui.service';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
+import { VexPreferencesService } from '../../../core/services/vex-preferences.service';
 import { ReadingPreferencesService } from '../../../core/services/reading-preferences.service';
 import { UiScaleService } from '../../../core/services/ui-scale.service';
 
@@ -57,6 +58,7 @@ describe('QUI-1214 · desplegable del usuario', () => {
         { provide: MenuFilterService, useValue: { canOpenFiscalRoute } },
         { provide: StartMenuService, useValue: { accountLoaded } },
         { provide: ReadingPreferencesService, useValue: { beginSync: () => syncReading } },
+        { provide: VexPreferencesService, useValue: { beginSync: () => () => undefined } },
         {
           provide: GlobalFacade,
           useValue: {

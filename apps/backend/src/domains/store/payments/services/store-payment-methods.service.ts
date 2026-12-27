@@ -21,6 +21,12 @@ import {
 } from '../dto';
 import { PaymentEncryptionService } from './payment-encryption.service';
 import { CONFIG_VALIDATORS } from '../validators';
+import {
+  PREVIOUS_KEYS_KEY,
+  findPaymentGateway,
+  gatewayStatus,
+  holdsGatewayKeys,
+} from '../connectors/payment-gateways';
 
 @Injectable()
 export class StorePaymentMethodsService {
@@ -56,7 +62,11 @@ export class StorePaymentMethodsService {
       },
     );
 
-    return available_methods;
+    // QUI-1405: a gateway is connected in Conectores before it can be turned on.
+    return available_methods.map((method) => ({
+      ...method,
+      is_gateway: !!findPaymentGateway(method.type),
+    }));
   }
 
   /**
@@ -71,15 +81,7 @@ export class StorePaymentMethodsService {
       orderBy: { display_order: 'asc' },
     });
 
-    const masked = methods.map((method) => ({
-      ...method,
-      custom_config: method.custom_config
-        ? this.paymentEncryption.maskConfig(
-            method.custom_config as Record<string, any>,
-            method.system_payment_method?.type || '',
-          )
-        : method.custom_config,
-    }));
+    const masked = methods.map((method) => this.forViewer(method));
 
     return this.filterBankTransferMethodsForStore(masked);
   }
@@ -106,18 +108,71 @@ export class StorePaymentMethodsService {
       throw new NotFoundException('Payment method not found for this store');
     }
 
-    const masked = {
-      ...method,
-      custom_config: method.custom_config
-        ? this.paymentEncryption.maskConfig(
-            method.custom_config as Record<string, any>,
-            method.system_payment_method?.type || '',
-          )
-        : method.custom_config,
-    };
+    const masked = this.forViewer(method);
 
     const [filtered] = await this.filterBankTransferMethodsForStore([masked]);
     return filtered;
+  }
+
+  /**
+   * What the API may answer about a method: secrets masked, and the keys of a
+   * gateway only for whoever configures payments (QUI-1405). `gateway_connected`
+   * tells Métodos de pago whether it can be turned on or has to be connected.
+   */
+  private forViewer<
+    T extends {
+      custom_config: any;
+      system_payment_method?: { type?: string | null } | null;
+    },
+  >(method: T): T & { gateway_connected?: boolean } {
+    const type = method.system_payment_method?.type || '';
+    const gateway = findPaymentGateway(type);
+    const connected = gateway ? this.isGatewayConnected(type, method.custom_config) : undefined;
+    const context = RequestContextService.getContext();
+    const configuresPayments =
+      context?.is_super_admin ||
+      context?.is_owner ||
+      context?.permissions?.includes('store:payment_methods:manage');
+    const { [PREVIOUS_KEYS_KEY]: _previous, ...config } = method.custom_config ?? {};
+    const hidden = holdsGatewayKeys(type) && (!configuresPayments || connected === false);
+    return {
+      ...method,
+      custom_config: !method.custom_config
+        ? method.custom_config
+        : hidden
+          ? null
+          : this.paymentEncryption.maskConfig(config, type),
+      ...(gateway ? { gateway_connected: connected } : {}),
+    };
+  }
+
+  private isGatewayConnected(type: string, config: unknown): boolean {
+    const gateway = findPaymentGateway(type);
+    return (
+      !!gateway && gatewayStatus(gateway, config as Record<string, unknown>).status !== 'disconnected'
+    );
+  }
+
+  /** The keys are asked to the gateway before saving them, and that is done in Conectores. */
+  private assertNotGatewayKeys(type: string | undefined, config: unknown): void {
+    const gateway = findPaymentGateway(type);
+    if (gateway && config) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_GATEWAY_KEYS_001,
+        `Las llaves de ${gateway.label} se cambian en Conectores.`,
+      );
+    }
+  }
+
+  /** Without its connection, a gateway would be offered and every payment would fail. */
+  private assertGatewayConnected(type: string | undefined, config: unknown): void {
+    const gateway = findPaymentGateway(type);
+    if (gateway && !this.isGatewayConnected(gateway.type, config)) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_GATEWAY_NOT_CONNECTED_001,
+        `Conecta ${gateway.label} en Conectores antes de activarlo.`,
+      );
+    }
   }
 
   /**
@@ -166,6 +221,7 @@ export class StorePaymentMethodsService {
     }
 
     const providerType = system_method.type;
+    this.assertNotGatewayKeys(providerType, enable_dto.custom_config);
 
     // Check if already enabled (use base client to bypass store filtering)
     const base_client = this.prisma.withoutScope();
@@ -186,6 +242,8 @@ export class StorePaymentMethodsService {
               enable_dto.custom_config,
             );
           }
+        } else {
+          this.assertGatewayConnected(providerType, existing.custom_config);
         }
         // Encrypt custom_config if provided
         const encryptedConfig = enable_dto.custom_config
@@ -195,7 +253,7 @@ export class StorePaymentMethodsService {
             )
           : undefined;
 
-        return base_client.store_payment_methods.update({
+        const saved = await base_client.store_payment_methods.update({
           where: { id: existing.id },
           data: {
             state: 'enabled',
@@ -209,12 +267,15 @@ export class StorePaymentMethodsService {
             system_payment_method: true,
           },
         });
+        return this.forViewer(saved);
       }
 
       throw new BadRequestException(
         'This payment method is already enabled for this store',
       );
     }
+
+    this.assertGatewayConnected(providerType, null);
 
     // Validate configuration if required
     if (system_method.requires_config && !enable_dto.custom_config) {
@@ -242,7 +303,7 @@ export class StorePaymentMethodsService {
         )
       : (system_method.default_config ?? undefined);
 
-    return base_client.store_payment_methods.create({
+    const saved = await base_client.store_payment_methods.create({
       data: {
         store_id: store_id,
         system_payment_method_id: system_payment_method_id,
@@ -257,6 +318,7 @@ export class StorePaymentMethodsService {
         system_payment_method: true,
       },
     });
+    return this.forViewer(saved);
   }
 
   /**
@@ -278,6 +340,7 @@ export class StorePaymentMethodsService {
     if (!method) {
       throw new NotFoundException('Payment method not found for this store');
     }
+    this.assertNotGatewayKeys(method.system_payment_method?.type, update_dto.custom_config);
 
     // Validate configuration against provider-specific validator
     if (update_dto.custom_config) {
@@ -299,6 +362,8 @@ export class StorePaymentMethodsService {
           update_dto.custom_config as Record<string, any>,
         );
       }
+    } else if (update_dto.state === 'enabled') {
+      this.assertGatewayConnected(method.system_payment_method?.type, method.custom_config);
     }
 
     // Encrypt sensitive fields in custom_config before storing
@@ -311,13 +376,14 @@ export class StorePaymentMethodsService {
       );
     }
 
-    return this.prisma.store_payment_methods.update({
+    const saved = await this.prisma.store_payment_methods.update({
       where: { id: store_payment_method_id },
       data: dataToUpdate,
       include: {
         system_payment_method: true,
       },
     });
+    return this.forViewer(saved);
   }
 
   /**
@@ -328,6 +394,7 @@ export class StorePaymentMethodsService {
       where: {
         id: store_payment_method_id,
       },
+      include: { system_payment_method: true },
     });
 
     if (!method) {
@@ -337,14 +404,16 @@ export class StorePaymentMethodsService {
     if (method.state === 'enabled') {
       throw new BadRequestException('Payment method is already enabled');
     }
+    this.assertGatewayConnected(method.system_payment_method?.type, method.custom_config);
 
-    return this.prisma.store_payment_methods.update({
+    const saved = await this.prisma.store_payment_methods.update({
       where: { id: store_payment_method_id },
       data: { state: 'enabled' },
       include: {
         system_payment_method: true,
       },
     });
+    return this.forViewer(saved);
   }
 
   /**
@@ -361,10 +430,12 @@ export class StorePaymentMethodsService {
       throw new NotFoundException('Payment method not found for this store');
     }
 
-    return this.prisma.store_payment_methods.update({
+    const saved = await this.prisma.store_payment_methods.update({
       where: { id: store_payment_method_id },
       data: { state: 'disabled' },
+      include: { system_payment_method: true },
     });
+    return this.forViewer(saved);
   }
 
   /**

@@ -29,6 +29,8 @@ export interface BookingSlot {
   station_name?: string;
   /** The station requires a deposit or a payment to book: hold + payment page, never the cart. */
   charges_online?: boolean;
+  /** QUI-1413: nothing is asked to book it: booked right away, paid at the store. */
+  pays_at_store?: boolean;
 }
 
 /**

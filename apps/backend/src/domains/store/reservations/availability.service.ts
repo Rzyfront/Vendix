@@ -1,5 +1,5 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
-import { stationChargesOnline } from '../service-stations/station-online-charge.util';
+import { stationChargesOnline, stationPaysAtStore } from '../service-stations/station-online-charge.util';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { Prisma, booking_mode_enum } from '@prisma/client';
 import { BusinessHoursService } from './business-hours/business-hours.service';
@@ -41,6 +41,7 @@ import {
 import { daysBetweenDateStrings } from '@common/utils/store-timezone.util';
 import { peakOverlap } from './service-slot-capacity.util';
 import { providersAtServingStationWhere } from './station-coverage.util';
+import { acceptedStationBooking } from '../service-stations/booking-offer/accepted-booking.util';
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
@@ -80,6 +81,8 @@ export interface AvailabilitySlot {
   station_name?: string;
   /** The station requires a deposit or a payment to book: online, it is booked by hold + payment page. */
   charges_online?: boolean;
+  /** QUI-1413: the station's own service without a charge to book: online, it is booked without the checkout. */
+  pays_at_store?: boolean;
   /** QUI-1090 (B6): hora de llegada de un servicio de días (solo en esos servicios). */
   arrival_time?: string | null;
 }
@@ -183,7 +186,11 @@ export class AvailabilityService {
       product.booking_mode === booking_mode_enum.free_booking;
 
     if (product.requires_station) {
-      return this.getStationAvailableSlots(product, date_from, date_to, duration, buffer, {
+      const accepted = exclude_booking_id
+        ? await acceptedStationBooking(queryPrisma, { storeId: product.store_id, productId: product.id, bookingId: exclude_booking_id })
+        : null;
+      return this.getStationAvailableSlots(product, date_from, date_to, accepted?.minutes ?? duration, buffer, {
+        accepted_station_id: accepted?.stationId,
         provider_id,
         station_id,
         include_booked,
@@ -744,11 +751,13 @@ export class AvailabilityService {
       include_booked?: boolean;
       prefer_provider_station?: boolean;
       exclude_booking_id?: number;
+      /** Station of the booking being moved: offered even without its link to the service. */
+      accepted_station_id?: number;
     },
     prisma: StorePrismaService = this.prisma,
     workingDays: number[] = [1, 2, 3, 4, 5],
   ): Promise<AvailabilitySlot[]> {
-    const { provider_id, station_id, include_booked, prefer_provider_station, exclude_booking_id } = options;
+    const { provider_id, station_id, include_booked, prefer_provider_station, exclude_booking_id, accepted_station_id } = options;
     const stationServices = await prisma.service_station_services.findMany({
       where: { store_id: product.store_id, product_id: product.id },
       select: { station_id: true },
@@ -758,12 +767,11 @@ export class AvailabilityService {
         store_id: product.store_id,
         status: 'active',
         id: {
-          in: stationServices
-            .map((relation) => relation.station_id)
+          in: [...stationServices.map((relation) => relation.station_id), ...(accepted_station_id ? [accepted_station_id] : [])]
             .filter((id) => !station_id || id === station_id),
         },
       },
-      select: { id: true, name: true, capacity: true, deposit_policy: true, booking_prepay_mode: true },
+      select: { id: true, name: true, capacity: true, deposit_policy: true, booking_prepay_mode: true, is_bookable: true, booking_product_id: true },
       orderBy: { id: 'asc' },
     });
     if (!stations.length) return [];
@@ -929,6 +937,7 @@ export class AvailabilityService {
               station_id: station.id,
               station_name: station.name,
               charges_online: stationChargesOnline(station),
+              ...(stationPaysAtStore(station, product.id) ? { pays_at_store: true } : {}),
               ...expanded,
               available_providers: [],
               total_available: 0,

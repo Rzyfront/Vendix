@@ -738,9 +738,13 @@ export class FiscalScopeMigrationService {
         status: { in: ['draft', 'in_progress'] },
       },
     });
+    // QUI-1400: the balance of a stock transfer belongs to no consolidation
+    // session, so nothing there can close it; it is a normal debt between two
+    // stores with separate books and does not stop the change.
     const openIntercompany = await client.intercompany_transactions.count({
       where: {
         organization_id,
+        origin: { not: 'stock_transfer' },
         OR: [{ status: 'open' }, { eliminated: false }],
       },
     });

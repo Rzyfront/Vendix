@@ -187,6 +187,10 @@ export class StationTypeRulesModalComponent {
           this.saving.set(false);
           const n = Number(result.applied_to) || 0;
           this.toast.success(`Reglas guardadas y aplicadas a ${n} ${n === 1 ? 'estación' : 'estaciones'}.`);
+          const pending = result.not_refreshed ?? [];
+          if (pending.length) {
+            this.toast.warning(`No se pudo actualizar el servicio de reserva de: ${pending.join(', ')}. Abre la estación y guárdala de nuevo.`);
+          }
           this.saved.emit();
           this.load();
         },
