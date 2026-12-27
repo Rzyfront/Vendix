@@ -59,7 +59,7 @@ import {
 import type { ApplyCtx, ImportTargetHandler } from '../contracts/import-target-handler.types';
 import { importAiReadOn, importTableScopeRejection, type ImportScopedTable } from '../common/import-scope';
 import { importLoadRowLimit, importRowLimit, type ImportRowLimit } from '../extract/tabular/tabular-limits';
-import { printedAmount } from '../extract/document/document-extraction.validator';
+import { isDocumentTable, printedAmount } from '../extract/document/document-extraction.validator';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { failedAiPages, handwrittenPages, improvablePages, rereadFailedPages } from '../extract/document/reread-pages';
 import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
@@ -137,6 +137,8 @@ export type StagingTableView = ImportTableView & {
   existing: ImportExistingCounts;
   /** «No importar esta hoja»: the person left it out; its rows stay and it can come back. */
   left_out?: true;
+  /** Opened by hand for a page and still with nothing written in it, blank rows included. */
+  unwritten?: true;
   /** Rows the file brings in a table that is not loaded: nobody staged them, so `counts` is 0. */
   received_rows?: number;
   /** Only an electronic document (XML): it is registered in Received documents, not loaded (u3-18). */
@@ -224,6 +226,8 @@ export interface StagingRowsQuery {
   error_code?: string;
   /** With `error_code`: only the rows whose reason is about this field. */
   error_field?: string;
+  /** With `error_code`: only the rows whose reason says exactly this. */
+  error_message?: string;
   match?: ImportMatchFilter;
   /** «Solo filas con dudas»: what the reading of the document is not sure of (u4-03). */
   doubtful?: boolean;
@@ -445,10 +449,11 @@ export class ImportRunViewService {
       permissions: viewerCtx.permissions ?? [],
       is_super_admin: !!viewerCtx.is_super_admin,
     };
+    const unwritten = await this.unwrittenTables(run.id, tables);
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
       const received_rows = received.get(t.id.toString());
-      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer) };
+      return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer) };
     });
     const openDecisions = decisions.filter((d) => d.status === 'open');
     const confirmMode = this.confirmMode(run, tables, openDecisions, countsByTable);
@@ -590,7 +595,13 @@ export class ImportRunViewService {
     if (query.action) Object.assign(where, { action: query.action, excluded: false });
     if (query.error_code) {
       where.errors = {
-        array_contains: [{ code: query.error_code, ...(query.error_field ? { field: query.error_field } : {}) }],
+        array_contains: [
+          {
+            code: query.error_code,
+            ...(query.error_field ? { field: query.error_field } : {}),
+            ...(query.error_message ? { message: query.error_message } : {}),
+          },
+        ],
       };
       where.excluded = false;
     }
@@ -1057,6 +1068,15 @@ export class ImportRunViewService {
       out.set(row.table_id.toString(), c);
     }
     return out;
+  }
+
+  /** Tables «Escribir a mano» of a page where nobody wrote anything: their blank rows would be left out in silence. */
+  private async unwrittenTables(runId: number, tables: readonly StagingTableRecord[]): Promise<Set<bigint>> {
+    const manual = tables.filter((t) => t.is_manual && !STAGING_IGNORED_TABLE_STATUSES.includes(t.status) && isDocumentTable(t));
+    const written = await Promise.all(
+      manual.map((t) => this.prisma.import_staging_rows.findFirst({ where: { run_id: runId, table_id: t.id, edited: true }, select: { id: true } })),
+    );
+    return new Set(manual.filter((_, i) => !written[i]).map((t) => t.id));
   }
 
   // ─── Pieces ─────────────────────────────────────────────────────────────

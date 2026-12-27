@@ -1233,6 +1233,27 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(await total({ error_field: 'name' })).toBe(0);
   });
 
+  it('cada cuenta que falta se cuenta y se corrige sola, en toda la tabla: las demás no se tocan (u5-03)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3)]);
+    const missing = (code: string) => ({ code: 'account_missing', field: 'category', message: `${code} no está en tu plan de cuentas.`, severity: 'error' });
+    rowsOf(w, tableId).forEach((row, i) => Object.assign(row, { action: 'error', status: 'error', errors: [missing(i === 1 ? 'X-2' : 'X-1')] }));
+    const message = missing('X-1').message;
+    const page = await asUser(AUTHOR, () =>
+      w.view.rowsPage(run as any, tableId, { page_size: 1, error_code: 'account_missing', error_field: 'category', error_message: message }),
+    );
+    expect(page.total).toBe(2);
+    const res = await asUser(AUTHOR, () =>
+      w.staging.bulk(run.public_id, tableId, {
+        revision: run.revision,
+        filter: { error_code: 'account_missing', column: '3', message },
+        set: { column: '3', value: 'Otra' },
+      }),
+    );
+    expect(res.updated).toBe(2);
+    expect(rowsOf(w, tableId).map((r) => r.raw.edits?.['3'])).toEqual(['Otra', undefined, 'Otra']);
+  });
+
   it('los repetidos se cuentan por grupo y por lo que se eligió para cada uno, sin las excluidas (u6-18)', async () => {
     const w = build();
     const { run, tableId } = await analyzed(w, AUTHOR, [1, 2, 3, 4, 5, 6, 7, 8].map((i) => productRow(i)));
@@ -1492,6 +1513,35 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(await canConfirm()).toBe(true);
     manual.status = 'skipped';
     expect(await canConfirm()).toBe(false);
+  });
+
+  it('u5-03: excluir una página escrita a mano la deja por fuera entera; la de otra página sigue y se puede recuperar', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], { source: { format_class: 'pdf', pages_total: 4 } });
+    const write = async (page: number) => {
+      const { table_id } = await asUser(AUTHOR, () =>
+        w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id, page }),
+      );
+      const id = BigInt(table_id);
+      await asUser(AUTHOR, () => w.staging.addRows(run.public_id, id, { revision: fresh(w, run).revision, count: 2 }));
+      return id;
+    };
+    const third = await write(3);
+    const fourth = await write(4);
+    const table = async (id: bigint) => (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).tables.find((t) => t.table_id === id.toString())!;
+    // Blank rows are not something written.
+    expect(await table(third)).toMatchObject({ unwritten: true, counts: { total: 2 } });
+    const [first] = w.db.rows('import_staging_rows', { table_id: third });
+    await asUser(AUTHOR, () =>
+      w.staging.editRow(run.public_id, third, first.row_ref, { revision: fresh(w, run).revision, row_version: first.row_version, cells: { '0': 'Camisa' } }),
+    );
+    expect((await table(third)).unwritten).toBeUndefined();
+
+    const res = await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [3] }));
+    expect(res.rows_removed).toBe(1);
+    expect((await table(third)).left_out).toBe(true);
+    expect((await table(fourth)).left_out).toBeUndefined();
+    expect(w.db.rows('import_staging_rows', { table_id: third })).toHaveLength(2);
   });
 
   it('u4-06: excluir un texto que la IA ya leyó deja la marca; uno que nunca leyó no la necesita', async () => {

@@ -31,7 +31,7 @@ import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import { IMPORT_CHOICE_TARGETS, IMPORT_CHOSEN_MOVEMENT, choicesFor, isChangingChoice } from '../match/import-existing-choice';
 import { IMPORT_MATCHED_OTHER_STORE, importKeepsExisting, importMatchedByFilter } from '../match/import-existing.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
-import { isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
+import { documentTablePage, isDocumentTable, manualPageLocator } from '../extract/document/document-extraction.validator';
 import { parseDateCell, parseNumberCell } from '../normalize/value-parsers';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -284,14 +284,15 @@ export class ImportStagingService {
   /**
    * «Poner el mismo valor a las N» / «Excluir estas N filas» (§14.12): the
    * rows of the table with `error_code` (on `column`, when given) get the
-   * same cell value and are revalidated, or are excluded.
+   * same cell value and are revalidated, or are excluded. With `message`, only
+   * the ones with that very reason: each missing account is solved on its own.
    */
   async bulk(
     publicId: string,
     tableId: bigint,
     body: {
       revision: number;
-      filter: { error_code: string; column?: string };
+      filter: { error_code: string; column?: string; message?: string };
       set?: { column: string; value: string };
       exclude?: boolean;
     },
@@ -311,7 +312,11 @@ export class ImportStagingService {
       excluded: false,
       errors: {
         array_contains: [
-          { code: body.filter.error_code, ...(filterColumn?.field ? { field: filterColumn.field } : {}) },
+          {
+            code: body.filter.error_code,
+            ...(filterColumn?.field ? { field: filterColumn.field } : {}),
+            ...(body.filter.message ? { message: body.filter.message } : {}),
+          },
         ],
       },
     };
@@ -855,7 +860,9 @@ export class ImportStagingService {
   /**
    * `exclude_pages`: the rows read from those pages leave their tables, the
    * failed AI batches of the pages become `excluded` and the pages stop
-   * counting for `can_confirm` (§7.6, §13.4).
+   * counting for `can_confirm` (§7.6, §13.4). A table written by hand for one
+   * of them is left out whole, like «No importar esta hoja»: what the person
+   * wrote stays and can come back.
    */
   async excludePages(publicId: string, sourceId: number, body: { revision: number; pages: number[] }): Promise<StagingEditResult & { rows_removed: number }> {
     const run = await this.authoredEditable(publicId, body.revision);
@@ -865,8 +872,12 @@ export class ImportStagingService {
     if (!source) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
     const pages = [...new Set(body.pages ?? [])];
     const failed = failedPagesOf(source.pages_failed_ai);
+    const manualPages = (await this.view.tables(run.id))
+      .filter((t) => t.is_manual && t.source_id === sourceId)
+      .map((t) => documentTablePage(t) ?? 0);
     const known = Math.max(
       source.pages_total ?? 0,
+      ...manualPages,
       ...failed.map((p) => p.page),
       ...(source.pages_pending ?? []),
     );
@@ -878,6 +889,13 @@ export class ImportStagingService {
       const tables = (await this.view.tables(run.id)).filter((t) => t.source_id === sourceId);
       let rows_removed = 0;
       for (const table of tables) {
+        if (table.is_manual) {
+          const page = documentTablePage(table);
+          if (page === null || !set.has(page) || STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) continue;
+          rows_removed += await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: table.id, edited: true } });
+          await this.applyMove(bumped, table, { target: null, movement: null });
+          continue;
+        }
         const doomed: bigint[] = [];
         await this.forEachRow(run.id, table.id, async (rows) => {
           for (const row of rows) {
