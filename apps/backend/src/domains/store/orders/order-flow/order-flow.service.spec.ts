@@ -3879,6 +3879,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
     lockingInvoice?: { id: number; status: string } | null;
   }) => {
     const txMock: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'created' }]),
       // Sincronía cancelado orden↔cocina: sin fila KDS viva por defecto.
       kitchen_ticket_items: {
@@ -4406,6 +4407,7 @@ describe('D.2 — cancelación de una línea prepared ya consumida', () => {
       kitchen_ticket_items: [],
     };
     const tx: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: orderId, state: 'created' }]),
       // Sincronía cancelado orden↔cocina: sin fila KDS viva por defecto.
       kitchen_ticket_items: {
@@ -4604,6 +4606,7 @@ describe('D.4 — recálculo de propina al cancelar (F-001)', () => {
 
   const buildService = (orderTip: Record<string, unknown>) => {
     const txMock: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'created' }]),
       // Sincronía cancelado orden↔cocina: sin fila KDS viva por defecto.
       kitchen_ticket_items: {

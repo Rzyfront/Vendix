@@ -1421,6 +1421,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — item_delivery_reverted',
 
   it('reversa una entrega y registra item_delivery_reverted con destino', async () => {
     const txMock: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'created' }]),
       kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -1499,6 +1500,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — item_delivery_reverted',
   });
   it('reversa con reingreso de una línea de PESO ya descontada repone 180 g, no 1', async () => {
     const txMock: any = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER_ID, state: 'created' }]),
       kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },

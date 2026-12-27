@@ -630,6 +630,7 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
     /** What the real cancellation of a delivered product leaves in the line. */
     const cancelDelivered = async (reason: string, destination: 'restock' | 'waste') => {
       const tx = {
+        invoices: { findFirst: jest.fn().mockResolvedValue(null) },
         $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'created' }]),
         kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
         payments: { findFirst: jest.fn().mockResolvedValue(null) },
