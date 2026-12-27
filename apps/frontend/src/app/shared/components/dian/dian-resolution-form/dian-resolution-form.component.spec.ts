@@ -55,4 +55,18 @@ describe('DianResolutionFormComponent submit (serie interna)', () => {
     expect(emitted.length).toBe(1);
     expect(emitted[0].resolution_number).toBe('');
   });
+
+  it('QUI-1431: cambia el prefijo sembrado si otra cuenta del NIT lo usa, pero no el escrito a mano', () => {
+    const { fixture } = mount(null);
+    const cmp = fixture.componentInstance;
+    const prefix = cmp.form.controls.prefix;
+    expect(prefix.value).toBe('NCVS');
+
+    cmp.onNotePrefixTaken({ prefix: 'NCVS', suggestedPrefix: 'NC3U' });
+    expect(prefix.value).toBe('NC3U');
+
+    prefix.setValue('NCVS');
+    cmp.onNotePrefixTaken({ prefix: 'NCVS', suggestedPrefix: 'NC3U' });
+    expect(prefix.value).toBe('NCVS');
+  });
 });

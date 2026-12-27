@@ -35,8 +35,10 @@ import { UBL_NAMESPACES } from '../../../store/invoicing/providers/dian-direct/x
 import { assertTechnicalKeyShape } from '../../../store/invoicing/utils/technical-key.util';
 import { toPublicResolution } from '../../../store/invoicing/resolutions/resolutions.service';
 import { assertNoCrossTenantNumberingOverlap } from '../../../store/invoicing/utils/cross-tenant-numbering-guard.util';
+import { CheckNotePrefixQueryDto } from '../../../store/invoicing/resolutions/dto/check-note-prefix-query.dto';
 import { buildResolutionsInUse } from '../../../store/invoicing/utils/resolutions-in-use.util';
 import {
+  checkNotePrefix,
   deactivateOtherActiveSeries,
   findActiveResolution,
   isSingleActiveDocumentType,
@@ -5048,6 +5050,16 @@ export class SubscriptionFiscalService {
       accounting_entity_id,
       now: new Date(),
       sales_invoice_resolution_id: settings.invoice_resolution_id ?? null,
+    });
+  }
+
+  /** QUI-1431 · ¿Otra cuenta con el NIT de la plataforma ya usa ese prefijo de notas? */
+  async checkNotePrefix(query: CheckNotePrefixQueryDto) {
+    return checkNotePrefix(this.prisma.withoutScope(), {
+      accounting_entity_id: await this.resolvePlatformAccountingEntityId(),
+      document_type: query.document_type,
+      prefix: query.prefix,
+      store_id: null,
     });
   }
 

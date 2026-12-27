@@ -7,7 +7,7 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import {
   FormBuilder,
   FormControl,
@@ -15,6 +15,7 @@ import {
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
+import { map } from 'rxjs';
 
 import {
   ButtonComponent,
@@ -45,6 +46,7 @@ import {
 import { FiscalBillingAdminService } from '../../../../subscriptions/services/fiscal-billing-admin.service';
 import { ModuleShellActionsService } from '../../../../../../../shared/components/module-tabs-shell/module-shell-actions.service';
 import {
+  NotePrefixNoticeComponent,
   ResolutionArchiveModalComponent,
   ResolutionsInUseCardComponent,
   deactivatedResolutionsToast,
@@ -56,6 +58,7 @@ import {
   noteSeriesActivationMessage,
   requirementsFor,
   type FiscalDocumentType,
+  type NotePrefixTaken,
 } from '../../../../../../../shared/components/dian';
 import {
   INTERNAL_SERIES_FORM_VALIDITY_YEARS,
@@ -101,6 +104,7 @@ interface ResolutionFormControls {
     IconComponent,
     InputComponent,
     ModalComponent,
+    NotePrefixNoticeComponent,
     ResponsiveDataViewComponent,
     SelectorComponent,
     StatsComponent,
@@ -362,6 +366,16 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
       { validators: rangoFinalGreaterValidator },
     );
 
+  private readonly prefixValue = toSignal(
+    this.form.valueChanges.pipe(map(() => this.form.getRawValue().prefix)),
+    { initialValue: null },
+  );
+  /** Prefijo a revisar contra otras cuentas del mismo NIT; `null` si ya emitió. */
+  readonly notePrefix = computed(() => {
+    const current = this.editing();
+    return current && this.isLocked(current) ? null : this.prefixValue();
+  });
+
   constructor() {
     this.form.controls.document_type.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -469,6 +483,15 @@ export class PlatformResolutionsComponent implements OnInit, OnDestroy {
     if (untouched(c.valid_to.value, prev?.valid_to)) c.valid_to.setValue(seed.valid_to);
     this.noteSeed = seed;
     this.formInvalid.set(this.form.invalid);
+  }
+
+  /** QUI-1431 · Cambia solo el prefijo que sembró el formulario, nunca el escrito. */
+  onNotePrefixTaken({ prefix, suggestedPrefix }: NotePrefixTaken): void {
+    const control = this.form.controls.prefix;
+    const seed = this.noteSeed;
+    if (!suggestedPrefix || seed?.prefix !== prefix || control.value !== prefix) return;
+    this.noteSeed = { ...seed, prefix: suggestedPrefix };
+    control.setValue(suggestedPrefix);
   }
 
   /**

@@ -202,6 +202,14 @@
       ></app-input>
     </div>
 
+    @if (modalOpen()) {
+      <app-note-prefix-notice
+        [documentType]="selectedDocType()"
+        [prefix]="notePrefix()"
+        (taken)="onNotePrefixTaken($event)"
+      ></app-note-prefix-notice>
+    }
+
     @if (isNoteType()) {
       <p class="text-xs text-text-secondary">
         Serie interna: no se valida ante la DIAN
