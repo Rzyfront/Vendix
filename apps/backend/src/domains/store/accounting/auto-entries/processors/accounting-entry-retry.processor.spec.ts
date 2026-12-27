@@ -20,6 +20,10 @@ describe('AccountingEntryRetryProcessor.process — ruteo por handler_key', () =
       voidRetriedCreditSale: jest.fn(),
       settleSupportDocumentEntry: jest.fn(),
       retryCreditSaleLifecycle: jest.fn(),
+      retryHoldReason: jest.fn().mockResolvedValue(null),
+      refreshExpenseRefund: jest.fn(async (payload: object) => payload),
+      cancelRetriedExpense: jest.fn(),
+      retryEntriesWaitingFor: jest.fn(),
     };
     const failure_service = {
       findOne: jest.fn(),

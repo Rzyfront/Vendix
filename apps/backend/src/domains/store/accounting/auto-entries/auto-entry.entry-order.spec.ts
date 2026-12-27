@@ -1,0 +1,225 @@
+import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import { AutoEntryService } from './auto-entry.service';
+import { AccountingEntryRetryProcessor } from './processors/accounting-entry-retry.processor';
+
+/**
+ * QUI-1419 — como contador, quiero que un gasto de un mes cerrado no deje solo su pago en
+ * los libros, para que caja, «por pagar» y el gasto cuadren siempre. Servicio, bandeja y
+ * reintento reales sobre una base en memoria.
+ */
+describe('orden de los asientos de un mismo documento', () => {
+  const ORG = 1;
+  const EXPENSE = { expense_id: 7, organization_id: ORG, store_id: 3, amount: 100000 };
+  const NOV = new Date('2026-11-28T00:00:00.000Z');
+  const DEC = new Date('2026-12-25T15:00:00.000Z');
+
+  const matches = (row: any, where: any): boolean =>
+    Object.entries(where ?? {}).every(([key, want]: [string, any]) => {
+      if (key === 'NOT') return ![want].flat().some((w) => matches(row, w));
+      if (key === 'OR') return want.some((w: any) => matches(row, w));
+      if (want === undefined) return true;
+      if (want === null || typeof want !== 'object') return (row[key] ?? null) === want;
+      if ('in' in want) return want.in.includes(row[key]);
+      if ('not' in want) return row[key] !== want.not;
+      if ('startsWith' in want) return String(row[key]).startsWith(want.startsWith);
+      return true;
+    });
+  const table = (rows: any[]) => ({
+    findMany: jest.fn(async ({ where }: any) => rows.filter((r) => matches(r, where))),
+    findFirst: jest.fn(async ({ where }: any) => rows.find((r) => matches(r, where)) ?? null),
+    findUnique: jest.fn(async ({ where }: any) => rows.find((r) => r.id === where.id) ?? null),
+    create: jest.fn(async ({ data }: any) => {
+      const row = { id: rows.length + 1, resolved_at: null, ...data };
+      rows.push(row);
+      return row;
+    }),
+    update: jest.fn(async ({ where, data: { attempt_count: _n, ...data } }: any) =>
+      Object.assign(rows.find((r) => r.id === where.id), data),
+    ),
+    updateMany: jest.fn(async ({ where, data }: any) =>
+      rows.filter((r) => matches(r, where)).forEach((r) => Object.assign(r, data)),
+    ),
+  });
+
+  function build() {
+    const entries: any[] = [];
+    const tray: any[] = [];
+    const jobs: number[] = [];
+    const expense: any = { id: 7, organization_id: ORG, store_id: 3, state: 'approved', amount: 100000, expense_date: NOV, payment_source: null, bank_account_id: null };
+    const state = { closed: true, cause: "Fiscal period '2026-11' is closed; auto-entry rejected." };
+    const db = {
+      accounting_entries: table(entries),
+      accounting_entry_failures: table(tray),
+      accounting_entry_lines: {
+        findMany: jest.fn(async ({ where }: any) =>
+          entries
+            .filter((e) => e.source_type === where.entry.source_type && e.source_id === where.entry.source_id)
+            .flatMap((e) => e.lines)
+            .filter((l: any) => ('debit_amount' in where ? l.debit_amount > 0 : l.credit_amount > 0))
+            .map((l: any) => ({ ...l, account: { code: l.account_code } })),
+        ),
+      },
+      expenses: table([expense]),
+      refunds: table([{ id: 31, order_id: 8 }]),
+      dispatch_notes: table([]),
+      production_orders: table([]),
+    };
+    const prisma = { withoutScope: () => db } as any;
+    const failures = new AccountingEntryFailureService(prisma, {
+      add: jest.fn(async (_name: string, data: any) => void jobs.push(data.failure_id)),
+    } as any);
+    const service: any = Object.create(AutoEntryService.prototype);
+    Object.assign(service, {
+      prisma,
+      logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      entry_failure_service: failures,
+      errors_in_tray: new WeakSet(),
+      store_tz_cache: new Map([[3, 'America/Bogota']]),
+      resolveEntryDate: jest.fn(async (_store: number, at?: Date) => at),
+      expenseCategoryAccountCode: jest.fn().mockResolvedValue(null),
+      resolveEntityOrMappingLine: jest.fn(async (p: any) => ({
+        account_code: p.mapping_key === 'expense.approved.expense' ? 'gasto-tienda' : 'gasto-general',
+        debit_amount: p.debit_amount, credit_amount: p.credit_amount, mapping: {},
+      })),
+      resolveAccountLine: jest.fn(async (_o: number, key: string, _d: string, debit_amount: number, credit_amount: number) => ({
+        account_code: key.endsWith('accounts_payable') ? 'por-pagar' : key.endsWith('expense') ? 'gasto-tienda' : 'caja',
+        debit_amount, credit_amount, mapping: {},
+      })),
+      postAutoEntry: jest.fn(async (event: any) => {
+        if (state.closed && event.source_type.endsWith('.approved')) throw new Error(state.cause);
+        const found = entries.find((e) => e.source_type === event.source_type && e.source_id === event.source_id);
+        if (found) return found;
+        const entry = { ...event, id: entries.length + 1, status: 'posted', fiscal_period: { status: 'open' }, lines: event.lines.filter(Boolean) };
+        entries.push(entry);
+        return entry;
+      }),
+    });
+    const processor = new AccountingEntryRetryProcessor(service, failures, {} as any, {} as any);
+    const retry = (type: string) =>
+      processor.process({ data: { failure_id: tray.find((r) => r.source_type === type && !r.resolved_at).id } } as any);
+    const drain = async () => {
+      while (jobs.length) await processor.process({ data: { failure_id: jobs.shift() } } as any);
+    };
+    const quiet = (work: Promise<unknown>) => work.catch(() => undefined);
+    const balances = () => {
+      const out: Record<string, number> = {};
+      for (const l of entries.flatMap((e) => e.lines))
+        out[l.account_code] = (out[l.account_code] ?? 0) + l.debit_amount - l.credit_amount;
+      return out;
+    };
+    const posted = () => entries.map((e) => e.source_type);
+    const waiting = () => tray.filter((r) => !r.resolved_at).map((r) => r.source_type);
+    return { service, state, expense, entries, tray, jobs, retry, drain, quiet, balances, posted, waiting };
+  }
+
+  const approve = (k: any) => k.quiet(k.service.onExpenseApproved({ ...EXPENSE, expense_date: NOV }));
+  const pay = (k: any) => k.quiet(k.service.onExpensePaid({ ...EXPENSE, paid_at: DEC }));
+
+  it('mes cerrado: el pago espera y no sale dinero de caja sin el gasto', async () => {
+    const k = build();
+    await approve(k);
+    await pay(k);
+    expect(k.posted()).toEqual([]);
+    expect(k.waiting()).toEqual(['expense.approved', 'expense.paid']);
+    expect(k.jobs).toEqual([]);
+  });
+
+  it('reintentar primero el pago no lo mete solo', async () => {
+    const k = build();
+    await approve(k);
+    await pay(k);
+    k.state.closed = false;
+    await k.retry('expense.paid');
+    expect(k.posted()).toEqual([]);
+    expect(k.waiting()).toContain('expense.paid');
+  });
+
+  it('reabierto el mes, al reintentar la aprobación entra también el pago', async () => {
+    const k = build();
+    await approve(k);
+    await pay(k);
+    k.state.closed = false;
+    await k.retry('expense.approved');
+    await k.drain();
+    expect(k.posted()).toEqual(['expense.approved', 'expense.paid']);
+    expect(k.waiting()).toEqual([]);
+    expect(k.balances()).toEqual({ 'gasto-tienda': 100000, 'por-pagar': 0, caja: -100000 });
+  });
+
+  it('el reintegro también espera, y todo queda en cero en las mismas cuentas', async () => {
+    const k = build();
+    await approve(k);
+    await pay(k);
+    await k.quiet(k.service.onExpenseRefunded({ ...EXPENSE, refunded_at: DEC }));
+    expect(k.posted()).toEqual([]);
+    k.state.closed = false;
+    await k.retry('expense.approved');
+    await k.drain();
+    expect(k.posted()).toEqual(['expense.approved', 'expense.paid', 'expense.refunded']);
+    expect(k.waiting()).toEqual([]);
+    expect(Object.values(k.balances()).every((v) => v === 0)).toBe(true);
+  });
+
+  it('anular un gasto que nunca entró lo retira de la bandeja, sin asientos', async () => {
+    const k = build();
+    await approve(k);
+    k.expense.state = 'cancelled';
+    expect(await k.service.onExpenseCancelled({ ...EXPENSE, expense_date: NOV })).toBeNull();
+    expect(k.waiting()).toEqual([]);
+    expect(k.posted()).toEqual([]);
+  });
+
+  it('anulado mientras se reintentaba: la aprobación entra y se reversa', async () => {
+    const k = build();
+    await approve(k);
+    k.state.closed = false;
+    k.expense.state = 'cancelled';
+    await k.retry('expense.approved');
+    expect(k.posted()).toEqual(['expense.approved', 'expense.cancelled']);
+    expect(Object.values(k.balances()).every((v) => v === 0)).toBe(true);
+  });
+
+  it('con la aprobación en los libros, el pago entra como siempre', async () => {
+    const k = build();
+    k.state.closed = false;
+    await approve(k);
+    await pay(k);
+    expect(k.posted()).toEqual(['expense.approved', 'expense.paid']);
+    expect(k.waiting()).toEqual([]);
+  });
+
+  it('nómina: reintentar el pago antes que la causación no lo mete solo', async () => {
+    const k = build();
+    const event = (source_type: string) => ({ source_type, source_id: 50, organization_id: ORG, store_id: 3, description: '', lines: [] });
+    const failure = (id: number, source_type: string, error_message: string) => ({
+      id, source_type, source_id: 50, organization_id: ORG, resolved_at: null, error_message, event_payload: event(source_type),
+    });
+    k.tray.push(
+      failure(1, 'payroll.approved', k.state.cause),
+      failure(2, 'payroll.paid', 'WAITS_FOR_ENTRY: FISCAL_PERIOD_CLOSED: espera'),
+    );
+    k.state.closed = false;
+    await k.retry('payroll.paid');
+    expect(k.posted()).toEqual([]);
+    await k.retry('payroll.approved');
+    await k.drain();
+    expect(k.posted()).toEqual(['payroll.approved', 'payroll.paid']);
+  });
+
+  it('devolución: reintentar no salta la comprobación del costo de la venta', async () => {
+    const k = build();
+    k.tray.push({
+      id: 1, source_type: 'refund.restocked', source_id: 31, organization_id: ORG, resolved_at: null,
+      error_message: 'SKIPPED_SALE_COST_NOT_BOOKED: x',
+      event_payload: { source_type: 'refund.restocked', source_id: 31, organization_id: ORG, lines: [] },
+    });
+    await k.retry('refund.restocked');
+    expect(k.posted()).toEqual([]);
+    expect(k.waiting()).toEqual(['refund.restocked']);
+    expect(k.tray[0].error_message).toMatch(/^SKIPPED_SALE_COST_NOT_BOOKED/);
+
+    k.entries.push({ id: 90, source_type: 'order.completed', source_id: 8, organization_id: ORG, status: 'posted', lines: [] });
+    await k.retry('refund.restocked');
+    expect(k.waiting()).toEqual([]);
+  });
+});

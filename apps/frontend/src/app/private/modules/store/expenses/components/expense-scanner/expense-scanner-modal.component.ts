@@ -13,6 +13,7 @@ import {ExpenseScannerService} from '../../services/expense-scanner.service';
 import {
   EXPENSE_SAVED_TOAST_MS,
   ExpenseTargetState,
+  EXPENSE_NOT_PAID_PENDING_ENTRY,
   describeExpenseError,
   expenseNotApprovedMessage,
   expenseSavedMessage,
@@ -1126,8 +1127,10 @@ export class ExpenseScannerModalComponent {
               .pipe(takeUntilDestroyed(this.destroyRef))
               .subscribe({
                 next: approved => {
-                  warnPendingEntry(this.toastService, approved.data);
-                  if (targetState === 'paid' && payment) {
+                  const entryPending = warnPendingEntry(this.toastService, approved.data);
+                  if (targetState === 'paid' && entryPending) {
+                    this.finishSubmit(expense, 'approved', EXPENSE_NOT_PAID_PENDING_ENTRY);
+                  } else if (targetState === 'paid' && payment) {
                     this.expensesService
                       .payExpense(expenseId, payment)
                       .pipe(takeUntilDestroyed(this.destroyRef))

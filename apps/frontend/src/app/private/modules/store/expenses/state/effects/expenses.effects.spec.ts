@@ -81,6 +81,16 @@ describe('ExpensesEffects — toasts (QUI-360)', () => {
     );
   });
 
+  it('QUI-1419: al pagar un gasto cuyo asiento espera, también avisa', () => {
+    runSuccessToast(
+      ExpensesActions.payExpenseSuccess({
+        expense: { id: 1, accounting_warnings: ['noviembre de 2026 está cerrado'] } as any,
+      }),
+    );
+    expect(toast.success).toHaveBeenCalledOnceWith('Gasto marcado como pagado');
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+  });
+
   it('avisa éxito al eliminar', () => {
     runSuccessToast(ExpensesActions.deleteExpenseSuccess({ id: 1 }));
     expect(toast.success).toHaveBeenCalledOnceWith('Gasto eliminado');

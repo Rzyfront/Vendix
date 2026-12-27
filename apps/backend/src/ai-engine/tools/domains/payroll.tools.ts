@@ -931,6 +931,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             approved_at: toIsoDate(updated.approved_at),
             totals: projectRunTotals(updated),
+            ...(updated.accounting_warnings?.length && { nota: updated.accounting_warnings.join(' ') }),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {
@@ -1031,6 +1032,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             status: updated.status,
             payment_date: toIsoDate(updated.payment_date),
             totals: projectRunTotals(updated),
+            ...(updated.accounting_warnings?.length && { nota: updated.accounting_warnings.join(' ') }),
             ...(await readSavedRun(runId)),
           });
         } catch (error) {

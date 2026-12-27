@@ -11,6 +11,12 @@ import { ErrorCodes } from '../../../../common/errors/error-codes';
 
 export const ACCOUNTING_ENTRY_RETRY_QUEUE = 'accounting-entry-retry';
 
+/**
+ * QUI-1419 — inicio del mensaje de un asiento que espera a otro (el pago de un gasto,
+ * a su aprobación). No se reintenta solo: se reintenta cuando entra el que espera.
+ */
+export const WAITS_FOR_ENTRY = 'WAITS_FOR_ENTRY';
+
 export interface AccountingEntryRetryJob {
   failure_id: number;
 }
@@ -189,6 +195,7 @@ export class AccountingEntryFailureService {
       // corren fuera de una petición; el tenant viaja en `event_data`.
       const db = this.prisma.withoutScope();
       const is_closed_period = this.isClosedPeriodError(error);
+      const waits_for_entry = (error?.message ?? '').startsWith(WAITS_FOR_ENTRY);
       // Dedup: si ya hay un fallo NO resuelto para el mismo origen, solo se
       // incrementa el contador de intentos (no se apila otro job/fila).
       const existing = event_data.source_id
@@ -243,6 +250,10 @@ export class AccountingEntryFailureService {
           `Recorded auto-entry failure #${row.id} for ${event_data.source_type}` +
             `#${event_data.source_id ?? '?'} — FISCAL_PERIOD_CLOSED, no retry queued.`,
         );
+        return;
+      }
+      if (waits_for_entry) {
+        this.logger.warn(`Recorded auto-entry #${row.id}: ${error.message}`);
         return;
       }
       await this.enqueueRetry(row.id);
@@ -365,6 +376,26 @@ export class AccountingEntryFailureService {
           `#${skip.source_id ?? '?'}: ${persistError.message}`,
       );
     }
+  }
+
+  /** QUI-1419 — reintenta lo que esperaba a un asiento que ya entró. */
+  async retryWaiting(where: {
+    organization_id: number;
+    source_id: number;
+    source_types: string[];
+  }): Promise<void> {
+    const rows = await this.prisma.withoutScope().accounting_entry_failures.findMany({
+      where: {
+        organization_id: where.organization_id,
+        source_id: where.source_id,
+        source_type: { in: where.source_types },
+        resolved_at: null,
+        error_message: { startsWith: WAITS_FOR_ENTRY },
+      },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+    });
+    for (const row of rows) await this.enqueueRetry(row.id);
   }
 
   async enqueueRetry(

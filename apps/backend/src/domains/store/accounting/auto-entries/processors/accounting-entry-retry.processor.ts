@@ -74,7 +74,7 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       return;
     }
 
-    const payload = this.keepLegacyAccounts(
+    let payload = this.keepLegacyAccounts(
       this.revive(failure.event_payload as unknown as AutoEntryEventData),
     );
 
@@ -159,9 +159,24 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         return;
       }
 
+      // QUI-1419: en orden y con las mismas comprobaciones de la primera vez. No se
+      // relanza: entra cuando entre el asiento que espera, o al reintentarlo a mano.
+      const hold = await this.auto_entry_service.retryHoldReason(payload);
+      if (hold) {
+        await this.failure_service.recordAttempt(failure_id, new Error(hold));
+        if (!(await this.auto_entry_service.retryHoldReason(payload))) {
+          await this.failure_service.enqueueRetry(failure_id);
+        }
+        this.logger.warn(`Retry of auto-entry failure #${failure_id} held: ${hold}`);
+        return;
+      }
+
       const entry = await RequestContextService.run(
         context,
         async () => {
+          if (payload.source_type === 'expense.refunded') {
+            payload = await this.auto_entry_service.refreshExpenseRefund(payload);
+          }
           const posted = await this.auto_entry_service.postAutoEntry(payload);
           // Before closing the failure, so an error here is retried too.
           if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {
@@ -173,6 +188,12 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           }
           if (posted && payload.expense_kind === 'vendor_support_document') {
             await this.auto_entry_service.settleSupportDocumentEntry(payload);
+          } else if (posted && payload.source_type === 'expense.approved' && payload.source_id) {
+            await this.auto_entry_service.cancelRetriedExpense({
+              expense_id: payload.source_id,
+              organization_id: payload.organization_id,
+              user_id: payload.user_id,
+            });
           }
           return posted;
         },
@@ -191,6 +212,7 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         return;
       }
       await this.failure_service.markResolved(failure_id);
+      await this.auto_entry_service.retryEntriesWaitingFor(payload);
       this.logger.log(
         `Auto-entry failure #${failure_id} resolved on retry ` +
           `(${payload.source_type}#${payload.source_id ?? '?'})`,

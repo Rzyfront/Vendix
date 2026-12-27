@@ -15,7 +15,7 @@ import {
   WithholdingLine,
   splitWithholdingByRole,
 } from '@common/interfaces/withholding-breakdown.interface';
-import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import { AccountingEntryFailureService, WAITS_FOR_ENTRY } from './accounting-entry-failure.service';
 import {
   MappingOrigin,
   RETEFUENTE_PRACTICED_KEY,
@@ -636,6 +636,33 @@ interface RepaidReturns {
   /** The refund being posted was already paid again: its event arrived late. */
   current: boolean;
 }
+
+/**
+ * QUI-1419 — asientos del mismo documento que deben entrar antes. Sin la aprobación, el
+ * pago dejaría «por pagar» en contra y el gasto no aparecería.
+ */
+const ENTRY_WAITS_FOR: Record<string, readonly string[]> = {
+  'expense.paid': ['expense.approved'],
+  'expense.refunded': ['expense.approved', 'expense.paid'],
+  'expense.cancelled': ['expense.approved'],
+  'payroll.paid': ['payroll.approved'],
+};
+
+const AWAITED_ENTRY_NAME: Record<string, string> = {
+  'expense.approved': 'la aprobación del gasto',
+  'expense.paid': 'el pago del gasto',
+  'payroll.approved': 'la causación de la nómina',
+};
+
+type ExpenseRefundData = {
+  expense_id: number;
+  organization_id: number;
+  store_id?: number;
+  amount: number;
+  user_id?: number;
+  /** QUI-1419: momento en que devolvieron el dinero. */
+  refunded_at?: Date | null;
+} & ExpensePaymentOrigin;
 
 interface PendingEntry {
   source_type: string;
@@ -2122,6 +2149,100 @@ export class AutoEntryService {
           })),
       };
     });
+  }
+
+  /**
+   * QUI-1419 — motivo por el que este asiento debe esperar: uno anterior del mismo
+   * documento sigue en la bandeja y no está en los libros. `null` si puede entrar.
+   */
+  private async awaitedEntryReason(
+    event: Pick<AutoEntryEventData, 'source_type' | 'source_id' | 'organization_id' | 'expense_kind'>,
+  ): Promise<string | null> {
+    const awaited = ENTRY_WAITS_FOR[event.source_type ?? ''];
+    if (!awaited || !event.source_id || event.expense_kind === 'vendor_support_document') {
+      return null;
+    }
+    const source = { source_type: { in: [...awaited] }, source_id: event.source_id };
+    const pending = await this.pendingEntries(event.organization_id, source);
+    if (pending.length === 0) return null;
+    const posted = await this.prisma.withoutScope().accounting_entries.findMany({
+      where: { organization_id: event.organization_id, status: { not: 'voided' }, ...source },
+      select: { source_type: true },
+    });
+    const missing = awaited.find(
+      (type) =>
+        pending.some((entry) => entry.source_type === type) &&
+        !posted.some((entry) => entry.source_type === type),
+    );
+    return missing
+      ? `${WAITS_FOR_ENTRY}: espera a ${AWAITED_ENTRY_NAME[missing]}, que sigue pendiente en Contabilidad. ` +
+          `Reintenta primero ese asiento; este entra después.`
+      : null;
+  }
+
+  /** Contabiliza en orden: si falta el asiento anterior, este queda en la bandeja. */
+  private async createEntryInOrder(event: AutoEntryEventData) {
+    const reason = await this.awaitedEntryReason(event);
+    if (!reason) return this.createAutoEntry(event);
+    const error = new Error(reason);
+    await this.entry_failure_service.recordFailure(event, error);
+    // El que esperaba pudo entrar mientras se guardaba: nadie más avisaría.
+    if (!(await this.awaitedEntryReason(event))) {
+      await this.entry_failure_service.retryWaiting({
+        organization_id: event.organization_id,
+        source_id: event.source_id!,
+        source_types: [event.source_type!],
+      });
+    }
+    throw error;
+  }
+
+  /**
+   * QUI-1419 — lo que se comprobó al contabilizar se comprueba otra vez al reintentar.
+   * Devuelve el motivo por el que todavía no puede entrar, o `null`.
+   */
+  async retryHoldReason(event: AutoEntryEventData): Promise<string | null> {
+    if (event.source_type !== 'refund.restocked' || !event.source_id) {
+      return this.awaitedEntryReason(event);
+    }
+    const refund = await this.prisma.withoutScope().refunds.findFirst({
+      where: { id: event.source_id },
+      select: { order_id: true },
+    });
+    if (refund && (await this.saleCostIsBooked(event.organization_id, refund.order_id))) {
+      return null;
+    }
+    return 'SKIPPED_SALE_COST_NOT_BOOKED: La venta no tiene asiento de costo: no hay costo que devolver.';
+  }
+
+  /**
+   * QUI-1419 — un asiento de la bandeja acaba de entrar: sigue lo que lo esperaba.
+   * Nunca lanza: lo contabilizado ya quedó y lo demás sigue en la bandeja.
+   */
+  async retryEntriesWaitingFor(
+    event: Pick<AutoEntryEventData, 'source_type' | 'source_id' | 'organization_id' | 'expense_kind'>,
+  ): Promise<void> {
+    const source_types = Object.keys(ENTRY_WAITS_FOR).filter((type) =>
+      ENTRY_WAITS_FOR[type].includes(event.source_type ?? ''),
+    );
+    if (
+      source_types.length === 0 ||
+      !event.source_id ||
+      event.expense_kind === 'vendor_support_document'
+    ) {
+      return;
+    }
+    try {
+      await this.entry_failure_service.retryWaiting({
+        organization_id: event.organization_id,
+        source_id: event.source_id,
+        source_types,
+      });
+    } catch (error) {
+      this.logger.error(
+        `${event.source_type}#${event.source_id}: what waited for it was not retried: ${(error as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -10632,9 +10753,9 @@ export class AutoEntryService {
       if (waits_for_accrual) {
         const error = new VendixHttpException(
           ErrorCodes.FISCAL_PERIOD_CLOSED,
-          `FISCAL_PERIOD_CLOSED: el pago espera la causación de la nómina ` +
+          `${WAITS_FOR_ENTRY}: FISCAL_PERIOD_CLOSED: el pago espera la causación de la nómina ` +
             `${run?.payroll_number ?? data.payroll_run_id}, cuyo mes está cerrado. ` +
-            `Reabre el mes, reintenta primero la causación y después este pago.`,
+            `Reabre el mes y reintenta la causación; este pago entra después.`,
         );
         await this.entry_failure_service.recordFailure(event_data, error);
         throw error;
@@ -15831,15 +15952,33 @@ export class AutoEntryService {
    * (source_type, source_id, entity), so a second `expense.refunded` entry
    * for the same expense would be silently skipped.
    */
-  async onExpenseRefunded(data: {
-    expense_id: number;
-    organization_id: number;
-    store_id?: number;
-    amount: number;
-    user_id?: number;
-    /** QUI-1419: momento en que devolvieron el dinero. */
-    refunded_at?: Date | null;
-  } & ExpensePaymentOrigin) {
+  async onExpenseRefunded(data: ExpenseRefundData) {
+    return this.createEntryInOrder(await this.expenseRefundEvent(data));
+  }
+
+  /**
+   * QUI-1419 — un reintegro que esperaba se arma de nuevo al reintentarlo: sus cuentas
+   * salen de la aprobación y del pago, que quizá no estaban en los libros antes.
+   */
+  async refreshExpenseRefund(event: AutoEntryEventData): Promise<AutoEntryEventData> {
+    const expense = await this.prisma.withoutScope().expenses.findFirst({
+      where: { id: event.source_id, organization_id: event.organization_id },
+      select: { amount: true, payment_source: true, bank_account_id: true },
+    });
+    if (!expense) return event;
+    const fresh = await this.expenseRefundEvent({
+      expense_id: event.source_id!,
+      organization_id: event.organization_id,
+      store_id: event.store_id,
+      user_id: event.user_id,
+      amount: Number(expense.amount),
+      payment_source: expense.payment_source,
+      bank_account_id: expense.bank_account_id,
+    });
+    return { ...fresh, entry_date: event.entry_date };
+  }
+
+  private async expenseRefundEvent(data: ExpenseRefundData): Promise<AutoEntryEventData> {
     const category_account_code = await this.expenseCategoryAccountCode(data);
     const money = (amount: number) =>
       this.expenseMoneyLine(data, {
@@ -15904,7 +16043,7 @@ export class AutoEntryService {
       })),
     );
 
-    return this.createAutoEntry({
+    return {
       source_type: 'expense.refunded',
       source_id: data.expense_id,
       organization_id: data.organization_id,
@@ -15913,7 +16052,7 @@ export class AutoEntryService {
       description: `Reintegro gasto #${data.expense_id}`,
       lines,
       user_id: data.user_id,
-    });
+    };
   }
 
   /**
@@ -15930,7 +16069,7 @@ export class AutoEntryService {
     event: AutoEntryEventData,
   ) {
     if (data.expense_kind !== 'vendor_support_document') {
-      return this.createAutoEntry(event);
+      return this.createEntryInOrder(event);
     }
     const step = event.source_type === 'expense.paid' ? 'paid' : 'approved';
     const doc = await this.supportDocument(event);
@@ -16254,6 +16393,52 @@ export class AutoEntryService {
       : undefined;
   }
 
+  /**
+   * QUI-1419: si la aprobación nunca entró a los libros, anular el gasto la retira de la
+   * bandeja y no hay nada que reversar. `true` si se retiró.
+   */
+  private async dropPendingExpenseApproval(data: {
+    expense_id: number;
+    organization_id: number;
+  }): Promise<boolean> {
+    const { expense_id: source_id, organization_id } = data;
+    const waits = await this.awaitedEntryReason({
+      source_type: 'expense.cancelled',
+      source_id,
+      organization_id,
+    });
+    if (!waits) return false;
+    await this.prisma.withoutScope().accounting_entry_failures.updateMany({
+      where: { organization_id, source_type: 'expense.approved', source_id, resolved_at: null },
+      data: { resolved_at: new Date() },
+    });
+    this.logger.log(`expense.approved #${source_id}: retirado de la bandeja, el gasto se anuló`);
+    return true;
+  }
+
+  /**
+   * QUI-1419: el reintento acaba de contabilizar la aprobación de un gasto. Si se anuló
+   * mientras tanto, la anulación no la encontró: se reversa ahora. El gasto se lee después
+   * de contabilizar, así una anulación posterior la encuentra por sí sola.
+   */
+  async cancelRetriedExpense(data: {
+    expense_id: number;
+    organization_id: number;
+    user_id?: number;
+  }) {
+    const expense = await this.prisma.withoutScope().expenses.findFirst({
+      where: { id: data.expense_id, organization_id: data.organization_id, state: 'cancelled' },
+      select: { store_id: true, amount: true, expense_date: true },
+    });
+    if (!expense) return null;
+    return this.onExpenseCancelled({
+      ...data,
+      store_id: expense.store_id,
+      amount: Number(expense.amount),
+      expense_date: expense.expense_date,
+    });
+  }
+
   async onExpenseCancelled(data: {
     expense_id: number;
     organization_id: number;
@@ -16269,6 +16454,7 @@ export class AutoEntryService {
     if (data.expense_kind === 'vendor_support_document') {
       return this.onSupportDocumentVoided(data);
     }
+    if (await this.dropPendingExpenseApproval(data)) return null;
     const category_account_code = await this.expenseCategoryAccountCode(data);
     const lines: (AutoEntryLine | null)[] = [
       await this.resolveAccountLine(

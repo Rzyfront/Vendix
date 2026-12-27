@@ -387,15 +387,22 @@ export class ExpenseFlowService {
       `Expense #${id} marked as paid by user #${context.user_id}`,
     );
 
-    // Emit event for Accounting AutoEntryService to create automatic journal entries
-    this.event_emitter.emit('expense.paid', {
-      expense_id: updated.id,
-      organization_id: context.organization_id,
-      store_id: context.store_id,
-      amount: updated.amount,
-      paid_at: updated.paid_at,
-      ...(source && { payment_source: source, bank_account_id }),
-    });
+    // Emit event for Accounting AutoEntryService to create automatic journal entries.
+    // QUI-1419: se espera el asiento para avisar si quedó pendiente por un mes cerrado.
+    try {
+      await this.event_emitter.emitAsync('expense.paid', {
+        expense_id: updated.id,
+        organization_id: context.organization_id,
+        store_id: context.store_id,
+        amount: updated.amount,
+        paid_at: updated.paid_at,
+        ...(source && { payment_source: source, bank_account_id }),
+      });
+    } catch (error) {
+      this.logger.error(
+        `Expense #${id}: a listener of its payment failed: ${(error as Error).message}`,
+      );
+    }
     // Bug 5 — invalidación de cache del dashboard.
     this.event_emitter.emit('expense.state_changed', {
       expense_id: updated.id,
@@ -404,7 +411,26 @@ export class ExpenseFlowService {
       new_state: updated.state,
     });
 
-    return updated;
+    const closed_month = context.organization_id
+      ? await closedMonthOfPendingEntry(
+          this.prisma,
+          {
+            organization_id: context.organization_id,
+            source_type: 'expense.paid',
+            source_id: updated.id,
+          },
+          'expense.approved',
+        )
+      : null;
+    return {
+      ...updated,
+      ...(closed_month && {
+        accounting_warnings: [
+          `El gasto quedó pagado, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+            `Si se puede, reabre ese mes y pídele a Vex que reintente los asientos pendientes de este gasto.`,
+        ],
+      }),
+    };
   }
 
   async cancel(id: number) {

@@ -56,6 +56,7 @@ describe('AutoEntryService · cuenta propia de la categoría de gasto (C4)', () 
         ),
       },
       vendor_support_documents: { findFirst: jest.fn().mockResolvedValue(null) },
+      accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
       fiscal_transmissions: { findMany: jest.fn().mockResolvedValue([]) },
       accounting_entry_lines: {
         findMany: jest.fn(async () =>

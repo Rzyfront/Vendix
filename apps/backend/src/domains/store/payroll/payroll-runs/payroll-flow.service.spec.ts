@@ -326,8 +326,9 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       const paid = await RequestContextService.run(ctx, () => service.pay(run.id));
 
       expect(paid.status).toBe('paid');
-      const names = eventEmitter.emit.mock.calls.map(([n]: [string]) => n);
+      const names = eventEmitter.emitAsync.mock.calls.map(([n]: [string]) => n);
       expect(names).toEqual(['payroll.paid']);
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('a later DIAN acceptance of an already accrued run creates no second accrual or withholding', async () => {
@@ -1590,6 +1591,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
       expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(eventEmitter.emitAsync).not.toHaveBeenCalled();
     });
 
     it('a run approved after the cutoff is paid without a block', async () => {
@@ -1598,7 +1600,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       const paid = await RequestContextService.run(ctx, () => service.pay(50));
 
       expect(paid.status).toBe('paid');
-      expect(eventEmitter.emit).toHaveBeenCalledWith('payroll.paid', expect.anything());
+      expect(eventEmitter.emitAsync).toHaveBeenCalledWith('payroll.paid', expect.anything());
     });
 
     it('old runs that need nothing are not blocked: no retention, already booked, or DIAN accepted', async () => {

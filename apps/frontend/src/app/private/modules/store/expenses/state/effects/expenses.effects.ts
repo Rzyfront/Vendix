@@ -436,7 +436,10 @@ export class ExpensesEffects {
             [ExpensesActions.deleteExpenseCategorySuccess.type]: 'Categoría eliminada',
           };
           this.toastService.success(messages[action.type] || 'Operación exitosa');
-          if (action.type === ExpensesActions.approveExpenseSuccess.type) {
+          if (
+            action.type === ExpensesActions.approveExpenseSuccess.type ||
+            action.type === ExpensesActions.payExpenseSuccess.type
+          ) {
             warnPendingEntry(this.toastService, action.expense);
           }
         }),

@@ -26,6 +26,7 @@ describe('fecha de los asientos de gastos y nómina', () => {
       stores: { findUnique: jest.fn().mockResolvedValue({ timezone: opts.timezone ?? null }) },
       accounting_entries: { findFirst: jest.fn().mockResolvedValue(opts.approval ?? null) },
       payroll_runs: { findFirst: jest.fn().mockResolvedValue(run) },
+      accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
     };
     const tx = { ...db, $executeRaw: jest.fn() };
     const line = { account_code: '1', debit_amount: 1, credit_amount: 0 };
@@ -113,7 +114,7 @@ describe('fecha de los asientos de gastos y nómina', () => {
       expect(dated()).toBeUndefined();
     });
 
-    it('anulado cuando su aprobación espera en la bandeja: van juntos', async () => {
+    it('anulado sin asiento de aprobación: la fecha que aquel tendría', async () => {
       const { service, dated } = build({ approval: null });
       await announce(service, 'expense.cancelled', cancelled);
       expect(dated()).toEqual(day('2026-11-20'));

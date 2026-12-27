@@ -23,6 +23,7 @@ import {
 import {
   EXPENSE_SAVED_TOAST_MS,
   ExpenseTargetState,
+  EXPENSE_NOT_PAID_PENDING_ENTRY,
   describeExpenseError,
   expenseNotApprovedMessage,
   expenseSavedMessage,
@@ -476,8 +477,10 @@ export class ExpenseCreateComponent {
           // Approve first (required for both 'approved' and 'paid')
           this.expensesService.approveExpense(expenseId, { ownGateNotice: true }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
             next: (approved) => {
-              warnPendingEntry(this.toastService, approved.data);
-              if (targetState === 'paid' && payment) {
+              const entryPending = warnPendingEntry(this.toastService, approved.data);
+              if (targetState === 'paid' && entryPending) {
+                this.finishSubmit('approved', EXPENSE_NOT_PAID_PENDING_ENTRY);
+              } else if (targetState === 'paid' && payment) {
                 this.expensesService.payExpense(expenseId, payment).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
                   next: () => this.finishSubmit('paid'),
                   error: (err) =>

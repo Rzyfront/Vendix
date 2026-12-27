@@ -1075,7 +1075,8 @@ export class PayrollFlowService {
       return paid;
     });
 
-    this.event_emitter.emit('payroll.paid', {
+    // QUI-1419: se espera el asiento para avisar si quedó pendiente por un mes cerrado.
+    const payment_event = {
       payroll_run_id: id,
       organization_id: run.organization_id,
       store_id: run.store_id ?? undefined,
@@ -1096,16 +1097,40 @@ export class PayrollFlowService {
         provisions: item.provisions,
         net_pay: Number(item.net_pay ?? 0),
       })),
-    });
+    };
+    try {
+      await this.event_emitter.emitAsync('payroll.paid', payment_event);
+    } catch (error) {
+      this.logger.error(
+        `Payroll run #${id}: a listener of its payment failed: ${(error as Error).message}`,
+      );
+    }
 
     this.logger.log(`Payroll run #${id} marked as paid`);
+
+    const closed_month = await closedMonthOfPendingEntry(
+      this.prisma,
+      {
+        organization_id: run.organization_id,
+        source_type: 'payroll.paid',
+        source_id: id,
+      },
+      'payroll.approved',
+    );
+    const accounting_warnings = [
+      ...(withholdings_booked ? [] : [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING]),
+      ...(closed_month
+        ? [
+            `La nómina quedó pagada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+              `Si se puede, reabre ese mes y pídele a Vex que reintente los asientos pendientes de esta nómina.`,
+          ]
+        : []),
+    ];
 
     return {
       ...updated,
       can_transmit,
-      ...(!withholdings_booked && {
-        accounting_warnings: [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING],
-      }),
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
 
