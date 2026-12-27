@@ -8,6 +8,7 @@ import {
   workflowCapability,
 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import type { WorkflowActionResult } from '../actions/workflow-action.types';
 import { WorkflowActionsExecutor } from '../workflow-actions.executor';
 import { WorkflowEngineService } from '../workflow-engine.service';
 import {
@@ -605,7 +606,7 @@ export class WorkflowCapabilityToolsService {
         return { status: 'failed', error: RUNNING_ERROR };
       }
     }
-    let result: { record_id: number | null; data?: unknown };
+    let result: WorkflowActionResult;
     try {
       result = await this.executor.runCapability(cap.key, instance, map);
     } catch (e) {
