@@ -115,7 +115,7 @@
         <p class="station-section__hint">El servicio se crea y se actualiza solo. No tienes que ir a Productos.</p>
       </div>
       <div class="station-section__grid">
-        <app-input label="Nombre para el cliente" [ngModel]="offer().name" (ngModelChange)="patchOffer({ name: $event ?? '' })" [placeholder]="stationName() || 'El mismo de la estación'" [maxlength]="120" helperText="Vacío: el nombre de la estación." />
+        <app-input label="Nombre para el cliente" [ngModel]="offer().name" (ngModelChange)="patchOffer({ name: $event ?? '' })" [placeholder]="stationName() || 'El mismo de la estación'" [maxlength]="120" [helperText]="equalStation() ? 'Vacío: conserva el nombre que ya comparten.' : 'Vacío: el nombre de la estación.'" />
         <app-input label="Duración (minutos)" type="number" min="1" [ngModel]="offer().durationMinutes" (ngModelChange)="setDuration($event)" placeholder="Ej. 60" [helperText]="'La reserva dura ' + minutesLabel(preview().minutes) + '.'" />
       </div>
       <app-textarea label="Descripción (opcional)" [rows]="2" [ngModel]="offer().description" (ngModelChange)="patchOffer({ description: $event ?? '' })" placeholder="Ej. Mesa profesional con tacos y bolas incluidos." />
