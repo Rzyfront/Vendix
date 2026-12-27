@@ -20,7 +20,13 @@ const NOTICE_AT = new Date('2027-06-01T11:03:00Z');
 const STORE_TABLES = [
   'payment_assistant_settings', 'payment_requests', 'payment_validation_records', 'payment_validation_events',
   'bank_payment_notices', 'bank_payment_notice_uses', 'payment_ai_analyses',
+  'service_deposits', 'lodging_deposits', 'lodging_reservation_payments',
 ];
+/** Sin `store_id` propio: el alcance va por su dueño. */
+const OWNED_TABLES: Record<string, string> = {
+  layaway_payments: 'layaway_plan', ar_payments: 'accounts_receivable', wallet_transactions: 'wallet',
+};
+const OUTSIDE_ORDERS = [...Object.keys(OWNED_TABLES), 'service_deposits', 'lodging_deposits', 'lodging_reservation_payments'];
 
 /** Tienda en memoria: cruce y acciones REALES; solo el confirmador de órdenes es falso. */
 function build() {
@@ -43,6 +49,10 @@ function build() {
       payer_name: null, reference: null, bank: 'bancolombia', status_reason: null,
     }] as any[],
     paidTwins: [] as any[],
+    /** Tabla con una transferencia igual cobrada fuera de una orden. */
+    outside: null as string | null,
+    order: { active_financial_split_id: null } as any,
+    otherPayments: [] as any[],
     uses: [] as any[],
     records: [] as any[],
     events: [] as any[],
@@ -61,7 +71,7 @@ function build() {
     orders: {
       findFirst: async () => ({
         id: 910, store_id: STORE, order_number: 'V-910', grand_total: 150_000, remaining_balance: 150_000,
-        payment_form: '1', refunds: [], payments: [{ id: 10, state: 'pending', amount: 150_000 }],
+        payment_form: '1', refunds: [], payments: [{ id: 10, state: 'pending', amount: 150_000 }, ...state.otherPayments], ...state.order,
       }),
     },
     stores: { findFirst: async () => null },
@@ -98,6 +108,9 @@ function build() {
       },
     },
     payment_ai_analyses: { findMany: async () => [] },
+    ...Object.fromEntries(
+      OUTSIDE_ORDERS.map((name) => [name, { findFirst: async () => (state.outside === name ? { id: 77 } : null) }]),
+    ),
   };
   const wrap = (check: (name: string, args: any) => void) =>
     Object.fromEntries(
@@ -117,6 +130,8 @@ function build() {
 
   const prisma = wrap(() => undefined);
   const tx = wrap((name, args) => {
+    const owner = OWNED_TABLES[name];
+    if (owner && args?.where?.[owner]?.store_id !== STORE) throw new Error(`lectura sin tienda dentro de la transacción: ${name}`);
     if (!STORE_TABLES.includes(name)) return;
     const scoped = [args?.where?.store_id, ...(args?.where?.AND ?? []).map((part: any) => part.store_id)];
     if (!scoped.includes(STORE)) throw new Error(`lectura sin tienda dentro de la transacción: ${name}`);
@@ -218,6 +233,19 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     ['otra transferencia igual cobrada sin aviso', (s) => {
       s.paidTwins = [{ id: 11, created_at: REGISTERED, bank_account_id: null, orders: { channel: 'pos' } }];
     }],
+    ['otra transferencia igual registrada horas después del aviso', (s) => {
+      s.paidTwins = [{ id: 11, created_at: new Date(NOTICE_AT.getTime() + 5 * 3600_000), bank_account_id: 3, orders: { channel: 'pos' } }];
+    }],
+    ...OUTSIDE_ORDERS.map((name): [string, (s: ReturnType<typeof build>['state']) => void] => [
+      `transferencia igual cobrada en ${name}`, (s) => { s.outside = name; },
+    ]),
+    ['orden dividida en cuentas', (s) => { s.order = { active_financial_split_id: 5 }; }],
+    ['contra entrega sin recibir en la orden', (s) => {
+      s.otherPayments = [{ id: 12, state: 'pending', store_payment_method: { system_payment_method: { type: 'cash', processing_mode: 'ON_DELIVERY' } } }];
+    }],
+    ['cobro en línea sin confirmar en la orden', (s) => {
+      s.otherPayments = [{ id: 12, state: 'pending', gateway_response: { payment_type: 'online' }, store_payment_method: { system_payment_method: { type: 'wompi', processing_mode: 'ONLINE' } } }];
+    }],
     ['aviso ya reservado por una validación a mano', (s) => { s.uses.push({ id: 9 }); }],
     ['inventario de la bodega de la caja', (s) => { s.storeSettings = { inventory: { pos_stock_scope: 'register_location' } }; }],
   ])('deja el pago por validar: %s', async (_name, change) => {
@@ -228,12 +256,22 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     expect(t.state.payment.state).toBe('pending');
   });
 
+  it('un cobro igual en caja muy anterior al aviso, o a otra cuenta, no lo frena', async () => {
+    const t = build();
+    t.state.paidTwins = [
+      { id: 11, created_at: new Date(NOTICE_AT.getTime() - 3600_000), bank_account_id: 3, orders: { channel: 'pos' } },
+      { id: 12, created_at: REGISTERED, bank_account_id: 8, orders: { channel: 'ecommerce' } },
+    ];
+    expect(await t.sweep()).toBe(1);
+  });
+
   // Lo mismo, pero el cambio ocurre entre el barrido y el bloqueo.
   it.each<[string, (s: ReturnType<typeof build>['state']) => void]>([
     ['apagan la opción', (s) => { s.settings.mode = 'indicator'; }],
     ['bajan el tope', (s) => { s.settings.auto_max_amount = 1; }],
     ['el aviso se descarta', (s) => { s.notices[0].status = 'discarded'; }],
     ['llega otro aviso igual', (s) => { s.notices.push({ ...s.notices[0], id: 2 }); }],
+    ['registran un abono igual', (s) => { s.outside = 'layaway_payments'; }],
     ['la orden se cancela', (s) => { s.payment.orders.state = 'cancelled'; }],
     ['alguien ya lo validó', (s) => { s.payment.state = 'succeeded'; }],
   ])('dentro de la transacción vuelve a comprobar: %s', async (_name, change) => {

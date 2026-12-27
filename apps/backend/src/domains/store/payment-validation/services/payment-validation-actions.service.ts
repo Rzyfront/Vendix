@@ -9,6 +9,7 @@ import {
   OrderFlowService,
 } from '../../orders/order-flow/order-flow.service';
 import { getUnpaidBalanceForFinish } from '../../orders/order-flow/order-action-policy.util';
+import { isPendingDigitalCharge, isPendingOnDelivery } from '../../orders/shared/pending-charge-block.util';
 import { COMPLETED_REFUNDS_NET_SELECT } from '../../orders/shared/refund-cancelled-lines.util';
 import {
   assertWithinCreditBalance,
@@ -192,12 +193,13 @@ export class PaymentValidationActionsService {
    * historial van en la MISMA transacción del cobro: o queda todo, o nada.
    * `accept` vuelve a comprobar las condiciones con la orden, sus pagos y el
    * aviso bloqueados, y devuelve el puntaje aceptado; si lanza, nada cambia.
+   * Devuelve ese mismo puntaje, el que quedó en el historial.
    */
   async validateAutomatically(
     ref: string,
     noticeId: number,
     accept: (tx: any) => Promise<NoticeCandidate>,
-  ): Promise<void> {
+  ): Promise<NoticeCandidate> {
     const parsed = parseValidatableRef(ref);
     const payment = await this.assertPendingValidation(parsed.source_type, parsed.source_id, ref);
     if (payment.source_type !== 'order_payment') {
@@ -233,6 +235,7 @@ export class PaymentValidationActionsService {
       this.logger.warn(`[auto] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
     }
     await this.auditValidated(ctx, ref, parsed, noticeId, scored, 'assistant');
+    return scored as unknown as NoticeCandidate;
   }
 
   /** ¿La transferencia salda la orden, sin otro pago por confirmar? (misma regla que validar a mano). */
@@ -244,6 +247,36 @@ export class PaymentValidationActionsService {
       if (error instanceof VendixHttpException) return false;
       throw error;
     }
+  }
+
+  /**
+   * Lo que el confirmador rechazaría aunque la transferencia salde la orden:
+   * cuenta dividida, contra entrega sin recibir o cobro digital sin confirmar.
+   */
+  async orderBlock(
+    payment: LoadedPayment,
+    db: StorePrismaService = this.prisma,
+  ): Promise<'split' | 'on_delivery' | 'digital' | null> {
+    if (payment.source_type !== 'order_payment' || payment.order_id == null) return null;
+    const order = await db.orders.findFirst({
+      where: { id: payment.order_id, store_id: RequestContextService.getStoreId() },
+      select: {
+        active_financial_split_id: true,
+        payments: {
+          select: {
+            state: true,
+            gateway_response: true,
+            store_payment_method: {
+              select: { system_payment_method: { select: { type: true, processing_mode: true } } },
+            },
+          },
+        },
+      },
+    });
+    if (order?.active_financial_split_id) return 'split';
+    if (order?.payments?.some(isPendingOnDelivery)) return 'on_delivery';
+    if (order?.payments?.some(isPendingDigitalCharge)) return 'digital';
+    return null;
   }
 
   async reject(ref: string, input: { reason: string }) {

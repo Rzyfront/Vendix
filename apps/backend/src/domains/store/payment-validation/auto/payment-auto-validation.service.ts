@@ -5,7 +5,6 @@ import { VendixHttpException } from '../../../../common/errors/vendix-http.excep
 import { NotificationsService } from '../../notifications/notifications.service';
 import { NoticeCandidate, ResolvedAssistantSettings } from '../payment-validation.types';
 import { isPendingByRecord, LoadedPayment, PaymentMatchingService } from '../services/payment-matching.service';
-import { withinWindow } from '../services/payment-scoring';
 import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
 import { AnalysisFact, AutoDecision, AutoNotice, checkReceipt, decideAutoValidation } from './payment-auto-rules';
 import { storeScopedTx } from './store-scoped-tx';
@@ -19,7 +18,8 @@ interface Evaluation {
 /** Lo que cambió entre el barrido y el bloqueo: no es un error, el pago sigue como estaba. */
 class NoLongerEligible extends Error {}
 
-const PAID_STATES = ['succeeded', 'captured'];
+/** Lo devuelto también entró: su aviso sigue siendo de ese cobro. */
+const PAID_STATES = ['succeeded', 'captured', 'refunded', 'partially_refunded'];
 
 /**
  * QUI-1449 — validación automática de pagos (en pruebas). Solo decide y
@@ -76,8 +76,9 @@ export class PaymentAutoValidationService {
     const first = await this.evaluate(this.prisma, this.matching, ref);
     if (first.decision.status !== 'ready' || !first.candidate) return false;
     const noticeId = first.candidate.notice_id;
+    let accepted: NoticeCandidate;
     try {
-      await this.actions.validateAutomatically(ref, noticeId, async (tx) => {
+      accepted = await this.actions.validateAutomatically(ref, noticeId, async (tx) => {
         // Con la fila de configuración bloqueada, apagar la opción es inmediato:
         // o espera a esta validación, o esta ya la encuentra apagada.
         await tx.$queryRaw`SELECT id FROM payment_assistant_settings WHERE store_id = ${storeId} FOR SHARE`;
@@ -98,7 +99,7 @@ export class PaymentAutoValidationService {
       this.logger.log(`PAYVAL_AUTO ${ref} skipped: ${(error as Error).message}`);
       return false;
     }
-    await this.notify(storeId, first.payment, first.candidate.score);
+    await this.notify(storeId, first.payment, accepted.score);
     return true;
   }
 
@@ -125,6 +126,7 @@ export class PaymentAutoValidationService {
       payment,
       still_pending: payment.pending_basis && isPendingByRecord(record, payment.resubmitted_at) && !reserved,
       covers_order: await this.actions.coversOrder(payment, db),
+      order_block: await this.actions.orderBlock(payment, db),
       register_stock: inventory?.pos_stock_scope === 'register_location',
       candidates,
       notice: notice?.notice ?? null,
@@ -195,6 +197,8 @@ export class PaymentAutoValidationService {
    * ¿Ya se cobró otra transferencia del mismo valor a la que este aviso también
    * le sirve, sin un aviso propio? Pasa al registrar el pago en la orden o al
    * validar a mano sin enlazar el aviso: ese aviso no puede validar un segundo pago.
+   * Cuenta aunque después se devuelva, y aunque se registre mucho después del
+   * aviso: la persona suele anotar el cobro cuando ya vio llegar el dinero.
    */
   private async hasPaidTwin(
     db: StorePrismaService,
@@ -205,29 +209,30 @@ export class PaymentAutoValidationService {
   ): Promise<boolean> {
     const at = occurredAt.getTime();
     const from = new Date(at - Math.max(settings.window_after_minutes, settings.pos_window_minutes) * 60_000);
-    const to = new Date(at + Math.max(settings.window_before_minutes, settings.pos_window_minutes) * 60_000);
+    if (await this.hasTransferOutsideOrders(db, storeId, payment, from)) return true;
     const paid = await db.payments.findMany({
       where: {
         id: { not: payment.source_id },
         amount: payment.amount,
         state: { in: PAID_STATES as any },
-        created_at: { gte: from, lte: to },
+        created_at: { gte: from },
         orders: { store_id: storeId },
         store_payment_method: { system_payment_method: { type: 'bank_transfer' } },
       },
       select: { id: true, created_at: true, bank_account_id: true, orders: { select: { channel: true } } },
     });
-    const twins = paid.filter(
-      (other) =>
-        (other.bank_account_id == null || other.bank_account_id === payment.bank_account_id) &&
-        withinWindow({ registered_at: other.created_at ?? occurredAt, channel: other.orders?.channel ?? null }, occurredAt, settings),
-    );
+    const twins = paid.filter((other) => {
+      if (other.bank_account_id != null && other.bank_account_id !== payment.bank_account_id) return false;
+      // En caja el cobro y el aviso son casi simultáneos: uno muy anterior es de otro dinero.
+      const minutesBefore = (at - (other.created_at ?? occurredAt).getTime()) / 60_000;
+      return minutesBefore <= (other.orders?.channel === 'pos' ? settings.pos_window_minutes : settings.window_after_minutes);
+    });
     const requests = await db.payment_requests.findMany({
       where: {
         store_id: storeId,
         amount: payment.amount,
         status: 'paid',
-        transfer_submitted_at: { gte: from, lte: to },
+        transfer_submitted_at: { gte: from },
       },
       select: { id: true },
     });
@@ -243,6 +248,87 @@ export class PaymentAutoValidationService {
       select: { id: true },
     });
     return uses.length < twins.length + requests.length;
+  }
+
+  /**
+   * Transferencias que se cobran fuera de una orden: abonos de separados y de
+   * Cuentas por cobrar, hospedaje, anticipos de servicios y recargas de
+   * billetera. Ninguna puede enlazar su aviso, así que una sola basta para dudar.
+   * Sin método guardado también cuenta: pudo ser transferencia.
+   */
+  private async hasTransferOutsideOrders(
+    db: StorePrismaService,
+    storeId: number,
+    payment: LoadedPayment,
+    from: Date,
+  ): Promise<boolean> {
+    const base = { amount: payment.amount, created_at: { gte: from } };
+    const select = { id: true };
+    const sameAccount = { OR: [{ bank_account_id: null }, { bank_account_id: payment.bank_account_id }] };
+
+    const layaway = await db.layaway_payments.findFirst({
+      where: {
+        ...base,
+        state: { in: PAID_STATES as any },
+        layaway_plan: { store_id: storeId },
+        OR: [
+          { store_payment_method_id: null },
+          { store_payment_methods: { system_payment_method: { type: 'bank_transfer' } } },
+        ],
+      },
+      select,
+    });
+    if (layaway) return true;
+
+    // Con `payment_id` el dinero ya está en `payments`.
+    const receivable = await db.ar_payments.findFirst({
+      where: {
+        ...base,
+        payment_id: null,
+        accounts_receivable: { store_id: storeId },
+        OR: [{ payment_method: null }, { payment_method: 'bank_transfer' }],
+      },
+      select,
+    });
+    if (receivable) return true;
+
+    // La reserva pagada desde su página de pago ya está en `payment_requests`.
+    const lodging = await db.lodging_reservation_payments.findFirst({
+      where: {
+        store_id: storeId,
+        amount: payment.amount,
+        status: 'completed',
+        method: 'bank_transfer',
+        paid_at: { gte: from },
+        OR: [{ transaction_id: null }, { NOT: { transaction_id: { startsWith: 'payment_request:' } } }],
+      },
+      select,
+    });
+    if (lodging) return true;
+
+    const received = { ...base, store_id: storeId, kind: 'received' as const, status: 'completed' as const, method: 'bank_transfer' };
+    if (await db.lodging_deposits.findFirst({ where: received, select })) return true;
+    if (await db.service_deposits.findFirst({ where: { ...received, payment_request_id: null, ...sameAccount }, select })) {
+      return true;
+    }
+
+    // La recarga solo deja el método en su descripción, y una escrita a mano lo reemplaza.
+    const topUp = await db.wallet_transactions.findFirst({
+      where: {
+        ...base,
+        type: 'credit',
+        state: 'completed',
+        reference_type: 'topup',
+        wallet: { store_id: storeId },
+        OR: [
+          { NOT: { description: { startsWith: 'Top-up via ' } } },
+          { description: { startsWith: 'Top-up via bank_transfer' } },
+          { description: { startsWith: 'Top-up via manual' } },
+        ],
+      },
+      select,
+    });
+    return !!topUp;
   }
 
   private async receiptFacts(

@@ -1,0 +1,291 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { OrderFlowService } from '../../orders/order-flow/order-flow.service';
+import { PaymentAssistantSettingsService } from '../services/payment-assistant-settings.service';
+import { PaymentMatchingService } from '../services/payment-matching.service';
+import { PaymentValidationActionsService } from '../services/payment-validation-actions.service';
+import { PaymentValidationRevertService } from '../services/payment-validation-revert.service';
+import { PaymentAutoValidationService } from './payment-auto-validation.service';
+
+/**
+ * QUI-1449 — como dueño de la tienda, quiero que el asistente valide una
+ * transferencia una sola vez y nunca con el dinero de otro cliente.
+ *
+ * Aquí corren de verdad el confirmador, los bloqueos, los índices únicos y la
+ * reversión, en conexiones distintas. Los mocks de la otra prueba no los ven.
+ */
+describeDestructiveE2E('Validación automática contra Postgres real (QUI-1449)', () => {
+  jest.setTimeout(60_000);
+  const prisma = new StorePrismaService();
+  const db = prisma.withoutScope();
+  const run = Date.now();
+  const LAST4 = '4321';
+  let organizationId: number;
+  let storeId: number;
+  let userId: number;
+  let accountId: number;
+  let transferId: number;
+  let sequence = 0;
+
+  const events = { emit: jest.fn() };
+  const audit = { log: jest.fn().mockResolvedValue(undefined), logCustom: jest.fn().mockResolvedValue(undefined) };
+  const notifications = { createAndBroadcast: jest.fn().mockResolvedValue(undefined) };
+  const orderFlow = new OrderFlowService(
+    prisma,
+    events as any,
+    { getSettings: async () => ({}) } as any,
+    { assertSessionForSales: async () => undefined } as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    {} as any,
+    audit as any,
+  );
+  /** Lo que no es de este ticket: caja y mesas. */
+  Object.assign(orderFlow, {
+    assertCashSessionForCashOut: async () => undefined,
+    recordPaymentCompensationInTx: async () => undefined,
+    resolveTableSessions: () => undefined,
+  });
+  const matching = new PaymentMatchingService(prisma);
+  const actions = new PaymentValidationActionsService(prisma, orderFlow, {} as any, matching, audit as any);
+  /** Otra instancia, como otro servidor. */
+  const server = () => new PaymentAutoValidationService(prisma, matching, actions, notifications as any);
+  const revert = new PaymentValidationRevertService(prisma, orderFlow, audit as any);
+  const settings = new PaymentAssistantSettingsService(prisma, {} as any, audit as any, { get: () => undefined } as any);
+
+  const asOwner = <T>(fn: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      { store_id: storeId, organization_id: organizationId, user_id: userId, is_super_admin: false, is_owner: true, permissions: [] } as never,
+      fn,
+    );
+
+  /** Un valor distinto por caso: ningún caso le sirve de «cobro igual» a otro. */
+  const nextAmount = () => 100_000 + ++sequence * 1_000;
+
+  async function pendingTransfer(amount: number) {
+    sequence += 1;
+    const order = await db.orders.create({
+      data: {
+        store_id: storeId, order_number: `VA-${run}-${sequence}`, state: 'pending_payment', channel: 'ecommerce',
+        subtotal_amount: amount, grand_total: amount, remaining_balance: amount,
+        order_items: { create: [{ product_name: 'Camisa', quantity: 1, unit_price: amount, total_price: amount }] },
+        payments: { create: [{ amount, state: 'pending', store_payment_method_id: transferId, bank_account_id: accountId }] },
+      },
+      include: { payments: true },
+    });
+    return { orderId: order.id, paymentId: order.payments[0].id, ref: `order_payment:${order.payments[0].id}` };
+  }
+
+  async function bankNotice(amount: number) {
+    sequence += 1;
+    const tag = `${run}-${sequence}`;
+    return db.bank_payment_notices.create({
+      data: {
+        store_id: storeId, status: 'unassigned', bank: 'bancolombia', amount, occurred_at: new Date(),
+        destination_account_last4: LAST4, parse_status: 'template', signature_method: 'dkim', signature_verified: true,
+        forwarder_authorized: true, ses_message_id: tag, content_hash: tag, received_at: new Date(),
+      },
+    });
+  }
+
+  const paymentState = async (id: number) => (await db.payments.findUniqueOrThrow({ where: { id } })).state;
+  const receivedEvents = (orderId: number) =>
+    events.emit.mock.calls.filter(([name, payload]) => name === 'payment.received' && payload.order_id === orderId);
+
+  beforeAll(async () => {
+    assertDisposableDatabase();
+    const org = await db.organizations.create({
+      data: { name: `Auto ${run}`, slug: `auto-${run}`, email: `auto-${run}@example.com` },
+    });
+    organizationId = org.id;
+    const store = await db.stores.create({ data: { name: `Auto ${run}`, slug: `auto-${run}`, organization_id: org.id } });
+    storeId = store.id;
+    const user = await db.users.create({
+      data: {
+        organization_id: org.id, email: `dueno-${run}@example.com`, username: `dueno-${run}`, password: 'x',
+        first_name: 'Dueño', last_name: 'Prueba',
+      },
+    });
+    userId = user.id;
+    const system = await db.system_payment_methods.create({
+      data: { name: `transfer-${run}`, display_name: 'Transferencia', type: 'bank_transfer', provider: 'internal' },
+    });
+    transferId = (
+      await db.store_payment_methods.create({
+        data: { store_id: storeId, system_payment_method_id: system.id, state: 'enabled' },
+      })
+    ).id;
+    accountId = (
+      await db.bank_accounts.create({
+        data: { organization_id: org.id, store_id: storeId, name: 'Ahorros', account_number: `00000${LAST4}`, bank_name: 'Bancolombia' },
+      })
+    ).id;
+    await db.payment_assistant_settings.create({
+      data: {
+        store_id: storeId, enabled: true, mode: 'auto', auto_enabled_at: new Date(Date.now() - 3600_000),
+        destination_accounts: { create: [{ store_id: storeId, bank_account_id: accountId }] },
+      },
+    });
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+  });
+
+  it('dos servidores a la vez: un solo cobro, un aviso usado y un registro', async () => {
+    for (let round = 0; round < 5; round++) {
+      const amount = nextAmount();
+      const { orderId, paymentId, ref } = await pendingTransfer(amount);
+      const notice = await bankNotice(amount);
+      const results = await Promise.all([
+        asOwner(() => server().validateOne(ref)),
+        asOwner(() => server().validateOne(ref)),
+      ]);
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(await paymentState(paymentId)).toBe('succeeded');
+      const order = await db.orders.findUniqueOrThrow({ where: { id: orderId } });
+      expect(order).toMatchObject({ state: 'processing' });
+      expect([Number(order.total_paid), Number(order.remaining_balance)]).toEqual([amount, 0]);
+      expect(await db.bank_payment_notice_uses.count({ where: { notice_id: notice.id } })).toBe(1);
+      const records = await db.payment_validation_records.findMany({
+        where: { store_id: storeId, source_id: paymentId },
+        include: { events: true },
+      });
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({ status: 'validated', validation_source: 'assistant', notice_id: notice.id });
+      expect(records[0].events.map((event) => event.action).sort()).toEqual(['auto_validated', 'notice_linked']);
+      expect(receivedEvents(orderId)).toHaveLength(1);
+    }
+  });
+
+  it('revertir anula el cobro, reabre la orden y libera el aviso, que ya no valida solo', async () => {
+    const amount = nextAmount();
+    const { orderId, paymentId, ref } = await pendingTransfer(amount);
+    const notice = await bankNotice(amount);
+    expect(await asOwner(() => server().validateOne(ref))).toBe(true);
+    const out = await asOwner(() => revert.revert(ref, { reason: 'El dinero no llegó' }, 'dueño'));
+    expect(out).toEqual({ ref, order_id: orderId, released_notice_id: notice.id });
+
+    expect(await paymentState(paymentId)).toBe('cancelled');
+    const order = await db.orders.findUniqueOrThrow({ where: { id: orderId } });
+    expect(order.state).toBe('created');
+    expect([Number(order.total_paid), Number(order.remaining_balance)]).toEqual([0, amount]);
+    expect(await db.bank_payment_notice_uses.count({ where: { notice_id: notice.id } })).toBe(0);
+    expect(await db.bank_payment_notices.findUniqueOrThrow({ where: { id: notice.id } })).toMatchObject({ status: 'unassigned' });
+    expect(await db.payment_validation_records.findFirstOrThrow({ where: { store_id: storeId, source_id: paymentId } })).toMatchObject({
+      status: 'rejected', rejected_by_user_id: userId, rejection_reason: 'El dinero no llegó',
+    });
+
+    const other = await pendingTransfer(amount);
+    expect(await asOwner(() => server().validateOne(other.ref))).toBe(false);
+    const decision = await asOwner(() => server().explain(other.ref));
+    expect(decision?.reasons.map((reason) => reason.code)).toEqual(['notice_released']);
+  });
+
+  /** La transferencia de Ana, cobrada en otra parte y sin enlazar su aviso. */
+  const reservation = (number: string) =>
+    db.lodging_reservations.create({
+      data: {
+        store_id: storeId, reservation_number: number, customer_id: userId,
+        arrival_date: new Date('2027-07-01'), departure_date: new Date('2027-07-02'),
+      },
+    });
+  const origins: Array<[string, (amount: number, tag: string) => Promise<unknown>]> = [
+    ['abono de un separado', async (amount, tag) =>
+      db.layaway_plans.create({
+        data: {
+          store_id: storeId, customer_id: userId, plan_number: tag, total_amount: amount, remaining_amount: 0, num_installments: 1,
+          layaway_payments: { create: [{ amount, state: 'succeeded', store_payment_method_id: transferId }] },
+        },
+      })],
+    ['abono de Cuentas por cobrar', async (amount) =>
+      db.accounts_receivable.create({
+        data: {
+          store_id: storeId, organization_id: organizationId, customer_id: userId, source_type: 'manual',
+          original_amount: amount, balance: 0, issue_date: new Date(), due_date: new Date(),
+          ar_payments: { create: [{ amount, payment_date: new Date(), payment_method: 'bank_transfer' }] },
+        },
+      })],
+    ['pago de hospedaje', async (amount, tag) =>
+      db.lodging_reservation_payments.create({
+        data: {
+          store_id: storeId, reservation_id: (await reservation(tag)).id, amount, method: 'bank_transfer',
+          status: 'completed', paid_at: new Date(),
+        },
+      })],
+    ['depósito de hospedaje', async (amount, tag) =>
+      db.lodging_deposits.create({
+        data: { store_id: storeId, reservation_id: (await reservation(tag)).id, amount, kind: 'received', method: 'bank_transfer' },
+      })],
+    ['anticipo de un servicio', async (amount, tag) =>
+      db.service_deposits.create({
+        data: { store_id: storeId, customer_id: userId, amount, kind: 'received', method: 'bank_transfer', request_id: tag },
+      })],
+    ['recarga de billetera', async (amount) => {
+      const wallet = await db.wallets.upsert({
+        where: { store_id_customer_id: { store_id: storeId, customer_id: userId } },
+        create: { store_id: storeId, organization_id: organizationId, customer_id: userId },
+        update: {},
+      });
+      return db.wallet_transactions.create({
+        data: {
+          wallet_id: wallet.id, type: 'credit', state: 'completed', amount, balance_before: 0, balance_after: amount,
+          reference_type: 'topup', description: 'Top-up via bank_transfer',
+        },
+      });
+    }],
+    ...(['refunded', 'partially_refunded'] as const).map((state): [string, (amount: number) => Promise<unknown>] => [
+      `pago de otra orden en estado ${state}`,
+      async (amount) => {
+        const other = await pendingTransfer(amount);
+        return db.payments.update({ where: { id: other.paymentId }, data: { state } });
+      },
+    ]),
+  ];
+
+  it.each(origins)('el aviso de un cobro igual no valida el pago de otro cliente: %s', async (_name, charge) => {
+    const amount = nextAmount();
+    await bankNotice(amount);
+    await charge(amount, `T${run % 1_000_000}-${sequence}`);
+    const { paymentId, ref } = await pendingTransfer(amount);
+    expect(await asOwner(() => server().validateOne(ref))).toBe(false);
+    expect(await paymentState(paymentId)).toBe('pending');
+    const decision = await asOwner(() => server().explain(ref));
+    expect(decision?.reasons.map((reason) => reason.code)).toEqual(['other_payment_same_amount']);
+  });
+
+  it('una recarga en efectivo o una reserva pagada desde su página no frenan', async () => {
+    const amount = nextAmount();
+    await bankNotice(amount);
+    const wallet = await db.wallets.findFirstOrThrow({ where: { store_id: storeId } });
+    await db.wallet_transactions.create({
+      data: {
+        wallet_id: wallet.id, type: 'credit', state: 'completed', amount, balance_before: 0, balance_after: amount,
+        reference_type: 'topup', description: 'Top-up via cash',
+      },
+    });
+    await db.lodging_reservation_payments.create({
+      data: {
+        store_id: storeId, reservation_id: (await reservation(`P${run % 1_000_000}`)).id, amount, method: 'bank_transfer',
+        status: 'completed', paid_at: new Date(), transaction_id: 'payment_request:1',
+      },
+    });
+    const { ref } = await pendingTransfer(amount);
+    expect(await asOwner(() => server().validateOne(ref))).toBe(true);
+  });
+
+  it('activar el modo y apagar el asistente a la vez nunca deja «apagado + automático»', async () => {
+    for (let round = 0; round < 8; round++) {
+      await db.payment_assistant_settings.update({ where: { store_id: storeId }, data: { enabled: true, mode: 'indicator' } });
+      await Promise.allSettled([
+        asOwner(() => settings.update({ mode: 'auto', acknowledge_auto_risk: true })),
+        asOwner(() => settings.update({ enabled: false })),
+      ]);
+      expect(await db.payment_assistant_settings.findUniqueOrThrow({ where: { store_id: storeId } })).toMatchObject({
+        enabled: false, mode: 'indicator',
+      });
+    }
+  });
+});

@@ -12,6 +12,9 @@ export type AutoReasonCode =
   | 'not_pending'
   | 'before_activation'
   | 'partial_payment'
+  | 'split_order'
+  | 'on_delivery_pending'
+  | 'digital_pending'
   | 'register_stock'
   | 'above_cap'
   | 'no_notice'
@@ -53,6 +56,8 @@ export interface AutoFacts {
   /** Pendiente en una orden pendiente de pago, sin rechazo vigente ni aviso ya reservado. */
   still_pending: boolean;
   covers_order: boolean;
+  /** Bloqueo propio de la orden que el confirmador no deja pasar. */
+  order_block: 'split' | 'on_delivery' | 'digital' | null;
   /** La tienda descuenta inventario de la bodega de la caja: hace falta la caja de una persona. */
   register_stock: boolean;
   candidates: NoticeCandidate[];
@@ -93,6 +98,15 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   if (!facts.covers_order) {
     add('partial_payment', 'La transferencia no cubre el saldo de la orden o hay otro pago por confirmar.');
   }
+  if (facts.order_block === 'split') {
+    add('split_order', 'La cuenta de esta orden está dividida: cobra cada parte desde la orden.');
+  }
+  if (facts.order_block === 'on_delivery') {
+    add('on_delivery_pending', 'La orden también tiene un pago contra entrega sin recibir.');
+  }
+  if (facts.order_block === 'digital') {
+    add('digital_pending', 'La orden también tiene un cobro en línea sin confirmar.');
+  }
   if (facts.register_stock) {
     add('register_stock', 'Tu tienda descuenta el inventario de la bodega de la caja: valida con tu caja abierta.');
   }
@@ -108,7 +122,7 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
       add('not_unique', 'Hay otro pago o aviso con el mismo valor en esas horas.');
     }
     if (facts.other_payment_same_amount) {
-      add('other_payment_same_amount', 'Otra transferencia del mismo valor ya se cobró sin aviso: este aviso podría ser de ella.');
+      add('other_payment_same_amount', 'Otro cobro por transferencia del mismo valor se registró sin aviso: este aviso podría ser de ese cobro.');
     }
     if (facts.repeated_notice) {
       add('repeated_notice', 'Un aviso igual ya se usó para validar otro pago.');

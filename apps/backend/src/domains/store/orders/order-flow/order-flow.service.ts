@@ -23,6 +23,7 @@ import {
   assertNoActiveFinancialSplit,
   isFinancialSplitSettled,
 } from '../shared/financial-split-policy';
+import { isPendingDigitalCharge, isPendingOnDelivery } from '../shared/pending-charge-block.util';
 import {
   PaymentRemainder,
   RETAINED_TOLERANCE,
@@ -4823,10 +4824,7 @@ export class OrderFlowService {
       // QUI-1360: una venta a crédito que la pasarela ya saldó no espera por los
       // cobros que quedaron pendientes (otro comensal con su pago en línea abierto).
       const settledCredit = fromGateway && order.payment_form === '2';
-      if (!settledCredit && order.payments.some((payment) =>
-        payment.state === 'pending' &&
-        payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY',
-      )) {
+      if (!settledCredit && order.payments.some(isPendingOnDelivery)) {
         throw new BadRequestException(
           'El pago contra entrega aún no se ha recibido. Selecciona el método real (efectivo, transferencia o datáfono) en Registrar Pago.',
         );
@@ -4834,12 +4832,7 @@ export class OrderFlowService {
       // A reserved wallet/Wompi charge is not proof of money received.
       // Only its ledger settlement or provider webhook may change the payment
       // to succeeded; the generic staff confirmation must never bypass them.
-      if (!settledCredit && order.payments.some((payment) =>
-        payment.state === 'pending' &&
-        (payment.gateway_response as Record<string, unknown> | null)?.payment_type === 'online' &&
-        ['wallet', 'wompi'].includes(
-          payment.store_payment_method?.system_payment_method?.type ?? '',
-        ))) {
+      if (!settledCredit && order.payments.some(isPendingDigitalCharge)) {
         throw new BadRequestException(
           'Este cobro digital está pendiente de confirmación del monedero o la pasarela.',
         );

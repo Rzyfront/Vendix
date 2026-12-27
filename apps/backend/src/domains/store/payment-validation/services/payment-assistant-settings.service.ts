@@ -53,8 +53,8 @@ export class PaymentAssistantSettingsService {
 
   // ==================== READ ====================
 
-  private async loadRow(storeId: number): Promise<any | null> {
-    return this.prisma.payment_assistant_settings.findFirst({
+  private async loadRow(storeId: number, db: any = this.prisma): Promise<any | null> {
+    return db.payment_assistant_settings.findFirst({
       where: { store_id: storeId },
       include: {
         destination_accounts: {
@@ -251,17 +251,11 @@ export class PaymentAssistantSettingsService {
     };
   }
 
-  async update(dto: UpdateAssistantSettingsDto) {
-    const storeId = this.getStoreId();
-    this.validate(dto);
-    const ids = dto.destination_bank_account_ids
-      ? [...new Set(dto.destination_bank_account_ids)]
-      : undefined;
-    if (ids) await this.assertBankAccounts(storeId, ids);
-
-    const current = await this.loadRow(storeId);
-    const before = this.resolve(current);
-
+  /** Lo que se guarda, según lo pedido y lo que ya había. */
+  private changes(
+    dto: UpdateAssistantSettingsDto,
+    before: ResolvedAssistantSettings,
+  ): { data: Record<string, unknown>; mailboxGenerated: boolean } {
     const data: Record<string, unknown> = this.modeChange(dto, before);
     for (const key of [
       'enabled', 'notices_email_enabled', 'window_before_minutes', 'window_after_minutes',
@@ -288,8 +282,24 @@ export class PaymentAssistantSettingsService {
       mailboxGenerated = true;
     }
     data.updated_by_user_id = RequestContextService.getUserId() ?? null;
+    return { data, mailboxGenerated };
+  }
 
-    const saved = await this.prisma.$transaction(async (tx: any) => {
+  async update(dto: UpdateAssistantSettingsDto) {
+    const storeId = this.getStoreId();
+    this.validate(dto);
+    const ids = dto.destination_bank_account_ids
+      ? [...new Set(dto.destination_bank_account_ids)]
+      : undefined;
+    if (ids) await this.assertBankAccounts(storeId, ids);
+
+    const { current, before, saved, mailboxGenerated } = await this.prisma.$transaction(async (tx: any) => {
+      // Dos cambios a la vez van en fila: el modo se decide con lo que ya quedó
+      // guardado. Bloqueo por tienda, porque la fila puede no existir todavía.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`payment_assistant_settings:${storeId}`}))`;
+      const current = await this.loadRow(storeId, tx);
+      const before = this.resolve(current);
+      const { data, mailboxGenerated } = this.changes(dto, before);
       const row = await tx.payment_assistant_settings.upsert({
         where: { store_id: storeId },
         create: { store_id: storeId, ...data },
@@ -309,7 +319,7 @@ export class PaymentAssistantSettingsService {
           });
         }
       }
-      return row;
+      return { current, before, saved: row, mailboxGenerated };
     });
 
     const after = this.resolve({

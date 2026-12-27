@@ -50,7 +50,8 @@ describe('PaymentAssistantSettingsService', () => {
       upsert: jest.fn().mockImplementation(async ({ create }: any) => ({ id: 3, ...create })),
     };
     tx = {
-      payment_assistant_settings: { upsert: settingsDb.upsert },
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      payment_assistant_settings: { findFirst: settingsDb.findFirst, upsert: settingsDb.upsert },
       payment_assistant_destination_accounts: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
         createMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -150,7 +151,7 @@ describe('PaymentAssistantSettingsService', () => {
         await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
           errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
         });
-        expect(db.$transaction).not.toHaveBeenCalled();
+        expect(settingsDb.upsert).not.toHaveBeenCalled();
         expect(audit.log).not.toHaveBeenCalled();
       });
 
@@ -167,6 +168,19 @@ describe('PaymentAssistantSettingsService', () => {
         expect(audit.log).toHaveBeenCalledWith(
           expect.objectContaining({ oldValues: expect.objectContaining({ mode: 'indicator' }), newValues: expect.objectContaining({ mode: 'auto' }) }),
         );
+      });
+
+      it('decide el modo con lo guardado al tomar el turno, no con lo que había antes', async () => {
+        // Otra persona apagó el asistente mientras esta esperaba el bloqueo.
+        settingsDb.findFirst.mockResolvedValue(row());
+        tx.$executeRaw.mockImplementation(async () => {
+          settingsDb.findFirst.mockResolvedValue(row({ enabled: false }));
+          return 1;
+        });
+        await expect(run(() => service.update({ mode: 'auto', acknowledge_auto_risk: true }))).rejects.toMatchObject({
+          errorCode: 'PAYVAL_AUTO_REQUIRES_ASSISTANT',
+        });
+        expect(settingsDb.upsert).not.toHaveBeenCalled();
       });
 
       it('guardar otros ajustes con ella activa no cambia la fecha de activación', async () => {
@@ -298,7 +312,7 @@ describe('PaymentAssistantSettingsService', () => {
       config.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
       settingsDb.findFirst.mockResolvedValue(saved ? row(saved) : null);
       await expect(run(() => service.update({ notices_email_enabled: true }))).rejects.toMatchObject({ errorCode: 'PAYVAL_MAILBOX_UNAVAILABLE' });
-      expect(db.$transaction).not.toHaveBeenCalled();
+      expect(settingsDb.upsert).not.toHaveBeenCalled();
     });
 
     it('sin recepción se puede apagar el correo y la dirección guardada no se borra', async () => {
