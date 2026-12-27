@@ -17,8 +17,9 @@ export type ReconciliationBasis = 'ledger' | 'sales';
 
 /**
  * QUI-1330 — interruptor por tienda de la conciliación bancaria nueva
- * (`store_settings.settings.bank_reconciliation.enabled`, apagado sin clave) y
- * reglas de quién concilia una cuenta compartida.
+ * (`store_settings.settings.bank_reconciliation.enabled`) y reglas de quién
+ * concilia una cuenta compartida. QUI-1438: sin clave está encendida; solo la
+ * apaga un `false` guardado.
  */
 @Injectable()
 export class BankReconciliationAccessService {
@@ -30,9 +31,19 @@ export class BankReconciliationAccessService {
     private readonly fiscalGate: FiscalGateService,
   ) {}
 
-  /** Ante cualquier duda, apagado: la tienda sigue con el flujo de siempre. */
+  /**
+   * Si no se puede leer el ajuste se avisa: elegir un flujo a ciegas podría
+   * operar una conciliación con el método que no es.
+   */
   async isEnabled(): Promise<boolean> {
-    return (await this.settings())?.enabled === true;
+    if (!RequestContextService.getContext()?.store_id) return false;
+    const settings = await this.settings();
+    if (settings === null) {
+      throw new VendixHttpException(
+        ErrorCodes.BANK_RECONCILIATION_SETTINGS_UNREADABLE,
+      );
+    }
+    return settings.enabled !== false;
   }
 
   /**

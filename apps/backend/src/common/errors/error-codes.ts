@@ -6485,6 +6485,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esas fechas ya están conciliadas en esta cuenta.',
   },
+  // QUI-1438: sin saber si la tienda la apagó, no se elige un flujo.
+  BANK_RECONCILIATION_SETTINGS_UNREADABLE: {
+    code: 'BANK_RECONCILIATION_SETTINGS_UNREADABLE',
+    httpStatus: 503,
+    devMessage:
+      'No pudimos leer la configuración de la conciliación bancaria. Intenta de nuevo.',
+  },
   BANK_STATEMENT_PASSWORD_REQUIRED: {
     code: 'BANK_STATEMENT_PASSWORD_REQUIRED',
     httpStatus: 422,
