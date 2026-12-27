@@ -78,6 +78,8 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
 import { readDeliveredCancelGate } from '../orders/order-flow/utils/delivered-cancel-gate.util';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
+import { ROUTE_WRITE_OFF_WHERE } from '../orders/order-flow/order-action-policy.util';
+import { LOCKING_INVOICE_WHERE } from '../orders/utils/invoice-lock.util';
 import { LINE_CHARGED_TEXT, LINE_INVOICED_TEXT, LINE_PARTLY_PAID_TEXT } from '../tables/utils/table-line-remove-block.util';
 import { isServedLine, PRODUCED_VOID_REASON, removeBlockedReason, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
@@ -2539,6 +2541,13 @@ export class ServiceSessionsService {
               },
               // QUI-1397: only for the charge summary (not projected).
               refunds: BOOKING_ORDER_MONEY.refunds,
+              // QUI-1440: only for `readDeliveredCancelGate` (not projected).
+              _count: {
+                select: {
+                  invoices: { where: LOCKING_INVOICE_WHERE },
+                  order_events: { where: ROUTE_WRITE_OFF_WHERE },
+                },
+              },
               users: {
                 select: { id: true, first_name: true, last_name: true, email: true, phone: true, document_number: true },
               },
@@ -2574,7 +2583,7 @@ export class ServiceSessionsService {
     const deliveredCancel = order ? await readDeliveredCancelGate(this.prisma, order) : null;
     const partlyPaid = accountCharged && deliveredCancel === 'available';
     const normalizedOrder = order
-      ? (({ users, payments, refunds: _refunds, ...orderData }) => ({
+      ? (({ users, payments, refunds: _refunds, _count: _counted, ...orderData }) => ({
           ...orderData,
           delivered_cancel: deliveredCancel,
           order_items: orderData.order_items.map((line) => {

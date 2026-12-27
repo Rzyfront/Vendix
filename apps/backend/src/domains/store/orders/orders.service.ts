@@ -2815,9 +2815,14 @@ export class OrdersService {
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
     );
+    // La ventana de cobro no pide lo que la ruta condonó.
+    const written_off_amount = (order.order_events ?? [])
+      .filter((event) => event.event_type === 'balance_adjusted')
+      .reduce((sum, event) => sum + Number(event.amount ?? 0), 0);
     // QUI-1440 — con saldo por pagar, lo entregado se cancela; si no, se reembolsa.
     const orderChargedInFull =
-      orderHasSettledPayment && ordinaryCharge(order as any, liveAdvanceIds).charged_in_full;
+      orderHasSettledPayment &&
+      ordinaryCharge(order as any, liveAdvanceIds, written_off_amount > 0).charged_in_full;
     // Same statuses `assertOrderNotInvoiceLocked` rejects on.
     const invoiceLocked = ['validated', 'sent', 'accepted', 'rejected'].includes(
       activeTitularInvoice?.status ?? '',
@@ -2876,10 +2881,7 @@ export class OrdersService {
       // QUI-1314 — mismo saldo por cobrar que la fila del listado: la fila
       // hidratada en vivo (`getOrderById`) no lo pierde.
       pending_balance: computeOrderPendingBalance(order),
-      // La ventana de cobro no pide lo que la ruta condonó.
-      written_off_amount: (order.order_events ?? [])
-        .filter((event) => event.event_type === 'balance_adjusted')
-        .reduce((sum, event) => sum + Number(event.amount ?? 0), 0),
+      written_off_amount,
       // `fully_reversed`: la factura aceptada fue revertida por completo por
       // notas crédito aceptadas. La fila se conserva (el bloqueo de edición
       // de ítems/envío sigue activo); solo libera titular y re-facturación.

@@ -21,8 +21,9 @@ type GateOrder = Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'refun
   id: number;
   state: string;
   payment_form?: string | null;
-  /** Facturas que bloquean (`LOCKING_INVOICE_WHERE`), si la orden ya se leyó con ellas. */
-  _count?: { invoices: number };
+  /** Facturas que bloquean (`LOCKING_INVOICE_WHERE`) y lo que condonó una ruta
+   * (`ROUTE_WRITE_OFF_WHERE`), contados en la misma lectura de la orden. */
+  _count?: { invoices: number; order_events: number };
   total_paid?: Parameters<typeof isCreditSaleWithAbono>[0]['total_paid'];
   payments?: ReadonlyArray<
     NonNullable<OrderActionSnapshot['payments']>[number] & { id: number; transaction_id?: string | null }
@@ -41,6 +42,7 @@ export async function readDeliveredCancelGate(
     ordinaryCharge(
       { ...order, payments },
       await liveDepositAdvanceIds(prisma, order.id, payments),
+      (order._count?.order_events ?? 0) > 0,
     ).charged_in_full;
   const result = canReverseDeliveredItem({
     order_state: order.state,

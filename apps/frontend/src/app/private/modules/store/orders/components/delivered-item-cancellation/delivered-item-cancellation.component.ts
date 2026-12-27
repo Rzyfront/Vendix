@@ -34,6 +34,8 @@ interface CancelDeliveredResponse {
   data?: {
     item_cancel_stale?: boolean;
     returned_surplus?: { amount: number; method: CancelSurplusMethod };
+    /** No se pudo ajustar el impuesto que los pagos anteriores ya asentaron. */
+    tax_review_needed?: boolean;
   } | null;
 }
 
@@ -139,6 +141,11 @@ export class DeliveredItemCancellationComponent {
               returned.method === 'store_credit'
                 ? 'El sobrante quedó a favor del cliente'
                 : 'El sobrante quedó registrado como devuelto al cliente',
+            );
+          }
+          if (response?.data?.tax_review_needed) {
+            this.toast.warning(
+              'El impuesto de los pagos anteriores no se pudo ajustar solo. Pide a quien lleva la contabilidad que lo revise.',
             );
           }
           this.changed.emit();

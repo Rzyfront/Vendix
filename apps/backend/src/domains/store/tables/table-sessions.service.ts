@@ -81,6 +81,7 @@ import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-p
 import { RETAINED_TOLERANCE, isEmptiedOrder, retainedMoney } from '../orders/shared/emptied-order.util';
 import { canReassignOrderToTable } from '../orders/shared/order-table-reassignment-policy.util';
 import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.util';
+import { ROUTE_WRITE_OFF_WHERE } from '../orders/order-flow/order-action-policy.util';
 import {
   readDeliveredCancelGate,
   type DeliveredCancelGate,
@@ -3661,8 +3662,13 @@ export class TableSessionsService {
               },
             },
             refunds: COMPLETED_REFUNDS_NET_SELECT,
-            // QUI-1440 — factura emitida, contada en esta misma lectura.
-            _count: { select: { invoices: { where: LOCKING_INVOICE_WHERE } } },
+            // QUI-1440 — factura emitida y saldo condonado por una ruta, contados en esta misma lectura.
+            _count: {
+              select: {
+                invoices: { where: LOCKING_INVOICE_WHERE },
+                order_events: { where: ROUTE_WRITE_OFF_WHERE },
+              },
+            },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // Customer of the draft order. orders.customer_id is Int?

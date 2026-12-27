@@ -83,6 +83,14 @@ describe('DeliveredItemCancellationComponent (QUI-1440)', () => {
     expect(toast.success).toHaveBeenCalledWith('El sobrante quedó a favor del cliente');
   });
 
+  it('si el impuesto ya asentado no se pudo ajustar, cancela y lo avisa', () => {
+    component.submit(result);
+    request().flush({ data: { tax_review_needed: true } });
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    expect(toast.warning.calls.mostRecent().args[0]).toContain('El impuesto de los pagos anteriores');
+    expect(events).toEqual(['changed', 'closed']);
+  });
+
   it('cambiar las unidades vuelve a preguntar por el sobrante', () => {
     component.surplus.set({ surplus: 1, new_total: 1, paid: 2, methods: [] });
     component.surplusMethod.set('cash');

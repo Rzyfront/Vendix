@@ -1342,10 +1342,14 @@ export function orderOverpaidAfterRemoving(
  * QUI-1440 — lo que ya se cobró de los productos. Un anticipo de reserva o de
  * estación sin aplicar (`liveAdvanceIds`) sigue siendo del cliente: no los paga.
  * `charged_in_full` = lo que sale se devuelve con Reembolso, no se cancela.
+ * `routeWriteOff`: una ruta quitó del saldo lo que no entregó (`ROUTE_WRITE_OFF_WHERE`).
+ * El total no bajó, así que ya no dice cuánto se debe y recalcular desde las líneas
+ * revive esa deuda: con dinero recibido, lo entregado se reembolsa.
  */
 export function ordinaryCharge(
   order: Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'payments' | 'refunds'>,
   liveAdvanceIds: ReadonlyArray<number> = [],
+  routeWriteOff = false,
 ): { paid: number; charged_in_full: boolean } {
   const live = new Set(liveAdvanceIds);
   const payments = (order.payments ?? []).filter((p) => p.id == null || !live.has(p.id));
@@ -1354,9 +1358,16 @@ export function ordinaryCharge(
     paid,
     charged_in_full:
       order.grand_total == null ||
-      (hasSettledPayment({ payments }) && paid >= Number(order.grand_total) - 0.01),
+      (hasSettledPayment({ payments }) &&
+        (routeWriteOff || paid >= Number(order.grand_total) - 0.01)),
   };
 }
+
+/** QUI-1440 — lo que una ruta condonó por no entregado, para contarlo dentro de la lectura de la orden. */
+export const ROUTE_WRITE_OFF_WHERE = {
+  event_type: 'balance_adjusted',
+  amount: { gt: 0 },
+} satisfies Prisma.order_eventsWhereInput;
 
 /** `reverse_delivered` (item) — mirrors
  * `OrderFlowService.cancelDeliveredOrderItem`. */

@@ -21,6 +21,10 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     payments?: Payment[];
     /** Anticipos ya aplicados a la cuenta. */
     applied?: number[];
+    /** Una ruta quitó del saldo lo que no entregó. */
+    writtenOff?: boolean;
+    /** Plato preparado: con o sin insumos gastados. */
+    prepared?: { consumed: boolean };
   }
 
   const build = (o: Opts = {}) => {
@@ -32,9 +36,9 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       quantity, unit_price: (o.line ?? 20000) / quantity, total_price: o.line ?? 20000,
       price_unit_quantity: null, discount_amount: null, tax_rate: null, tax_amount_item: null,
       stock_units_consumed: null, weight: null, refunded_qty: null,
-      inventory_consumed_at_fire: false, inventory_committed: true,
+      inventory_consumed_at_fire: o.prepared?.consumed ?? false, inventory_committed: !o.prepared,
       delivered_at: new Date(), cancelled_at: null, fulfillment_destination: null,
-      addons_consumed_at: null, products: { product_type: 'physical', is_combo: false },
+      addons_consumed_at: null, products: { product_type: o.prepared ? 'prepared' : 'physical', is_combo: false },
       order_item_taxes: [], order_item_options: [], kitchen_ticket_items: [],
     };
     const other: any = {
@@ -46,7 +50,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       id: ORDER, store_id: 4, state: 'processing', payment_form: '1', payments: [...payments],
       refunds: [...refunds], tip_amount: 0, shipping_cost: 0, discount_amount: 0,
       grand_total: header.grand_total, order_promotions: [], stores: { organization_id: 1 },
-      active_financial_split_id: null,
+      active_financial_split_id: null, _count: { order_events: o.writtenOff ? 1 : 0 },
     });
     const tx: any = {
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER, state: 'processing' }]),
@@ -165,6 +169,26 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     expect(ctx.line.cancelled_at).toBeNull();
   });
 
+  it('una ruta quitó del saldo lo no entregado: se reembolsa y la deuda no revive', async () => {
+    // Pedido de 80.000: recibió y pagó 50.000; los otros 30.000 volvieron en la ruta.
+    const ctx = build({ payments: [{ id: 1, state: 'succeeded', amount: 50000 }], writtenOff: true });
+    await expect(ctx.cancel()).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_PAID_001' });
+    expect(ctx.line.cancelled_at).toBeNull();
+    expect(ctx.tx.orders.update).not.toHaveBeenCalled();
+    expect(ctx.stock.updateStock).not.toHaveBeenCalled();
+  });
+
+  it('la ruta condonó entre la lectura y el bloqueo: tampoco cancela', async () => {
+    const ctx = build({ payments: [{ id: 1, state: 'succeeded', amount: 50000 }], writtenOff: true });
+    ctx.tx.orders.findFirst.mockResolvedValueOnce({
+      grand_total: 80000, tip_amount: 0, refunds: [], _count: { order_events: 0 },
+      payments: [{ id: 1, state: 'succeeded', amount: 50000, withheld_amount: 0, gateway_response: null }],
+    } as any);
+    await expect(ctx.cancel()).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_PAID_001' });
+    expect(ctx.service['prisma'].$transaction).toHaveBeenCalledTimes(1);
+    expect(ctx.line.cancelled_at).toBeNull();
+  });
+
   describe('lo pagado supera el nuevo total', () => {
     const over = () => build({ payments: [{ id: 1, state: 'succeeded', amount: 70000 }] });
 
@@ -239,6 +263,23 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       );
     });
 
+    it('1 de 3 de un plato que nunca fue a cocina: se cancela sin tocar inventario', async () => {
+      const ctx = build({ line: 30000, quantity: 3, prepared: { consumed: false } });
+      await ctx.cancel({ quantity: 1, expectedQuantity: 3 });
+      expect(ctx.line).toMatchObject({ quantity: 2, total_price: 20000, cancelled_at: null });
+      expect(ctx.header.grand_total).toBe(80000);
+      expect(ctx.stock.updateStock).not.toHaveBeenCalled();
+      expect(ctx.stock.releaseReservationQuantity).not.toHaveBeenCalled();
+    });
+
+    it('un plato con insumos gastados y sin comanda solo se cancela completo', async () => {
+      const ctx = build({ line: 30000, quantity: 3, prepared: { consumed: true } });
+      await expect(ctx.cancel({ quantity: 1, expectedQuantity: 3 })).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_PARTIAL_CANCEL_001',
+      });
+      expect(ctx.line.quantity).toBe(3);
+    });
+
     it('si otra persona ya canceló unidades, no cancela dos veces', async () => {
       const ctx = build({ line: 30000, quantity: 3 });
       ctx.tx.order_items.findFirst
@@ -306,11 +347,24 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       const prisma: any = { invoices: { findFirst: jest.fn() } };
       await expect(
         readDeliveredCancelGate(prisma, {
-          id: ORDER, state: 'draft', grand_total: 100, payments: [], _count: { invoices },
+          id: ORDER, state: 'draft', grand_total: 100, payments: [], _count: { invoices, order_events: 0 },
           order_items: [{ delivered_at: new Date() }],
         }),
       ).resolves.toBe(gate);
       expect(prisma.invoices.findFirst).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([[0, 'available'], [1, 'charged']])(
+    'mesa y estación: con %i ajustes de ruta y un abono queda «%s»',
+    async (order_events, gate) => {
+      await expect(
+        readDeliveredCancelGate({} as any, {
+          id: ORDER, state: 'shipped', grand_total: 80000, _count: { invoices: 0, order_events },
+          payments: [{ id: 1, state: 'succeeded', amount: 50000 }] as any,
+          order_items: [{ delivered_at: new Date() }],
+        }),
+      ).resolves.toBe(gate);
     },
   );
 

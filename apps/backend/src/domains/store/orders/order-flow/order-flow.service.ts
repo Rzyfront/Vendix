@@ -63,6 +63,7 @@ import {
   isCreditSaleWithAbono,
   orderOverpaidAfterRemoving,
   ordinaryCharge,
+  ROUTE_WRITE_OFF_WHERE,
   canCancel,
   canAssignShipping,
   canConfirmDelivery,
@@ -9605,7 +9606,7 @@ export class OrderFlowService {
     let alreadyCancelledInTx = false;
     let staleInTx = false;
     let creditReduced = false;
-    let saleCorrected: BookedSaleCorrectedEvent | null = null;
+    let saleCorrected: BookedSaleCorrectedEvent | 'unknown' | null = null;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
 
     const cancelLine = () => this.prisma.$transaction(async (tx) => {
@@ -9687,19 +9688,22 @@ export class OrderFlowService {
         partialUnits != null ? this.splitCancelledUnits(freshItem!, partialUnits) : null;
       if (partial) {
         await this.assertPartialCancelAllowedInTx(tx, orderId, freshItem!, {
-          preparedFired: preparedDish,
+          // Sin comanda y sin insumos gastados no hay nada que repartir: se puede.
+          preparedFired:
+            preparedDish &&
+            !!(orderItem.inventory_consumed_at_fire || orderItem.inventory_committed),
           ticketId,
         });
       }
       // Destino restock: devolver las unidades al stock. `waste` no toca
       // stock (la merma queda en la auditoría del paso 7).
-      if (preparedDish && partial) {
+      if (preparedDish && partial && ticketId != null) {
         const disposed = await this.disposePartialConsumedPreparedLeavesInTx(tx, {
           orderId,
           orderItemId,
           organizationId: preparedOrganizationId,
           storeId: order.store_id,
-          ticketId: ticketId!,
+          ticketId,
           disposition: destination === 'restock' ? 'reuse' : 'waste',
           reason: trimmedReason,
           units: partialUnits!,
@@ -9708,7 +9712,7 @@ export class OrderFlowService {
         });
         preparedLeaves = disposed.leaves;
         partialDispositionId = disposed.auditId;
-      } else if (preparedDish) {
+      } else if (preparedDish && !partial) {
         preparedLeaves = await this.disposeConsumedPreparedLeaves(
           tx, orderId, orderItemId, preparedOrganizationId,
           destination === 'restock' ? 'reuse' : 'waste', trimmedReason,
@@ -9718,7 +9722,7 @@ export class OrderFlowService {
           tx, orderId, orderItemId, preparedOrganizationId, order.store_id,
           trimmedReason, destination === 'restock' ? 'reuse' : 'waste', preparedLeaves, ticketId,
         );
-      } else if (orderItem.product_id != null) {
+      } else if (!preparedDish && orderItem.product_id != null) {
         // docs/plans/no-overselling-stock-guard-plan.md step 7 — you only
         // return what you actually took out. Gate on `inventory_committed`
         // (was this line's stock ever really deducted?), not on
@@ -9905,7 +9909,10 @@ export class OrderFlowService {
       return { ...(await this.getOrder(orderId)), item_cancel_stale: true as const, ...returned };
     }
     if (creditReduced) this.announceCreditSaleReduced(order);
-    if (saleCorrected) this.eventEmitter?.emit?.(BOOKED_SALE_CORRECTED, saleCorrected);
+    const correction = saleCorrected as BookedSaleCorrectedEvent | 'unknown' | null;
+    if (correction && correction !== 'unknown') {
+      this.eventEmitter?.emit?.(BOOKED_SALE_CORRECTED, correction);
+    }
     for (const publish of preparedStockAfterCommit) publish();
     if (preparedDish) {
       await this.postPreparedDispositionAfterCommit(
@@ -9970,7 +9977,14 @@ export class OrderFlowService {
       this.logger.warn(`Table notice failed for order #${orderId}: ${(error as Error).message}`);
     }
 
-    return { ...(await this.getOrder(orderId)), ...returned };
+    return {
+      ...(await this.getOrder(orderId)),
+      ...returned,
+      // Lo ya asentado no se pudo comparar: quien cancela se entera, no solo el registro.
+      ...(correction === 'unknown' && Number(order.tax_amount ?? 0) > 0
+        ? { tax_review_needed: true as const }
+        : {}),
+    };
   }
 
   /** QUI-1440 — lo cobrado de los productos, sin los anticipos que siguen por consumir. */
@@ -9990,13 +10004,14 @@ export class OrderFlowService {
           },
         },
         refunds: COMPLETED_REFUNDS_NET_SELECT,
+        _count: { select: { order_events: { where: ROUTE_WRITE_OFF_WHERE } } },
       },
     });
     const live = await liveDepositAdvanceIds(
       client as StorePrismaService, orderId, order?.payments ?? [],
     );
     return {
-      ...ordinaryCharge(order ?? {}, live),
+      ...ordinaryCharge(order ?? {}, live, (order?._count?.order_events ?? 0) > 0),
       total: Number(order?.grand_total ?? 0),
       has_live_advance: live.length > 0,
       live_advance_ids: live,
@@ -10006,7 +10021,7 @@ export class OrderFlowService {
   /**
    * QUI-1440 — los abonos ya asentaron su parte del impuesto de la cuenta anterior. Con el
    * producto fuera, guarda lo que cada uno reconoce ahora y devuelve la diferencia para su
-   * asiento. `null`: no hay nada que corregir.
+   * asiento. `null`: no hay nada que corregir. `'unknown'`: no se pudo comparar.
    */
   private async correctBookedSaleInTx(
     tx: Prisma.TransactionClient,
@@ -10019,7 +10034,7 @@ export class OrderFlowService {
     },
     booked: BookedSale | null,
     event_id: number | undefined,
-  ): Promise<BookedSaleCorrectedEvent | null> {
+  ): Promise<BookedSaleCorrectedEvent | 'unknown' | null> {
     if (order.payment_form === '2') return null;
     const organization_id = order.stores?.organization_id;
     const payments =
@@ -10030,7 +10045,7 @@ export class OrderFlowService {
       this.logger.warn(
         `Order #${order.id}: the sale its payments booked could not be compared after cancelling a delivered item; review its taxes in accounting.`,
       );
-      return null;
+      return 'unknown';
     }
     if (!payments.length) return null;
     return {
