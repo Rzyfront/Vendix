@@ -17,6 +17,7 @@ import { parseOrderDateRange } from '../utils/order-date-range.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import {
   Order,
+  OrderFilterSelection,
   OrderQuery,
   PaginatedOrdersResponse,
   OrderStats,
@@ -454,6 +455,16 @@ export class StoreOrdersService {
    * Excel de las órdenes con los mismos filtros de la lista. El error llega sin
    * traducir: `ReportDownloadService` lee el motivo del archivo de respuesta.
    */
+  /** QUI-1412 — exactamente las órdenes del filtro, sin paginar. */
+  getFilterSelection(query: OrderQuery): Observable<OrderFilterSelection> {
+    const params = this.buildQueryParams(query);
+    return this.http
+      .get<{ data: OrderFilterSelection }>(
+        `${this.apiUrl}/store/orders/bulk/selection?${params.toString()}`,
+      )
+      .pipe(map((res) => res.data));
+  }
+
   exportOrders(query: OrderQuery = {}): Observable<Blob> {
     const params = this.buildQueryParams(query);
     const url = `${this.apiUrl}/store/orders/export?${params.toString()}`;

@@ -46,6 +46,7 @@ import {
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
 import { OrdersBulkService } from './orders-bulk.service';
 import type {
+  BulkOrderEditChange,
   BulkOrderPreviewItem,
   BulkOrderPreviewStatus,
   BulkOrderTransitionTarget,
@@ -74,6 +75,15 @@ export type BulkOrdersConfirmRequest =
   | {
       kind: 'assign-route';
       route_id: number;
+      title: string;
+      subtitle: string;
+      confirmVerb: string;
+      danger: boolean;
+    }
+  | {
+      /** QUI-1412 — vendedor, mensajero, fecha programada o nota interna. */
+      kind: 'edit';
+      change: BulkOrderEditChange;
       title: string;
       subtitle: string;
       confirmVerb: string;
@@ -164,6 +174,20 @@ export class OrdersBulkConfirmModalComponent {
     );
   });
 
+  /** Los cambios de datos no fuerzan estados: hablan de cambios, no de transiciones. */
+  readonly isEdit = computed<boolean>(() => this.request()?.kind === 'edit');
+
+  /** Número visible de cada orden, tomado de la vista previa. */
+  private readonly orderNumbers = computed(
+    () =>
+      new Map(
+        (this.previewResult()?.items ?? []).map((item) => [
+          item.id,
+          item.order_number,
+        ]),
+      ),
+  );
+
   readonly failedResults = computed(() =>
     (this.applyResult()?.results ?? []).filter((r) => r.status === 'error'),
   );
@@ -204,7 +228,14 @@ export class OrdersBulkConfirmModalComponent {
 
     const ids = this.ids();
     const write$ =
-      request.kind === 'transition'
+      request.kind === 'edit'
+        ? this.bulkService.editInBatches(
+            (this.previewResult()?.items ?? [])
+              .filter((i) => i.status === 'ok' || i.status === 'warning')
+              .map((i) => i.id),
+            request.change,
+          )
+        : request.kind === 'transition'
         ? this.bulkService.transitionInBatches({
             ids,
             targetState: request.targetState,
@@ -242,7 +273,7 @@ export class OrdersBulkConfirmModalComponent {
       case 'ok':
         return 'Se aplicará';
       case 'warning':
-        return 'Se forzará';
+        return this.isEdit() ? 'Con aviso' : 'Se forzará';
       case 'skipped':
         return 'Se omite';
       default:
@@ -261,6 +292,10 @@ export class OrdersBulkConfirmModalComponent {
       default:
         return 'circle-x';
     }
+  }
+
+  orderLabel(id: number): string {
+    return this.orderNumbers().get(id) ?? `#${id}`;
   }
 
   /** El backend ya redacta el motivo completo; aquí solo se cubre el hueco. */
@@ -283,7 +318,9 @@ export class OrdersBulkConfirmModalComponent {
     this.failureMessage.set('');
 
     const preview$ =
-      request.kind === 'transition'
+      request.kind === 'edit'
+        ? this.bulkService.previewEditInBatches(ids, request.change)
+        : request.kind === 'transition'
         ? this.bulkService.previewTransitionInBatches({
             ids,
             targetState: request.targetState,

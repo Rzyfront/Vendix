@@ -57,6 +57,10 @@ import {
   IDLE_BULK_ORDERS_PROGRESS,
   MAX_BULK_ORDERS_IDS,
   type BulkAssignRouteRequest,
+  type BulkOrderDocument,
+  type BulkOrderDocuments,
+  type BulkOrderEditChange,
+  type BulkOrderOptions,
   type BulkOrderResultItem,
   type BulkOrdersPreviewResult,
   type BulkOrdersProgress,
@@ -243,6 +247,91 @@ export class OrdersBulkService {
       ),
       toArray(),
       map((parts) => mergeResults(parts)),
+    );
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // QUI-1412: cambios de datos, listas, documentos y Excel
+  // ───────────────────────────────────────────────────────────────────────────
+
+  options(): Observable<BulkOrderOptions> {
+    return this.http
+      .get<ApiEnvelope<BulkOrderOptions>>(
+        `${this.apiUrl}/store/orders/bulk/options`,
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** Vista previa del cambio. No escribe nada. */
+  previewEditInBatches(
+    ids: number[],
+    change: BulkOrderEditChange,
+  ): Observable<BulkOrdersPreviewResult> {
+    const batches = this.startPhase('preview', ids);
+    return from(batches).pipe(
+      concatMap((batch) =>
+        this.http
+          .post<ApiEnvelope<BulkOrdersPreviewResult>>(
+            `${this.apiUrl}/store/orders/bulk/edit/preview`,
+            { ...change, ids: batch },
+          )
+          .pipe(
+            map((res) => res.data),
+            catchError((err: unknown) =>
+              of(this.previewFallback(batch, err, change.action)),
+            ),
+            tap(() => this.advance(batch.length)),
+          ),
+      ),
+      toArray(),
+      map((parts) => mergePreviews(parts)),
+    );
+  }
+
+  editInBatches(
+    ids: number[],
+    change: BulkOrderEditChange,
+  ): Observable<BulkOrdersResult> {
+    const batches = this.startPhase('edit', ids);
+    return from(batches).pipe(
+      concatMap((batch) =>
+        this.http
+          .post<ApiEnvelope<BulkOrdersResult>>(
+            `${this.apiUrl}/store/orders/bulk/edit`,
+            { ...change, ids: batch },
+          )
+          .pipe(
+            map((res) => res.data),
+            catchError((err: unknown) =>
+              of(this.fallback(batch, err, change.action)),
+            ),
+            tap(() => this.advance(batch.length)),
+          ),
+      ),
+      toArray(),
+      map((parts) => mergeResults(parts)),
+    );
+  }
+
+  /** Documentos que ya existen; hasta `MAX_BULK_ORDERS_IDS` órdenes. */
+  documents(
+    ids: number[],
+    document: BulkOrderDocument,
+  ): Observable<BulkOrderDocuments> {
+    return this.http
+      .post<ApiEnvelope<BulkOrderDocuments>>(
+        `${this.apiUrl}/store/orders/bulk/documents`,
+        { ids, document },
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** Excel con las mismas columnas del listado, solo de estas órdenes. */
+  exportSelection(ids: number[]): Observable<Blob> {
+    return this.http.post(
+      `${this.apiUrl}/store/orders/bulk/export`,
+      { ids },
+      { responseType: 'blob' },
     );
   }
 

@@ -1029,8 +1029,44 @@ export type PaymentStatus =
   | 'partially_refunded'
   | 'cancelled';
 
+export type OrderInvoiceFilter = 'none' | 'invoiced' | 'rejected';
+
+/** QUI-1412 — filtros de la edición masiva; espejo de `OrderQueryDto`. */
+export interface OrderBulkFilterQuery {
+  delivery_type?: string[];
+  payment_method_ids?: number[];
+  /** Quien vendió o cobró. */
+  staff_ids?: number[];
+  table_ids?: number[];
+  table_zones?: string[];
+  /** Nombre o SKU de un producto que contiene. */
+  product?: string;
+  category_ids?: number[];
+  min_total?: number;
+  max_total?: number;
+  route_ids?: number[];
+  shipping_zone_ids?: number[];
+  credit_balance?: boolean;
+  customer_segment_ids?: number[];
+  customer_tag_ids?: number[];
+}
+
+/** QUI-1412 — todas las órdenes de un filtro; `orders` va vacío si pasan de `max`. */
+export interface OrderFilterSelection {
+  total: number;
+  max: number;
+  orders: Array<{
+    id: number;
+    order_number: string;
+    state: OrderState;
+    customer_id: number | null;
+    customer_name: string | null;
+    grand_total: number;
+  }>;
+}
+
 // Query and response interfaces
-export interface OrderQuery {
+export interface OrderQuery extends OrderBulkFilterQuery {
   // Búsqueda
   search?: string;
 
@@ -1050,7 +1086,7 @@ export interface OrderQuery {
   payment_method_id?: number;
   date_range?: string;
   /** Electronic invoice state of the order (bulk module filter). */
-  invoice_status?: 'none' | 'invoiced' | 'rejected';
+  invoice_status?: OrderInvoiceFilter | OrderInvoiceFilter[];
   /** true = orders with a customer; false = without customer (Consumidor final). */
   has_customer?: boolean;
 
