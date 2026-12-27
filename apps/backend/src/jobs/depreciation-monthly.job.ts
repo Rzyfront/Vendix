@@ -12,8 +12,6 @@ import { NotificationsService } from '../domains/store/notifications/notificatio
 
 /** Notice of this job: `data.alert_type`, `data.flow_variant` and flow key. */
 const PENDING_NOTICE = 'depreciation_pending_closed_month';
-/** Assets named one by one in the notice; the rest are counted. */
-const MAX_ASSETS_IN_NOTICE = 30;
 /** Waits before each new attempt: the job has no second run for the month. */
 const NOTICE_RETRY_DELAYS_MS = [5_000, 30_000];
 /** Room to wait for a close that holds the lock of the year. */
@@ -403,15 +401,14 @@ export class DepreciationMonthlyJob {
     const next_run = month_name.format(new Date(Date.UTC(year, month + 1, 1)));
 
     const names = assets
-      .slice(0, MAX_ASSETS_IN_NOTICE)
-      .map((a) => (a.store_id === null ? `${a.label} (de la organización)` : a.label));
-    const more = assets.length - names.length;
-    const count =
-      assets.length === 1 ? '1 activo quedó' : `${assets.length} activos quedaron`;
+      .map((a) => (a.store_id === null ? `${a.label} (de la organización)` : a.label))
+      .join(', ');
+    const one = assets.length === 1;
 
+    // The assets go first: the bell shows two lines until «Ver completo».
     const sentences = [
-      `El mes de ${label} está cerrado: ${count} sin depreciar y su valor no cambió.`,
-      `Pendientes: ${names.join(', ')}${more > 0 ? ` y ${more} más` : ''}.`,
+      one ? `${names}.` : `${assets.length} activos: ${names}.`,
+      `${one ? 'Quedó' : 'Quedaron'} sin depreciar porque ${label} está cerrado; su valor no cambió.`,
     ];
     if (assets.some((a) => a.store_id !== null && !a.year_locked)) {
       sentences.push(

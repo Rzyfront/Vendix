@@ -273,8 +273,8 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
         t.notifications.createAndBroadcast.mock.calls[0] as any[];
       expect([store_id, type]).toEqual([2, 'weekly_report']);
       expect(title).toBe('Depreciación de agosto de 2026 pendiente');
-      expect(body).toContain('FA-5 Horno 5');
-      expect(body).toContain('agosto de 2026');
+      // The bell cuts the text at two lines: the asset goes first.
+      expect(body).toMatch(/^FA-5 Horno 5\. Quedó sin depreciar porque agosto de 2026 está cerrado/);
       expect(body).toContain('antes de depreciar septiembre, que se registra solo el 1 de octubre');
       expect(data).toMatchObject({
         flow_variant: 'depreciation_pending_closed_month',
@@ -288,6 +288,15 @@ describe('DepreciationMonthlyJob · mes cerrado (QUI-1401)', () => {
       });
     },
   );
+
+  it('con muchos activos pendientes, el aviso los nombra todos y empieza por ellos', async () => {
+    const assets = Array.from({ length: 45 }, (_, i) => ({ id: i + 1, store_id: 2 }));
+    const t = build({ periods: [{ entity: 20, organization_id: 1, status: 'closed' }], assets });
+    await t.job.handleMonthlyDepreciation();
+    const body = (t.notifications.createAndBroadcast.mock.calls[0] as any[])[3];
+    expect(body).toMatch(/^45 activos: FA-1 Horno 1, FA-2 Horno 2, /);
+    expect(body).toContain('FA-45 Horno 45. Quedaron sin depreciar');
+  });
 
   it('mes abierto: registra igual que hoy y no avisa', async () => {
     const t = build({ periods: [{ entity: 20, organization_id: 1, status: 'open' }] });
