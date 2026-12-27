@@ -15,9 +15,16 @@ import { NoveltiesService } from '../novelties/novelties.service';
 import { PlanEmissionGateService } from '../../subscriptions/services/plan-emission-gate.service';
 import {
   PAYROLL_PROVIDER,
+  PayrollDianStatus,
+  PayrollItemResult,
   PayrollProviderAdapter,
+  PayrollProviderItem,
+  PayrollProviderResponse,
 } from '../providers/payroll-provider.interface';
-import { DianPayrollProvider } from '../providers/dian-payroll/dian-payroll.provider';
+import {
+  DianPayrollProvider,
+  PayrollPredecessor,
+} from '../providers/dian-payroll/dian-payroll.provider';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import {
   consumeApproval,
@@ -81,6 +88,39 @@ const PAYROLL_WITHHOLDINGS_CUTOFF_KEY = 'payroll_withholdings_tracking_from';
  * acceptance / approval / payment (`persistAcceptedRunWithholdings`).
  */
 const PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY = 471209;
+
+/**
+ * How long a send to the DIAN keeps the run taken without news. Every document
+ * renews it, so only an interrupted send reaches the limit.
+ */
+const PAYROLL_SEND_CLAIM_TTL_MS = 10 * 60_000;
+
+/** What the DIAN knows about one payment (`payroll_items.provider_response`). */
+type StoredItemResult = PayrollItemResult & {
+  /** Last accepted note: the document in force, which the next note cites. */
+  last_adjustment?: {
+    cune: string;
+    document_number: string;
+    generation_date: string;
+    adjustment_type: '1' | '2';
+  };
+};
+
+const dianStatusOf = (result: PayrollItemResult): PayrollDianStatus =>
+  result.dian_status ?? (result.success ? 'accepted' : 'rejected');
+
+/** Verdict of a whole run: what may still be in force weighs the most. */
+const runDianStatus = (statuses: PayrollDianStatus[]): PayrollDianStatus => {
+  if (statuses.every((status) => status === 'accepted')) return 'accepted';
+  if (statuses.includes('pending')) return 'pending';
+  return statuses.includes('rejected') ? 'rejected' : 'error';
+};
+
+/** Some document was accepted by the DIAN, or may have been. */
+const hasLiveDianDocument = (run: { payroll_items?: any[] }): boolean =>
+  (run.payroll_items ?? []).some((item) =>
+    ['accepted', 'pending'].includes(item.dian_status),
+  );
 
 /** Statuses from which a run can still be marked as paid. */
 const PAYROLL_PAYABLE_STATUSES: PayrollStatus[] = ['approved', 'sent', 'accepted'];
@@ -186,11 +226,37 @@ const PAYROLL_RUN_DETAIL_INCLUDE = {
           position: true,
           department: true,
           cost_center: true,
+          // The electronic payroll document states all four.
+          hire_date: true,
+          termination_date: true,
+          contract_type: true,
+          salary_type: true,
         },
       },
     },
   },
 };
+
+/** One payroll item as the electronic payroll provider receives it. */
+const toProviderItem = (item: any): PayrollProviderItem => ({
+  payroll_item_id: item.id,
+  employee_id: item.employee.id,
+  employee_code: item.employee.employee_code,
+  document_type: item.employee.document_type,
+  document_number: item.employee.document_number,
+  first_name: item.employee.first_name,
+  last_name: item.employee.last_name,
+  hire_date: item.employee.hire_date,
+  termination_date: item.employee.termination_date,
+  contract_type: item.employee.contract_type,
+  salary_type: item.employee.salary_type,
+  base_salary: Number(item.base_salary),
+  worked_days: item.worked_days,
+  earnings: item.earnings,
+  deductions: item.deductions,
+  employer_costs: item.employer_costs,
+  net_pay: Number(item.net_pay),
+});
 
 @Injectable()
 export class PayrollFlowService {
@@ -334,14 +400,236 @@ export class PayrollFlowService {
     }
   }
 
+  private isSending(run: {
+    send_status?: string | null;
+    updated_at?: Date | null;
+  }): boolean {
+    return (
+      run.send_status === 'sending' &&
+      run.updated_at != null &&
+      Date.now() - new Date(run.updated_at).getTime() <
+        PAYROLL_SEND_CLAIM_TTL_MS
+    );
+  }
+
+  private assertNotSending(run: Parameters<typeof this.isSending>[0]): void {
+    if (this.isSending(run)) throw this.alreadySending();
+  }
+
+  private alreadySending(): VendixHttpException {
+    return new VendixHttpException(
+      ErrorCodes.PAYROLL_STATUS_001,
+      'Esta nómina se está enviando a la DIAN en este momento. Espera el resultado y recarga la página.',
+    );
+  }
+
+  /**
+   * Changes a run only if it is still as it was read and no send has taken it;
+   * otherwise a payment and a send at the same time undo each other.
+   */
+  private async updateUnchangedRun(
+    client: Pick<StorePrismaService, 'payroll_runs'> | Prisma.TransactionClient,
+    run: { id: number; status: string },
+    data: Prisma.payroll_runsUncheckedUpdateInput,
+  ) {
+    try {
+      return await client.payroll_runs.update({
+        where: {
+          id: run.id,
+          status: run.status as PayrollStatus,
+          NOT: {
+            send_status: 'sending',
+            updated_at: { gte: new Date(Date.now() - PAYROLL_SEND_CLAIM_TTL_MS) },
+          },
+        },
+        data,
+        include: PAYROLL_RUN_DETAIL_INCLUDE,
+      });
+    } catch (error) {
+      if ((error as { code?: string })?.code !== 'P2025') throw error;
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'La nómina cambió mientras tanto o se está enviando a la DIAN. Recarga la página.',
+      );
+    }
+  }
+
+  /**
+   * Takes the run while `fn` talks to the DIAN: a double click or a second tab
+   * cannot send the same documents twice. `fn` writes the final `send_status`;
+   * with `release`, or if it fails, the previous one comes back.
+   */
+  private async withSendClaim<T>(
+    run: { id: number; status: string; send_status?: string | null },
+    fn: () => Promise<T>,
+    release = false,
+  ): Promise<T> {
+    const claimed = await this.prisma.payroll_runs.updateMany({
+      where: {
+        id: run.id,
+        status: run.status as PayrollStatus,
+        OR: [
+          { send_status: { not: 'sending' } },
+          { updated_at: null },
+          {
+            updated_at: { lt: new Date(Date.now() - PAYROLL_SEND_CLAIM_TTL_MS) },
+          },
+        ],
+      },
+      data: { send_status: 'sending', updated_at: new Date() },
+    });
+    if (!claimed.count) throw this.alreadySending();
+
+    let failed = true;
+    try {
+      const result = await fn();
+      failed = false;
+      return result;
+    } finally {
+      if (failed || release) {
+        await this.prisma.payroll_runs.updateMany({
+          where: { id: run.id, send_status: 'sending' },
+          data: {
+            send_status: (run.send_status === 'sending'
+              ? 'sent_error'
+              : (run.send_status ??
+                'not_applicable')) as Prisma.payroll_runsUpdateManyMutationInput['send_status'],
+          },
+        });
+      }
+    }
+  }
+
+  /**
+   * Sends the documents the DIAN has not accepted yet; an accepted one is never
+   * sent again nor overwritten. Must run inside `withSendClaim`.
+   */
+  private async transmitPending(id: number, provider: PayrollProviderAdapter) {
+    // Read again: another send may have just finished.
+    const run = await this.getPayrollRun(id);
+    const all_items: any[] = run.payroll_items || [];
+    const accepted = all_items.filter((i) => i.dian_status === 'accepted');
+    const pending = all_items.filter((i) => i.dian_status !== 'accepted');
+    const unconfirmed = new Set<string>(
+      pending
+        .filter((i) => i.dian_status === 'pending')
+        .map((i) => i.employee.document_number),
+    );
+    const items = pending.map(toProviderItem);
+
+    const saved = new Set<string>();
+    const response: PayrollProviderResponse = items.length
+      ? await provider.sendPayroll({
+          payroll_run_id: id,
+          payroll_number: run.payroll_number,
+          period_start: run.period_start,
+          period_end: run.period_end,
+          frequency: run.frequency,
+          items,
+          on_result: async (result) => {
+            try {
+              await this.persistPayrollItemDianResults(run, [result]);
+              saved.add(result.employee_document);
+              await this.prisma.payroll_runs.update({
+                where: { id },
+                data: {
+                  updated_at: new Date(),
+                  // With a CUNE the run can no longer be reverted.
+                  ...(result.cune &&
+                    ['accepted', 'pending'].includes(dianStatusOf(result)) && {
+                      cune: result.cune,
+                    }),
+                },
+              });
+            } catch (error: any) {
+              // Saved again below, with the whole answer.
+              this.logger.error(
+                `Payroll run #${id}: could not save a DIAN answer: ${error?.message}`,
+              );
+            }
+          },
+        })
+      : { success: true, tracking_id: '' };
+
+    const new_results: PayrollItemResult[] =
+      response.raw_response?.results ??
+      items.map((item) => ({
+        employee_document: item.document_number,
+        success: response.success,
+        cune: response.cune,
+        message: response.message,
+      }));
+    await this.persistPayrollItemDianResults(
+      run,
+      new_results.filter((result) => !saved.has(result.employee_document)),
+    );
+
+    const results: PayrollItemResult[] = [
+      ...accepted.map((item) => ({
+        ...(item.provider_response as StoredItemResult | null),
+        employee_document: item.employee.document_number,
+        success: true,
+        cune: item.cune ?? undefined,
+      })),
+      ...new_results,
+    ];
+    const sent = results.filter((result) => result.success).length;
+    // The run shows one document: an accepted one does not lose its place.
+    const keeps_document =
+      run.cune != null && accepted.some((item) => item.cune === run.cune);
+    // A rejected document is not in force: its CUNE stays on the payment only,
+    // or the run could be neither reverted nor corrected with a note.
+    const live_cune = new_results.find(
+      (result) =>
+        result.cune && ['accepted', 'pending'].includes(dianStatusOf(result)),
+    )?.cune;
+    const answered = new Set(
+      new_results
+        .filter((result) => dianStatusOf(result) !== 'error')
+        .map((result) => result.employee_document),
+    );
+
+    return {
+      run,
+      success: response.success,
+      dian_status: runDianStatus(
+        results.map((result) => {
+          const status = dianStatusOf(result);
+          // It did not go out now, but its earlier send is still unconfirmed.
+          return status === 'error' &&
+            unconfirmed.has(result.employee_document)
+            ? 'pending'
+            : status;
+        }),
+      ),
+      results,
+      sent,
+      failed: results.length - sent,
+      message: accepted.length
+        ? `${sent} de ${results.length} documentos aceptados por la DIAN`
+        : response.message,
+      document: {
+        provider_response: { ...response.raw_response, results } as any,
+        cune: keeps_document
+          ? run.cune
+          : live_cune ||
+            accepted[0]?.cune ||
+            pending.find(
+              (item) =>
+                item.dian_status === 'pending' &&
+                !answered.has(item.employee.document_number),
+            )?.cune ||
+            null,
+        xml_document: keeps_document
+          ? run.xml_document
+          : response.xml_document || null,
+      },
+    };
+  }
+
   private async persistPayrollItemDianResults(
     run: any,
-    item_results: Array<{
-      employee_document: string;
-      success: boolean;
-      cune?: string;
-      message?: string;
-    }>,
+    item_results: PayrollItemResult[],
   ) {
     const result_by_document = new Map(
       item_results.map((result) => [result.employee_document, result]),
@@ -350,18 +638,32 @@ export class PayrollFlowService {
     await Promise.all(
       (run.payroll_items || []).map((item: any) => {
         const result = result_by_document.get(item.employee.document_number);
-        if (!result) return Promise.resolve();
+        if (!result || item.dian_status === 'accepted') return Promise.resolve();
+        const dian_status = dianStatusOf(result);
+        // This time it did not go out, but an earlier send is still
+        // unconfirmed: its CUNE, number and date stay.
+        if (dian_status === 'error' && item.dian_status === 'pending') {
+          return this.prisma.payroll_items.update({
+            where: { id: item.id },
+            data: {
+              provider_response: {
+                ...item.provider_response,
+                message: result.message,
+              },
+            },
+          });
+        }
         return this.prisma.payroll_items.update({
           where: { id: item.id },
           data: {
             send_status: result.success ? 'sent_ok' : 'sent_error',
-            dian_status: result.success ? 'accepted' : 'rejected',
+            dian_status,
             accounting_status: result.success ? 'provisional' : 'blocked',
             cune: result.cune || null,
             provider_response: result as any,
             sent_at: new Date(),
             accepted_at: result.success ? new Date() : null,
-            rejected_at: result.success ? null : new Date(),
+            rejected_at: dian_status === 'rejected' ? new Date() : null,
           },
         });
       }),
@@ -974,65 +1276,33 @@ export class PayrollFlowService {
 
     this.validateTransition(run.status, 'sent');
 
-    // Prepare data for provider
-    const items = run.payroll_items.map((item: any) => ({
-      employee_id: item.employee.id,
-      employee_code: item.employee.employee_code,
-      document_type: item.employee.document_type,
-      document_number: item.employee.document_number,
-      first_name: item.employee.first_name,
-      last_name: item.employee.last_name,
-      base_salary: Number(item.base_salary),
-      worked_days: item.worked_days,
-      earnings: item.earnings,
-      deductions: item.deductions,
-      employer_costs: item.employer_costs,
-      net_pay: Number(item.net_pay),
-    }));
+    return this.withSendClaim(run, () => this.sendClaimed(id));
+  }
 
-    const provider_response = await this.payroll_provider.sendPayroll({
-      payroll_run_id: id,
-      payroll_number: run.payroll_number,
-      period_start: run.period_start,
-      period_end: run.period_end,
-      items,
-    });
-
-    const new_status: PayrollStatus = provider_response.success
-      ? 'sent'
-      : 'approved';
-    const item_results =
-      ((provider_response.raw_response as any)?.results as any[]) ||
-      items.map((item) => ({
-        employee_document: item.document_number,
-        success: provider_response.success,
-        cune: provider_response.cune,
-        message: provider_response.message,
-      }));
-    await this.persistPayrollItemDianResults(run, item_results);
+  private async sendClaimed(id: number) {
+    const { run, success, dian_status, document } = await this.transmitPending(
+      id,
+      this.payroll_provider,
+    );
 
     const updated = await this.prisma.payroll_runs.update({
       where: { id },
       data: {
-        status: new_status,
-        send_status: provider_response.success ? 'sent_ok' : 'sent_error',
-        dian_status: provider_response.success ? 'accepted' : 'rejected',
-        accounting_status: provider_response.success
-          ? 'provisional'
-          : 'blocked',
-        provider_response: provider_response.raw_response as any,
-        cune: provider_response.cune || null,
-        xml_document: provider_response.xml_document || null,
-        sent_at: provider_response.success ? new Date() : null,
+        status: success ? 'sent' : 'approved',
+        send_status: success ? 'sent_ok' : 'sent_error',
+        dian_status,
+        accounting_status: success ? 'provisional' : 'blocked',
+        ...document,
+        sent_at: success ? new Date() : null,
       },
       include: PAYROLL_RUN_DETAIL_INCLUDE,
     });
 
     this.logger.log(
-      `Payroll run #${id} sent to provider: ${provider_response.success ? 'OK' : 'FAILED'}`,
+      `Payroll run #${id} sent to provider: ${success ? 'OK' : 'FAILED'}`,
     );
 
-    if (provider_response.success) {
+    if (success) {
       await this.persistAcceptedRunWithholdings(updated, run.dian_status);
       this.emitPayrollDianAcceptedAccounting(
         updated,
@@ -1051,6 +1321,7 @@ export class PayrollFlowService {
     const run = await this.getPayrollRun(id);
 
     this.validateTransition(run.status, 'paid');
+    this.assertNotSending(run);
 
     // QUI-1125 · DT-88 (Q2 = A): approved before the withholding tracking
     // cutoff and never booked → the accountant regularizes it first. When the
@@ -1070,13 +1341,9 @@ export class PayrollFlowService {
       : await this.persistAcceptedRunWithholdings(run, run.dian_status);
 
     const updated = await this.prisma.$transaction(async (tx) => {
-      const paid = await tx.payroll_runs.update({
-        where: { id },
-        data: {
-          status: 'paid',
-          payment_date: new Date(),
-        },
-        include: PAYROLL_RUN_DETAIL_INCLUDE,
+      const paid = await this.updateUnchangedRun(tx, run, {
+        status: 'paid',
+        payment_date: new Date(),
       });
       // Flujos P1.1: payroll_run.paid in the same transaction
       await recordTriggerEvent(tx, 'payroll_run.paid', {
@@ -1279,6 +1546,7 @@ export class PayrollFlowService {
     const run = await this.getPayrollRun(id);
 
     this.validateTransition(run.status, 'cancelled');
+    this.assertNotSending(run);
 
     // An approved run of a store that does not transmit already booked its
     // expense and withholdings; cancelling it would leave them orphaned.
@@ -1292,12 +1560,17 @@ export class PayrollFlowService {
       );
     }
 
-    const updated = await this.prisma.payroll_runs.update({
-      where: { id },
-      data: {
-        status: 'cancelled',
-      },
-      include: PAYROLL_RUN_DETAIL_INCLUDE,
+    // A cancelled run takes no adjustment notes, and the payroll made instead
+    // would declare the same month twice.
+    if (hasLiveDianDocument(run)) {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'La DIAN ya aceptó pagos de esta nómina o falta que los confirme, por eso no se puede cancelar. Envía de nuevo lo que falta y, si hay que corregir un pago, usa una nota de ajuste.',
+      );
+    }
+
+    const updated = await this.updateUnchangedRun(this.prisma, run, {
+      status: 'cancelled',
     });
 
     // Release any novelties attached to this run back to pending so they
@@ -1423,7 +1696,13 @@ export class PayrollFlowService {
         `Esta nómina está «${STATUS_LABELS_ES[run.status] ?? run.status}». Solo se revierte una nómina «Aprobada» que no se ha pagado ni transmitido a la DIAN.`,
       );
     }
-    if (run.cune || run.dian_status === 'accepted' || run.send_status === 'sent_ok') {
+    this.assertNotSending(run);
+    if (
+      run.cune ||
+      run.dian_status === 'accepted' ||
+      run.send_status === 'sent_ok' ||
+      hasLiveDianDocument(run)
+    ) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_REVERT_001,
         'Esta nómina ya se transmitió a la DIAN, por eso no se puede revertir. Corrígela con una nota de ajuste.',
@@ -1525,16 +1804,13 @@ export class PayrollFlowService {
         [WITHHOLDINGS_BOOKED_IDS_KEY]: _ids,
         ...rest_rules
       } = applied_rules;
-      const reverted = await tx.payroll_runs.update({
-        where: { id: run.id },
-        data: {
-          status: 'calculated',
-          accounting_entry_id: null,
-          approved_by_user_id: null,
-          approved_at: null,
-          applied_rules: rest_rules as any,
-        },
-        include: PAYROLL_RUN_DETAIL_INCLUDE,
+      // A send that took the run meanwhile undoes the whole reversal.
+      const reverted = await this.updateUnchangedRun(tx, run, {
+        status: 'calculated',
+        accounting_entry_id: null,
+        approved_by_user_id: null,
+        approved_at: null,
+        applied_rules: rest_rules as any,
       });
 
       return {
@@ -1619,7 +1895,8 @@ export class PayrollFlowService {
   /**
    * Send payroll to DIAN using the DianPayrollProvider directly.
    * Only allowed when payroll run is in 'approved' or 'paid' status.
-   * Processes each item individually — failures do not abort the batch.
+   * Processes each item individually — failures do not abort the batch — and
+   * only the ones the DIAN has not accepted yet.
    */
   async sendToDian(id: number) {
     const run = await this.getPayrollRun(id);
@@ -1635,81 +1912,57 @@ export class PayrollFlowService {
     // F2-R9: data after the plan; the run's own state answers first, as before.
     await this.assertPayrollEnablementReady(run);
 
-    const payroll_items = run.payroll_items || [];
-
-    if (payroll_items.length === 0) {
+    if (run.dian_status === 'accepted') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'La DIAN ya aceptó todos los documentos de esta nómina. Para corregir uno, usa una nota de ajuste.',
+      );
+    }
+    if (!run.payroll_items?.length) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_STATUS_001,
         'La nómina no tiene empleados calculados. Calcúlala primero.',
       );
     }
 
-    // Map payroll items to provider format
-    const items = payroll_items.map((item: any) => ({
-      employee_id: item.employee.id,
-      employee_code: item.employee.employee_code,
-      document_type: item.employee.document_type,
-      document_number: item.employee.document_number,
-      first_name: item.employee.first_name,
-      last_name: item.employee.last_name,
-      base_salary: Number(item.base_salary),
-      worked_days: item.worked_days,
-      earnings: item.earnings,
-      deductions: item.deductions,
-      employer_costs: item.employer_costs,
-      net_pay: Number(item.net_pay),
-    }));
+    return this.withSendClaim(run, () => this.sendToDianClaimed(id));
+  }
 
-    // Send to DIAN via the real provider (handles per-item errors internally)
-    const provider_response = await this.dian_payroll_provider.sendPayroll({
-      payroll_run_id: id,
-      payroll_number: run.payroll_number,
-      period_start: run.period_start,
-      period_end: run.period_end,
-      items,
-    });
-
-    // Extract per-item results from raw_response
-    const item_results = (provider_response.raw_response?.results ||
-      []) as Array<{
-      employee_document: string;
-      success: boolean;
-      cune?: string;
-      message?: string;
-    }>;
-
-    const sent_count = item_results.filter((r) => r.success).length;
-    const failed_count = item_results.filter((r) => !r.success).length;
-    await this.persistPayrollItemDianResults(run, item_results);
-
-    // If the run was approved and all items were sent successfully, transition to 'sent'
-    const new_status: PayrollStatus =
-      run.status === 'approved' && provider_response.success
-        ? 'sent'
-        : (run.status as PayrollStatus);
+  private async sendToDianClaimed(id: number) {
+    // Send through the real provider (handles per-item errors internally)
+    const {
+      run,
+      success,
+      dian_status,
+      results,
+      sent,
+      failed,
+      message,
+      document,
+    } = await this.transmitPending(id, this.dian_payroll_provider);
 
     const updated = await this.prisma.payroll_runs.update({
       where: { id },
       data: {
-        status: new_status,
-        send_status: provider_response.success ? 'sent_ok' : 'sent_partial',
-        dian_status: provider_response.success ? 'accepted' : 'rejected',
-        accounting_status: provider_response.success
-          ? 'provisional'
-          : 'blocked',
-        provider_response: provider_response.raw_response as any,
-        cune: provider_response.cune || null,
-        xml_document: provider_response.xml_document || null,
-        sent_at: sent_count > 0 ? new Date() : null,
+        // Approved and with everything accepted, it moves on to 'sent'.
+        status:
+          run.status === 'approved' && success
+            ? 'sent'
+            : (run.status as PayrollStatus),
+        send_status: success ? 'sent_ok' : 'sent_error',
+        dian_status,
+        accounting_status: success ? 'provisional' : 'blocked',
+        ...document,
+        sent_at: sent > 0 ? new Date() : null,
       },
       include: PAYROLL_RUN_DETAIL_INCLUDE,
     });
 
     this.logger.log(
-      `Payroll run #${id} sent to DIAN: ${sent_count} sent, ${failed_count} failed`,
+      `Payroll run #${id} sent to DIAN: ${sent} sent, ${failed} failed`,
     );
 
-    if (provider_response.success) {
+    if (success) {
       await this.persistAcceptedRunWithholdings(updated, run.dian_status);
       this.emitPayrollDianAcceptedAccounting(
         updated,
@@ -1720,12 +1973,12 @@ export class PayrollFlowService {
     return {
       payroll_run: updated,
       dian_summary: {
-        total_items: item_results.length,
-        sent: sent_count,
-        failed: failed_count,
-        all_success: provider_response.success,
-        message: provider_response.message,
-        item_results,
+        total_items: results.length,
+        sent,
+        failed,
+        all_success: success,
+        message,
+        item_results: results,
       },
     };
   }
@@ -1737,12 +1990,7 @@ export class PayrollFlowService {
   async sendAdjustment(
     payroll_run_id: number,
     payroll_item_id: number,
-    predecessor: {
-      cune: string;
-      document_number: string;
-      generation_date: string;
-      adjustment_type: '1' | '2';
-    },
+    predecessor: PayrollPredecessor,
   ) {
     const run = await this.getPayrollRun(payroll_run_id);
     await this.assertPlanIncludesPayroll(run, 'payroll_adjustment');
@@ -1757,8 +2005,22 @@ export class PayrollFlowService {
     // F2-R9: data after the plan and the run's state.
     await this.assertPayrollEnablementReady(run);
 
-    const payroll_items = run.payroll_items || [];
-    const item = payroll_items.find((i: any) => i.id === payroll_item_id);
+    return this.withSendClaim(
+      run,
+      () => this.sendAdjustmentClaimed(payroll_run_id, payroll_item_id, predecessor),
+      true,
+    );
+  }
+
+  private async sendAdjustmentClaimed(
+    payroll_run_id: number,
+    payroll_item_id: number,
+    predecessor: PayrollPredecessor,
+  ) {
+    const run = await this.getPayrollRun(payroll_run_id);
+    const item = (run.payroll_items || []).find(
+      (i: any) => i.id === payroll_item_id,
+    );
 
     if (!item) {
       throw new VendixHttpException(
@@ -1767,31 +2029,81 @@ export class PayrollFlowService {
       );
     }
 
-    const mapped_item = {
-      employee_id: item.employee.id,
-      employee_code: item.employee.employee_code,
-      document_type: item.employee.document_type,
-      document_number: item.employee.document_number,
-      first_name: item.employee.first_name,
-      last_name: item.employee.last_name,
-      base_salary: Number(item.base_salary),
-      worked_days: item.worked_days,
-      earnings: item.earnings,
-      deductions: item.deductions,
-      employer_costs: item.employer_costs,
-      net_pay: Number(item.net_pay),
+    if (item.dian_status === 'pending') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'La DIAN todavía no confirma el documento de este pago. Reenvía la nómina para consultarlo y luego haz la nota de ajuste.',
+      );
+    }
+    if (item.dian_status !== 'accepted') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'La DIAN no ha aceptado el documento de este pago, por eso no hay nada que ajustar. Envía la nómina a la DIAN primero.',
+      );
+    }
+
+    // The note cites the document in force OF THIS PAYMENT: the last accepted
+    // note, or the original. Another payment's CUNE would replace that one at
+    // the DIAN with these amounts.
+    const sent = item.provider_response as unknown as StoredItemResult | null;
+    if (sent?.last_adjustment?.adjustment_type === '2') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'Este pago ya se eliminó en la DIAN con una nota de ajuste, por eso no admite otra.',
+      );
+    }
+    const original_cune = item.cune ?? sent?.cune;
+    const cune = sent?.last_adjustment?.cune ?? original_cune;
+    if (!cune || ![original_cune, cune].includes(predecessor.cune)) {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'El CUNE no es el del documento de este pago. Recarga la página y vuelve a abrir la nota de ajuste.',
+      );
+    }
+    // Number and date are the ones it was sent with. Only documents accepted
+    // before Vendix stored them use what the person typed.
+    const current = sent?.last_adjustment ?? sent;
+    predecessor = {
+      ...predecessor,
+      cune,
+      document_number: current?.document_number ?? predecessor.document_number,
+      generation_date: current?.generation_date ?? predecessor.generation_date,
     };
 
     const result = await this.dian_payroll_provider.sendAdjustment(
-      mapped_item,
+      toProviderItem(item),
       {
         payroll_run_id,
         payroll_number: run.payroll_number,
         period_start: run.period_start,
         period_end: run.period_end,
+        frequency: run.frequency,
       },
       predecessor,
     );
+
+    if (
+      result.success &&
+      result.cune &&
+      result.document_number &&
+      result.generation_date
+    ) {
+      await this.prisma.payroll_items.update({
+        where: { id: item.id },
+        data: {
+          provider_response: {
+            ...sent,
+            last_adjustment: {
+              cune: result.cune,
+              document_number: result.document_number,
+              generation_date: result.generation_date,
+              adjustment_type:
+                result.adjustment_type ?? predecessor.adjustment_type,
+            },
+          } as unknown as Prisma.InputJsonValue,
+        },
+      });
+    }
 
     this.logger.log(
       `Payroll adjustment for item #${payroll_item_id} in run #${payroll_run_id}: ${result.success ? 'OK' : 'FAILED'}`,
@@ -1821,7 +2133,9 @@ export class PayrollFlowService {
     if (!run.cune) {
       throw new VendixHttpException(
         ErrorCodes.PAYROLL_STATUS_001,
-        'Esta nómina todavía no se ha enviado a la DIAN, por eso no hay estado que consultar.',
+        run.dian_status === 'rejected'
+          ? 'La DIAN rechazó esta nómina y no hay ningún documento por consultar. Corrige lo que indica el rechazo y vuelve a enviarla.'
+          : 'Esta nómina todavía no se ha enviado a la DIAN, por eso no hay estado que consultar.',
       );
     }
 
@@ -1829,17 +2143,23 @@ export class PayrollFlowService {
       run.cune,
     );
 
-    // If status changed to accepted, update the payroll run
-    if (status_response.status === 'accepted' && run.status === 'sent') {
-      const updated = await this.prisma.payroll_runs.update({
-        where: { id },
-        data: {
-          status: 'accepted',
-          dian_status: 'accepted',
-          accounting_status: 'provisional',
-        },
-        include: PAYROLL_RUN_DETAIL_INCLUDE,
-      });
+    // If status changed to accepted, update the payroll run. The screen asks on
+    // its own: a run paid in the meantime must not go back to «Aceptada».
+    if (
+      status_response.status === 'accepted' &&
+      run.status === 'sent' &&
+      (
+        await this.prisma.payroll_runs.updateMany({
+          where: { id, status: 'sent' },
+          data: {
+            status: 'accepted',
+            dian_status: 'accepted',
+            accounting_status: 'provisional',
+          },
+        })
+      ).count
+    ) {
+      const updated = await this.getPayrollRun(id);
       await this.persistAcceptedRunWithholdings(updated, run.dian_status);
       this.emitPayrollDianAcceptedAccounting(
         updated,
@@ -1847,10 +2167,14 @@ export class PayrollFlowService {
       );
     }
 
-    // If status changed to rejected, update the payroll run
-    if (status_response.status === 'rejected' && run.status === 'sent') {
-      await this.prisma.payroll_runs.update({
-        where: { id },
+    // Only a verdict of the DIAN rejects a run, and never one it had accepted.
+    if (
+      status_response.status === 'rejected' &&
+      run.status === 'sent' &&
+      run.dian_status !== 'accepted'
+    ) {
+      await this.prisma.payroll_runs.updateMany({
+        where: { id, status: 'sent' },
         data: {
           status: 'rejected',
           dian_status: 'rejected',

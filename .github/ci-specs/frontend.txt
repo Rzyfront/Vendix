@@ -141,6 +141,7 @@
 **/dian-config/dian-axis-detail.component.inheritance.spec.ts
 **/dian-config/dian-config-wizard.component.identity.spec.ts
 **/dian-config/dian-config-wizard.component.inheritance.spec.ts
+**/dian-config/dian-config.component.redirect.spec.ts
 **/dian-test-set-panel/dian-test-set-panel.component.spec.ts
 **/dispatch-note-list/dispatch-note-list.import.spec.ts
 **/dispatch-notes/components/dispatch-note-list/dispatch-note-list.component.spec.ts
@@ -346,6 +347,7 @@
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
+**/payroll/components/payroll-runs/payroll-item-detail/payroll-item-detail.component.spec.ts
 **/payroll/components/payroll-runs/payroll-run-detail/payroll-run-detail.component.spec.ts
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
@@ -497,6 +499,7 @@
 **/reports/config/report-registry-qui1284.spec.ts
 **/reports/guards/report-industry.guard.spec.ts
 **/reports/hotel-night-audit-access.spec.ts
+**/reports/pages/accounting/accounting-report-page/accounting-report-page.component.spec.ts
 **/reports/pages/sales-by-dimension-report/sales-by-dimension-report.component.spec.ts
 **/reports/pages/support-documents/support-documents-report-page.component.spec.ts
 **/reports/services/report-data-adapter.service.spec.ts
@@ -622,6 +625,7 @@
 **/shared/components/dialog/dialog.service.confirm-choice.spec.ts
 **/shared/components/dian/dian-document-type-card/dian-document-type-card.component.spec.ts
 **/shared/components/dian/dian-numbering-range-panel/dian-numbering-range-panel.component.spec.ts
+**/shared/components/dian/dian-payroll-enablement/dian-payroll-enablement.component.spec.ts
 **/shared/components/dian/dian-resolution-form/dian-resolution-form.component.spec.ts
 **/shared/components/dian/note-prefix-notice/note-prefix-notice.component.spec.ts
 **/shared/components/dropdown/dropdown.component.spec.ts
@@ -714,7 +718,10 @@
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
+**/store/accounting/components/journal-entries/journal-entries-source.spec.ts
+**/store/accounting/components/journal-entries/journal-entry-create/journal-entry-create.component.spec.ts
 **/store/accounting/components/receivables/receivables.cancelled.spec.ts
+**/store/accounting/components/reports/shared/current-fiscal-period.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
 **/store/accounting/utils/cartera-response.spec.ts
 **/store/apps/**/*.spec.ts

@@ -86,6 +86,8 @@ export interface NoticeCandidate {
   ai_signals?: string[];
   /** QUI-1197 F4 (H10): el aviso lo leyó la IA (formato desconocido): solo sugiere. */
   ai_read_notice?: boolean;
+  /** Banco desde el que pagaron, si el aviso lo dice. Solo informa (QUI-1450). */
+  payer_bank?: string | null;
   /** Puntaje explicado dato por dato, en lenguaje simple (T153). */
   breakdown?: ScoreBreakdown;
 }
@@ -205,8 +207,14 @@ export interface SupportedBank {
    * un aviso real como evidencia: nunca se acepta cualquiera.
    */
   sender_domains: readonly string[];
-  /** Datos que los avisos de este banco normalmente no traen: su ausencia no es una falla. */
-  never_sends?: readonly 'reference'[];
+  /**
+   * Remitentes visibles exactos (`From`), cuando se conocen por separado de los
+   * dominios que firman. Solo sirven para saber de qué banco DICE ser el
+   * correo: no lo vuelven confiable.
+   */
+  sender_addresses?: readonly string[];
+  /** Datos que los avisos de este banco nunca traen: su ausencia no es una falla. */
+  never_sends?: readonly ('reference' | 'account')[];
 }
 
 export const SUPPORTED_BANKS: readonly SupportedBank[] = Object.freeze([
@@ -218,11 +226,40 @@ export const SUPPORTED_BANKS: readonly SupportedBank[] = Object.freeze([
     sender_domains: ['notificacionesbancolombia.com', 'an.notificacionesbancolombia.com'],
     never_sends: ['reference'],
   },
+  {
+    key: 'nequi',
+    name: 'Nequi',
+    status: 'active',
+    // PENDIENTE (QUI-1450): falta confirmar con un correo ORIGINAL (no reenviado
+    // a mano) qué dominio firma los avisos de Nequi: el `d=` de su
+    // `DKIM-Signature`. Escríbelo aquí, exacto; es lo único que falta. No se
+    // supone: mientras la lista esté vacía, todo aviso de Nequi queda «no
+    // confiable» (para revisar) y nunca sale «Verificado».
+    sender_domains: [],
+    sender_addresses: ['notificaciones@nequi.com.co'],
+    never_sends: ['reference', 'account'],
+  },
   { key: 'bbva', name: 'BBVA', status: 'coming_soon', sender_domains: [] },
   { key: 'davivienda', name: 'Davivienda', status: 'coming_soon', sender_domains: [] },
-  { key: 'nequi', name: 'Nequi', status: 'coming_soon', sender_domains: [] },
   { key: 'daviplata', name: 'Daviplata', status: 'coming_soon', sender_domains: [] },
 ]);
+
+export function supportedBank(key: string | null | undefined): SupportedBank | null {
+  return SUPPORTED_BANKS.find((bank) => bank.key === key) ?? null;
+}
+
+/**
+ * El aviso de este banco nunca dice a qué cuenta llegó el dinero (Nequi): la
+ * cuenta solo se comprueba por el destinatario firmado (QUI-1450).
+ */
+export function neverSendsAccount(key: string | null | undefined): boolean {
+  return !!supportedBank(key)?.never_sends?.includes('account');
+}
+
+/** Banco activo cuyo dominio de firma aún no se confirma: sus avisos solo quedan para revisar. */
+export function signerPending(bank: SupportedBank | null): boolean {
+  return bank?.status === 'active' && bank.sender_domains.length === 0;
+}
 
 // ===========================================================================
 // QUI-1197 F4 — IA opcional (odd/tasks/qui-1197-pagos-ia.md, H1-H15).

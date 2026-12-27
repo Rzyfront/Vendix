@@ -10,10 +10,12 @@ import {
 import { formatPanelDateTime } from '../../../../../../shared/utils/date.util';
 import { AssistantGmailCode } from '../../interfaces/payment-assistant.interface';
 
-export type AssistantGuideTab = 'bancolombia' | 'gmail' | 'outlook';
+export type AssistantGuideTab = 'bancolombia' | 'nequi' | 'gmail' | 'outlook';
 
 /** Sender domain of Bancolombia alerts (the main one in `SUPPORTED_BANKS`, backend). */
 export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
+/** Visible sender of Nequi notices (`sender_addresses` in `SUPPORTED_BANKS`, backend). */
+export const NEQUI_SENDER = 'notificaciones@nequi.com.co';
 
 /**
  * QUI-1197 F3 · Guía corta dentro de la pantalla (S3): qué activar en el banco
@@ -55,6 +57,23 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
             <li>Sigue con la pestaña de tu correo (Gmail u Outlook) para que lleguen a Vendix.</li>
           </ol>
         }
+        @case ('nequi') {
+          <ol class="list-decimal space-y-2 pl-5">
+            <li>
+              Revisa en la app Nequi que tu <strong>correo electrónico</strong> esté al día: ahí llegan los avisos,
+              desde <span class="font-mono break-all">{{ nequiSender }}</span>.
+            </li>
+            <li>
+              Escribe ese mismo correo en <strong>Remitente autorizado</strong>, en esta pantalla. El aviso de Nequi no
+              dice a qué cuenta llegó el dinero, así que Vendix lo comprueba con tu correo.
+            </li>
+            <li>
+              En tu cuenta bancaria de Vendix escribe <strong>Nequi</strong> como banco y elígela en
+              <strong>Cuentas de destino</strong>. Si tienes más de una cuenta Nequi, una persona confirma cada pago.
+            </li>
+            <li>Sigue con la pestaña de tu correo (Gmail u Outlook) para que los avisos lleguen a Vendix.</li>
+          </ol>
+        }
         @case ('gmail') {
           <ol class="list-decimal space-y-2 pl-5">
             <li>
@@ -75,7 +94,8 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
             <li>Deja <strong>desactivado</strong> el reenvío de todo tu correo.</li>
             <li>
               Crea un filtro para reenviar solo los avisos del banco: en la búsqueda escribe
-              <span class="font-mono">from:{{ senderDomain }}</span>, pulsa
+              <span class="font-mono">from:{{ senderDomain }}</span> (Bancolombia) o
+              <span class="font-mono break-all">from:{{ nequiSender }}</span> (Nequi), pulsa
               <strong>Crear filtro</strong>, marca <strong>Reenviarlo a</strong> y elige la dirección de Vendix.
               Así no se reenvía el resto de tu correo.
             </li>
@@ -131,7 +151,8 @@ export const BANCOLOMBIA_SENDER_DOMAIN = 'notificacionesbancolombia.com';
               <strong>Agregar nueva regla</strong>.
             </li>
             <li>
-              Condición: <strong>De</strong> contiene <span class="font-mono">{{ senderDomain }}</span>.
+              Condición: <strong>De</strong> contiene <span class="font-mono">{{ senderDomain }}</span> (Bancolombia) o
+              <span class="font-mono break-all">{{ nequiSender }}</span> (Nequi).
             </li>
             <li>
               Acción: <strong>Redirigir a</strong> la dirección de Vendix
@@ -162,8 +183,10 @@ export class AssistantGuideComponent {
   readonly refreshCode = output<void>();
 
   readonly senderDomain = BANCOLOMBIA_SENDER_DOMAIN;
+  readonly nequiSender = NEQUI_SENDER;
   readonly tabs: ScrollableTab[] = [
     { id: 'bancolombia', label: 'Bancolombia', icon: 'landmark' },
+    { id: 'nequi', label: 'Nequi', icon: 'landmark' },
     { id: 'gmail', label: 'Gmail', icon: 'mail' },
     { id: 'outlook', label: 'Outlook', icon: 'mail' },
   ];
@@ -178,7 +201,7 @@ export class AssistantGuideComponent {
   });
 
   select(id: string): void {
-    if (id !== 'bancolombia' && id !== 'gmail' && id !== 'outlook') return;
+    if (id !== 'bancolombia' && id !== 'nequi' && id !== 'gmail' && id !== 'outlook') return;
     this.active.set(id);
     // Opening the Gmail guide looks for the confirmation, so nobody has to press «Buscar confirmación» first.
     if (id === 'gmail' && this.canEdit() && !this.visibleCode() && !this.loadingCode()) this.refreshCode.emit();

@@ -287,6 +287,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   vat_declaration_correction: doc('Corrección de IVA', null),
   vat_declaration_reversal: doc('Reversión de IVA', null),
   manual_journal_entry: doc('Manual', null),
+  manual_opening: doc('Manual', null),
+  manual_closing: doc('Manual', null),
   // Importador universal (§6.1). `import_opening` es solo el balance.
   import_opening: doc('Saldos iniciales (importación)', null),
   import_opening_receivable: doc('Cartera de apertura', null),
@@ -297,10 +299,40 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'bank_reconciliation.rounding': doc('Redondeo de conciliación bancaria', null),
 };
 
+/** `source_type` de un asiento escrito por una persona, sin documento. */
+export const MANUAL_SOURCE_TYPE = 'manual_journal_entry';
+
+/**
+ * «Apertura» y «Cierre» escritos a mano (QUI-1420). La base no los tiene en
+ * `accounting_entry_type_enum`: se guardan como `manual` con esta marca en
+ * `source_type`, y se leen y filtran con su nombre.
+ */
+export const MANUAL_ENTRY_MARKS: Readonly<Record<string, string>> = {
+  opening: 'manual_opening',
+  closing: 'manual_closing',
+};
+
+/** Todas las marcas de un asiento escrito por una persona. */
+export const MANUAL_SOURCE_TYPES: readonly string[] = [
+  MANUAL_SOURCE_TYPE,
+  ...Object.values(MANUAL_ENTRY_MARKS),
+];
+
+/** Tipo que se guarda en la base para el tipo que eligió la persona. */
+export const storedEntryType = (entry_type: string): string =>
+  entry_type in MANUAL_ENTRY_MARKS ? 'manual' : entry_type;
+
+/** Tipo que ve la persona, según lo guardado. */
+export function visibleEntryType(entry_type: string, source_type?: string | null): string {
+  if (entry_type !== 'manual' || !source_type) return entry_type;
+  const marked = Object.entries(MANUAL_ENTRY_MARKS).find(([, mark]) => mark === source_type);
+  return marked ? marked[0] : entry_type;
+}
+
 /** `source_type` de las reversiones genéricas: `source_id` = asiento original. */
 export const REVERSAL_SOURCE_TYPE = 'reversal';
 
-/** Etiquetas en español del enum `accounting_entry_type_enum` (RT1.2). */
+/** Etiquetas en español de los tipos de asiento: el enum de la base y los marcados (RT1.2). */
 export const ENTRY_TYPE_LABELS: Record<string, string> = {
   manual: 'Manual',
   auto_invoice: 'Venta',
@@ -313,6 +345,8 @@ export const ENTRY_TYPE_LABELS: Record<string, string> = {
   adjustment: 'Ajuste',
   auto_installment_payment: 'Abono a cuota',
   auto_depreciation: 'Depreciación',
+  opening: 'Apertura',
+  closing: 'Cierre',
 };
 
 export const ENTRY_STATUS_LABELS: Record<string, string> = {
