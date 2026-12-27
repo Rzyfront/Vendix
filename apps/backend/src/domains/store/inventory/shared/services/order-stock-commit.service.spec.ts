@@ -112,6 +112,36 @@ describe('OrderStockCommitService — claim atómico anti doble-descuento', () =
     );
   });
 
+  it('QUI-1458 — al cobrar, el costo incluye lo que ya se entregó línea por línea', async () => {
+    const [soda] = buildOrder().order_items;
+    const line = { ...soda, inventory_committed: true, delivered_at: new Date(), cancelled_at: null };
+    const order = {
+      ...buildOrder(),
+      order_items: [
+        line,
+        { ...line, id: 11, cancelled_at: new Date() },
+        { ...line, id: 12, inventory_consumed_at_fire: true },
+        { ...soda, id: 13 },
+      ],
+    };
+    txMock.orders.findUnique.mockResolvedValue(order);
+    txMock.order_items.updateMany.mockResolvedValue({ count: 1 });
+    txMock.order_events = {
+      findMany: jest.fn().mockResolvedValue([{ payload: { automatic: true, stock_cost: 1200 } }, { payload: null }]),
+    };
+    stockLevelManagerMock.updateStock.mockResolvedValue({ cost_snapshot: { total_cost: 500 } });
+
+    // La cancelada no cuenta y el plato ya asentó su costo al enviarse a cocina.
+    const result = await service.commitOrderDelivery(1, OPTS, txMock);
+    expect(result.totalCost).toBe(1700);
+    expect(txMock.order_events.findMany.mock.calls[0][0].where.order_item_id).toEqual({ in: [10] });
+
+    // Entregar otra línea no arrastra el costo de las demás.
+    txMock.order_events.findMany.mockClear();
+    await service.commitOrderLines(1, [13], { ...OPTS, tx: txMock });
+    expect(txMock.order_events.findMany).not.toHaveBeenCalled();
+  });
+
   it('D — entregar, anular el pago y volver a cobrar descuenta el stock UNA sola vez (claim con estado real)', async () => {
     // Fila en memoria: el `updateMany` condicional se comporta como Postgres
     // (sólo reclama si `inventory_committed` sigue en false) y cada lectura

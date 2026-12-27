@@ -36,6 +36,10 @@ import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../cash-registers/movements/movements.service';
 import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
+import {
+  ORDER_ITEMS_UNDONE_EVENT,
+  type OrderItemsUndoneEvent,
+} from '../orders/order-flow/order-items-undone.event';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import {
@@ -1088,6 +1092,8 @@ export class TableSessionsService {
     const stockWarnings: InsufficientStockItem[] = [];
     // QUI-1278 — tickets «Por entregar» creados al agregar a la cuenta.
     let kdsDeliveryTicketIds: number[] = [];
+    // QUI-1458 — ajustes que leyó ese envío: la entrega automática los reutiliza.
+    let storeSettings: unknown;
     const createdItemIds: number[] = [];
     await this.prisma.$transaction(async (tx) => {
       // SplitOrderService locks this same source row before freezing account
@@ -1524,13 +1530,13 @@ export class TableSessionsService {
       // gaseosa) no espera a que se envíe la ronda: llega a su estación como
       // «Por entregar» al agregarse (mesero y QR). Sin inventario: la cuenta
       // lo reserva arriba y lo descuenta como siempre. Con «No», nada.
-      kdsDeliveryTicketIds = (
-        await this.kitchenFireService.sendDeliveryLinesInTx(
-          tx,
-          storeId,
-          session.order_id,
-        )
-      ).createdTicketIds;
+      const kdsDelivery = await this.kitchenFireService.sendDeliveryLinesInTx(
+        tx,
+        storeId,
+        session.order_id,
+      );
+      kdsDeliveryTicketIds = kdsDelivery.createdTicketIds;
+      storeSettings = kdsDelivery.settings;
     }, { timeout: 20_000, maxWait: 5_000 });
 
     // Primero que los demás avisos: el total ya está guardado y un fallo en
@@ -1543,12 +1549,13 @@ export class TableSessionsService {
     );
 
     // QUI-1458: en segundo plano. Lo que pidió el comensal por QR espera a que
-    // el pedido se envíe.
+    // el pedido se envíe o se cobre.
     requestAutoDelivery(this.eventEmitter, {
       store_id: storeId,
       order_id: session.order_id,
       order_item_ids: createdItemIds,
       trigger: 'added',
+      settings: storeSettings,
       ...(options.channel === 'ecommerce' ? { awaits_confirmation: true } : {}),
     });
 
@@ -1826,6 +1833,21 @@ export class TableSessionsService {
         `No se pudo recotizar la promo de la cuenta order=${orderId}: ${(error as Error).message}`,
       );
     }
+  }
+
+  /**
+   * QUI-1458 — «Deshacer» quitó líneas de la cuenta: misma recotización de la
+   * promo que al cancelar desde la mesa. Quien deshace espera a que termine.
+   */
+  @OnEvent(ORDER_ITEMS_UNDONE_EVENT)
+  async handleItemsUndone(event: OrderItemsUndoneEvent): Promise<void> {
+    const session = await this.prisma.table_sessions.findFirst({
+      where: { order_id: event.order_id, closed_at: null },
+      select: { id: true },
+    });
+    if (!session) return;
+    await this.repriceOpenAccountAfterItemChange(event.order_id);
+    this.announceAccountItemsChanged(event.store_id, event.order_id);
   }
 
   /**

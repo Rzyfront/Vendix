@@ -13,6 +13,8 @@ import { readSellerCodePolicy } from '../sellers/pos-seller.util';
 import { activeSellerOrNull, findActiveSellerById } from '../sellers/seller-code.util';
 import { requestProductionSaleSync } from '../production/production-sale-sync';
 import { loadPendingKdsDeliveryLines } from '../kitchen-fire/kds-delivery.util';
+import { DELIVERED_STOCK_COST_KEY } from '../inventory/shared/services/order-stock-commit.service';
+import { loadScheduledLinesDeliveredOnSend } from '../kitchen-fire/auto-delivery.util';
 import { findProductionOrderForLine } from '../production/production-order-pairing.util';
 import { suggestProductionDisposition } from '../production/production-disposition.util';
 import {
@@ -428,6 +430,15 @@ interface LodgingDepositProjection {
 }
 
 /** Anticipos de una reserva, solo los de la tienda: los leen `findOne` y el historial. */
+/** QUI-1458 — el costo de lo entregado es dato interno: no sale en el historial. */
+const withoutStockCost = <T>(payload: T): T | Record<string, unknown> | null => {
+  if (payload == null || typeof payload !== 'object' || !(DELIVERED_STOCK_COST_KEY in payload)) {
+    return payload;
+  }
+  const { [DELIVERED_STOCK_COST_KEY]: _cost, ...rest } = payload as Record<string, unknown>;
+  return Object.keys(rest).length > 0 ? rest : null;
+};
+
 const lodgingDepositsArgs = (store_id: number | undefined) =>
   ({
     ...(store_id ? { where: { store_id } } : {}),
@@ -2210,7 +2221,15 @@ export class OrdersService {
     ).order_items.count({
       where: kitchenPendingItemsWhere(order.id, store_id),
     });
-    order.scheduled_kitchen = { schedule_id: schedule.id, pending_item_count };
+    // QUI-1458 — sin platos, enviarlo confirma y entrega lo que no se prepara.
+    const delivered_on_send =
+      pending_item_count === 0
+        ? await loadScheduledLinesDeliveredOnSend(this.prisma, store_id, order.id)
+        : [];
+    order.scheduled_kitchen = {
+      schedule_id: schedule.id,
+      pending_item_count: pending_item_count + delivered_on_send.length,
+    };
   }
 
   async findOne(id: number) {
@@ -8887,7 +8906,7 @@ export class OrdersService {
                 ...((evt.payload as Record<string, unknown> | null) ?? {}),
                 lodging_deposit_applied: { reservation_number: reservationNumber },
               }
-            : evt.payload,
+            : withoutStockCost(evt.payload),
           created_at: evt.created_at,
         };
       });

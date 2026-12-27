@@ -140,6 +140,8 @@ export async function loadPendingKdsDeliveryLines(
     onlyScheduled?: boolean;
     /** `store_settings.settings` ya leído por quien llama: ahorra esa consulta. */
     settings?: unknown;
+    /** Recibe los ajustes leídos, también cuando la regla no aplica. */
+    onSettings?: (settings: unknown) => void;
     /** Corre justo antes de leer las líneas (el emisor toma su lock aquí). */
     beforeLinesRead?: () => Promise<void>;
   } = {},
@@ -157,6 +159,7 @@ export async function loadPendingKdsDeliveryLines(
             select: { settings: true },
           })
         )?.settings ?? null);
+  opts.onSettings?.(settings);
   const rawMode = (settings as { restaurant?: { kds_delivery_mode?: unknown } } | null)
     ?.restaurant?.kds_delivery_mode;
   if (normalizeKdsDeliveryMode(rawMode) === 'off') return null;

@@ -391,6 +391,15 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       );
     });
 
+    it('un ticket vencido no se reabre', async () => {
+      const t = delivered(true);
+      t.state.status = 'expired';
+      await expect(t.service.unmarkTicketItemReady(1)).rejects.toMatchObject({
+        errorCode: 'KITCHEN_TICKET_EXPIRED',
+      });
+      expect(t.prisma.order_items.updateMany).not.toHaveBeenCalled();
+    });
+
     it('lo que entregó una persona no se reabre desde cocina', async () => {
       const t = delivered(false);
       await expect(t.service.unmarkTicketItemReady(1)).rejects.toMatchObject({

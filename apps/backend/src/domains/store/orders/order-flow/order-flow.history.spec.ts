@@ -1209,6 +1209,14 @@ describe('OrderFlowService.deliverOrderItem — item_delivered', () => {
       prismaMock,
       expect.objectContaining({ type: 'item_delivered', payload: { automatic: true } }),
     );
+
+    // Lo que costó queda guardado para el asiento de la venta, también a mano.
+    orderStockCommit.commitOrderLines.mockResolvedValue({ totalCost: 1200, committedItemCount: 1 });
+    await service.deliverOrderItem(ORDER_ID, ITEM_ID, { returnOrder: false });
+    expect(orderHistoryService.record).toHaveBeenLastCalledWith(
+      prismaMock,
+      expect.objectContaining({ type: 'item_delivered', payload: { stock_cost: 1200 } }),
+    );
   });
 });
 

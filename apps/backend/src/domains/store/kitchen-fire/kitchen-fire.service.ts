@@ -315,6 +315,8 @@ export interface KdsDeliverySendResult {
   joinedTicketIds: number[];
   /** Líneas enviadas. */
   orderItemIds: number[];
+  /** Ajustes de la tienda leídos aquí, para que quien llama no los lea otra vez. */
+  settings?: unknown;
 }
 
 /**
@@ -3648,6 +3650,8 @@ export class KitchenFireService {
     try {
       this.eventEmitter.emit('kitchen.fired', {
         kitchen_ticket_id: result.ticketId,
+        // Todas las estaciones del envío, como el disparo manual (QUI-1458).
+        kitchen_ticket_ids: result.ticketIds,
         order_id: orderId,
         organization_id: effective_organization_id,
         store_id,
@@ -3744,6 +3748,9 @@ export class KitchenFireService {
     };
     const client = tx as any;
     const pending = await loadPendingKdsDeliveryLines(client, store_id, orderId, {
+      onSettings: (settings) => {
+        empty.settings = settings;
+      },
       orderItemIds: opts.orderItemIds,
       allowScheduled: opts.allowScheduled,
       onlyScheduled: opts.onlyScheduled,
@@ -3800,6 +3807,7 @@ export class KitchenFireService {
       createdTicketIds: [],
       joinedTicketIds: [],
       orderItemIds: lines.map((l) => l.id),
+      settings,
     };
     const createdKdsIds: number[] = [];
     const createdItemIds: number[] = [];
@@ -4142,6 +4150,7 @@ export class KitchenFireService {
     const to = ready ? 'ready' : deliveryOnly ? 'pending' : 'in_preparation';
     await this.kdsSessionsService.assertCanMutateStationTicket(row.kitchen_ticket.kds_id);
     if (!ready && row.status === 'delivered' && row.kitchen_ticket.order_id != null) {
+      this.assertTicketNotExpired(row.kitchen_ticket.status, to);
       const reopened = await this.reopenAutoDeliveredItem({
         store_id,
         ticketId,

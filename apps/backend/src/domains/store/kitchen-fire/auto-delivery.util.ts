@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { bookingMarkersOf } from '@common/utils/booking-note-marker.util';
 import { canDeliverItem } from '../orders/order-flow/order-action-policy.util';
@@ -17,6 +18,7 @@ import { normalizeKitchenMode } from './kitchen-mode.util';
  * | plato o bebida con pantalla (KDS)                 | al darle «Listo»    |
  * | plato con cocina en papel                         | al enviarlo         |
  * | sin cocina, de un pedido programado o en línea    | al enviar el pedido |
+ * | sin cocina, pedida por QR                         | al enviar o cobrar  |
  * | sin cocina, a domicilio · producción · con reserva | nunca sola          |
  */
 
@@ -44,6 +46,8 @@ export interface AutoDeliveryRequest {
   whole_order?: boolean;
   /** El comensal lo pidió por QR: espera a que el pedido se envíe. */
   awaits_confirmation?: boolean;
+  /** `store_settings.settings` que esta misma acción acaba de leer: ahorra esa consulta. */
+  settings?: unknown;
 }
 
 interface AutoDeliveryEmitter {
@@ -76,16 +80,21 @@ interface StoreFactsReader {
   stores: { findFirst(args: object): PromiseLike<{ industries: unknown } | null> };
 }
 
-/** Lee la tienda; `null` = apagado (sin una segunda consulta). */
+/** Lee la tienda; `null` = apagado (sin una segunda consulta). `known` = ajustes ya leídos. */
 export async function loadAutoDeliveryStore(
   client: StoreFactsReader,
   storeId: number,
+  known?: unknown,
 ): Promise<{ industries: unknown; settings: unknown } | null> {
-  const row = await client.store_settings.findFirst({
-    where: { store_id: storeId },
-    select: { settings: true },
-  });
-  const settings = row?.settings ?? null;
+  const settings =
+    known !== undefined
+      ? known
+      : ((
+          await client.store_settings.findFirst({
+            where: { store_id: storeId },
+            select: { settings: true },
+          })
+        )?.settings ?? null);
   if ((settings as { restaurant?: { auto_delivery?: unknown } } | null)?.restaurant?.auto_delivery !== true) {
     return null;
   }
@@ -173,4 +182,52 @@ export function shouldAutoDeliverLine(
     isRestaurant: true,
     kitchen_mode: kitchenMode,
   }).enabled;
+}
+
+/** Lo que la regla necesita de cada línea. */
+export const AUTO_DELIVERY_LINE_SELECT = {
+  id: true,
+  product_name: true,
+  item_type: true,
+  skip_kds: true,
+  fulfillment_destination: true,
+  service_line_kind: true,
+  notes: true,
+  cancelled_at: true,
+  delivered_at: true,
+  products: { select: { product_type: true, kds_delivery: true } },
+  kitchen_ticket_items: { orderBy: { id: 'desc' as const }, take: 1, select: { status: true } },
+} satisfies Prisma.order_itemsSelect;
+
+/**
+ * Líneas sin cocina de un pedido programado que «Enviar a cocina» entregaría.
+ * Un pedido de solo bebidas no tiene platos que enviar: ese toque lo confirma.
+ */
+export async function loadScheduledLinesDeliveredOnSend(
+  client: StoreFactsReader & Pick<Prisma.TransactionClient, 'orders' | 'order_items'>,
+  storeId: number,
+  orderId: number,
+): Promise<number[]> {
+  const store = await loadAutoDeliveryStore(client, storeId);
+  if (!store) return [];
+  const order = await client.orders.findFirst({
+    where: { id: orderId, store_id: storeId },
+    select: { state: true, channel: true, delivery_type: true },
+  });
+  if (!order) return [];
+  const lines = await client.order_items.findMany({
+    where: { order_id: orderId, cancelled_at: null, delivered_at: null, kitchen_ticket_items: { none: {} } },
+    orderBy: { id: 'asc' },
+    select: AUTO_DELIVERY_LINE_SELECT,
+  });
+  return lines
+    .filter((line) =>
+      shouldAutoDeliverLine(
+        store,
+        { ...order, scheduled: true },
+        { ...line, product: line.products, kitchen_status: null },
+        'sent',
+      ),
+    )
+    .map((line) => line.id);
 }

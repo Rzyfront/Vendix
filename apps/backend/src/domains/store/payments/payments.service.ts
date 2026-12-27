@@ -3938,13 +3938,15 @@ export class PaymentsService {
       }
 
       // QUI-1458 — en segundo plano: lo que no se prepara queda entregado con la
-      // venta. En mesas y estaciones solo lo que esperaba confirmación (QR).
-      if (result.success && result.order?.id) {
+      // venta. En mesas y estaciones solo lo que esperaba confirmación (QR). Un
+      // borrador no es una venta: no entrega ni descuenta.
+      if (result.success && result.order?.id && !createPosPaymentDto.is_draft) {
         requestAutoDelivery(this.eventEmitter, {
           store_id: ctxStoreId,
           order_id: result.order.id,
           trigger: 'added',
           whole_order: true,
+          settings,
         });
       }
 

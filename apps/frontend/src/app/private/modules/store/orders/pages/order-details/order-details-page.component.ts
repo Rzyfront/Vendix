@@ -1460,7 +1460,7 @@ export function orderEventLabel(
     const base =
       evt.event_type === 'item_auto_delivery_failed'
         ? 'No se pudo entregar automáticamente'
-        : 'Pedido por QR: se entrega al enviarse';
+        : 'Pedido por QR: se entrega al enviarse o cobrarse';
     const product = evt.payload?.['product_name'];
     const reason = evt.payload?.['reason'];
     const named = typeof product === 'string' && product ? `${base} — ${product}` : base;

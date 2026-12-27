@@ -28,8 +28,9 @@ describe('UndoAddedItemsService', () => {
       cancelOrderItem: jest.fn().mockResolvedValue(null),
       cancelDeliveredOrderItem: jest.fn().mockResolvedValue(null),
     };
-    const service = new UndoAddedItemsService(prisma as never, flow as never);
-    return { line, flow, undo: () => service.undo(80, [1]) };
+    const emitter = { emitAsync: jest.fn().mockResolvedValue([]) };
+    const service = new UndoAddedItemsService(prisma as never, flow as never, emitter as never);
+    return { line, flow, emitter, undo: (ids = [1]) => service.undo(80, ids) };
   }
 
   beforeEach(() => {
@@ -40,7 +41,7 @@ describe('UndoAddedItemsService', () => {
 
   it('ya entregado solo: lo cancela y vuelve a existencias', async () => {
     const t = build({ delivered_at: new Date() });
-    await expect(t.undo()).resolves.toEqual({ undone: [1] });
+    await expect(t.undo()).resolves.toEqual({ undone: [1], failed: [] });
     expect(t.flow.cancelDeliveredOrderItem).toHaveBeenCalledWith(80, 1, expect.any(String), 'restock');
     expect(t.flow.cancelOrderItem).not.toHaveBeenCalled();
   });
@@ -49,6 +50,12 @@ describe('UndoAddedItemsService', () => {
     const t = build();
     await t.undo();
     expect(t.flow.cancelOrderItem).toHaveBeenCalledTimes(1);
+    // El servicio vuelve a mirar la entrega bajo el candado de la orden.
+    expect(t.flow.cancelOrderItem).toHaveBeenCalledWith(80, 1, expect.any(String), undefined, {
+      rejectSentOrDeliveredMessage: expect.any(String),
+    });
+    // La mesa recotiza sus promociones.
+    expect(t.emitter.emitAsync).toHaveBeenCalledWith('order.items_undone', { store_id: 5, order_id: 80 });
     expect(t.flow.cancelDeliveredOrderItem).not.toHaveBeenCalled();
   });
 
@@ -60,6 +67,20 @@ describe('UndoAddedItemsService', () => {
     });
     await t.undo();
     expect(t.flow.cancelDeliveredOrderItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('si una línea falla, dice cuál quedó y no da por perdidas las demás', async () => {
+    const t = build();
+    t.flow.cancelOrderItem.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('falla'));
+    await expect(t.undo([1, 2])).resolves.toEqual({ undone: [1], failed: [2] });
+    expect(t.emitter.emitAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('si no se pudo quitar ninguna, responde el error', async () => {
+    const t = build();
+    t.flow.cancelOrderItem.mockRejectedValue(new Error('falla'));
+    await expect(t.undo([1, 2])).rejects.toThrow('falla');
+    expect(t.emitter.emitAsync).not.toHaveBeenCalled();
   });
 
   it.each([

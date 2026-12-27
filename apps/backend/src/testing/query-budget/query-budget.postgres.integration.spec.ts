@@ -79,8 +79,9 @@ const BUDGET = {
   'Agregar productos a una mesa': 84,
   'Abrir la cuenta de una mesa': 21,
   'Cocina: empezar ticket': 27,
-  'Cocina: plato listo': 27,
-  'Cocina: ticket listo': 29,
+  // QUI-1458: «Listo» no leía los ajustes de la tienda; con uno sabe si entrega solo.
+  'Cocina: plato listo': 28,
+  'Cocina: ticket listo': 30,
   'Entregar un producto de la mesa': 87,
   'Pagos de la mesa': 7,
   'Cerrar una mesa': 32,

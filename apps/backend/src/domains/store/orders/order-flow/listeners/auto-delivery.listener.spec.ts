@@ -215,6 +215,19 @@ describe('AutoDeliveryListener', () => {
     expect(t.delivered()).toEqual([1]);
   });
 
+  it('cocina en papel con varias estaciones: se entregan los platos de todas', async () => {
+    const t = build([dish(1, 'pending'), dish(2, 'pending', 41)], {
+      restaurant: { kitchen_mode: 'physical' },
+    });
+    await t.listener.handleFired({
+      store_id: STORE,
+      order_id: ORDER,
+      kitchen_ticket_id: 40,
+      kitchen_ticket_ids: [40, 41],
+    });
+    expect(t.delivered()).toEqual([1, 2]);
+  });
+
   it('QR sin envío automático: espera, y se entrega cuando el pedido se envía', async () => {
     const t = build([water(1)]);
     await t.listener.handleRequest(added([1], { awaits_confirmation: true }));
@@ -237,6 +250,31 @@ describe('AutoDeliveryListener', () => {
     const table = build([water(1), water(2)]);
     await table.listener.handleRequest(sale);
     expect(table.deliverOrderItem).not.toHaveBeenCalled();
+  });
+
+  it('un borrador de caja no se entrega; una mesa abierta, que también es borrador, sí', async () => {
+    const draft = build([water(1)], { order: { state: 'draft', table_sessions: [] } });
+    await draft.listener.handleRequest(added([1], { whole_order: true }));
+    expect(draft.deliverOrderItem).not.toHaveBeenCalled();
+
+    const table = build([water(1)], { order: { state: 'draft' } });
+    await table.listener.handleRequest(added([1]));
+    expect(table.delivered()).toEqual([1]);
+  });
+
+  it('QR con solo bebidas: al cobrar la mesa queda entregado lo que esperaba', async () => {
+    const t = build([water(1), water(2)], { waiting: [1], order: { state: 'finished' } });
+    await t.listener.handleRequest(added([], { whole_order: true }));
+    expect(t.delivered()).toEqual([1]);
+  });
+
+  it('usa los ajustes que ya leyó quien avisa, sin otra consulta', async () => {
+    const t = build([water(1)]);
+    await t.listener.handleRequest(
+      added([1], { settings: { restaurant: { auto_delivery: true, kitchen_mode: 'virtual' } } }),
+    );
+    expect(t.prisma.store_settings.findFirst).not.toHaveBeenCalled();
+    expect(t.delivered()).toEqual([1]);
   });
 
   it('un domicilio nunca queda entregado al cliente', async () => {

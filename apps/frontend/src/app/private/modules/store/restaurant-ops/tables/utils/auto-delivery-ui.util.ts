@@ -37,6 +37,12 @@ export class AutoDeliveryWait {
   }
 }
 
+/** El servidor dice en `failed` qué líneas siguen en la cuenta. */
+function hasLinesLeft(response: unknown): boolean {
+  const failed = (response as { data?: { failed?: unknown } } | null)?.data?.failed;
+  return Array.isArray(failed) && failed.length > 0;
+}
+
 /** Aviso de unos segundos con «Deshacer», para un producto agregado por error. */
 export function offerUndoAdded(
   toast: ToastService,
@@ -59,8 +65,12 @@ export function offerUndoAdded(
         undo()
           .pipe(takeUntilDestroyed(destroyRef))
           .subscribe({
-            next: () => {
-              toast.success('Se quitó lo que agregaste');
+            next: (response) => {
+              if (hasLinesLeft(response)) {
+                toast.warning('No se pudo quitar todo lo que agregaste. Revisa la cuenta.');
+              } else {
+                toast.success('Se quitó lo que agregaste');
+              }
               onDone();
             },
             error: (error: unknown) => {

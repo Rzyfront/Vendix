@@ -99,6 +99,21 @@ describe('ServiceSessionPageComponent — QUI-1170 products modal', () => {
     expect(api.undoAddedItems).toHaveBeenCalledOnceWith(80, [1]);
   });
 
+  it('QUI-1458: «Deshacer» says so when something could not be removed', () => {
+    settings.set({ restaurant: { auto_delivery: true } });
+    api.addItemsBulk.and.returnValue(
+      of({ order_id: 80, items: [{ id: 1, fulfillment_destination: 'stock' }, { id: 2, fulfillment_destination: 'stock' }] }),
+    );
+    api.undoAddedItems.and.returnValue(of({ data: { undone: [1], failed: [2] } }));
+    const c = withSession();
+    spyOn(c, 'refreshSession');
+    c.onModalAddItems([{ product_id: 5, quantity: 1 }, { product_id: 7, quantity: 1 }]);
+    toast.success.calls.reset();
+    toast.show.calls.mostRecent().args[0].action?.onClick();
+    expect(toast.warning).toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
   it('keeps the modal open and shows the error when the account rejects the lines', () => {
     api.addItemsBulk.and.returnValue(throwError(() => ({ error: { message: 'Sin stock' } })));
     const c = withSession();

@@ -6,6 +6,7 @@ import { StoreContextRunner } from '@common/context/store-context-runner.service
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import {
   AUTO_DELIVERY_EVENT,
+  AUTO_DELIVERY_LINE_SELECT,
   type AutoDeliveryRequest,
   loadAutoDeliveryStore,
   ORDER_ITEM_AUTO_DELIVERED_EVENT,
@@ -14,20 +15,6 @@ import {
 import { OrderHistoryService } from '../../order-history/order-history.service';
 import { ORDER_ITEMS_CHANGED_EVENT, OrderSseService } from '../../services/order-sse.service';
 import { OrderFlowService } from '../order-flow.service';
-
-const LINE_SELECT = {
-  id: true,
-  product_name: true,
-  item_type: true,
-  skip_kds: true,
-  fulfillment_destination: true,
-  service_line_kind: true,
-  notes: true,
-  cancelled_at: true,
-  delivered_at: true,
-  products: { select: { product_type: true, kds_delivery: true } },
-  kitchen_ticket_items: { orderBy: { id: 'desc' as const }, take: 1, select: { status: true } },
-};
 
 /** Lo que ve la persona cuando algo no se pudo entregar solo. */
 function failureReason(error: unknown): string {
@@ -127,7 +114,7 @@ export class AutoDeliveryListener {
 
   private async run(request: AutoDeliveryRequest): Promise<void> {
     const { store_id: storeId, order_id: orderId, trigger } = request;
-    const store = await loadAutoDeliveryStore(this.prisma, storeId);
+    const store = await loadAutoDeliveryStore(this.prisma, storeId, request.settings);
     if (!store) return;
 
     const order = await this.prisma.orders.findFirst({
@@ -146,6 +133,12 @@ export class AutoDeliveryListener {
 
     const scheduled = order.fulfillment_schedule != null;
     const onAccount = order.service_session_id != null || order.table_sessions.length > 0;
+    // Solo las cuentas abiertas viven en `draft`; en caja es una venta sin cobrar.
+    if (order.state === 'draft' && !onAccount) return;
+    // Cobrar cierra la cuenta y confirma lo que el comensal pidió por QR: sin
+    // platos no hubo nada que enviar a cocina que lo confirmara antes.
+    const state =
+      order.state === 'finished' && onAccount && request.whole_order ? 'processing' : order.state;
     // Un pedido programado o en línea se confirma completo al enviarse.
     const whole =
       (request.whole_order === true && !onAccount) ||
@@ -156,12 +149,12 @@ export class AutoDeliveryListener {
     const lines = await this.prisma.order_items.findMany({
       where: { order_id: orderId, cancelled_at: null, ...(ids ? { id: { in: ids } } : {}) },
       orderBy: { id: 'asc' },
-      select: LINE_SELECT,
+      select: AUTO_DELIVERY_LINE_SELECT,
     });
     const due = lines.filter((line) =>
       shouldAutoDeliverLine(
         store,
-        { state: order.state, channel: order.channel, delivery_type: order.delivery_type, scheduled },
+        { state, channel: order.channel, delivery_type: order.delivery_type, scheduled },
         {
           ...line,
           product: line.products,

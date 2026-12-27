@@ -178,7 +178,10 @@ import {
 import { shouldRecordCashMovement } from '../../cash-registers/movements/cash-movement-policy.util';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
-import { OrderStockCommitService } from '../../inventory/shared/services/order-stock-commit.service';
+import {
+  DELIVERED_STOCK_COST_KEY,
+  OrderStockCommitService,
+} from '../../inventory/shared/services/order-stock-commit.service';
 import {
   StockValidatorService,
   type InsufficientStockItem,
@@ -7071,7 +7074,7 @@ export class OrderFlowService {
         );
         const allowOversell = policy?.allowOversell === true;
 
-        await this.orderStockCommit.commitOrderLines(orderId, [orderItemId], {
+        const commit = await this.orderStockCommit.commitOrderLines(orderId, [orderItemId], {
           blockOnInsufficient: !allowOversell,
           allowNegativeOnShortfall: allowOversell,
           onShortfall: allowOversell
@@ -7091,6 +7094,10 @@ export class OrderFlowService {
           reason: 'Entrega de item de orden',
           afterCommit: stockEvents,
         });
+        // QUI-1458 — aquí todavía no hay asiento: el costo queda en el historial
+        // y `commitOrderDelivery` lo suma al costo de la venta. El de producción
+        // se asienta por su orden de producción.
+        const stockCost = commit?.productionCogs?.length ? 0 : (commit?.totalCost ?? 0);
 
         await tx.order_items.updateMany({
           where: { id: orderItemId, order_id: orderId },
@@ -7108,7 +7115,14 @@ export class OrderFlowService {
           type: 'item_delivered',
           orderItemId,
           actorUserId: userId,
-          ...(automatic ? { payload: { automatic: true } } : {}),
+          ...(automatic || stockCost > 0
+            ? {
+                payload: {
+                  ...(automatic ? { automatic: true } : {}),
+                  ...(stockCost > 0 ? { [DELIVERED_STOCK_COST_KEY]: stockCost } : {}),
+                },
+              }
+            : {}),
         });
         stamped = true;
       });
@@ -9538,15 +9552,14 @@ export class OrderFlowService {
           'Este producto ya tiene una devolución registrada. Revísala en el pedido.',
         );
       }
-      if (preparedDish) {
-        const freshItem = await tx.order_items.findFirst({
-          where: { id: orderItemId, order_id: orderId },
-          select: { cancelled_at: true },
-        });
-        if (freshItem?.cancelled_at) {
-          alreadyCancelledInTx = true;
-          return;
-        }
+      // Un doble toque no devuelve dos veces las mismas unidades.
+      const freshItem = await tx.order_items.findFirst({
+        where: { id: orderItemId, order_id: orderId },
+        select: { cancelled_at: true },
+      });
+      if (freshItem?.cancelled_at) {
+        alreadyCancelledInTx = true;
+        return;
       }
       // Destino restock: devolver las unidades al stock. `waste` no toca
       // stock (la merma queda en la auditoría del paso 7).
