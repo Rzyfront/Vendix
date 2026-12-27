@@ -37,6 +37,7 @@ const PROVIDED_GLOBALLY = [
   'S3PathHelper',
   'S3Service',
   'StaffProvisioningService',
+  'StoreModuleGateService',
   'TechnicalKeyVaultService',
   'VatResponsibilityService',
 ];
