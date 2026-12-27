@@ -4,6 +4,7 @@ import {
   resolveEstablishmentFilter,
 } from '../utils/establishment-resolution.util';
 import { establishmentCondition } from '../utils/resolution-selection.util';
+import { currentFiscalEntityId } from '../utils/current-fiscal-entity.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { certificateNitMatches } from '../dian-config/certificates/nit-match.util';
@@ -628,7 +629,24 @@ export class FiscalProductionReadinessService {
     return process.env.NODE_ENV === 'production';
   }
 
-  async resolveOwnSoftwareConfig(params: ResolveConfigParams) {
+  /**
+   * QUI-1451: un documento anterior al modo de la organización se juzga con la
+   * habilitación, el certificado y la numeración que hoy tiene su NIT.
+   */
+  private async withCurrentEntity(
+    params: ResolveConfigParams,
+  ): Promise<ResolveConfigParams> {
+    return {
+      ...params,
+      accounting_entity_id: await currentFiscalEntityId(
+        this.prisma.withoutScope(),
+        params,
+      ),
+    };
+  }
+
+  async resolveOwnSoftwareConfig(requested: ResolveConfigParams) {
+    const params = await this.withCurrentEntity(requested);
     const requireProduction =
       params.requireProduction ?? this.isProductionRuntime();
     const allowedStatuses = requireProduction
@@ -1050,8 +1068,9 @@ export class FiscalProductionReadinessService {
    * debe disfrazarse de «todo listo».
    */
   async collectIssuerReadiness(
-    params: ResolveConfigParams,
+    requested: ResolveConfigParams,
   ): Promise<EmitReadinessFinding[]> {
+    const params = await this.withCurrentEntity(requested);
     const findings: EmitReadinessFinding[] = [];
     const push = (error: unknown): void => {
       const finding = exceptionToFinding(error);

@@ -5,6 +5,61 @@ import { EmailService } from '../../../email/email.service';
 import { NotificationsService } from '../../store/notifications/notifications.service';
 import { NotificationFlowPolicyService } from '../../store/notifications/flows/notification-flow-policy.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
+import {
+  FISCAL_SCOPE_SCHEDULE_EVENT,
+  type FiscalScopeScheduleNotice,
+} from '@common/services/fiscal-scope-schedule.service';
+
+const SCOPE_LABEL = {
+  STORE: 'Cada tienda con su NIT',
+  ORGANIZATION: 'Una sola empresa con un NIT',
+} as const;
+
+const MONTHS = [
+  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+  'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+];
+
+/** `2027-02-01` → «1 de febrero de 2027». Fecha pura: sin zona horaria. */
+function humanDate(date: string): string {
+  const [year, month, day] = date.split('-').map(Number);
+  return `${day} de ${MONTHS[month - 1]} de ${year}`;
+}
+
+function scheduleText(notice: FiscalScopeScheduleNotice): {
+  title: string;
+  body: string;
+} {
+  const date = humanDate(notice.scheduled_for);
+  const pending = notice.pending.length > 0 ? ` ${notice.pending.join(' ')}` : '';
+  switch (notice.kind) {
+    case 'scheduled':
+      return {
+        title: 'Cambio de facturación programado',
+        body: `El ${date} todas las tiendas pasan a facturar como una sola empresa. Hasta ese día todo sigue igual. Puedes cancelarlo antes.`,
+      };
+    case 'reminder':
+      return {
+        title: 'Mañana cambia la forma de facturar',
+        body: `El ${date} todas las tiendas pasan a facturar como una sola empresa, con su misma numeración. Cierra el mes en contabilidad apenas termine el día y antes de la primera factura.${pending}`,
+      };
+    case 'blocked':
+      return {
+        title: 'El cambio de facturación está esperando',
+        body: `Hoy no se pudo aplicar y todo sigue igual.${pending} Resuélvelo hoy antes de la primera factura: se vuelve a intentar solo.`,
+      };
+    case 'failed':
+      return {
+        title: 'El cambio de facturación no se hizo',
+        body: `Lo programado para el ${date} no se aplicó y todo sigue igual.${pending} Puedes programarlo de nuevo para el mes siguiente.`,
+      };
+    case 'cancelled':
+      return {
+        title: 'Cambio de facturación cancelado',
+        body: `Se canceló el cambio programado para el ${date}. Todo sigue igual.`,
+      };
+  }
+}
 
 interface FiscalScopeChangedEvent {
   organization_id: number;
@@ -41,6 +96,47 @@ export class FiscalScopeEventsListener {
     return flows.some((flow) => flow.email_enabled);
   }
 
+  /** QUI-1451 · Avisos del cambio programado: campana en cada tienda y correo. */
+  @OnEvent(FISCAL_SCOPE_SCHEDULE_EVENT)
+  async handleScheduleNotice(notice: FiscalScopeScheduleNotice) {
+    try {
+      const { title, body } = scheduleText(notice);
+      const [stores, recipients] = await Promise.all([
+        this.prisma.stores.findMany({
+          where: { organization_id: notice.organization_id, is_active: true },
+          select: { id: true },
+        }),
+        this.findOrgAdminRecipients(notice.organization_id),
+      ]);
+      await Promise.all(
+        stores.map((store) =>
+          this.notifications.createAndBroadcast(
+            store.id,
+            'fiscal_scope_changed',
+            title,
+            body,
+            { ...notice },
+          ),
+        ),
+      );
+      if (!(await this.emailAllowed(stores.map((s) => s.id)))) return;
+      await Promise.all(
+        recipients.map((recipient) =>
+          this.email.sendEmail(
+            recipient.email,
+            title,
+            `<div style="font-family: Arial, sans-serif; color: #1f2937; line-height: 1.5;"><h2>${this.escapeHtml(title)}</h2><p>Hola ${this.escapeHtml(recipient.first_name || recipient.username)},</p><p>${this.escapeHtml(body)}</p></div>`,
+            `${title}\n${body}`,
+          ),
+        ),
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to notify scheduled fiscal scope change for organization ${notice.organization_id}: ${(error as Error).message}`,
+      );
+    }
+  }
+
   @OnEvent('organization.fiscal_scope_changed')
   async handleFiscalScopeChanged(event: FiscalScopeChangedEvent) {
     try {
@@ -69,8 +165,11 @@ export class FiscalScopeEventsListener {
       const appliedAt = event.applied_at
         ? new Date(event.applied_at).toISOString()
         : new Date().toISOString();
-      const title = 'Alcance fiscal actualizado';
-      const body = `${orgName} cambió su alcance fiscal de ${event.previous_fiscal_scope} a ${event.new_fiscal_scope}.`;
+      const title = 'Cambió la forma de facturar';
+      const body =
+        event.new_fiscal_scope === 'ORGANIZATION'
+          ? `${orgName} ahora factura como una sola empresa. Cada tienda sigue con su misma numeración.`
+          : `${orgName} ahora factura con un NIT por tienda.`;
       const data = {
         organization_id: event.organization_id,
         organization_name: orgName,
@@ -114,7 +213,6 @@ export class FiscalScopeEventsListener {
                   changedBy.email
                 : null,
               forced: Boolean(event.forced),
-              auditLogId: event.audit_log_id ?? null,
             }),
             this.buildEmailText({
               organizationName: orgName,
@@ -126,7 +224,6 @@ export class FiscalScopeEventsListener {
                   changedBy.email
                 : null,
               forced: Boolean(event.forced),
-              auditLogId: event.audit_log_id ?? null,
             }),
           ),
         ),
@@ -186,30 +283,25 @@ export class FiscalScopeEventsListener {
   private buildEmailHtml(input: {
     organizationName: string;
     recipientName: string;
-    previousScope: string;
-    newScope: string;
+    previousScope: keyof typeof SCOPE_LABEL;
+    newScope: keyof typeof SCOPE_LABEL;
     appliedAt: string;
     changedBy: string | null;
     forced: boolean;
-    auditLogId: number | null;
   }) {
     const changedBy = input.changedBy
       ? `<p><strong>Usuario:</strong> ${this.escapeHtml(input.changedBy)}</p>`
       : '';
-    const audit = input.auditLogId
-      ? `<p><strong>Audit log:</strong> #${input.auditLogId}</p>`
-      : '';
 
     return `
       <div style="font-family: Arial, sans-serif; color: #1f2937; line-height: 1.5;">
-        <h2>Alcance fiscal actualizado</h2>
+        <h2>Cambió la forma de facturar</h2>
         <p>Hola ${this.escapeHtml(input.recipientName)},</p>
-        <p>La organización <strong>${this.escapeHtml(input.organizationName)}</strong> cambió su alcance fiscal.</p>
-        <p><strong>Anterior:</strong> ${input.previousScope}</p>
-        <p><strong>Nuevo:</strong> ${input.newScope}</p>
+        <p>La organización <strong>${this.escapeHtml(input.organizationName)}</strong> cambió la forma de facturar.</p>
+        <p><strong>Antes:</strong> ${SCOPE_LABEL[input.previousScope]}</p>
+        <p><strong>Ahora:</strong> ${SCOPE_LABEL[input.newScope]}</p>
         <p><strong>Aplicado:</strong> ${input.appliedAt}</p>
         ${changedBy}
-        ${audit}
         <p><strong>Cambio forzado:</strong> ${input.forced ? 'Sí' : 'No'}</p>
       </div>
     `;
@@ -217,21 +309,19 @@ export class FiscalScopeEventsListener {
 
   private buildEmailText(input: {
     organizationName: string;
-    previousScope: string;
-    newScope: string;
+    previousScope: keyof typeof SCOPE_LABEL;
+    newScope: keyof typeof SCOPE_LABEL;
     appliedAt: string;
     changedBy: string | null;
     forced: boolean;
-    auditLogId: number | null;
   }) {
     return [
-      'Alcance fiscal actualizado',
+      'Cambió la forma de facturar',
       `Organización: ${input.organizationName}`,
-      `Anterior: ${input.previousScope}`,
-      `Nuevo: ${input.newScope}`,
+      `Antes: ${SCOPE_LABEL[input.previousScope]}`,
+      `Ahora: ${SCOPE_LABEL[input.newScope]}`,
       `Aplicado: ${input.appliedAt}`,
       input.changedBy ? `Usuario: ${input.changedBy}` : null,
-      input.auditLogId ? `Audit log: #${input.auditLogId}` : null,
       `Cambio forzado: ${input.forced ? 'Sí' : 'No'}`,
     ]
       .filter(Boolean)

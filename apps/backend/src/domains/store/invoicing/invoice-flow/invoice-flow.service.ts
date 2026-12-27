@@ -68,6 +68,7 @@ import type {
 } from '../profiles/invoice-profile-config.contract';
 import { InvoiceProviderResolver } from '../providers/invoice-provider-resolver.service';
 import { InvoiceNumberGenerator } from '../utils/invoice-number-generator';
+import { currentFiscalEntityId } from '../utils/current-fiscal-entity.util';
 import {
   assertDraftLinesStillSold,
   billsOrderLines,
@@ -1837,13 +1838,18 @@ export class InvoiceFlowService {
     invoice: any,
   ): Promise<number | null> {
     if (!invoice.accounting_entity_id) return null;
+    // QUI-1451: la configuración que de verdad transmite hoy.
+    const accounting_entity_id = await currentFiscalEntityId(
+      this.prisma.withoutScope(),
+      invoice,
+    );
     const allowed_statuses = ['testing', 'test_set_passed', 'enabled'] as const;
     const config = await this.prisma
       .withoutScope()
       .dian_configurations.findFirst({
         where: {
           organization_id: invoice.organization_id,
-          accounting_entity_id: invoice.accounting_entity_id,
+          accounting_entity_id,
           configuration_type: this.configurationType(invoice.invoice_type),
           operation_mode: 'own_software',
           enablement_status: { in: [...allowed_statuses] },

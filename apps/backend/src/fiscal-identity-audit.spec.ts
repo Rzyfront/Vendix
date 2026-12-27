@@ -66,6 +66,10 @@ const EXPLICIT_EXCEPTIONS: Record<string, string[]> = {
   'src/common/services/fiscal-scope-migration.service.ts': [
     // Decide si una tienda puede migrar fiscalmente según tenga NIT o no.
   ],
+  'src/common/services/fiscal-scope-transfer.ts': [
+    // Compara el NIT de cada tienda para decidir cuáles pasan juntas y avisar
+    // de las que tienen otro; la identidad que se copia sale de `fiscal_data`.
+  ],
   'src/common/services/fiscal-scope.service.ts': [
     // Resuelve la entidad contable por alcance — usa la columna como dato
     // de contexto, no para construir identidad fiscal del emisor.

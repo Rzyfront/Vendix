@@ -31,6 +31,10 @@ import { assertFiscalDateOpenForInvoicing } from '../accounting/fiscal-periods/f
 import { VendixHttpException, ErrorCodes, FinancialSplitErrors } from 'src/common/errors';
 import type { EmitReadinessFinding } from './invoice-flow/emit-readiness.contract';
 import { exceptionToFinding } from './utils/exception-to-finding.util';
+import {
+  isNoteSourceEntityOfStore,
+  isOrganizationFiscalMode,
+} from './utils/current-fiscal-entity.util';
 import { startRead } from '@common/utils/start-read.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { FiscalGateService } from '@common/services/fiscal-gate.service';
@@ -1822,6 +1826,42 @@ export class InvoicingService {
     };
   }
 
+  /**
+   * QUI-1451: la nota de ajuste queda en la entidad de su documento soporte,
+   * también si esta tienda lo emitió antes de pasar al modo de la organización.
+   */
+  private async resolveNoteEntityId(
+    dto: CreateInvoiceDto,
+    context: { organization_id?: number; store_id?: number },
+    current_entity_id: number,
+  ): Promise<number> {
+    if (
+      dto.invoice_type !== 'support_adjustment_note' ||
+      !dto.related_invoice_id ||
+      !(await isOrganizationFiscalMode(
+        this.prisma.withoutScope(),
+        context.organization_id!,
+      ))
+    ) {
+      return current_entity_id;
+    }
+    const original = await this.prisma.invoices.findFirst({
+      where: { id: dto.related_invoice_id },
+      select: { accounting_entity_id: true },
+    });
+    const source_entity_id = original?.accounting_entity_id;
+    if (!source_entity_id || source_entity_id === current_entity_id) {
+      return current_entity_id;
+    }
+    const belongs = await isNoteSourceEntityOfStore(this.prisma.withoutScope(), {
+      organization_id: context.organization_id!,
+      store_id: context.store_id!,
+      source_entity_id,
+      current_entity_id,
+    });
+    return belongs ? source_entity_id : current_entity_id;
+  }
+
   private async loadSupportAdjustmentOriginal(
     dto: CreateInvoiceDto,
     accounting_entity_id: number,
@@ -2252,8 +2292,11 @@ export class InvoicingService {
     this.assertNoteUsesSpecificRoute(dto.invoice_type);
     const context = this.getContext();
     await this.assertInvoicingAreaActive(context, dto.invoice_type);
-    const accounting_entity_id =
-      await this.resolveAccountingEntityIdForContext(context);
+    const accounting_entity_id = await this.resolveNoteEntityId(
+      dto,
+      context,
+      await this.resolveAccountingEntityIdForContext(context),
+    );
     const issue_date = new Date(dto.issue_date);
     await this.assertFiscalPeriodOpen(
       accounting_entity_id,

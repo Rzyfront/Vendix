@@ -68,6 +68,9 @@ src/common/ai-ingest/images/image-prep.spec.ts
 src/common/ai-ingest/sheets/sheet-parser.service.spec.ts
 src/common/ai-scan-jobs/ai-sync-scan-endpoints.retired.spec.ts
 src/common/services/fiscal-invoice-threshold.service.spec.ts
+src/common/services/fiscal-scope-migration.service.spec.ts
+src/common/services/fiscal-scope-schedule.service.spec.ts
+src/common/services/fiscal-scope-transfer.spec.ts
 src/common/services/fiscal-status.checklist-sources.spec.ts
 src/common/services/s3.service.multipart.spec.ts
 src/common/utils/start-read.util.spec.ts
@@ -92,6 +95,7 @@ src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
+src/domains/organization/settings/fiscal-scope-events.listener.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts
 src/domains/platform-crm/platform-crm-links.service.spec.ts
@@ -245,6 +249,7 @@ src/domains/store/invoicing/providers/dian-direct/dian-signing-instant.spec.ts
 src/domains/store/invoicing/resolutions/resolution-scanner.service.spec.ts
 src/domains/store/invoicing/services/fiscal-transmission-ledger.service.spec.ts
 src/domains/store/invoicing/utils/cross-tenant-numbering-guard.util.spec.ts
+src/domains/store/invoicing/utils/current-fiscal-entity.util.spec.ts
 src/domains/store/invoicing/utils/invoice-number-generator.spec.ts
 src/domains/store/invoicing/utils/note-prefix-cross-account.spec.ts
 src/domains/store/invoicing/utils/resolution-selection.util.spec.ts

@@ -1,9 +1,19 @@
 import {
   FiscalScopeMigrationService,
   startOfCurrentMonthBogota,
+  startOfNextMonthBogota,
 } from './fiscal-scope-migration.service';
 
 describe('FiscalScopeMigrationService', () => {
+  /** Tablas que lee el traslado (QUI-1451), sin nada habilitado. */
+  const nothingToTransfer = () => ({
+    stores: { findMany: jest.fn().mockResolvedValue([]) },
+    accounting_entities: { findMany: jest.fn().mockResolvedValue([]) },
+    invoice_resolutions: { findMany: jest.fn().mockResolvedValue([]) },
+    dian_configurations: { findMany: jest.fn().mockResolvedValue([]) },
+    chart_of_accounts: { findFirst: jest.fn().mockResolvedValue(null) },
+  });
+
   const createService = (client: any) =>
     new FiscalScopeMigrationService(
       { withoutScope: () => client } as any,
@@ -21,7 +31,7 @@ describe('FiscalScopeMigrationService', () => {
           account_type: 'SINGLE_STORE',
         }),
       },
-      dian_configurations: { count: jest.fn().mockResolvedValue(0) },
+      ...nothingToTransfer(),
       invoices: { count: jest.fn().mockResolvedValue(0) },
       fiscal_periods: { count: jest.fn().mockResolvedValue(0) },
       accounting_entry_failures: { count: jest.fn().mockResolvedValue(0) },
@@ -102,7 +112,7 @@ describe('FiscalScopeMigrationService', () => {
           account_type: 'MULTI_STORE_ORG',
         }),
       },
-      dian_configurations: { count: jest.fn().mockResolvedValue(0) },
+      ...nothingToTransfer(),
       invoices: { count: jest.fn().mockResolvedValue(0) },
       fiscal_periods: { count: jest.fn().mockResolvedValue(0) },
       accounting_entry_failures: { count: jest.fn().mockResolvedValue(0) },
@@ -112,7 +122,7 @@ describe('FiscalScopeMigrationService', () => {
       ...overrides,
     });
 
-    it('al inicio del periodo y sin pendientes, de tienda a organización se puede, con aviso de asignar resoluciones', async () => {
+    it('al inicio del periodo y sin pendientes, de tienda a organización se puede, con aviso de la numeración por tienda', async () => {
       const client = upClient();
       const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
 
@@ -121,7 +131,7 @@ describe('FiscalScopeMigrationService', () => {
       expect(preview.warnings).toEqual(
         expect.arrayContaining([
           expect.stringContaining(
-            'cada tienda factura solo con la resolución que la organización le asigne',
+            'Cada tienda factura solo con su propia numeración',
           ),
         ]),
       );
@@ -155,6 +165,26 @@ describe('FiscalScopeMigrationService', () => {
         status: { in: ['open', 'closing'] },
         end_date: { lt: startOfCurrentMonthBogota(new Date()) },
       });
+    });
+
+    it('si solo lo impide la fecha, ofrece dejarlo listo para el primer día del mes siguiente', async () => {
+      const client = upClient({
+        invoices: { count: jest.fn().mockResolvedValue(3) },
+        fiscal_periods: { count: jest.fn().mockResolvedValue(1) },
+      });
+      const preview = await createService(client).proposeChange(1, 'ORGANIZATION', 10);
+      expect(preview.can_apply).toBe(false);
+      expect(preview.schedulable_for).toBe(startOfNextMonthBogota(new Date()));
+    });
+
+    it('no ofrece programar si el cambio se puede hacer hoy', async () => {
+      const preview = await createService(upClient()).proposeChange(1, 'ORGANIZATION', 10);
+      expect(preview.schedulable_for).toBeNull();
+    });
+
+    it('el mes siguiente cruza bien el año', () => {
+      expect(startOfNextMonthBogota(new Date('2026-12-15T12:00:00Z'))).toBe('2027-01-01');
+      expect(startOfNextMonthBogota(new Date('2027-01-01T03:00:00Z'))).toBe('2027-01-01');
     });
 
     const downClient = (resolutions: any[]) => ({
@@ -246,6 +276,9 @@ describe('FiscalScopeMigrationService', () => {
               : [{ count: 0 }],
           ),
           organizations: { update: jest.fn() },
+          fiscal_scope_scheduled_changes: {
+            updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+          },
           fiscal_scope_audit_log: {
             create: jest
               .fn()

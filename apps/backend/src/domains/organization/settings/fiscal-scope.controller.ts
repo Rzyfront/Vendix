@@ -19,7 +19,8 @@ import { FiscalScopeMigrationService } from '@common/services/fiscal-scope-migra
 import { OrganizationFiscalScope } from '@common/services/fiscal-scope.service';
 import type { OrganizationOperatingScope } from '@common/services/operating-scope.service';
 
-import { ChangeFiscalScopeDto } from './dto';
+import { FiscalScopeScheduleService } from '@common/services/fiscal-scope-schedule.service';
+import { ChangeFiscalScopeDto, ScheduleFiscalScopeDto } from './dto';
 
 @ApiTags('Organization Settings — Fiscal Scope')
 @Controller('organization/settings/fiscal-scope')
@@ -27,6 +28,7 @@ import { ChangeFiscalScopeDto } from './dto';
 export class FiscalScopeController {
   constructor(
     private readonly migrationService: FiscalScopeMigrationService,
+    private readonly scheduleService: FiscalScopeScheduleService,
     private readonly globalPrisma: GlobalPrismaService,
   ) {}
 
@@ -75,6 +77,7 @@ export class FiscalScopeController {
       operating_scope,
       account_type: organization.account_type,
       audit_log_recent,
+      scheduled_change: await this.scheduleService.getLatest(orgId),
       editable: true,
       invalid_combination:
         operating_scope === 'STORE' && current === 'ORGANIZATION',
@@ -96,7 +99,32 @@ export class FiscalScopeController {
       body.target_scope,
       userId,
       body.reason,
+      { principal_store_id: body.principal_store_id, nit: body.nit },
     );
+  }
+
+  @Post('schedule')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('organization:settings:fiscal_scope:write')
+  @ApiOperation({
+    summary:
+      'Schedule the change to a single organization NIT for the first day of next month.',
+  })
+  async schedule(@Body() body: ScheduleFiscalScopeDto) {
+    return this.scheduleService.schedule(
+      this.requireOrgId(),
+      this.requireUserId(),
+      { principal_store_id: body.principal_store_id, nit: body.nit },
+      body.reason,
+    );
+  }
+
+  @Post('schedule/cancel')
+  @HttpCode(HttpStatus.OK)
+  @Permissions('organization:settings:fiscal_scope:write')
+  @ApiOperation({ summary: 'Cancel the pending scheduled change.' })
+  async cancelSchedule() {
+    return this.scheduleService.cancel(this.requireOrgId(), this.requireUserId());
   }
 
   @Post('apply')
@@ -115,6 +143,7 @@ export class FiscalScopeController {
       userId,
       body.reason,
       body.force === true,
+      { principal_store_id: body.principal_store_id, nit: body.nit },
     );
   }
 
