@@ -25,6 +25,14 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { BusinessHoursService } from './business-hours/business-hours.service';
 import { providerDisplayName } from './providers/provider-name.util';
 import { stationsServingProductWhere } from './station-coverage.util';
+import {
+  STATION_TERMS_SELECT,
+  type StationTermsProduct,
+  buildStationTerms,
+  termsBelongTo,
+  termsDurationMinutes,
+  withStationTerms,
+} from '../service-stations/booking-offer/booking-offer.util';
 
 const ACTIVE_STATES = ['held', 'payment_pending', 'confirmed', 'in_service'];
 const DEFAULT_OPEN_END_BLOCK_MINUTES = 360;
@@ -76,10 +84,10 @@ export class ServiceAllocationCoordinator {
     const stationOnly = input.productId === null;
     if (stationOnly && (!input.stationId || input.productVariantId)) throw new VendixHttpException(ErrorCodes.STATION_009);
     const product = stationOnly
-      ? { id: null, product_type: 'service', requires_station: true, booking_mode: null, buffer_minutes: 0, service_duration_minutes: null }
+      ? { id: null, product_type: 'service', requires_station: true, booking_mode: null, buffer_minutes: 0, service_duration_minutes: null, rental_pricing_mode: null }
       : await tx.products.findFirst({
           where: { id: input.productId!, store_id: input.storeId },
-          select: { id: true, product_type: true, requires_station: true, booking_mode: true, buffer_minutes: true, service_duration_minutes: true },
+          select: { id: true, product_type: true, requires_station: true, booking_mode: true, buffer_minutes: true, service_duration_minutes: true, rental_pricing_mode: true },
         });
     if (!product?.requires_station) return null;
     if (product.product_type !== 'service') throw new VendixHttpException(ErrorCodes.STATION_001);
@@ -127,16 +135,22 @@ export class ServiceAllocationCoordinator {
       ?? await this.pickStation(tx, { storeId: input.storeId, productId: input.productId!, providerId: input.providerId, startAt, endAt });
     if (!stationId) throw await this.missingStationError(tx, { storeId: input.storeId, productId: input.productId!, providerId: input.providerId });
 
-    const station = await tx.service_stations.findFirst({
+    const liveStation = await tx.service_stations.findFirst({
       where: { id: stationId, store_id: input.storeId, status: 'active', capacity: 1 },
-      select: { id: true, booking_duration_mode: true, open_end_block_minutes: true, rental_block_minutes: true, service_optional: true, provider_optional: true },
+      select: { id: true, booking_duration_mode: true, open_end_block_minutes: true, rental_block_minutes: true, service_optional: true, provider_optional: true, is_bookable: true, booking_product_id: true },
     });
-    const stationService = station && !stationOnly && await tx.service_station_services.findFirst({
+    const stationService = liveStation && !stationOnly && await tx.service_station_services.findFirst({
       where: { store_id: input.storeId, station_id: stationId, product_id: input.productId! },
       select: { id: true },
     });
-    if (!station) throw new VendixHttpException(ErrorCodes.STATION_004);
-    if (stationOnly ? !station.service_optional : !stationService) {
+    if (!liveStation) throw new VendixHttpException(ErrorCodes.STATION_004);
+    // QUI-1413: a booking that is being moved keeps the conditions it was made with, when it has them frozen: the
+    // ones of the station's own service, and the ones made before the station offered it.
+    const accepted = await this.acceptedTerms(tx, input);
+    const station = withStationTerms(liveStation, accepted?.terms);
+    // The station may have stopped selling its service: the booking it already has can still be moved in it.
+    const offersService = Boolean(stationService) || accepted?.stationId === stationId;
+    if (stationOnly ? !station.service_optional : !offersService) {
       throw new VendixHttpException(ErrorCodes.STATION_001, stationOnly ? 'Esta estación requiere un servicio para reservarla.' : undefined);
     }
 
@@ -147,8 +161,9 @@ export class ServiceAllocationCoordinator {
       if (station.booking_duration_mode === 'free' || stationOnly) {
         const block = station.rental_block_minutes;
         if (requestedMinutes <= 0 || (block && requestedMinutes % block !== 0)) throw new VendixHttpException(ErrorCodes.STATION_009);
-      } else if (!duration || requestedMinutes !== duration) {
-        throw new VendixHttpException(ErrorCodes.STATION_009);
+      } else {
+        const expected = termsDurationMinutes(accepted?.terms) ?? duration;
+        if (!expected || requestedMinutes !== expected) throw new VendixHttpException(ErrorCodes.STATION_009);
       }
     }
 
@@ -329,6 +344,21 @@ export class ServiceAllocationCoordinator {
 
     if (options.checkOnly) return null;
 
+    // Every booking of a station that takes bookings keeps today's conditions. For a service that is not the
+    // station's own, only the station rules are frozen: its price and its tax stay in the catalog.
+    const isOwnService = product.id !== null && station.booking_product_id === product.id;
+    const stationTerms = accepted?.terms
+      ?? (isOwnService || station.is_bookable
+        ? await this.currentTerms(tx, input.storeId, stationId, isOwnService
+          ? product
+          : {
+              id: product.id,
+              manual: true,
+              rental_pricing_mode: product.rental_pricing_mode,
+              service_duration_minutes: isOpenEnded ? duration : requestedMinutes,
+            })
+        : null);
+
     let allocation: { id: number };
     try {
       allocation = await tx.service_allocations.create({
@@ -343,6 +373,7 @@ export class ServiceAllocationCoordinator {
           end_at: endAt,
           expires_at: input.expiresAt ?? null,
           state: input.state ?? (input.expiresAt ? 'held' : 'confirmed'),
+          ...(stationTerms ? { station_terms: stationTerms } : {}),
         },
         select: { id: true },
       });
@@ -365,6 +396,40 @@ export class ServiceAllocationCoordinator {
     }
     if (linked.count !== 1) throw new VendixHttpException(ErrorCodes.STATION_001);
     return { id: allocation.id, station_id: stationId, provider_id: input.providerId ?? null, start_at: startAt, end_at: endAt, end_time: endTimeOut, end_date: endDateOut, is_open_ended: isOpenEnded };
+  }
+
+  /** Terms the booking already accepted for this service and the station that gave them; null for a new booking. */
+  private async acceptedTerms(
+    tx: Prisma.TransactionClient,
+    input: BookingAllocationInput,
+  ): Promise<{ stationId: number; terms: Prisma.InputJsonObject } | null> {
+    if (!input.bookingId) return null;
+    const previous = await tx.service_allocations.findFirst({
+      where: { store_id: input.storeId, booking_id: input.bookingId },
+      orderBy: { id: 'desc' },
+      select: { station_id: true, station_terms: true },
+    });
+    return previous && termsBelongTo(previous.station_terms, input.productId)
+      ? { stationId: previous.station_id, terms: previous.station_terms as Prisma.InputJsonObject }
+      : null;
+  }
+
+  /** The conditions the station has right now, for a booking made now. */
+  private async currentTerms(
+    tx: Prisma.TransactionClient,
+    storeId: number,
+    stationId: number,
+    product: StationTermsProduct,
+  ): Promise<Prisma.InputJsonObject | null> {
+    const [station, windows] = await Promise.all([
+      tx.service_stations.findFirst({ where: { id: stationId, store_id: storeId }, select: STATION_TERMS_SELECT }),
+      tx.service_station_rate_windows.findMany({
+        where: { store_id: storeId, station_id: stationId, is_active: true },
+        orderBy: [{ weekday: 'asc' }, { block_order: 'asc' }],
+        select: { weekday: true, start_time: true, end_time: true, block_price: true },
+      }),
+    ]);
+    return station ? buildStationTerms(station, product, windows) : null;
   }
 
   /**

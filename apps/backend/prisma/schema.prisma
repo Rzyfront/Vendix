@@ -2916,6 +2916,7 @@ model products {
   /// `store_id_sku` / `store_id_slug` / `store_id_barcode` / `store_id_scale_code` como where-unique;
   /// usa findFirst con `state: { not: 'archived' }`.
   service_station_services_product_fkey service_station_services[] @relation("service_station_services_product_fkey")
+  service_stations_booking_product_fkey service_stations[] @relation("service_stations_booking_product_fkey")
   service_sessions_product_fkey service_sessions[] @relation("service_sessions_product_fkey")
   booking_series_product_fkey booking_series[] @relation("booking_series_product_fkey")
   service_plan_departures_product_fkey service_plan_departures[] @relation("service_plan_departures_product_fkey")
@@ -17934,11 +17935,17 @@ model service_stations {
   provider_optional Boolean @default(false)
   intake_template_id Int?
   intake_template data_collection_templates? @relation("station_intake_template", fields: [intake_template_id], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  /// QUI-1413: true = la estación se reserva con su servicio automático (`booking_product_id`). false = estaciones anteriores y las que no se reservan.
+  is_bookable Boolean @default(false)
+  /// QUI-1413: servicio automático que vende la reserva. Lo mantiene la estación y está bloqueado en Productos. Las estaciones iguales comparten el mismo.
+  booking_product_id Int?
   public_id  String   @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @default(now()) @updatedAt @db.Timestamptz(6)
 
   store stores @relation("service_stations_store_fkey", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "service_stations_store_fkey")
+
+  booking_product products? @relation("service_stations_booking_product_fkey", fields: [store_id, booking_product_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_stations_booking_product_fkey")
 
   service_station_services_station_fkey service_station_services[] @relation("service_station_services_station_fkey")
   service_station_providers_station_fkey service_station_providers[] @relation("service_station_providers_station_fkey")
@@ -17954,6 +17961,7 @@ model service_stations {
   @@unique([store_id, name], map: "service_stations_store_name_key")
   @@unique([store_id, id])
   @@index([store_id, status], map: "service_stations_store_status_idx")
+  @@index([store_id, booking_product_id], map: "service_stations_store_booking_product_idx")
   @@index([intake_template_id])
   @@index([rental_tax_category_id])
   @@index([reservation_fee_tax_category_id])
@@ -18044,6 +18052,8 @@ model service_allocations {
   state       String   @default("held") @db.VarChar(24)
   /// QUI-1168: the provider attends simultaneous services; excluded from the SQL provider no-overlap constraint.
   provider_concurrent Boolean @default(false)
+  /// QUI-1413: condiciones de la estación al reservar su servicio automático (anticipo, cancelación, tarifa). La reserva las conserva aunque la estación cambie. NULL = se leen de la estación.
+  station_terms Json?
   /// SQL-only CHECK: exactly one allocation owner (booking XOR session).
   created_at  DateTime @default(now()) @db.Timestamptz(6)
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)

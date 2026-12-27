@@ -1,3 +1,4 @@
+import { assertNotStationProduct } from '../service-stations/booking-offer/station-product-lock.util';
 import { createHash } from 'crypto';
 import * as AdmZip from 'adm-zip';
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-unsafe-assignment -- sharp 0.35 types are ESM-only (export default) but CJS runtime exports the function
@@ -580,6 +581,7 @@ export class ProductsBulkImageService {
       select: {
         id: true,
         slug: true,
+        requires_station: true,
         product_images: {
           select: { id: true, is_main: true, image_url: true },
         },
@@ -592,6 +594,17 @@ export class ProductsBulkImageService {
         status: 'error',
         message: `No se encontró un producto con SKU "${sku}" en esta tienda`,
         images_uploaded: 0,
+      };
+    }
+    try {
+      await assertNotStationProduct(this.prisma, product);
+    } catch (error) {
+      return {
+        sku,
+        status: 'error',
+        message: error instanceof Error ? error.message : String(error),
+        images_uploaded: 0,
+        product_id: product.id,
       };
     }
 
