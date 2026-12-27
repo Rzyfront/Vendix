@@ -56,18 +56,30 @@ pub fn choose(
     if way == Way::Direct {
         return Route::Direct;
     }
-    // Sin respuesta del controlador no hay con qué decidir: como siempre.
-    let Some(a) = accepted else { return Route::Fitted };
-    let sheet = a.paper_height_mm;
-    let same = (sheet - height.page_mm).abs() <= ROUNDING_MM;
-    if way == Way::Auto && escpos && !(same && sheet - height.content_mm <= SPARE_MM) {
+    let may_go_direct = way == Way::Auto && escpos;
+    let Some(a) = accepted else {
+        // Sin respuesta puede usar su papel sin avisar: solo se confía en él si no hay otra vía.
+        return if may_go_direct { Route::Direct } else { Route::Fitted };
+    };
+    // Algunos redondean la medida hacia arriba: alcanza y casi no sobra.
+    let extra = a.paper_height_mm - height.page_mm;
+    let fits = matches_paper(a, paper_mm) && (-ROUNDING_MM..=SPARE_MM).contains(&extra);
+    if may_go_direct && !(fits && a.paper_height_mm - height.content_mm <= SPARE_MM) {
         return Route::Direct;
     }
     // Una láser con carta o A4 sigue igual que antes.
-    match usual.filter(|u| !same && matches_paper(*u, paper_mm)) {
-        Some(u) => Route::DriverSheet(u.paper_height_mm),
+    match own_roll_mm(usual, paper_mm).filter(|_| !fits) {
+        Some(sheet) => Route::DriverSheet(sheet),
         None => Route::Fitted,
     }
+}
+
+/// Alto del papel que tiene puesto el controlador, si es de ese rollo. Con una página de
+/// ese alto WebView2 no centra la hoja.
+pub fn own_roll_mm(usual: Option<DriverPage>, paper_mm: u32) -> Option<f64> {
+    usual
+        .filter(|u| matches_paper(*u, paper_mm))
+        .map(|u| u.paper_height_mm)
 }
 
 /// Familias de impresoras de tickets que entienden ESC/POS con imágenes. Solo las
@@ -170,6 +182,42 @@ mod tests {
                 Route::Fitted
             );
         }
+    }
+
+    #[test]
+    fn a_driver_that_rounds_the_size_up_does_not_get_its_long_sheet() {
+        let usual = page(80.0, 297.0);
+        for (asked, took) in [(150.0, 152.0), (400.0, 402.0)] {
+            for (way, escpos) in [(Way::Auto, true), (Way::Auto, false), (Way::Driver, true)] {
+                let route = super::choose(way, escpos, tall(asked), 80, usual, page(80.0, took));
+                assert_eq!(route, Route::Fitted, "{asked} {way:?} {escpos}");
+            }
+        }
+        // Si sobra más o no alcanza, ya no es redondeo.
+        for took in [156.0, 148.0] {
+            let route = |escpos| super::choose(Way::Auto, escpos, tall(150.0), 80, usual, page(80.0, took));
+            assert_eq!(route(false), Route::DriverSheet(297.0));
+            assert_eq!(route(true), Route::Direct);
+        }
+        // Una carta de alto parecido no es el rollo pedido.
+        let letter = page(215.9, 279.4);
+        assert_eq!(
+            super::choose(Way::Auto, true, tall(276.0), 80, usual, letter),
+            Route::Direct
+        );
+    }
+
+    #[test]
+    fn a_silent_driver_is_skipped_when_the_printer_speaks_escpos() {
+        assert_eq!(choose(Way::Auto, true, tall(150.0), 80, None), Route::Direct);
+        assert_eq!(choose(Way::Driver, true, tall(150.0), 80, None), Route::Fitted);
+    }
+
+    #[test]
+    fn only_a_roll_lends_its_height() {
+        assert_eq!(own_roll_mm(page(80.0, 297.0), 80), Some(297.0));
+        assert_eq!(own_roll_mm(page(215.9, 279.4), 80), None);
+        assert_eq!(own_roll_mm(None, 80), None);
     }
 
     #[test]

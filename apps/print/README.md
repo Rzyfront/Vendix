@@ -28,12 +28,13 @@ usaría (`spooler::accepted`) y decide una sola vez (`crates/core/src/route.rs`)
 
 | El controlador | La impresora | Sale |
 | --- | --- | --- |
-| Acepta la medida | Cualquiera | Por su controlador |
-| Usa su papel, o dejaría más de 5 mm al final | Térmica conocida (ESC/POS) cuyo controlador deja pasar los datos | Directo, sin controlador |
+| Acepta la medida, o la redondea hasta 5 mm más | Cualquiera | Por su controlador |
+| Usa su papel, no contesta, o dejaría más de 5 mm al final | Térmica conocida (ESC/POS) cuyo controlador deja pasar los datos | Directo, sin controlador |
 | Usa su papel, de rollo | Otra | Por su controlador, con una página del alto de ese papel: empieza arriba |
-| Usa su papel, carta o A4 | Otra | Por su controlador, como siempre |
+| Usa su papel, carta o A4, o no contesta | Otra | Por su controlador, como siempre |
 
-«Con su controlador» y «Directo, sin controlador» se respetan siempre. El reporte dice la vía y el papel aceptado.
+«Con su controlador» y «Directo, sin controlador» se respetan siempre. El reporte dice la vía y el papel aceptado,
+también si la hoja falla. Directo no pasa por los ajustes del controlador: si ese abre el cajón de dinero, ahí deja de abrirlo.
 Los controladores versión 4 y XPS se tragan los datos directos y Windows dice «impreso» (`spooler::passes_raw`).
 Agregar una familia de impresoras: `ESCPOS` en `route.rs`, solo si entiende `GS v 0`.
 

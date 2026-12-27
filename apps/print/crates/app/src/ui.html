@@ -158,7 +158,7 @@
         p.red ? null : lista('Cómo imprime', PASO, p.direct ? 'direct' : p.driver ? 'driver' : 'auto', (v) => ajustar({ direct: v === 'direct', driver: v === 'driver' })),
         lista('Rollo de la prueba', ROLLOS, p.roll, (roll) => ajustar({ roll })),
         lista('Letras (solo Rápida)', LETRAS, p.charset, (charset) => ajustar({ charset }))),
-      p.red ? null : el('p', { className: 'muted', textContent: '«Automático» manda directo a las impresoras de tickets conocidas cuando su controlador saca papel de más. Usa «Directo» solo con impresoras de tickets.' }),
+      p.red ? null : el('p', { className: 'muted', textContent: '«Automático» manda directo a las impresoras de tickets conocidas cuando su controlador saca papel de más. Directo no abre el cajón de dinero: si lo abre tu controlador, elige «Con su controlador». Usa «Directo» solo con impresoras de tickets.' }),
       pruebas);
     detalles.ontoggle = () => (detalles.open ? abiertas.add(p.id) : abiertas.delete(p.id));
     return el('div', { className: 'item' },

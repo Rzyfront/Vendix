@@ -54,7 +54,6 @@ struct Handed {
     jobs: Vec<u32>,
     /// Los que se enviaron: directo va todo en uno; por el controlador, uno por copia.
     sent: usize,
-    note: Option<String>,
 }
 
 pub fn spawn(data: PathBuf, reply: impl Fn(Reply) + Clone + Send + 'static) -> Sender<Order> {
@@ -119,36 +118,38 @@ impl Worker {
     /// se mira en otro hilo, para que otra impresora no espere.
     fn sheet(&mut self, o: &SheetOrder, reply: &(impl Fn(Reply) + Clone + Send + 'static)) {
         let claim = o.sheet.claim_id.clone();
-        match self.put(o) {
+        let mut note = None;
+        let result = self.put(o, &mut note);
+        if let Some(mut note) = note {
+            if let Err(fault) = &result {
+                note = format!("{note}. Falló: {}", fault.text);
+            }
+            reply(Reply::Route(o.target.id(), note));
+        }
+        match result {
             Err(fault) => {
                 if self.suspect {
                     self.engine = None;
                 }
                 reply(Reply::Done(claim, fault.into()));
             }
-            Ok(handed) => {
-                let Handed { jobs, sent, note } = handed;
-                if let Some(note) = note {
-                    reply(Reply::Route(o.target.id(), note));
+            Ok(Handed { jobs, sent }) => match &o.target {
+                Target::Windows(name) if !jobs.is_empty() => {
+                    reply(Reply::Sent(claim.clone()));
+                    let (name, reply) = (name.clone(), reply.clone());
+                    std::thread::spawn(move || {
+                        let outcome =
+                            spooler::settle(&name, &jobs, sent).map_or_else(Outcome::from, |()| Outcome::Impreso);
+                        reply(Reply::Done(claim, outcome));
+                    });
                 }
-                match &o.target {
-                    Target::Windows(name) if !jobs.is_empty() => {
-                        reply(Reply::Sent(claim.clone()));
-                        let (name, reply) = (name.clone(), reply.clone());
-                        std::thread::spawn(move || {
-                            let outcome =
-                                spooler::settle(&name, &jobs, sent).map_or_else(Outcome::from, |()| Outcome::Impreso);
-                            reply(Reply::Done(claim, outcome));
-                        });
-                    }
-                    _ => reply(Reply::Done(claim, Outcome::Impreso)),
-                }
-            }
+                _ => reply(Reply::Done(claim, Outcome::Impreso)),
+            },
         }
     }
 
-    /// Entrega todas las copias.
-    fn put(&mut self, o: &SheetOrder) -> Result<Handed, Fault> {
+    /// Entrega todas las copias. `note` queda con la vía aunque falle: es cuando más sirve.
+    fn put(&mut self, o: &SheetOrder, note: &mut Option<String>) -> Result<Handed, Fault> {
         self.suspect = false;
         // Un reloj que retrocede no cuenta como espera.
         if o.allowed_at.elapsed().is_ok_and(|t| t > STALE) {
@@ -169,18 +170,17 @@ impl Worker {
             engine.load(&s.html, layout.page_width_mm, &html::fit_js(layout, &document))
         };
         let mut page = load(printer.as_ref().and_then(|p| p.page).filter(|_| o.way != Way::Direct))?;
-        let mut note = None;
         if let Some(p) = &printer {
             let mut plan = Plan::new(p, o.way, s.paper_width_mm, page);
-            if plan.print(engine, &p.name, page, copies)?.is_some() {
+            let printed = plan.print(engine, &p.name, page, copies);
+            *note = Some(plan.note);
+            if printed?.is_some() {
                 self.suspect = false;
                 return Ok(Handed {
                     jobs: spooler::jobs_named(&p.name, &document)?,
                     sent: copies as usize,
-                    note: Some(plan.note),
                 });
             }
-            note = Some(plan.note);
             // Directo no usa el papel del controlador: se maqueta al del rollo.
             if o.way != Way::Direct {
                 page = load(None)?;
@@ -194,7 +194,7 @@ impl Worker {
             Target::Windows(name) => vec![spooler::send_raw(name, &document, &bytes)?],
             Target::Network(ip, port) => net::send(*ip, *port, &bytes).map(|_| Vec::new())?,
         };
-        Ok(Handed { jobs, sent: 1, note })
+        Ok(Handed { jobs, sent: 1 })
     }
 
     /// `true` si hubo que abrir WebView2.
@@ -207,15 +207,20 @@ impl Worker {
     }
 
     pub fn print(&mut self, job: &Job) -> Record {
+        let mut way = None;
         let result = match job.via {
             Via::Rapida => self.fast(job),
-            Via::Diseno => self.design(job),
+            Via::Diseno => self.design(job, &mut way),
         };
         if result.is_err() {
             // Tras un fallo, la siguiente prueba arranca con un WebView2 nuevo.
             self.engine = None;
         }
-        Record::new(job, result)
+        let mut record = Record::new(job, result);
+        if record.error.is_some() {
+            record.measures.notes.extend(way);
+        }
+        record
     }
 
     fn fast(&mut self, job: &Job) -> Result<Measures, Fault> {
@@ -228,7 +233,8 @@ impl Worker {
         deliver(job, &bytes, m)
     }
 
-    fn design(&mut self, job: &Job) -> Result<Measures, Fault> {
+    /// `way` queda con la vía aunque falle.
+    fn design(&mut self, job: &Job, way: &mut Option<String>) -> Result<Measures, Fault> {
         let start = Instant::now();
         let mut m = Measures::default();
         let printer = match &job.target {
@@ -262,9 +268,10 @@ impl Worker {
             m.prepare_ms = ms(start);
             let handing = Instant::now();
             let mut plan = Plan::new(p, job.way, paper_mm, page);
-            let printed = plan.print(engine, &p.name, page, 1)?;
+            let printed = plan.print(engine, &p.name, page, 1);
+            *way = Some(plan.note.clone());
             m.notes.push(plan.note);
-            if let Some(printed) = printed {
+            if let Some(printed) = printed? {
                 if let Printed::OwnPaper = printed {
                     m.notes
                         .push("El controlador no aceptó papel a la medida; se usó el suyo".into());
@@ -291,16 +298,16 @@ struct Plan {
     route: Route,
     /// Si el controlador rechaza la hoja se puede mandar directo.
     may_go_direct: bool,
+    /// Alto del papel del controlador, si es de rollo.
+    own_mm: Option<f64>,
+    accepted: Option<DriverPage>,
     /// Para el reporte.
     note: String,
 }
 
 impl Plan {
     fn new(p: &WinPrinter, way: Way, paper_mm: u32, page: Page) -> Self {
-        let height = Height {
-            content_mm: page.content_mm,
-            page_mm: page.height_mm,
-        };
+        let height = height(page);
         let accepted = if way == Way::Direct {
             None
         } else {
@@ -316,6 +323,8 @@ impl Plan {
         Self {
             route,
             may_go_direct: escpos,
+            own_mm: route::own_roll_mm(p.page, paper_mm),
+            accepted,
             note,
         }
     }
@@ -330,19 +339,31 @@ impl Plan {
             }
             Route::Fitted => true,
         };
+        let own = Page {
+            height_mm: self.own_mm.unwrap_or(page.height_mm),
+            ..page
+        };
         let mut last = Printed::Fitted;
         for done in 0..copies {
             // Con una copia afuera ya no se cambia de vía.
             let own_paper = done > 0 || !self.may_go_direct;
             last = engine
-                .print(name, page, custom, own_paper)
+                .print(name, page, custom, own_paper.then_some(own))
                 .map_err(|f| partial(f, done, copies))?;
             if let Printed::Refused = last {
-                self.note = "Vía: directo, sin controlador, elegido por la app. El controlador rechazó la hoja".into();
+                let took = route::explain(Route::Direct, Way::Auto, page.width_mm, height(page), self.accepted);
+                self.note = format!("{took}. Al imprimir, el controlador rechazó la hoja");
                 return Ok(None);
             }
         }
         Ok(Some(last))
+    }
+}
+
+fn height(page: Page) -> Height {
+    Height {
+        content_mm: page.content_mm,
+        page_mm: page.height_mm,
     }
 }
 
