@@ -15,7 +15,7 @@ import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSq
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { importSourceModule, type ImportStagingRow } from '../contracts/imports-contract';
 import type { ImportJobSnapshot } from '../contracts/import-target-handler.types';
-import { reconcileInterrupted, reconcileUpdated, remainingMark, type ImportPageMark } from '../match/import-interrupted';
+import { markedIds, reconcileInterrupted, reconcileUpdated, remainingMark, type ImportPageMark } from '../match/import-interrupted';
 import type { ImportMatchRow } from '../match/import-existing.types';
 import { saveLoadedRows, settleRowOutcomes } from '../outcomes/import-row-outcomes.store';
 import type { ImportLoadedRow } from '../outcomes/import-row-outcomes.types';
@@ -65,11 +65,6 @@ export abstract class ImportRevertInterruptedPages {
   ): Promise<ImportRevertAdoption>;
 }
 
-/** Rows whose record the page may have created. */
-const createdIds = (mark: ImportPageMark): number[] => [...new Set([...mark.missing, ...mark.keyless])];
-/** Those, and the ones that change a record the store had. */
-const markedIds = (mark: ImportPageMark): number[] => [...new Set([...createdIds(mark), ...(mark.updates ?? [])])];
-
 /** A `failed` table already left its marked rows as errors to check (`IMPORT_APPLY_INTERRUPTED`). */
 const isCut = (table: ImportApplyTableRow): table is ImportApplyTableRow & { page_mark: ImportPageMark } =>
   table.page_mark !== null && table.status !== 'failed' && markedIds(table.page_mark).length > 0;
@@ -90,7 +85,7 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
   async toCheck(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
     return (await this.repo.loadTables(db, storeId, runId))
       .filter((table) => table.status === 'failed' && table.page_mark !== null)
-      .reduce((sum, table) => sum + createdIds(table.page_mark as ImportPageMark).length, 0);
+      .reduce((sum, table) => sum + markedIds(table.page_mark as ImportPageMark).length, 0);
   }
 
   async adopt(

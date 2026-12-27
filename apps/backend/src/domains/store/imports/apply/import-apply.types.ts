@@ -9,6 +9,7 @@ import type {
 } from '../contracts/import-target-handler.types';
 import type {
   EffectRefStatus,
+  ImportRowIssue,
   ImportRunItemAction,
   ImportStagingRow,
   ImportTargetKey,
@@ -137,6 +138,8 @@ export interface ImportApplyRowResult extends ApplyRowResult {
   entity?: string;
   /** Item action; default from `status` (see `importItemActionOf`). */
   item_action?: ImportRunItemAction;
+  /** Something the load found that the row did not say in «Revisar»: it stays in the row. */
+  notices?: ImportRowIssue[];
   /** Movement really applied. */
   movement?: MovementKind;
   warnings?: string[];
