@@ -293,7 +293,27 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       expect(seen).not.toMatch(/Restrepo|900555111|Nombres/);
     });
 
-    it('ni dentro de los pasos de un lote', async () => {
+    const PASTED = { text: 'María Restrepo;900555111' };
+    it.each([
+      ['los pasos de un lote', { steps: [{ tool: 'import_start', arguments: PASTED, label: 'Cargar' }] }],
+      ['los pasos enviados como texto JSON', { steps: JSON.stringify([{ tool: 'import_start', arguments: PASTED }]) }],
+      ['los argumentos de un paso enviados como texto JSON', { steps: [{ tool: 'import_start', arguments: JSON.stringify(PASTED) }] }],
+      ['un paso dentro de otro', { plan: { steps: [{ tool: 'propose_write_batch', arguments: { steps: [{ tool: 'import_start', arguments: PASTED }] } }] } }],
+    ])('ni dentro de %s', async (_name, args) => {
+      const seen = await loggedBy(args);
+      expect(seen).toContain('Executing tool: propose_write_batch');
+      expect(seen).toContain('[24 caracteres]');
+      expect(seen).not.toMatch(/Restrepo|900555111/);
+    });
+
+    it.each([
+      ['pasos cortados', { steps: '[{"tool":"import_start","arguments":{"text":"María Restrepo;900555111' }],
+      ['argumentos cortados', { steps: [{ tool: 'import_start', arguments: '{"text":"María Restrepo;900555111' }] }],
+    ])('ni en %s, que no se pueden leer', async (_name, args) => {
+      expect(await loggedBy(args)).not.toMatch(/Restrepo|900555111/);
+    });
+
+    async function loggedBy(args: Record<string, unknown>): Promise<string> {
       const w = world();
       w.toolRegistry.register({
         name: 'propose_write_batch', domain: 'vex_batches', description: 'x', readOnly: true, access: 'public', accessReason: 'spec',
@@ -301,12 +321,13 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       });
       const lines: string[] = [];
       const spy = jest.spyOn(Logger.prototype, 'log').mockImplementation((...parts: unknown[]) => void lines.push(parts.map(String).join(' ')));
-      const steps = [{ tool: 'import_start', arguments: { text: 'María Restrepo;900555111' }, label: 'Cargar' }];
-      await asUser(ANA, () => w.toolRegistry.executeTool('propose_write_batch', { steps }));
-      spy.mockRestore();
-      expect(lines.join('\n')).toContain('[24 caracteres]');
-      expect(lines.join('\n')).not.toMatch(/Restrepo|900555111/);
-    });
+      try {
+        await asUser(ANA, () => w.toolRegistry.executeTool('propose_write_batch', args));
+      } finally {
+        spy.mockRestore();
+      }
+      return lines.join('\n');
+    }
 
     it('text por encima del tope → error de validación, sin tarjeta ni importación', async () => {
       const w = world();
@@ -328,6 +349,8 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
       const many = Array.from({ length: IMPORT_LIMITS.maxFilesPerRun + 1 }, (_, i) => w.attach(i + 1, `${i}.xlsx`));
       expect(await refused({ attachment_ids: many })).toContain('hasta 10 archivos');
       expect(await refused({ text: 'a;b\n1;2', context: 'product_images_zip' })).toContain('/admin/settings/imports/new?context=product_images_zip&from=vex');
+      const inChat = await w.propose('import_start', { text: 'a;b\n1;2', context: 'product_images_zip' }, ANA, { conversationId: 77 });
+      expect(inChat.message).toContain('/admin/settings/imports/new?context=product_images_zip&from=vex&conversation=77');
       expect(w.runs.create).not.toHaveBeenCalled();
     });
 

@@ -7,6 +7,7 @@ import { Logger } from '@nestjs/common';
 import { RegisteredTool } from '../interfaces/tool.interface';
 import {
   ApiCatalogService,
+  type CatalogEntry,
   type CatalogMethod,
   type CatalogField,
   holdsRoutePermission,
@@ -14,6 +15,22 @@ import {
 import { IRREVERSIBLE_DOMAINS } from './capability-registry.service';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
 import { isAgentAbort } from '../../tasks/agent-deadline';
+import { ErrorCodes } from '../../../common/errors';
+import { agentClosedReason } from '../../../domains/store/imports/vex/agent-import.guard';
+import {
+  importHandoffMessage,
+  importVexEnabled,
+  type ImportVexHandoffReason,
+} from '../../../domains/store/imports/vex/import-vex-rules';
+import type { ToolExecutionContext } from '../interfaces/tool.interface';
+import {
+  failToImporter,
+  mayOpenImporter,
+  newImportHandoff,
+  runHandoff,
+  toImporter,
+  type ImportVexHandoff,
+} from '../domains/import.tools';
 import {
   buildMultipartBody,
   callerDomainScope,
@@ -120,6 +137,76 @@ function domainScopeRefusal(
       ? 'Usa las rutas store/… equivalentes (búscalas con list_endpoints o list_capabilities) o una herramienta propia con search_tools; no reintentes rutas organization/….'
       : 'Usa solo rutas que aparezcan en list_endpoints o list_capabilities para esta sesión; no reintentes esta ruta.',
   };
+}
+
+/**
+ * Why this route is done in the Importer, with its link, or `null`. Asked before
+ * the card: what the route would refuse is not worth an approval (§10.3).
+ */
+function importerHandoff(
+  entry: CatalogEntry,
+  args: Record<string, any>,
+  context: ToolExecutionContext,
+): ImportVexHandoff | null {
+  const reason = agentClosedReason(entry.agentImport);
+  if (!reason) return null;
+  const target = entry.agentImport?.context;
+  const message = importHandoffMessage(reason, target);
+  const at = entry.path.split('/').indexOf(':public_id');
+  const publicId =
+    at < 0
+      ? undefined
+      : requestPath(args.path).split('?')[0].split('/').filter(Boolean)[at];
+  return withAttachment(
+    publicId
+      ? runHandoff(reason, message, publicId, context)
+      : newImportHandoff(reason, message, target, context),
+    args,
+  );
+}
+
+/** The route cannot read the file of the call, so its id is added here. */
+const withAttachment = (
+  handoff: ImportVexHandoff,
+  args: Record<string, any>,
+): ImportVexHandoff =>
+  args.attachment_id
+    ? { ...handoff, attachment_id: String(args.attachment_id).slice(0, 40) }
+    : handoff;
+
+/** The 409 of a route that sends to the Importer, as the tools say it. */
+function handoffOfResponse(
+  status: number,
+  body: string,
+  args: Record<string, any>,
+): ImportVexHandoff | null {
+  if (status !== 409) return null;
+  try {
+    const { error_code, message, details } = JSON.parse(body) as {
+      error_code?: string;
+      message?: unknown;
+      details?: {
+        reason?: ImportVexHandoffReason;
+        handoff?: { url?: string; public_id?: string };
+      };
+    };
+    if (
+      error_code !== ErrorCodes.IMPORT_VEX_HANDOFF_REQUIRED.code ||
+      !details?.reason
+    )
+      return null;
+    const url = mayOpenImporter() ? details.handoff?.url : undefined;
+    return withAttachment(
+      {
+        reason: details.reason,
+        message: String(message ?? importHandoffMessage(details.reason)),
+        ...(url ? { url } : {}),
+      },
+      args,
+    );
+  } catch {
+    return null;
+  }
 }
 
 /** The irreversibility sentence for a path, when its domain carries one. */
@@ -819,7 +906,7 @@ export function createApiBridgeTools({
        * declines to mint a token at all rather than letting the user approve
        * something that cannot work.
        */
-      preview: async (args) => {
+      preview: async (args, context) => {
         const method = String(args.method ?? '').toUpperCase();
         const path = String(args.path ?? '');
 
@@ -860,6 +947,9 @@ export function createApiBridgeTools({
           };
         }
 
+        const handoff = importerHandoff(entry, args, context ?? {});
+        if (handoff) return toImporter(entry.summary ?? 'Importar', handoff);
+
         const body = args.body as Record<string, unknown> | undefined;
 
         const invalid = validateBody(entry.bodySchema, body, method);
@@ -874,6 +964,15 @@ export function createApiBridgeTools({
               'Esta operación necesita el documento adjunto y no me pasaste ninguno. Pídeselo a la persona.',
           };
         }
+
+        const check = importVexEnabled()
+          ? catalog.agentImportCheck?.(entry)
+          : undefined;
+        const checked = await check?.(
+          { path: requestPath(args.path), body: body ?? {} },
+          context ?? {},
+        );
+        if (checked) return checked;
 
         // How the document will actually reach the record, decided here so the
         // refusal happens before a token exists. A route that has neither a file
@@ -1054,6 +1153,13 @@ export function createApiBridgeTools({
               body: request.body,
             },
           );
+
+          const handoff = handoffOfResponse(
+            response.status,
+            responseBody,
+            args,
+          );
+          if (handoff) return failToImporter(handoff, { applied: false });
 
           if (!response.ok) {
             // The endpoint's own message is forwarded verbatim: it is the only
