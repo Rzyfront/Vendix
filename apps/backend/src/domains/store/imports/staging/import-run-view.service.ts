@@ -326,15 +326,28 @@ export function failedPagesOf(value: unknown): { page: number; code: ImportAiBat
     .map((p) => ({ page: (p as { page: number }).page, code: (p as { code: ImportAiBatchReason }).code }));
 }
 
-/** The failed pages still to solve: not the ones written by hand in a table that loads (§7.6). */
+/** The AI is not reading nor waiting to go on: what it left half read stays like that (u6-23). */
+const aiReadingEnded = (run: Pick<StagingRunRecord, 'status' | 'needs_input_reason'>): boolean =>
+  run.status === 'ready' || (run.status === 'needs_input' && run.needs_input_reason === 'decisions');
+
+/**
+ * The pages still to solve ({@link failedAiPages}), with their reason. `ended`:
+ * a page read by half counts too, but not while its reading can go on.
+ */
 function openFailedPages(
-  source: Pick<StagingSourceRecord, 'id' | 'pages_failed_ai'>,
+  source: Pick<StagingSourceRecord, 'id' | 'pages_failed_ai' | 'pages_pending' | 'ai_batches'>,
   tables: readonly StagingTableRecord[],
+  ended: boolean,
 ): { page: number; code: ImportAiBatchReason }[] {
-  const failed = failedPagesOf(source.pages_failed_ai);
-  if (!failed.length) return failed;
-  const handwritten = handwrittenPages(source.id, tables);
-  return failed.filter((p) => !handwritten.has(p.page));
+  const codes = new Map(failedPagesOf(source.pages_failed_ai).map((p) => [p.page, p.code]));
+  const { pages_failed_ai, ai_batches } = source;
+  const pages = failedAiPages({
+    pages_failed_ai,
+    ai_batches,
+    pages_pending: ended ? source.pages_pending : [],
+    handwritten: handwrittenPages(source.id, tables),
+  });
+  return pages.map((page) => ({ page, code: codes.get(page) ?? 'skipped' }));
 }
 
 /** A saved AI batch whose single page or strip was still cut (u4-02). */
@@ -805,7 +818,7 @@ export class ImportRunViewService {
     // has to be fixed or excluded (or its table left out) first.
     const wholeOrNothing = (t: StagingTableRecord): boolean => IMPORT_ALL_OR_NOTHING_TARGETS.includes(t.target_key ?? '');
     if (tables.some((t) => this.isIncluded(t) && wholeOrNothing(t) && (counts.get(t.id.toString())?.error ?? 0) > 0)) return false;
-    const failedSources = new Set(sources.filter((s) => openFailedPages(s, tables).length > 0).map((s) => s.id));
+    const failedSources = new Set(sources.filter((s) => openFailedPages(s, tables, true).length > 0).map((s) => s.id));
     if (this.confirmMode(run, tables, open, counts) === 'save_only') {
       // Nothing to load: the file is kept whole, once it was read (§18.2).
       return failedSources.size === 0 && !tables.some((t) => STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(t.status));
@@ -1183,7 +1196,7 @@ export class ImportRunViewService {
     const unread = run.status === 'uploaded' || (run.status === 'analyzing' && !stored) ? importFilesRowLimit(run, sources) : null;
     const limitOf = (s: StagingSourceRecord): ImportRowLimit | undefined =>
       unread ? (s.id === unread.source_id ? unread.limit : undefined) : this.readLimitOf(s, stored);
-    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id), tables));
+    const views = sources.map((s) => this.sourceView(s, failures, pending.has(s.id), limitOf(s), duplicates?.get(s.id), tables, aiReadingEnded(run)));
     const limit = stored ?? load;
     if (!limit || views.some((v) => v.row_limit)) return views;
     const replaced = new Set(sources.map((s) => /^replaces_source:(\d+)$/.exec(s.origin_ref ?? '')?.[1]).filter(Boolean));
@@ -1214,11 +1227,13 @@ export class ImportRunViewService {
     limit: ImportRowLimit | undefined,
     duplicate_of?: ImportDuplicateOf,
     tables: readonly StagingTableRecord[] = [],
+    reading_ended = false,
   ): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
     const rereadFailed = rereadFailedPages(s);
+    const failedPages = openFailedPages(s, tables, reading_ended);
     return {
       source_id: s.id,
       file_name: s.file_name,
@@ -1226,8 +1241,9 @@ export class ImportRunViewService {
       size: Number(s.size_bytes),
       pages_total: s.pages_total,
       pages_done: s.pages_done,
-      pages_unread: [...(s.pages_pending ?? [])],
-      pages_failed_ai: openFailedPages(s, tables),
+      // A page is in one list only: one read by half has to be solved, not waited for.
+      pages_unread: (s.pages_pending ?? []).filter((page) => !failedPages.some((f) => f.page === page)),
+      pages_failed_ai: failedPages,
       ...(rereadFailed.length ? { pages_reread_failed: rereadFailed } : {}),
       // A source the AI reader failed as a whole shows why (§7.2); the
       // run offers «Escribir a mano» (`actionsOf`).
@@ -1294,13 +1310,13 @@ export class ImportRunViewService {
         out.add('skip_ai');
       }
     }
-    if (this.access.isEditable(run) && sources.some((s) => openFailedPages(s, tables).length > 0)) {
+    if (this.access.isEditable(run) && sources.some((s) => openFailedPages(s, tables, aiReadingEnded(run)).length > 0)) {
       out.add('exclude_pages');
       out.add('manual_entry');
     }
     // `POST …/pages/reread` (u4-06, §7.6): only where it is accepted, with
     // the original still stored, the AI read switched on and a plan with AI.
-    if (importAiReadOn() && aiPlanEnabled && (run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions'))) {
+    if (importAiReadOn() && aiPlanEnabled && aiReadingEnded(run)) {
       const stored = sources
         .filter((s) => s.storage_status === 'stored')
         .map((s) => ({ ...s, handwritten: handwrittenPages(s.id, tables) }));

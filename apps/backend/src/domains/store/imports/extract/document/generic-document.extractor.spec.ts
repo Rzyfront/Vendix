@@ -330,12 +330,12 @@ function previewOf(h: ReturnType<typeof setup>) {
   ) as unknown as {
     actionsOf: (...a: unknown[]) => string[];
     rowView: (...a: unknown[]) => { issues: { code: string; message: string; severity: string }[] };
-    sourceView: (...a: unknown[]) => { status: string; error?: { code: string } };
+    sourceView: (...a: unknown[]) => { status: string; error?: { code: string }; pages_unread: number[]; pages_failed_ai: { page: number; code: string }[] };
   };
   const run = { ...h.run(), status: 'ready', context: {} };
   return {
     actions: (sourceIds: number[]) => view.actionsOf(run, sourceIds.map((id) => h.source(id)), true, null),
-    source: (id: number) => view.sourceView(h.source(id), sourceFailuresOf(h.run().error_detail)),
+    source: (id: number, ended = true) => view.sourceView(h.source(id), sourceFailuresOf(h.run().error_detail), false, undefined, undefined, [], ended),
     issues: (row: Record<string, unknown>) =>
       view.rowView(row, { layout_ops: null }, [], { labels: new Map(), before: new Map(), existing: new Map() }).issues,
   };
@@ -848,6 +848,38 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.source(11).pages_failed_ai ?? []).toEqual([]);
       expect(h.alerts.capture.mock.calls.map((c) => c[0].errorType)).toEqual([IMPORT_AI_CONFIG_ERROR_ALERT]);
       expect(h.batches(13).map((b) => b.status)).toEqual(['saved']);
+    });
+
+    it.each<[string, () => Error]>([
+      ['por configuración (AI_APP_003)', () => new VendixHttpException(ErrorCodes.AI_APP_003)],
+      ['por un error inesperado', () => new TypeError('fetch failed')],
+    ])('foto en dos partes y la segunda falla %s: la página queda por resolver, y volver a leerla la deja entera (u6-23)', async (_why, failure) => {
+      const cut = new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: await photo(100, 1600) }], [
+        async () => { throw cut; },
+        ok(),
+        async () => { throw failure(); },
+        ok(150, () => ({ document_kind: 'list', tables: [{ page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1'], ['Sal', '2'], ['Panela', '3']] }] })),
+      ]);
+      expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'read' });
+      // The part that was read, and paid, is still there for a later reading.
+      expect(h.rows(31)).toHaveLength(1);
+      expect(h.batches(31).filter((b) => b.status === 'saved')).toHaveLength(1);
+      expect(previewOf(h).source(31)).toMatchObject({ status: 'failed', pages_unread: [], pages_failed_ai: [{ page: 1, code: 'skipped' }] });
+      expect(previewOf(h).actions([31])).toEqual(expect.arrayContaining(['exclude_pages', 'manual_entry', 'retry_pages']));
+      // While the reading can go on, it is only waiting.
+      expect(previewOf(h).source(31, false)).toMatchObject({ pages_unread: [1], pages_failed_ai: [] });
+
+      const accepted_at = '2026-12-20T09:00:00.000Z';
+      h.source(31).ai_batches = [
+        ...h.batches(31),
+        { pages: [1], mode: 'reread', estimate: 4_500, tokens_in: 0, tokens_out: 0, calls: 0, dedup_id: `import:${PUBLIC_ID}:s31:1:9`, status: 'in_flight', accepted_by: 5, accepted_at },
+      ];
+      await h.reader.read({ ...h.ctx(), consent: null, reread: { accepted_at } });
+      expect(h.rows(31).map((r) => r.raw.cells[0])).toEqual(['Arroz', 'Sal', 'Panela']);
+      expect(previewOf(h).source(31)).toMatchObject({ pages_unread: [], pages_failed_ai: [] });
+      expect(previewOf(h).source(31).status).not.toBe('failed');
+      expect(previewOf(h).actions([31])).not.toContain('retry_pages');
     });
 
     it('una excepción desconocida deja la fuente failed + import_ai_config_error (fila por defecto del ODD) y el run sigue', async () => {

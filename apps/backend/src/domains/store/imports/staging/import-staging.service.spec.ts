@@ -1472,6 +1472,77 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     expect(await canConfirm()).toBe(false);
   });
 
+  describe('u6-23: una foto a medio leer no se carga', () => {
+    /** Its first part was read; the second one failed for the configuration of the AI. */
+    const half = async (w: World) => {
+      const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], {
+        table_key: 'ai-p1',
+        source: { format_class: 'image', pages_total: 1, pages_pending: [1], ai_batches: [{ pages: [1], mode: 'strip', status: 'saved' }, { pages: [1], mode: 'strip', status: 'failed' }] },
+      });
+      for (const row of rowsOf(w, tableId)) row.row_ref = `${source.id}:p1:f${row.row_number}`;
+      const view = () => asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      const confirm = () => asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: fresh(w, run).revision }));
+      return { run, source, tableId, view, confirm };
+    };
+
+    it('la vista la muestra por resolver, «Importar» se rechaza y no se encola nada', async () => {
+      const w = build();
+      const { view, confirm } = await half(w);
+      const seen = await view();
+      expect(seen.can_confirm).toBe(false);
+      expect(seen.sources[0]).toMatchObject({ pages_unread: [], pages_failed_ai: [{ page: 1, code: 'skipped' }] });
+      expect(seen.available_actions).toEqual(expect.arrayContaining(['exclude_pages', 'manual_entry']));
+      await expectHttp(confirm(), 409);
+      expect(w.launcher.launch).not.toHaveBeenCalled();
+    });
+
+    it('excluida o escrita a mano, se puede importar sin ninguna fila de la mitad leída', async () => {
+      for (const solve of ['exclude', 'write']) {
+        const w = build();
+        const { run, source, tableId, view } = await half(w);
+        // Another file of the same import, complete.
+        const list = seedSource(w, run, {});
+        fresh(w, run).status = 'analyzing';
+        const complete = await asUser(AUTHOR, async () => {
+          const record = await w.access.reload(run);
+          const id = (await w.writer.ensureTable(record, { source_id: list.id, table_key: 's1', locator: 'Hoja 1', layout: 'grid' }))!;
+          Object.assign(w.db.rows('import_tables', { id })[0], { target_key: 'products', movement: 'upsert', column_map: PRODUCT_MAP, status: 'pending' });
+          await w.writer.writeRows(record, { id, source_id: list.id, table_key: 's1' }, [{ row_number: 1, cells: productRow(3) }] as never);
+          await w.writer.prepareTable(record, id);
+          return id;
+        });
+        fresh(w, run).status = 'ready';
+        expect((await view()).can_confirm).toBe(false);
+        const revision = fresh(w, run).revision;
+        await asUser<unknown>(AUTHOR, () =>
+          solve === 'exclude'
+            ? w.staging.excludePages(run.public_id, source.id, { revision, pages: [1] })
+            : w.staging.createManualTable(run.public_id, { revision, target_key: 'products', source_id: source.id, page: 1 }),
+        );
+        expect(rowsOf(w, tableId)).toEqual([]);
+        expect(rowsOf(w, complete)).toHaveLength(1);
+        const seen = await view();
+        expect(seen.sources[0]).toMatchObject({ pages_unread: [], pages_failed_ai: [] });
+        expect([solve, seen.can_confirm]).toEqual([solve, true]);
+      }
+    });
+
+    it('en una pausa de la IA sigue esperando; las páginas completas de un PDF no frenan', async () => {
+      const w = build();
+      const { run, view } = await half(w);
+      Object.assign(fresh(w, run), { status: 'needs_input', needs_input_reason: 'ai_quota' });
+      expect((await view()).sources[0]).toMatchObject({ pages_unread: [1], pages_failed_ai: [] });
+
+      const { run: pdf } = await analyzed(w, AUTHOR, [productRow(1)], {
+        table_key: 'ai-p1',
+        source: { format_class: 'pdf', pages_total: 2, pages_pending: [], ai_batches: [{ pages: [1, 2], mode: 'image', status: 'saved' }] },
+      });
+      const seen = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(pdf)));
+      expect(seen.sources[0].pages_failed_ai).toEqual([]);
+      expect(seen.can_confirm).toBe(true);
+    });
+  });
+
   it.each([['sin terminar', { pages_pending: [1] }], ['que falló en su segunda parte', { pages_failed_ai: [{ page: 1, code: 'timeout' }] }]])(
     'u6-23: escribir a mano una foto %s quita las filas que la IA alcanzó a leer de ella, y deja las de la persona',
     async (_what, pages) => {
