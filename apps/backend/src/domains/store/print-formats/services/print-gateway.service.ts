@@ -60,7 +60,7 @@ import {
 import { describeDefinitionErrors } from '../schemas/describe-definition-errors';
 import { isPrintFormatCustomized } from '../lib/print-format-customization';
 import { withTicketLogoDefault } from '../lib/print-logo-size';
-import { RNT_PRINT_FORMATS, rntFromSettings, withStoreRnt } from '../lib/print-rnt';
+import { RNT_PRINT_FORMATS, printsRnt, rntFromSettings, withStoreRnt } from '../lib/print-rnt';
 import { resolveKitchenSheetMerge } from '../lib/kitchen-sheet-definition';
 import { projectPrintSampleToFormat } from '../../templates/variables/print-variables.catalog';
 
@@ -187,6 +187,20 @@ export class PrintGatewayService implements PdfPrintDesignResolver {
       );
       return { timezone: DEFAULT_STORE_TIMEZONE, rnt: null };
     }
+  }
+
+  /**
+   * QUI-1441 — RNT que este formato imprime hoy; `null` si la tienda no tiene o
+   * lo apagó en la plantilla. Lo usa el ticket de una cuenta dividida, que se
+   * arma en el navegador.
+   */
+  async resolvePrintedRnt(
+    storeId: number,
+    formatType: print_format_type_enum,
+    definition: PrintFormatDefinition,
+  ): Promise<string | null> {
+    if (!RNT_PRINT_FORMATS.has(formatType) || !printsRnt(definition)) return null;
+    return (await this.readStorePrintSettings(storeId)).rnt;
   }
 
   /**

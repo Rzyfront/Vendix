@@ -28,7 +28,8 @@ import { FiscalOperationsService } from '../services/fiscal-operations.service';
           <h3 class="text-sm font-semibold text-text-primary">Registro Nacional de Turismo (RNT)</h3>
           <p class="mt-0.5 text-xs text-text-secondary">
             Sale debajo del NIT en tus tickets y facturas. Es el mismo número de Hotelería y lo puedes
-            apagar en cada plantilla de impresión.
+            apagar en cada plantilla de impresión. El PDF de tus facturas, también las del POS, usa la
+            plantilla «Factura Electrónica (DIAN)».
           </p>
           <div class="mt-3 flex flex-col gap-2 sm:flex-row sm:items-end">
             <app-input

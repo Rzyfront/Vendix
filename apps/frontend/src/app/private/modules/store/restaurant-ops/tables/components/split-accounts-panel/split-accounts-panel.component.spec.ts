@@ -5,7 +5,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Router } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
-import { of, throwError } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 import { SplitAccountsPanelComponent } from './split-accounts-panel.component';
 import { TablesService } from '../../services/tables.service';
 import { PaymentMethodsCatalogService } from '../../../../../../../shared/services/payment-methods-catalog.service';
@@ -17,6 +17,9 @@ import { InvoicingService } from '../../../../invoicing/services/invoicing.servi
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import type { SplitFinancialAccount, SplitResult } from '../../interfaces';
 import type { PaymentSubmit } from '../../../../../../../shared/components';
+import { DocumentPrintService } from '../../../../../../../shared/services/print';
+import { PrintGatewayClientService } from '../../../../../../../shared/services/print/print-gateway-client.service';
+import { PosTicketService } from '../../../../pos/services/pos-ticket.service';
 import { CustomersService } from '../../../../customers/services/customers.service';
 import { ChangeTitularSearchModalComponent } from '../../../../orders/components/change-titular-search-modal/change-titular-search-modal.component';
 import { CustomerModalComponent } from '../../../../customers/components/customer-modal/customer-modal.component';
@@ -872,6 +875,37 @@ describe('SplitAccountsPanelComponent', () => {
       expect(component.hasCustomer({})).toBeFalse();
       expect(component.hasCustomer({ customer_id: 7 })).toBeTrue();
       expect(component.hasCustomer({ customer_alias: 'Mesa' })).toBeTrue();
+    });
+
+    describe('ticket de una cuenta pagada: RNT (QUI-1441)', () => {
+      const printTicket = async (format: Observable<unknown>) => {
+        const tickets = jasmine.createSpyObj('PosTicketService', ['generateTicketHTML']);
+        tickets.generateTicketHTML.and.resolveTo('<p>ticket</p>');
+        const printer = jasmine.createSpyObj('DocumentPrintService', ['print']);
+        printer.print.and.resolveTo(undefined);
+        const gateway = jasmine.createSpyObj('PrintGatewayClientService', ['getFormatDetail']);
+        gateway.getFormatDetail.and.returnValue(format);
+        TestBed.overrideProvider(PosTicketService, { useValue: tickets });
+        TestBed.overrideProvider(DocumentPrintService, { useValue: printer });
+        TestBed.overrideProvider(PrintGatewayClientService, { useValue: gateway });
+        await create({ allowCreate: false });
+        await component.printAccountTicket(
+          account({ payment_state: 'paid', remaining_balance: '0.00', total_paid: '4000.00' }),
+        );
+        expect(gateway.getFormatDetail).toHaveBeenCalledOnceWith('pos_sale_ticket');
+        expect(printer.print).toHaveBeenCalledTimes(1);
+        return tickets.generateTicketHTML.calls.mostRecent().args[0].rnt;
+      };
+
+      it('lleva el RNT que imprime la plantilla del ticket', async () => {
+        expect(await printTicket(of({ printed_rnt: '12345' }))).toBe('12345');
+      });
+      it('apagado en la plantilla, o sin RNT, no lo lleva', async () => {
+        expect(await printTicket(of({ printed_rnt: null }))).toBeNull();
+      });
+      it('si no se puede leer, el ticket sale igual, sin RNT', async () => {
+        expect(await printTicket(throwError(() => new Error('sin red')))).toBeNull();
+      });
     });
 
     it('shows cents only when the amount has them', async () => {

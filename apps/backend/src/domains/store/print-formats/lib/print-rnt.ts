@@ -40,6 +40,15 @@ export function withStoreRnt(data: StandardPrintDataModel, rnt: string | null): 
   return { ...data, store: rnt ? { ...store, rnt } : store };
 }
 
+/**
+ * Whether a print of this template shows the RNT: a hand-made design only does
+ * when it asks for `{{store.rnt}}`, the rest unless it is turned off.
+ */
+export function printsRnt(definition: Pick<PrintFormatDefinition, 'sections' | 'custom_template'>): boolean {
+  const design = definition.custom_template?.trim();
+  return design ? design.includes('store.rnt') : !isRntTurnedOff(definition);
+}
+
 /** The owner turned the RNT off in this template. On unless it says otherwise. */
 export function isRntTurnedOff(definition: Pick<PrintFormatDefinition, 'sections'> | null | undefined): boolean {
   const sections = Array.isArray(definition?.sections) ? definition.sections : [];

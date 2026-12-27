@@ -100,6 +100,22 @@ describe('RNT en el papel (QUI-1441)', () => {
     expect(rntFromSettings({ hospitality: { rnt_number: ' RNT ' } })).toBeNull();
   });
 
+  it('dice qué RNT imprime el ticket: el de la tienda, o ninguno si está apagado o el diseño libre no lo pide', async () => {
+    const formatType = 'pos_sale_ticket' as print_format_type_enum;
+    const factory = factoryDefinition(formatType);
+    const service = await buildPrintGateway(formatType, factory);
+    const { prisma } = service as unknown as { prisma: { store_settings: { findFirst: jest.Mock } } };
+    prisma.store_settings.findFirst.mockResolvedValue({ settings: { hospitality: { rnt_number: 'RNT 12345' } } });
+    const printed = (definition: PrintFormatDefinition, type = formatType) =>
+      service.resolvePrintedRnt(STORE_ID, type, definition);
+
+    expect(await printed(factory)).toBe(RNT);
+    expect(await printed(turnedOff(factory))).toBeNull();
+    expect(await printed({ ...factory, custom_template: '<p>{{store.tax_id}}</p>' })).toBeNull();
+    expect(await printed({ ...factory, custom_template: '<p>{{store.rnt}}</p>' })).toBe(RNT);
+    expect(await printed(factory, 'quotation' as print_format_type_enum)).toBeNull();
+  });
+
   it('la cotización y la comanda no lo imprimen', async () => {
     for (const formatType of ['quotation', 'kitchen_ticket'] as print_format_type_enum[]) {
       expect(await print(formatType, factoryDefinition(formatType), RNT)).not.toContain('RNT 12345');
