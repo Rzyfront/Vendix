@@ -54,18 +54,24 @@ export function readKitchenFires(events: readonly KitchenOrderEvent[]): KitchenF
   return log;
 }
 
-/** Cuándo se cancelaron esas unidades del plato; `undefined` si no quedó registro. */
+/**
+ * Cuándo se cancelaron esas unidades del plato; `undefined` si no quedó
+ * registro. `before` distingue dos cancelaciones de la misma cantidad.
+ */
 export function cancelledAt(
   events: readonly KitchenOrderEvent[],
   orderItemId: number,
   units: number,
+  before?: number | null,
 ): Date | undefined {
-  return events
-    .filter(
-      (e) =>
-        e.event_type === 'item_cancelled' &&
-        e.order_item_id === orderItemId &&
-        Number((e.payload as { quantity_cancelled?: unknown } | null)?.quantity_cancelled) === units,
-    )
-    .pop()?.created_at;
+  const payloadOf = (e: KitchenOrderEvent) =>
+    (e.payload ?? {}) as { quantity_cancelled?: unknown; quantity_before?: unknown };
+  const matches = events.filter(
+    (e) =>
+      e.event_type === 'item_cancelled' &&
+      e.order_item_id === orderItemId &&
+      Number(payloadOf(e).quantity_cancelled) === units,
+  );
+  const exact = before == null ? [] : matches.filter((e) => Number(payloadOf(e).quantity_before) === before);
+  return (exact.length ? exact : matches).pop()?.created_at;
 }

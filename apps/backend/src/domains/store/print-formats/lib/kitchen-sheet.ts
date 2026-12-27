@@ -31,6 +31,8 @@ export interface KitchenSheetInfo {
   mark?: KitchenSheetMark;
   /** En qué otra área sale el resto del pedido. */
   rest?: string;
+  /** La hoja junta varias áreas: el total cuenta productos, no platos. */
+  several_areas?: boolean;
 }
 
 export interface KitchenSheetItemInfo {
@@ -84,6 +86,16 @@ export function kitchenTime(date: Date, timeZone: string): string {
 
 // ---------------------------------------------------------------------- dibujo
 
+/** Ancho en em de un texto en Arial negrita, redondeado hacia arriba. */
+const textEm = (value: string): number =>
+  [...value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')].reduce((sum, char) => {
+    if (/[MWmw@%]/.test(char)) return sum + 0.95;
+    if (/[\sIijlt.,:;|!'()/-]/.test(char)) return sum + 0.34;
+    return sum + (/[A-Z]/.test(char) ? 0.78 : 0.62);
+  }, 0);
+
+const widestWordEm = (value: string): number => Math.max(0.5, ...value.split(/\s+/).map(textEm));
+
 /** Medidas del diseño aprobado, en sus propios píxeles. */
 const WIDE = {
   base: 560, radius: 12, bar: 30, barPad: [9, 18], mark: 28, place: 78, sub: 25, side: 24,
@@ -106,6 +118,10 @@ export class KitchenSheet {
   private readonly size: typeof WIDE;
   private readonly unit: number;
   private readonly width: number;
+  /** Cuánto agrandó o achicó la letra la tienda en el editor. */
+  private readonly scale: number;
+  /** Ancho disponible en px del diseño: con la letra más grande caben menos. */
+  private readonly room: number;
 
   constructor(
     private readonly data: StandardPrintDataModel,
@@ -128,17 +144,42 @@ export class KitchenSheet {
     };
     this.width = Math.min(contentWidthMm, MAX_WIDTH_MM);
     this.size = this.width >= 60 ? WIDE : NARROW;
-    this.unit = (this.width / this.size.base) * ((fontSizePt || BASE_FONT_PT) / BASE_FONT_PT);
+    this.scale = (fontSizePt || BASE_FONT_PT) / BASE_FONT_PT;
+    this.unit = (this.width / this.size.base) * this.scale;
+    this.room = this.size.base / this.scale;
+  }
+
+  /**
+   * Tamaño con el que la palabra más larga cabe entera en `width`. El piso es
+   * papel, no letra: una palabra larguísima se parte antes que quedar ilegible.
+   */
+  private fit(value: string, px: number, width: number, floor = px * 0.6): number {
+    const fitted = Math.floor((width / widestWordEm(value)) * 100) / 100;
+    return Math.min(px, Math.max(fitted, floor / Math.max(1, this.scale)));
+  }
+
+  /** Solo escribe el tamaño cuando el de siempre no cabe. */
+  private fitStyle(value: string, px: number, width: number): string {
+    const size = this.fit(value, px, width);
+    return size === px ? '' : ` style="font-size: ${this.mm(size)}"`;
   }
 
   /** Barra negra: a qué área va y a qué hora salió. */
   bar(sectionId: string): string {
-    return `<div class="ks ks-bar ks-ink" data-section-id="${this.esc(sectionId)}"><span>${this.esc(text(this.info.area).toLocaleUpperCase('es-CO'))}</span><span class="ks-time">${this.esc(this.info.time)}</span></div>`;
+    const { bar, barPad } = this.size;
+    const area = text(this.info.area).toLocaleUpperCase('es-CO');
+    // Área y hora comparten renglón y tamaño; la hora nunca se parte.
+    const em = widestWordEm(area) + textEm(text(this.info.time));
+    const size = Math.min(bar, Math.floor(((this.room - barPad[1] * 2 - 12) / em) * 100) / 100);
+    const style = size === bar ? '' : ` style="font-size: ${this.mm(size)}"`;
+    return `<div class="ks ks-bar ks-ink" data-section-id="${this.esc(sectionId)}"${style}><span>${this.esc(area)}</span><span class="ks-time">${this.esc(this.info.time)}</span></div>`;
   }
 
   /** AGREGADO, REENVÍO o CANCELADO; vacío en un pedido nuevo. */
   mark(): string {
-    return this.info.mark ? `<div class="ks ks-mark">${this.info.mark}</div>` : '';
+    const { mark } = this.info;
+    // Descuenta relleno, bordes y el espacio entre letras.
+    return mark ? `<div class="ks ks-mark"${this.fitStyle(mark, this.size.mark, this.room - 18 - mark.length * 3)}>${mark}</div>` : '';
   }
 
   place(sectionId: string): string {
@@ -154,16 +195,12 @@ export class KitchenSheet {
     ].filter(Boolean) as string[];
     const below = [info.round ? `Ronda ${info.round}` : '', info.place ? order : ''].filter(Boolean).join(' · ');
     if (!place && !side.length && !below) return '';
-    return `<div class="ks ks-head" data-section-id="${this.esc(sectionId)}"><div><div class="ks-place" style="font-size: ${this.mm(this.placeSize(place, side))}">${this.esc(place)}</div>${below ? `<div class="ks-sub">${this.esc(below)}</div>` : ''}</div>${side.length ? `<div class="ks-side">${side.map((line) => `<div>${this.esc(line)}</div>`).join('')}</div>` : ''}</div>`;
-  }
-
-  /** La palabra más larga tiene que caber entera al lado de la columna derecha. */
-  private placeSize(place: string, side: string[]): number {
-    const { base, gap, side: sideFont, place: max } = this.size;
-    const longest = (lines: string[]) => Math.max(0, ...lines.map((line) => line.length));
-    const sideWidth = side.length ? Math.min(base * 0.45, longest(side) * sideFont * 0.56) + gap : 0;
-    const word = Math.max(1, longest(place.split(/\s+/)));
-    return Math.max(this.size.name, Math.min(max, Math.floor((base - sideWidth) / (word * 0.62))));
+    const sideWidth = side.length
+      ? Math.min(this.room * 0.45, Math.max(...side.map(textEm)) * size.side)
+      : 0;
+    const left = this.room - (side.length ? sideWidth + 14 : 0);
+    const placeSize = this.fit(place, size.place, left, size.name);
+    return `<div class="ks ks-head" data-section-id="${this.esc(sectionId)}"><div><div class="ks-place" style="font-size: ${this.mm(placeSize)}">${this.esc(place)}</div>${below ? `<div class="ks-sub"${this.fitStyle(below, size.sub, left)}>${this.esc(below)}</div>` : ''}</div>${side.length ? `<div class="ks-side">${side.map((line) => `<div${this.fitStyle(line, size.side, this.room * 0.45)}>${this.esc(line)}</div>`).join('')}</div>` : ''}</div>`;
   }
 
   /** Nota general de la orden (cuadro negro) y nota de la mesa (recuadro). Sin nota no hay nada. */
@@ -174,9 +211,9 @@ export class KitchenSheet {
     const table = text(this.data.document?.table_note);
     return [
       order
-        ? `<div class="ks ks-note ks-ink" data-section-id="${id}"><div class="ks-note-label">NOTA DE LA ORDEN</div><div class="ks-note-body">${this.esc(order)}</div></div>`
+        ? `<div class="ks ks-note ks-ink" data-section-id="${id}"><div class="ks-note-label">NOTA DE LA ORDEN</div><div class="ks-note-body"${this.fitStyle(order, this.size.note, this.room - this.size.notePad[1] * 2)}>${this.esc(order)}</div></div>`
         : '',
-      table ? `<div class="ks ks-box" data-section-id="${id}">Nota de la mesa: ${this.esc(table)}</div>` : '',
+      table ? `<div class="ks ks-box" data-section-id="${id}"${this.fitStyle(table, this.size.box, this.room - 34)}>Nota de la mesa: ${this.esc(table)}</div>` : '',
     ].join('');
   }
 
@@ -202,9 +239,11 @@ export class KitchenSheet {
       text(item.notes),
       packagingSaid ? '' : packaging,
     ].filter(Boolean);
-    return `<div class="ks-item"><div class="ks-qty ks-ink"${qtyFont === this.size.qty ? '' : ` style="font-size: ${this.mm(qtyFont)}"`}>${qty}</div><div class="ks-dish"><div class="ks-name${gone ? ' ks-gone' : ''}">${this.esc(item.product_name)}</div>${this.lines(item)
-      .map((line) => `<div class="ks-line"><span>•</span><span>${this.esc(line)}</span></div>`)
-      .join('')}${boxes.map((box) => `<div class="ks-box">${this.esc(box)}</div>`).join('')}</div></div>`;
+    const { size } = this;
+    const dish = this.room - size.qtyW - size.gap;
+    return `<div class="ks-item"><div class="ks-qty ks-ink"${qtyFont === this.size.qty ? '' : ` style="font-size: ${this.mm(qtyFont)}"`}>${qty}</div><div class="ks-dish"><div class="ks-name${gone ? ' ks-gone' : ''}"${this.fitStyle(text(item.product_name), size.name, dish)}>${this.esc(item.product_name)}</div>${this.lines(item)
+      .map((line) => `<div class="ks-line"${this.fitStyle(line, size.line, dish - size.line * 0.4 - 9)}><span>•</span><span>${this.esc(line)}</span></div>`)
+      .join('')}${boxes.map((box) => `<div class="ks-box"${this.fitStyle(box, size.box, dish - 34)}>${this.esc(box)}</div>`).join('')}</div></div>`;
   }
 
   private lines(item: StandardPrintItem): string[] {
@@ -223,9 +262,11 @@ export class KitchenSheet {
     const total = items
       .filter((item) => item.kitchen?.mark !== 'CANCELADO')
       .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
-    const noun = isDrinksArea(text(this.info.area)) ? 'bebida' : 'plato';
+    const noun = this.info.several_areas ? 'producto' : isDrinksArea(text(this.info.area)) ? 'bebida' : 'plato';
+    const count = `${quantity(total)} ${noun}${total === 1 ? '' : 's'}`;
     const rest = text(this.info.rest);
-    return `<div class="ks-foot"><span>${quantity(total)} ${noun}${total === 1 ? '' : 's'}</span>${rest ? `<span class="ks-rest">${this.esc(rest)}</span>` : ''}</div>`;
+    const restWidth = this.room - textEm(count) * this.size.total - 14;
+    return `<div class="ks-foot"><span>${count}</span>${rest ? `<span class="ks-rest"${this.fitStyle(rest, this.size.rest, restWidth)}>${this.esc(rest)}</span>` : ''}</div>`;
   }
 
   private mm(px: number): string {

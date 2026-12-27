@@ -11,6 +11,7 @@ import { resolveStoreTimezoneOrDefault } from '@common/utils/store-timezone.util
 import { KitchenOrderEvent, cancelledAt, readKitchenFires } from '../lib/kitchen-fire-log';
 import { KitchenSheetInfo, KitchenSheetMark, kitchenRestLabel, kitchenTime } from '../lib/kitchen-sheet';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
+import { USABLE_PRINTER } from '../../vendix-print/services/print-routes.service';
 import { startEarly } from '../lib/early-read.util';
 import { parseKitchenCorrectionDocumentId } from '../../kitchen-fire/kitchen-correction-document.util';
 import {
@@ -47,14 +48,15 @@ const isLiveItem = (item: { status?: string }): boolean =>
 
 /**
  * QUI-1443 — renglones del plato: variante, opciones y lo que se quita. Un
- * adicional se dice «Agregado: …»; un término o acompañante, con su grupo.
+ * adicional se dice «Agregado: …»; un término, tamaño o proteína, con su grupo
+ * aunque tenga recargo: el precio no dice si es un adicional.
  */
 export function kitchenItemLines(item: any, exclusions: string[]): string[] {
   const options = (item.order_item?.order_item_options ?? []).map((option: any) => {
     const name = (option.option_name ?? '').trim();
     if (!name) return '';
     const group = (option.group_name ?? '').trim();
-    const added = Number(option.price_delta) > 0 || !group || /adici|agreg|extra|topping/i.test(group);
+    const added = !group || /adici|agreg|extra|topping/i.test(group);
     const label = /^sin\s/i.test(name) || name.toLowerCase().startsWith(group.toLowerCase() || ' ')
       ? name
       : `${added ? 'Agregado' : group}: ${name}`;
@@ -420,11 +422,16 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
 
     if (opts.correction) {
       const item = items[0];
-      const at = item && cancelledAt(events, item.order_item_id, opts.correction.unitsCancelled);
-      return { info: { mark: 'CANCELADO', time: time(at) }, itemMarks };
+      const { unitsCancelled, unitsBefore } = opts.correction;
+      const at = item && cancelledAt(events, item.order_item_id, unitsCancelled, unitsBefore);
+      const area = item && opts.isPhysical ? await this.correctionArea(ticket, item) : undefined;
+      return { info: { mark: 'CANCELADO', time: time(at), ...(area && { area }) }, itemMarks };
     }
 
     const info: KitchenSheetInfo = { time: time(ticket.fired_at ?? ticket.created_at) };
+    if (opts.isPhysical && opts.stationId === null) {
+      info.several_areas = new Set(items.map((it) => kitchenItemStationId(it, ticket.kds_id))).size > 1;
+    }
     const live = items.filter((it) => it.status !== 'cancelled');
     if (items.length > 0 && live.length === 0) return { info: { ...info, mark: 'CANCELADO' }, itemMarks };
     for (const it of items) if (it.status === 'cancelled') itemMarks.set(it.id, 'CANCELADO');
@@ -449,7 +456,10 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
             const own = markOf(it);
             if (own) itemMarks.set(it.id, own);
           }
-        if (last > 0 && live.every((it) => rounds.get(ticketOf(it)) === last)) info.round = last;
+        // Lo «Por entregar» no se cocina y puede ir en su propia comanda, sin ronda.
+        const cooked = live.filter((it) => !it.is_delivery_only);
+        const counted = cooked.length > 0 ? cooked : live;
+        if (last > 0 && counted.every((it) => rounds.get(ticketOf(it)) === last)) info.round = last;
       }
       info.rest = kitchenRestLabel(
         opts.isPhysical
@@ -500,6 +510,33 @@ export class KitchenTicketDataProvider implements IDocumentDataProvider {
     return tickets
       .filter((t) => t.kds_id !== ticket.kds_id && t.items.some(isLiveItem))
       .map((t) => t.kds?.name ?? '');
+  }
+
+  /**
+   * Física: con reglas de impresión por área la cancelación sale en la impresora
+   * del área del plato (`PrintDestinationsService`), así que la nombra. Sin esas
+   * reglas sale con las demás hojas y no se declara un área.
+   */
+  private async correctionArea(ticket: any, item: any): Promise<string | undefined> {
+    try {
+      const routes = await this.prisma.print_routes.findMany({
+        where: { format_type: 'kitchen_ticket', kds_id: { not: null }, printer: USABLE_PRINTER },
+        select: { kds_id: true },
+      });
+      if (routes.length === 0) return undefined;
+      const stationId = kitchenItemStationId(item, ticket.kds_id);
+      const routed = new Set(routes.map((route) => route.kds_id));
+      const stations = await this.prisma.kds.findMany({
+        where: { id: { in: [...new Set([stationId, ...routes.map((route) => route.kds_id as number)])] } },
+        select: { id: true, name: true },
+      });
+      // Una regla de una estación borrada no separa nada.
+      if (!stations.some((station) => routed.has(station.id))) return undefined;
+      return stations.find((station) => station.id === stationId)?.name;
+    } catch (error) {
+      this.logger.warn(`Comanda ${ticket.id}: corrección sin área (${(error as Error)?.message})`);
+      return undefined;
+    }
   }
 
   /** Física con una hoja por área: las demás áreas con platos de la orden. */

@@ -393,7 +393,8 @@ export class PrintLayoutComposerService {
   /**
    * QUI-1443 · Los cuatro bloques de la comanda nueva. `null` = no es uno de
    * ellos (o la tienda le puso contenido propio) y se dibuja como siempre. Los
-   * campos que la tienda agregó a un bloque salen debajo.
+   * campos que la tienda agregó a la mesa o a las notas salen debajo; el editor
+   * no ofrece columnas ni datos del encabezado, que este diseño no lleva.
    */
   private renderKitchenSheetSection(
     sheet: KitchenSheet,

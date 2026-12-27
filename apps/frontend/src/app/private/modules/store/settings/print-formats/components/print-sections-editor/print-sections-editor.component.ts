@@ -20,6 +20,7 @@ import {
   catalogFieldsForSectionType,
   defaultFieldsForSectionType,
   mergeSectionFields,
+  usesKitchenSheet,
 } from '../../services/section-field-catalog';
 import {
   PrintSectionDefinition,
@@ -782,12 +783,18 @@ export class PrintSectionsEditorComponent {
     });
   }
 
+  /** QUI-1443: fields the new kitchen ticket never prints, or always prints by itself. */
+  private readonly kitchenSheet = computed(() => usesKitchenSheet(this.facade.draftDefinition()));
+
   availableFields(section: PrintSectionDefinition): Array<{ id: string; key: string; label: string }> {
-    return mergeSectionFields(section.fields as any, section.type);
+    const fields = mergeSectionFields(section.fields as any, section.type);
+    if (!this.kitchenSheet()) return fields;
+    return section.type === 'header' ? [] : fields.filter((field) => field.key !== 'document.notes');
   }
 
   /** Fijos que el documento ya trae aunque la plantilla no guarde `fields`. */
   defaultFields(section: PrintSectionDefinition): Array<{ id: string; key: string; label: string }> {
+    if (this.kitchenSheet()) return [];
     const storedIds = new Set((section.fields ?? []).map((f) => f.id));
     return defaultFieldsForSectionType(section.type).filter((d) => !storedIds.has(d.id));
   }

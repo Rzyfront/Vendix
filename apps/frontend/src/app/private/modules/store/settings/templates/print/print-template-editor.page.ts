@@ -37,7 +37,7 @@ import type {
 import { PrintFormatsFacade } from '../../print-formats/services/print-formats.facade';
 import { definitionToRegions } from './lib/canvas-region';
 import { applyAnnexAutoFix } from '../../print-formats/services/annex-auto-fix';
-import { sortSectionsByOrder } from '../../print-formats/services/section-field-catalog';
+import { sortSectionsByOrder, usesKitchenSheet } from '../../print-formats/services/section-field-catalog';
 import { PrintSectionsEditorComponent } from '../../print-formats/components/print-sections-editor/print-sections-editor.component';
 import { PrintColumnsEditorComponent } from '../../print-formats/components/print-columns-editor/print-columns-editor.component';
 import { PrintPropertiesPanelComponent } from '../../print-formats/components/print-properties-panel/print-properties-panel.component';
@@ -260,12 +260,12 @@ const NOT_EDITABLE_HERE_NOTE =
         <app-template-edit-tabs
           panelClass="p-3 md:p-4"
           testIdPrefix="print-editor-tab-"
-          [tabs]="editTabs"
-          [active]="editTab()"
+          [tabs]="editTabs()"
+          [active]="activeEditTab()"
           (selected)="editTab.set($event)"
         >
           @if (facade.draftDefinition(); as draft) {
-            @switch (editTab()) {
+            @switch (activeEditTab()) {
               @case ('blocks') {
                 <app-print-sections-editor [readOnly]="!canEdit()" (propertiesRequested)="onBlockSelected()" />
               }
@@ -423,7 +423,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly vexCopy = PRINT_TEMPLATE_DESIGN_CHAT_COPY;
 
   protected readonly backRoute = BACK_ROUTE;
-  protected readonly editTabs = EDIT_TABS;
+  /** QUI-1443: the new kitchen ticket has no table, so «Columnas» would change nothing. */
+  protected readonly editTabs = computed(() =>
+    usesKitchenSheet(this.facade.draftDefinition()) ? EDIT_TABS.filter((tab) => tab.id !== 'columns') : EDIT_TABS,
+  );
   /**
    * Structured blocks have no text to click: a variable only goes in
    * a «Texto personalizado» block or in the «Plantilla personalizada».
@@ -434,6 +437,10 @@ export class PrintTemplateEditorPage implements UnsavedChangesAware {
   protected readonly canManage = injectCanManageTemplates('print');
 
   protected readonly editTab = signal<EditTab>('blocks');
+  /** The chosen tab, or «Bloques» when this template does not have it. */
+  protected readonly activeEditTab = computed<EditTab>(() =>
+    this.editTabs().some((tab) => tab.id === this.editTab()) ? this.editTab() : 'blocks',
+  );
   protected readonly sidePanel = signal<string | null>(null);
   protected readonly mobileView = signal<TemplateEditorMobileView>('edit');
   protected readonly historyOpen = signal(false);

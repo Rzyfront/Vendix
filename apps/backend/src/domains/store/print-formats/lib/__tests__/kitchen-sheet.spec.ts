@@ -92,6 +92,10 @@ describe('la comanda impresa', () => {
     expect(html).toContain('Pedido #128');
   });
 
+  it('la hoja que junta varias áreas cuenta productos', () => {
+    expect(print(order({ kitchen: { place: 'Mesa 12', several_areas: true } }))).toContain('3 productos');
+  });
+
   it('cancelación: CANCELADO, plato tachado y cuántos quedan', () => {
     const html = print(
       order({
@@ -114,6 +118,67 @@ describe('la comanda impresa', () => {
     expect(html).toContain('<div class="ks ks-mark">AGREGADO</div>');
     expect(html).toContain('3 bebidas');
     expect(html).not.toContain('<b>rápido</b>');
+  });
+});
+
+describe('con la letra agrandada en el editor', () => {
+  /** Avances reales de Arial negrita (em), de las letras usadas aquí. */
+  const EM: Record<string, number> = {
+    ...Object.fromEntries([...'0123456789aceksvxyz'].map((c) => [c, 0.556])),
+    ...Object.fromEntries([...'bdghnopqu'].map((c) => [c, 0.611])),
+    ...Object.fromEntries([...'ABCDHKNRU'].map((c) => [c, 0.722])),
+    ...Object.fromEntries([...'EPSVXY'].map((c) => [c, 0.667])),
+    ...Object.fromEntries([...'FLTZ'].map((c) => [c, 0.611])),
+    ...Object.fromEntries([...'GOQ'].map((c) => [c, 0.778])),
+    ...Object.fromEntries([...' .,:Iijl'].map((c) => [c, 0.334])),
+    f: 0.333, t: 0.333, r: 0.389, m: 0.889, w: 0.778, M: 0.833, W: 0.944,
+  };
+  const em = (value: string) =>
+    [...value.normalize('NFD').replace(/[\u0300-\u036f]/g, '')].reduce((sum, c) => sum + EM[c], 0);
+  const word = (value: string) => Math.max(...value.split(' ').map(em));
+
+  const at = (width_mm: number, pt: number, place: string, area: string, dish: string) => {
+    const definition = width_mm === 58 ? on58(factory()) : factory();
+    definition.styles = { ...definition.styles, font_size_base_pt: pt } as PrintFormatDefinition['styles'];
+    const html = composer.compose(
+      definition,
+      order({ kitchen: { area, place, time: '8:42 p. m.' }, items: [{ index: 1, quantity: 1, product_name: dish }] }, {
+        waiter_name: undefined,
+      }) as unknown as StandardPrintDataModel,
+      'dummy',
+    );
+    /** Tamaño propio del elemento o, si no tiene, el de la hoja de estilos. */
+    const font = (cls: string) =>
+      Number(
+        (new RegExp(`class="[^"]*\\b${cls}(?=[ "])[^>]*font-size: ([\\d.]+)mm`).exec(html) ??
+          new RegExp(`\\.${cls} \\{[^}]*font-size: ([\\d.]+)mm`).exec(html))![1],
+      );
+    const pad = (cls: string) => Number(new RegExp(`\\.${cls} \\{[^}]*padding: [\\d.]+mm ([\\d.]+)mm`).exec(html)![1]);
+    const [, qty, gap] = /\.ks-item \{[^}]*columns: ([\d.]+)mm [^;]*; column-gap: ([\d.]+)mm/.exec(html)!.map(Number);
+    return { font, pad, dishLeft: qty + gap };
+  };
+
+  it.each(
+    [80, 58].flatMap((width) =>
+      [11, 16, 24].flatMap((pt) => [
+        [width, pt, 'Domicilio', 'Peluquería', 'Chicharrón'],
+        [width, pt, 'Mesa 12', 'Cocina', 'Churrasco'],
+      ]),
+    ) as Array<[number, number, string, string, string]>,
+  )('%s mm a %s pt: «%s», «%s» y «%s» caben sin partirse', (width, pt, place, area, dish) => {
+    const { font, pad, dishLeft } = at(width, pt, place, area, dish);
+    const content = width === 58 ? 48 : 72;
+    expect(word(place) * font('ks-place')).toBeLessThanOrEqual(content);
+    expect((word(area.toUpperCase()) + em('8:42 p. m.')) * font('ks-bar') + pad('ks-bar') * 2).toBeLessThanOrEqual(content);
+    expect(word(dish) * font('ks-name')).toBeLessThanOrEqual(content - dishLeft);
+  });
+
+  it('con la letra de fábrica las medidas son las del diseño aprobado', () => {
+    const { font } = at(80, 11, 'Mesa 12', 'Cocina', 'Bandeja paisa');
+    const px = (value: number) => (value * 72) / 560;
+    expect(font('ks-place')).toBeCloseTo(px(78), 2);
+    expect(font('ks-bar')).toBeCloseTo(px(30), 2);
+    expect(font('ks-name')).toBeCloseTo(px(37), 2);
   });
 });
 
@@ -193,6 +258,19 @@ describe('rondas del pedido', () => {
     const events = [cancel(1, 5), cancel(2, 9)];
     expect(cancelledAt(events, 7, 1)).toEqual(events[0].created_at);
     expect(cancelledAt(events, 8, 1)).toBeUndefined();
+  });
+
+  it('dos cancelaciones de la misma cantidad se distinguen por cuántos había', () => {
+    const cancel = (before: number, minute: number): KitchenOrderEvent => ({
+      event_type: 'item_cancelled',
+      order_item_id: 7,
+      payload: { quantity_cancelled: 1, quantity_before: before },
+      created_at: new Date(Date.UTC(2026, 11, 24, 1, minute)),
+    });
+    const events = [cancel(3, 5), cancel(2, 9)];
+    expect(cancelledAt(events, 7, 1, 3)).toEqual(events[0].created_at);
+    expect(cancelledAt(events, 7, 1, 2)).toEqual(events[1].created_at);
+    expect(cancelledAt(events, 7, 1, 9)).toEqual(events[1].created_at);
   });
 });
 

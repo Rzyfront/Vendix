@@ -1129,6 +1129,24 @@ describe('PrintTemplateEditorPage (QUI-1199 P9)', () => {
       expect(banner()).toBeNull();
     });
 
+    it('con la comanda nueva no hay pestaña «Columnas»: ahí no cambiaría nada', async () => {
+      const columnsTab = () => fixture.debugElement.query(By.css('[data-testid="print-editor-tab-columns"]'));
+      const sheet = kitchen(false);
+      sheet.definition.sections[0].layout = 'sheet';
+      await setup({ formatType: 'kitchen_ticket' }, () => {
+        client.getFormatDetail.and.returnValue(of(kitchen(true)));
+        client.useNewKitchenDesign.and.returnValue(of(sheet));
+      });
+      page()['editTab'].set('columns');
+      await settle();
+      expect(columnsTab()).not.toBeNull();
+
+      banner().query(By.css('button')).nativeElement.click();
+      await settle();
+      expect(columnsTab()).toBeNull();
+      expect(page()['activeEditTab']()).toBe('blocks');
+    });
+
     it('sin comanda anterior no hay aviso', async () => {
       await setup({ formatType: 'kitchen_ticket' }, () => client.getFormatDetail.and.returnValue(of(kitchen(false))));
       expect(banner()).toBeNull();
