@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 
+from comparar import compare
 from impresora_falsa import CUT, RASTER, draw
 from rollo_falso import ROLL_58, ROLL_80, read_pdf, set_paper
 from vendix_falso import STORE, TOKEN, Vendix
@@ -116,7 +117,7 @@ def main():
     data.mkdir(parents=True)
     settings = {
         "network": [f"red:{NET}"],
-        "choices": {f"win:{RAW}": {"direct": True}, f"win:{BY_HAND}": {"driver": True}},
+        "choices": {f"win:{RAW}": {"direct": True, "dpi": "180"}, f"win:{BY_HAND}": {"driver": True}},
         "server": f"http://127.0.0.1:{API}/api",
     }
     (data / "ajustes.json").write_text(json.dumps(settings), "utf-8")
@@ -186,7 +187,10 @@ def main():
         _, narrow = timed(simple(5), paper=58)
         assert wide[wide.find(RASTER) + 4] == 72 and narrow[narrow.find(RASTER) + 4] == 48
         assert height(narrow) < height(wide), "en 58 mm se reduce completa, no se corta"
-        say("Una hoja de 80 mm en papel de 58 mm sale completa, más pequeña")
+        _, epson = timed(simple(5), dpi=180)
+        _, epson58 = timed(simple(5), paper=58, dpi=180)
+        assert epson[epson.find(RASTER) + 4] == 64 and epson58[epson58.find(RASTER) + 4] == 45
+        say("Una hoja de 80 mm en papel de 58 mm sale completa, más pequeña, a 203 y a 180 dpi")
         _, big = timed(simple(3, "<!--" + "x" * 2_500_000 + "-->"))
         assert height(big) < height(wide)
         say("Una hoja de más de 2 MB sale")
@@ -281,7 +285,9 @@ def main():
             finished(vendix.send(kitchen, name), "printed", 60)
             until(lambda f=folder / file: f.exists() and f.stat().st_size, 10, f"no salió {file}")
             shutil.copy(folder / file, OUT / file)
-        assert (OUT / "windows-rapida.bin").read_bytes().endswith(CUT)
+        raw = (OUT / "windows-rapida.bin").read_bytes()
+        assert raw.endswith(CUT)
+        assert raw[raw.find(RASTER) + 4] == 64, "debía usar los 180 dpi elegidos en la app"
         say("Imprime en las de Windows, con su controlador y directo")
 
         # Controladores que ignoran la medida pedida: el tiquete empieza arriba y sale una vez
@@ -289,12 +295,15 @@ def main():
             query = f"Get-CimInstance Win32_PerfRawData_Spooler_PrintQueue -Filter \"Name='{name}'\""
             return int(powershell(f"({query}).TotalJobsPrinted") or 0)
 
-        def through(name, label, lines, end, **more):
+        def through_html(name, html, end, **more):
             port = OUT / f"{name}.prn"
             port.unlink(missing_ok=True)
-            finished(vendix.send(simple(lines), name, **more), "printed", 60)
+            finished(vendix.send(html, name, **more), "printed", 60)
             until(lambda: port.exists() and end in port.read_bytes()[-32:], 15, f"{name}: no salió completa")
-            data = port.read_bytes()
+            return port.read_bytes()
+
+        def through(name, label, lines, end, **more):
+            data = through_html(name, simple(lines), end, **more)
             (OUT / f"rollo-{name}-{label}.{'bin' if end == CUT else 'pdf'}").write_bytes(data)
             return data
 
@@ -318,6 +327,15 @@ def main():
                 assert top < 10, f"{name}, {label}: empieza a {top:.0f} mm"
                 assert (pages > 1) == (label == "largo"), f"{name}, {label}: {pages} páginas"
         say("Por el controlador, elegido a mano o sin saber la marca, también empieza arriba")
+
+        # La misma plantilla que en el navegador: mismo ancho, misma letra, nada cortado
+        for line in compare(
+            ticket,
+            OUT / "comparacion",
+            direct=lambda html, dpi: timed(html, dpi=dpi)[1],
+            driver=lambda html: through_html(UNKNOWN, html, b"%%EOF"),
+        ):
+            say(line)
 
         # En carta nada cambia: el tiquete sigue donde WebView2 lo pone, en el centro.
         letter = folder / "windows-diseno.pdf"
@@ -401,6 +419,7 @@ def main():
         shutil.rmtree(home, ignore_errors=True)
         (OUT / "resumen.txt").write_text("\n".join(log), "utf-8")
     draw(OUT)
+    draw(OUT / "comparacion")
 
 
 if __name__ == "__main__":

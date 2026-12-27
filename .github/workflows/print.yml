@@ -75,7 +75,10 @@ jobs:
       - name: Probar el .exe con impresoras de mentira
         run: ./ci/probar.ps1
       - name: Probar la app vinculada a un Vendix de mentira
-        run: python ci/prueba_conectada.py
+        # pypdfium2 solo lee los PDF para comparar la hoja con la del navegador.
+        run: |
+          python -m pip install --disable-pip-version-check pypdfium2==4.30.0
+          python ci/prueba_conectada.py
       - name: Paquete MSIX sin firmar
         run: ./ci/empaquetar.ps1
       - name: Juntar el .exe y su guía

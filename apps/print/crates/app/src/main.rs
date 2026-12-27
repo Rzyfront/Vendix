@@ -33,8 +33,8 @@ use vendix_print_core::job::{DocKind, Job, Opinion, Record, Target, Via, network
 use vendix_print_core::journal::Journal;
 use vendix_print_core::layout::{paper_warning, roll_of};
 use vendix_print_core::mono::png_rgba;
+use vendix_print_core::paper::Dpi;
 use vendix_print_core::report::{self, Machine};
-use vendix_print_core::route::Way;
 use vendix_print_core::server::Server;
 use worker::{Order, Reply, SheetOrder};
 use wry::{WebContext, WebView, WebViewBuilder};
@@ -101,6 +101,8 @@ struct PrinterView {
     red: bool,
     /// Cómo la llama la tienda y qué papel le puso, si está vinculada.
     vendix: Option<String>,
+    /// «203 dpi, 576 puntos, 48 letras por renglón».
+    cabezal: String,
     #[serde(flatten)]
     ajuste: Choice,
 }
@@ -148,14 +150,14 @@ struct Screen {
 /// estar detenida en un cuadro de «Guardar como».
 struct Wiring {
     networks: Vec<String>,
-    ways: BTreeMap<String, Way>,
+    choices: BTreeMap<String, Choice>,
 }
 
 impl From<&Settings> for Wiring {
     fn from(s: &Settings) -> Self {
         Self {
             networks: s.network.clone(),
-            ways: s.choices.iter().map(|(id, c)| (id.clone(), c.way())).collect(),
+            choices: s.choices.clone(),
         }
     }
 }
@@ -278,8 +280,10 @@ fn connect(
             move |sheet| {
                 let w = wiring.lock().unwrap_or_else(PoisonError::into_inner);
                 let target = Target::from_key(&sheet.printer_key, &w.networks);
+                let choice = w.choices.get(&target.id()).copied().unwrap_or_default();
                 let _ = orders.send(Order::Sheet(SheetOrder {
-                    way: w.ways.get(&target.id()).copied().unwrap_or_default(),
+                    way: choice.way(),
+                    dpi: choice.dpi.or_else(|| sheet.dpi.and_then(Dpi::of)),
                     target,
                     sheet,
                     allowed_at: SystemTime::now(),
@@ -560,6 +564,7 @@ impl App {
                         via,
                         roll: choice.roll,
                         charset: choice.charset,
+                        dpi: self.dpi(&target),
                         target,
                         way: choice.way(),
                         date: system::now(),
@@ -719,6 +724,19 @@ impl App {
         })
     }
 
+    /// La resolución elegida aquí o, si no, en Vendix. `None`: automática.
+    fn dpi(&self, target: &Target) -> Option<Dpi> {
+        let in_vendix = || self.configured(&target.key())?.dpi.and_then(Dpi::of);
+        self.choice(&target.id()).dpi.or_else(in_vendix)
+    }
+
+    /// Lo que se usaría ahora con el papel de la prueba.
+    fn head(&self, target: &Target) -> String {
+        let installed = self.printers.iter().find(|p| Target::Windows(p.name.clone()) == *target);
+        let paper_mm = self.choice(&target.id()).roll.paper_mm();
+        worker::head_of(paper_mm, self.dpi(target), installed).label()
+    }
+
     fn configured(&self, key: &str) -> Option<&vendix_print_core::api::Configured> {
         self.state.printers.iter().find(|c| c.printer_key == key)
     }
@@ -732,7 +750,8 @@ impl App {
 
     fn views(&self) -> Vec<PrinterView> {
         let installed = self.printers.iter().filter(|p| !is_virtual(p)).map(|p| {
-            let id = Target::Windows(p.name.clone()).id();
+            let target = Target::Windows(p.name.clone());
+            let id = target.id();
             PrinterView {
                 nombre: p.name.clone(),
                 detalle: format!("{} · {}", p.driver, p.port),
@@ -740,6 +759,7 @@ impl App {
                 lista: p.ready,
                 red: false,
                 vendix: self.in_vendix(&p.name),
+                cabezal: self.head(&target),
                 ajuste: self.choice(&id),
                 id,
             }
@@ -758,6 +778,7 @@ impl App {
                 lista,
                 red: true,
                 vendix: self.in_vendix(&target.key()),
+                cabezal: self.head(&target),
                 ajuste: self.choice(id),
                 id: id.clone(),
             })
@@ -811,17 +832,20 @@ impl App {
                         g.paper_width_mm, g.paper_height_mm, g.printable_width_mm
                     )
                 });
-                let last = self.routes.get(&Target::Windows(p.name.clone()).id());
+                let target = Target::Windows(p.name.clone());
+                let head = format!("{} dpi según Windows; se usan {}", p.dpi, self.head(&target));
+                let last = self.routes.get(&target.id());
                 let last = last.map_or("sin hojas desde que abrió".into(), |n| format!("última hoja: {n}"));
                 format!(
-                    "{} | {} | {} | {} | {page} | {last}",
+                    "{} | {} | {} | {} | {page} | {head} | {last}",
                     p.name, p.driver, p.port, p.status
                 )
             })
             .collect();
         for id in &self.settings.network {
             let state = self.health.get(id).map_or("Sin revisar", |h| h.1.as_str());
-            printers.push(format!("{id} | {state}"));
+            let head = Target::from_id(id).map_or(String::new(), |t| self.head(&t));
+            printers.push(format!("{id} | {state} | {head}"));
         }
         let date = system::now();
         let machine = Machine {

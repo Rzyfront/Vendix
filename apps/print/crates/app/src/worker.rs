@@ -8,9 +8,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 use vendix_print_core::api::{Outcome, Sheet};
 use vendix_print_core::job::{Fault, Job, Measures, Record, Target, Via};
-use vendix_print_core::layout::{DriverPage, page_layout, paper_layout, paper_warning};
+use vendix_print_core::layout::{PageLayout, direct_layout, head, paper_layout, paper_warning};
 use vendix_print_core::mono::Mono;
-use vendix_print_core::paper::{DOTS_PER_MM, printable_mm};
+use vendix_print_core::paper::{Dpi, Head};
 use vendix_print_core::route::{self, Height, Route, Way, speaks_escpos};
 use vendix_print_core::{escpos, html, net};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -31,6 +31,8 @@ pub struct SheetOrder {
     pub target: Target,
     /// Lo elegido en «Cómo imprime» para esa impresora.
     pub way: Way,
+    /// Resolución elegida aquí o en Vendix para esa impresora.
+    pub dpi: Option<Dpi>,
     pub allowed_at: SystemTime,
 }
 
@@ -164,11 +166,16 @@ impl Worker {
         self.suspect = true;
         self.open_engine()?;
         let engine = self.engine.as_ref().expect("se acaba de abrir");
-        let load = |driver: Option<DriverPage>| {
-            let layout = paper_layout(s.paper_width_mm, driver);
+        let head = head_of(s.paper_width_mm, o.dpi, printer.as_ref());
+        // Directo no usa el papel del controlador: se maqueta al del rollo.
+        let direct = direct_layout(s.paper_width_mm, head);
+        let load = |layout: PageLayout| {
             engine.load(&s.html, layout.page_width_mm, &html::fit_js(layout, &document))
         };
-        let mut page = load(printer.as_ref().and_then(|p| p.page).filter(|_| o.way != Way::Direct))?;
+        let mut page = load(match &printer {
+            Some(p) if o.way != Way::Direct => paper_layout(s.paper_width_mm, p.page),
+            _ => direct,
+        })?;
         let mut note = None;
         if let Some(p) = &printer {
             let mut plan = Plan::new(p, o.way, s.paper_width_mm, page);
@@ -180,15 +187,13 @@ impl Worker {
                     note: Some(plan.note),
                 });
             }
-            note = Some(plan.note);
-            // Directo no usa el papel del controlador: se maqueta al del rollo.
+            note = Some(format!("{}. Cabezal: {}", plan.note, head.label()));
             if o.way != Way::Direct {
-                page = load(None)?;
+                page = load(direct)?;
             }
         }
-        let image = rasterize(engine.pdf(page)?, s.paper_width_mm * DOTS_PER_MM)?
-            .crop_center(printable_mm(s.paper_width_mm) * DOTS_PER_MM);
-        let bytes = escpos::render_image(&image).repeat(copies as usize);
+        let image = rasterize(engine.pdf(page)?, head.paper_dots())?;
+        let bytes = escpos::render_image(&image, head).repeat(copies as usize);
         self.suspect = false;
         let jobs = match &o.target {
             Target::Windows(name) => vec![spooler::send_raw(name, &document, &bytes)?],
@@ -220,9 +225,15 @@ impl Worker {
 
     fn fast(&mut self, job: &Job) -> Result<Measures, Fault> {
         let start = Instant::now();
-        let bytes = escpos::render(&job.document(), job.roll, job.charset, &Mono::from_png(LOGO)?)?;
+        let printer = match &job.target {
+            Target::Windows(name) => spooler::find(name).ok(),
+            Target::Network(..) => None,
+        };
+        let head = head_of(job.roll.paper_mm(), job.dpi, printer.as_ref());
+        let bytes = escpos::render(&job.document(), head, job.charset, &Mono::from_png(LOGO)?)?;
         let m = Measures {
             prepare_ms: ms(start),
+            notes: vec![format!("Cabezal: {}", head.label())],
             ..Default::default()
         };
         deliver(job, &bytes, m)
@@ -248,12 +259,17 @@ impl Worker {
                 .push(format!("Incluye {} ms de abrir WebView2 por primera vez", ms(start)));
         }
         let engine = self.engine.as_ref().expect("se acaba de abrir");
-        let load = |driver: Option<DriverPage>| {
-            let layout = page_layout(job.roll, driver);
+        let head = head_of(paper_mm, job.dpi, printer.as_ref());
+        let direct = direct_layout(paper_mm, head);
+        let load = |layout: PageLayout| {
             let html = html::render(&job.document(), job.roll, layout, LOGO)?;
             engine.load(&html, layout.page_width_mm, html::MEASURE_JS)
         };
-        let mut page = load(driver.filter(|_| job.way != Way::Direct))?;
+        let mut page = load(if printer.is_some() && job.way != Way::Direct {
+            paper_layout(paper_mm, driver)
+        } else {
+            direct
+        })?;
         if let Some(p) = &printer {
             m.prepare_ms = ms(start);
             let handing = Instant::now();
@@ -271,11 +287,12 @@ impl Worker {
                 return Ok(m);
             }
             if job.way != Way::Direct {
-                page = load(None)?;
+                page = load(direct)?;
             }
         }
-        let image = rasterize(engine.pdf(page)?, job.roll.paper_dots())?.crop_center(job.roll.printable_dots());
-        let bytes = escpos::render_image(&image);
+        m.notes.push(format!("Cabezal: {}", head.label()));
+        let image = rasterize(engine.pdf(page)?, head.paper_dots())?;
+        let bytes = escpos::render_image(&image, head);
         m.prepare_ms = ms(start);
         deliver(job, &bytes, m)
     }
@@ -332,6 +349,16 @@ impl Plan {
         }
         Ok(Some(last))
     }
+}
+
+/// El cabezal al que se le mandan los puntos.
+pub fn head_of(paper_mm: u32, chosen: Option<Dpi>, printer: Option<&WinPrinter>) -> Head {
+    head(
+        paper_mm,
+        chosen,
+        printer.map_or(0, |p| p.dpi),
+        printer.and_then(|p| p.page),
+    )
 }
 
 fn copies(sheet: &Sheet) -> u32 {

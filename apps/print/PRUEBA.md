@@ -38,6 +38,7 @@ No debe salir ningún cuadro para confirmar. Cada papel dice su número de prueb
 
 En «Resultados de las pruebas», marca **Salió bien** o **Con problemas** y escribe qué viste.
 
+Si el tiquete sale cortado a los lados o cada renglón salta al siguiente, cambia **Resolución**: 180 dpi en las Epson TM-T88, 203 dpi en casi todas las demás. Debajo de las opciones dice cuál está usando.
 Si en **Rápida** las tildes salen cambiadas, prueba con otra opción de **Letras**.
 Si tienes rollos de los dos anchos, cambia el papel, cambia **Rollo de la prueba** y repite.
 El tiquete debe empezar arriba y cortar después del último renglón. Si no, prueba **Cómo imprime → Directo, sin controlador** y guarda el reporte: dice qué vía usó y qué papel aceptó el controlador.

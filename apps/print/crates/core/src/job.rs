@@ -4,7 +4,7 @@
 use crate::api::Outcome;
 use crate::document::{Document, sample_kitchen, sample_ticket};
 use crate::escpos::Charset;
-use crate::paper::Roll;
+use crate::paper::{Dpi, Roll};
 use crate::route::Way;
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
@@ -116,6 +116,8 @@ pub struct Job {
     pub via: Via,
     pub roll: Roll,
     pub charset: Charset,
+    /// Resolución elegida aquí o en Vendix.
+    pub dpi: Option<Dpi>,
     pub target: Target,
     /// Solo cuenta en una impresora instalada en Windows, con el diseño de Vendix.
     pub way: Way,

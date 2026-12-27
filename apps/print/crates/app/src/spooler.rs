@@ -36,6 +36,8 @@ pub struct WinPrinter {
     pub ready: bool,
     pub status: String,
     pub page: Option<DriverPage>,
+    /// Puntos por pulgada a lo ancho, según el controlador. 0: no lo dice.
+    pub dpi: u32,
 }
 
 /// Memoria alineada para las estructuras que devuelve la cola de impresión.
@@ -80,8 +82,8 @@ fn status(info: &PRINTER_INFO_2W) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Medidas del papel según el controlador.
-fn driver_page(name: &HSTRING, devmode: *const DEVMODEW) -> Option<DriverPage> {
+/// Medidas del papel y puntos por pulgada a lo ancho, según el controlador.
+fn driver_page(name: &HSTRING, devmode: *const DEVMODEW) -> Option<(DriverPage, u32)> {
     unsafe {
         let dc = CreateICW(
             PCWSTR::null(),
@@ -95,11 +97,14 @@ fn driver_page(name: &HSTRING, devmode: *const DEVMODEW) -> Option<DriverPage> {
         let cap = |index| f64::from(GetDeviceCaps(Some(dc), index));
         let (dpi_x, dpi_y) = (cap(LOGPIXELSX), cap(LOGPIXELSY));
         let mm = |dots: f64, dpi: f64| (dots / dpi * 25.4 * 10.0).round() / 10.0;
-        let page = (dpi_x > 0.0 && dpi_y > 0.0).then(|| DriverPage {
-            paper_width_mm: mm(cap(PHYSICALWIDTH), dpi_x),
-            paper_height_mm: mm(cap(PHYSICALHEIGHT), dpi_y),
-            printable_width_mm: mm(cap(HORZRES), dpi_x),
-            left_offset_mm: mm(cap(PHYSICALOFFSETX), dpi_x),
+        let page = (dpi_x > 0.0 && dpi_y > 0.0).then(|| {
+            let page = DriverPage {
+                paper_width_mm: mm(cap(PHYSICALWIDTH), dpi_x),
+                paper_height_mm: mm(cap(PHYSICALHEIGHT), dpi_y),
+                printable_width_mm: mm(cap(HORZRES), dpi_x),
+                left_offset_mm: mm(cap(PHYSICALOFFSETX), dpi_x),
+            };
+            (page, dpi_x as u32)
         });
         let _ = DeleteDC(dc);
         page
@@ -109,12 +114,14 @@ fn driver_page(name: &HSTRING, devmode: *const DEVMODEW) -> Option<DriverPage> {
 fn describe(i: &PRINTER_INFO_2W) -> WinPrinter {
     let name = text(i.pPrinterName);
     let state = status(i);
+    let (page, dpi) = driver_page(&HSTRING::from(&name), i.pDevMode).unzip();
     WinPrinter {
         driver: text(i.pDriverName),
         port: text(i.pPortName),
         ready: state.is_ok(),
         status: state.err().unwrap_or("Lista").into(),
-        page: driver_page(&HSTRING::from(&name), i.pDevMode),
+        page,
+        dpi: dpi.unwrap_or_default(),
         name,
     }
 }
@@ -156,7 +163,7 @@ pub fn accepted(name: &str, width_mm: f64, height_mm: f64) -> Option<DriverPage>
         if DocumentPropertiesW(None, printer.0, &name, Some(got), Some(asked), mode) != IDOK.0 {
             return None;
         }
-        driver_page(&name, got)
+        driver_page(&name, got).map(|(page, _)| page)
     }
 }
 

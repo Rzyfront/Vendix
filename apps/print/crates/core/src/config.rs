@@ -2,7 +2,7 @@
 
 use crate::escpos::Charset;
 use crate::job::{Record, Target};
-use crate::paper::Roll;
+use crate::paper::{Dpi, Roll};
 use crate::queue::write_file;
 use crate::route::Way;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,8 @@ pub struct Choice {
     /// Siempre por su controlador, aunque la app escogería otra cosa. Sin `direct`
     /// ni `driver` decide la app en cada hoja.
     pub driver: bool,
+    /// Resolución del cabezal. `None`: la que diga Vendix, el controlador o 203.
+    pub dpi: Option<Dpi>,
 }
 
 impl Choice {
@@ -112,6 +114,7 @@ mod tests {
             charset: Charset::Wpc1252,
             direct: false,
             driver: true,
+            dpi: Some(Dpi::D180),
         };
         s.choices.insert(t.id(), narrow);
         assert_eq!(s.next_number(), 1);
@@ -129,6 +132,7 @@ mod tests {
         let old: Settings = serde_json::from_str(old).unwrap();
         assert!(old.autostart_done && old.installation_id.is_empty());
         assert_eq!((old.choice("win:A").roll, old.last_number), (Roll::Mm58, 4));
+        assert_eq!(old.choice("win:A").dpi, None);
 
         // Quien ya había puesto «Directo» lo conserva; lo demás pasa a automático.
         let old = r#"{"choices":{"win:A":{"direct":true},"win:B":{"roll":"58","charset":"pc850","direct":false}}}"#;

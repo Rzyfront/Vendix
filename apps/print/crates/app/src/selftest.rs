@@ -19,7 +19,7 @@ pub fn run(args: &[String]) -> i32 {
     let printers = match spooler::list() {
         Ok(all) => all
             .iter()
-            .map(|p| format!("{} | {} | {} | {} | {:?}", p.name, p.driver, p.port, p.status, p.page))
+            .map(|p| format!("{} | {} | {} | {} | {:?} | {} dpi", p.name, p.driver, p.port, p.status, p.page, p.dpi))
             .collect(),
         Err(e) => vec![e],
     };
@@ -49,6 +49,7 @@ pub fn run(args: &[String]) -> i32 {
                     via,
                     roll,
                     charset: Default::default(),
+                    dpi: None,
                     target: target.clone(),
                     way: Default::default(),
                     date: system::now(),
