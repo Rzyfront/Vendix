@@ -117,8 +117,8 @@
   }
   &[data-type='COMPLAINT'] {
     background: var(--color-warning-100, #fef3c7);
-  /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
-  --dark-ink-soft: var(--dark-ink);
+    /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
+    --dark-ink-soft: var(--dark-ink);
     color: var(--dark-ink-warning, #92400e);
   }
   &[data-type='CLAIM'] {
@@ -416,8 +416,8 @@
 
   .badge--internal {
     background: var(--color-warning-100, #fef3c7);
-  /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
-  --dark-ink-soft: var(--dark-ink);
+    /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
+    --dark-ink-soft: var(--dark-ink);
     color: var(--dark-ink-warning, #92400e);
   }
 

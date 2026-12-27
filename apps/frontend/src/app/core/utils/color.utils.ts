@@ -221,6 +221,17 @@ export class ColorUtils {
     }
 
     /**
+     * Letra que se lee sobre `fill`: `label` si ya alcanza 4,5; si no, blanco o
+     * casi-negro, y negro puro en los tonos medios donde ninguno de los dos llega.
+     */
+    static labelOn(fill: string, label: string): string {
+        if (this.contrastRatio(fill, label) >= 4.5) return label;
+        let best = this.pickForeground(fill);
+        if (this.contrastRatio(fill, best) < 4.5) best = '#000000';
+        return this.contrastRatio(fill, best) > this.contrastRatio(fill, label) ? best : label;
+    }
+
+    /**
      * Devuelve el color tal cual si ya alcanza `min` contra TODOS los fondos; si
      * no, lo acerca a `anchor` (el texto del modo activo) en pasos pequeños y se
      * queda con el primero que cumple: el tono más parecido al original que se lee.

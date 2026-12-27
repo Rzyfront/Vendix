@@ -602,6 +602,10 @@ select {
   /* Y cuánto queda al usarlo de fondo con letra blanca encima:
      `color-mix(in srgb, X var(--dark-fill-share, 100%), #0f172a)`. */
   --dark-fill-share: 30%;
+  /* Letra sobre el color de la tienda tal como está guardado, sin aclarar: blanca en
+     claro y, en oscuro, la que se lee sobre ese color (`ColorUtils.labelOn`):
+     `color-mix(in srgb, #fff var(--dark-label-share, 100%), X)`. */
+  --dark-label-share: 0%;
   --dark-ai-share: 0.4;
   --dark-fill-success: #166534;
   --dark-fill-error: #b91c1c;

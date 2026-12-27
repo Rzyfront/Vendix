@@ -677,8 +677,8 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
           }
           &:has(app-icon[name='clock']) {
             background: var(--color-warning-100, #fef3c7);
-  /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
-  --dark-ink-soft: var(--dark-ink);
+            /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
+            --dark-ink-soft: var(--dark-ink);
             color: var(--dark-ink-warning, #92400e);
           }
         }
@@ -1122,8 +1122,8 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
         margin: 0 0 1rem;
         padding: 0.625rem 0.75rem;
         background: var(--color-warning-100, #fef3c7);
-  /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
-  --dark-ink-soft: var(--dark-ink);
+        /* Solo existe en oscuro: su letra de apoyo sube a la principal. */
+        --dark-ink-soft: var(--dark-ink);
         border: 1px solid var(--color-warning-200, #fde68a);
         border-radius: 8px;
         color: var(--dark-ink-warning, #92400e);

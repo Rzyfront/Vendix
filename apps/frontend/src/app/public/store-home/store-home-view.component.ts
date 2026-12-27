@@ -2,6 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
 import { RouterModule } from '@angular/router';
 import { AppPageViewComponent } from '../app-page/app-page-view.component';
 import type { StoreHomePublic } from './store-home.service';
+import { ColorUtils } from '../../core/utils/color.utils';
 import { VendixWebpPipe } from '../../shared/pipes/vendix-webp.pipe';
 
 /** Vendix's own brand, used when neither the store nor its organization has one. */
@@ -49,6 +50,7 @@ export interface StoreHomeDomainFallback {
               routerLink="/auth/login"
               class="inline-flex min-h-12 items-center justify-center rounded-xl px-8 py-3 text-base font-semibold text-white vx-on-primary shadow-sm transition hover:shadow-md"
               [style.background]="buttonColor()"
+              [style.color]="buttonInk()"
               data-testid="store-home-login"
             >
               Ingresar a la plataforma
@@ -206,6 +208,14 @@ export class StoreHomeViewComponent {
   });
 
   readonly buttonColor = computed(() => this.primary() ?? 'var(--color-primary)');
+
+  /** En oscuro, la letra que se lee sobre la marca guardada; en claro, blanca. Sin marca, la del tema. */
+  readonly buttonInk = computed(() => {
+    const primary = this.primary();
+    return primary
+      ? `color-mix(in srgb, #fff var(--dark-label-share, 100%), ${ColorUtils.labelOn(primary, '#FFFFFF')})`
+      : null;
+  });
 
   readonly footerText = computed(
     () => this.home()?.footer.text || VENDIX_TAGLINE_FALLBACK,

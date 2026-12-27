@@ -193,7 +193,7 @@ interface OrderWorkflowStep {
                   [class.text-emerald-700]="step.status === 'done'"
                   [style.background-color]="step.status === 'active' ? 'var(--color-primary)' : null"
                   [class.vx-on-primary]="step.status === 'active'"
-                    [class.text-white]="step.status === 'active'"
+                  [class.text-white]="step.status === 'active'"
                   [class.bg-gray-100]="step.status === 'waiting'"
                   [class.text-gray-500]="step.status === 'waiting'"
                 >
@@ -211,7 +211,7 @@ interface OrderWorkflowStep {
                       [class.text-emerald-800]="step.status === 'done'"
                       [style.background-color]="step.status === 'active' ? 'var(--color-primary)' : null"
                       [class.vx-on-primary]="step.status === 'active'"
-                    [class.text-white]="step.status === 'active'"
+                      [class.text-white]="step.status === 'active'"
                       [class.bg-gray-100]="step.status === 'waiting'"
                       [class.text-gray-600]="step.status === 'waiting'"
                     >{{ step.statusLabel }}</span>

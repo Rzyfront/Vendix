@@ -8,7 +8,9 @@
  * Si falla: usa un token (`bg-surface`, `text-text-primary`, `var(--color-surface)`…).
  *
  * Al final va el barrido de `dark-contrast.cjs`: mide la letra contra su fondo en toda la
- * app, con los cuatro estilos oscuros, y falla si alguna pareja baja de 4,5 a 1.
+ * app, con los cuatro estilos oscuros y dos marcas (una clara y una oscura), y falla si
+ * alguna pareja baja de 4,5 a 1. Un fondo que llega de los datos no se mide aquí: los de
+ * la portada y las páginas de la tienda se prueban en sus `*.spec.ts`.
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -421,10 +423,13 @@ const exceptionOf = (pair) => {
 };
 
 const usedExceptions = new Set();
+/** Además de la marca de ejemplo, una oscura: el tema la aclara y cambia lo que se lee encima. */
+const DARK_BRAND = '#1E3A8A';
+const RUNS = [{ hover: false }, { hover: true }, { hover: false, primary: DARK_BRAND }];
 for (const preset of contrast.PRESETS) {
   test(`toda la letra de la app se lee en oscuro: ${preset}`, async () => {
-    for (const hover of [false, true]) {
-      const { pairs } = await contrast.audit({ preset, hover });
+    for (const run of RUNS) {
+      const { pairs } = await contrast.audit({ preset, ...run });
       assert.ok(pairs.length > 35000, `solo se midieron ${pairs.length} parejas: el barrido dejó de encontrarlas`);
       const failed = pairs.filter(unreadable).filter((pair) => {
         const exception = exceptionOf(pair);

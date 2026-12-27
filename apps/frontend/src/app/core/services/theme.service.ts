@@ -504,13 +504,7 @@ export class ThemeService {
 
     const readable = (color: string | null, min: number, backgrounds = surfaces) =>
       color ? ColorUtils.ensureContrast(color, backgrounds, min, text) : undefined;
-    const labelOn = (fill: string | null, label: string) => {
-      if (!fill || ColorUtils.contrastRatio(fill, label) >= 4.5) return label;
-      let best = ColorUtils.pickForeground(fill);
-      // Tonos medios: ni el blanco ni el gris oscuro llegan; el negro puro sí.
-      if (ColorUtils.contrastRatio(fill, best) < 4.5) best = '#000000';
-      return ColorUtils.contrastRatio(fill, best) > ColorUtils.contrastRatio(fill, label) ? best : label;
-    };
+    const labelOn = (fill: string | null, label: string) => (fill ? ColorUtils.labelOn(fill, label) : label);
 
     const textSecondary = readable(inline('--color-text-secondary'), 4.5);
     const textMuted = readable(inline('--color-text-muted'), 4.5);
