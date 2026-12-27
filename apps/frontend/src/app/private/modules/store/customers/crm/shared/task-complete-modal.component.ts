@@ -12,6 +12,7 @@ import {
   ToggleComponent,
   type SelectorOption,
 } from '../../../../../../shared/components';
+import { customerVisibleName } from '../../../../../../shared/utils/customer-display-name.util';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from './crm.service';
@@ -338,7 +339,7 @@ export class TaskCompleteModalComponent {
     const current = this.task();
     if (!current) return null;
     const parts = [
-      current.customer ? `Cliente: ${personName(current.customer)}` : null,
+      current.customer ? `Cliente: ${customerVisibleName(current.customer)}` : null,
       current.opportunity ? `Oportunidad: ${current.opportunity.title}` : null,
     ].filter(Boolean);
     return parts.length ? `${parts.join(' · ')} (los mismos de esta tarea)` : null;

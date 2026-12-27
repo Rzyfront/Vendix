@@ -144,6 +144,14 @@ export const SECTION_FIELD_CATALOG: Readonly<Record<string, readonly CatalogFiel
   fiscal_block: [],
 });
 
+/**
+ * QUI-1443: the new kitchen ticket draws its own dish list and top bar. It has
+ * no table columns, dish details nor store data, so the editor does not offer them.
+ */
+export function usesKitchenSheet(definition: Pick<PrintFormatDefinition, 'sections'> | null | undefined): boolean {
+  return (definition?.sections ?? []).some((section) => section.layout === 'sheet');
+}
+
 export function catalogFieldsForSectionType(sectionType: string): CatalogField[] {
   return [...(SECTION_FIELD_CATALOG[sectionType] ?? [])];
 }

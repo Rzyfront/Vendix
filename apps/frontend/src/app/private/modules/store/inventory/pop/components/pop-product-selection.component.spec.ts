@@ -6,6 +6,7 @@ import { PopProductSelectionComponent } from './pop-product-selection.component'
 import { PopCartService } from '../services/pop-cart.service';
 import { ProductsService } from '../../../products/services/products.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 
 describe('PopProductSelectionComponent — variantes en masa (QUI-978)', () => {
@@ -30,6 +31,7 @@ describe('PopProductSelectionComponent — variantes en masa (QUI-978)', () => {
         },
         { provide: ToastService, useValue: toast },
         { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
       ],
     });
     TestBed.overrideComponent(PopProductSelectionComponent, {
@@ -150,6 +152,7 @@ describe('PopProductSelectionComponent — contador de productos disponibles (QU
           useValue: { success: () => undefined, error: () => undefined },
         },
         { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        { provide: AuthFacade, useValue: { userPermissions: signal<string[]>([]) } },
       ],
     });
     TestBed.overrideComponent(PopProductSelectionComponent, {

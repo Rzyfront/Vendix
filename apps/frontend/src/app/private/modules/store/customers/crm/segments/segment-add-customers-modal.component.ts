@@ -10,6 +10,7 @@ import {
   ToastService,
 } from '../../../../../../shared/components';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { customerContactLabel } from '../../../../../../shared/utils/customer-display-name.util';
 import { CustomersService } from '../../services/customers.service';
 import { Customer } from '../../models/customer.model';
 import { CrmService } from '../shared/crm.service';
@@ -20,12 +21,12 @@ const PAGE_SIZE = 20;
 /** `POST /segments/:id/members` accepts at most this many ids per call. */
 const ADD_CHUNK = 500;
 
-/** `Ana Díaz` / `Acme S.A.S.` / `Cliente #12`. */
-export function customerLabel(customer: Pick<Customer, 'id' | 'first_name' | 'last_name' | 'legal_name' | 'person_type'>): string {
+/** `Ana Díaz` / `Acme S.A.S.` / teléfono o correo si no tiene nombre. */
+export function customerLabel(customer: Pick<Customer, 'first_name' | 'last_name' | 'legal_name' | 'person_type' | 'phone' | 'email'>): string {
   const legal = (customer.legal_name ?? '').trim();
   if (customer.person_type === 'JURIDICA' && legal) return legal;
   const natural = `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim();
-  return natural || legal || `Cliente #${customer.id}`;
+  return natural || legal || customerContactLabel(customer);
 }
 
 interface AddCustomerRow {

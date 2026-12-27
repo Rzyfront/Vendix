@@ -52,6 +52,8 @@ function build(
     accounting_entity_id: 5,
     ...config_overrides,
   };
+  // Otra configuración de la empresa con el mismo identificador de set.
+  const findOther = jest.fn().mockResolvedValue(null);
   const prisma: any = {
     dian_configurations: {
       findFirst: jest.fn().mockResolvedValue(config),
@@ -68,6 +70,10 @@ function build(
     store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     withoutScope: () => ({
       invoices: { count: jest.fn().mockResolvedValue(0) },
+      dian_configurations: {
+        findFirst: findOther,
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       accounting_entities: {
         findFirst: jest.fn().mockResolvedValue({
           name: 'Tienda',
@@ -122,7 +128,7 @@ function build(
     expect(soap_client.sendTestSetAsync).not.toHaveBeenCalled();
     expect(soap_client.sendBillSync).not.toHaveBeenCalled();
   };
-  return { service, prisma, queue, expectNothingSpent };
+  return { service, prisma, queue, findOther, expectNothingSpent };
 }
 
 describe('Candado del set de pruebas DIAN (QUI-1426)', () => {
@@ -169,7 +175,7 @@ describe('Candado del set de pruebas DIAN (QUI-1426)', () => {
   );
 
   it('las notas retenidas de facturación no salen por otra configuración', async () => {
-    const { service, expectNothingSpent } = build('support_document', SETP, {
+    const { service, expectNothingSpent } = build('equivalent_document', SETP, {
       last_test_result: {
         note_phase: { deferred: [{ name: 'nc.xml', content: '<x/>' }] },
       },
@@ -178,6 +184,25 @@ describe('Candado del set de pruebas DIAN (QUI-1426)', () => {
       errorCode: 'DIAN_TEST_SET_011',
     });
     expectNothingSpent();
+  });
+
+  it('las facturas no salen contra el set de otro documento; la validación suelta sí', async () => {
+    const { service, queue, findOther, expectNothingSpent } = build('invoicing');
+    findOther.mockResolvedValue({ id: 3 });
+    for (const attempt of [
+      () => service.enqueueTestSet(27, 9),
+      () => service.executeTestSet(27, 9),
+    ]) {
+      await expect(attempt()).rejects.toMatchObject({
+        errorCode: 'DIAN_SUPPORT_SET_005',
+      });
+    }
+    expectNothingSpent();
+    expect(findOther.mock.calls[0][0].where.configuration_type).toEqual({
+      not: 'invoicing',
+    });
+    await service.enqueueTestSet(27, 9, { validate_only: true });
+    expect(queue.add).toHaveBeenCalledTimes(1);
   });
 
   describe.each(LANES)('numeración, en %s', (_lane, context) => {

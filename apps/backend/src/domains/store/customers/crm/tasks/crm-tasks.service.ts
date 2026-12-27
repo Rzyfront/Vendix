@@ -55,9 +55,19 @@ export const CRM_TASK_STAFF_LIMIT = 20;
 export const CRM_TASK_STAFF_LIST_LIMIT = 50;
 
 const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
+/** The customer also tells who it is without a personal name (QUI-1445). */
+const CUSTOMER_SELECT = {
+  ...PERSON_SELECT,
+  legal_name: true,
+  person_type: true,
+  phone: true,
+  email: true,
+  document_type: true,
+  document_number: true,
+} as const;
 
 const TASK_INCLUDE = {
-  customer: { select: PERSON_SELECT },
+  customer: { select: CUSTOMER_SELECT },
   assigned_user: { select: PERSON_SELECT },
   created_by: { select: PERSON_SELECT },
   opportunity: { select: { id: true, title: true } },

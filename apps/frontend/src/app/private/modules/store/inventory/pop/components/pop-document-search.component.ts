@@ -163,7 +163,7 @@ function ownsCode(
           <kbd class="doc-search__kbd">F2</kbd>
         </app-button>
         <app-options-dropdown
-          [actions]="dropdownActions"
+          [actions]="dropdownActions()"
           triggerIcon="package-plus"
           triggerLabel="Opciones"
           title="Opciones"

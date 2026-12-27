@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { NOTICE_RAW_MAX_BYTES, PaymentNoticeReceiverService, normalizeForwarder } from './payment-notice-receiver.service';
 import type { PaymentNoticeDelivery } from './payment-notice.types';
+import { EmailSignatureVerifierService } from './email-signature-verifier.service';
 import { readFixture } from './__tests__/fixtures';
 
 const LOCAL = 'pagos-00112233445566778899aabbccddeeff';
@@ -10,6 +11,7 @@ const RECEIVED = new Date('2026-12-08T19:33:00.000Z');
 
 interface Opts {
   settings?: any | null;
+  bankAccounts?: any[];
   seenSes?: boolean;
   seenHash?: boolean;
   createError?: unknown;
@@ -40,6 +42,8 @@ function build(opts: Opts = {}) {
       }),
     },
     payment_assistant_settings: { updateMany: jest.fn(async () => ({ count: 1 })) },
+    payment_assistant_destination_accounts: { findMany: jest.fn(async () => [{ bank_account_id: 7 }]) },
+    bank_accounts: { findMany: jest.fn(async () => opts.bankAccounts ?? []) },
   };
   const encryption: any = { encrypt: jest.fn(() => 'cipher-only') };
   const verifier: any = {
@@ -155,7 +159,9 @@ describe('PaymentNoticeReceiverService', () => {
   it('stores a trusted parsed notice as unassigned with amount, last4 and payer', async () => {
     const h = build();
     expect(await h.service.receive(delivery(bankMail()))).toEqual({ status: 'accepted', notice_id: 50, kind: 'notice' });
-    expect(h.verifier.verify).toHaveBeenCalledWith(expect.any(Buffer), { allowed_domains: ['notificacionesbancolombia.com'] });
+    expect(h.verifier.verify).toHaveBeenCalledWith(expect.any(Buffer), {
+      allowed_domains: ['notificacionesbancolombia.com', 'an.notificacionesbancolombia.com'],
+    });
     expect(h.created[0]).toMatchObject({
       store_id: 3, status: 'unassigned', bank: 'bancolombia', amount: 150000, currency: 'COP',
       occurred_at: new Date('2026-12-08T19:32:00.000Z'), destination_account_last4: '1234', payer_name: 'JUAN PEREZ GOMEZ',
@@ -227,6 +233,67 @@ describe('PaymentNoticeReceiverService', () => {
     const h = build();
     await h.service.receive(delivery(bankMail(), { spf_status: 'FAIL' }));
     expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'forwarder_not_authorized', forwarder_authorized: false });
+  });
+
+  describe('Nequi (QUI-1450)', () => {
+    const nequiMail = () => readFixture('nequi-a-breb.eml');
+    const from = { from_header: 'notificaciones@nequi.com.co' };
+    const nequi = { id: 7, account_number: '3001234567', bank_name: 'Nequi' };
+    const signed = (signed_recipient: string | null) =>
+      jest.fn(async () => ({ method: 'dkim', verified: true, signing_domain: 'firma.example', reason: 'ok', signed_recipient }));
+
+    it('today, with no confirmed signing domain, the real verifier leaves it untrusted and without account', async () => {
+      const real = new EmailSignatureVerifierService(async () => { throw new Error('no DNS'); });
+      const h = build({ bankAccounts: [nequi], verify: jest.fn((raw: Buffer, o: any) => real.verify(raw, o)) });
+      expect(await h.service.receive(delivery(nequiMail(), from))).toMatchObject({ status: 'accepted' });
+      expect(h.created[0]).toMatchObject({
+        status: 'untrusted', status_reason: 'unsigned', bank: 'nequi', parse_status: 'template', amount: 40000,
+        occurred_at: new Date('2026-12-09T01:56:00.000Z'), payer_name: 'ANA RUIZ', payer_bank: 'Daviplata',
+        reference: null, destination_account_last4: null,
+      });
+    });
+
+    it('signed and addressed to the owner, with a single Nequi account: the account is proven', async () => {
+      const h = build({ bankAccounts: [nequi, { id: 8, account_number: '99-1234', bank_name: 'Bancolombia' }], verify: signed('owner@gmail.com') });
+      await h.service.receive(delivery(nequiMail(), from));
+      expect(h.created[0]).toMatchObject({ status: 'unassigned', destination_account_last4: '4567' });
+    });
+
+    it.each([
+      ['two Nequi accounts', [nequi, { id: 8, account_number: '3007654321', bank_name: 'NEQUI' }], 'owner@gmail.com'],
+      ['another account that may be Nequi', [nequi, { id: 8, account_number: '3007654321', bank_name: 'Ana Ruiz' }], 'owner@gmail.com'],
+      ['the only one is not a destination account', [{ ...nequi, id: 9 }], 'owner@gmail.com'],
+      ['another recipient', [nequi], 'otra@gmail.com'],
+      ['a recipient the signature does not cover', [nequi], null],
+    ])('%s: the account stays unproven', async (_name, bankAccounts, recipient) => {
+      const h = build({ bankAccounts, verify: signed(recipient) });
+      await h.service.receive(delivery(nequiMail(), from));
+      expect(h.created[0]).toMatchObject({ status: 'unassigned', parse_status: 'template', destination_account_last4: null });
+    });
+
+    it('sent money, withdrawals, codes and marketing are discarded; other Nequi senders are not a bank', async () => {
+      for (const body of [
+        'Enviaste 40.000 a ANA RUIZ el 8 de diciembre de 2026 a las 8:56 p.m.',
+        'Sacaste 40.000 en un cajero.',
+        'Tu codigo es 123456. No lo compartas.',
+        'Invita a tus amigos y recibe $10.000 de regalo.',
+      ]) {
+        const h = build();
+        const raw = Buffer.from(`From: <notificaciones@nequi.com.co>\r\nSubject: Nequi\r\nMessage-ID: <n@x>\r\n\r\n${body}\r\n`);
+        expect(await h.service.receive(delivery(raw, from))).toEqual({ status: 'discarded' });
+        expect(h.created[0]).toMatchObject({ status_reason: 'not_payment_notice', raw_key: null });
+      }
+      const h = build();
+      await h.service.receive(delivery(nequiMail(), { from_header: 'notificaciones@nequi.com.co.evil.example' }));
+      expect(h.created[0].status_reason).toBe('not_bank_sender');
+    });
+
+    it('money received in a format not seen yet (Nequi to Nequi) is kept for review', async () => {
+      const h = build();
+      const raw = Buffer.from('From: <notificaciones@nequi.com.co>\r\nSubject: Nequi\r\nMessage-ID: <n2@x>\r\n\r\nTe enviaron 40.000 desde otro Nequi.\r\n');
+      await h.service.receive(delivery(raw, from));
+      expect(h.created[0]).toMatchObject({ bank: 'nequi', parse_status: 'unrecognized', amount: null });
+    });
   });
 
   it('stores an unrecognized format as a hint without amount', async () => {

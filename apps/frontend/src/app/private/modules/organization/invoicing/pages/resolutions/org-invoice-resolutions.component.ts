@@ -514,7 +514,7 @@ export class OrgInvoiceResolutionsComponent {
     const decorated = this.rows().map((row) => ({
       ...row,
       in_use: !row.archived_at && isResolutionInUse(row, inUse),
-      state_label: row.archived_at ? 'Archivada' : row.is_active ? 'Activa' : 'Inactiva',
+      state_label: row.archived_at ? 'Archivada' : row.is_test_numbering ? 'Pruebas' : row.is_active ? 'Activa' : 'Inactiva',
       store_label: this.sharedNotice(row) ?? this.storeLabel(row),
     }));
     return decorated.filter((row) => {
@@ -642,7 +642,7 @@ export class OrgInvoiceResolutionsComponent {
         colorMap: { true: 'success', false: 'default' },
       },
       transform: (value, row) =>
-        row?.archived_at ? 'Archivada' : value ? 'Activa' : 'Inactiva',
+        row?.archived_at ? 'Archivada' : row?.is_test_numbering ? 'Pruebas' : value ? 'Activa' : 'Inactiva',
     },
   ];
 
@@ -655,7 +655,7 @@ export class OrgInvoiceResolutionsComponent {
     badgeKey: 'state_label',
     badgeConfig: {
       type: 'status',
-      colorMap: { Activa: 'success', Inactiva: 'default', Archivada: 'default' },
+      colorMap: { Activa: 'success', Inactiva: 'default', Pruebas: 'warn', Archivada: 'default' },
     },
     badgeTransform: (value) => String(value ?? ''),
     detailKeys: [

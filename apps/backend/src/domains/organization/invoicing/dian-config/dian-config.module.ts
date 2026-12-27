@@ -14,6 +14,8 @@ import { DianTestService } from '../../../store/invoicing/dian-config/dian-test.
 import { DianConfigService } from '../../../store/invoicing/dian-config/dian-config.service';
 import { DianNumberingRangeService } from '../../../store/invoicing/dian-config/dian-numbering-range.service';
 import { InvoiceProviderModule } from '../../../store/invoicing/providers/invoice-provider.module';
+import { PayrollTestSetModule } from '../../../store/payroll/dian-test-set/payroll-test-set.module';
+import { OrgPayrollTestSetController } from './payroll-test-set.controller';
 import { DianHabilitationScannerService } from '../../../store/invoicing/dian-config/dian-habilitation-scanner.service';
 
 @Module({
@@ -29,8 +31,9 @@ import { DianHabilitationScannerService } from '../../../store/invoicing/dian-co
     // `DianTestService` en sus providers, porque Nest instancia el servicio una
     // vez por módulo y cada instancia necesita resolver su `@InjectQueue`.
     BullModule.registerQueue({ name: 'dian-test-set' }),
+    PayrollTestSetModule,
   ],
-  controllers: [OrgDianConfigController],
+  controllers: [OrgDianConfigController, OrgPayrollTestSetController],
   providers: [
     OrgDianConfigService,
     EncryptionService,

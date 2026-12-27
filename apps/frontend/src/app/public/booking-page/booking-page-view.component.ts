@@ -6,6 +6,7 @@ import {
   modeSells,
 } from '../../private/modules/store/apps/templates/app-page.types';
 import { IconComponent } from '../../shared/components/icon/icon.component';
+import { VendixWebpPipe } from '../../shared/pipes/vendix-webp.pipe';
 
 /**
  * The frame of the booking page as it is drawn (F6-B): the hotel's brand, a link
@@ -16,7 +17,7 @@ import { IconComponent } from '../../shared/components/icon/icon.component';
 @Component({
   selector: 'app-booking-page-view',
   standalone: true,
-  imports: [RouterModule, IconComponent],
+  imports: [VendixWebpPipe, RouterModule, IconComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -25,7 +26,10 @@ import { IconComponent } from '../../shared/components/icon/icon.component';
         <div class="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-4 px-4">
           <a [routerLink]="homeLink()" class="flex min-w-0 items-center gap-3">
             @if (headerLogo()) {
-              <img [src]="headerLogo()" [alt]="storeName()" class="h-9 w-auto max-w-[8rem] object-contain" />
+              <picture class="contents">
+                <source type="image/webp" [attr.srcset]="headerLogo() | vendixWebp" />
+                <img [src]="headerLogo()" [alt]="storeName()" class="h-9 w-auto max-w-[8rem] object-contain" />
+              </picture>
             }
             <span class="truncate text-base font-semibold text-text-primary">{{ storeName() }}</span>
           </a>

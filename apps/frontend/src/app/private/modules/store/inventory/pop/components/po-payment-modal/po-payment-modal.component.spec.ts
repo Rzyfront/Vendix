@@ -104,6 +104,55 @@ describe('PoPaymentModalComponent — payment plan unified modal', () => {
 
   afterEach(() => http.verify());
 
+  it('QUI-1421: propone lo que se puede pagar, sin lo castigado', () => {
+    fixture.componentRef.setInput('isOpen', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('order', {
+      ...ORDER,
+      paid_amount: 100,
+      written_off_amount: 500,
+    });
+    fixture.componentRef.setInput('view', 'pay');
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+
+    expect(component.amountValue()).toBe(400);
+    expect(component.isPayValid()).toBeTrue();
+    expect(fixture.nativeElement.textContent).toContain('Castigado: $500.00');
+    component.amountValue.set(401);
+    expect(component.isPayValid()).toBeFalse();
+  });
+
+  it('QUI-1421: con la cuenta castigada y mercancía por llegar explica por qué no se paga', () => {
+    fixture.componentRef.setInput('order', {
+      ...ORDER,
+      written_off_amount: 500,
+      payable_written_off: true,
+    });
+    fixture.componentRef.setInput('view', 'pay');
+    fixture.detectChanges();
+    const notice = () =>
+      fixture.nativeElement.querySelector('[data-testid="po-awaiting-reception"]')
+        ?.textContent ?? '';
+
+    component.amountValue.set(500);
+    fixture.detectChanges();
+    expect(notice()).toContain('cuando lo recibas');
+    expect(component.isPayValid()).toBeFalse();
+
+    // Un abono desde el plan también se rechaza; una fecha para el saldo no.
+    component.setView('plan');
+    component.form.controls.mode.setValue('partial');
+    component.form.controls.downPayment.setValue(100);
+    fixture.detectChanges();
+    expect(notice()).toContain('cuando lo recibas');
+    expect(component.isPlanValid()).toBeFalse();
+    component.form.controls.mode.setValue('deferred');
+    component.form.controls.dueDate.setValue('2099-01-20');
+    fixture.detectChanges();
+    expect(component.isPlanValid()).toBeTrue();
+  });
+
   function setMode(
     mode: 'immediate' | 'partial' | 'deferred' | 'installments',
   ): void {

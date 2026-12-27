@@ -24,6 +24,7 @@
  *  - si no lo es → agrégala a `TRANSACTIONAL` o `NOT_BULK` con su motivo.
  * Inventario actual: `npx ts-node scripts/imports-bulk-endpoints.inventory.ts`.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   BulkEndpointCandidate,
@@ -835,6 +836,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_DOC_READER,
   'domains/superadmin/subscriptions/fiscal/subscription-fiscal.controller.ts#SubscriptionFiscalController.scanResolutionAsync':
     SINGLE_DOC_READER,
+  'domains/superadmin/subscriptions/fiscal/platform-payroll-dian.controller.ts#PlatformPayrollDianController.uploadCertificate':
+    CREDENTIAL,
   'domains/superadmin/subscriptions/fiscal/subscription-fiscal.controller.ts#SubscriptionFiscalController.uploadCertificate':
     CREDENTIAL,
   'domains/superadmin/tenant-config/tenant-dian-config.controller.ts#TenantDianConfigController.uploadCertificate':
@@ -1181,5 +1184,383 @@ describe('Guardarraíl R7 · casos sintéticos', () => {
     });
     expect(found.map((c) => c.gateway)).toEqual([true]);
     expect(evaluateGuard(found, noLists).unclassified).toEqual([]);
+  });
+});
+
+/**
+ * u2-03 (ODD §3.2, §4.5 · S20): «los workers de análisis no reciben servicios
+ * de escritura de dominio». Los dos carriles (`import-analyze` e
+ * `import-analyze-ai`) solo leen fuentes y escriben `import_*` de su run; las
+ * escrituras de dominio (productos, inventario, contabilidad, terceros…)
+ * viven en los adaptadores y en `import-apply`.
+ *
+ * Se recorre el grafo de imports con valor (no `import type`) desde cada
+ * archivo de `analysis/`, resolviendo rutas relativas y los alias `@common/`
+ * y `src/` (tsconfig `baseUrl`), y siguiendo las aristas dentro del
+ * importador y dentro de `common/` (un servicio común que envuelva una
+ * escritura de dominio también cuenta). Toda arista que salga a otro dominio
+ * (`src/domains/**`) debe estar en `ANALYSIS_ALLOWED_OUTSIDE` con su motivo;
+ * ninguna puede llegar a los adaptadores, al registro de handlers, a la
+ * reversión, a la contabilidad del importador ni a la cola de carga.
+ *
+ * Además, `StorePrismaService` da acceso a todos los modelos de la tienda: en
+ * `analysis/` solo se usan modelos `import_*` y nunca `$executeRaw` ni
+ * `$queryRaw` (escrituras directas fuera del grafo). `$transaction` solo en
+ * los archivos de `ANALYSIS_ALLOWED_TRANSACTION`, siempre con el cliente `tx`
+ * a la vista, para que sus modelos pasen por la misma regla.
+ *
+ * Límite conocido: es un guardarraíl del grafo de imports, no de la DI de
+ * Nest; un provider inyectado por token sin import con valor no se ve aquí.
+ */
+const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
+  'domains/store/notifications/notifications-sse.service.ts':
+    'Transporte SSE del progreso (import.progress al usuario que inició); no escribe datos de negocio.',
+  'domains/store/subscriptions/services/ai-pool.service.ts':
+    'Cuota de IA: el carril rápido solo lee getStatus (ImportPlanCapabilitiesService); el cobro .consume está prohibido en el grafo (abajo).',
+  'domains/store/subscriptions/services/subscription-access.service.ts':
+    'Estado de la suscripción (u4-08): AiPauseService solo lee canUseModule para ofrecer y aceptar «Reanudar ahora» tras reactivarla; el cobro .consume sigue prohibido en el grafo.',
+  'domains/store/bulk-uploads/bulk-file-fingerprint.util.ts':
+    'Función pura de la huella C4 (paridad con la vía vieja); sin E/S.',
+  // u3-14: el lector de extractos (extract/tabular/bank-statement.extractor.ts)
+  // usa los MISMOS parsers que «Importar extracto» de Bancos (D4, C1).
+  'domains/store/accounting/bank-reconciliation/parsers/statement-parser.factory.ts':
+    'Factory de parsers de extractos de Bancos (u3-14): solo elige parser por extensión; sin E/S ni Prisma.',
+  'domains/store/accounting/bank-reconciliation/parsers/csv-statement.parser.ts':
+    'Parser puro de extractos CSV de Bancos (u3-14): Buffer → movimientos; sin E/S ni Prisma.',
+  'domains/store/accounting/bank-reconciliation/parsers/ofx-statement.parser.ts':
+    'Parser puro de extractos OFX de Bancos (u3-14): Buffer → movimientos; sin E/S ni Prisma.',
+  'domains/store/accounting/bank-reconciliation/parsers/mt940-statement.parser.ts':
+    'Parser puro de extractos MT940 de Bancos (u3-14): Buffer → movimientos; sin E/S ni Prisma.',
+};
+
+/** Archivos de `analysis/` que pueden abrir una transacción, con su motivo. */
+const ANALYSIS_ALLOWED_TRANSACTION: Record<string, string> = {
+  'domains/store/imports/analysis/ai-pause.service.ts':
+    'u4-06: el barrido saca la importación de `analyzing` y borra la página leída a medias, todo o nada; solo modelos import_*.',
+};
+
+/** Carpetas del importador con escrituras de dominio o de carga. */
+const ANALYSIS_FORBIDDEN_INSIDE = [
+  'domains/store/imports/adapters/',
+  'domains/store/imports/registry/',
+  'domains/store/imports/revert/',
+  'domains/store/imports/accounting/',
+  'domains/store/imports/apply/',
+];
+
+interface SourceHost {
+  read(rel: string): string | null;
+  list(relDir: string): string[];
+}
+
+const fsSourceHost = (root: string): SourceHost => ({
+  read: (rel) => {
+    const abs = path.join(root, rel);
+    return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null;
+  },
+  list: (relDir) =>
+    fs
+      .readdirSync(path.join(root, relDir))
+      .map((name) => path.posix.join(relDir, name)),
+});
+
+const memorySourceHost = (files: Record<string, string>): SourceHost => ({
+  read: (rel) => files[rel] ?? null,
+  list: (relDir) =>
+    Object.keys(files).filter((rel) => path.posix.dirname(rel) === relDir),
+});
+
+const VALUE_IMPORT_RE =
+  /(?:^|\n)\s*(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s+)?['"]([^'"]+)['"]/g;
+
+function resolveImport(host: SourceHost, fromRel: string, spec: string): string | null {
+  let base: string;
+  if (spec.startsWith('.')) base = path.posix.join(path.posix.dirname(fromRel), spec);
+  else if (spec.startsWith('@common/')) base = `common/${spec.slice('@common/'.length)}`;
+  // `baseUrl: "./"` en apps/backend/tsconfig.json: `src/…` es un alias válido.
+  else if (spec.startsWith('src/')) base = spec.slice('src/'.length);
+  else return null; // paquete externo
+  for (const candidate of [`${base}.ts`, `${base}/index.ts`]) {
+    if (host.read(candidate) !== null) return candidate;
+  }
+  return null;
+}
+
+const ANALYSIS_DIR = 'domains/store/imports/analysis';
+const IMPORTS_PREFIX = 'domains/store/imports/';
+const COMMON_PREFIX = 'common/';
+
+/** Modelos y operaciones de Prisma que `analysis/` usa (solo `import_*`). */
+const PRISMA_MODEL_RE = /\bprisma\s*\.\s*([A-Za-z_$][\w$]*)\s*\./g;
+const PRISMA_RAW_RE = /\$(?:transaction|executeRaw|executeRawUnsafe|queryRaw|queryRawUnsafe)\b/;
+/** Lo mismo dentro de una transacción (`tx.modelo.`). */
+const PRISMA_TX_MODEL_RE = /\btx\s*\.\s*([A-Za-z_$][\w$]*)\s*\./g;
+/** La única forma permitida de abrirla: con el cliente llamado `tx`. */
+const PRISMA_TX_OPEN_RE = /\$transaction\(\s*async\s*\(\s*tx\b/g;
+
+/** Cobro de la cuota de IA (`AiPoolService.consume`). */
+const AI_POOL_SPEND_RE = /\.\s*consume\s*\(/;
+const AI_LANE_INJECT_RE = /InjectQueue\(\s*(?:IMPORT_ANALYZE_AI_QUEUE|'import-analyze-ai')/;
+const AI_LANE_DISPATCHER = `${ANALYSIS_DIR}/import-ai-lane.dispatcher.ts`;
+/** El carril rápido: nunca alcanza el despachador del carril IA. */
+const FAST_LANE_ENTRIES = [
+  `${ANALYSIS_DIR}/import-analyze.processor.ts`,
+  `${ANALYSIS_DIR}/import-fast-lane.pipeline.ts`,
+];
+
+/** Archivos del importador y de common/ alcanzables con valor desde `entry`. */
+function reachableFrom(host: SourceHost, entry: string): Set<string> {
+  const seen = new Set<string>([entry]);
+  const queue = [entry];
+  while (queue.length) {
+    const file = queue.shift() as string;
+    for (const match of (host.read(file) ?? '').matchAll(VALUE_IMPORT_RE)) {
+      const target = resolveImport(host, file, match[1]);
+      if (!target || seen.has(target)) continue;
+      if (!target.startsWith(IMPORTS_PREFIX) && !target.startsWith(COMMON_PREFIX)) continue;
+      seen.add(target);
+      queue.push(target);
+    }
+  }
+  return seen;
+}
+
+/** Violaciones del grafo de los workers de análisis. */
+function analysisWorkerViolations(host: SourceHost): {
+  reached: string[];
+  violations: string[];
+} {
+  const start = host
+    .list(ANALYSIS_DIR)
+    .filter((rel) => rel.endsWith('.ts') && !rel.endsWith('.spec.ts'));
+  const via = new Map<string, string | null>(start.map((rel) => [rel, null]));
+  const queue = [...start];
+  const violations: string[] = [];
+  while (queue.length) {
+    const file = queue.shift() as string;
+    const text = host.read(file) ?? '';
+    // La cola de carga: ningún archivo de analysis/ la nombra y ningún
+    // servicio alcanzado la inyecta (el contrato solo la define).
+    if (
+      (file.startsWith(`${ANALYSIS_DIR}/`) && /\bIMPORT_APPLY_QUEUE\b/.test(text)) ||
+      /InjectQueue\(\s*(?:IMPORT_APPLY_QUEUE|'import-apply')/.test(text)
+    ) {
+      violations.push(`${file} usa la cola de carga IMPORT_APPLY_QUEUE`);
+    }
+    // La cuota de IA: el grafo de análisis solo LEE el pool (getStatus); el
+    // cobro (`consume`) es del lector real (u4-02) tras la aceptación.
+    if (AI_POOL_SPEND_RE.test(text)) {
+      violations.push(`${file} cobra la cuota de IA (.consume)`);
+    }
+    // El carril IA solo se encola por el despachador (que exige aceptación).
+    if (AI_LANE_INJECT_RE.test(text) && file !== AI_LANE_DISPATCHER) {
+      violations.push(`${file} inyecta la cola del carril IA fuera del despachador`);
+    }
+    if (file.startsWith(`${ANALYSIS_DIR}/`)) {
+      for (const [, model] of text.matchAll(PRISMA_MODEL_RE)) {
+        if (!model.startsWith('import_')) {
+          violations.push(`${file} escribe/lee prisma.${model} (solo import_*)`);
+        }
+      }
+      for (const [, model] of text.matchAll(PRISMA_TX_MODEL_RE)) {
+        if (!model.startsWith('import_')) {
+          violations.push(`${file} escribe/lee tx.${model} (solo import_*)`);
+        }
+      }
+      const checked = ANALYSIS_ALLOWED_TRANSACTION[file]
+        ? text.replace(PRISMA_TX_OPEN_RE, '')
+        : text;
+      if (PRISMA_RAW_RE.test(checked)) {
+        violations.push(`${file} usa $transaction/$executeRaw/$queryRaw de Prisma`);
+      }
+    }
+    for (const match of text.matchAll(VALUE_IMPORT_RE)) {
+      const target = resolveImport(host, file, match[1]);
+      if (!target || via.has(target)) continue;
+      via.set(target, file);
+      if (target.startsWith(IMPORTS_PREFIX)) {
+        if (ANALYSIS_FORBIDDEN_INSIDE.some((dir) => target.startsWith(dir))) {
+          violations.push(`${file} → ${target}`);
+        }
+        queue.push(target);
+      } else if (target.startsWith(COMMON_PREFIX)) {
+        queue.push(target);
+      } else if (target.startsWith('domains/') && !ANALYSIS_ALLOWED_OUTSIDE[target]) {
+        violations.push(`${file} → ${target}`);
+      }
+    }
+  }
+  for (const entry of FAST_LANE_ENTRIES) {
+    if (host.read(entry) !== null && reachableFrom(host, entry).has(AI_LANE_DISPATCHER)) {
+      violations.push(`${entry} alcanza el despachador del carril IA`);
+    }
+  }
+  return { reached: [...via.keys()], violations };
+}
+
+describe('Workers de análisis sin servicios de escritura de dominio (u2-03)', () => {
+  it('los dos carriles de análisis (import-analyze e import-analyze-ai) no alcanzan escrituras de dominio', () => {
+    const { reached, violations } = analysisWorkerViolations(fsSourceHost(SRC_ROOT));
+    // El escaneo ve de verdad los dos procesadores y el pipeline del carril rápido.
+    expect(reached).toEqual(
+      expect.arrayContaining([
+        `${ANALYSIS_DIR}/import-analyze.processor.ts`,
+        `${ANALYSIS_DIR}/import-analyze-ai.processor.ts`,
+        `${ANALYSIS_DIR}/import-fast-lane.pipeline.ts`,
+        'domains/store/imports/runs/import-runs.service.ts',
+        // u3-14: el lector de extractos va en el registro de extractores.
+        'domains/store/imports/extract/tabular/bank-statement.extractor.ts',
+      ]),
+    );
+    expect(violations).toEqual([]);
+    for (const reason of [
+      ...Object.values(ANALYSIS_ALLOWED_OUTSIDE),
+      ...Object.values(ANALYSIS_ALLOWED_TRANSACTION),
+    ]) {
+      expect(reason.length).toBeGreaterThan(20);
+    }
+    // Un permiso que ya no se usa se quita de la lista.
+    for (const file of Object.keys(ANALYSIS_ALLOWED_TRANSACTION)) {
+      expect(fsSourceHost(SRC_ROOT).read(file) ?? '').toContain('$transaction');
+    }
+  });
+
+  it('negativo: un worker que importa un servicio de otro dominio rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-analyze.processor.ts`]: `
+          import { ProductsService } from '../../products/products.service';`,
+        'domains/store/products/products.service.ts': 'export class ProductsService {}',
+      }),
+    );
+    expect(violations).toEqual([
+      `${ANALYSIS_DIR}/import-analyze.processor.ts → domains/store/products/products.service.ts`,
+    ]);
+  });
+
+  it('negativo: llegar a un adaptador por un servicio intermedio del importador también rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-analyze-ai.processor.ts`]: `
+          import { Helper } from '../runs/helper';`,
+        'domains/store/imports/runs/helper.ts': `
+          export { ProductsAdapter as Helper } from '../adapters/products.adapter';`,
+        'domains/store/imports/adapters/products.adapter.ts': 'export class ProductsAdapter {}',
+      }),
+    );
+    expect(violations).toEqual([
+      'domains/store/imports/runs/helper.ts → domains/store/imports/adapters/products.adapter.ts',
+    ]);
+  });
+
+  it('negativo: el alias src/… (baseUrl del tsconfig) hacia otro dominio también rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-analyze.processor.ts`]: `
+          import { ProductsService } from 'src/domains/store/products/products.service';`,
+        'domains/store/products/products.service.ts': 'export class ProductsService {}',
+      }),
+    );
+    expect(violations).toEqual([
+      `${ANALYSIS_DIR}/import-analyze.processor.ts → domains/store/products/products.service.ts`,
+    ]);
+  });
+
+  it('negativo: un servicio de common/ que envuelve una escritura de dominio rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-fast-lane.pipeline.ts`]: `
+          import { Wrapper } from '@common/wrappers/wrapper.service';`,
+        'common/wrappers/wrapper.service.ts': `
+          import { InventoryService } from '../../domains/store/inventory/inventory.service';
+          export class Wrapper {}`,
+        'domains/store/inventory/inventory.service.ts': 'export class InventoryService {}',
+      }),
+    );
+    expect(violations).toEqual([
+      'common/wrappers/wrapper.service.ts → domains/store/inventory/inventory.service.ts',
+    ]);
+  });
+
+  it('negativo: en analysis/ escribir un modelo que no es import_* o usar $transaction rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/x.writer.ts`]: `
+          class X {
+            async go() {
+              await this.prisma.import_runs.updateMany({});
+              await this.prisma.products.update({});
+              await this.prisma.$transaction([]);
+            }
+          }`,
+      }),
+    );
+    expect(violations).toEqual([
+      `${ANALYSIS_DIR}/x.writer.ts escribe/lee prisma.products (solo import_*)`,
+      `${ANALYSIS_DIR}/x.writer.ts usa $transaction/$executeRaw/$queryRaw de Prisma`,
+    ]);
+  });
+
+  it('negativo: el permiso de $transaction no deja tocar otros modelos, usar SQL directo ni esconder el cliente', () => {
+    const file = `${ANALYSIS_DIR}/ai-pause.service.ts`;
+    const violationsOf = (body: string) =>
+      analysisWorkerViolations(memorySourceHost({ [file]: body })).violations;
+    const raw = `${file} usa $transaction/$executeRaw/$queryRaw de Prisma`;
+    expect(violationsOf('this.prisma.$transaction(async (tx) => { await tx.import_runs.updateMany({}); });')).toEqual([]);
+    expect(violationsOf('this.prisma.$transaction(async (tx) => { await tx.products.update({}); });')).toEqual([
+      `${file} escribe/lee tx.products (solo import_*)`,
+    ]);
+    expect(violationsOf('this.prisma.$transaction(async (tx) => { await tx.$executeRaw`x`; });')).toEqual([raw]);
+    expect(violationsOf('this.prisma.$transaction(async (db) => { await db.products.update({}); });')).toEqual([raw]);
+    expect(violationsOf('this.prisma.$transaction([]);')).toEqual([raw]);
+  });
+
+  it('negativo: inyectar la cola de carga en un worker de análisis rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/x.processor.ts`]: `
+          import { IMPORT_APPLY_QUEUE } from '../contracts/imports-contract';
+          class X { constructor(@InjectQueue(IMPORT_APPLY_QUEUE) q: unknown) {} }`,
+      }),
+    );
+    expect(violations).toEqual([`${ANALYSIS_DIR}/x.processor.ts usa la cola de carga IMPORT_APPLY_QUEUE`]);
+  });
+
+  it('negativo: cobrar la cuota de IA desde el grafo de análisis rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-fast-lane.pipeline.ts`]: `
+          class P { async go() { await this.pool.getStatus(7); await this.pool.consume(7, 10); } }`,
+      }),
+    );
+    expect(violations).toEqual([`${ANALYSIS_DIR}/import-fast-lane.pipeline.ts cobra la cuota de IA (.consume)`]);
+  });
+
+  it('negativo: el carril rápido no puede alcanzar el despachador ni inyectar la cola del carril IA', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-analyze.processor.ts`]: `
+          import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
+          class X { constructor(@InjectQueue(IMPORT_ANALYZE_AI_QUEUE) q: unknown) {} }`,
+        [AI_LANE_DISPATCHER]: `
+          class D { constructor(@InjectQueue(IMPORT_ANALYZE_AI_QUEUE) q: unknown) {} }`,
+      }),
+    );
+    expect(violations).toEqual([
+      `${ANALYSIS_DIR}/import-analyze.processor.ts inyecta la cola del carril IA fuera del despachador`,
+      `${ANALYSIS_DIR}/import-analyze.processor.ts alcanza el despachador del carril IA`,
+    ]);
+  });
+
+  it('positivo: un import type de otro dominio no da acceso al servicio y no rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/a.ts`]: `
+          import type { ProductRow } from '../../products/products.types';
+          import { Logger } from '@nestjs/common';`,
+        'domains/store/products/products.types.ts': 'export interface ProductRow {}',
+      }),
+    );
+    expect(violations).toEqual([]);
   });
 });

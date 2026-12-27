@@ -29,7 +29,7 @@ describe('PaymentAiProcessor (H7, H14)', () => {
       job({ kind: 'payment', store_id: 100, organization_id: 5, ref: 'order_payment:10', manual: true, nonce: 'abc', requested_by: 7 }),
     );
     expect(t.seen).toEqual([expect.objectContaining({ store_id: 100, organization_id: 5, user_id: 7, is_super_admin: false })]);
-    expect(t.orchestrator.analyzePayment).toHaveBeenCalledWith('order_payment:10', { manual: true, nonce: 'abc', requested_by: 7 });
+    expect(t.orchestrator.analyzePayment).toHaveBeenCalledWith('order_payment:10', { manual: true, nonce: 'abc', requested_by: 7, last_attempt: false });
   });
 
   it('cada trabajo corre en el contexto de SU tienda y no se filtra al siguiente', async () => {
@@ -47,6 +47,8 @@ describe('PaymentAiProcessor (H7, H14)', () => {
     await expect(t.processor.process(job(data, { attemptsMade: 0 }))).rejects.toThrow('payment_ai_retry');
     await expect(t.processor.process(job(data, { attemptsMade: 1 }))).rejects.toThrow('payment_ai_retry');
     await expect(t.processor.process(job(data, { attemptsMade: 2 }))).resolves.toEqual({ status: 'unread' });
+    // El orquestador sabe cuál es el último: así no queda «Reintentando» sin reintento.
+    expect(t.orchestrator.analyzePayment.mock.calls.map((c: any[]) => c[1].last_attempt)).toEqual([false, false, true]);
   });
 
   it('un trabajo sin tienda o sin objetivo no hace nada', async () => {

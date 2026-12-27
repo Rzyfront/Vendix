@@ -1852,6 +1852,9 @@ export class OrdersService {
               id: true,
               first_name: true,
               last_name: true,
+              // Un cliente sin nombre se identifica por teléfono o correo (QUI-1445).
+              phone: true,
+              email: true,
               legal_name: true,
               document_type: true,
               document_number: true,

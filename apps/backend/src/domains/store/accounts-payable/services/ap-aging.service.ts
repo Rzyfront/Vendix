@@ -115,15 +115,17 @@ export class ApAgingService {
           (1000 * 60 * 60 * 24),
       );
 
-      await this.prisma.accounts_payable.update({
-        where: { id: ap.id },
+      // Se repite la condición: entretanto alguien pudo pagarla o castigarla, y
+      // no se debe reabrir.
+      const { count } = await this.prisma.accounts_payable.updateMany({
+        where: { id: ap.id, status: { in: ['open', 'partial'] } },
         data: {
           status: 'overdue',
           days_overdue,
         },
       });
 
-      updated_count++;
+      updated_count += count;
     }
 
     this.logger.log(

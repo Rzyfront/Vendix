@@ -50,6 +50,21 @@ describe('parseApiError (FQ2)', () => {
     expect(parsed.suggestedAction).toEqual({ label: 'Ver productos', route: '/admin/products' });
     expect(parsed.field).toBe('Impuesto');
 
+    // QUI-1451: una acción de otro panel no se ofrece como enlace.
+    const otherPanel = parseApiError({
+      error: {
+        error_code: 'FISCAL_NIT_DUPLICATE',
+        details: {
+          suggested_action: {
+            label: 'Mis tiendas usan el mismo NIT',
+            route: '/admin/settings/fiscal-scope',
+            environment: 'ORG_ADMIN',
+          },
+        },
+      },
+    });
+    expect('suggestedAction' in otherPanel).toBeFalse();
+
     const bare = parseApiError({ error: { error_code: 'TAX_CATEGORY_IN_USE_001' } });
     expect('suggestedAction' in bare).toBeFalse();
     expect('missing' in bare).toBeFalse();

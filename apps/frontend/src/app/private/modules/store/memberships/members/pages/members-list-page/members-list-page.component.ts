@@ -29,7 +29,9 @@ import {
   TableColumn,
   ToastService,
 } from '../../../../../../../shared/components/index';
+import { IMPORT_MENU_ACTION, injectImportEntry } from '../../../../../../../shared/services/import-entry';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import { ImportModuleNoticeComponent } from '../../../../settings/imports/components/import-module-notice/import-module-notice.component';
 
 import {
   GymMembership,
@@ -82,6 +84,7 @@ const LIST_URL: ListUrlConfig = {
     EmptyStateComponent,
     MemberBulkScannerModalComponent,
     MembershipProgressComponent,
+    ImportModuleNoticeComponent,
   ],
   templateUrl: './members-list-page.component.html',
 })
@@ -95,6 +98,8 @@ export class MembershipMembersListPageComponent implements OnInit {
   private readonly toastService = inject(ToastService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  /** «Importar» (importador); «Carga masiva (IA)» sigue igual (D4, D11). */
+  protected readonly importEntry = injectImportEntry('memberships');
 
   readonly memberships = signal<GymMembership[]>([]);
   readonly stats = signal<MembersStats>({ total: 0, active: 0, pending: 0, expired: 0 });
@@ -150,6 +155,7 @@ export class MembershipMembersListPageComponent implements OnInit {
       action: 'create',
       variant: 'primary',
     },
+    ...(this.importEntry.visible() ? [IMPORT_MENU_ACTION] : []),
   ]);
 
   @ViewChild('progressTpl', { static: true })
@@ -351,6 +357,7 @@ export class MembershipMembersListPageComponent implements OnInit {
     if (action === 'create') this.assignMembership();
     else if (action === 'refresh') this.loadMemberships();
     else if (action === 'bulk_scan') this.showBulkScanner.set(true);
+    else if (action === IMPORT_MENU_ACTION.action) this.importEntry.open();
   }
 
   assignMembership(): void {
