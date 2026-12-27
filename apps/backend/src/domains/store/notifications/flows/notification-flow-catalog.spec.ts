@@ -730,6 +730,8 @@ describe('notification flow catalog', () => {
       'ai_voice_quota_low',
       // QUI-1401: the skipped depreciation of a closed month is always told.
       'depreciation_pending_closed_month',
+      // QUI-1452: the sending store is always told that units are asked again.
+      'stock_transfer_shortage',
     ];
 
     /**
