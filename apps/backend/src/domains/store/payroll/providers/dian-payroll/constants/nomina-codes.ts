@@ -67,8 +67,12 @@ export const NOMINA_ADJUSTMENT_NAMESPACE =
 /**
  * Prefixes of the payroll the store really pays. The DIAN test set may never
  * use them (nor `NEA`, the public API's), so a test number is recognizable.
+ *
+ * `NEVS` is Vendix's own, like `NCVS` in the notes: a payroll always keeps its
+ * number, so with the common `NE` it could meet one that another program had
+ * already sent for the same NIT, and that payment could never be declared.
  */
-export const REAL_PAYROLL_PREFIX = 'NE';
+export const REAL_PAYROLL_PREFIX = 'NEVS';
 export const REAL_ADJUSTMENT_PREFIX = 'NA';
 
 /** TipoXML values */

@@ -81,8 +81,8 @@ const CONFIRM_TEXTS = {
   },
 } as const;
 
-/** Prefijos de la nómina real: una prueba nunca los usa. */
-const REAL_PREFIXES = ['NE', 'NA', 'NEA'];
+/** Prefijos de la nómina real (`NE` es el usual de otros programas). */
+const REAL_PREFIXES = ['NEVS', 'NA', 'NEA', 'NE'];
 
 function testPrefix(control: AbstractControl): ValidationErrors | null {
   const value = normalizePrefix(control.value);

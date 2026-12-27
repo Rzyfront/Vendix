@@ -3,11 +3,15 @@ import {
   REAL_PAYROLL_PREFIX,
 } from '../providers/dian-payroll/constants/nomina-codes';
 
-/** Prefixes of the real payroll (`NEA` is the public API's). */
+/**
+ * Prefixes of the real payroll (`NEA` is the public API's), and `NE`, the usual
+ * one of other programs.
+ */
 export const FORBIDDEN_TEST_PREFIXES = [
   REAL_PAYROLL_PREFIX,
   REAL_ADJUSTMENT_PREFIX,
   'NEA',
+  'NE',
 ] as const;
 
 /**

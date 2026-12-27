@@ -197,7 +197,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         employee_document: '111',
         success: true,
         cune: 'cune-1',
-        document_number: 'NE1',
+        document_number: 'NEVS1',
         generation_date: '2026-12-01',
       },
     });
@@ -246,7 +246,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         success: false,
         dian_status: 'pending',
         cune: 'cune-lost',
-        document_number: 'NE500',
+        document_number: 'NEVS500',
         generation_date: '2026-12-01',
       };
       dianProvider.sendPayroll.mockResolvedValue({
@@ -374,10 +374,10 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         generation_date: '2026-12-05',
       });
       await inStore(() => service.sendAdjustment(50, 1, typed));
-      expect(dianProvider.sendAdjustment.mock.calls[0][2]).toMatchObject({ document_number: 'NE1' });
+      expect(dianProvider.sendAdjustment.mock.calls[0][2]).toMatchObject({ document_number: 'NEVS1' });
 
       const { provider_response } = prisma.payroll_items.update.mock.calls[0][0].data;
-      expect(provider_response).toMatchObject({ cune: 'cune-1', document_number: 'NE1' });
+      expect(provider_response).toMatchObject({ cune: 'cune-1', document_number: 'NEVS1' });
       run.payroll_items = [{ ...accepted, provider_response }];
       await inStore(() => service.sendAdjustment(50, 1, typed));
       expect(dianProvider.sendAdjustment.mock.calls[1][2]).toMatchObject({
@@ -392,6 +392,66 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       });
       expect(dianProvider.sendAdjustment).toHaveBeenCalledTimes(2);
     });
+
+    it('M1: a note never cites the document of another month of the same employee', async () => {
+      const december = {
+        cune: 'cune-december',
+        document_number: 'NEVS2',
+        generation_date: '2026-12-31',
+        adjustment_type: '1' as const,
+      };
+      const run = runFixture({ status: 'paid', payroll_items: [accepted] });
+      const { service, dianProvider } = createService(run);
+      await expect(inStore(() => service.sendAdjustment(50, 1, december))).rejects.toThrow(
+        /no es el del documento de este pago/,
+      );
+
+      // November was paid and never accepted: there is nothing to adjust.
+      for (const dian_status of ['not_applicable', 'rejected', 'error']) {
+        run.payroll_items = [employee(1, '111', { dian_status })];
+        await expect(inStore(() => service.sendAdjustment(50, 1, december))).rejects.toThrow(
+          /no ha aceptado el documento/,
+        );
+      }
+      expect(dianProvider.sendAdjustment).not.toHaveBeenCalled();
+    });
+
+    it('M1: a payment accepted before its number was stored uses the one typed', async () => {
+      const old = employee(1, '111', {
+        dian_status: 'accepted',
+        cune: 'cune-old',
+        provider_response: { employee_document: '111', success: true, cune: 'cune-old' },
+      });
+      const { service, dianProvider } = createService(
+        runFixture({ status: 'paid', payroll_items: [old] }),
+      );
+      dianProvider.sendAdjustment.mockResolvedValue({ success: false });
+      const typed = {
+        cune: 'cune-old',
+        document_number: 'NENOM-2026-00010001',
+        generation_date: '2026-10-31',
+        adjustment_type: '1' as const,
+      };
+      await inStore(() => service.sendAdjustment(50, 1, typed));
+      expect(dianProvider.sendAdjustment.mock.calls[0][2]).toEqual(typed);
+    });
+  });
+
+  it('m3: a send that takes the run during the revert undoes the reversal', async () => {
+    const { service, prisma, auditService } = createService(runFixture());
+    prisma.payroll_runs.update.mockRejectedValue(Object.assign(new Error('x'), { code: 'P2025' }));
+    await expect(
+      RequestContextService.run(
+        { user_id: 9, organization_id: 1, store_id: 2, is_owner: false, is_super_admin: false },
+        () => service.revertApproval(50),
+      ),
+    ).rejects.toMatchObject({ errorCode: 'PAYROLL_STATUS_001' });
+    expect(prisma.payroll_runs.update.mock.calls[0][0].where).toMatchObject({
+      id: 50,
+      status: 'approved',
+      NOT: { send_status: 'sending' },
+    });
+    expect(auditService.logCustom).not.toHaveBeenCalled();
   });
 
   it('$13: una nómina que empieza el 1 de enero de 2026 usa las reglas de 2026', async () => {

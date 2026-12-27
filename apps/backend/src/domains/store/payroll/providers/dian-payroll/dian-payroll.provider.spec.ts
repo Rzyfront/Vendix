@@ -136,7 +136,7 @@ describe('DianPayrollProvider', () => {
       undefined,
     );
     expect(r.raw_response?.results[0]).toMatchObject({
-      document_number: 'NE301',
+      document_number: 'NEVS301',
       generation_date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/),
     });
     expect(auditCreate).toHaveBeenCalledWith({
@@ -144,7 +144,7 @@ describe('DianPayrollProvider', () => {
         dian_configuration_id: 9,
         action: 'send_payroll',
         document_type: 'nomina_individual',
-        document_number: 'NE301',
+        document_number: 'NEVS301',
         // Saved before sending: a lost answer does not lose the CUNE.
         status: 'pending',
         cufe: r.cune,
@@ -229,13 +229,13 @@ describe('DianPayrollProvider', () => {
       },
       {
         cune: 'c'.repeat(96),
-        document_number: 'NE301',
+        document_number: 'NEVS301',
         generation_date: '2026-12-01',
         adjustment_type: '1',
       },
     );
     expect(r).toMatchObject({ success: true, document_number: 'NA30102' });
-    expect(r.xml).toContain('NumeroPred="NE301"');
+    expect(r.xml).toContain('NumeroPred="NEVS301"');
     // Dates saved as midnight UTC do not move to the day before.
     expect(r.xml).toContain('FechaIngreso="2025-01-01"');
     expect(r.xml).toContain('FechaLiquidacionFin="2026-11-30"');
@@ -379,7 +379,7 @@ describe('DianPayrollProvider', () => {
     const LOST_CUNE = 'a'.repeat(96);
     const lost = {
       id: 60,
-      document_number: 'NE301',
+      document_number: 'NEVS301',
       cufe: LOST_CUNE,
       request_xml: '<InformacionGeneral FechaGen="2026-12-01" HoraGen="10:00:00-05:00"/>',
     };
@@ -390,7 +390,7 @@ describe('DianPayrollProvider', () => {
     const sendNote = () =>
       provider.sendAdjustment(item, run, {
         cune: 'c'.repeat(96),
-        document_number: 'NE301',
+        document_number: 'NEVS301',
         generation_date: '2026-12-01',
         adjustment_type: '1',
       });
@@ -401,7 +401,7 @@ describe('DianPayrollProvider', () => {
         success: false,
         dian_status: 'pending',
         cune: expect.stringMatching(/^[0-9a-f]{96}$/),
-        document_number: 'NE301',
+        document_number: 'NEVS301',
         generation_date: expect.any(String),
       });
       expect(auditUpdate).toHaveBeenLastCalledWith({
@@ -422,7 +422,7 @@ describe('DianPayrollProvider', () => {
       expect(await send()).toMatchObject({
         success: true,
         cune: LOST_CUNE,
-        document_number: 'NE301',
+        document_number: 'NEVS301',
         generation_date: '2026-12-01',
       });
       expect(soap.sendNominaSync).not.toHaveBeenCalled();
@@ -456,7 +456,7 @@ describe('DianPayrollProvider', () => {
       soap.sendNominaSync.mockResolvedValue(RULE_90);
       expect(await send()).toMatchObject({
         dian_status: 'rejected',
-        message: expect.stringContaining('ya tiene otro documento con el número NE301'),
+        message: expect.stringContaining('ya tiene otro documento con el número NEVS301'),
       });
     });
 

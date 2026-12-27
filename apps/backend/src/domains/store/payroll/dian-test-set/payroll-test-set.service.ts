@@ -229,6 +229,12 @@ export class PayrollTestSetService {
         'La DIAN ya aceptó nóminas reales con esta configuración: la habilitación es válida y no se puede reabrir.',
       );
     }
+    if (await this.hasUnconfirmedPayroll(config)) {
+      throw new VendixHttpException(
+        ErrorCodes.DIAN_TEST_SET_006,
+        'Hay nóminas reales que la DIAN todavía no confirma. Reenvíalas para saber si las aceptó y después reabre el set.',
+      );
+    }
 
     const {
       portal_confirmation: _confirmation,
@@ -248,6 +254,47 @@ export class PayrollTestSetService {
       },
     });
     return this.getView(config_id);
+  }
+
+  /**
+   * A real payroll went out and nobody knows yet if the DIAN accepted it: a
+   * payment «Sin confirmar», or a public API document with CUNE and no verdict.
+   */
+  private async hasUnconfirmedPayroll(
+    config: dian_configurations,
+  ): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    const { organization_id, accounting_entity_id, store_id } = config;
+    const payment = await db.payroll_items.findFirst({
+      where: { accounting_entity_id, dian_status: 'pending' },
+      select: { id: true },
+    });
+    if (payment) return true;
+    const api_document = await db.api_v1_payroll_documents.findFirst({
+      where: {
+        organization_id,
+        ...(store_id && { store_id }),
+        environment: 'live',
+        status: 'error',
+        cune: { not: null },
+      },
+      select: { id: true },
+    });
+    return Boolean(api_document);
+  }
+
+  /**
+   * The store rail never writes the row of an organization with a single NIT:
+   * it turns on or off the payroll of every store, with the organization's own
+   * permission.
+   */
+  async assertStoreOwned(config_id: number): Promise<void> {
+    const config = await this.requirePayrollConfig(config_id);
+    if (config.store_id !== null) return;
+    throw new VendixHttpException(
+      ErrorCodes.AUTH_PERM_001,
+      'El NIT de esta tienda lo lleva la organización. La nómina electrónica se administra desde el panel de la organización.',
+    );
   }
 
   /** Queues one job; while it lives, another one for the same row is ignored. */
@@ -440,23 +487,30 @@ export class PayrollTestSetService {
     const predecessor = state.documents.find(
       (d) => d.number === planned.predecessor && d.status === 'accepted',
     );
-    const prepared = await session.prepare({
-      prefix,
-      consecutive: String(consecutive),
-      data: buildFictionalPayroll(planned.employee, {
-        today: localDateString(new Date(), DEFAULT_STORE_TIMEZONE),
-        location: session.location,
-        correction: planned.adjustment === 'replace',
-      }),
-      ...(predecessor && {
-        predecessor: {
-          cune: predecessor.cune!,
-          document_number: predecessor.number,
-          generation_date: predecessor.issue_date!,
-          adjustment_type: planned.adjustment === 'delete' ? '2' : '1',
-        },
-      }),
-    });
+    const prepared = await session
+      .prepare({
+        prefix,
+        consecutive: String(consecutive),
+        data: buildFictionalPayroll(planned.employee, {
+          today: localDateString(new Date(), DEFAULT_STORE_TIMEZONE),
+          location: session.location,
+          correction: planned.adjustment === 'replace',
+        }),
+        ...(predecessor && {
+          predecessor: {
+            cune: predecessor.cune!,
+            document_number: predecessor.number,
+            generation_date: predecessor.issue_date!,
+            adjustment_type: planned.adjustment === 'delete' ? '2' : '1',
+          },
+        }),
+      })
+      .catch((error: unknown) => {
+        // It never left; `advance` saves this together with the reason.
+        document.status = 'send_error';
+        document.messages = ['Vendix no pudo preparar el documento. No se envió.'];
+        throw error;
+      });
     document.cune = prepared.cune;
     document.issue_date = prepared.generation_date;
 

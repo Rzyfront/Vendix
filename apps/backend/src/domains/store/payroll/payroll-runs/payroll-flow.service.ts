@@ -1693,16 +1693,13 @@ export class PayrollFlowService {
         [WITHHOLDINGS_BOOKED_IDS_KEY]: _ids,
         ...rest_rules
       } = applied_rules;
-      const reverted = await tx.payroll_runs.update({
-        where: { id: run.id },
-        data: {
-          status: 'calculated',
-          accounting_entry_id: null,
-          approved_by_user_id: null,
-          approved_at: null,
-          applied_rules: rest_rules as any,
-        },
-        include: PAYROLL_RUN_DETAIL_INCLUDE,
+      // A send that took the run meanwhile undoes the whole reversal.
+      const reverted = await this.updateUnchangedRun(tx, run, {
+        status: 'calculated',
+        accounting_entry_id: null,
+        approved_by_user_id: null,
+        approved_at: null,
+        applied_rules: rest_rules as any,
       });
 
       return {
@@ -1927,10 +1924,16 @@ export class PayrollFlowService {
         'La DIAN todavía no confirma el documento de este pago. Reenvía la nómina para consultarlo y luego haz la nota de ajuste.',
       );
     }
+    if (item.dian_status !== 'accepted') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'La DIAN no ha aceptado el documento de este pago, por eso no hay nada que ajustar. Envía la nómina a la DIAN primero.',
+      );
+    }
 
-    // The note cites the document in force: the last accepted note, or the
-    // original. Its number and date are the ones it was sent with, not what the
-    // screen typed: a different value is a sure rejection.
+    // The note cites the document in force OF THIS PAYMENT: the last accepted
+    // note, or the original. Another payment's CUNE would replace that one at
+    // the DIAN with these amounts.
     const sent = item.provider_response as unknown as StoredItemResult | null;
     if (sent?.last_adjustment?.adjustment_type === '2') {
       throw new VendixHttpException(
@@ -1938,20 +1941,23 @@ export class PayrollFlowService {
         'Este pago ya se eliminó en la DIAN con una nota de ajuste, por eso no admite otra.',
       );
     }
-    const current = sent?.last_adjustment ?? sent;
-    if (
-      current?.cune &&
-      current.document_number &&
-      current.generation_date &&
-      [sent?.cune, current.cune].includes(predecessor.cune)
-    ) {
-      predecessor = {
-        ...predecessor,
-        cune: current.cune,
-        document_number: current.document_number,
-        generation_date: current.generation_date,
-      };
+    const original_cune = item.cune ?? sent?.cune;
+    const cune = sent?.last_adjustment?.cune ?? original_cune;
+    if (!cune || ![original_cune, cune].includes(predecessor.cune)) {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_STATUS_001,
+        'El CUNE no es el del documento de este pago. Recarga la página y vuelve a abrir la nota de ajuste.',
+      );
     }
+    // Number and date are the ones it was sent with. Only documents accepted
+    // before Vendix stored them use what the person typed.
+    const current = sent?.last_adjustment ?? sent;
+    predecessor = {
+      ...predecessor,
+      cune,
+      document_number: current?.document_number ?? predecessor.document_number,
+      generation_date: current?.generation_date ?? predecessor.generation_date,
+    };
 
     const result = await this.dian_payroll_provider.sendAdjustment(
       toProviderItem(item),

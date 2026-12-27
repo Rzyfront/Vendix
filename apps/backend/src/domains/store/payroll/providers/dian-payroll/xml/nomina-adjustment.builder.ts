@@ -32,7 +32,7 @@ export class NominaAdjustmentBuilder {
     predecessor: {
       /** CUNE of the original document being adjusted */
       cune: string;
-      /** Document number of the original (e.g., "NE1") */
+      /** Document number of the original (e.g., "NEVS1") */
       document_number: string;
       /** Generation date of the original (YYYY-MM-DD) */
       generation_date: string;

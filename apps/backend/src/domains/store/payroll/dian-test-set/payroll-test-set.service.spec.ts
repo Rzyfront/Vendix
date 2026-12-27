@@ -1,9 +1,12 @@
+import { validate } from 'class-validator';
 import { writeFileSync } from 'fs';
 
 import { RequestContextService } from '@common/context/request-context.service';
 
 import { DianPayrollProvider } from '../providers/dian-payroll/dian-payroll.provider';
+import { RunPayrollTestSetDto } from './dto/run-payroll-test-set.dto';
 import { PayrollTestSetService } from './payroll-test-set.service';
+import { StorePayrollTestSetController } from './store-payroll-test-set.controller';
 
 /**
  * The payroll test set from end to end with a SIMULATED DIAN: the real
@@ -88,6 +91,9 @@ function setup() {
       }),
     },
     dian_audit_logs: { findFirst: jest.fn(async (): Promise<any> => null) },
+    // Only «Reabrir» asks these two, for real payrolls without an answer.
+    payroll_items: { findFirst: jest.fn(async (): Promise<any> => null) },
+    api_v1_payroll_documents: { findFirst: jest.fn(async (): Promise<any> => null) },
   };
   const prisma: any = {
     withoutScope: () => unscoped,
@@ -132,13 +138,14 @@ function setup() {
     sendNominaSync: jest.fn(),
   };
 
+  const sign = jest.fn(async (xml: string) => (last_xml = xml));
   const provider = new DianPayrollProvider(
     prisma,
     { decrypt: jest.fn((value: string) => value) } as any,
     { downloadImage: jest.fn(async () => Buffer.from('p12')) } as any,
     soap as any,
     {
-      sign: jest.fn(async (xml: string) => (last_xml = xml)),
+      sign,
       buildWsCredentials: jest.fn(() => ({})),
     } as any,
     {} as any,
@@ -176,7 +183,7 @@ function setup() {
   const send = (settings = SETTINGS) =>
     service.advance({ config_id: 7, settings });
   const numbers = () => row.last_test_result.documents.map((d: any) => d.number);
-  return { row, unscoped, soap, sent, verdicts, service, dian_config, queue, events, send, numbers };
+  return { row, unscoped, soap, sent, verdicts, service, dian_config, queue, events, sign, send, numbers };
 }
 
 describe('PayrollTestSetService', () => {
@@ -337,6 +344,13 @@ describe('PayrollTestSetService', () => {
       errorCode: 'DIAN_TEST_SET_006',
     });
 
+    // m1: neither while a real one may be in force without an answer.
+    t.unscoped.payroll_items.findFirst.mockResolvedValueOnce({ id: 1 });
+    await expect(t.service.reopen(7)).rejects.toThrow(/todavía no confirma/);
+    t.unscoped.api_v1_payroll_documents.findFirst.mockResolvedValueOnce({ id: 1 });
+    await expect(t.service.reopen(7)).rejects.toThrow(/todavía no confirma/);
+    expect(t.row.enablement_status).toBe('enabled');
+
     const reopened = await t.service.reopen(7);
     expect(reopened).toMatchObject({
       environment: 'test',
@@ -344,6 +358,43 @@ describe('PayrollTestSetService', () => {
       run: { awaiting_portal: true },
     });
     expect(t.row.last_test_result.success).toBeUndefined();
+  });
+
+  it('m2: the store rail does not write the row of the organization', async () => {
+    const t = setup();
+    const response = { success: (data: unknown) => data };
+    const controller = new StorePayrollTestSetController(t.service, response as any);
+    t.row.store_id = null;
+    for (const write of [
+      () => controller.send(7, SETTINGS),
+      () => controller.check(7),
+      () => controller.confirm(7),
+      () => controller.reopen(7),
+    ]) {
+      await expect(write()).rejects.toThrow(/panel de la organización/);
+    }
+    expect(t.queue.add).not.toHaveBeenCalled();
+
+    t.row.store_id = 3;
+    await controller.send(7, SETTINGS);
+    expect(t.queue.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('a document that could not be prepared does not stay as «Enviando»', async () => {
+    const t = setup();
+    t.sign.mockRejectedValueOnce(new Error('certificado ilegible'));
+    await expect(t.send()).rejects.toThrow('certificado ilegible');
+    expect(t.row.last_test_result.documents).toMatchObject([
+      { number: 'NEP1', status: 'send_error' },
+    ]);
+    expect(t.soap.sendTestSetAsync).not.toHaveBeenCalled();
+  });
+
+  it.each(['NEVS', 'NA', 'NEA', 'NE'])('the prefix %s is not for tests', async (prefix) => {
+    const dto = Object.assign(new RunPayrollTestSetDto(), SETTINGS);
+    expect(await validate(dto)).toHaveLength(0);
+    dto.payroll_prefix = prefix;
+    expect(await validate(dto)).toHaveLength(1);
   });
 
   it('m1: an enablement inherited during the send is not overwritten', async () => {

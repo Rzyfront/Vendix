@@ -39,6 +39,7 @@ export class StorePayrollTestSetController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: RunPayrollTestSetDto,
   ) {
+    await this.service.assertStoreOwned(id);
     return this.response.success(await this.service.requestSend(id, dto));
   }
 
@@ -46,6 +47,7 @@ export class StorePayrollTestSetController {
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.ACCEPTED)
   async check(@Param('id', ParseIntPipe) id: number) {
+    await this.service.assertStoreOwned(id);
     return this.response.success(await this.service.requestCheck(id));
   }
 
@@ -53,6 +55,7 @@ export class StorePayrollTestSetController {
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.OK)
   async confirm(@Param('id', ParseIntPipe) id: number) {
+    await this.service.assertStoreOwned(id);
     return this.response.success(
       await this.service.confirmPortalApproval(id),
     );
@@ -62,6 +65,7 @@ export class StorePayrollTestSetController {
   @Permissions('invoicing:write')
   @HttpCode(HttpStatus.OK)
   async reopen(@Param('id', ParseIntPipe) id: number) {
+    await this.service.assertStoreOwned(id);
     return this.response.success(await this.service.reopen(id));
   }
 }

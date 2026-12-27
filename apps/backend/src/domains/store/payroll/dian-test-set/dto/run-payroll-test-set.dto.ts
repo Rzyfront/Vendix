@@ -1,4 +1,4 @@
-import { IsInt, IsOptional, Matches, Max, Min, NotEquals } from 'class-validator';
+import { IsInt, IsNotIn, IsOptional, Matches, Max, Min } from 'class-validator';
 
 import { FORBIDDEN_TEST_PREFIXES } from '../payroll-test-set.types';
 
@@ -6,6 +6,7 @@ import { FORBIDDEN_TEST_PREFIXES } from '../payroll-test-set.types';
 const TEST_PREFIX = /^[A-Z]{1,6}$/;
 const PREFIX_MESSAGE =
   'El prefijo de pruebas debe tener entre 1 y 6 letras mayúsculas';
+const REAL_PREFIX_MESSAGE = 'Ese prefijo es el de la nómina real';
 
 /** What the DIAN portal shows this company, plus its test numbering. */
 export class RunPayrollTestSetDto {
@@ -20,15 +21,11 @@ export class RunPayrollTestSetDto {
   required_adjustments!: number;
 
   @Matches(TEST_PREFIX, { message: PREFIX_MESSAGE })
-  @NotEquals(FORBIDDEN_TEST_PREFIXES[0], { message: 'Ese prefijo es el de la nómina real' })
-  @NotEquals(FORBIDDEN_TEST_PREFIXES[1], { message: 'Ese prefijo es el de la nómina real' })
-  @NotEquals(FORBIDDEN_TEST_PREFIXES[2], { message: 'Ese prefijo es el de la nómina real' })
+  @IsNotIn(FORBIDDEN_TEST_PREFIXES, { message: REAL_PREFIX_MESSAGE })
   payroll_prefix!: string;
 
   @Matches(TEST_PREFIX, { message: PREFIX_MESSAGE })
-  @NotEquals(FORBIDDEN_TEST_PREFIXES[0], { message: 'Ese prefijo es el de la nómina real' })
-  @NotEquals(FORBIDDEN_TEST_PREFIXES[1], { message: 'Ese prefijo es el de la nómina real' })
-  @NotEquals(FORBIDDEN_TEST_PREFIXES[2], { message: 'Ese prefijo es el de la nómina real' })
+  @IsNotIn(FORBIDDEN_TEST_PREFIXES, { message: REAL_PREFIX_MESSAGE })
   adjustment_prefix!: string;
 
   /** First test number; ignored when a higher one was already used. */

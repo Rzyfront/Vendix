@@ -21,6 +21,7 @@ import {
   updateResolutionSuccess,
 } from '../../state/actions/invoicing.actions';
 
+import { AlertBannerComponent } from '../../../../../../shared/components/alert-banner/alert-banner.component';
 import {
   BadgeComponent,
   type BadgeVariant,
@@ -94,6 +95,7 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
   selector: 'vendix-dian-axis-detail',
   standalone: true,
   imports: [
+    AlertBannerComponent,
     BadgeComponent,
     ButtonComponent,
     CardComponent,
@@ -137,9 +139,16 @@ const STATUS_BADGE: Readonly<Record<string, BadgeVariant>> = {
         >
           {{ axisLabel() }}
         </h1>
-        <app-dian-payroll-enablement
-          [offersInheritance]="offersInheritance()"
-        ></app-dian-payroll-enablement>
+        @if (fiscalScope() === 'ORGANIZATION') {
+          <app-alert-banner variant="info" icon="info">
+            El NIT de esta tienda lo lleva la organización. La nómina electrónica
+            se activa desde el panel de la organización, en Facturación, DIAN.
+          </app-alert-banner>
+        } @else {
+          <app-dian-payroll-enablement
+            [offersInheritance]="offersInheritance()"
+          ></app-dian-payroll-enablement>
+        }
       } @else if (loading()) {
         <div class="py-10 text-center text-sm text-[var(--color-text-secondary)]">
           Cargando la habilitación…
@@ -571,7 +580,7 @@ export class DianAxisDetailComponent {
   readonly loadError = signal<string | null>(null);
   readonly axis = signal<FiscalReadinessAxis | null>(null);
   readonly config = signal<DianConfig | null>(null);
-  private readonly fiscalScope = signal<string | null>(null);
+  readonly fiscalScope = signal<string | null>(null);
   readonly lastTestResult = signal<DianTechnicalResponseData | null>(null);
   readonly promoting = signal(false);
   readonly promoteConfirmVisible = signal(false);

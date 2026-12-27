@@ -4,6 +4,7 @@ import {
   output,
   inject,
   computed,
+  linkedSignal,
   signal,
 } from '@angular/core';
 import { Store } from '@ngrx/store';
@@ -537,7 +538,12 @@ export class PayrollItemDetailComponent {
   // ── DIAN per-item derived state ───────────────────────
   readonly dianItemResult = computed<DianItemResult | null>(() => {
     const doc = this.item()?.employee?.document_number;
-    const results = this.dianSendResult()?.dian_summary?.item_results;
+    // El último envío de la sesión puede ser de otra nómina del mismo empleado.
+    const last = this.dianSendResult();
+    const results =
+      last?.payroll_run?.id === this.runId()
+        ? last?.dian_summary?.item_results
+        : undefined;
     const sent = doc ? results?.find((r) => r.employee_document === doc) : null;
     return sent ?? this.item()?.provider_response ?? null;
   });
@@ -572,15 +578,17 @@ export class PayrollItemDetailComponent {
     return !!r && !r.success;
   });
 
-  /** Una nómina aceptada se corrige con una nota; una rechazada ya la ofrecía. */
+  /**
+   * Solo un documento aceptado se corrige con una nota. Uno rechazado o sin
+   * confirmar se reenvía: no hay documento que citar.
+   */
   readonly canAdjust = computed(
     () =>
       this.runId() != null &&
       ['sent', 'accepted', 'paid'].includes(this.runStatus() ?? '') &&
       this.dianItemResult()?.last_adjustment?.adjustment_type !== '2' &&
-      // Sin confirmar no hay documento que citar: primero se reenvía.
-      this.dianItemResult()?.dian_status !== 'pending' &&
-      (this.itemRejected() || !!this.dianItemResult()?.cune),
+      !!this.dianItemResult()?.success &&
+      !!this.itemCune(),
   );
 
   readonly hasDianInfo = computed(
@@ -613,7 +621,11 @@ export class PayrollItemDetailComponent {
   );
 
   // ── Adjustment note form (signal-backed, zoneless-safe) ──
-  readonly showAdjustForm = signal(false);
+  /** Se cierra al cambiar de pago: sus datos son los del documento anterior. */
+  readonly showAdjustForm = linkedSignal({
+    source: () => this.item()?.id,
+    computation: () => false,
+  });
   readonly adjPredecessorCune = signal('');
   readonly adjPredecessorDoc = signal('');
   readonly adjPredecessorDate = signal('');
