@@ -250,6 +250,13 @@ interface OpenGatewayRefund {
   void_noticed_at?: string;
 }
 
+const interestAnswersOf = (
+  dto: Pick<CreateRefundDto, 'interest_owed' | 'interest_paid'>,
+): Pick<CalculateRefundParams, 'interest_answers'> =>
+  dto.interest_owed || dto.interest_paid
+    ? { interest_answers: { interest_owed: dto.interest_owed, interest_paid: dto.interest_paid } }
+    : {};
+
 /**
  * QUI-1398 — nadie decide por la persona: sin respuesta para los intereses que hay, o
  * con otros valores que los que vio, no se devuelve nada.
@@ -1818,7 +1825,7 @@ export class RefundFlowService {
       ...(paymentType === 'wompi'
         ? { whole_payment: dto.refund_method === 'original_payment' ? 'settle' as const : 'check' as const }
         : {}),
-      interest_answers: dto,
+      ...interestAnswersOf(dto),
       ...(dto.refunded_before?.length ? { refunded_before: dto.refunded_before } : {}),
     });
     const quote = await this.withRouteReturnQuestion(order, calculated);
@@ -1947,7 +1954,7 @@ export class RefundFlowService {
       ...(dto.refund_method === 'original_payment' && paymentType === 'wompi'
         ? { whole_payment: 'settle' as const }
         : {}),
-      interest_answers: dto,
+      ...interestAnswersOf(dto),
     };
     let calculation = await this.calculationService.calculate(calculationParams);
     // QUI-1300 — sin productos, el reembolso solo existe para devolver la

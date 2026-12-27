@@ -1815,6 +1815,11 @@ describe('OrdersService', () => {
         shipping_refund: true,
         refund_method: true,
         withholding_reversed: true,
+        // QUI-1398: qué se decidió con los intereses de una venta a crédito.
+        interest_refund: true,
+        interest_forgiven: true,
+        interest_kept_owed: true,
+        interest_kept_paid: true,
         notes: true,
         // QUI-1360: los botones descuentan lo devuelto de productos sin entregar.
         refund_items: {

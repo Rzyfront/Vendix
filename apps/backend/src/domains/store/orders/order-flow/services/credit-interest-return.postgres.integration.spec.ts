@@ -215,11 +215,12 @@ describeDestructiveE2E('Intereses al devolver una venta a crédito (QUI-1398, Po
       ),
     );
     const interest_amount = await payments.creditSaleInterest(db, order.id);
-    events.emit('credit_sale.created', {
+    // Como el POS: el aviso sale dentro de la solicitud, con su tienda.
+    await as(async () => events.emit('credit_sale.created', {
       order_id: order.id, organization_id: organizationId, store_id: storeId,
       order_number: order.order_number, customer_id: customerId, subtotal_amount: total,
       tax_amount: 0, total_amount: total, interest_amount, user_id: user.id,
-    });
+    }));
     await settle();
     await as(() =>
       commit.commitOrderDelivery(order.id, {

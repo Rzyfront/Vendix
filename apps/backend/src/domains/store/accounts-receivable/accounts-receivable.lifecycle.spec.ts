@@ -40,6 +40,7 @@ function setup() {
     agreement_installments: { findFirst: jest.fn().mockResolvedValue(null) },
     ar_payments: { create: jest.fn().mockResolvedValue({ id: 80 }) },
     payments: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
+    refunds: { findFirst: jest.fn().mockResolvedValue(null) },
     $executeRawUnsafe: jest.fn().mockResolvedValue(0),
   };
   const prisma = {
@@ -188,6 +189,15 @@ describe('AccountsReceivableService order lifecycle serialization', () => {
     expect(tx.ar_payments.create).not.toHaveBeenCalled();
     tx.payments.findFirst.mockResolvedValue({ state: 'succeeded' });
     await service.registerPayment(55, { amount: 40, payment_id: 9 }, 1);
+    expect(tx.ar_payments.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1398: si la tienda decidió que siga debiendo los intereses, los paga aunque ya devolvió todo', async () => {
+    const { service, tx } = setup();
+    lifecycleLock.mockResolvedValue({ id: 42, state: 'refunded' });
+    tx.accounts_receivable.findFirst.mockResolvedValue(creditAr);
+    tx.refunds.findFirst.mockResolvedValue({ id: 3 });
+    await service.registerPayment(55, { amount: 40 }, 1);
     expect(tx.ar_payments.create).toHaveBeenCalledTimes(1);
   });
 
