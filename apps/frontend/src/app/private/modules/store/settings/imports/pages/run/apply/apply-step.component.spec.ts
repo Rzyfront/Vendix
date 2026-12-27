@@ -920,17 +920,40 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
 
       it('si la carga ya seguía, lo dice y relee; si falla, se puede intentar otra vez', async () => {
         await open(waiting());
-        for (const status of [409, 500]) {
+        for (const [status, error_code] of [
+          [409, 'IMPORT_RUN_STATE_CONFLICT'],
+          [409, 'IMPORT_RUN_REVISION_CONFLICT'],
+          [503, 'IMPORT_RUN_ENQUEUE_FAILED'],
+          [500, 'X'],
+        ] as const) {
           button('Excluir ajustes y seguir', ask())!.click();
-          http.expectOne(`${RUN}/exclude-adjustments`).flush(null, { status, statusText: 'x' });
+          http.expectOne(`${RUN}/exclude-adjustments`).flush({ error_code, message: 'x' }, { status, statusText: 'x' });
           await settle(2);
           http.expectOne(RUN).flush(ok(waiting()));
           await settle(2);
           fixture.detectChanges();
         }
-        expect(toast.info).toHaveBeenCalledOnceWith('La carga ya no esperaba aprobaciones: no se excluyó nada');
-        expect(toast.error).toHaveBeenCalledOnceWith('No pudimos excluir los ajustes; intenta de nuevo');
+        expect(toast.info.calls.allArgs()).toEqual([
+          ['La carga ya no esperaba aprobaciones: no se excluyó nada'],
+          ['La importación cambió mientras la veías; revisa el número e intenta de nuevo'],
+        ]);
+        expect(toast.error.calls.allArgs()).toEqual([
+          ['Los ajustes ya quedaron excluidos, pero la carga no pudo seguir. Vuelve a iniciarla en unos minutos'],
+          ['No pudimos excluir los ajustes; intenta de nuevo'],
+        ]);
         expect(part('exclude')).toBe('Excluir ajustes y seguir');
+      });
+
+      it('la pregunta abierta se cierra si la carga sigue, y no reaparece en otra espera', async () => {
+        await open(waiting());
+        ask();
+        for (const view of [loading(), waiting()]) {
+          void store.refresh();
+          http.expectOne(RUN).flush(ok(view));
+          await settle(2);
+          fixture.detectChanges();
+          expect(el().querySelector('app-confirmation-modal')).withContext(view.status).toBeNull();
+        }
       });
     });
 

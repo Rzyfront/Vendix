@@ -9,7 +9,6 @@ import {
   signal,
   untracked,
 } from '@angular/core';
-import { HttpErrorResponse } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 
@@ -24,6 +23,7 @@ import { IMPORT_ANALYZE_COPY } from '../../../constants/copy/analyze';
 import { IMPORT_APPLY_COPY } from '../../../constants/copy/apply';
 import { IMPORT_SCREEN_PRIMARY, IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
 import { IMPORT_REVERT_COPY } from '../../../constants/copy/revert';
+import { parseApiError } from '../../../../../../../../core/utils/parse-api-error';
 import { ImportApplyApi } from '../../../services/apply.api';
 import { ImportRunApi } from '../../../services/import-run.api';
 import { importInLoadOrder, importLoadWrote, isForeignImport } from '../../../state/import-run-screen';
@@ -236,7 +236,6 @@ export class ApplyLoadingComponent {
   readonly approvalAction = IMPORT_SCREEN_PRIMARY.approval;
   readonly stopOpen = signal(false);
   readonly checking = signal(false);
-  readonly excludeOpen = signal(false);
   readonly excluding = signal(false);
 
   private readonly view = this.store.view;
@@ -260,6 +259,8 @@ export class ApplyLoadingComponent {
   });
   /** What «Excluir ajustes y seguir» leaves out; only while the load waits for approvals. */
   readonly adjustments = computed(() => (this.phase() === 'approval' ? (this.view()?.approval?.adjustments ?? 0) : 0));
+  /** Closes with the wait it was asked in: another wait asks again. */
+  readonly excludeOpen = linkedSignal<boolean, boolean>({ source: () => this.adjustments() > 0, computation: () => false });
   readonly excludeText = computed(() => {
     const left = this.adjustments();
     return this.copy.excludeText(left, Math.min(this.view()?.approval?.approved ?? 0, left));
@@ -420,7 +421,11 @@ export class ApplyLoadingComponent {
       (error: unknown) => error,
     );
     if (failed) {
-      if (failed instanceof HttpErrorResponse && failed.status === 409) this.toast.info(this.copy.excludeChanged);
+      const { errorCode } = parseApiError(failed);
+      if (errorCode === 'IMPORT_RUN_STATE_CONFLICT') this.toast.info(this.copy.excludeChanged);
+      else if (errorCode === 'IMPORT_RUN_REVISION_CONFLICT') this.toast.info(this.copy.excludeStale);
+      // The server kept the answer and only the launch failed.
+      else if (errorCode === 'IMPORT_RUN_ENQUEUE_FAILED') this.toast.error(this.copy.excludeNotLaunched);
       else this.toast.error(this.copy.excludeError);
     }
     // Also when it failed: the load may have gone on by itself.

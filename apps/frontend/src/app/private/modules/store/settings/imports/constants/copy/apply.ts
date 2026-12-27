@@ -168,6 +168,8 @@ export const IMPORT_APPLY_COPY = {
     }`,
   excludeBack: 'Volver',
   excludeChanged: 'La carga ya no esperaba aprobaciones: no se excluyó nada',
+  excludeStale: 'La importación cambió mientras la veías; revisa el número e intenta de nuevo',
+  excludeNotLaunched: 'Los ajustes ya quedaron excluidos, pero la carga no pudo seguir. Vuelve a iniciarla en unos minutos',
   excludeError: 'No pudimos excluir los ajustes; intenta de nuevo',
   approvalNext: 'La carga sigue sola cuando se aprueben; puede tardar unos minutos en verse aquí',
 
