@@ -96,7 +96,7 @@ Textual. R1–R9: viñetas de «Qué pidió Rafael» del pedido del 3/4-dic (`BR
 2. Arrastro `inventario_siigo.xlsx` (3 hojas), `proveedores.csv` y la foto de una lista de precios. Para la foto veo la tarjeta «Leer 1 imagen con IA · usa ≈ 0,1 % de tu saldo de IA», con el aviso de que la imagen va completa al proveedor de IA y que le pedimos no guardarla, y pulso **«Leer con IA»** (D1, D3, D10, D14).
 3. Veo **«Analizando»** con *Leyendo archivos → Leyendo con IA → Detectando estructura → Clasificando → Relacionando* y un tiempo estimado; el chip «IA usada» sube en vivo.
 4. En **Revisar**, el bloque «Archivos» dice «Detectado: exportación de Siigo · Productos» y marca la hoja «Resumen» como «No se importa: totales»; veo el mapa *Productos (412 filas) → Categorías (18 nuevas)*, *Proveedores (23)*, *Stock inicial (en la fila de cada producto)*, las tablas editables, la página de la foto junto a sus filas y las celdas dudosas marcadas.
-5. El sistema no sabe si la columna Cantidad es **stock inicial** o **conteo**: me muestra ambas opciones con su explicación en la tarjeta de esa columna y elijo (R8); «Qué hacer» de Productos sigue en «Crear y actualizar». Como es stock, nunca decide solo.
+5. El sistema no sabe si la columna Cantidad es **stock inicial** o **conteo**: me muestra ambas opciones con su explicación en la tarjeta de esa columna y elijo (R8); «Qué hacer» de Productos viene en «Crear», y cada producto que ya existe queda en «Dejar como está» hasta que yo elija otra cosa (§18.4.3). Como es stock, nunca decide solo.
 6. Corrijo dos precios, reviso el antes → después de los productos que ya existían, resuelvo «7 SKU se repiten en el archivo» con «Quedarme con la última» (quedan 405 productos) y pulso **«Cargar 446 registros»** (405 productos, 18 categorías y 23 proveedores). El modal dice «Cargar no usa IA» y «Podrás deshacer durante 7 días, salvo lo que ya tenga movimientos posteriores».
 7. Veo **«Cargando»** con barras por módulo y «Detener». Al terminar veo «Importación #N terminada» en mi campana (no en la de otras personas de la tienda); el archivo original queda guardado y lo puedo descargar (D21).
 8. El resultado muestra creados, actualizados, omitidos, errores descargables y **«Deshacer importación — disponible hasta el 15 dic»**.
@@ -2687,7 +2687,7 @@ Escritorio (≥ `lg`), con todo lo que puede aparecer (export de Siigo con produ
 | +-----------------------------------------------------------------------------------+    |
 | > [check-circle] 2 decisiones tomadas por Vendix                                          |
 | [package Productos 412 · 3] [users Clientes 230]                                          |
-| Módulo [Productos v]  Qué hacer [Crear y actualizar v]  [columns-2 Columnas] [link Relaciones] |
+| Módulo [Productos v]  Qué hacer [Crear v]  [columns-2 Columnas] [link Relaciones] |
 | (Todas 412) (Con errores 3) (Nuevos 377) (Se actualizan 32)                               |
 | Nombre        | SKU         | Precio              | Cantidad [alert-triangle] | Acción     |
 | ← «Producto»  | ← «Código»  | ← «Valor»           | ← «Cant» · Elige          |            |
