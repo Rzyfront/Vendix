@@ -60,15 +60,17 @@ const publicar = (nombre: string, contenido: string | Buffer): string => {
 const n = (filas: number): number => Math.max(20, Math.round(filas * ESCALA));
 const seg = (ms: number): number => Math.round(ms / 100) / 10;
 const docker = (...args: string[]): string => execFileSync('docker', args, { encoding: 'utf8', maxBuffer: 64 * MIB }).trim();
-/** Lo que `cadena` deja cargado, para `cadena-deshacer`. */
-const CADENA = path.join(DIR, 'cadena.json');
+/** Lo que `cadena` deja cargado, para `cadena-seguir` y `cadena-deshacer`; sus archivos quedan en `S3_CADENA`. */
+const CADENA = path.join(DIR, `cadena${ESCALA < 1 ? '-ensayo' : ''}.json`);
+const S3_CADENA = path.join(DIR, `s3-cadena${ESCALA < 1 ? '-ensayo' : ''}`);
 let enMarcha: WorkerMedido | undefined;
 /** Si el worker muere a mitad de una fase, lo anota con su última memoria y la fase falla ahí. */
 const fase = (id: string, fn: () => Promise<void>): void => {
   if (!FASES.includes(id)) return;
   it(id, async () => {
-    await Promise.race([fn(), enMarcha!.muerte]).catch((error) => {
-      if (enMarcha!.muerto) anotar('worker-muerto', { fase: id, motivo: String(error), ...enMarcha!.ultimos() });
+    // `anchos` no levanta el worker: ahí no hay muerte que vigilar.
+    await (enMarcha ? Promise.race([fn(), enMarcha.muerte]) : fn()).catch((error) => {
+      if (enMarcha?.muerto) anotar('worker-muerto', { fase: id, motivo: String(error), ...enMarcha.ultimos() });
       throw error;
     });
   });
@@ -148,6 +150,15 @@ if (process.env.U515_CONTENEDOR) {
         try { return await run(fn, opciones); } catch (e) { error = e.code ?? e.name; throw e; }
         finally { linea({ t: 'tx', ms: Math.round(performance.now() - inicio), tope: opciones?.timeout, error }); }
       };
+      const cronometrar = (clase, metodo, paso) => {
+        const original = clase.prototype[metodo];
+        clase.prototype[metodo] = async function (...args) {
+          const inicio = performance.now();
+          try { return await original.apply(this, args); } finally { linea({ t: 'paso', paso, ms: Math.round((performance.now() - inicio) * 10) / 10 }); }
+        };
+      };
+      cronometrar(cargar(I + 'adapters/purchases/purchase-orders.import-target').PurchaseOrdersImportTarget, 'validateRows', 'revalidar_factura');
+      cronometrar(cargar('src/domains/store/orders/purchase-orders/purchase-orders.service').PurchaseOrdersService, 'callerTxFiscalContext', 'segunda_conexion');
       const { XlsxWorkerExtractor } = cargar(I + 'extract/tabular/xlsx.extractor');
       const extraer = XlsxWorkerExtractor.prototype.extract;
       XlsxWorkerExtractor.prototype.extract = async function* (...args) {
@@ -309,11 +320,21 @@ class WorkerMedido {
           fuera_del_heap: Math.max(0, ...eventos.filter((x) => x.t === 'memoria').map((x) => x.fuera)),
           limpiezas: eventos.filter((x) => x.t === 'limpieza').length,
         },
+        pasos: this.pasos(eventos),
         lecturas: eventos.filter((x) => x.t === 'hilo' || x.t === 'lectura').map(({ en: _en, ...x }) => x),
         ...this.limites(),
         avisos: this.registro.slice(r).slice(0, 8),
       };
     };
+  }
+
+  private pasos(eventos: any[]): Record<string, unknown> | undefined {
+    const por: Record<string, { n: number; total_ms: number; max_ms: number }> = {};
+    for (const x of eventos.filter((y) => y.t === 'paso')) {
+      const p = (por[x.paso] ??= { n: 0, total_ms: 0, max_ms: 0 });
+      por[x.paso] = { n: p.n + 1, total_ms: Math.round(p.total_ms + x.ms), max_ms: Math.max(p.max_ms, x.ms) };
+    }
+    return Object.keys(por).length ? por : undefined;
   }
 
   limites(): Record<string, unknown> {
@@ -343,6 +364,13 @@ class ModeloSimulado {
   maximo = 0;
   latencia_ms = ESCALA < 1 ? 300 : 12_000;
   filas = 40;
+  /** Con una factura, cada página trae el mismo encabezado y sus líneas siguen la cuenta. */
+  factura: { encabezado: [string, string][]; linea: (i: number) => (string | number)[]; columnas: string[] } | null = null;
+  private lineas = 0;
+  facturar(factura: ModeloSimulado['factura']): void {
+    this.factura = factura;
+    this.lineas = 0;
+  }
   url = '';
   private servidor = http.createServer((req, res) => {
     const partes: Buffer[] = [];
@@ -355,11 +383,18 @@ class ModeloSimulado {
       await espera(this.latencia_ms);
       this.enVuelo--;
       const lote = this.llamadas;
-      const tables = Array.from({ length: Math.max(1, imagenes) }, (_, p) => ({
+      const paginas = Math.max(1, imagenes);
+      const { factura } = this;
+      const tables = factura ? Array.from({ length: paginas }, (_, p) => ({
+        page: p + 1, headers: factura.columnas, rows: Array.from({ length: this.filas }, () => factura.linea(++this.lineas)), uncertain_cells: [],
+      })) : Array.from({ length: paginas }, (_, p) => ({
         page: p + 1, headers: ['Código', 'Nombre', 'Precio', 'Costo'],
         rows: Array.from({ length: this.filas }, (_f, i) => [`PDF-${lote}-${p}-${i}`, `Artículo leído ${lote} ${p} ${i}`, 5000, 2000]), uncertain_cells: [],
       }));
-      const content = cuerpo.includes('raw tables') ? JSON.stringify({ document_kind: 'list', document_header: [], tables, warnings: [] }) : '{}';
+      const content = cuerpo.includes('raw tables') ? JSON.stringify({
+        document_kind: factura ? 'invoice' : 'list', tables, warnings: [],
+        document_header: factura ? tables.flatMap(({ page }) => factura.encabezado.map(([key, value]) => ({ key, value, page }))) : [],
+      }) : '{}';
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ id: `sim-${lote}`, object: 'chat.completion', created: 0, model: 'simulado', choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }], usage: { prompt_tokens: 3_000, completion_tokens: 3_500, total_tokens: 6_500 } }));
     });
@@ -400,6 +435,20 @@ const productos = (filas: number, prefijo: string, cantidad = true): Promise<Arc
   libro(`${prefijo}.xlsx`, 'Productos', ['Código', 'Nombre', 'Precio', 'Costo', ...(cantidad ? ['Cantidad'] : []), 'Categoría'], filas, (i) => [
     `${prefijo}-${cod(i)}`, `Artículo ${prefijo} ${i}`, 5_000, 2_000, ...(cantidad ? [5] : []), `Categoría ${i % 12}`,
   ]);
+
+/** Un producto y sus tres tallas cada cuatro filas; la cantidad va en cada talla. */
+const conVariantes = (filas: number, prefijo: string): Promise<Archivo> =>
+  libro(`${prefijo}.xlsx`, 'Productos', ['SKU', 'Nombre', 'Precio de venta', 'Costo', 'Cantidad', 'SKU padre', 'Talla'], filas, (i) => {
+    const producto = Math.ceil(i / 4);
+    const talla = (i - 1) % 4;
+    const padre = `${prefijo}-${cod(producto)}`;
+    return talla === 0
+      ? [padre, `Artículo ${prefijo} ${producto}`, 5_000, 2_000, null, null, null]
+      : [`${padre}-${talla}`, `Artículo ${prefijo} ${producto}`, 5_000, 2_000, 5, padre, ['S', 'M', 'L'][talla - 1]];
+  });
+
+const clientes = (filas: number, p: string): Promise<Archivo> =>
+  libro(`${p}.xlsx`, 'Clientes', ['Nombre completo', 'Documento', 'Correo', 'Celular'], filas, (i) => [`Persona ${p} ${i}`, String(1_000_000_000 + i), `persona${i}@${p.toLowerCase()}.test`, `300${String(i).padStart(7, '0')}`]);
 
 /** Exportación de un ERP: 40 columnas, un tercio de texto; con `huecos`, una de cada tantas celdas va vacía. */
 const ancho = (filas: number, prefijo: string, columnas = 40, huecos = 0): Promise<Archivo> =>
@@ -455,6 +504,11 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     await modelo.abrir();
     const pedir = globalThis.fetch;
     globalThis.fetch = ((url: any, opciones: any) => pedir(typeof url === 'string' ? url.replace('https://openrouter.ai', modelo.url) : url, opciones)) as typeof fetch;
+    // La cadena sigue en otra corrida y ahí necesita los archivos originales.
+    if (FASES.some((f) => f.startsWith('cadena'))) {
+      if (FASES.includes('cadena')) fs.rmSync(S3_CADENA, { recursive: true, force: true });
+      process.env.B1_S3_DIR = S3_CADENA;
+    }
     e = await levantar();
     await conectarModelo();
     w = enMarcha = new WorkerMedido();
@@ -596,9 +650,9 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
 
   // ── F2: 10.000 de principio a fin ──
 
-  async function ciclo(caso: string, filas: number, conDeshacer: boolean): Promise<void> {
+  async function ciclo(caso: string, filas: number, conDeshacer: boolean, hacer = productos, asientos = filas): Promise<void> {
     const t = await crearTienda(e);
-    const archivo = await productos(filas, caso);
+    const archivo = await hacer(filas, caso);
     const imp = await abrir(t, archivo);
     const m1 = w.marcar();
     const analisis_s = await analizar(imp);
@@ -609,13 +663,14 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const m2 = w.marcar();
     const antes = atascados.length;
     await imp.cargar({}, 3 * HORA);
-    anotar(`${caso}-carga`, { filas, carga_s: seg(imp.tiempos.cargar), ms_por_fila: +(imp.tiempos.cargar / filas).toFixed(1), existencias: await new Base(e, t).existencias(), asientos: await new Base(e, t).asentados(filas, 60_000), ...(recuento(imp) as object), atascados: atascados.slice(antes), ...m2() });
+    anotar(`${caso}-carga`, { filas, carga_s: seg(imp.tiempos.cargar), ms_por_fila: +(imp.tiempos.cargar / filas).toFixed(1), existencias: await new Base(e, t).existencias(), asientos: await new Base(e, t).asentados(asientos, 60_000), variantes: await new Base(e, t).numero('SELECT count(*) FROM product_variants v JOIN products p ON p.id = v.product_id WHERE p.store_id = $1', [t.store_id]), ...(recuento(imp) as object), atascados: atascados.slice(antes), ...m2() });
     if (!conDeshacer) return;
     const m3 = w.marcar();
     anotar(`${caso}-deshacer`, { filas, ...(await deshacer(imp)), productos_vivos: await new Base(e, t).numero(`SELECT count(*) FROM products WHERE store_id = $1 AND state <> 'archived'`, [t.store_id]), existencias: await new Base(e, t).existencias(), ...m3() });
   }
   fase('p10k', () => ciclo('P10K', n(10_000), true));
   fase('p50k', () => ciclo('P50K', n(50_000), true));
+  fase('variantes', () => ciclo('VAR', n(10_000) & ~3, true, conVariantes, ((n(10_000) & ~3) / 4) * 3));
   // Comparar commits o tamaños de página: cargas cortas, siempre iguales.
   fase('ritmo', async () => {
     for (let i = 0; i < Number(process.env.U515_VECES ?? 3); i++) await ciclo(`RITMO${process.env.U515_ETIQUETA ?? ''}${i}`, n(400), false);
@@ -628,7 +683,24 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     const imp = await abrir(t, await productos(filas, 'CON'));
     await analizar(imp);
     await responder(imp, { column_movement: () => 'initial_stock' });
-    const contenedor = process.env.B1_PG!;
+    const por = await conConsultas(filas, async () => {
+      await imp.cargar({}, HORA);
+      await new Base(e, t).asentados(filas, 60_000);
+    });
+    anotar('consultas', { filas, carga_s: seg(imp.tiempos.cargar), ...por });
+  });
+
+  // Lo mismo para el análisis de clientes, que con 50.000 pasó del objetivo.
+  fase('consultas-clientes', async () => {
+    const filas = n(5_000);
+    const imp = await abrir(await crearTienda(e), await clientes(filas, 'CLC'));
+    let analisis_s = 0;
+    const por = await conConsultas(filas, async () => { analisis_s = await analizar(imp); });
+    anotar('consultas-clientes', { filas, analisis_s, ms_por_fila: +((analisis_s * 1000) / filas).toFixed(1), ...por });
+  });
+
+  /** Lo que `trabajo` le pide a Postgres, según su registro: cuántas consultas por fila y cuánto suman. */
+  async function conConsultas(filas: number, trabajo: () => Promise<unknown>): Promise<Record<string, unknown>> {
     const registrar = async (umbral: string): Promise<void> => {
       await e.sql.query(`ALTER SYSTEM SET log_min_duration_statement = ${umbral}`);
       await e.sql.query('SELECT pg_reload_conf()');
@@ -637,12 +709,11 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     await registrar('0');
     const desde = new Date().toISOString();
     try {
-      await imp.cargar({}, HORA);
-      await new Base(e, t).asentados(filas, 60_000);
+      await trabajo();
     } finally {
       await registrar('-1');
     }
-    const { stdout, stderr } = await promisify(execFile)('docker', ['logs', '--since', desde, contenedor], { maxBuffer: 1024 * MIB });
+    const { stdout, stderr } = await promisify(execFile)('docker', ['logs', '--since', desde, PG], { maxBuffer: 1024 * MIB });
     const por = new Map<string, { n: number; ms: number }>();
     const total = { n: 0, ms: 0 };
     for (const [, ms, sql] of (stdout + stderr).matchAll(/duration: ([\d.]+) ms {2}(?:execute [^:]*|statement): ([^\n]*)/g)) {
@@ -653,9 +724,9 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       total.n++;
       total.ms += Number(ms);
     }
-    const mayores = [...por].sort((a, b) => b[1].n - a[1].n).slice(0, 25).map(([k, v]) => [k, +(v.n / filas).toFixed(1), Math.round(v.ms)]);
-    anotar('consultas', { filas, carga_s: seg(imp.tiempos.cargar), consultas_por_fila: +(total.n / filas).toFixed(1), postgres_s: seg(total.ms), por_fila_y_ms: mayores });
-  });
+    const de = (orden: (x: { n: number; ms: number }) => number): unknown[] => [...por].sort((a, b) => orden(b[1]) - orden(a[1])).slice(0, 25).map(([k, v]) => [k, +(v.n / filas).toFixed(2), Math.round(v.ms)]);
+    return { consultas_por_fila: +(total.n / filas).toFixed(1), postgres_s: seg(total.ms), por_fila_y_ms: de((x) => x.n), mas_lentas: de((x) => x.ms).slice(0, 8) };
+  }
 
   // ── F3: un archivo de 100.000 que no cabe en una importación, de principio a fin ──
 
@@ -675,10 +746,54 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     await imp.asentar(HORA);
     const { rows: partes } = await e.sql.query('SELECT public_id, status, split_part, (SELECT count(*)::int FROM import_staging_rows s WHERE s.run_id = r.id) AS filas FROM import_runs r WHERE store_id = $1 ORDER BY split_part, id', [t.store_id]);
     anotar('dividir', { filas: total, archivo_mb: +(archivo.contenido.length / MIB).toFixed(1), conteo_s: seg(conteo.ms), conteo_http: [conteo.status, conteo.body?.error_code], peticion_dividir_s: seg(res.ms), total_s: seg(performance.now() - inicio), partes, ...m() });
-    if (partes.length < 2) return;
+    if (partes.length < 2 || partes.some((x: any) => x.status === 'failed')) throw new Error(`No quedó dividida: ${JSON.stringify(partes)}`);
     guardarCadena({ tienda: t, partes: partes.map((x: any) => ({ id: x.public_id, filas: x.filas, tramos_s: [] })), deshacer_s: 0 });
     await tramoDeCadena();
     if (ESCALA < 1) await tramoDeCadena();
+  });
+
+  // «Importar» de la parte 2 con 50.000 filas: vuelve a revisarlas dentro de la petición (§12.1). Le basta
+  // con que la parte 1 haya terminado, también si la cancelaron, así que no hay que cargarla completa.
+  fase('parte-2', async () => {
+    const t = await crearTienda(e);
+    const imp = await abrir(t, await productos(ESCALA < 1 ? 50_100 : 100_000, 'DV2'));
+    const m = w.marcar();
+    await dividir(imp);
+    const { rows } = await e.sql.query('SELECT public_id, split_part FROM import_runs WHERE store_id = $1 ORDER BY split_part', [t.store_id]);
+    if (rows.length !== 2) throw new Error(`Se esperaban dos partes: ${JSON.stringify(rows)}`);
+    const segunda = Object.assign(new Importacion(e, t), { id: rows[1].public_id });
+    await segunda.asentar(HORA);
+    const tarjetas_s = await responder(segunda, { column_movement: () => 'initial_stock' });
+    await responder(imp, { column_movement: () => 'initial_stock' });
+    const primera = await imp.confirmar();
+    if (primera.status !== 200) throw new Error(`parte 1 → ${primera.status} ${JSON.stringify(primera.body).slice(0, 400)}`);
+    await espera(3_000);
+    await imp.pedir('POST', '/cancel', {});
+    await imp.asentar(HORA);
+    const res = await segunda.confirmar();
+    // Un segundo clic no debería volver a revisarlas.
+    const otra = res.status === 409 ? await segunda.confirmar() : null;
+    if (otra && otra.status !== 200) throw new Error(`parte 2 → ${JSON.stringify(res.body).slice(0, 400)} y ${JSON.stringify(otra.body).slice(0, 400)}`);
+    await espera(3_000);
+    await segunda.pedir('POST', '/cancel', {});
+    await segunda.asentar(HORA);
+    const filas = await new Base(e, t).numero('SELECT count(*) FROM import_staging_rows s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1', [segunda.id]);
+    anotar('parte-2-importar', { filas, estado_parte_1: imp.vista.status, tarjetas_s, importar_s: seg(res.ms), http: res.status, segundo_clic: otra && [otra.status, seg(otra.ms)], limite_proxy_s: 60, estado: segunda.vista.status, ...m() });
+  });
+
+  // «Analizar» cuenta las filas de un archivo de más de 5 MB dentro de la petición.
+  fase('conteo', async () => {
+    const archivo = await ancho(n(100_000), 'CNT', 40, 8);
+    const imp = await abrir(await crearTienda(e), archivo);
+    const veces: unknown[] = [];
+    for (let i = 0; i < 2; i++) {
+      await imp.ver();
+      const res = await imp.pedir('POST', '/analyze', { revision: imp.vista.revision });
+      veces.push({ http: [res.status, res.body?.error_code], peticion_s: seg(res.ms) });
+      if (res.status < 300) break;
+    }
+    anotar('conteo', { filas: n(100_000), archivo_mb: +(archivo.contenido.length / MIB).toFixed(1), subir_s: seg(imp.tiempos.subir), veces, limite_proxy_s: 60 });
+    await imp.asentar(HORA);
   });
 
   // La carga y el deshacer completos van por tramos (`U515_TRAMO_MIN`), cada uno en su corrida: se corta
@@ -775,14 +890,13 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
 
   fase('clientes', async () => {
     const t = await crearTienda(e);
-    const de = (filas: number, p: string): Promise<Archivo> => libro(`${p}.xlsx`, 'Clientes', ['Nombre completo', 'Documento', 'Correo', 'Celular'], filas, (i) => [`Persona ${p} ${i}`, String(1_000_000_000 + i), `persona${i}@${p.toLowerCase()}.test`, `300${String(i).padStart(7, '0')}`]);
-    const grande = await abrir(t, await de(n(50_000), 'CLG'));
+    const grande = await abrir(t, await clientes(n(50_000), 'CLG'));
     const m = w.marcar();
     const analisis_50k_s = await analizar(grande);
     await responder(grande);
     anotar('clientes-analisis', { filas: n(50_000), analisis_s: analisis_50k_s, abrir_s: seg((await grande.exigir('GET', '')).ms), ...m() });
     const m2 = w.marcar();
-    const imp = await abrir(await crearTienda(e), await de(n(1_000), 'CLI'));
+    const imp = await abrir(await crearTienda(e), await clientes(n(1_000), 'CLI'));
     await analizar(imp);
     await responder(imp);
     await imp.cargar({}, HORA);
@@ -792,29 +906,55 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     anotar('clientes-deshacer', { filas: n(1_000), ...(await deshacer(imp)), ...m3() });
   });
 
+  // El análisis de 50.000 clientes tal como está y con las estadísticas de las filas al día: si la tabla ya es
+  // grande, Postgres no sabe cuántas filas tiene una importación nueva y guarda cada página comparándolas todas.
+  fase('clientes-estadisticas', async () => {
+    for (const al_dia of [false, true]) {
+      const imp = await abrir(await crearTienda(e), await clientes(n(50_000), al_dia ? 'CLY' : 'CLX'));
+      const { rows: [tabla] } = await e.sql.query(`SELECT n_live_tup::int AS filas, n_mod_since_analyze::int AS cambiadas, greatest(last_analyze, last_autoanalyze) AS analizada FROM pg_stat_user_tables WHERE relname = 'import_staging_rows'`);
+      let sigue = al_dia;
+      const cuidar = (async () => {
+        while (sigue) {
+          await e.sql.query('ANALYZE import_staging_rows');
+          await espera(3_000);
+        }
+      })();
+      const m = w.marcar();
+      const analisis_s = await analizar(imp).finally(() => (sigue = false));
+      await cuidar;
+      anotar('clientes-estadisticas', { filas: n(50_000), estadisticas_al_dia: al_dia, tabla_antes: tabla, analisis_s, limite_s: 180, ...m() });
+    }
+  });
+
   // ── F5: 50.000 líneas de saldos y la contabilidad que espera ──
 
-  fase('saldos', async () => {
-    const t = await crearTienda(e);
+  const REEMPLAZAR = { opening_exists: (d: any) => d.options.find((o: any) => /reempla/i.test(o.label)).value, opening_overlap: () => 'load_anyway' };
+
+  async function saldosDe(t: Tienda): Promise<{ activo: any; pasivo: any; lineas: number; preparar: (de?: Tienda) => Promise<Importacion> }> {
     const { rows: cuentas } = await e.sql.query(
       `SELECT DISTINCT ON (c.account_type) c.id, c.code, c.account_type FROM chart_of_accounts c WHERE c.organization_id = $1 AND c.accepts_entries AND c.is_active
          AND ((c.account_type = 'asset' AND c.name ILIKE '%clientes%') OR (c.account_type = 'liability' AND c.name ILIKE '%proveedores%')) ORDER BY c.account_type, c.code`, [t.organization_id]);
     const [activo, pasivo] = ['asset', 'liability'].map((tipo) => cuentas.find((c: any) => c.account_type === tipo));
     if (!activo || !pasivo) throw new Error('La tienda no tiene cuentas de cartera y proveedores');
     const lineas = (n(50_000) - 2) & ~1; // las dos filas de título cuentan en el tope
-    const archivo = (corte: string): Promise<Archivo> => libro('saldos.xlsx', 'Saldos iniciales', ['Cuenta', 'Nombre de la cuenta', 'Débito', 'Crédito', 'NIT del tercero', 'Tercero'], lineas, (i) => [
+    const archivo = (): Promise<Archivo> => libro('saldos.xlsx', 'Saldos iniciales', ['Cuenta', 'Nombre de la cuenta', 'Débito', 'Crédito', 'NIT del tercero', 'Tercero'], lineas, (i) => [
       i % 2 ? activo.code : pasivo.code, i % 2 ? 'Clientes' : 'Proveedores', i % 2 ? 10_000 : 0, i % 2 ? 0 : 10_000, String(800_000_000 + i), `Tercero ${i}`,
-    ], [['Saldos iniciales'], [`Fecha de corte: ${corte}`]]);
-    const preparar = async (): Promise<Importacion> => {
-      const imp = await new Importacion(e, t).crear({ module: 'opening_balances' });
-      await imp.subir(await archivo('30/11/2026'));
+    ], [['Saldos iniciales'], ['Fecha de corte: 30/11/2026']]);
+    const preparar = async (de = t): Promise<Importacion> => {
+      const imp = await new Importacion(e, de).crear({ module: 'opening_balances' });
+      await imp.subir(await archivo());
       return imp;
     };
-    const elegir = { opening_exists: (d: any) => d.options.find((o: any) => /reempla/i.test(o.label)).value, opening_overlap: () => 'load_anyway' };
+    return { activo, pasivo, lineas, preparar };
+  }
+
+  fase('saldos', async () => {
+    const t = await crearTienda(e);
+    const { activo, pasivo, lineas, preparar } = await saldosDe(t);
     const imp = await preparar();
     const m = w.marcar();
     const analisis_s = await analizar(imp);
-    const tarjetas_s = await responder(imp, elegir);
+    const tarjetas_s = await responder(imp, REEMPLAZAR);
     anotar('saldos-analisis', { lineas, analisis_s, tarjetas_s, estado: imp.vista.status, tablas: imp.vista.tables.map((x: any) => [x.target, x.counts]), ...m() });
     // Sin carga: lo que tardan y lo que chocan entre sí los asientos por su cuenta.
     for (const cajas of [1, 2]) anotar('saldos-sin-carga', await conAsientos('sin carga', t, activo.id, pasivo.id, () => espera(10_000), cajas));
@@ -822,7 +962,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     anotar('saldos-carga', { lineas, carga_s: seg(imp.tiempos.cargar), ...(recuento(imp) as object), ...primera });
     const otra = await preparar();
     await analizar(otra);
-    const cartas = await responder(otra, elegir);
+    const cartas = await responder(otra, REEMPLAZAR);
     const segunda = await conAsientos('saldos-reemplazar', t, activo.id, pasivo.id, () => otra.cargar({}, HORA));
     anotar('saldos-reemplazar', { lineas, tarjetas_s: cartas, carga_s: seg(otra.tiempos.cargar), ...(recuento(otra) as object), ...segunda });
     anotar('saldos-deshacer', { lineas, ...(await deshacer(otra)) });
@@ -835,6 +975,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     if (!rows[0]) throw new Error('No hay periodo abierto para los asientos concurrentes');
     const cuerpo = { fiscal_period_id: rows[0].id, entry_date: '2026-12-15', description: 'Venta concurrente', lines: [{ account_id: debito, debit_amount: 100, credit_amount: 0 }, { account_id: credito, debit_amount: 0, credit_amount: 100 }] };
     const ms: number[] = [];
+    const rechazados_ms: number[] = [];
     const errores: string[] = [];
     const parar = w.marcar();
     let sigue = true;
@@ -842,7 +983,7 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       while (sigue) {
         const res = await e.llamar('POST', 'store/accounting/journal-entries', { token: t.dueno.token, json: cuerpo });
         if (res.status < 300) ms.push(Math.round(res.ms));
-        else errores.push(`${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
+        else rechazados_ms.push(Math.round(res.ms)), errores.push(`${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
         await espera(200);
       }
     };
@@ -850,7 +991,84 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     await trabajo().finally(() => (sigue = false));
     await Promise.all(abiertas);
     ms.sort((a, b) => a - b);
-    return { caso, asientos_a_la_vez: { cajas, n: ms.length, p50_ms: ms[ms.length >> 1], max_ms: ms.at(-1), limite_ms: 2_000, errores: errores.slice(0, 5), n_errores: errores.length }, ...parar() };
+    return { caso, asientos_a_la_vez: { cajas, n: ms.length, p50_ms: ms[ms.length >> 1], max_ms: ms.at(-1), max_rechazado_ms: rechazados_ms.length ? Math.max(...rechazados_ms) : undefined, limite_ms: 2_000, errores: errores.slice(0, 5), n_errores: errores.length }, ...parar() };
+  }
+
+  // Varias tiendas con los mismos libros (contabilidad por organización) cargan a la vez: el candado de la
+  // carga es por tienda, así que ahí se encuentran en la numeración y en la apertura.
+  fase('dos-cargas', async () => {
+    const { rows: [org] } = await e.sql.query(
+      `INSERT INTO organizations (name, slug, email, state, account_type, operating_scope, fiscal_scope, created_at, updated_at)
+       VALUES ('Libros comunes', $1::text, $1::text || '@aceptacion.test', 'active', 'MULTI_STORE_ORG', 'ORGANIZATION', 'ORGANIZATION', now(), now()) RETURNING id`, [`comun-${randomBytes(6).toString('hex')}`]);
+    // El plan de cuentas es de la organización: lo siembra la primera tienda y las demás ya lo encuentran.
+    const [a, b, c, d] = [await crearTienda(e, { organization_id: org.id }), await crearTienda(e, { organization_id: org.id, sinCuentas: true }), await crearTienda(e, { organization_id: org.id, sinCuentas: true }), await crearTienda(e, { organization_id: org.id, sinCuentas: true })];
+    const { rows: entidades } = await e.sql.query('SELECT id FROM accounting_entities WHERE organization_id = $1 AND is_active', [org.id]);
+    if (entidades.length !== 1) throw new Error(`Se esperaba una sola entidad contable: ${JSON.stringify(entidades)}`);
+    const entidad = entidades[0].id;
+    const { lineas, preparar } = await saldosDe(a);
+
+    // 1. Dos cargas de saldos de la misma entidad. Solo una puede quedar.
+    const [deA, deB] = [await preparar(a), await preparar(b)];
+    for (const imp of [deA, deB]) {
+      await analizar(imp);
+      await responder(imp, REEMPLAZAR);
+    }
+    const juntas = await conEsperas(entidad, () => Promise.all([deA, deB].map((x) => x.cargar({}, HORA))));
+    anotar('dos-cargas-saldos', { lineas, cargas: [deA, deB].map(resumen), ...juntas });
+
+    // 2. «Reemplazar» 50.000 saldos; a la vez otra tienda carga productos con existencias (con sus asientos)
+    // y otra deshace los suyos (que también toma la numeración).
+    const ganadora = deA.vista.status === 'completed' ? a : b;
+    const otra = await preparar(ganadora);
+    await analizar(otra);
+    await responder(otra, REEMPLAZAR);
+    const filas = n(300);
+    const deshacible = await abrir(c, await productos(filas, 'DCU'));
+    const cargable = await abrir(d, await productos(filas, 'DCC'));
+    for (const imp of [deshacible, cargable]) {
+      await analizar(imp);
+      await responder(imp, { column_movement: () => 'initial_stock' });
+    }
+    await deshacible.cargar({}, HORA);
+    await new Base(e, c).asentados(filas, 60_000);
+    let deshecho: Record<string, unknown> = {};
+    const cruzadas = await conEsperas(entidad, () => Promise.all([
+      otra.cargar({}, HORA),
+      cargable.cargar({}, HORA),
+      deshacer(deshacible).then((x) => (deshecho = x)),
+    ]));
+    anotar('dos-cargas-reemplazar', { lineas, productos: filas, reemplazar: resumen(otra), cargar_productos: resumen(cargable), asientos: await new Base(e, d).asentados(filas, 60_000), deshacer_productos: deshecho, ...cruzadas });
+  });
+
+  const resumen = (imp: Importacion): Record<string, unknown> => ({ tienda: imp.tienda.store_id, carga_s: seg(imp.tiempos.cargar), estado: imp.vista.status, motivo: imp.vista.error_detail?.reason, creadas: imp.vista.tally?.total?.outcomes?.created, con_error: imp.vista.tally?.total?.outcomes?.error });
+
+  /** Mientras corre `trabajo`, cuánto espera cada sesión por un candado, según Postgres (`pg_locks.waitstart`). */
+  async function conEsperas(entidad: number, trabajo: () => Promise<unknown>): Promise<Record<string, unknown>> {
+    const vistas = new Map<string, { candado: string; ms: number; consulta: string }>();
+    let muestras = 0;
+    let sigue = true;
+    const mirar = async (): Promise<void> => {
+      while (sigue) {
+        const { rows } = await e.sql.query(
+          `SELECT l.pid, l.waitstart::text AS desde, l.locktype, extract(epoch FROM clock_timestamp() - l.waitstart) * 1000 AS ms, left(regexp_replace(a.query, '\\s+', ' ', 'g'), 90) AS consulta,
+                  CASE WHEN l.locktype = 'advisory' THEN CASE (l.classid::bigint << 32) | l.objid::bigint WHEN hashtext('je-number:' || $1::text)::bigint THEN 'numeracion' WHEN hashtext('je-opening:' || $1::text)::bigint THEN 'apertura' ELSE 'otro_aviso' END ELSE l.locktype END AS candado
+           FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid WHERE NOT l.granted AND l.waitstart IS NOT NULL`, [String(entidad)]);
+        muestras++;
+        for (const x of rows) vistas.set(`${x.pid} ${x.desde}`, { candado: x.candado, ms: Math.round(Number(x.ms)), consulta: x.consulta });
+        await espera(50);
+      }
+    };
+    const parar = w.marcar();
+    const inicio = performance.now();
+    const mirando = mirar();
+    await trabajo().finally(() => (sigue = false));
+    await mirando;
+    const de = (candado: string): { n: number; max_ms: number } => {
+      const ms = [...vistas.values()].filter((x) => x.candado === candado).map((x) => x.ms);
+      return { n: ms.length, max_ms: Math.max(0, ...ms) };
+    };
+    const candados = Object.fromEntries([...new Set(['numeracion', 'apertura', ...[...vistas.values()].map((x) => x.candado)])].map((k) => [k, de(k)]));
+    return { total_s: seg(performance.now() - inicio), esperas: candados, mas_largas: [...vistas.values()].sort((x, y) => y.ms - x.ms).slice(0, 5), limite_ms: 5_000, cumple: de('numeracion').max_ms <= 5_000, muestras, ...parar() };
   }
 
   // ── F6: el peor escenario único ──
@@ -901,6 +1119,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
       ...cargas.map((c, i) => cronometrar(`carga_${i}`, c, () => c.cargar({}, HORA))),
     ]);
     anotar('peor', { pdf_mb: Math.round(pdf.contenido.length / MIB), escaneos: await estadoEscaneos(escaneos.map((x) => x.job_id)), rut_mb: Math.round(rut.length / MIB), total_s: seg(performance.now() - inicio), fines, recuento_cargas: cargas.map(recuento), atascados: atascados.slice(antes), ia: { llamadas: modelo.llamadas, a_la_vez: modelo.maximo, latencia_s: modelo.latencia_ms / 1000 }, ...parar() });
+    const fallidos = Object.entries(fines).filter(([, x]) => typeof x === 'string');
+    if (fallidos.length) throw new Error(`El escenario no corrió completo: ${JSON.stringify(fallidos)}`);
   });
 
   async function estadoEscaneos(ids: string[]): Promise<string[]> {
@@ -913,7 +1133,8 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
 
   async function dividir(imp: Importacion): Promise<void> {
     await imp.ver();
-    await imp.pedir('POST', '/analyze', { revision: imp.vista.revision });
+    const conteo = await imp.pedir('POST', '/analyze', { revision: imp.vista.revision });
+    if (conteo.status < 300) await imp.asentar(HORA);
     await imp.exigir('POST', '/split');
     await imp.asentar(HORA);
   }
@@ -947,26 +1168,112 @@ describe('u5-15 · medición con 10.000 y 50.000 filas', () => {
     await leerConIa(cincuenta);
     const total = performance.now() - inicio;
     const lotes = modelo.llamadas - llamadas;
-    anotar('pdf-ia-50', { paginas: 50, lotes, latencia_simulada_s: modelo.latencia_ms / 1000, total_s: seg(total), propio_por_lote_s: seg((total - lotes * modelo.latencia_ms) / Math.max(1, lotes)), estado: [cincuenta.vista.status, cincuenta.vista.needs_input_reason], filas: cincuenta.vista.tables.reduce((s: number, x: any) => s + (x.row_count ?? 0), 0), ...m2() });
+    anotar('pdf-ia-50', { paginas: 50, lotes, latencia_simulada_s: modelo.latencia_ms / 1000, total_s: seg(total), propio_por_lote_s: seg((total - lotes * modelo.latencia_ms) / Math.max(1, lotes)), estado: [cincuenta.vista.status, cincuenta.vista.needs_input_reason], tablas: cincuenta.vista.tables.length, sin_modulo: cincuenta.vista.tables.filter((x: any) => !x.target).length,
+      filas: Number((await e.sql.query('SELECT count(*) FROM import_staging_rows s JOIN import_runs r ON r.id = s.run_id WHERE r.public_id = $1', [cincuenta.id])).rows[0].count), ...m2() });
   });
 
   // ── F8: una factura de compra de 300 líneas ──
 
-  fase('factura', async () => {
+  const ENCABEZADO: [string, string][] = [['Proveedor', 'Distribuidora Factura SAS'], ['NIT del proveedor', '800123456'], ['Factura N.º', 'FV-300'], ['Fecha de la factura', '10/12/2026']];
+  const lineaFactura = (i: number): (string | number)[] => [`FAC-${cod(i)}`, `Artículo FAC ${i}`, 3, 2_000, 19];
+  const COLUMNAS_FACTURA = ['SKU', 'Producto', 'Cantidad', 'Costo unitario', 'IVA (%)'];
+  const COMPRA = { movement: () => 'purchase', target: () => 'purchase_orders' };
+
+  /** Una tienda con los 300 productos y el proveedor de la factura. */
+  async function tiendaConFactura(): Promise<Tienda> {
     const t = await crearTienda(e);
     const p = await abrir(t, await productos(300, 'FAC', false));
     await analizar(p);
     await responder(p);
     await p.cargar({}, HORA);
     await e.sql.query(`INSERT INTO suppliers (organization_id, store_id, name, code, tax_id, state, created_at, updated_at) VALUES ($1, $2, 'Distribuidora Factura SAS', 'DFAC', '800123456', 'active', now(), now())`, [t.organization_id, t.store_id]);
+    return t;
+  }
+
+  const ordenes = (t: Tienda): Promise<number> => new Base(e, t).numero('SELECT count(*) FROM purchase_orders WHERE supplier_id IN (SELECT id FROM suppliers WHERE store_id = $1)', [t.store_id]);
+
+  async function facturaEnExcel(t: Tienda): Promise<Importacion> {
     const imp = await new Importacion(e, t).crear({ module: 'purchase_orders' });
-    await imp.subir(await libro('factura.xlsx', 'Factura', ['Proveedor', 'NIT del proveedor', 'Factura N.º', 'Fecha de la factura', 'SKU', 'Producto', 'Cantidad', 'Costo unitario', 'IVA (%)'], 300, (i) => ['Distribuidora Factura SAS', '800123456', 'FV-300', '10/12/2026', `FAC-${cod(i)}`, `Artículo FAC ${i}`, 3, 2_000, 19]));
+    await imp.subir(await libro('factura.xlsx', 'Factura', [...ENCABEZADO.map(([k]) => k), ...COLUMNAS_FACTURA], 300, (i) => [...ENCABEZADO.map(([, v]) => v), ...lineaFactura(i)]));
+    return imp;
+  }
+
+  fase('factura', async () => {
+    const t = await tiendaConFactura();
+    const imp = await facturaEnExcel(t);
     const analisis_s = await analizar(imp);
     const tablas = imp.vista.tables.map((x: any) => x.target);
-    const tarjetas_s = await responder(imp, { movement: () => 'purchase', target: () => 'purchase_orders' });
+    const tarjetas_s = await responder(imp, COMPRA);
     const m = w.marcar();
     await imp.cargar({}, HORA);
-    anotar('factura', { lineas: 300, tablas, analisis_s, tarjetas_s, carga_s: seg(imp.tiempos.cargar), ordenes: await new Base(e, t).numero('SELECT count(*) FROM purchase_orders WHERE supplier_id IN (SELECT id FROM suppliers WHERE store_id = $1)', [t.store_id]), ...(recuento(imp) as object), ...m() });
+    anotar('factura', { lineas: 300, tablas, analisis_s, tarjetas_s, carga_s: seg(imp.tiempos.cargar), ordenes: await ordenes(t), ...(recuento(imp) as object), ...m() });
+  });
+
+  // Cada página de una factura vuelve a revisar las demás: la misma de 300 líneas en 1, 5 y 10 páginas.
+  fase('factura-paginas', async () => {
+    const [latencia, filas] = [modelo.latencia_ms, modelo.filas];
+    modelo.latencia_ms = 300;
+    try {
+      for (const paginas of [1, 5, 10]) {
+        const t = await tiendaConFactura();
+        modelo.filas = 300 / paginas;
+        modelo.facturar({ encabezado: ENCABEZADO, columnas: COLUMNAS_FACTURA, linea: lineaFactura });
+        const imp = await new Importacion(e, t).crear({ module: 'purchase_orders' });
+        await imp.subir({ nombre: 'factura.pdf', contenido: await escaneado(paginas, 150 * 1024) });
+        await analizar(imp);
+        const llamadas = modelo.llamadas;
+        const m = w.marcar();
+        const inicio = performance.now();
+        await leerConIa(imp);
+        const leer_s = seg(performance.now() - inicio);
+        const lotes = modelo.llamadas - llamadas;
+        const lectura = m();
+        // Las tablas leídas con IA quedan sin módulo y sin tarjeta: la persona lo elige página por página,
+        // y cada una vuelve a revisar las que ya son de la misma factura.
+        const modulo_s: number[] = [];
+        for (const tabla of imp.vista.tables.filter((x: any) => !x.target)) {
+          await imp.ver();
+          modulo_s.push(seg((await imp.exigir('PATCH', `/tables/${tabla.table_id}/target`, { revision: imp.vista.revision, target_key: 'purchase_orders', movement: 'purchase' })).ms));
+        }
+        await imp.ver();
+        const tarjetas_s = await responder(imp, COMPRA);
+        const tablas = imp.vista.tables.filter((x: any) => x.target === 'purchase_orders').length;
+        const editar_s = await editarCelda(imp, 'purchase_orders', 'quantity', '4');
+        const m2 = w.marcar();
+        await imp.cargar({ ai_review_ack: true }, HORA);
+        const carga = m2();
+        anotar('factura-paginas', { paginas, lineas: 300, tablas, lotes, espera_del_modelo_s: (lotes * modelo.latencia_ms) / 1000, leer_s, revalidar_al_leer: lectura.pasos, modulo_s, tarjetas_s, editar_s, carga_s: seg(imp.tiempos.cargar), ordenes: await ordenes(t), ...(recuento(imp) as object), ...carga });
+      }
+    } finally {
+      modelo.facturar(null);
+      Object.assign(modelo, { latencia_ms: latencia, filas });
+    }
+  });
+
+  // La orden lee su contexto fiscal por OTRA conexión con la transacción abierta: una factura sola y luego
+  // cuatro a la vez, que son las que carga el worker.
+  fase('facturas-a-la-vez', async () => {
+    for (const cuantas of [1, 4]) {
+      const listas: Importacion[] = [];
+      for (let i = 0; i < cuantas; i++) {
+        const imp = await facturaEnExcel(await tiendaConFactura());
+        await analizar(imp);
+        await responder(imp, COMPRA);
+        listas.push(imp);
+      }
+      const m = w.marcar();
+      let [conexiones, en_transaccion, sigue] = [0, 0, true];
+      const mirando = (async () => {
+        while (sigue) {
+          const { rows: [x] } = await e.sql.query(`SELECT count(*)::int AS todas, count(*) FILTER (WHERE xact_start IS NOT NULL)::int AS tx FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`);
+          [conexiones, en_transaccion] = [Math.max(conexiones, x.todas), Math.max(en_transaccion, x.tx)];
+          await espera(20);
+        }
+      })();
+      await Promise.all(listas.map((x) => x.cargar({}, HORA))).finally(() => (sigue = false));
+      await mirando;
+      anotar('facturas-a-la-vez', { facturas: cuantas, lineas: 300, cargas_s: listas.map((x) => seg(x.tiempos.cargar)), ordenes: await Promise.all(listas.map((x) => ordenes(x.tienda))), conexiones_max: conexiones, en_transaccion_max: en_transaccion, ...m() });
+    }
   });
 
   // ── F9: lista de segmentos ──
