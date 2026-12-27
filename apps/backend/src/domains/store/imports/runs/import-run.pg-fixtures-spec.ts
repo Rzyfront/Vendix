@@ -197,7 +197,7 @@ export async function makeEnv(h: TwoStoreHarness, handlers: ImportApplyHandler[]
   const runs = new ImportRunsService(prisma as any, analyzeQueue as any, {} as any, audit as any, redis as any, outcomes);
   const applyQueue = { getJob: jest.fn(async () => null) };
   const interrupted = new PrismaImportRevertInterruptedPages(repo, registry);
-  const control = new ImportRunControlService(runs, tx, repo, locks, applyQueue as any, redis as any, audit as any, interrupted, outcomes);
+  const control = new ImportRunControlService(runs, tx, repo, locks, applyQueue as any, redis as any, audit as any, interrupted, launcher as any, reconciler, outcomes);
   return {
     h,
     redis,

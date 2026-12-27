@@ -1,6 +1,8 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { importApprovalRequests } from './import-approval-requests';
 import { ImportEntryReversalAdapter } from '../accounting/import-entry-reversal.adapter';
 import type { OpeningBalancesImportTarget } from './accounting/opening-balances.import-target';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
@@ -22,6 +24,7 @@ export class InventoryAdjustmentsImportTargetsRegistrar implements OnModuleInit 
     private readonly registry: ImportTargetRegistry,
     private readonly prisma: StorePrismaService,
     private readonly adjustments: InventoryAdjustmentsService,
+    private readonly moduleRef: ModuleRef,
   ) {}
 
   onModuleInit(): void {
@@ -32,6 +35,7 @@ export class InventoryAdjustmentsImportTargetsRegistrar implements OnModuleInit 
         new ImportEntryReversalAdapter(),
         new ImportRunStockPreview(this.prisma, this.registry),
         () => (this.registry.get('opening_balances') as unknown as OpeningBalancesImportTarget | undefined) ?? null,
+        () => importApprovalRequests(this.moduleRef),
       ),
     );
   }

@@ -26,10 +26,13 @@ import {
   tenantWhere,
 } from '../common/import-tenant-sql';
 import { IMPORT_ARCHIVE_PERMISSIONS_KEY } from '../archive/import-archive-payroll';
+import { importPendingAdjustments, importWaitingTable } from '../apply/import-apply-approvals';
 import { ImportApplyLockService } from '../apply/import-apply-lock.service';
 import { ImportApplyTransactions } from '../apply/import-apply.ports';
-import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
+import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
+import { ImportApplyRepository, LOAD_END_TX, type ImportApplyDb } from '../apply/import-apply.repository';
 import { ImportRevertInterruptedPages, type ImportRevertAdoption } from '../revert/import-revert-interrupted';
+import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { STOCK_HISTORY_KEY } from '../staging/staging.types';
 import { nextImportRunNumber } from './import-run-number';
 import { ImportRunTransitionHooks } from './import-run-hooks';
@@ -69,6 +72,7 @@ export const IMPORT_RUN_CONTROL_AUDIT_ACTIONS = {
   continuationStopped: 'import.continuation_stopped',
   closed: 'import.closed',
   retryErrors: 'import.retry_errors',
+  adjustmentsExcluded: 'import.adjustments_excluded',
 } as const;
 
 export type ImportRunCancelOutcome =
@@ -80,6 +84,23 @@ export type ImportRunCancelOutcome =
   | 'requested'
   /** Already `cancelled`. */
   | 'noop';
+
+/** «Revisar aprobaciones»: the load goes on, some answer is missing, or it is still asking. */
+export type ImportApprovalCheck = 'resumed' | 'waiting' | 'checking';
+
+/** With thousands of rows asking takes minutes: the screen gets its answer before, and the check goes on. */
+export const IMPORT_APPROVAL_CHECK_REPLY_MS = 20_000;
+/** One check per import at a time; the key outlives a process that died asking. */
+const APPROVAL_CHECK_TTL_SECONDS = 300;
+export const importApprovalCheckKey = (publicId: string): string => `import:approval-check:${publicId}`;
+
+const NOT_WAITING = 'La carga ya no espera aprobaciones: no se excluyó nada. Recarga para ver cómo va.';
+
+/** The two answers of the `approval` card, for a table whose preview had none (its flow is newer). */
+const APPROVAL_OPTIONS = [
+  { value: 'request', label: 'Solicitar aprobación' },
+  { value: 'exclude', label: 'Excluir conteos y ajustes' },
+];
 
 interface LoadRun {
   id: number;
@@ -93,6 +114,7 @@ interface LoadRun {
   apply_job_id: string | null;
   completed_at: Date | null;
   undo_until: Date | null;
+  confirmed_revision: number | null;
   error_detail: Record<string, unknown> | null;
   context: unknown;
 }
@@ -141,6 +163,8 @@ function retryDecidedBy(value: unknown): { decided_by?: Prisma.InputJsonValue } 
  *   page cut in the middle left in the store is recognised first (u6-32).
  * - `retryErrors`: «Reintentar filas con error» creates a child run
  *   (`parent_run_id`) with the rows that failed, ready to review.
+ * - `excludeAdjustments` and `checkApprovals`: the two ways out of
+ *   `needs_input(approval)` (§14.4).
  */
 @Injectable()
 export class ImportRunControlService {
@@ -155,6 +179,8 @@ export class ImportRunControlService {
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly audit: AuditService,
     private readonly interrupted: ImportRevertInterruptedPages,
+    private readonly launcher: ImportApplyLauncher,
+    private readonly reconciler: ImportApplyReconciler,
     @Optional() private readonly hooks?: ImportRunTransitionHooks,
   ) {}
 
@@ -242,6 +268,124 @@ export class ImportRunControlService {
       metadata: { public_id: run.public_id, status_before: 'applying' },
     });
     return 'requested';
+  }
+
+  // ─── Waiting for approvals ──────────────────────────────────────────────
+
+  /**
+   * «Excluir ajustes y seguir» (§14.4): with the load stopped for approvals,
+   * answers `exclude` in the `approval` card of every table that still has
+   * adjustments ahead and queues the load, all or nothing. The run row is held
+   * meanwhile: a second click, the reconciler or an approval that arrives at
+   * the same time find it already queued, so it is launched once. What was
+   * loaded stays; the job closes the requests nobody has to answer any more.
+   */
+  async excludeAdjustments(publicId: string, revision: number): Promise<{ excluded: number }> {
+    const ctx = this.tenant();
+    const run = await this.load(ctx.store_id, publicId);
+    if (!run) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    const store = { store_id: run.store_id };
+    const now = new Date();
+    const { move, tables } = await this.tx.run(async (tx) => {
+      const [held] = await importScopedQueryRaw<
+        { status: string; needs_input_reason: string | null; revision: number; error_detail: unknown }[]
+      >(
+        tx,
+        importScopedSql`SELECT "status", "needs_input_reason", "revision", "error_detail"
+          FROM "import_runs" WHERE "id" = ${run.id} AND ${tenantSql(store)} FOR UPDATE`,
+      );
+      const waiting = importWaitingTable(held?.error_detail);
+      if (held?.status !== 'needs_input' || held.needs_input_reason !== 'approval' || !waiting) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, NOT_WAITING);
+      }
+      if (held.revision !== revision) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_REVISION_CONFLICT);
+      const left = await importPendingAdjustments(tx, run, waiting);
+      for (const { table_id } of left) await this.answerExclude(tx, run, table_id, now);
+      const queued = await this.repo.casMove(
+        tx,
+        run,
+        { status: 'needs_input', needs_input_reason: 'approval', job_id: null },
+        { status: 'queued' },
+        now,
+      );
+      if (!queued) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, NOT_WAITING);
+      return { move: queued, tables: left };
+    }, LOAD_END_TX);
+    await this.repo.afterMove(move);
+    const excluded = tables.reduce((sum, t) => sum + t.rows, 0);
+    await this.audit.log({
+      userId: ctx.user_id,
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      action: IMPORT_RUN_CONTROL_AUDIT_ACTIONS.adjustmentsExcluded,
+      resource: IMPORT_AUDIT_RESOURCE,
+      resourceId: run.id,
+      metadata: {
+        public_id: run.public_id,
+        status_before: 'needs_input',
+        status_after: 'queued',
+        rows: excluded,
+        tables: tables.map((t) => ({ table_id: String(t.table_id), rows: t.rows })),
+      },
+    });
+    // Not launched (Redis down): the reconciler launches what stays `queued`.
+    await this.launcher.launch({ id: run.id, public_id: run.public_id, confirmed_revision: run.confirmed_revision }, 'continue');
+    return { excluded };
+  }
+
+  /** The person's `exclude` in the `approval` card of a table, the same answer Revisar saves. */
+  private async answerExclude(tx: ImportApplyDb, run: LoadRun, tableId: bigint, now: Date): Promise<void> {
+    const answer = { chosen: { value: 'exclude' }, chosen_by: 'user', chosen_at: now, status: 'resolved' };
+    const card = { run_id: run.id, table_id: tableId, kind: 'approval' };
+    const answered = await tx.import_decisions.updateMany({
+      where: tenantWhere({ store_id: run.store_id }, { ...card, status: { not: 'obsolete' } }),
+      data: answer,
+    });
+    if (answered.count > 0) return;
+    await tx.import_decisions.create({
+      data: {
+        ...card,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        impact: 'high',
+        options: APPROVAL_OPTIONS,
+        ...answer,
+      },
+    });
+  }
+
+  /**
+   * «Revisar aprobaciones» (§14.4): asks now, instead of waiting for the pass
+   * of the reconciler, with its same code: whichever moves the run launches it.
+   */
+  async checkApprovals(publicId: string): Promise<ImportApprovalCheck> {
+    const ctx = this.tenant();
+    const run = await this.load(ctx.store_id, publicId);
+    if (!run) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    if (!this.waitsForApproval(run)) return 'resumed';
+    const key = importApprovalCheckKey(run.public_id);
+    // Without Redis it asks anyway: asking twice opens no second request.
+    const first = await this.redis.set(key, '1', 'EX', APPROVAL_CHECK_TTL_SECONDS, 'NX').catch(() => 'OK');
+    if (first !== 'OK') return 'checking';
+    const asked = this.reconciler.reviewApprovals(run).finally(() => this.redis.del(key).catch(() => 0));
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<'late'>((resolve) => {
+      timer = setTimeout(() => resolve('late'), IMPORT_APPROVAL_CHECK_REPLY_MS);
+    });
+    const outcome = await Promise.race([asked, late]).finally(() => clearTimeout(timer));
+    if (outcome === 'late') {
+      asked.catch((error: unknown) =>
+        this.logger.warn(`[ImportRun] approvals of ${run.public_id} not checked: ${(error as Error)?.message ?? error}`),
+      );
+      return 'checking';
+    }
+    if (outcome) return 'resumed';
+    const current = await this.load(run.store_id, run.public_id);
+    return current && this.waitsForApproval(current) ? 'waiting' : 'resumed';
+  }
+
+  private waitsForApproval(run: LoadRun): boolean {
+    return run.status === 'needs_input' && run.needs_input_reason === 'approval';
   }
 
   // ─── Close a partial ────────────────────────────────────────────────────
@@ -606,6 +750,7 @@ export class ImportRunControlService {
         apply_job_id: true,
         completed_at: true,
         undo_until: true,
+        confirmed_revision: true,
         error_detail: true,
         context: true,
       },

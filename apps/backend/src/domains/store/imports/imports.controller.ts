@@ -56,6 +56,7 @@ import { ImportSourceRemoveService } from './ingest/import-source-remove.service
 import { ImportRunsService } from './runs/import-runs.service';
 import {
   ImportRunControlService,
+  type ImportApprovalCheck,
   type ImportRunCancelOutcome,
 } from './runs/import-run-control.service';
 import { ImportRunAccessService } from './staging/import-run-access.service';
@@ -95,6 +96,13 @@ const IMPORT_CANCEL_MESSAGES: Record<ImportRunCancelOutcome, string> = {
   stopped: 'La carga se detuvo; lo aplicado se conserva',
   requested: 'La carga se detendrá al terminar la página en curso',
   noop: 'Importación cancelada',
+};
+
+/** Response message of «Revisar aprobaciones» (§14.4). */
+const IMPORT_APPROVAL_CHECK_MESSAGES: Record<ImportApprovalCheck, string> = {
+  resumed: 'La carga sigue',
+  waiting: 'Todavía faltan aprobaciones',
+  checking: 'Estamos revisando las aprobaciones',
 };
 
 /**
@@ -244,6 +252,30 @@ export class ImportsController {
   @Permissions(IMPORT_PERMISSIONS.use)
   async continue(@Param('public_id') publicId: string) {
     return this.responseService.success(await this.lifecycle.continuePartial(publicId), 'Carga reanudada');
+  }
+
+  @ApiOperation({ summary: 'Excluir los ajustes que esperan aprobación y seguir la carga (§14.4)' })
+  @Post(':public_id/exclude-adjustments')
+  @AgentImportGuard('importer_only')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async excludeAdjustments(@Param('public_id') publicId: string, @Body() dto: RevisionDto) {
+    await this.lifecycle.assertCanResume(publicId);
+    return this.responseService.success(
+      await this.control.excludeAdjustments(publicId, dto.revision),
+      'La carga sigue sin los ajustes',
+    );
+  }
+
+  @ApiOperation({ summary: 'Volver a consultar las aprobaciones que espera la carga (§14.4)' })
+  @Post(':public_id/check-approvals')
+  @AgentImportGuard('importer_only')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async checkApprovals(@Param('public_id') publicId: string) {
+    await this.lifecycle.assertCanResume(publicId);
+    const outcome = await this.control.checkApprovals(publicId);
+    return this.responseService.success({ outcome }, IMPORT_APPROVAL_CHECK_MESSAGES[outcome]);
   }
 
   @ApiOperation({ summary: 'Analizar (o reintentar el análisis de) los archivos de la importación' })

@@ -1097,7 +1097,7 @@ describeDestructiveE2E('u6-26 · a load cut in the middle goes on without repeat
       const repo = new ImportApplyRepository();
       const pages = new PrismaImportRevertInterruptedPages(repo, registry);
       const none = {} as any;
-      return new ImportRunControlService(none, new PrismaImportApplyTransactions(prisma), repo, none, none, none, none, pages);
+      return new ImportRunControlService(none, new PrismaImportApplyTransactions(prisma), repo, none, none, none, none, pages, none, none);
     };
     /** The hourly pass, `days` from now, over every store. */
     const sweep = (days = 8) => {

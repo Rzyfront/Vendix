@@ -15,14 +15,14 @@ import {
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { INITIAL_STOCK_REGISTER, INITIAL_STOCK_REGISTER_EFFECT } from '../accounting/initial-stock-period';
-import { importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
+import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
 import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportApplyLockService } from './import-apply-lock.service';
 import { ImportApplyTransactions } from './import-apply.ports';
-import { ImportApplyRepository, LOAD_END_TX } from './import-apply.repository';
-import { askImportApprovals, importApprovalRequest } from './import-apply-approvals';
+import { ImportApplyRepository, LOAD_END_TX, type ImportApplyTableRow } from './import-apply.repository';
+import { askImportApprovals, importApprovalRequest, importApprovalWithdrawal, importWaitingTable } from './import-apply-approvals';
 import type { ImportApplyHandler } from './import-apply.types';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
@@ -141,22 +141,26 @@ export interface ImportReconcileSummary {
   settled: number;
 }
 
-interface CandidateRun {
+/** A run that waits for approvals, as «Revisar aprobaciones» needs it. */
+export interface ImportApprovalRun {
   id: number;
   public_id: string;
   store_id: number;
   organization_id: number;
   user_id: number;
+  confirmed_revision: number | null;
+  completed_at: Date | null;
+  error_detail: Record<string, unknown> | null;
+}
+
+interface CandidateRun extends ImportApprovalRun {
   status: string;
   needs_input_reason: string | null;
-  confirmed_revision: number | null;
   apply_job_id: string | null;
   heartbeat_at: Date | null;
-  completed_at: Date | null;
   undo_until: Date | null;
   expires_at: Date | null;
   created_at: Date;
-  error_detail: Record<string, unknown> | null;
   context: unknown;
 }
 
@@ -479,42 +483,52 @@ export class ImportApplyReconciler {
   }
 
   /**
+   * «Revisar aprobaciones» pressed by the person (§14.4): what the pass does,
+   * now. Run it in the context of who loads: the requests are theirs. It and
+   * the pass move the run by compare-and-set, so the load starts once.
+   */
+  reviewApprovals(run: ImportApprovalRun): Promise<boolean> {
+    return this.resumeApproval(run, new Date(), true);
+  }
+
+  /**
    * «Revisar aprobaciones» done by the reconciler (§5.3.2, §13.2): asks again
    * for the rows still ahead of the table that waited, with what the job asked
    * for (same input, so no request is duplicated). Nothing pending → `queued`
    * and the load continues from `apply_cursor`.
    */
-  private async resumeApproval(run: CandidateRun, now: Date): Promise<boolean> {
+  private async resumeApproval(run: ImportApprovalRun, now: Date, asked = false): Promise<boolean> {
     const approval = record(record(run.error_detail)?.approval);
-    const tableId = approval?.table_id;
-    if (!approval || (typeof tableId !== 'string' && typeof tableId !== 'number')) return false;
+    const tableId = importWaitingTable(run.error_detail);
+    if (!approval || !tableId) return false;
     const db = this.tx.base();
     const answers = await this.approvalAnswers(db, run);
-    if (!approvalsDue(approval, answers, now)) return false;
-    const table = (await this.repo.loadTables(db, run.store_id, run.id)).find((t) => String(t.id) === String(tableId));
+    if (!asked && !approvalsDue(approval, answers, now)) return false;
+    const table = (await this.repo.loadTables(db, run.store_id, run.id)).find((t) => String(t.id) === tableId);
     if (!table?.target_key) return false;
     const handler = this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined;
     const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
     const request = importApprovalRequest(this.registry, handler, table, decisions);
     if (!request) return false;
-    const { waiting, required, approved } = await askImportApprovals(this.repo, db, run, table, request);
+    const { waiting, required, approved, pending } = await askImportApprovals(this.repo, db, run, table, request);
+    // Asking may take a while: the person may have left the adjustments out, or
+    // whoever relaunched it may have left it waiting for another table.
+    if (!(await this.stillWaits(db, run, tableId))) {
+      await this.closeLateRequests(db, run, table, handler);
+      return false;
+    }
     if (waiting) {
       // «Aprobadas n de m» (§14.4) says how it is now, not how it was when the load stopped.
-      await db.import_runs.updateMany({
-        where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'needs_input', needs_input_reason: 'approval' }),
-        data: {
-          error_detail: {
-            ...record(run.error_detail),
-            approval: {
-              ...approval,
-              required,
-              approved,
-              pending: Math.max(0, required - approved),
-              asked: { at: now.getTime(), pending: answers.pending, last: answers.last },
-            },
-          } as Prisma.InputJsonValue,
-        },
-      });
+      // Only its own key: what anybody else wrote in the detail while it asked stays.
+      const figures = { required, approved, pending, asked: { at: now.getTime(), pending: answers.pending, last: answers.last } };
+      await importScopedExecuteRaw(
+        db,
+        importScopedSql`UPDATE "import_runs" AS r
+          SET "error_detail" = jsonb_set(r."error_detail", '{approval}', (r."error_detail" -> 'approval') || ${JSON.stringify(figures)}::jsonb),
+            "updated_at" = now()
+          WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')} AND r."status" = 'needs_input'
+            AND r."needs_input_reason" = 'approval' AND r."error_detail" #>> '{approval,table_id}' = ${tableId}`,
+      );
       return false;
     }
     const from = { status: 'needs_input' as const, needs_input_reason: 'approval' as NeedsInputReason, job_id: null };
@@ -526,8 +540,36 @@ export class ImportApplyReconciler {
     return true;
   }
 
+  /** «Excluir ajustes y seguir» while it asked: a request opened after the load closed them would wait for nobody. */
+  private async closeLateRequests(
+    db: ReturnType<ImportApplyTransactions['base']>,
+    run: ImportApprovalRun,
+    table: ImportApplyTableRow,
+    handler: ImportApplyHandler | undefined,
+  ): Promise<void> {
+    const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
+    const withdraw = importApprovalWithdrawal(this.registry, handler, table, decisions);
+    let after = table.cursor.last_row_id;
+    while (withdraw) {
+      const rows = await this.repo.pageRows(db, run.store_id, run.id, table.id, after, IMPORT_LIMITS.validatePageSize);
+      if (rows.length > 0) await withdraw(rows);
+      if (rows.length < IMPORT_LIMITS.validatePageSize) return;
+      after = String(rows[rows.length - 1].id);
+    }
+  }
+
+  private async stillWaits(db: ReturnType<ImportApplyTransactions['base']>, run: ImportApprovalRun, tableId: string): Promise<boolean> {
+    const [found] = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`SELECT r."id" FROM "import_runs" r
+        WHERE r."id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'r')} AND r."status" = 'needs_input'
+          AND r."needs_input_reason" = 'approval' AND r."error_detail" #>> '{approval,table_id}' = ${tableId}`,
+    );
+    return !!found;
+  }
+
   /** The adjustment requests of the person who loads, in one read: it changes when one is answered or opened. */
-  private async approvalAnswers(db: ReturnType<ImportApplyTransactions['base']>, run: CandidateRun): Promise<ApprovalAnswers> {
+  private async approvalAnswers(db: ReturnType<ImportApplyTransactions['base']>, run: ImportApprovalRun): Promise<ApprovalAnswers> {
     const organization = { organization_id: run.organization_id };
     const [found] = await importScopedQueryRaw<ApprovalAnswers[]>(
       db,
