@@ -77,12 +77,28 @@ import {
   type StickyHeaderActionButton,
 } from '../../../../../shared/components/index';
 import { KdsStationsService } from '../../restaurant-ops/kds/services';
-import { UomService } from '../../inventory/services/uom.service';
+import {
+  UomService,
+  type UnitOfMeasure,
+} from '../../inventory/services/uom.service';
+import { ManufacturingPlantsService } from '../../manufacturing/services/manufacturing-plants.service';
 import { readProductListReturnParams } from '../utils/product-list-url.util';
 import {
   type Product,
   type TaxCategory,
 } from '../interfaces';
+import {
+  fromProduct,
+  type SaleUnitPayload,
+  type SaleUnitProductLike,
+} from '../utils/sale-unit-form.util';
+import { productionSiteOptions } from '../../../../../shared/utils/production-site.util';
+import { StoreOfficialFiscalService } from '../../../../../shared/official-fiscal/store-official-fiscal.service';
+import {
+  kdsStationFilterOption,
+  taxCategoryOption,
+  type BulkFilterCatalogs,
+} from './bulk-catalog-filters.util';
 import { TaxesService } from '../services/taxes.service';
 import { CategoriesService } from '../services/categories.service';
 import { BrandsService } from '../services/brands.service';
@@ -104,6 +120,8 @@ import {
   BULK_CATEGORIES_REQUIRED_MESSAGE,
   BULK_DURATION_INVALID_MESSAGE,
   BULK_EDITABLE_FIELDS,
+  BULK_NONE_OPTION_VALUE,
+  BULK_TAX_FIELD_KEYS,
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   BULK_ROUND_TO_INVALID_MESSAGE,
   findBulkEditableField,
@@ -114,8 +132,11 @@ import {
   resolveBulkDuration,
   getBulkEditProductTypeOptions,
   getVisibleBulkEditFields,
-  getVisibleBulkEditGroups,
+  getBulkEditCatalogGroups,
+  isOwnedBySaleUnits,
+  lockBulkFields,
   lockTaxField,
+  SALE_UNITS_OWNED_REASON,
   resolveEffectiveStoreIndustries,
 } from './bulk-editable-fields.constant';
 import {
@@ -180,6 +201,8 @@ export class ProductsBulkEditPageComponent {
   private readonly brandsService = inject(BrandsService);
   private readonly priceTierCache = inject(PriceTierCacheService);
   private readonly kdsStationsService = inject(KdsStationsService);
+  private readonly plantsService = inject(ManufacturingPlantsService);
+  private readonly officialFiscal = inject(StoreOfficialFiscalService);
   private readonly toastService = inject(ToastService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
@@ -338,11 +361,22 @@ export class ProductsBulkEditPageComponent {
 
   /** Grupos a pintar. El grupo `type` lo renderiza el panel aparte. */
   readonly changeGroups = computed<BulkEditVisibleGroup[]>(() =>
-    lockTaxField(
-      getVisibleBulkEditGroups(this.fieldContext()).filter(
-        (group) => group.key !== 'type',
+    lockBulkFields(
+      lockTaxField(
+        // QUI-1410 — lo que no aplica se ve deshabilitado, con el motivo.
+        getBulkEditCatalogGroups(this.fieldContext()).filter(
+          (group) => group.key !== 'type',
+        ),
+        this.canApproveTaxes(),
       ),
-      this.canApproveTaxes(),
+      (field) =>
+        isOwnedBySaleUnits(
+          field.key,
+          this.activeFields(),
+          this.contextFieldKeys(),
+        )
+          ? SALE_UNITS_OWNED_REASON
+          : null,
     ),
   );
 
@@ -353,16 +387,27 @@ export class ProductsBulkEditPageComponent {
       this.authFacade.hasPermission('store:products:taxes:approve'),
   );
 
-  /** Claves que EXISTEN para el contexto actual. Base de la intersección. */
-  private readonly availableFieldKeys = computed<ReadonlySet<BulkEditableFieldKey>>(
+  /** Claves que aplican al tipo objetivo y a las industrias de la tienda. */
+  private readonly contextFieldKeys = computed<ReadonlySet<BulkEditableFieldKey>>(
     () =>
       new Set(
-        getVisibleBulkEditFields(this.fieldContext())
-          .map((field) => field.key)
-          .filter(
-            (key) => key !== 'tax_category_action' || this.canApproveTaxes(),
-          ),
+        getVisibleBulkEditFields(this.fieldContext()).map((field) => field.key),
       ),
+  );
+
+  /** Claves que se pueden aplicar ahora. Base de la intersección. */
+  private readonly availableFieldKeys = computed<ReadonlySet<BulkEditableFieldKey>>(
+    () => {
+      const context = this.contextFieldKeys();
+      const active = this.activeFields();
+      return new Set(
+        [...context].filter(
+          (key) =>
+            (!BULK_TAX_FIELD_KEYS.has(key) || this.canApproveTaxes()) &&
+            !isOwnedBySaleUnits(key, active, context),
+        ),
+      );
+    },
   );
 
   /**
@@ -396,8 +441,20 @@ export class ProductsBulkEditPageComponent {
     extractPriceAdjustments(payload, value['price_adjustments']);
     // QUI-1122 — la duración viaja en minutos con la unidad en que se escribió.
     extractServiceDuration(payload);
+    // QUI-1410 — «Unidad de venta» viaja como las unidades que define.
+    extractSaleUnits(payload, value['stock_uom_conversion']);
 
     return payload as BulkEditableChanges;
+  });
+
+  /** QUI-1410 — por qué unidad se escribe el costo de lo seleccionado. */
+  readonly costUnitHelp = computed<string>(() => {
+    const cache = this.productCache();
+    return describeBulkCostUnit(
+      this.selectedIdList().map((id) => cache.get(id)),
+      this.changes(),
+      this.uomCatalog(),
+    );
   });
 
   readonly changedFieldKeys = computed<string[]>(() =>
@@ -418,26 +475,27 @@ export class ProductsBulkEditPageComponent {
   // ───────────────────────────────────────────────────────────────────────────
 
   readonly uomOptions = signal<SelectorOption[]>([]);
+  /** Catálogo completo de unidades, para «Unidad de venta». */
+  readonly uomCatalog = signal<UnitOfMeasure[]>([]);
+  /** Categorías de la tabla oficial (`optionsRef: 'fiscal-categories'`). */
+  readonly fiscalCategoryOptions = signal<SelectorOption[]>([]);
+  readonly productionSiteOptions = computed<SelectorOption[]>(() =>
+    productionSiteOptions(this.industries()),
+  );
+  /** Plantas activas + «Planta principal» (sentinela → `null`). */
+  readonly plantOptions = signal<SelectorOption[]>([]);
+  private plantsLoadRequested = false;
   readonly templateOptions = signal<SelectorOption[]>([]);
   /** Estaciones KDS activas + opción "por defecto" (sentinela → `null`). */
   readonly kdsOptions = signal<SelectorOption[]>([]);
+  /** Todas las estaciones para filtrar, con las inactivas marcadas. */
+  readonly kdsFilterOptions = signal<SelectorOption[]>([]);
   private kdsLoadRequested = false;
   readonly taxCategories = signal<TaxCategory[]>([]);
 
-  readonly taxSelectorOptions = computed<SelectorOption[]>(() => {
-    return this.taxCategories().map((cat) => {
-      const rawRate = cat.rate ?? cat.tax_rates?.[0]?.rate ?? 0;
-      const rate = parseFloat(String(rawRate));
-      const percentStr =
-        !isNaN(rate) && rate > 0
-          ? ` (${rate > 1 ? rate : (rate * 100).toFixed(0)}%)`
-          : '';
-      return {
-        value: cat.id,
-        label: `${cat.name}${percentStr}`,
-      };
-    });
-  });
+  readonly taxSelectorOptions = computed<SelectorOption[]>(() =>
+    this.taxCategories().map(taxCategoryOption),
+  );
 
   /** Tarifas activas de la tienda (`optionsRef: 'price-tiers'`). */
   readonly priceTiers = signal<PriceTier[]>([]);
@@ -459,6 +517,29 @@ export class ProductsBulkEditPageComponent {
       };
     }),
   );
+
+  /** QUI-1410 — listas para «Más filtros» (las categorías van aparte). */
+  readonly filterCatalogs = computed<BulkFilterCatalogs>(() => ({
+    categories: [],
+    brands: this.brandOptions(),
+    taxes: this.taxSelectorOptions(),
+    priceTiers: this.priceTierOptions(),
+    kdsStations: this.kdsFilterOptions(),
+    hasKitchen: this.industries().includes('restaurant'),
+  }));
+
+  /** Nombres de lo que el diff trae como id o código. */
+  readonly valueLabels = computed<
+    Readonly<Record<string, readonly SelectorOption[]>>
+  >(() => ({
+    stock_uom_id: this.uomOptions(),
+    purchase_uom_id: this.uomOptions(),
+    production_site: this.productionSiteOptions(),
+    production_plant_id: this.plantOptions(),
+    fiscal_category_code: this.fiscalCategoryOptions(),
+    consultation_template_id: this.templateOptions(),
+    preconsultation_template_id: this.templateOptions(),
+  }));
 
   // ───────────────────────────────────────────────────────────────────────────
   // Confirmación
@@ -537,9 +618,40 @@ export class ProductsBulkEditPageComponent {
     ),
   );
 
+  /**
+   * QUI-1410 — opciones activadas que no llegarían al envío por quedar vacías.
+   * Se avisa y se bloquea: aplicar el resto en silencio haría creer que también
+   * se guardaron. Las que ya tienen su propio aviso no se repiten aquí.
+   */
+  readonly emptyFieldLabels = computed<string[]>(() => {
+    const value = this.formValue();
+    const available = this.availableFieldKeys();
+    return [...this.activeFields()]
+      .filter((key) => available.has(key))
+      .map((key) => findBulkEditableField(key))
+      .filter((field): field is BulkEditableField => !!field)
+      .filter(
+        (field) =>
+          REQUIRED_WHEN_ACTIVE.has(field.key) &&
+          coerceBulkEditValue(field, value[field.key]) === undefined,
+      )
+      .map((field) => field.label);
+  });
+
+  /** QUI-1410 — números fuera del rango que acepta el servidor. */
+  readonly outOfRangeMessage = computed<string>(() =>
+    describeOutOfRange(
+      this.activeFields(),
+      this.availableFieldKeys(),
+      this.formValue(),
+    ),
+  );
+
   readonly canApply = computed<boolean>(
     () =>
       this.selectedCount() > 0 &&
+      this.emptyFieldLabels().length === 0 &&
+      !this.outOfRangeMessage() &&
       this.changedFieldKeys().length > 0 &&
       !this.durationInvalid() &&
       this.invalidAdjustmentFields().length === 0 &&
@@ -589,6 +701,12 @@ export class ProductsBulkEditPageComponent {
         findBulkEditableField('category_action')?.label ?? 'Categorías';
       return `${BULK_CATEGORIES_REQUIRED_MESSAGE} en ${label}`;
     }
+    if (this.emptyFieldLabels().length > 0) {
+      return `Elige un valor en ${this.emptyFieldLabels().join(', ')}`;
+    }
+    if (this.outOfRangeMessage()) {
+      return this.outOfRangeMessage();
+    }
     if (this.changedFieldKeys().length === 0) {
       return 'Activa al menos una configuración para aplicar';
     }
@@ -620,12 +738,16 @@ export class ProductsBulkEditPageComponent {
     this.loadPriceTiers();
     this.loadCategories();
     this.loadBrands();
+    this.loadFiscalCategories();
 
     // Las estaciones KDS solo existen para tiendas con industria restaurante:
     // se piden una única vez, cuando la señal de industrias lo confirma.
     effect(() => {
       if (this.industries().includes('restaurant')) {
         untracked(() => this.loadKdsStations());
+      }
+      if (this.industries().includes('manufacturing')) {
+        untracked(() => this.loadPlants());
       }
     });
   }
@@ -666,6 +788,7 @@ export class ProductsBulkEditPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (response) => {
+          this.uomCatalog.set(response.data ?? []);
           this.uomOptions.set(
             (response.data ?? [])
               .filter((unit) => unit.is_active)
@@ -678,7 +801,45 @@ export class ProductsBulkEditPageComponent {
         },
         // Catálogo ausente = los dos selectores de UoM quedan vacíos. No es
         // motivo para tumbar la vista entera.
-        error: () => this.uomOptions.set([]),
+        error: () => {
+          this.uomCatalog.set([]);
+          this.uomOptions.set([]);
+        },
+      });
+  }
+
+  private loadFiscalCategories(): void {
+    this.officialFiscal
+      .getTable()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: ({ categories }) =>
+          this.fiscalCategoryOptions.set([
+            { value: BULK_NONE_OPTION_VALUE, label: 'Sin categoría fiscal' },
+            ...categories.map(({ category }) => ({
+              value: category.code,
+              label: category.name,
+            })),
+          ]),
+        error: () => this.fiscalCategoryOptions.set([]),
+      });
+  }
+
+  private loadPlants(): void {
+    if (this.plantsLoadRequested) {
+      return;
+    }
+    this.plantsLoadRequested = true;
+    this.plantsService
+      .list()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (plants) =>
+          this.plantOptions.set([
+            { value: MAIN_PLANT_OPTION_VALUE, label: 'Planta principal' },
+            ...plants.map((plant) => ({ value: plant.id, label: plant.name })),
+          ]),
+        error: () => this.plantOptions.set([]),
       });
   }
 
@@ -701,7 +862,8 @@ export class ProductsBulkEditPageComponent {
       .listStations()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (stations) =>
+        next: (stations) => {
+          this.kdsFilterOptions.set(stations.map(kdsStationFilterOption));
           this.kdsOptions.set([
             {
               value: KDS_DEFAULT_OPTION_VALUE,
@@ -715,7 +877,8 @@ export class ProductsBulkEditPageComponent {
                   ? `${station.name} (por defecto)`
                   : station.name,
               })),
-          ]),
+          ]);
+        },
         // Silencioso: sin estaciones el selector queda vacío y el backend
         // resuelve cada plato contra el KDS por defecto.
         error: () => this.kdsOptions.set([]),
@@ -1038,6 +1201,8 @@ function buildChangesFormDefaults(): Record<string, unknown> {
       defaults[field.key] = { mode: 'add', ids: [] };
     } else if (field.control === 'brand-action') {
       defaults[field.key] = { mode: 'set', id: null };
+    } else if (field.control === 'sale-units') {
+      defaults[field.key] = null;
     } else if (field.control === 'toggle') {
       defaults[field.key] = false;
     } else if (field.key === 'product_type') {
@@ -1049,6 +1214,7 @@ function buildChangesFormDefaults(): Record<string, unknown> {
     }
   }
   defaults['price_adjustments'] = buildPriceAdjustmentDefaults();
+  defaults['stock_uom_conversion'] = false;
   return defaults;
 }
 
@@ -1095,6 +1261,11 @@ export function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }
       });
       continue;
     }
+    if (field.control === 'sale-units') {
+      // Vacío hasta elegir: activar la opción no puede dejar todo «por pieza».
+      controls[field.key] = new FormControl<SaleUnitPayload | null>(null);
+      continue;
+    }
     if (field.control === 'toggle') {
       controls[field.key] = new FormControl<boolean>(false, {
         nonNullable: true,
@@ -1120,6 +1291,10 @@ export function buildChangesForm(): FormGroup<{ [key: string]: AbstractControl }
     });
   }
   controls['price_adjustments'] = new FormGroup(adjustments);
+  // QUI-1410 — «Convertir existencias»: acompaña a los cambios de unidad.
+  controls['stock_uom_conversion'] = new FormControl<boolean>(false, {
+    nonNullable: true,
+  });
 
   return new FormGroup<{ [key: string]: AbstractControl }>(controls);
 }
@@ -1160,6 +1335,12 @@ export function countChangedConfigurations(
 ): number {
   let count = 0;
   for (const [key, value] of Object.entries(changes)) {
+    if (
+      key === 'stock_uom_conversion' ||
+      ('sale_uoms' in changes && SALE_UNIT_COMPANIONS.has(key))
+    ) {
+      continue; // parte de «Unidad de venta», no otra configuración.
+    }
     if (key === 'price_adjustments' && value && typeof value === 'object') {
       count += Object.keys(value).length;
     } else {
@@ -1303,6 +1484,150 @@ export function extractServiceDuration(payload: Record<string, unknown>): void {
   payload['service_duration_unit'] = resolved.service_duration_unit;
 }
 
+/** Opción «Planta principal»: viaja como `null`. Los ids reales son > 0. */
+const MAIN_PLANT_OPTION_VALUE = 0;
+
+/** Lo que «Unidad de venta» manda además de `sale_uoms`. */
+const SALE_UNIT_COMPANIONS: ReadonlySet<string> = new Set([
+  'pricing_type',
+  'stock_uom_id',
+  'purchase_uom_id',
+  'price_unit_quantity',
+]);
+
+/**
+ * QUI-1410 — aplana «Unidad de venta» a las claves del contrato y suma el
+ * permiso de convertir existencias, que solo viaja si cambia la unidad de
+ * inventario. Sin tocar «Compra» no se manda: cada producto conserva la suya.
+ */
+export function extractSaleUnits(
+  payload: Record<string, unknown>,
+  convertStock: unknown,
+): void {
+  const units = payload['sale_uoms'];
+  if (units && typeof units === 'object') {
+    Object.assign(payload, units);
+    if (payload['purchase_uom_id'] == null) delete payload['purchase_uom_id'];
+  }
+  if (convertStock === true && payload['stock_uom_id'] !== undefined) {
+    payload['stock_uom_conversion'] = 'convert';
+  }
+}
+
+/**
+ * QUI-1410 — el costo se escribe por la unidad en que se vende, como en la
+ * ficha. Cuenta la unidad que QUEDA con los cambios. Con unidades distintas, o
+ * con productos cuya ficha aún no carga, no se nombra ninguna. Solo es el
+ * texto: la conversión la hace el servidor.
+ */
+export function describeBulkCostUnit(
+  products: readonly (
+    | (SaleUnitProductLike & {
+        usage_nature?: string | null;
+        is_ingredient?: boolean | null;
+        is_sellable?: boolean | null;
+      })
+    | undefined
+  )[],
+  changes: BulkEditableChanges,
+  catalog: readonly UnitOfMeasure[],
+): string {
+  const mixed = 'Escríbelo por la unidad en que vendes cada producto.';
+  if (products.length === 0 || catalog.length === 0) return mixed;
+
+  const nameOf = (product: SaleUnitProductLike): string => {
+    const id = fromProduct(product, catalog).principalUomId;
+    return catalog.find((unit) => Number(unit.id) === Number(id))?.name ?? 'Pieza';
+  };
+  const dimensionOf = (id: number | null | undefined): string =>
+    catalog.find((unit) => Number(unit.id) === Number(id))?.dimension ?? 'count';
+
+  const names = new Set<string>();
+  for (const product of products) {
+    if (!product) return mixed;
+    const next: SaleUnitProductLike = {
+      ...product,
+      pricing_type: changes.pricing_type ?? product.pricing_type,
+      sale_uoms: changes.sale_uoms ?? product.sale_uoms,
+      price_unit_quantity:
+        changes.price_unit_quantity ?? product.price_unit_quantity,
+    };
+    // Entre kilos y gramos se sigue vendiendo por lo mismo; de pieza a peso no.
+    if (
+      changes.stock_uom_id !== undefined &&
+      (changes.sale_uoms ||
+        dimensionOf(changes.stock_uom_id) !== dimensionOf(product.stock_uom_id))
+    ) {
+      next.stock_uom_id = changes.stock_uom_id;
+      next.price_unit_quantity = changes.price_unit_quantity ?? 1;
+    }
+    // Un insumo que vuelve a Venta sin elegir unidad queda por pieza, o por
+    // kilo si el lote lo pone «por peso».
+    const wasNotSold =
+      (product.usage_nature ?? 'sale') !== 'sale' ||
+      (product.is_ingredient === true && product.is_sellable === false);
+    if (changes.usage_nature === 'sale' && wasNotSold && !changes.sale_uoms) {
+      next.sale_uoms = [];
+      next.pricing_type = changes.pricing_type ?? 'unit';
+      next.stock_uom_id = null;
+      next.price_unit_quantity = 1;
+    }
+    names.add(nameOf(next));
+  }
+  const [name] = names;
+  return names.size === 1
+    ? `Escríbelo por ${name}, la unidad en que se vende.`
+    : mixed;
+}
+
+/** Opciones nuevas (QUI-1410) que no tienen «vacío = limpiar». */
+const REQUIRED_WHEN_ACTIVE: ReadonlySet<BulkEditableFieldKey> = new Set([
+  'usage_nature',
+  'fiscal_category_code',
+  'production_site',
+  'production_plant_id',
+  'rental_pricing_mode',
+  'recurrence_interval_days',
+  'plan_duration_days',
+  'plan_duration_nights',
+  'plan_departure_mode',
+  'plan_price_mode',
+  'kds_id',
+  'kds_delivery',
+  'sale_uoms',
+]);
+
+/** Números enteros con rango de QUI-1410. */
+const INTEGER_RANGE_KEYS: readonly BulkEditableFieldKey[] = [
+  'booking_slot_capacity',
+  'recurrence_interval_days',
+  'plan_duration_days',
+  'plan_duration_nights',
+  'plan_min_pax',
+  'plan_max_pax',
+];
+
+/** Primer número activo que el servidor rechazaría, en palabras; '' si ninguno. */
+export function describeOutOfRange(
+  active: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+  formValue: Record<string, unknown>,
+): string {
+  for (const key of INTEGER_RANGE_KEYS) {
+    if (!active.has(key) || !available.has(key)) continue;
+    const raw = formValue[key];
+    if (raw === null || raw === undefined || raw === '') continue;
+    const field = findBulkEditableField(key);
+    if (!field) continue;
+    const { min = 0, max = Number.MAX_SAFE_INTEGER, label } = field;
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < min || value > max) {
+      return `Escribe un número entero entre ${min} y ${max} en ${label}`;
+    }
+  }
+  return '';
+}
+
 /**
  * QUI-753 (review r6 P3-4) — «Marca» activa y disponible con «Asignar» sin
  * marca elegida. `coerceBulkBrandAction` la omitiría del payload, así que la
@@ -1409,6 +1734,16 @@ const NULLABLE_NUMBER_KEYS: ReadonlySet<string> = new Set<BulkEditableFieldKey>(
   'max_stock_level',
   'reorder_point',
   'reorder_quantity',
+  'booking_slot_capacity',
+  'plan_min_pax',
+  'plan_max_pax',
+]);
+
+/** Textos cuyo vacío se guarda como «sin dato». */
+const NULLABLE_TEXT_KEYS: ReadonlySet<string> = new Set<BulkEditableFieldKey>([
+  'plan_includes',
+  'plan_excludes',
+  'plan_recommendations',
 ]);
 
 /**
@@ -1486,6 +1821,19 @@ export function coerceBulkEditValue(
       if (field.key === 'kds_id' && Number(raw) === KDS_DEFAULT_OPTION_VALUE) {
         return null;
       }
+      if (
+        field.key === 'production_plant_id' &&
+        Number(raw) === MAIN_PLANT_OPTION_VALUE
+      ) {
+        return null;
+      }
+      if (
+        raw === BULK_NONE_OPTION_VALUE &&
+        (field.key === 'fiscal_category_code' ||
+          field.key === 'rental_pricing_mode')
+      ) {
+        return null;
+      }
       // QUI-1278 — «Entrega por KDS»: Según la tienda → null, Sí/No → boolean.
       if (field.key === 'kds_delivery') {
         if (raw === 'yes') return true;
@@ -1515,9 +1863,21 @@ export function coerceBulkEditValue(
       return code === '' ? null : code;
     }
 
+    case 'time':
+      return raw === null || raw === undefined || raw === ''
+        ? null
+        : String(raw).slice(0, 5);
+
+    case 'sale-units':
+      return raw && typeof raw === 'object' ? raw : undefined;
+
     case 'text':
-    case 'textarea':
-      return raw === null || raw === undefined ? '' : String(raw);
+    case 'textarea': {
+      const text = raw === null || raw === undefined ? '' : String(raw);
+      return NULLABLE_TEXT_KEYS.has(field.key) && text.trim() === ''
+        ? null
+        : text;
+    }
 
     default:
       return undefined;

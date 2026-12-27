@@ -23,6 +23,7 @@ const MODELS = [
   'stores',
   'kds',
   'units_of_measure',
+  'product_sale_uoms',
   'price_tiers',
   'product_price_tier_assignments',
 ] as const;
@@ -73,11 +74,15 @@ const dto = (ids: number[], changes: Record<string, unknown>) =>
 describe('ProductsBulkEditService — price_tier_action', () => {
   let service: ProductsBulkEditService;
   let prisma: MockPrisma;
-  let productsService: { update: jest.Mock };
+  let productsService: { rehearseConfigUpdate: jest.Mock; update: jest.Mock };
 
   beforeEach(async () => {
     prisma = buildMockPrisma();
     productsService = {
+      rehearseConfigUpdate: jest.fn(async (_product, payload) => ({
+        payload,
+        converts_stock: false,
+      })),
       update: jest.fn().mockImplementation(async (id: number) => ({
         id,
         name: `P${id}`,

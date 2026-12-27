@@ -35,6 +35,10 @@ import {
   type SearchTierWeights,
   type SearchWeightKey,
 } from '../../../../common/utils/search-score.util';
+import {
+  catalogFilterSql,
+  type CatalogFilterQuery,
+} from './product-catalog-filters.util';
 
 /** Expresión canónica C.2/C.3 (F-026): byte-idéntica al DDL del GIN. */
 export const TRIGRAM_CANONICAL_FN = 'public.immutable_unaccent';
@@ -107,6 +111,8 @@ export interface TrigramFilterSet {
    */
   readonly usageNature?: string | null;
   readonly ids?: readonly number[] | null;
+  /** QUI-1410: filtros de varios valores, espejo de `catalogFilterWhere`. */
+  readonly catalog?: CatalogFilterQuery | null;
 }
 
 export interface TrigramPredicate {
@@ -308,6 +314,9 @@ export function buildTrigramFilterClauses(
       return id;
     });
     clauses.push(`p.id = ANY(${acc.push(cleanIds)}::int[])`);
+  }
+  if (f.catalog) {
+    clauses.push(...catalogFilterSql(f.catalog, (value) => acc.push(value)));
   }
   return clauses;
 }
