@@ -339,8 +339,8 @@ export class WompiProcessor extends BasePaymentProcessor {
   private readonly voidConfirmDelayMs: number = 1500;
   private static readonly VOID_CONFIRM_ATTEMPTS = 4;
   /**
-   * Límite de cada llamada. En el peor caso son 6 consultas, la anulación y las
-   * pausas: 49,5 s, por debajo de los 60 s que espera el proxy.
+   * Límite de cada llamada. En el peor caso son 7 consultas, la anulación y las
+   * pausas: 54,5 s, por debajo de los 60 s que espera el proxy.
    */
   private static readonly REFUND_QUERY_TIMEOUT_MS = 5_000;
   private static readonly REFUND_VOID_TIMEOUT_MS = 15_000;

@@ -1,5 +1,7 @@
 import { PaymentGatewayService } from './payment-gateway.service';
 import { WompiProcessor } from '../processors/wompi/wompi.processor';
+import { PAYMENT_GATEWAYS } from '../connectors/payment-gateways';
+import { PaymentConnectorsService } from '../connectors/payment-connectors.service';
 
 describe('PaymentGatewayService.processReservedPosPayment', () => {
   const make = (overrides: Record<string, unknown> = {}) => {
@@ -121,6 +123,61 @@ describe('PaymentGatewayService.processReservedPosPayment', () => {
       expect(lookup).not.toHaveBeenCalled();
       expect(charge).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('un cobro de hace 5 días reintentado hoy: tras cambiar de cuenta, «Cobrar» consulta la anterior y no cobra doble (QUI-1405)', async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const keys = (account: string) => ({
+      public_key: `pub_test_${account}`, private_key: `prv_test_${account}`,
+      events_secret: `test_events_${account}`, integrity_secret: `test_integrity_${account}`, environment: 'SANDBOX',
+    });
+    const method: any = { id: 4, state: 'enabled', custom_config: keys('a'),
+      system_payment_method: { type: 'wompi', is_active: true } };
+    const row: any = { created_at: new Date(Date.now() - 5 * DAY), updated_at: new Date(Date.now() - 5 * DAY) };
+    const { gateway, tx } = make({
+      gateway_reference: 'vendix_3_12_77', created_at: row.created_at, store_payment_method: method,
+    });
+    tx.payments.updateMany.mockImplementation(async ({ data }: any) => Object.assign(row, data));
+
+    const encryption: any = {
+      decryptConfig: (config: unknown) => config, encryptConfig: (config: unknown) => config,
+      maskConfig: (config: unknown) => config,
+    };
+    /** Only the account that charged knows the payment. */
+    const inWompi: Record<string, any[]> = { pub_test_a: [], pub_test_b: [] };
+    const factory: any = { getClient: (_key: string, config: any) => ({
+      getTransactionsByReference: async () => ({ data: inWompi[config.public_key] }),
+    }) };
+    const processor = new WompiProcessor(factory, {} as any, encryption);
+    jest.spyOn(processor, 'isEnabled').mockReturnValue(true);
+    const charge = jest.spyOn(processor, 'processPayment').mockImplementation(async () => {
+      // Wompi charged and its answer was lost.
+      inWompi[method.custom_config.public_key].push({ id: 'txn', status: 'PENDING' });
+      throw new Error('timeout');
+    });
+    gateway.registerProcessor('wompi', processor);
+    const pay = () => gateway.processReservedPosPayment(77, 3, { wompi_payment_method: { type: 'PSE' } } as any);
+    await expect(pay()).rejects.toThrow('timeout');
+
+    const check = jest.spyOn(PAYMENT_GATEWAYS[0], 'check').mockResolvedValue({ result: 'accepted' });
+    const connectors = new PaymentConnectorsService({
+      withoutScope() { return this; },
+      store_payment_methods: {
+        findMany: async () => [{ ...method }],
+        update: async ({ data }: any) => Object.assign(method, data),
+        updateMany: async ({ data }: any) => Object.assign(method, data),
+      },
+      payments: { count: async ({ where }: any) =>
+        where.OR.some((part: any) => Object.entries(part).every(([key, { gt }]: any) => row[key] > gt)) ? 1 : 0 },
+      refunds: { count: async () => 0 },
+    } as any, encryption);
+    await connectors.connect('wompi', keys('b'));
+    check.mockRestore();
+    expect(method.custom_config.public_key).toBe('pub_test_b');
+
+    await expect(pay()).rejects.toMatchObject({ errorCode: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001' });
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(inWompi.pub_test_b).toEqual([]);
   });
 
   it('rejects a split source before calling the processor', async () => {

@@ -4986,6 +4986,11 @@ export class CheckoutService {
       // Reuse — don't overwrite. The widget + webhook + force-confirm will
       // all key off this same reference.
       reference = existingPayment.gateway_reference;
+      // Conectores keeps the keys by the last attempt (QUI-1405).
+      await this.store_prisma.payments.updateMany({
+        where: { id: existingPayment.id, state: 'pending' },
+        data: { updated_at: new Date() },
+      });
     } else {
       reference = `vendix_${storeId}_${dto.order_id}_${Date.now()}`;
       // Persist on the existing pending payment row (don't overwrite

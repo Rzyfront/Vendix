@@ -40,6 +40,7 @@ import {
   wompiAccounts,
   wompiLookup,
 } from '../../store/payments/processors/wompi/wompi-accounts';
+import { refusedByGateway } from '../../store/payments/connectors/payment-gateways';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
 import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
@@ -1765,6 +1766,11 @@ export class EcommerceTablesService {
       if (reusable?.gateway_reference) {
         reference = reusable.gateway_reference;
         paymentId = reusable.id;
+        // Conectores keeps the keys by the last attempt (QUI-1405).
+        await this.prisma.payments.updateMany({
+          where: { id: reusable.id, state: 'pending' },
+          data: { updated_at: new Date() },
+        });
       } else {
         reference = `vendix_${store_id}_${session.order_id}_${Date.now()}`;
         const created = await this.prisma.payments.create({
@@ -1937,6 +1943,7 @@ export class EcommerceTablesService {
   ): Promise<void> {
     let inProgress = 0;
     let unverified = false;
+    let refused = false;
     for (const other of others) {
       try {
         const found = await lookupFor(other.created_at).getTransactionsByReference(
@@ -1950,6 +1957,7 @@ export class EcommerceTablesService {
         // Unknown is not «free»: counting it avoids charging the diner twice.
         inProgress += Number(other.amount);
         unverified = true;
+        refused ||= refusedByGateway(err);
         this.logger.warn(
           `payTable: could not check Wompi payment ${other.id}: ${(err as Error).message}`,
         );
@@ -1958,9 +1966,11 @@ export class EcommerceTablesService {
     if (inProgress > 0 && amount + inProgress > balanceDue + 0.01) {
       throw new VendixHttpException(
         ErrorCodes.POS_TABLE_CHARGE_IN_PROGRESS_001,
-        unverified
-          ? 'No pudimos verificar si tu pago en línea anterior ya se hizo. Vuelve a intentar en un momento o pídele al mesero que cobre.'
-          : `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
+        refused
+          ? 'No pudimos verificar tu pago en línea anterior: Wompi ya no acepta las llaves de la cuenta donde empezó. Pídele al mesero que confirme en Wompi que ese pago no se hizo antes de cobrar.'
+          : unverified
+            ? 'No pudimos verificar si tu pago en línea anterior ya se hizo. Vuelve a intentar en un momento o pídele al mesero que cobre.'
+            : `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
       );
     }
   }

@@ -1,6 +1,7 @@
 import { WompiController } from '../../controllers/wompi.controller';
 import { WompiReconciliationService } from '../../services/wompi-reconciliation.service';
 import { WompiWebhookValidatorService } from '../../services/wompi-webhook-validator.service';
+import { startedInPreviousAccount, wompiLookup } from './wompi-accounts';
 import { WompiProcessor } from './wompi.processor';
 
 const keys = (account: string) => ({
@@ -32,6 +33,31 @@ const accountClient = (config: any) => ({
   voidTransaction: jest.fn(async () => ({ data: { status: 'VOIDED' } })),
   validateWebhookSignature: (event: any) => event.signature === config.events_secret,
   getAcceptanceTokens: jest.fn(async () => ({})),
+});
+
+describe('En qué cuentas puede estar un pago', () => {
+  // A until 26-dic 09:00, B until 27-dic 09:00, now C.
+  const accounts: any[] = [null, new Date('2026-12-26T09:00:00Z'), new Date('2026-12-27T09:00:00Z')].map(
+    (replaced_at) => ({ config: {}, replaced_at }),
+  );
+
+  it.each([
+    ['creado en A, aunque el último intento sea en B o en C', '2026-12-26T08:00:00Z', ['s', 's-previous-1', 's-previous-2'], true],
+    ['creado en B: A ya no podía cobrarlo', '2026-12-26T10:00:00Z', ['s', 's-previous-2'], true],
+    ['creado en C', '2026-12-27T10:00:00Z', ['s'], false],
+    ['sin fecha: en todas', null, ['s', 's-previous-1', 's-previous-2'], true],
+  ])('%s', async (_case, createdAt, expected, previous) => {
+    const startedAt = createdAt ? new Date(createdAt) : null;
+    const asked: string[] = [];
+    const factory: any = {
+      getClient: (key: string) => ({
+        getTransactionsByReference: async () => (asked.push(key), { data: [] }),
+      }),
+    };
+    await wompiLookup(factory, 's', accounts, startedAt).getTransactionsByReference('r');
+    expect(asked).toEqual(expected);
+    expect(startedInPreviousAccount(accounts, startedAt)).toBe(previous);
+  });
 });
 
 describe('Cuentas de Wompi de una tienda (QUI-1405)', () => {
@@ -166,9 +192,12 @@ describe('Cuentas de Wompi de una tienda (QUI-1405)', () => {
     });
   });
 
-  it('la devolución se le pide a la cuenta que recibió el pago', async () => {
+  it.each([
+    ['', REFERENCE],
+    [' aunque el pago sea antiguo y no tenga referencia', null],
+  ])('la devolución se le pide a la cuenta que recibió el pago%s', async (_case, gateway_reference) => {
     const payment = {
-      store_id: 3, transaction_id: PAID.id, gateway_reference: REFERENCE,
+      store_id: 3, transaction_id: PAID.id, gateway_reference,
       store_payment_method: { custom_config: CONFIG },
     };
     const processor = new WompiProcessor(factory, { payments: { findFirst: async () => payment } } as any, encryption);

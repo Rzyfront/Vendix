@@ -214,11 +214,7 @@ export class PaymentConnectorsService {
     }
     const [pending, open_refunds, active_payment_links] = await Promise.all([
       this.prisma.payments.aggregate({
-        where: {
-          store_payment_method_id: row.id,
-          state: 'pending',
-          created_at: { gt: new Date(Date.now() - IN_FLIGHT_MS) },
-        },
+        where: { ...this.recentAttemptsOf(row.id), state: 'pending' },
         _count: { id: true },
         _sum: { amount: true },
       }),
@@ -279,26 +275,31 @@ export class PaymentConnectorsService {
         select: { id: true, custom_config: true },
       });
       for (const { id, custom_config } of rows) {
-        const config = custom_config as GatewayConfig;
-        const disconnectedAt = config[DISCONNECTED_AT_KEY];
-        if (disconnectedAt) {
-          if (await this.isSettled(id, String(disconnectedAt))) {
-            await this.deleteKeys(id, custom_config as Prisma.InputJsonObject);
-          }
-          continue;
-        }
-        const previous = previousKeysOf(config);
-        const kept: PreviousKeys[] = [];
-        for (const keys of previous) {
-          if (!(await this.isSettled(id, keys.replaced_at))) kept.push(keys);
-        }
-        if (kept.length < previous.length) {
-          await this.deletePreviousKeys(id, custom_config as Prisma.InputJsonObject, kept);
+        try {
+          await this.deleteSettledKeys(id, custom_config as Prisma.InputJsonObject);
+        } catch (error) {
+          // One store never stops the others.
+          this.logger.error(`Deleting old keys of method ${id} failed: ${(error as Error).message}`);
         }
       }
     } catch (error) {
       this.logger.error(`Deleting keys of disconnected gateways failed: ${(error as Error).message}`);
     }
+  }
+
+  private async deleteSettledKeys(id: number, saved: Prisma.InputJsonObject): Promise<void> {
+    const config = saved as GatewayConfig;
+    const disconnectedAt = config[DISCONNECTED_AT_KEY];
+    if (disconnectedAt) {
+      if (await this.isSettled(id, String(disconnectedAt))) await this.deleteKeys(id, saved);
+      return;
+    }
+    const previous = previousKeysOf(config);
+    const kept: PreviousKeys[] = [];
+    for (const keys of previous) {
+      if (!(await this.isSettled(id, keys.replaced_at))) kept.push(keys);
+    }
+    if (kept.length < previous.length) await this.deletePreviousKeys(id, saved, kept);
   }
 
   /** Only if it is still as it was read: it may have been connected again. */
@@ -360,6 +361,18 @@ export class PaymentConnectorsService {
     ];
   }
 
+  /**
+   * The only rule of which payments may still be on their way: those whose last
+   * attempt is recent. A retry reuses the row and only moves `updated_at`.
+   */
+  private recentAttemptsOf(methodId: number): Prisma.paymentsWhereInput {
+    const recent = { gt: new Date(Date.now() - IN_FLIGHT_MS) };
+    return {
+      store_payment_method_id: methodId,
+      OR: [{ created_at: recent }, { updated_at: recent }],
+    };
+  }
+
   /** Refunds asked to the gateway that it has not confirmed yet. */
   private openRefundsOf(methodId: number, before?: Date): Prisma.refundsWhereInput {
     return {
@@ -380,11 +393,7 @@ export class PaymentConnectorsService {
   private async hasMoneyOnItsWay(methodId: number): Promise<boolean> {
     const [payments, refunds] = await Promise.all([
       this.prisma.payments.count({
-        where: {
-          store_payment_method_id: methodId,
-          paid_at: null,
-          created_at: { gt: new Date(Date.now() - IN_FLIGHT_MS) },
-        },
+        where: { ...this.recentAttemptsOf(methodId), paid_at: null },
       }),
       this.prisma.refunds.count({ where: this.openRefundsOf(methodId) }),
     ]);

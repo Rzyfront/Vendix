@@ -51,17 +51,29 @@ export function wompiAccounts(
   return [{ config: read(raw), replaced_at: null }, ...previous];
 }
 
+/**
+ * The only rule of which accounts may hold a payment: the current one and those
+ * replaced after it was created (unknown: all). It goes by the creation and not
+ * by the last attempt, because each retry may have been made in another account.
+ */
+function mayHold({ replaced_at }: WompiAccount, startedAt: Date | null | undefined): boolean {
+  return !replaced_at || !startedAt || startedAt <= lastStartWith(replaced_at);
+}
+
 /** Whether a payment of `startedAt` may be alive in an account the store no longer uses. */
-export function startedInPreviousAccount(accounts: WompiAccount[], startedAt: Date): boolean {
-  return accounts.some(({ replaced_at }) => !!replaced_at && startedAt <= lastStartWith(replaced_at));
+export function startedInPreviousAccount(
+  accounts: WompiAccount[],
+  startedAt: Date | null | undefined,
+): boolean {
+  return accounts.some((account) => !!account.replaced_at && mayHold(account, startedAt));
 }
 
 /** Somebody is waiting, to charge or to see the payment confirmed. */
 const WAITING_TIMEOUT_MS = 10_000;
 
 /**
- * Clients of the accounts that may hold a payment of `startedAt` (unknown: all). A
- * previous account that stopped answering says nothing about what started after it.
+ * Clients of the accounts that may hold a payment of `startedAt`. A previous
+ * account that stopped answering says nothing about what started after it.
  */
 const clientsFor = (
   factory: WompiClientFactory,
@@ -69,10 +81,10 @@ const clientsFor = (
   accounts: WompiAccount[],
   startedAt: Date | null | undefined,
 ): WompiClient[] =>
-  accounts.flatMap(({ config, replaced_at }, index) =>
-    replaced_at && startedAt && startedAt > lastStartWith(replaced_at)
-      ? []
-      : [factory.getClient(index ? `${cacheKey}-previous-${index}` : cacheKey, config)],
+  accounts.flatMap((account, index) =>
+    mayHold(account, startedAt)
+      ? [factory.getClient(index ? `${cacheKey}-previous-${index}` : cacheKey, account.config)]
+      : [],
   );
 
 /**
@@ -142,7 +154,7 @@ export async function assertNotPaidInPreviousAccount(
 ): Promise<void> {
   if (
     !payment.gateway_reference ||
-    !startedInPreviousAccount(accounts, payment.created_at ?? new Date(0))
+    !startedInPreviousAccount(accounts, payment.created_at)
   ) {
     return;
   }
@@ -185,13 +197,22 @@ export async function wompiOwner(
   timeoutMs?: number,
 ): Promise<WompiClient> {
   const clients = clientsFor(factory, cacheKey, accounts, payment.created_at);
-  if (clients.length > 1 && payment.gateway_reference) {
+  // Old payments did not save their reference: Wompi says it.
+  const reference =
+    clients.length > 1
+      ? payment.gateway_reference ||
+        (
+          await wompiLookup(factory, cacheKey, accounts, payment.created_at).getTransaction(
+            payment.transaction_id,
+            timeoutMs,
+          )
+        )?.data?.reference
+      : null;
+  if (reference) {
     // The search by reference only sees the payments of its own account. All at
     // once: one after another would outlast the proxy.
     const found = await Promise.allSettled(
-      clients.map((client) =>
-        client.getTransactionsByReference(payment.gateway_reference!, timeoutMs),
-      ),
+      clients.map((client) => client.getTransactionsByReference(reference, timeoutMs)),
     );
     const owner = found.findIndex(
       (answer) =>

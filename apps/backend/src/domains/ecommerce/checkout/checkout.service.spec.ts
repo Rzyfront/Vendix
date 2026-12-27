@@ -4414,6 +4414,7 @@ describe('CheckoutService - promotions and coupons', () => {
         id: 8, gateway_reference: REFERENCE, created_at: new Date(startedAt),
         store_payment_method: { system_payment_method: wompi },
       });
+      storePrisma.payments.updateMany = jest.fn().mockResolvedValue({ count: 1 });
       const lookup = jest.fn(async (): Promise<any> => ({ data: [] }));
       const client = {
         generateIntegritySignature: () => 'firma',
@@ -4442,6 +4443,9 @@ describe('CheckoutService - promotions and coupons', () => {
     it('si no llegó a pagarse, cobra en la cuenta nueva', async () => {
       arrange(BEFORE).mockResolvedValue({ data: [{ id: 'w', status: 'DECLINED' }] });
       await expect(prepare()).resolves.toMatchObject({ public_key: 'b', reference: REFERENCE });
+      expect(storePrisma.payments.updateMany).toHaveBeenCalledWith({
+        where: { id: 8, state: 'pending' }, data: { updated_at: expect.any(Date) },
+      });
     });
 
     it('un pago iniciado en la cuenta nueva sigue como siempre', async () => {

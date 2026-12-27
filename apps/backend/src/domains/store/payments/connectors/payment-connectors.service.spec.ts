@@ -205,6 +205,72 @@ describe('PaymentConnectorsService (QUI-1405)', () => {
     expect(row).toMatchObject({ state: 'requires_configuration', custom_config: null });
   });
 
+  it('un error con una tienda no detiene la limpieza de las demás', async () => {
+    const old = new Date(Date.now() - 73 * HOUR).toISOString();
+    prisma.store_payment_methods.findMany.mockResolvedValueOnce(
+      [1, 2].map((id) => ({ id, custom_config: { [DISCONNECTED_AT_KEY]: old } })),
+    );
+    prisma.refunds.count.mockRejectedValueOnce(new Error('timeout'));
+    prisma.store_payment_methods.updateMany = jest.fn();
+    await service.deleteOldKeys();
+    expect(prisma.store_payment_methods.updateMany).toHaveBeenCalledTimes(1);
+    expect(prisma.store_payment_methods.updateMany.mock.calls[0][0].where.id).toBe(2);
+  });
+
+  describe('un pago sigue en camino según su último intento, no según cuándo se creó', () => {
+    const DAY = 24 * HOUR;
+    const NEXT = {
+      ...KEYS,
+      public_key: 'pub_test_next',
+      private_key: 'prv_test_next',
+      events_secret: 'test_events_next',
+      integrity_secret: 'test_integrity_next',
+    };
+    /** One unpaid payment; answers what the database would for the filter it receives. */
+    const payment = (createdDaysAgo: number, lastAttemptDaysAgo: number) => {
+      const saved: Record<string, Date> = {
+        created_at: new Date(Date.now() - createdDaysAgo * DAY),
+        updated_at: new Date(Date.now() - lastAttemptDaysAgo * DAY),
+      };
+      const found = (where: any): number => {
+        const matches = (part: any): boolean =>
+          Object.entries(part).every(([key, value]: [string, any]) =>
+            key === 'OR' ? value.some(matches) : key in saved ? saved[key] > value.gt : true,
+          );
+        return matches(where) ? 1 : 0;
+      };
+      prisma.payments.count.mockImplementation(async ({ where }: any) => found(where));
+      prisma.payments.aggregate.mockImplementation(async ({ where }: any) => ({
+        _count: { id: found(where) },
+        _sum: { amount: found(where) * 50000 },
+      }));
+    };
+
+    describe.each([
+      ['creado hace 5 días y reintentado hoy', 5, 0, true],
+      ['creado y con último intento hace 5 días', 5, 5, false],
+      ['creado hoy', 0, 0, true],
+    ])('%s', (_case, created, lastAttempt, onItsWay) => {
+      beforeEach(() => {
+        active();
+        payment(created, lastAttempt);
+      });
+
+      it(`al cambiar de cuenta ${onItsWay ? 'conserva' : 'borra'} las llaves anteriores`, async () => {
+        await service.connect('wompi', NEXT);
+        const accounts = wompiAccounts(row.custom_config, encryption).map(({ config }) => config);
+        expect(accounts).toEqual(onItsWay ? [NEXT, KEYS] : [NEXT]);
+      });
+
+      it(`al desconectar ${onItsWay ? 'lo avisa y conserva' : 'no lo avisa y borra'} las llaves`, async () => {
+        const { pending_payments } = await service.disconnectImpact('wompi');
+        expect(pending_payments).toEqual(onItsWay ? { count: 1, amount: 50000 } : { count: 0, amount: 0 });
+        await service.disconnect('wompi');
+        expect(row.custom_config !== null).toBe(onItsWay);
+      });
+    });
+  });
+
   describe('al conectar otra cuenta', () => {
     const OTHER = {
       ...KEYS,

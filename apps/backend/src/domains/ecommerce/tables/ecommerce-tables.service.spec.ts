@@ -567,6 +567,7 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       prismaMock.payments = {
         findMany: jest.fn().mockResolvedValue(pending),
         create: jest.fn().mockResolvedValue({ id: 9 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       };
       const client = {
         generateIntegritySignature: jest.fn(() => 'firma'),
@@ -594,6 +595,9 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       const client = arrange(50000, [opened]);
       const result = await pay();
       expect(result).toMatchObject({ payment_id: 8, wompi_data: { reference: 'ref-50', amount_in_cents: 5000000 } });
+      expect(prismaMock.payments.updateMany).toHaveBeenCalledWith({
+        where: { id: 8, state: 'pending' }, data: { updated_at: expect.any(Date) },
+      });
       expect(prismaMock.payments.create).not.toHaveBeenCalled();
       expect(client.getTransactionsByReference).not.toHaveBeenCalled();
     });
@@ -634,6 +638,19 @@ describe('EcommerceTablesService — resolveByToken (QR-por-mesa)', () => {
       ])('con el mismo monto %s en la anterior, creado %s, no cobra otra vez', async (status, _when, pending) => {
         change(pending, [{ id: 'w', status, amount_in_cents: 5000000 }]);
         await expect(pay()).rejects.toMatchObject({ errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001' });
+        expect(prismaMock.payments.create).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['no responde', undefined, 'Vuelve a intentar'],
+        ['ya no acepta sus llaves', 401, 'ya no acepta las llaves'],
+      ])('si la anterior %s, no cobra y dice qué hacer', async (_how, statusCode, message) => {
+        change(before).getTransactionsByReference.mockRejectedValue(
+          Object.assign(new Error('no'), { statusCode }),
+        );
+        await expect(pay()).rejects.toMatchObject({
+          errorCode: 'POS_TABLE_CHARGE_IN_PROGRESS_001', message: expect.stringContaining(message),
+        });
         expect(prismaMock.payments.create).not.toHaveBeenCalled();
       });
 
