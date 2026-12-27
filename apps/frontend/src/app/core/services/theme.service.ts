@@ -807,14 +807,14 @@ export class ThemeService {
   /**
    * Sube la luminosidad del primario del comercio para modo oscuro conservando su
    * hue. Un primario oscuro (azul marino, vino, verde bosque) sobre superficies
-   * #0F1724 queda ilegible. Se garantiza 7:1 contra la superficie oscura, no 4.5:1:
+   * #0F1724 queda ilegible. Se garantiza 7,2:1 contra la superficie oscura, no 4.5:1:
    * la marca también se escribe sobre su propio tinte y sobre la superficie teñida de
    * Monocromo, y ahí pierde un tercio (QUI-1414).
    */
   private adaptPrimaryForDark(hex: string): string {
     const hsl = ColorUtils.hexToHsl(hex);
     if (!hsl) return hex;
-    const readable = (color: string) => ColorUtils.contrastRatio(color, '#0F1724') >= 7;
+    const readable = (color: string) => ColorUtils.contrastRatio(color, '#0F1724') >= 7.2;
     if (hsl.l >= 62 && readable(hex)) return hex;
     // Saturación tope 80%: los colores muy saturados y claros vibran sobre negro.
     const saturation = Math.min(hsl.s, 80);

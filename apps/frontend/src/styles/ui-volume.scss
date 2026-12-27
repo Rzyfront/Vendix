@@ -812,9 +812,9 @@ $no-own-fill: ':not([class*="bg-"]:not([class*="bg-white/"]), [class*="from-"])'
   color: var(--color-error);
 }
 
-/* La marca sobre su propio tinte se quedaba en 4,46 con azules y morados. */
+/* La marca sobre su propio tinte se quedaba en 4,3 a 4,5 con azules y morados. */
 :where(#{$dark}) [class~="bg-[var(--color-primary-light)]"][class~="text-[var(--color-primary)]"] {
-  color: var(--color-primary-on-tint);
+  color: color-mix(in srgb, var(--color-primary) var(--dark-ink-share), var(--color-text-primary));
 }
 
 :where(#{$dark}) [class~="text-warning/60"] {
