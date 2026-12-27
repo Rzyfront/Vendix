@@ -90,9 +90,11 @@ describe('Filtros de la edición masiva de clientes (QUI-1411)', () => {
 
   it('un correo de relleno también es «le falta el correo»', () => {
     const [where] = whereOf({ missing: ['email'] }) as any[];
-    expect(
-      where.OR[0].OR.map((option: any) => option.email?.endsWith).filter(Boolean),
-    ).toEqual(['@noemail.local', '@placeholder.vendix.com']);
+    for (const domain of ['@noemail.local', '@placeholder.vendix.com']) {
+      expect(where.OR[0].OR).toContainEqual({
+        email: { endsWith: domain, mode: 'insensitive' },
+      });
+    }
   });
 
   it('un plan separé con saldo también es deuda', () => {
