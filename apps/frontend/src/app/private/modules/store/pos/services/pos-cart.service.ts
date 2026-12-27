@@ -2179,14 +2179,15 @@ export class PosCartService {
 
   /**
    * Orden guardada: los productos que quedaron con descuento son los de la
-   * promoción. Con cupón todas las líneas lo tienen y no se pueden distinguir.
+   * promoción. Con cupón todas las líneas lo tienen: solo la promoción vigente
+   * dice cuáles son los suyos, y sin ella no se pueden distinguir.
    */
   private savedPromotionScope(order: any, row: any): PromotionLineScope | undefined {
     const scope = row.promotions?.scope;
     const hasCoupon =
       !this.savedCodePromotion(order) &&
       (order?.coupon_id != null || !!order?.coupon_code || (order?.coupon_uses?.length ?? 0) > 0);
-    if ((scope !== 'product' && scope !== 'category') || hasCoupon) return undefined;
+    if (scope !== 'product' && scope !== 'category') return undefined;
     // Con varias promociones, la vigente dice cuáles de esos son los suyos. Los
     // productos de la orden no traen categorías: a la de categoría le quedan los
     // que no son de otra promoción de producto.
@@ -2195,6 +2196,12 @@ export class PosCartService {
       return promo ? promotionLineScope(promo)?.product_ids : undefined;
     };
     const mine = liveProductIds(row);
+    if (hasCoupon) {
+      const inOrder = (order?.order_items ?? [])
+        .map((item: any) => Number(item.product_id))
+        .filter((id: number) => mine?.includes(id));
+      return inOrder.length > 0 ? { product_ids: inOrder } : undefined;
+    }
     const others = (order?.order_promotions ?? [])
       .filter((other: any) => Number(other.promotion_id) !== Number(row.promotion_id))
       .flatMap((other: any) => liveProductIds(other) ?? []);
