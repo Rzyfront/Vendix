@@ -3,6 +3,7 @@
 src/ai-engine/ai-agent.long-tasks.spec.ts
 src/ai-engine/ai-agent.no-progress.spec.ts
 src/ai-engine/ai-agent.parallel-reads.spec.ts
+src/ai-engine/ai-agent.service.import-handoff.spec.ts
 src/ai-engine/ai-agent.service.spec.ts
 src/ai-engine/ai-engine.run-log-annotations.spec.ts
 src/ai-engine/ai-logging.app-health.spec.ts
