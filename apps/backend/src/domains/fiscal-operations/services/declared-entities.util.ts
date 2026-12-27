@@ -1,4 +1,4 @@
-import type { tax_declaration_type_enum } from '@prisma/client';
+import type { Prisma, tax_declaration_type_enum } from '@prisma/client';
 
 import { sameIssuerEntityIds } from '../../store/invoicing/utils/same-issuer-numbering.util';
 import { LOCKED_DECLARATION_STATUSES } from './fiscal-declaration-status.util';
@@ -16,7 +16,11 @@ import { LOCKED_DECLARATION_STATUSES } from './fiscal-declaration-status.util';
  *   fechas de este periodo: declararla otra vez duplicaría el impuesto.
  */
 export async function declaredEntityIds(
-  client: any,
+  // Sin scope: `GlobalPrismaService` no expone `accounting_entities`.
+  client: Pick<
+    Prisma.TransactionClient,
+    'accounting_entities' | 'tax_declaration_drafts'
+  >,
   params: {
     organization_id: number;
     accounting_entity_id: number;

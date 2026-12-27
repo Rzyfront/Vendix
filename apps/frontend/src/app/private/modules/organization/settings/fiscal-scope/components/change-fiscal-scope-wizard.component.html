@@ -50,6 +50,10 @@
               reportes. Se hacen los dos cambios en orden: este primero y
               después el de facturación.
             </p>
+            <p class="text-sm font-semibold text-text-primary" data-testid="operating-now">
+              Este primer cambio se aplica de una vez, aunque dejes el de
+              facturación programado, y no se deshace si lo cancelas.
+            </p>
             @if (operatingPreview(); as op) {
               @for (b of op.blockers; track $index) {
                 <div class="text-sm text-error">
@@ -196,7 +200,7 @@
             data-testid="schedule-offer"
           >
             Este mes ya se facturó y el cambio solo se hace al empezar un mes.
-            Hasta ese día todo sigue igual. Ese día cierra el mes anterior en
+            Hasta ese día sigues facturando igual. Ese día cierra el mes anterior en
             contabilidad antes de la primera factura. Te avisamos un día antes y
             cuando quede hecho, y lo puedes cancelar.
           </app-alert-banner>
@@ -326,7 +330,7 @@
           Quedó listo para el {{ scheduledDateLabel(change) }}
         </h3>
         <p class="text-sm text-text-secondary">
-          Hasta ese día todo sigue igual. Te avisamos un día antes y cuando
+          Hasta ese día sigues facturando igual. Te avisamos un día antes y cuando
           quede hecho. Puedes cancelarlo desde esta página.
         </p>
       } @else if (applyResult(); as r) {

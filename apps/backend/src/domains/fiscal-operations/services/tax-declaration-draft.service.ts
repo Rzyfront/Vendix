@@ -795,7 +795,7 @@ export class TaxDeclarationDraftService {
 
     // Las mismas entidades que leyó el cálculo del borrador.
     const declared_entities = entityIdFilter(
-      await declaredEntityIds(this.prisma, {
+      await declaredEntityIds(this.prisma.withoutScope(), {
         organization_id: draft.organization_id,
         accounting_entity_id: draft.accounting_entity_id,
         fiscal_scope: draft.store_id == null ? 'ORGANIZATION' : 'STORE',
@@ -1146,7 +1146,7 @@ export class TaxDeclarationDraftService {
       const declared: DeclarationContext = {
         ...context,
         declared_entities: entityIdFilter(
-          await declaredEntityIds(this.prisma, {
+          await declaredEntityIds(this.prisma.withoutScope(), {
             ...context,
             declaration_type: type,
             period_start: period.period_start,

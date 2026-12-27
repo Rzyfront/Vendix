@@ -9462,7 +9462,7 @@ describe('OrderFlowService.emitLegPaymentReceivedEvents — prorrateo y persisti
     // Mismo criterio que la rama «con factura» de `onPaymentReceived`.
     expect(prisma.invoices.findFirst).toHaveBeenCalledWith({
       where: { order_id: 1, status: { notIn: ['cancelled', 'voided'] } },
-      select: { id: true },
+      select: { id: true, status: true, accounting_entity_id: true },
     });
     expect(withholdingFlow.resolveSufferedByOperation).not.toHaveBeenCalled();
     expect(withholdingFlow.persistWithholdingLines).not.toHaveBeenCalled();

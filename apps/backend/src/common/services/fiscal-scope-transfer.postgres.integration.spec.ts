@@ -8,6 +8,8 @@ import {
 } from '../../testing/destructive-e2e.guard';
 import { FiscalProductionReadinessService } from '../../domains/store/invoicing/providers/fiscal-production-readiness.service';
 import { TaxDeclarationDraftService } from '../../domains/fiscal-operations/services/tax-declaration-draft.service';
+import { resolvePaymentInvoiceBranch } from '../../domains/store/accounting/auto-entries/payment-invoice-branch.util';
+import { AutoEntryService } from '../../domains/store/accounting/auto-entries/auto-entry.service';
 import { InvoiceFlowService } from '../../domains/store/invoicing/invoice-flow/invoice-flow.service';
 import { InvoiceNumberGenerator } from '../../domains/store/invoicing/utils/invoice-number-generator';
 import { FiscalScopeMigrationService } from './fiscal-scope-migration.service';
@@ -316,6 +318,310 @@ describeDestructiveE2E(
       expect(await scopeOf(org.id)).toBe('ORGANIZATION');
     });
 
+    /** Un asiento ya registrado, con sus totales. */
+    const posted = async (
+      side: { store: { id: number }; entity: { id: number; organization_id: number } },
+      source_type: string,
+      source_id: number,
+      total: number,
+      accounting_entity_id = side.entity.id,
+    ) => {
+      const organization_id = side.entity.organization_id;
+      const period = await db.fiscal_periods.create({
+        data: {
+          organization_id,
+          accounting_entity_id,
+          name: `${source_type}-${source_id}`.slice(0, 50),
+          start_date: new Date(),
+          end_date: new Date(),
+        },
+      });
+      return db.accounting_entries.create({
+        data: {
+          organization_id,
+          store_id: side.store.id,
+          accounting_entity_id,
+          entry_number: `T-${period.id}`,
+          status: 'posted',
+          fiscal_period_id: period.id,
+          entry_date: new Date(),
+          source_type,
+          source_id,
+          total_debit: total,
+          total_credit: total,
+        },
+      });
+    };
+
+    const createOrder = (store_id: number) =>
+      db.orders.create({
+        data: { store_id, order_number: `O-${run}-${(sequence += 1)}` },
+      });
+
+    const pay = (order_id: number, amount: number) =>
+      db.payments.create({ data: { order_id, amount, state: 'succeeded' } });
+
+    const newFlow = (organization_id: number) => {
+      const flow = new InvoiceFlowService(
+        { withoutScope: () => db, invoices: db.invoices } as any,
+        {} as any,
+        events as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        {
+          generateNextNumber: (input: any) =>
+            generator.generateNextNumber({ ...input, organization_id }),
+        } as any,
+        {} as any,
+      );
+      // Las demás puertas tienen sus propios specs.
+      for (const gate of ['assertDraftNumberable', 'assertFiscalDocumentEmittable']) {
+        jest.spyOn(flow as any, gate).mockResolvedValue(undefined);
+      }
+      return flow;
+    };
+
+    /** Asientos reales sobre la base; se mira a qué entidad los manda. */
+    const newAutoEntry = () => {
+      const service = new AutoEntryService(
+        prisma as any,
+        {
+          resolveForPosting: async () => ({ account_code: '130505', source: 'default' }),
+        } as any,
+        { resolveAccountingEntityForFiscal: async () => null } as any,
+        { isAreaEnabled: async () => true, isSubflowEnabled: async () => true } as any,
+        { recordFailure: jest.fn(), recordSkip: jest.fn() } as any,
+      );
+      const create = jest
+        .spyOn(service, 'createAutoEntry')
+        .mockResolvedValue({ id: 1 } as any);
+      const entityOf = (source_type: string) => {
+        const call = create.mock.calls.find(([event]) => event.source_type === source_type);
+        if (!call) throw new Error(`Sin asiento ${source_type}`);
+        return call[0].accounting_entity_id;
+      };
+      return { service, create, entityOf };
+    };
+
+    const applyUnified = async (org_id: number, user_id: number, store_id: number) => {
+      await migration.applyChange(org_id, 'ORGANIZATION', user_id, undefined, false, {
+        principal_store_id: store_id,
+      });
+      return db.accounting_entities.findFirstOrThrow({
+        where: { organization_id: org_id, store_id: null },
+      });
+    };
+
+    describe('lo que se salda después del cambio va al libro donde quedó', () => {
+      it('ventas: retención del abono, castigo de cartera y devolución', async () => {
+        const { org, user, north } = await createOrganization();
+        const store_id = north.store.id;
+        const organization_id = org.id;
+        const order = await createOrder(store_id);
+        await posted(north, 'credit_sale.created', order.id, 119_000);
+        const receivable = await db.accounts_receivable.create({
+          data: {
+            store_id,
+            organization_id,
+            customer_id: user.id,
+            source_type: 'credit_sale',
+            source_id: order.id,
+            original_amount: 119_000,
+            balance: 119_000,
+            issue_date: new Date(),
+            due_date: new Date(),
+          },
+        });
+        // Venta de mostrador, ya cobrada y sin factura.
+        const cash_order = await createOrder(store_id);
+        const cash = await pay(cash_order.id, 50_000);
+        await posted(north, 'payment.received', cash.id, 50_000);
+        await applyUnified(organization_id, user.id, store_id);
+        const after = await createOrder(store_id);
+
+        const { service, create, entityOf } = newAutoEntry();
+        await service.onInstallmentWithholdingApplied({
+          payment_id: 1,
+          order_id: order.id,
+          store_id,
+          organization_id,
+          credit_number: 'C-1',
+          breakdown: { retefuente: 2_500 },
+        });
+        await service.onArWrittenOff({
+          ar_id: receivable.id,
+          organization_id,
+          store_id,
+          amount: 10_000,
+          user_id: user.id,
+        });
+        await service.onRefundCompleted({
+          refund_id: 1,
+          order_id: cash_order.id,
+          organization_id,
+          store_id,
+          amount: 50_000,
+          effective_channel: 'cash',
+        });
+        for (const source of ['installment_withholding', 'ar_write_off', 'refund.completed']) {
+          expect([source, entityOf(source)]).toEqual([source, north.entity.id]);
+        }
+
+        // Una venta posterior al cambio sigue en la entidad vigente.
+        create.mockClear();
+        await service.onRefundCompleted({
+          refund_id: 2,
+          order_id: after.id,
+          organization_id,
+          store_id,
+          amount: 50_000,
+          effective_channel: 'cash',
+        });
+        expect(entityOf('refund.completed')).toBeUndefined();
+      });
+
+      it('compras: pago y castigo de la deuda, pago de la orden y del gasto', async () => {
+        const { org, user, north } = await createOrganization();
+        const store_id = north.store.id;
+        const organization_id = org.id;
+        const supplier = await db.suppliers.create({
+          data: { organization_id, name: 'Proveedor inventado', code: `P-${organization_id}` },
+        });
+        const location = await db.inventory_locations.create({
+          data: { organization_id, store_id, name: 'Bodega', code: `B-${organization_id}` },
+        });
+        const purchase = await db.purchase_orders.create({
+          data: {
+            organization_id,
+            supplier_id: supplier.id,
+            location_id: location.id,
+            order_number: `OC-${organization_id}`,
+          },
+        });
+        const receive = () =>
+          db.purchase_order_receptions.create({ data: { purchase_order_id: purchase.id } });
+        const debt = (source_type: string, source_id: number) =>
+          db.accounts_payable.create({
+            data: {
+              organization_id,
+              store_id,
+              supplier_id: supplier.id,
+              source_type,
+              source_id,
+              original_amount: 100_000,
+              balance: 100_000,
+              issue_date: new Date(),
+              due_date: new Date(),
+            },
+          });
+        await posted(north, 'purchase_order.received', (await receive()).id, 100_000);
+        await posted(north, 'expense.approved', 900_001, 40_000);
+        const purchase_debt = await debt('purchase_order', purchase.id);
+        const expense_debt = await debt('expense', 900_001);
+        const entity = await applyUnified(organization_id, user.id, store_id);
+
+        const { service, create, entityOf } = newAutoEntry();
+        const payOrder = (payment_id: number, is_advance = false) => {
+          create.mockClear();
+          return service.onPurchaseOrderPayment({
+            purchase_order_id: purchase.id,
+            payment_id,
+            organization_id,
+            store_id,
+            accounting_entity_id: entity.id,
+            amount: 100_000,
+            payment_method: 'cash',
+            is_advance,
+          });
+        };
+        const payable = { organization_id, store_id, amount: 1_000, user_id: user.id };
+        for (const { id } of [purchase_debt, expense_debt]) {
+          create.mockClear();
+          await service.onApPaymentRegistered({ ...payable, ap_id: id, ap_payment_id: 1 });
+          await service.onApWrittenOff({ ...payable, ap_id: id });
+          expect(entityOf('ap_payment')).toBe(north.entity.id);
+          expect(entityOf('ap_write_off')).toBe(north.entity.id);
+        }
+        await service.onExpensePaid({ ...payable, expense_id: 900_001 });
+        expect(entityOf('expense.paid')).toBe(north.entity.id);
+
+        await payOrder(1);
+        expect(entityOf('purchase_order.payment')).toBe(north.entity.id);
+        // Un anticipo nuevo no salda nada anterior.
+        await payOrder(1, true);
+        expect(entityOf('purchase_order.advance_payment')).toBe(entity.id);
+
+        // El resto llegó después del cambio: primero se salda lo de la tienda.
+        await posted(
+          north,
+          'purchase_order.received',
+          (await receive()).id,
+          100_000,
+          entity.id,
+        );
+        await payOrder(1);
+        expect(entityOf('purchase_order.payment')).toBe(north.entity.id);
+        const paid = await db.purchase_order_payments.create({
+          data: {
+            purchase_order_id: purchase.id,
+            amount: 100_000,
+            payment_date: new Date(),
+            payment_method: 'cash',
+          },
+        });
+        await posted(north, 'purchase_order.payment', paid.id, 100_000);
+        await payOrder(paid.id + 1);
+        expect(entityOf('purchase_order.payment')).toBe(entity.id);
+      });
+
+      it('un borrador ya cobrado se queda con su cobro; uno sin cobrar pasa a la organización', async () => {
+        const { org, user, north } = await createOrganization();
+        const draftOf = async (collected: boolean) => {
+          const order = await createOrder(north.store.id);
+          const invoice = await db.invoices.create({
+            data: {
+              organization_id: org.id,
+              store_id: north.store.id,
+              accounting_entity_id: north.entity.id,
+              order_id: order.id,
+              invoice_type: 'sales_invoice',
+              fiscal_document_type: 'sales_invoice',
+              status: 'draft',
+              issue_date: new Date(),
+            },
+          });
+          if (collected) {
+            const payment = await pay(order.id, 119_000);
+            await posted(north, 'payment.received', payment.id, 119_000);
+          }
+          return { order, invoice };
+        };
+        const collected = await draftOf(true);
+        const pending = await draftOf(false);
+        const entity = await applyUnified(org.id, user.id, north.store.id);
+
+        // Otro cobro del mismo pedido, todavía en borrador, va al mismo libro.
+        const branch = await resolvePaymentInvoiceBranch(
+          { invoices: db.invoices, withoutScope: () => db },
+          { order_id: collected.order.id, organization_id: org.id },
+        );
+        expect(branch.receivable_entity_id).toBe(north.entity.id);
+
+        const flow = newFlow(org.id);
+        await flow.validate(collected.invoice.id);
+        await flow.validate(pending.invoice.id);
+        const entityOf = async (id: number) =>
+          (await db.invoices.findUniqueOrThrow({ where: { id } })).accounting_entity_id;
+        expect(await entityOf(collected.invoice.id)).toBe(north.entity.id);
+        expect(await entityOf(pending.invoice.id)).toBe(entity.id);
+      });
+    });
+
     it('lo emitido después del cambio (un borrador y una nota de antes) entra en la declaración de IVA', async () => {
       const { org, user, north } = await createOrganization();
       const document = (data: {
@@ -381,27 +687,7 @@ describeDestructiveE2E(
         where: { organization_id: org.id, store_id: null },
       });
 
-      const flow = new InvoiceFlowService(
-        { withoutScope: () => db, invoices: db.invoices } as any,
-        {} as any,
-        events as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {} as any,
-        {
-          generateNextNumber: (input: any) =>
-            generator.generateNextNumber({ ...input, organization_id: org.id }),
-        } as any,
-        {} as any,
-      );
-      // Las demás puertas tienen sus propios specs.
-      for (const gate of ['assertDraftNumberable', 'assertFiscalDocumentEmittable']) {
-        jest.spyOn(flow as any, gate).mockResolvedValue(undefined);
-      }
+      const flow = newFlow(org.id);
       await flow.validate(draft.id);
       expect(
         await db.invoices.findUniqueOrThrow({ where: { id: draft.id } }),

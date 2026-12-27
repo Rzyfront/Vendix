@@ -1,3 +1,7 @@
+import type { Prisma } from '@prisma/client';
+
+import { orderCollectionEntityId } from './origin-entity.util';
+
 /**
  * Criterio ÚNICO de la rama «con factura» de `payment.received`.
  *
@@ -16,9 +20,10 @@
  */
 export interface PaymentInvoiceBranchDb {
   invoices: { findFirst: (args: any) => Promise<any> };
-  withoutScope: () => {
-    accounting_entries: { findFirst: (args: any) => Promise<any> };
-  };
+  withoutScope: () => Pick<
+    Prisma.TransactionClient,
+    'accounting_entries' | 'payments'
+  >;
 }
 
 export interface PaymentInvoiceBranch {
@@ -31,8 +36,8 @@ export interface PaymentInvoiceBranch {
   /**
    * QUI-1451: entidad contable donde quedó la cartera de la venta. Después de
    * pasar al modo de la organización, el cobro de una factura anterior la salda
-   * ahí y no en la organización. `undefined`: la vigente, como siempre (también
-   * con un borrador, que aún no ha registrado nada).
+   * ahí y no en la organización. Con un borrador, la de los cobros que ya se
+   * hicieron. `undefined`: la vigente, como siempre.
    */
   receivable_entity_id?: number;
 }
@@ -79,14 +84,19 @@ export async function resolvePaymentInvoiceBranch(
     select: { id: true, accounting_entity_id: true },
   });
   const has_credit_sale = !!credit_sale;
+  const receivable_entity_id =
+    credit_sale?.accounting_entity_id ??
+    (invoice?.status === 'draft'
+      ? await orderCollectionEntityId(db.withoutScope(), {
+          organization_id: params.organization_id,
+          order_id: params.order_id,
+        })
+      : invoice?.accounting_entity_id) ??
+    undefined;
   return {
     has_real_invoice,
     has_credit_sale,
     has_invoice: has_real_invoice || has_credit_sale,
-    receivable_entity_id:
-      credit_sale?.accounting_entity_id ??
-      (invoice && invoice.status !== 'draft'
-        ? (invoice.accounting_entity_id ?? undefined)
-        : undefined),
+    receivable_entity_id,
   };
 }

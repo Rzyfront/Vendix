@@ -94,6 +94,7 @@ Detail: `references/fiscal-identity.md` (read on demand).
 
 - Fiscal reports by NIT should filter by `accounting_entries.accounting_entity_id`.
 - After UP, documents of one period live in two entities with the same NIT. Declarations read `declaredEntityIds` (`fiscal-operations/services/declared-entities.util.ts`), which skips an entity whose own declaration for that period is already LOCKED. A collection posts to the entity that holds the receivable (`resolvePaymentInvoiceBranch().receivable_entity_id`), not to the current one.
+- Whatever settles or undoes a pre-UP document (collection, withholding, refund, supplier payment, write-off) posts to the entity of its origin entry (`accounting/auto-entries/origin-entity.util.ts`); without one, the current entity. A draft whose order was already collected keeps its entity.
 - `store_id` filters are operational breakdowns; `accounting_entity_id` filters are fiscal/legal filters.
 - When both filters are provided, validate that the entity belongs to the organization and matches the store when the entity is store-scoped.
 

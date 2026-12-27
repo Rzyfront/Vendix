@@ -69,6 +69,7 @@ import type {
 import { InvoiceProviderResolver } from '../providers/invoice-provider-resolver.service';
 import { InvoiceNumberGenerator } from '../utils/invoice-number-generator';
 import { currentFiscalEntityId } from '../utils/current-fiscal-entity.util';
+import { orderCollectionEntityId } from '../../accounting/auto-entries/origin-entity.util';
 import {
   assertDraftLinesStillSold,
   billsOrderLines,
@@ -1847,12 +1848,11 @@ export class InvoiceFlowService {
       invoice,
     );
     const allowed_statuses = ['testing', 'test_set_passed', 'enabled'] as const;
-    const config = await this.prisma
-      .withoutScope()
-      .dian_configurations.findFirst({
+    const findConfig = (entity_id: number) =>
+      this.prisma.withoutScope().dian_configurations.findFirst({
         where: {
           organization_id: invoice.organization_id,
-          accounting_entity_id,
+          accounting_entity_id: entity_id,
           configuration_type: this.configurationType(invoice.invoice_type),
           operation_mode: 'own_software',
           enablement_status: { in: [...allowed_statuses] },
@@ -1860,6 +1860,12 @@ export class InvoiceFlowService {
         select: { id: true },
         orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
       });
+    const config =
+      (await findConfig(accounting_entity_id)) ??
+      // Misma alternativa que `resolveOwnSoftwareConfig`.
+      (accounting_entity_id !== invoice.accounting_entity_id
+        ? await findConfig(invoice.accounting_entity_id)
+        : null);
     return config?.id ?? null;
   }
 
@@ -2878,7 +2884,8 @@ export class InvoiceFlowService {
    * QUI-1451 · Un borrador de antes del cambio al modo de la organización se
    * emite con la numeración que ahora es de ella: pasa a su entidad en la misma
    * escritura que lo valida, y así su impuesto y su asiento quedan donde se
-   * declaran. Una nota se queda con su factura. La numeración ya leída dice si
+   * declaran. Una nota se queda con su factura, y un borrador cuyo pedido ya se
+   * cobró se queda donde ese cobro acreditó la cartera. La numeración ya leída dice si
    * cambió de dueño, sin una consulta más en el caso normal.
    */
   private async draftEntityChange(
@@ -2897,7 +2904,18 @@ export class InvoiceFlowService {
       this.prisma.withoutScope(),
       invoice,
     );
-    return current === owner ? { accounting_entity_id: owner } : {};
+    if (current !== owner) return {};
+    const collected_in =
+      invoice.order_id != null
+        ? await orderCollectionEntityId(this.prisma.withoutScope(), {
+            organization_id: Number(invoice.organization_id),
+            order_id: invoice.order_id,
+            financial_account_id: invoice.financial_account_id,
+          })
+        : undefined;
+    return collected_in === invoice.accounting_entity_id
+      ? {}
+      : { accounting_entity_id: owner };
   }
 
   /** Fiscal prevalidation of a numbered draft and its step to `validated`. */

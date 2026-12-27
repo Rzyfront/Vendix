@@ -137,6 +137,32 @@ describe('FiscalProductionReadinessService', () => {
     });
   });
 
+  it('si la organización no tiene la suya habilitada, sigue sirviendo la de la tienda', async () => {
+    const { service, client } = createService(readyConfig());
+    jest
+      .spyOn(service as any, 'withCurrentEntity')
+      .mockImplementation(async (params: any) => ({ ...params, accounting_entity_id: 99 }));
+    client.dian_configurations.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      service.resolveOwnSoftwareConfig({
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        configuration_type: 'invoicing',
+        requireProduction: false,
+      }),
+    ).resolves.toMatchObject({ id: 1 });
+
+    expect(
+      client.dian_configurations.findFirst.mock.calls.map(
+        ([args]: any[]) => args.where.accounting_entity_id,
+      ),
+    ).toEqual([77, 99, 77]);
+  });
+
   it('una fila con habilitación heredada pasa el gate de producción y la prueba del set', async () => {
     process.env.NODE_ENV = 'production';
     process.env.DIAN_ENCRYPTION_KEY = 'test-key';

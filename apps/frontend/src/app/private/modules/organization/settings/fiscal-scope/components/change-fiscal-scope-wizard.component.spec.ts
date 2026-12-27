@@ -158,7 +158,7 @@ describe('ChangeFiscalScopeWizardComponent (QUI-1451)', () => {
 
   it('cambia primero la forma de trabajar y después revisa la de facturar', () => {
     open(preview('INVALID_COMBINATION'), 'STORE');
-    expect(find('operating-first')).not.toBeNull();
+    expect(find('operating-first')?.textContent).toContain('se aplica de una vez');
     const done = jasmine.createSpy('operatingApplied');
     wizard.operatingApplied.subscribe(done);
 

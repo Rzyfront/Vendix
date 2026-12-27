@@ -4,6 +4,13 @@ import { readManualItems } from '../../invoicing/credit-notes/manual-return-note
 import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
+import {
+  financialAccountEntityId,
+  orderSaleEntityId,
+  payableEntityId,
+  postedOriginEntityId,
+  purchaseOrderPayableEntityId,
+} from './origin-entity.util';
 import { Prisma, invoice_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
@@ -5776,7 +5783,13 @@ export class AutoEntryService {
         ...event,
         source_type: sourceType,
         accounting_entity_id:
-          invoice?.accounting_entity_id ?? event.accounting_entity_id,
+          invoice?.accounting_entity_id ??
+          (await financialAccountEntityId(tx, {
+            organization_id: event.organization_id,
+            order_id: account.split.source_order_id,
+            financial_account_id: account.id,
+          })) ??
+          event.accounting_entity_id,
         description,
         lines,
       },
@@ -9808,15 +9821,33 @@ export class AutoEntryService {
       }),
     ]);
 
+    // El documento soporte de la plataforma no nace en una tienda.
+    const accounting_entity_id =
+      data.expense_kind === 'vendor_support_document'
+        ? undefined
+        : await this.expenseEntityId(data);
     return this.createExpenseEntry(data, {
       source_type: 'expense.paid',
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Expense paid #${data.expense_id}`,
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /** QUI-1451 — entidad donde se aprobó el gasto, que es donde está su deuda. */
+  private expenseEntityId(data: {
+    expense_id: number;
+    organization_id: number;
+  }): Promise<number | undefined> {
+    return postedOriginEntityId(
+      this.prisma.withoutScope(),
+      data.organization_id,
+      [{ source_type: 'expense.approved', ids: [data.expense_id] }],
+    );
   }
 
   /**
@@ -11247,7 +11278,21 @@ export class AutoEntryService {
     data: Parameters<AutoEntryService['postRefundCompleted']>[0],
     transaction?: Prisma.TransactionClient,
   ) {
-    const run = (invoiced = false) => this.postRefundCompleted(data, transaction, invoiced);
+    const run = async (invoiced = false) =>
+      this.postRefundCompleted(
+        data.order_id && data.return_type !== 'replacement'
+          ? {
+              ...data,
+              // QUI-1451: se deshace en el libro donde quedó la venta o su nota.
+              accounting_entity_id: await orderSaleEntityId(
+                transaction ?? this.prisma.withoutScope(),
+                { organization_id: data.organization_id, order_id: data.order_id },
+              ),
+            }
+          : data,
+        transaction,
+        invoiced,
+      );
     if (!data.order_id || data.return_type === 'replacement') return run();
     // Only a credit note shares the reversal with the refund, and it needs an
     // invoice. The note itself may still arrive while this refund is posted.
@@ -11292,6 +11337,8 @@ export class AutoEntryService {
     refund_id: number;
     organization_id: number;
     store_id?: number;
+    /** Entidad donde quedó la venta; sin ella, la vigente (QUI-1451). */
+    accounting_entity_id?: number;
     amount: number;
     tax_amount?: number;
     tax_breakdown?: TaxBreakdownItem[];
@@ -11459,6 +11506,9 @@ export class AutoEntryService {
       const source = {
         organization_id: data.organization_id,
         store_id: data.store_id,
+        ...(data.accounting_entity_id != null && {
+          accounting_entity_id: data.accounting_entity_id,
+        }),
         source_type: from_return_order
           ? 'return_order.self_withholding_reversal'
           : 'refund.self_withholding_reversal',
@@ -11510,6 +11560,9 @@ export class AutoEntryService {
         source_id: data.refund_id,
         organization_id: data.organization_id,
         store_id: data.store_id,
+        ...(data.accounting_entity_id != null && {
+          accounting_entity_id: data.accounting_entity_id,
+        }),
         description: `Devolución #${data.refund_id} (reclasificación tras nota crédito)`,
         lines: [
           ...(sale_value > 0 ? [{
@@ -11878,6 +11931,9 @@ export class AutoEntryService {
       source_id: data.refund_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(data.accounting_entity_id != null && {
+        accounting_entity_id: data.accounting_entity_id,
+      }),
       description: from_return_order
         ? `Devolución (orden de devolución) #${data.refund_id}`
         : `Devolución #${data.refund_id}`,
@@ -12041,12 +12097,18 @@ export class AutoEntryService {
         return { id: null, skipped: true, reason: 'sale_reversal_already_posted_by_refund' };
       }
       if (lines.some((line) => !line)) throw new Error('Refund accounts are not configured');
+      const accounting_entity_id = await postedOriginEntityId(
+        transaction,
+        organization_id,
+        [{ source_type: 'refund.completed', ids: [refund_id] }],
+      );
       return this.createAutoEntry(
         {
           source_type: AutoEntryService.RETURNED_MONEY_DISCOUNT_SOURCE,
           source_id: refund_id,
           organization_id,
           store_id,
+          ...(accounting_entity_id != null && { accounting_entity_id }),
           description: `Devolución #${refund_id} (queda como descuento)`,
           lines,
           user_id: data.user_id,
@@ -12175,6 +12237,9 @@ export class AutoEntryService {
       source_id: data.refund_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(data.accounting_entity_id != null && {
+        accounting_entity_id: data.accounting_entity_id,
+      }),
       description: `Devolución #${data.refund_id} (vuelve a cartera)`,
       lines,
       user_id: data.user_id,
@@ -12783,6 +12848,10 @@ export class AutoEntryService {
       );
     }
 
+    // El anticipo aún no salda ninguna deuda: va a la entidad vigente.
+    const payable_entity_id = data.is_advance
+      ? undefined
+      : await purchaseOrderPayableEntityId(this.prisma.withoutScope(), data);
     return this.createAutoEntry({
       source_type: data.is_advance
         ? 'purchase_order.advance_payment'
@@ -12790,7 +12859,7 @@ export class AutoEntryService {
       source_id: data.payment_id ?? data.purchase_order_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
-      accounting_entity_id: data.accounting_entity_id,
+      accounting_entity_id: payable_entity_id ?? data.accounting_entity_id,
       description: data.is_advance
         ? `Anticipo a proveedor — orden de compra #${data.purchase_order_id}`
         : `Pago orden de compra #${data.purchase_order_id}`,
@@ -13346,11 +13415,20 @@ export class AutoEntryService {
       data.store_id,
     );
 
+    const db = this.prisma.withoutScope();
+    const { receivable_entity_id } = await resolvePaymentInvoiceBranch(
+      { invoices: db.invoices, withoutScope: () => db },
+      { order_id: data.order_id, organization_id: data.organization_id },
+    );
     return this.createAutoEntry({
       source_type: 'installment_withholding',
       source_id: data.payment_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      // El mismo libro donde el efectivo saldó la cartera.
+      ...(receivable_entity_id != null && {
+        accounting_entity_id: receivable_entity_id,
+      }),
       description: `Retención en recaudo de ruta - Crédito ${data.credit_number}`,
       lines: [...debit_lines, cr_line],
     });
@@ -15163,15 +15241,39 @@ export class AutoEntryService {
       ),
     ]);
 
+    const accounting_entity_id = await this.receivableEntityId(data);
     return this.createAutoEntry({
       source_type: 'ar_write_off',
       source_id: data.ar_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Castigo CxC${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ar_id}`,
       lines,
       user_id: data.user_id,
     });
+  }
+
+  /** QUI-1451 — entidad donde quedó la cartera; `undefined`: la vigente. */
+  private async receivableEntityId(data: {
+    ar_id: number;
+    organization_id: number;
+    store_id: number;
+  }): Promise<number | undefined> {
+    const receivable = await this.prisma
+      .withoutScope()
+      .accounts_receivable.findFirst({
+        where: { id: data.ar_id, organization_id: data.organization_id },
+        select: { source_type: true, source_id: true },
+      });
+    if (!receivable) return undefined;
+    const origin = await this.resolveArPaymentOrigin({
+      ar_id: data.ar_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      ...receivable,
+    });
+    return origin.receivable_entity_id;
   }
 
   // ===== ACCOUNTS RECEIVABLE PAYMENTS (u3-21 · Q23 = B) =====
@@ -15673,11 +15775,16 @@ export class AutoEntryService {
       );
     }
 
+    const accounting_entity_id = await payableEntityId(
+      this.prisma.withoutScope(),
+      data,
+    );
     return this.createAutoEntry({
       source_type: 'ap_payment',
       source_id: data.ap_payment_id ?? data.ap_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Pago CxP${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ap_id}`,
       lines,
       user_id: data.user_id,
@@ -15789,11 +15896,16 @@ export class AutoEntryService {
       ),
     ]);
 
+    const accounting_entity_id = await payableEntityId(
+      this.prisma.withoutScope(),
+      data,
+    );
     return this.createAutoEntry({
       source_type: 'ap_write_off',
       source_id: data.ap_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Castigo CxP${data.document_number ? ` - Doc ${data.document_number}` : ''} #${data.ap_id}`,
       lines,
       user_id: data.user_id,
@@ -16211,11 +16323,13 @@ export class AutoEntryService {
       })),
     );
 
+    const accounting_entity_id = await this.expenseEntityId(data);
     return this.createAutoEntry({
       source_type: 'expense.refunded',
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Reintegro gasto #${data.expense_id}`,
       lines,
       user_id: data.user_id,
@@ -16576,11 +16690,13 @@ export class AutoEntryService {
       })),
     ];
 
+    const accounting_entity_id = await this.expenseEntityId(data);
     return this.createAutoEntry({
       source_type: 'expense.cancelled',
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      ...(accounting_entity_id != null && { accounting_entity_id }),
       description: `Cancelación gasto #${data.expense_id}`,
       lines,
       user_id: data.user_id,

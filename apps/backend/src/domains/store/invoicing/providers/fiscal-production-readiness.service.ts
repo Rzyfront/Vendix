@@ -686,6 +686,17 @@ export class FiscalProductionReadinessService {
       config = await findConfig({
         accounting_entity_id: params.accounting_entity_id,
       });
+      // Organizaciones que ya facturaban con un NIT antes del traslado: si la
+      // suya no está habilitada, sigue sirviendo la de la tienda (mismo NIT).
+      if (
+        !config &&
+        params.accounting_entity_id !== requested.accounting_entity_id
+      ) {
+        config = await findConfig({
+          accounting_entity_id: requested.accounting_entity_id,
+        });
+        if (config) params = requested;
+      }
     }
 
     if (!config) {

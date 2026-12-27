@@ -4,11 +4,21 @@ import { resolvePaymentInvoiceBranch } from './payment-invoice-branch.util';
  * QUI-1451 — el cobro de una factura anterior al cambio de modo salda la cartera
  * donde quedó: en la entidad de su tienda, no en la de la organización.
  */
-const branch = (invoice: object | null, credit_sale: object | null) =>
+const branch = (
+  invoice: object | null,
+  credit_sale: object | null,
+  collected: object | null = null,
+) =>
   resolvePaymentInvoiceBranch(
     {
       invoices: { findFirst: async () => invoice },
-      withoutScope: () => ({ accounting_entries: { findFirst: async () => credit_sale } }),
+      withoutScope: () =>
+        ({
+          payments: { findMany: async () => [{ id: 3 }] },
+          accounting_entries: {
+            findFirst: async ({ where }: any) => (where.OR ? collected : credit_sale),
+          },
+        }) as any,
     },
     { order_id: 9, organization_id: 1 },
   );
@@ -29,7 +39,15 @@ describe('resolvePaymentInvoiceBranch — entidad de la cartera', () => {
     ).toMatchObject({ receivable_entity_id: 10 });
   });
 
-  it('un borrador no ha registrado nada: se usa la vigente', async () => {
+  it('un borrador ya cobrado: la de ese cobro, que acreditó la cartera', async () => {
+    expect(
+      await branch({ id: 1, status: 'draft', accounting_entity_id: 20 }, null, {
+        accounting_entity_id: 10,
+      }),
+    ).toMatchObject({ has_invoice: true, receivable_entity_id: 10 });
+  });
+
+  it('un borrador sin cobros no ha registrado nada: se usa la vigente', async () => {
     const result = await branch({ id: 1, status: 'draft', accounting_entity_id: 10 }, null);
     expect(result.has_invoice).toBe(true);
     expect(result.receivable_entity_id).toBeUndefined();
