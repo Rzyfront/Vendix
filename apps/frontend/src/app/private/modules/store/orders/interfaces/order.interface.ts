@@ -302,6 +302,10 @@ export interface Order {
     payment_id?: number | null;
     refund_method?: string | null;
     withholding_reversed?: number | string | null;
+    /** QUI-1398 — intereses devueltos y conservados, aparte de `amount`. */
+    interest_refund?: number | string | null;
+    interest_kept_owed?: number | string | null;
+    interest_kept_paid?: number | string | null;
     notes?: string | null;
     subtotal_refund?: number | string | null;
     tax_refund?: number | string | null;
