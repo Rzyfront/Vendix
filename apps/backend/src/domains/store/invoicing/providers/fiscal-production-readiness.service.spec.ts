@@ -130,6 +130,7 @@ describe('FiscalProductionReadinessService', () => {
       const { service, client } = createService(readyConfig());
       const findMany = client.invoice_resolutions.findMany;
       findMany.mockImplementation(async ({ where }: any) => (where.OR ? foreign : own));
+      const evaluate = jest.spyOn(service, 'evaluateProductionReadiness');
       const error = await service
         .resolveOwnSoftwareConfig({
           organization_id: 1,
@@ -149,15 +150,25 @@ describe('FiscalProductionReadinessService', () => {
         document_type: 'sales_invoice',
         is_active: true,
       });
-      return error && JSON.stringify(error.getResponse());
+      const uniqueness = evaluate.mock.results[0].value.checks.find(
+        (check: any) => check.key === 'technical_key_uniqueness',
+      );
+      return {
+        blocked: error && JSON.stringify(error.getResponse()),
+        action: uniqueness.action,
+      };
     };
 
-    expect(await resolveWith([row(9, 'b'), row(8, 'a')], [])).toBeNull();
-    // Clave repetida entre dos rangos propios: nombra primero el más antiguo.
-    expect(await resolveWith([row(9, 'a'), row(8, 'a')], [])).toMatch(/R8.*R9/);
+    expect((await resolveWith([row(9, 'b'), row(8, 'a')], [])).blocked).toBeNull();
+    // Clave repetida entre dos rangos propios: el error bloquea y solo lleva el
+    // requisito que falta; los rangos los nombra la lista que evalúa el gate,
+    // primero el más antiguo.
+    const repeated = await resolveWith([row(9, 'a'), row(8, 'a')], []);
+    expect(repeated.blocked).toContain('"missing":["technical_key_uniqueness"]');
+    expect(repeated.action).toMatch(/R8.*R9/);
     // Clave de otro NIT.
     expect(
-      await resolveWith([row(9, 'a')], [{ id: 5, prefix: 'X', accounting_entity: { tax_id: '901' } }]),
+      (await resolveWith([row(9, 'a')], [{ id: 5, prefix: 'X', accounting_entity: { tax_id: '901' } }])).blocked,
     ).toContain('technical_key_per_nit');
   });
 
