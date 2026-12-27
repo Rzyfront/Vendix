@@ -104,6 +104,26 @@ describe('DeliveredItemCancellationComponent (QUI-1440)', () => {
     expect(toast.warning).toHaveBeenCalledTimes(1);
   });
 
+  it('la línea cambió después de devolver el sobrante: no dice que no pasó nada', () => {
+    component.submit(result);
+    request().flush({ data: { item_cancel_stale: true, returned_surplus: { amount: 10000, method: 'cash' } } });
+    expect(toast.warning.calls.mostRecent().args[0]).toContain('el sobrante ya salió');
+    expect(toast.success).toHaveBeenCalledOnceWith('El sobrante quedó registrado como devuelto al cliente');
+  });
+
+  it('lo pagado cambió: muestra el motivo y al confirmar vuelve a consultar sin decisión', () => {
+    component.surplus.set({ surplus: 10000, new_total: 60000, paid: 70000, methods: [] });
+    component.surplusMethod.set('cash');
+    component.submit(result);
+    request().flush(...conflict('ORD_ITEM_CANCEL_SURPLUS_001'));
+    expect(component.surplus()).toBeNull();
+    expect(component.error()).toBeTruthy();
+    component.submit(result);
+    const again = request();
+    expect(again.request.body.surplus_method).toBeUndefined();
+    again.flush({ data: {} });
+  });
+
   it('solo quien tiene el permiso puede; un mesero no', () => {
     const auth = (permissions: string[], roles: string[] = []) => ({
       userPermissions: () => permissions,

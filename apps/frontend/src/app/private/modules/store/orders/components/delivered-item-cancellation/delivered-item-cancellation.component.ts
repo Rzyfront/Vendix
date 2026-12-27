@@ -119,9 +119,12 @@ export class DeliveredItemCancellationComponent {
       .subscribe({
         next: (response) => {
           this.setInFlight(false);
+          const returned = response?.data?.returned_surplus;
           if (response?.data?.item_cancel_stale) {
             this.toast.warning(
-              'La línea cambió antes de cancelar (otro equipo o doble clic): no se canceló nada. Revisa las cantidades.',
+              returned
+                ? 'La línea cambió antes de cancelar: el producto no se canceló, pero el sobrante ya salió. Revisa la cuenta.'
+                : 'La línea cambió antes de cancelar (otro equipo o doble clic): no se canceló nada. Revisa las cantidades.',
             );
           } else {
             const units = body.quantity ?? target.quantity;
@@ -130,14 +133,13 @@ export class DeliveredItemCancellationComponent {
                 ? `${units} de ${target.quantity} canceladas; quedan ${target.quantity - units}`
                 : 'Producto cancelado',
             );
-            const returned = response?.data?.returned_surplus;
-            if (returned) {
-              this.toast.success(
-                returned.method === 'store_credit'
-                  ? 'El sobrante quedó a favor del cliente'
-                  : 'El sobrante quedó registrado como devuelto al cliente',
-              );
-            }
+          }
+          if (returned) {
+            this.toast.success(
+              returned.method === 'store_credit'
+                ? 'El sobrante quedó a favor del cliente'
+                : 'El sobrante quedó registrado como devuelto al cliente',
+            );
           }
           this.changed.emit();
           this.closed.emit();

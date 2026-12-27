@@ -312,7 +312,7 @@
                 }
               </div>
             } @else {
-              @if (isAccountCharged() && !isPartlyPaid() && !isClosed()) {
+              @if (isAccountCharged() && !isPartlyPaid() && !isInvoiced() && !isClosed()) {
                 <p class="charged-line-notice" role="status">{{ chargedLineText }}</p>
               }
 

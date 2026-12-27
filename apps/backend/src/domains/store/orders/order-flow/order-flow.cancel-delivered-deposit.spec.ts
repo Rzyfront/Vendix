@@ -1,6 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { ordinaryCharge } from './order-action-policy.util';
 import { OrderFlowService } from './order-flow.service';
+import { readDeliveredCancelGate } from './utils/delivered-cancel-gate.util';
 
 /**
  * QUI-1440 — cancelar un producto ya entregado con la cuenta abierta y dinero
@@ -51,12 +52,16 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       $queryRaw: jest.fn().mockResolvedValue([{ id: ORDER, state: 'processing' }]),
       orders: {
         findFirst: jest.fn(async () => readOrder()),
+        findUnique: jest.fn(async () => readOrder()),
         update: jest.fn(async ({ data }: any) => {
-          header.grand_total = Number(data.grand_total);
+          if (data.grand_total != null) header.grand_total = Number(data.grand_total);
           header.remaining = Number(data.remaining_balance);
         }),
       },
-      payments: { findFirst: jest.fn(async () => (payments.length ? { id: payments[0].id } : null)) },
+      payments: {
+        findFirst: jest.fn(async () => (payments.length ? { id: payments[0].id } : null)),
+        findMany: jest.fn(async () => [...payments]),
+      },
       refunds: { findMany: jest.fn(async () => refunds) },
       service_deposits: {
         findMany: jest.fn(async () => (o.applied ?? []).map((payment_id) => ({ payment_id }))),
@@ -187,6 +192,8 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
           amount: 10000, payment_id: 1, refund_method: 'cash', order_effect: 'owed', expected_paid: 70000,
         }),
         { id: 7 },
+        undefined,
+        { openAccount: true },
       );
       expect(ctx.line.cancelled_at).toBeInstanceOf(Date);
       expect(ctx.header).toMatchObject({ grand_total: 60000, remaining: 0 });
@@ -244,6 +251,14 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     });
   });
 
+  it('una línea con unidades ya reembolsadas no vuelve entera al inventario', async () => {
+    const ctx = build({ line: 30000, quantity: 3 });
+    ctx.line.refunded_qty = 1;
+    await expect(ctx.cancel()).rejects.toMatchObject({ errorCode: 'ORD_ITEM_PARTIAL_CANCEL_001' });
+    expect(ctx.line.cancelled_at).toBeNull();
+    expect(ctx.stock.updateStock).not.toHaveBeenCalled();
+  });
+
   it('dos personas a la vez: la segunda no devuelve inventario otra vez', async () => {
     const ctx = build();
     ctx.tx.order_items.findFirst
@@ -272,6 +287,16 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
     it('lo cancela quien sí lo tiene', () =>
       expect(check(['store:orders:order_flow:cancel_delivered'])).resolves.toBeUndefined());
   });
+
+  it.each([[null, 'available'], [{ id: 5, status: 'accepted' }, 'invoiced']])(
+    'mesa y estación: con factura %j lo entregado queda «%s»',
+    async (invoice, gate) => {
+      const prisma: any = { invoices: { findFirst: jest.fn(async () => invoice) } };
+      await expect(
+        readDeliveredCancelGate(prisma, { id: ORDER, state: 'draft', grand_total: 100, payments: [] }),
+      ).resolves.toBe(gate);
+    },
+  );
 
   it('ordinaryCharge: sin total cargado se trata como cobrada', () => {
     expect(ordinaryCharge({ payments: [] }).charged_in_full).toBe(true);

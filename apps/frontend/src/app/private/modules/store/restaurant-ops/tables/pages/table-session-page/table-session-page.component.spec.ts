@@ -1138,6 +1138,16 @@ describe('TableSessionPageComponent waiter delivery', () => {
       component.deliveredCancellation.set(null);
     });
 
+    it('QUI-1440: con factura emitida, lo entregado no se cancela y dice que va con nota crédito', () => {
+      const delivered = { ...unfired, delivered_at: '2026-09-23T12:30:00Z' };
+      const base = session([delivered]);
+      permissions.set(['store:orders:order_flow:cancel_delivered']);
+      component.session.set({ ...base, order: { ...base.order!, delivered_cancel: 'invoiced' } });
+      expect(component.removeDisabledReason(delivered)).toBe(component.invoicedLineText);
+      component.onRemoveItem(delivered);
+      expect(component.deliveredCancellation()).toBeNull();
+    });
+
     it('con la sesión pagada también cuenta como cobrada', () => {
       component.session.set({ ...session([unfired]), paid_at: '2026-09-23T13:00:00Z' });
       expect(component.canRemoveItem(unfired)).toBeFalse();

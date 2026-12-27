@@ -6,14 +6,16 @@ import {
   ordinaryCharge,
   type OrderActionSnapshot,
 } from '../order-action-policy.util';
+import { isOrderInvoiceLocked } from '../../utils/invoice-lock.util';
 import { liveDepositAdvanceIds } from './deposit-advance-guard.util';
 
 /**
  * QUI-1440 — qué hacer con un producto ya entregado de esta cuenta, con la misma
  * regla del detalle de la orden: `available` = se cancela (queda saldo por pagar),
- * `charged` = ya está pagado y se reembolsa, `locked` = no admite cambios.
+ * `charged` = ya está pagado y se reembolsa, `invoiced` = tiene factura emitida y se
+ * corrige con nota crédito, `locked` = no admite cambios.
  */
-export type DeliveredCancelGate = 'available' | 'charged' | 'locked';
+export type DeliveredCancelGate = 'available' | 'charged' | 'invoiced' | 'locked';
 
 type GateOrder = Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'refunds'> & {
   id: number;
@@ -26,7 +28,7 @@ type GateOrder = Pick<OrderActionSnapshot, 'grand_total' | 'tip_amount' | 'refun
 };
 
 export async function readDeliveredCancelGate(
-  prisma: Pick<StorePrismaService, 'payments' | 'service_deposits'>,
+  prisma: Pick<StorePrismaService, 'payments' | 'service_deposits' | 'invoices'>,
   order: GateOrder,
 ): Promise<DeliveredCancelGate> {
   const payments = [...(order.payments ?? [])];
@@ -44,6 +46,8 @@ export async function readDeliveredCancelGate(
     orderChargedInFull: charged,
     creditSaleWithAbono: isCreditSaleWithAbono({ ...order, payments }),
   });
-  if (result.enabled) return 'available';
+  if (result.enabled) {
+    return (await isOrderInvoiceLocked(prisma, order.id)) ? 'invoiced' : 'available';
+  }
   return result.reason === 'ORD_ITEM_CANCEL_PAID_001' ? 'charged' : 'locked';
 }

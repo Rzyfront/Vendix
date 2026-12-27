@@ -547,6 +547,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
 
   readonly chargedLineText = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
   readonly partlyPaidLineText = 'La cuenta tiene un pago parcial: cancélalo desde el detalle de la orden';
+  readonly invoicedLineText = 'Esta orden ya tiene factura electrónica: se corrige con una nota crédito';
   readonly firedOrDeliveredLineText = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
   readonly splitLockedCancelReason = 'Cuenta dividida: quita la división para cancelar productos';
 
@@ -581,6 +582,9 @@ export class TableSessionPageComponent extends TableAccountActions implements On
   readonly isPartlyPaid = computed(
     () => this.isAccountCharged() && this.session()?.order?.delivered_cancel === 'available',
   );
+
+  /** Con factura emitida, lo entregado se corrige con nota crédito. */
+  readonly isInvoiced = computed(() => this.session()?.order?.delivered_cancel === 'invoiced');
 
   private openDeliveredCancellation(item: TableSessionOrderItem): void {
     const order = this.session()?.order;
@@ -634,6 +638,7 @@ export class TableSessionPageComponent extends TableAccountActions implements On
     if (this.deliveredCancellable(item)) {
       return this.mayCancelDelivered() ? null : CANCEL_DELIVERED_BY_MANAGER;
     }
+    if (this.isInvoiced() && this.isDelivered(item)) return this.invoicedLineText;
     if (this.isPartlyPaid()) return this.partlyPaidLineText;
     if (this.isAccountCharged()) return null;
     if (this.isDelivered(item)) return this.firedOrDeliveredLineText;

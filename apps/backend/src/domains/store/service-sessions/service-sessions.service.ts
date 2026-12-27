@@ -78,7 +78,7 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { ACTIVE_SERVICE_SESSION_STATUSES } from './utils/session-status.util';
 import { readDeliveredCancelGate } from '../orders/order-flow/utils/delivered-cancel-gate.util';
 import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
-import { LINE_CHARGED_TEXT, LINE_PARTLY_PAID_TEXT } from '../tables/utils/table-line-remove-block.util';
+import { LINE_CHARGED_TEXT, LINE_INVOICED_TEXT, LINE_PARTLY_PAID_TEXT } from '../tables/utils/table-line-remove-block.util';
 import { isServedLine, PRODUCED_VOID_REASON, removeBlockedReason, SERVED_LINE_WHERE, ServedLineCandidate, servedLineReason } from './utils/served-line.util';
 import { PRODUCTION_SALE_CANCELLED_EVENT, requestProductionSaleSync } from '../production/production-sale-sync';
 import { resolveLineDestinations } from '../orders/utils/line-destination.loader';
@@ -2580,7 +2580,8 @@ export class ServiceSessionsService {
           order_items: orderData.order_items.map((line) => {
             const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
             // The trash shows the API's own reason (same function `removeItem` throws).
-            const blocked = removeBlockedReason(line, produced, accountCharged);
+            const invoiced = deliveredCancel === 'invoiced' && !!line.delivered_at && !line.cancelled_at;
+            const blocked = invoiced ? LINE_INVOICED_TEXT : removeBlockedReason(line, produced, accountCharged);
             return { ...line, produced, remove_blocked_reason: partlyPaid && blocked === LINE_CHARGED_TEXT ? LINE_PARTLY_PAID_TEXT : blocked, is_main_service: line.id === mainServiceLineId };
           }),
           payments: payments?.map((payment) => ({

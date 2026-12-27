@@ -291,6 +291,7 @@ import {
   syncOrderBalanceFromPayments,
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
+import { syncPendingDeliveryCharge } from '../shared/returned-money.util';
 import type { PaymentResult } from '../../payments/interfaces';
 import type { TableSessionsService } from '../../tables/table-sessions.service';
 import { WalletBalanceService } from '../../wallet/services/wallet-balance.service';
@@ -9661,6 +9662,13 @@ export class OrderFlowService {
         staleInTx = true;
         return;
       }
+      // La línea entera volvería completa al inventario, con lo ya reembolsado incluido.
+      if (partialUnits == null && (freshItem?.refunded_qty ?? 0) > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.ORD_ITEM_PARTIAL_CANCEL_001,
+          'Ya tiene unidades reembolsadas: gestiona el resto desde Reembolso',
+        );
+      }
       if (partialUnits != null && !freshItem) {
         throw new VendixHttpException(ErrorCodes.ORD_ITEM_PARTIAL_CANCEL_QTY_001);
       }
@@ -9730,6 +9738,7 @@ export class OrderFlowService {
                 // apunte al order_item cancelado (FK onDelete: Restrict).
                 create_movement: true,
                 validate_availability: false,
+                afterCommit: preparedStockAfterCommit,
               },
               tx,
             );
@@ -9869,9 +9878,11 @@ export class OrderFlowService {
       });
     }
 
-    if (alreadyCancelledInTx) return this.getOrder(orderId);
+    // Aunque otra persona haya cambiado la línea entre medio, el sobrante ya salió: se dice.
+    const returned = returnedSurplus ? { returned_surplus: returnedSurplus } : {};
+    if (alreadyCancelledInTx) return { ...(await this.getOrder(orderId)), ...returned };
     if (staleInTx) {
-      return { ...(await this.getOrder(orderId)), item_cancel_stale: true as const };
+      return { ...(await this.getOrder(orderId)), item_cancel_stale: true as const, ...returned };
     }
     if (creditReduced) this.announceCreditSaleReduced(order);
     for (const publish of preparedStockAfterCommit) publish();
@@ -9938,8 +9949,7 @@ export class OrderFlowService {
       this.logger.warn(`Table notice failed for order #${orderId}: ${(error as Error).message}`);
     }
 
-    const view = await this.getOrder(orderId);
-    return returnedSurplus ? { ...view, returned_surplus: returnedSurplus } : view;
+    return { ...(await this.getOrder(orderId)), ...returned };
   }
 
   /** QUI-1440 — lo cobrado de los productos, sin los anticipos que siguen por consumir. */
@@ -9979,7 +9989,7 @@ export class OrderFlowService {
    */
   private async settleAccountAfterDeliveredCancelInTx(
     tx: Prisma.TransactionClient,
-    order: { id: number; payment_form?: string | null },
+    order: { id: number; payment_form?: string | null; payments?: ReadonlyArray<unknown> | null },
     has_payments: boolean,
   ): Promise<void> {
     if (order.payment_form === '2') return;
@@ -9992,9 +10002,13 @@ export class OrderFlowService {
       : null;
     if (tables && open) {
       await tables.repriceAccountInTx(tx, order.id);
+    }
+    // El recálculo usó los pagos leídos antes del bloqueo: un abono pudo entrar (o anularse) en medio.
+    if (open || has_payments || order.payments?.length) {
       await syncOrderBalanceFromPayments(tx, order.id);
     }
     if (!has_payments) return;
+    await syncPendingDeliveryCharge(tx, order.id);
     const { paid, total, has_live_advance } = await this.readOrdinaryCharge(tx, order.id);
     const surplus = toCents(paid) - toCents(total);
     if (surplus > 1) {
@@ -10028,8 +10042,17 @@ export class OrderFlowService {
     if (!this.moduleRef) throw blocked(ErrorCodes.ORD_ITEM_CANCEL_SURPLUS_001.devMessage);
     const { ReturnedMoneyService: Token } = require('./services/returned-money.service') as typeof import('./services/returned-money.service');
     const money = this.moduleRef.get(Token, { strict: false });
-    const options = await money.getOptions(orderId);
+    // La cuenta de una mesa o estación sigue en borrador: su sobrante también se resuelve.
+    const openAccount = { openAccount: true };
+    const options = await money.getOptions(orderId, openAccount);
     if (options.blocked_reason) throw blocked(options.blocked_reason);
+    // Otra persona cobró o devolvió después de calcular el sobrante: ese valor ya no sirve.
+    if (toCents(options.now.paid) !== toCents(found.paid)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_ITEM_CANCEL_SURPLUS_001,
+        'Lo pagado de esta cuenta cambió mientras cancelabas: no se devolvió dinero ni se canceló el producto. Confirma otra vez para ver el valor al día.',
+      );
+    }
     const methods = (options.payments[0]?.methods ?? []).filter(
       (method) => method.value !== 'original_payment',
     );
@@ -10047,11 +10070,11 @@ export class OrderFlowService {
 
     // Un abono puede no alcanzar: se devuelve de varios, del mayor al menor.
     let left = toCents(found.surplus);
-    let paid = options.now.paid;
+    let paid = found.paid;
     for (const payment of [...options.payments].sort((a, b) => b.available - a.available)) {
       const cents = Math.min(left, toCents(payment.available));
       if (cents <= 0) continue;
-      await money.refund(
+      const refund = money.refund(
         orderId,
         {
           amount: fromCents(cents),
@@ -10062,7 +10085,21 @@ export class OrderFlowService {
           expected_paid: paid,
         },
         { id: userId },
+        undefined,
+        openAccount,
       );
+      await refund.catch((failure: unknown) => {
+        // Nada había salido: el motivo de siempre (caja cerrada, pago cambiado…).
+        if (left === toCents(found.surplus)) throw failure;
+        this.logger.error(
+          `Order #${orderId}: surplus partly returned, ${fromCents(left)} left: ${(failure as Error).message}`,
+        );
+        throw new VendixHttpException(
+          ErrorCodes.ORD_ITEM_CANCEL_SURPLUS_001,
+          'Una parte del sobrante ya se devolvió, pero el resto no se pudo devolver y el producto no se canceló. Actualiza y vuelve a cancelarlo: solo se pedirá lo que falta.',
+          { surplus_returned: true },
+        );
+      });
       left -= cents;
       paid = fromCents(toCents(paid) - cents);
       if (left <= 0) break;

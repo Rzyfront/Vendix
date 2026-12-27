@@ -13,8 +13,8 @@ export const CANCEL_DELIVERED_PERMISSION = 'store:orders:order_flow:cancel_deliv
 /** Lo que ve quien no puede (por ejemplo, un mesero). */
 export const CANCEL_DELIVERED_BY_MANAGER = 'Ya se entregó: lo cancela un encargado';
 
-/** Lo entregado de esta cuenta: se cancela, se reembolsa o no admite cambios. */
-export type DeliveredCancelGate = 'available' | 'charged' | 'locked';
+/** Lo entregado de esta cuenta: se cancela, se reembolsa, va con nota crédito o no admite cambios. */
+export type DeliveredCancelGate = 'available' | 'charged' | 'invoiced' | 'locked';
 
 /** Lo que se necesita de `AuthFacade`. */
 export interface DeliveredCancelAuth {

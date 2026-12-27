@@ -10,6 +10,7 @@ import { PaymentGatewayService } from '../../../payments/services/payment-gatewa
 import { getPaidTowardSale } from '../../../payments/services/payment-validator.service';
 import { WebhookHandlerService } from '../../../payments/services/webhook-handler.service';
 import { canCancel, getUnpaidBalanceForFinish } from '../order-action-policy.util';
+import { RequestContextService } from '@common/context/request-context.service';
 import { OrderFlowService } from '../order-flow.service';
 import { RefundCalculationService } from './refund-calculation.service';
 import { RefundFlowService } from './refund-flow.service';
@@ -486,6 +487,23 @@ function build(sold: Sale = SALE) {
       (cancelling as any).refundFlowService = flow;
       jest.spyOn(cancelling, 'getOrder').mockImplementation(async () => snapshot() as any);
       await cancelling.cancelOrder(ORDER, { reason: 'Ya no lo quiere' } as any);
+    },
+    /** QUI-1440 — cancelar un producto entregado, con la devolución real del sobrante. */
+    cancelDelivered: async (item: number, surplus?: { method: 'cash' | 'store_credit'; amount: number }) => {
+      const stock = { getDefaultLocationForProduct: async () => 1, updateStock: jest.fn(async () => ({})) };
+      const cancelling = new OrderFlowService(
+        prisma, { ...emitter, emitAsync: jest.fn(async () => []) }, {} as any, {} as any, {} as any, stock as any,
+        {} as any, {} as any, { logCustom: jest.fn() } as any, {} as any, undefined,
+        { get: (token: any) => (token?.name === 'ReturnedMoneyService' ? service : null) } as any,
+        undefined, undefined, undefined, history as any,
+      );
+      jest.spyOn(cancelling, 'getOrder').mockImplementation(async () => snapshot() as any);
+      const view: any = await RequestContextService.runIsolated(
+        { user_id: USER.id, store_id: STORE, is_super_admin: false, is_owner: true },
+        () => cancelling.cancelDeliveredOrderItem(ORDER, item, 'No le gustó', 'restock', { surplus }),
+      );
+      await settled();
+      return view;
     },
     refund: async (amount: number, order_effect: Effect | undefined, extra: Row = {}) => {
       const result = await service.refund(
@@ -1754,5 +1772,141 @@ describe('QUI-1397 — devolver dinero sin que vuelva el producto', () => {
       tax_breakdown: [{ tax_type: 'iva', tax_amount: 3193.28 }], total: 20000,
     } as any);
     expect(h.balance()).toEqual(books);
+  });
+});
+
+/**
+ * QUI-1440 — como encargado, quiero cancelar un producto entregado y decidir qué pasa con
+ * lo que el cliente pagó de más, también con la mesa abierta, sin que la plata salga dos veces.
+ */
+describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
+  const ITEM = 12;
+  /** Consumo de 80.000: se cancela el producto de 20.000. */
+  const account = async (state: string, ...paid: number[]) => {
+    const s = build({
+      state,
+      items: [
+        { base: 60000, tax: 0, type: 'iva', rate: 0, untaxed: true },
+        { base: 20000, tax: 0, type: 'iva', rate: 0, untaxed: true },
+      ],
+    });
+    for (const row of s.rows('order_items')) {
+      Object.assign(row, {
+        delivered_at: new Date(), kitchen_ticket_items: [], order_item_options: [], inventory_committed: true,
+        stock_units_consumed: null, fulfillment_destination: null, addons_consumed_at: null,
+        products: { product_type: 'physical', is_combo: false },
+      });
+    }
+    for (const amount of paid) await s.pay({ amount });
+    return s;
+  };
+  const line = (s: Awaited<ReturnType<typeof account>>) => s.rows('order_items').find((row) => row.id === ITEM)!;
+  const cash = { method: 'cash' as const, amount: 10000 };
+
+  it.each(['draft', 'processing'])('cuenta en %s: pregunta, devuelve una vez y queda saldada', async (state) => {
+    const s = await account(state, 70000);
+    const asked: any = await s.cancelDelivered(ITEM).catch((error) => error);
+    expect(asked.getResponse().details).toMatchObject({ surplus: 10000, new_total: 60000, paid: 70000 });
+    expect(asked.getResponse().details.methods.length).toBeGreaterThan(0);
+    expect(s.rows('refunds')).toHaveLength(0);
+
+    const view = await s.cancelDelivered(ITEM, cash);
+    expect(view.returned_surplus).toEqual({ amount: 10000, method: 'cash' });
+    expect(s.rows('refunds').map((row) => [row.state, Number(row.amount)])).toEqual([['completed', 10000]]);
+    expect(line(s).cancelled_at).toBeInstanceOf(Date);
+    expect(s.order().state).toBe(state);
+    expect(s.seen()).toMatchObject({ total: 60000, paid: 60000, owed: 0 });
+    expect(Number(s.order().remaining_balance)).toBe(0);
+  });
+
+  it('«Devolver dinero» sigue cerrado para una cuenta en borrador', async () => {
+    const s = await account('draft', 70000);
+    expect((await s.service.getOptions(ORDER)).blocked_reason).toBe('Este pedido ya está cerrado.');
+    await expect(s.refund(10000, 'owed', { refund_method: 'cash' })).rejects.toThrow('Este pedido ya está cerrado.');
+    expect(s.rows('refunds')).toHaveLength(0);
+  });
+
+  it.each(['antes de leer lo pagado', 'antes de reservar el dinero'])(
+    'otra persona devuelve el mismo sobrante %s: no sale dos veces',
+    async (moment) => {
+      const s = await account('processing', 70000);
+      const refund = s.service.refund.bind(s.service);
+      const other = () =>
+        refund(ORDER, { amount: 10000, order_effect: 'owed', refund_method: 'cash', reason: 'Otra persona' } as any, USER);
+      if (moment === 'antes de leer lo pagado') {
+        const options = s.service.getOptions.bind(s.service);
+        jest.spyOn(s.service, 'getOptions').mockImplementationOnce(async (...args) => {
+          await other();
+          return options(...args);
+        });
+      } else {
+        jest.spyOn(s.service, 'refund').mockImplementationOnce(async (...args) => {
+          await other();
+          return refund(...args);
+        });
+      }
+      await expect(s.cancelDelivered(ITEM, cash)).rejects.toMatchObject({
+        errorCode: moment === 'antes de leer lo pagado' ? 'ORD_ITEM_CANCEL_SURPLUS_001' : 'REF_ORDER_EFFECT_CHANGED_001',
+      });
+      expect(s.rows('refunds')).toHaveLength(1);
+      expect(line(s).cancelled_at).toBeNull();
+
+      // Al repetir, ya no sobra nada: se cancela sin mover más dinero.
+      await s.cancelDelivered(ITEM);
+      expect(s.rows('refunds')).toHaveLength(1);
+      expect(s.seen()).toMatchObject({ total: 60000, paid: 60000, owed: 0 });
+    },
+  );
+
+  it('dos abonos y falla el segundo: avisa que ya salió una parte y al repetir pide solo el resto', async () => {
+    const s = await account('processing', 6000, 5000, 64000);
+    // Solo quedan los dos abonos pequeños con dinero en la tienda para el sobrante.
+    const options = s.service.getOptions.bind(s.service);
+    jest.spyOn(s.service, 'getOptions').mockImplementation(async (...args) => {
+      const all = await options(...args);
+      return { ...all, payments: all.payments.filter((payment) => payment.available < 10000) };
+    });
+    const refund = s.service.refund.bind(s.service);
+    let calls = 0;
+    const spy = jest.spyOn(s.service, 'refund').mockImplementation(async (...args) => {
+      if (++calls === 2) throw new Error('caja cerrada');
+      return refund(...args);
+    });
+    const failed: any = await s.cancelDelivered(ITEM, { method: 'cash', amount: 15000 }).catch((error) => error);
+    expect(failed.errorCode).toBe('ORD_ITEM_CANCEL_SURPLUS_001');
+    expect(failed.message).toContain('Una parte del sobrante ya se devolvió');
+    expect(failed.getResponse().details).toEqual({ surplus_returned: true });
+    expect(s.rows('refunds').map((row) => Number(row.amount))).toEqual([6000]);
+    expect(line(s).cancelled_at).toBeNull();
+
+    const again: any = await s.cancelDelivered(ITEM).catch((error) => error);
+    expect(again.getResponse().details).toMatchObject({ surplus: 9000, paid: 69000 });
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('otra persona cambia la línea con el sobrante ya devuelto: la respuesta lo dice', async () => {
+    const s = await account('processing', 70000);
+    const refund = s.service.refund.bind(s.service);
+    jest.spyOn(s.service, 'refund').mockImplementationOnce(async (...args) => {
+      const done = await refund(...args);
+      line(s).cancelled_at = new Date();
+      return done;
+    });
+    const view = await s.cancelDelivered(ITEM, cash);
+    expect(view.returned_surplus).toEqual({ amount: 10000, method: 'cash' });
+    expect(s.rows('refunds')).toHaveLength(1);
+  });
+
+  it('un abono que entra mientras se cancela cuenta en el saldo y en el contra entrega', async () => {
+    const s = await account('processing');
+    await s.pay({ amount: 80000, method: 'cash_on_delivery', state: 'pending' });
+    const work = s.prisma.$transaction.getMockImplementation()!;
+    s.prisma.$transaction.mockImplementationOnce(async (run: any) => {
+      await s.pay({ amount: 50000 });
+      return work(run);
+    });
+    await s.cancelDelivered(ITEM);
+    expect(s.order()).toMatchObject({ total_paid: 50000, remaining_balance: 10000 });
+    expect(Number(s.rows('payments').find((row) => row.state === 'pending')!.amount)).toBe(10000);
   });
 });
