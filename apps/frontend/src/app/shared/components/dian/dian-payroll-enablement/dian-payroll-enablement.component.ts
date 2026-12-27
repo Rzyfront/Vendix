@@ -40,6 +40,7 @@ import {
 } from '../../steps-line/steps-line.component';
 import { ToastService } from '../../toast/toast.service';
 import { DianCertificatePanelComponent } from '../dian-certificate-panel/dian-certificate-panel.component';
+import { DianEnablementInheritancePanelComponent } from '../dian-enablement-inheritance-panel/dian-enablement-inheritance-panel.component';
 import type { DianCertificateState } from '../fiscal-readiness.interface';
 
 /** Cada cuánto se relee el avance mientras Vendix envía o consulta. */
@@ -106,6 +107,7 @@ function quantity(min: number, max: number) {
     CardComponent,
     ConfirmationModalComponent,
     DianCertificatePanelComponent,
+    DianEnablementInheritancePanelComponent,
     IconComponent,
     InputComponent,
     StepsLineComponent,
@@ -206,8 +208,15 @@ function quantity(min: number, max: number) {
             [certificate]="row"
             [configId]="row.id"
             [expectedNit]="row.nit ?? null"
-            (uploaded)="onCertificateUploaded()"
+            (uploaded)="onConfigChanged()"
           />
+          <!-- Sólo aparece si otro software del mismo NIT ya está habilitado. -->
+          @if (!passed()) {
+            <app-dian-enablement-inheritance-panel
+              [configId]="row.id"
+              (inherited)="onConfigChanged()"
+            />
+          }
         }
 
         <!-- 2 · Set de pruebas -->
@@ -670,7 +679,7 @@ export class DianPayrollEnablementComponent implements OnInit {
     });
   }
 
-  protected onCertificateUploaded(): void {
+  protected onConfigChanged(): void {
     this.changed.emit();
     this.load();
   }

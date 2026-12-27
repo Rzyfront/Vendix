@@ -5,8 +5,10 @@ import {
   ALL_DIAN_CAPABILITIES,
   DIAN_API_CONTEXT,
   DianConfigApiService,
+  type DianEnablementInheritance,
   type PayrollTestSetView,
 } from '../../../services/dian';
+import { CurrencyFormatService } from '../../../pipes/currency/currency.pipe';
 import { ToastService } from '../../toast/toast.service';
 import { DianPayrollEnablementComponent } from './dian-payroll-enablement.component';
 
@@ -81,6 +83,7 @@ describe('DianPayrollEnablementComponent', () => {
         'sendPayrollTestSet',
         'createPayrollDianConfig',
         'capabilities',
+        'getEnablementInheritance',
       ],
       { issuerManaged: false },
     );
@@ -88,6 +91,9 @@ describe('DianPayrollEnablementComponent', () => {
     api.getDianConfigs.and.returnValue(of({ data: configs }));
     api.getPayrollTestSet.and.returnValue(of({ success: true, data }));
     api.sendPayrollTestSet.and.returnValue(of({ success: true, data }));
+    api.getEnablementInheritance.and.returnValue(
+      of({ success: true, data: { available: false } as DianEnablementInheritance }),
+    );
     api.createPayrollDianConfig.and.returnValue(of({}));
     TestBed.configureTestingModule({
       imports: [DianPayrollEnablementComponent],
@@ -96,6 +102,16 @@ describe('DianPayrollEnablementComponent', () => {
         {
           provide: ToastService,
           useValue: jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']),
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: () => '$',
+            currencyFormatStyle: () => 'comma_dot',
+            currencyDecimals: () => 0,
+            loadCurrency: () => undefined,
+            format: (value: number) => String(value),
+          },
         },
         {
           provide: DIAN_API_CONTEXT,
