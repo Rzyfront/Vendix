@@ -329,7 +329,9 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
 
     expect((await see(a, run)).stock_entry).toEqual({
       ...before.stock_entry,
+      // Only said before loading.
       initial_lines: undefined,
+      location: undefined,
       created: 3,
       in_process: 0,
       missing: 0,
