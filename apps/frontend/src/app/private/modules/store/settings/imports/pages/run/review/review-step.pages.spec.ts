@@ -1,0 +1,1099 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, type TestRequest, provideHttpClientTesting } from '@angular/common/http/testing';
+import { type WritableSignal, signal } from '@angular/core';
+import { type ComponentFixture, TestBed } from '@angular/core/testing';
+import { Router, provideRouter } from '@angular/router';
+import { NEVER, of } from 'rxjs';
+
+import { environment } from '../../../../../../../../../environments/environment';
+import { SubscriptionAccessService } from '../../../../../../../../core/services/subscription-access.service';
+import { ICON_REGISTRY } from '../../../../../../../../shared/components/icon/icons.registry';
+import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
+import { IMPORT_ENABLED_SCOPE } from '../../../../../../../../shared/constants/import-decisions';
+import { IMPORT_DEFERRED_KINDS, type ImportDecisionView, type ImportSplitView } from '../../../../../../../../shared/constants/imports-contract';
+import { ChartAccountLookupService } from '../../../../../../../../shared/services/chart-account-lookup.service';
+import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN } from '../../../components/import-table-editor/table-editor-model';
+import { ImportProgressSse } from '../../../services/import-progress.sse';
+import type { ImportReviewColumns, ImportReviewRow, ImportReviewTable, ImportReviewView } from '../../../services/review.api';
+import { ImportRunStore } from '../../../state/import-run.store';
+import { importConsentFixture, importSourceFixture, openImportAiScope, pagesTo } from '../../../state/import-run.testing';
+import { ReviewStepComponent } from './review-step.component';
+import {
+  importColumnsFixture,
+  importCountsFixture,
+  importDecisionFixture,
+  importReviewFixture,
+  importReviewProviders,
+  importRowFixture,
+  importRowsFixture,
+  importTableFixture,
+} from './review.testing';
+
+const RUN = `${environment.apiUrl}/store/imports/imp_test_1`;
+const PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const ok = <T>(data: T) => ({ success: true, data });
+const settle = async (rounds = 6): Promise<void> => {
+  for (let i = 0; i < rounds; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+};
+
+const photo = importSourceFixture({ file_name: 'lista.jpg', format: 'image', pages_total: 1, pages_unread: [1] });
+const invoicePdf = importSourceFixture({ file_name: 'factura.pdf', format: 'pdf', pages_total: 2, pages_done: 2 });
+const split = (patch: Partial<ImportSplitView> = {}): ImportSplitView => ({
+  group_id: 'g',
+  part: 2,
+  total: 2,
+  requested: true,
+  siblings: [{ public_id: 'imp_parte_1', number: 122, part: 1, status: 'ready' }],
+  ...patch,
+});
+
+/**
+ * Como dueño de una tienda, en Revisar, quiero resolver lo que falta —
+ * decisiones, páginas, fotos y documentos — y cargar sin sorpresas.
+ */
+describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', () => {
+  let fixture: ComponentFixture<ReviewStepComponent>;
+  let http: HttpTestingController;
+  let store: ImportRunStore;
+  let toast: jasmine.SpyObj<ToastService>;
+  let wide: WritableSignal<boolean>;
+  let panel: WritableSignal<boolean>;
+  let closeScope: (() => void) | null;
+  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns>; counts: Record<string, number> };
+  let queries: string[];
+
+  beforeEach(() => {
+    wide = signal(true);
+    panel = signal(true);
+    closeScope = null;
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['error', 'info', 'success', 'warning']);
+    TestBed.configureTestingModule({
+      imports: [ReviewStepComponent],
+      providers: [
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        ImportRunStore,
+        { provide: ImportProgressSse, useValue: { watch: () => NEVER } },
+        { provide: ToastService, useValue: toast },
+        { provide: IMPORT_WIDE_SCREEN, useFactory: () => wide },
+        { provide: IMPORT_PANEL_SCREEN, useFactory: () => panel },
+        { provide: SubscriptionAccessService, useValue: { getAiUsageReport: () => Promise.resolve({ periodStart: null, consumption: null }) } },
+        ...importReviewProviders(),
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+    store = TestBed.inject(ImportRunStore);
+    server = { view: importReviewFixture(), rows: {}, columns: {}, counts: {} };
+    queries = [];
+  });
+  afterEach(() => {
+    closeScope?.();
+    http.verify({ ignoreCancelled: true });
+  });
+
+  const el = (): HTMLElement => fixture.nativeElement;
+  const flat = (node: Element | null | undefined): string => node?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const text = (selector: string): string => flat(el().querySelector(selector));
+  const strip = (key: string): HTMLElement | null => el().querySelector(`[data-pending="${key}"]`);
+  const buttons = (scope: ParentNode = el()): HTMLButtonElement[] => Array.from(scope.querySelectorAll('button'));
+  const byText = (label: string, scope: ParentNode = el()): HTMLButtonElement | undefined =>
+    buttons(scope).find((button) => flat(button).includes(label));
+  const primary = (): HTMLButtonElement => el().querySelector('[data-testid="primary"] button')!;
+  const dialog = (selector: string): HTMLElement => el().querySelector(`${selector} [role="dialog"]`)!;
+
+  /** Responde las lecturas con el estado de `server`; las ediciones quedan para el caso. */
+  const answerReads = async (): Promise<void> => {
+    for (let i = 0; i < 7; i++) {
+      await settle(2);
+      fixture.detectChanges();
+      for (const request of http.match((req) => req.method === 'GET')) {
+        if (request.cancelled) continue;
+        const { url, params } = request.request;
+        const table = /tables\/(\w+)\//.exec(url)?.[1] ?? '';
+        if (url === RUN) request.flush(ok(server.view));
+        else if (/\/pages\/\d+$/.test(url)) request.flush(ok({ image_url: PIXEL }));
+        else if (!url.startsWith(RUN)) request.flush(ok([]));
+        else if (url.endsWith('/columns')) request.flush(ok(server.columns[table] ?? importColumnsFixture({ table_id: table })));
+        else {
+          queries.push(params.toString());
+          let rows = server.rows[table] ?? [importRowFixture(2), importRowFixture(3)];
+          if (params.get('action') === 'error') rows = rows.filter((row) => row.action === 'error');
+          if (params.get('doubtful') === 'true') rows = rows.filter((row) => row.cells.some((cell) => cell.doubt));
+          const message = params.get('error_message');
+          if (message) rows = rows.filter((row) => row.issues.some((issue) => issue.message === message));
+          const total = params.has('error_code') ? server.counts[params.get('error_field') ?? ''] : server.counts['*'];
+          const size = Number(params.get('page_size'));
+          const page = Number(params.get('page') ?? 1);
+          request.flush(
+            ok(
+              importRowsFixture(size === 1 ? rows.slice(page - 1, page) : rows, {
+                table_id: table,
+                revision: server.view.revision,
+                page,
+                page_size: size,
+                total: total ?? rows.length,
+              }),
+            ),
+          );
+        }
+      }
+    }
+    await settle();
+    fixture.detectChanges();
+  };
+  const open = async (patch: Partial<ImportReviewView> = {}): Promise<void> => {
+    server.view = importReviewFixture(patch);
+    const loading = store.load(server.view.public_id);
+    http.expectOne(RUN).flush(ok(server.view));
+    await loading;
+    fixture = TestBed.createComponent(ReviewStepComponent);
+    document.body.appendChild(fixture.nativeElement);
+    fixture.detectChanges();
+    await answerReads();
+  };
+  const accept = async (method: string, path: string, next: Partial<ImportReviewView> = {}, answer: object = {}): Promise<TestRequest> => {
+    await settle();
+    const request = http.expectOne((req) => req.method === method && req.url === `${RUN}${path}`);
+    server.view = { ...server.view, ...next, revision: server.view.revision + 1 };
+    request.flush(ok({ revision: server.view.revision, updated: 1, ...answer }));
+    await answerReads();
+    return request;
+  };
+  const press = async (button: HTMLButtonElement | undefined): Promise<void> => {
+    button!.click();
+    await settle();
+    fixture.detectChanges();
+  };
+  const choose = (scope: ParentNode, index: number, label: string): void => {
+    const select = scope.querySelectorAll('select')[index];
+    select.selectedIndex = Array.from(select.options).findIndex((option) => option.text.trim() === label);
+    expect(select.selectedIndex).withContext(label).toBeGreaterThanOrEqual(0);
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+  };
+  const solids = (): string[] =>
+    Array.from(el().querySelectorAll<HTMLButtonElement>('app-button button, app-empty-state button'))
+      .filter((button) => !button.closest('[role="dialog"]'))
+      .filter((button) => /vx-btn--solid|vx-ai-button/.test(button.className))
+      .map(flat);
+
+  it('caso mínimo: solo título, archivos plegado, barra de la tabla y filas', async () => {
+    await open();
+    expect(text('h1')).toBe('Revisa lo que encontramos');
+    expect(el().querySelector('app-import-files-panel [data-source]')).toBeNull();
+    expect(el().querySelector('table[role="grid"]')).not.toBeNull();
+    for (const absent of [
+      '[data-pending]', 'app-import-decision-card', 'app-scrollable-tabs', 'app-import-document-header', '[data-node]',
+      'app-import-filter-pills button', 'app-import-ai-usage-chip', 'app-import-page-viewer aside',
+    ]) {
+      expect(el().querySelector(absent)).withContext(absent).toBeNull();
+    }
+    expect(solids().length).toBeLessThanOrEqual(1);
+    expect(primary().disabled).toBeFalse();
+    expect(byText('Ver documento')).toBeUndefined();
+  });
+
+  describe('decisiones', () => {
+    const resolved = (patch: Partial<ImportDecisionView> = {}): ImportDecisionView =>
+      importDecisionFixture({ status: 'resolved', chosen: 'keep_last', chosen_by: 'suggested', suggested: 'keep_last', ...patch });
+
+    it('duplicados con sugerencia no cuentan; «Cambiar» y flechas no guardan, elegir guarda, pliega y deja el foco en «Cambiar»', async () => {
+      await open({ decisions: [resolved()] });
+      expect(el().querySelector('#import-decisions-title')).toBeNull();
+      expect(text('[data-testid="counters"]')).toContain('0 decisiones');
+      await press(byText('1 decisión tomada por Vendix'));
+      await press(byText('Cambiar'));
+      await settle();
+      const card = el().querySelector<HTMLElement>('app-import-decision-card')!;
+      expect(document.activeElement).toBe(card.querySelector('h3'));
+      const first = byText('Quedarme con la primera', card)!;
+      first.focus();
+      for (const key of ['ArrowRight', 'ArrowDown', 'Tab']) first.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+      await settle();
+      http.expectNone((req) => req.method === 'PATCH');
+
+      first.click();
+      const saved = await accept('PATCH', '/decisions/90', { decisions: [resolved({ chosen: 'keep_first', chosen_by: 'user' })] });
+      expect(saved.request.body).toEqual({ revision: 5, value: 'keep_first' });
+      expect(el().querySelector('app-import-decision-card')).toBeNull();
+      expect(text('[data-testid="saved"]')).toBe('Guardado: Duplicados: Quedarme con la primera');
+      expect((document.activeElement as HTMLElement).getAttribute('aria-label')).toBe('Cambiar Duplicados');
+    });
+
+    it('con otra tarjeta abierta, el foco pasa a ella', async () => {
+      const other = importDecisionFixture({ id: '91', kind: 'segment', options: [{ value: '7', label: 'Frecuentes' }, { value: '8', label: 'Mayoristas' }] });
+      await open({ status: 'needs_input', can_confirm: false, decisions: [importDecisionFixture(), other] });
+      byText('Quedarme con la última')!.click();
+      await accept('PATCH', '/decisions/90', { decisions: [resolved({ chosen_by: 'user' }), other] });
+      expect(document.activeElement).toBe(strip('decision:91')!.querySelector('h3'));
+      byText('Mayoristas')!.click();
+      expect((await accept('PATCH', '/decisions/91', { decisions: [] })).request.body).toEqual({ revision: 6, value: '8' });
+    });
+
+    it('una hoja sin reconocer cuenta como decisión, y «Clientes» crea su pestaña', async () => {
+      const unknown = importTableFixture({ table_id: '11', locator: 'Hoja2', target: null });
+      await open({
+        status: 'needs_input',
+        can_confirm: false,
+        tables: [importTableFixture(), unknown],
+        decisions: [
+          importDecisionFixture({
+            kind: 'target',
+            table_id: '11',
+            options: [{ value: 'customers', label: 'Clientes' }, { value: 'none', label: 'No importar esta hoja' }],
+          }),
+        ],
+      });
+      expect(text('#import-decisions-title')).toBe('Necesitamos 1 decisión');
+      expect(flat(el().querySelector('app-import-decision-card'))).toContain('¿Qué datos tiene «Hoja2»?');
+      byText('Clientes', el().querySelector('app-import-decision-card')!)!.click();
+      await accept('PATCH', '/decisions/90', { decisions: [], tables: [importTableFixture(), { ...unknown, target: 'customers' }] });
+      expect(flat(el().querySelector('app-scrollable-tabs'))).toContain('Clientes');
+    });
+
+    it('un formato sugerido se ve en «Columnas» y entre las decisiones tomadas, sin contar', async () => {
+      const format = resolved({
+        kind: 'format', column: '0', chosen: 'dmy', suggested: 'dmy',
+        options: [{ value: 'dmy', label: 'Día/mes/año' }, { value: 'mdy', label: 'Mes/día/año' }],
+      });
+      await open({ decisions: [format] });
+      expect(text('[data-testid="counters"]')).toContain('0 decisiones');
+      await press(byText('1 decisión tomada por Vendix'));
+      expect(byText('Cambiar')).toBeDefined();
+      await press(byText('Columnas'));
+      await answerReads();
+      expect(dialog('app-import-column-mapper').textContent).toContain('Día/mes/año');
+    });
+
+    it('en Stock, «Qué hacer» y la tarjeta son la misma decisión: nada elegido hasta responder, y al responder cambia', async () => {
+      // «Conteo» se enciende con la fase que cambia lo que ya existe (D21).
+      const scope = IMPORT_ENABLED_SCOPE as { existing_choices: readonly string[] };
+      const before = scope.existing_choices;
+      scope.existing_choices = ['keep', 'update'];
+      closeScope = () => (scope.existing_choices = before);
+      const movement = importDecisionFixture({
+        kind: 'movement', impact: 'high', status: 'open',
+        options: [{ value: 'initial_stock', label: 'initial_stock' }, { value: 'stock_count', label: 'stock_count' }],
+      });
+      const stock = importTableFixture({ target: 'inventory_adjustments', movement: 'initial_stock' });
+      const whatToDo = (): HTMLSelectElement =>
+        Array.from(el().querySelectorAll('app-selector')).find((node) => flat(node).includes('Qué hacer'))!.querySelector('select')!;
+      await open({ status: 'needs_input', can_confirm: false, tables: [stock], decisions: [movement] });
+      expect(whatToDo().selectedOptions[0]?.text.trim() ?? '').not.toContain('Stock inicial');
+
+      el().querySelector<HTMLInputElement>('app-import-decision-card input[value="stock_count"]')!.click();
+      fixture.detectChanges();
+      await press(byText('Guardar decisión'));
+      const saved = await accept('PATCH', '/decisions/90', {
+        status: 'ready', can_confirm: true,
+        tables: [{ ...stock, movement: 'stock_count' }],
+        decisions: [{ ...movement, status: 'resolved', chosen: 'stock_count', chosen_by: 'user' }],
+      });
+      expect(saved.request.body).toEqual({ revision: 5, value: 'stock_count' });
+      expect(whatToDo().selectedOptions[0].text).toContain('Conteo');
+    });
+
+    it('PUC y desactivados llegan abiertas y sin marcar', async () => {
+      const options = [{ value: 'seed', label: 'Sembrar' }, { value: 'exclude', label: 'exclude' }];
+      await open({
+        status: 'needs_input',
+        can_confirm: false,
+        decisions: [
+          importDecisionFixture({ kind: 'puc_seed', impact: 'high', options }),
+          importDecisionFixture({ id: '91', kind: 'reactivate_inactive', impact: 'high', options: [{ value: 'reactivate', label: 'Reactivarlos' }, { value: 'keep', label: 'Dejarlos' }] }),
+        ],
+      });
+      expect(el().querySelectorAll('app-import-decision-card').length).toBe(2);
+      expect(el().querySelectorAll('app-import-decision-card input:checked').length).toBe(0);
+      expect(primary().disabled).toBeFalse();
+    });
+
+    it('contabilidad sin configurar: dice qué falta y lleva a Contabilidad', async () => {
+      await open({
+        status: 'needs_input',
+        can_confirm: false,
+        decisions: [importDecisionFixture({ kind: 'fiscal_not_ready', table_id: null, options: [], details: { missing: ['Periodo abierto'] } })],
+      });
+      const card = strip('decision:90')!;
+      expect(flat(card)).toContain('Periodo abierto');
+      expect(card.querySelector('a')!.getAttribute('href')).toBe('/admin/accounting');
+      await press(primary());
+      expect(document.activeElement).toBe(card);
+    });
+
+    it('muchas importaciones abiertas: se descarta otra desde la tarjeta, con confirmación', async () => {
+      await open({
+        status: 'needs_input',
+        can_confirm: false,
+        decisions: [
+          importDecisionFixture({
+            kind: 'staging_capacity',
+            table_id: null,
+            options: [],
+            details: { live_rows: 90_000, runs: [{ public_id: 'imp_9', number: 9, rows: 80_000 }] },
+          }),
+        ],
+      });
+      const card = strip('decision:90')!;
+      expect(flat(card)).toContain('Tienes 90.000 filas en importaciones abiertas');
+      expect(flat(card.querySelector('a'))).toBe('Abrir la importación #9 · 80.000 filas');
+      await press(card.querySelector<HTMLButtonElement>('button[aria-label="Descartar la importación #9"]')!);
+      http.expectNone((req) => req.method === 'POST');
+      await press(byText('Descartar', dialog('app-confirmation-modal')));
+      http.expectOne(`${environment.apiUrl}/store/imports/imp_9/cancel`).flush(ok({}));
+      await answerReads();
+      expect(toast.info).toHaveBeenCalledOnceWith('Descartaste la importación #9');
+      await press(byText('Reintentar análisis'));
+      http.expectOne(`${RUN}/analyze`).flush(ok({ status: 'analyzing', revision: 6 }));
+      server.view = { ...server.view, status: 'analyzing', revision: 6 };
+      await answerReads();
+    });
+  });
+
+  describe('partes de una importación dividida', () => {
+    const limited = importSourceFixture({
+      status: 'pending_analysis',
+      row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: null, reason: 'Tu archivo tiene 73.412 filas' },
+    });
+
+    it('«Dividir en 2 importaciones» desde Archivos: divide, y ya no se ofrece', async () => {
+      await open({ status: 'needs_input', can_confirm: false, tables: [], sources: [limited] });
+      byText('Dividir en 2 importaciones')!.click();
+      await settle();
+      const request = http.expectOne(`${RUN}/split`);
+      server.view = { ...server.view, status: 'analyzing', revision: 6, split: split({ part: 1 }) };
+      request.flush(ok({ public_id: 'imp_test_1' }));
+      await answerReads();
+      expect(byText('Dividir en 2 importaciones')).toBeUndefined();
+      expect(el().querySelector('[data-pending^="row_limit"]')).toBeNull();
+    });
+
+    it('parte 2 con la 1 sin cargar: lo dice, enlaza la 1 y no deja cargar', async () => {
+      await open({ can_confirm: false, split: split({ blocked_by_part: 1 }) });
+      expect(text('[data-testid="part"]')).toBe('· Parte 2 de 2');
+      expect(flat(strip('split'))).toContain('Carga primero la parte 1: esta parte usa registros que se crean allí');
+      expect(strip('split')!.querySelector('a')!.getAttribute('href')).toBe('/admin/settings/imports/imp_parte_1');
+      const asked = jasmine.createSpy('confirmRequested');
+      fixture.componentInstance.confirmRequested.subscribe(asked);
+      expect(primary().disabled).toBeFalse();
+      await press(primary());
+      expect(asked).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(strip('split'));
+    });
+
+    it('la parte 1 enlaza a su hermana', async () => {
+      await open({ split: split({ part: 1, siblings: [{ public_id: 'imp_parte_2', number: 124, part: 2, status: 'ready' }] }) });
+      expect(text('[data-testid="sibling"]')).toBe('Ir a la parte 2 (importación #124)');
+      expect(strip('split')).toBeNull();
+    });
+
+    it('un archivo que no se pudo dividir: el motivo, «Subir versión reducida» y «Descartar importación»', async () => {
+      const source = { ...limited, row_limit: { ...limited.row_limit!, can_split: false } };
+      await open({
+        status: 'needs_input',
+        can_confirm: false,
+        tables: [],
+        sources: [source],
+        decisions: [importDecisionFixture({ kind: 'row_limit', table_id: null, options: [], details: { reason: 'un documento queda partido' } })],
+      });
+      const card = strip('decision:90')!;
+      expect(flat(card)).toContain('No pudimos dividir tu archivo: un documento queda partido');
+      const picker = el().querySelector<HTMLInputElement>('input[data-corrected]')!;
+      spyOn(picker, 'click');
+      await press(byText('Subir versión reducida', card));
+      expect(picker.click).toHaveBeenCalledTimes(1);
+      await press(byText('Descartar importación', card));
+      expect(store.discardOpen()).toBeTrue();
+      store.discardOpen.set(false);
+    });
+  });
+
+  describe('errores agrupados', () => {
+    const wrong = (n: number): ImportReviewRow =>
+      importRowFixture(n, {
+        action: 'error',
+        status: 'error',
+        cells: [
+          { column: '0', value: `Producto ${n}` },
+          { column: '1', value: `SKU-${n}` },
+          { column: '2', value: '', error: { code: 'required', message: 'precio vacío' } },
+        ],
+        issues: [{ field: 'base_price', code: 'required', message: 'precio vacío', severity: 'error' }],
+      });
+    const openErrors = async (): Promise<void> => {
+      server.rows['10'] = Array.from({ length: 50 }, (_, index) => wrong(index + 2));
+      server.counts = { '*': 212, base_price: 212 };
+      await open({ tables: [importTableFixture({ counts: importCountsFixture({ total: 300, create: 88, error: 212 }) })] });
+      await press(el().querySelector<HTMLButtonElement>('[data-filter="error"]')!);
+      await answerReads();
+    };
+    const fixed = { tables: [importTableFixture({ counts: importCountsFixture({ total: 300, create: 300 }) })] };
+
+    it('«Poner el mismo valor a las 212» cuenta todas las páginas y deja 0 errores con un solo envío', async () => {
+      await openErrors();
+      expect(queries.some((query) => query.includes('error_code=required') && query.includes('error_field=base_price'))).toBeTrue();
+      expect(el().textContent).toContain('212 filas: precio vacío');
+      await press(byText('Poner el mismo valor a las 212'));
+      const modal = dialog('app-import-bulk-value-modal');
+      expect(flat(modal)).toContain('Precio para 212 filas');
+      const input = modal.querySelector('input')!;
+      input.value = '15000';
+      input.dispatchEvent(new Event('input'));
+      await press(byText('Aplicar a 212 filas', modal));
+      server.rows = {};
+      server.counts = {};
+      const bulk = await accept('PATCH', '/tables/10/rows/bulk', fixed, { updated: 212 });
+      expect(bulk.request.body).toEqual({
+        revision: 5,
+        filter: { error_code: 'required', column: '2' },
+        set: { column: '2', value: '15000' },
+      });
+      expect(text('[data-testid="counters"]')).toContain('0 errores');
+    });
+
+    it('«Excluir estas 212 filas» también es un solo envío', async () => {
+      await openErrors();
+      byText('Excluir estas 212 filas')!.click();
+      server.rows = {};
+      server.counts = {};
+      const bulk = await accept('PATCH', '/tables/10/rows/bulk', fixed);
+      expect(bulk.request.body).toEqual({ revision: 5, filter: { error_code: 'required', column: '2' }, exclude: true });
+    });
+  });
+
+  describe('documentos', () => {
+    const invoice = (patch: Partial<ImportReviewTable> = {}): ImportReviewTable =>
+      importTableFixture({
+        extracted_by: 'pdf_text',
+        layout: 'raw',
+        document_header: {
+          fields: [
+            { key: 'nit', label: 'NIT', value: '900123456', extracted_by: 'pdf_text', required: true },
+            { key: 'invoice_number', label: 'Número de factura', value: 'FV-1', extracted_by: 'pdf_text', required: false },
+            { key: 'total', label: 'Total', value: '90000', extracted_by: 'pdf_text', required: false },
+          ],
+        },
+        document_check: { doubtful_rows: 1, empty_columns: [], header_doubts: [] },
+        counts: importCountsFixture({ total: 2, create: 2 }),
+        ...patch,
+      });
+
+    it('«Con dudas» trae la fila con su motivo, y el total sin comparar se avisa en los datos del documento', async () => {
+      server.rows['10'] = [
+        importRowFixture(2),
+        importRowFixture(3, {
+          cells: [{ column: '0', value: 'Gorra' }, { column: '1', value: 'G-1' }, { column: '2', value: '20000', confidence: 'low', doubt: { code: 'low_confidence', message: 'La cifra se ve borrosa' } }],
+        }),
+      ];
+      await open({ sources: [invoicePdf], tables: [invoice()] });
+      expect(text('app-import-document-header')).toContain('Datos de la factura');
+      expect(text('[data-testid="header-warning"]')).toContain('No pudimos comparar el total impreso');
+      const pill = el().querySelector<HTMLButtonElement>('[data-filter="warning"]')!;
+      expect(flat(pill)).toContain('Con dudas');
+      await press(pill);
+      await answerReads();
+      expect(queries.at(-1)).toContain('doubtful=true');
+      expect(pill.getAttribute('aria-pressed')).toBe('true');
+      expect(el().querySelectorAll('tr[data-row]').length).toBe(1);
+      expect(text('tr[data-row]')).toContain('La cifra se ve borrosa');
+    });
+
+    it('sin IA: se corrige el NIT, se une una columna y se llega a «Cargar»', async () => {
+      server.columns['10'] = importColumnsFixture({ structural: true, layout_ops: [] });
+      const missing = invoice();
+      missing.document_header!.fields[0] = { ...missing.document_header!.fields[0], value: '' };
+      await open({ ai_plan_enabled: false, can_confirm: false, sources: [invoicePdf], tables: [missing] });
+      await press(primary());
+      const nit = el().querySelector<HTMLInputElement>('[data-header="nit"] input')!;
+      expect(document.activeElement).toBe(nit);
+      nit.value = '900123456';
+      nit.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      await press(byText('Guardar datos'));
+      const header = await accept('PATCH', '/tables/10/header', { tables: [invoice()], can_confirm: true });
+      expect(header.request.body).toEqual({ revision: 5, fields: { nit: { value: '900123456' } } });
+
+      await press(byText('Columnas'));
+      await press(el().querySelector<HTMLButtonElement>('button[aria-label="Unir «Código» con la siguiente"]')!);
+      const layout = await accept('PATCH', '/tables/10/layout', {}, { edits_lost: 2 });
+      expect(layout.request.body).toEqual({ revision: 6, ops: [{ op: 'merge', cols: [1, 2] }] });
+      expect(toast.info).toHaveBeenCalledOnceWith('Cambiaste la forma de la tabla: se perdieron 2 ediciones');
+      expect(primary().textContent).toContain('Cargar 2 registros');
+      const asked = jasmine.createSpy('confirmRequested');
+      fixture.componentInstance.confirmRequested.subscribe(asked);
+      await press(primary());
+      expect(asked).toHaveBeenCalledOnceWith('load');
+    });
+
+    it('«Ver documento» abre la página junto a las filas y «Excluir página» quita sus filas', async () => {
+      await open({ sources: [invoicePdf], tables: [invoice()] });
+      await press(byText('Ver documento'));
+      await answerReads();
+      const aside = el().querySelector<HTMLElement>('app-import-page-viewer aside')!;
+      expect(document.activeElement).toBe(aside.querySelector('h2'));
+      expect(aside.querySelector('img')!.alt).toBe('Página 1 de factura.pdf');
+      byText('Excluir página', aside)!.click();
+      const out = await accept('POST', '/sources/1/pages/exclude', {}, { rows_removed: 4 });
+      expect(out.request.body).toEqual({ revision: 5, pages: [1] });
+      expect(toast.info).toHaveBeenCalledOnceWith('Página excluida: 4 filas quitadas');
+      await press(el().querySelector<HTMLButtonElement>('button[aria-label="Ocultar documento"]')!);
+      await settle();
+      expect(flat(document.activeElement)).toBe('Ver documento');
+    });
+
+    it('solo líneas para un asistente: «Llevar a la orden de compra» navega sin confirmar ni escribir', async () => {
+      const url = '/admin/orders/purchase-orders/new?import=imp_test_1';
+      await open({
+        can_confirm: false,
+        tables: [invoice({ target: 'purchase_orders', movement: 'document_lines', delivery: 'assistant', handoff_url: url, document_header: undefined })],
+        sources: [invoicePdf],
+      });
+      expect(flat(primary())).toBe('Llevar a la orden de compra');
+      const go = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+      const asked = jasmine.createSpy('confirmRequested');
+      fixture.componentInstance.confirmRequested.subscribe(asked);
+      await press(primary());
+      expect(go).toHaveBeenCalledOnceWith(url);
+      expect(asked).not.toHaveBeenCalled();
+      http.expectNone((req) => req.method !== 'GET');
+    });
+
+    describe('líneas para un asistente con algo pendiente', () => {
+      const url = '/admin/inventory/pop?import_run=imp_test_1&table=10';
+      // Como las manda el servidor: ninguna fila se carga aquí, así que solo se guardaría el archivo.
+      const lines = (patch: Partial<ImportReviewTable> = {}): ImportReviewTable =>
+        invoice({
+          target: 'document_lines',
+          movement: 'document_lines',
+          delivery: 'assistant',
+          handoff_url: url,
+          document_header: undefined,
+          counts: importCountsFixture({ total: 2, skip: 2 }),
+          ...patch,
+        });
+      const openLines = async (patch: Partial<ImportReviewView> = {}): Promise<jasmine.Spy> => {
+        await open({ can_confirm: false, confirm_mode: 'save_only', tables: [lines()], sources: [invoicePdf], ...patch });
+        return spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+      };
+      const unreadPage = importSourceFixture({ ...invoicePdf, pages_total: 3, pages_failed_ai: [{ page: 2, code: 'provider_error' }] });
+
+      it('una página que la IA no pudo leer: no navega y el foco va a su franja; excluida, sí navega', async () => {
+        const go = await openLines({ sources: [unreadPage], available_actions: ['exclude_pages', 'manual_entry'] });
+        expect(flat(primary())).toBe('Llevar a la orden de compra');
+        await press(primary());
+        expect(go).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(strip('failed_ai'));
+        byText('Excluir estas páginas', strip('failed_ai')!)!.click();
+        await accept('POST', '/sources/1/pages/exclude', { sources: [invoicePdf] }, { rows_removed: 0 });
+        await press(primary());
+        expect(go).toHaveBeenCalledOnceWith(url);
+      });
+
+      it('una decisión sin responder: no navega y el foco va a su tarjeta', async () => {
+        const go = await openLines({ status: 'needs_input', confirm_mode: 'load', decisions: [importDecisionFixture()] });
+        await press(primary());
+        expect(go).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(strip('decision:90')!.querySelector('h3'));
+      });
+
+      it('sin la columna de la cantidad: no navega y el foco va a «Falta…», aunque no haya nada que cargar', async () => {
+        server.columns['10'] = importColumnsFixture({
+          fields: [{ key: 'quantity', label: 'Cantidad', required: true }],
+          required_missing: ['quantity'],
+        });
+        const go = await openLines();
+        await press(primary());
+        expect(go).not.toHaveBeenCalled();
+        expect(strip('required:10')).not.toBeNull();
+        expect(document.activeElement).toBe(strip('required:10'));
+      });
+
+      it('el botón de la barra de la tabla sigue el mismo camino', async () => {
+        const go = await openLines({ confirm_mode: 'load', tables: [lines(), importTableFixture({ table_id: '11' })], sources: [unreadPage] });
+        expect(flat(primary())).toContain('Cargar');
+        await press(byText('Llevar a la orden de compra'));
+        expect(go).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(strip('failed_ai'));
+      });
+
+      it('una tabla a mano vacía avisa una vez y no encierra a la persona', async () => {
+        const empty = lines({ table_id: '12', extracted_by: 'manual', locator: 'pág. 2', counts: importCountsFixture({}) });
+        const go = await openLines({ tables: [lines(), empty] });
+        await press(primary());
+        expect(go).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(strip('manual:12'));
+        await press(primary());
+        expect(go).toHaveBeenCalledOnceWith(url);
+      });
+    });
+
+    it('compra y remisión para sus asistentes: la barra lleva al documento abierto', async () => {
+      const lines = (table_id: string, handoff_url: string): ImportReviewTable =>
+        invoice({ table_id, handoff_url, target: 'purchase_orders', movement: 'document_lines', delivery: 'assistant', document_header: undefined });
+      await open({
+        can_confirm: false,
+        tables: [lines('10', '/admin/compra'), lines('11', '/admin/remision')],
+        sources: [invoicePdf],
+      });
+      const go = spyOn(TestBed.inject(Router), 'navigateByUrl').and.resolveTo(true);
+      await press(primary());
+      expect(go.calls.mostRecent().args[0]).toBe('/admin/compra');
+      fixture.componentInstance.showTable('11');
+      await answerReads();
+      await press(primary());
+      expect(go.calls.mostRecent().args[0]).toBe('/admin/remision');
+    });
+
+    it('con productos además de las líneas, las líneas no se suman a «Cargar»', async () => {
+      await open({
+        tables: [
+          importTableFixture(),
+          invoice({ table_id: '11', target: 'dispatch_notes' as ImportReviewTable['target'], delivery: 'assistant', handoff_url: '/admin/dispatch-notes/new', document_header: undefined, counts: importCountsFixture({ total: 9, create: 9 }) }),
+        ],
+        sources: [invoicePdf],
+      });
+      expect(primary().textContent).toContain('Cargar 3 registros');
+    });
+
+    it('factura electrónica: se registra desde Archivos y no tiene pestaña', async () => {
+      const xml = importTableFixture({ table_id: '12', locator: 'fv.xml', target: null, received_document: { status: 'pending', action: 'register' } });
+      await open({ tables: [importTableFixture(), xml] });
+      expect(el().querySelector('app-scrollable-tabs')).toBeNull();
+      byText('Registrar en Documentos recibidos')!.click();
+      await settle();
+      const sent = http.expectOne(`${RUN}/tables/12/received-document`);
+      server.view = { ...server.view, revision: 6, tables: [importTableFixture(), { ...xml, received_document: { status: 'registered', action: null, document_id: 3 } }] };
+      sent.flush(ok(server.view));
+      await answerReads();
+      expect(text('[data-testid="received"]')).toContain('Registrada en Documentos recibidos');
+      expect(el().querySelector('[data-testid="received"] button')).toBeNull();
+    });
+  });
+
+  describe('relaciones', () => {
+    const orders = importTableFixture({ table_id: '11', target: 'purchase_orders', locator: 'Compras' });
+    const relation = { from_table_id: '11', to_target: 'products' as const, from_column: '1', to_field: 'sku', new_count: 6, matched_count: 18, derived_preview: [] };
+    const openRelated = async (): Promise<void> => {
+      server.columns['11'] = importColumnsFixture({
+        table_id: '11',
+        columns: [{ column: '1', header: 'Ref', samples: ['CA-1'], field: 'sku', decided_by: 'rule', relation: { to_target: 'products', to_field: 'sku' } }],
+      });
+      await open({ tables: [importTableFixture(), orders], relations: [relation] });
+    };
+
+    it('desde «Relacionar con…», desde «Relaciones» y en el teléfono: «18 coinciden · 6 nuevas» y se guarda', async () => {
+      for (const from of ['Relacionar con…', 'Relaciones', 'teléfono']) {
+        wide.set(from !== 'teléfono');
+        panel.set(from !== 'teléfono');
+        await openRelated();
+        fixture.componentInstance.showTable('11');
+        await answerReads();
+        await press(byText(from === 'teléfono' ? 'Relaciones' : from));
+        const modal = dialog('app-import-relation-modal');
+        expect(modal.querySelector('[data-testid="relation-counts"]')!.textContent).toBe('18 coinciden · 6 nuevas');
+        await press(byText('Cambiar', modal));
+        byText('Guardar relación', modal)!.click();
+        const saved = await accept('PATCH', '/tables/11/relation');
+        expect(saved.request.body).toEqual({ revision: 5, column: '1', to_target: 'products', to_field: 'sku' });
+        expect(text('[data-testid="saved"]')).toBe('Relación guardada');
+        fixture.destroy();
+        store.reset();
+      }
+    });
+  });
+
+  describe('páginas e IA', () => {
+    const NOTE = 'Las páginas viajan al proveedor de IA y no se usan para entrenar.';
+    const preview = (pages: number, patch: object = {}) => ({
+      pages: pagesTo(pages).map((n) => ({ source_id: 1, n, mode: 'image' })),
+      estimate: { tokens: pages * 1_000, tokens_with_margin: pages * 1_200, plan_month_percent: 1, by_source: [] },
+      rows_replaced: 12,
+      pages_left: 0,
+      edits_lost: 2,
+      provider_note: NOTE,
+      ...patch,
+    });
+    beforeEach(() => (closeScope = openImportAiScope()));
+
+    it('36 páginas sin leer por una falla: «Volver a intentar» abre un solo modal y solo confirma con su botón', async () => {
+      const failed = pagesTo(36).map((page) => ({ page, code: 'provider_error' as const }));
+      await open({
+        status: 'needs_input',
+        can_confirm: false,
+        ai_consent: importConsentFixture({ 1: pagesTo(36) }),
+        available_actions: ['retry_pages', 'exclude_pages', 'manual_entry'],
+        sources: [importSourceFixture({ file_name: 'escaneo.pdf', format: 'pdf', pages_total: 40, pages_done: 4, pages_failed_ai: failed })],
+      });
+      const zone = strip('failed_ai')!;
+      expect(flat(zone)).toContain('No pudimos leer las págs. 1–36 de escaneo.pdf. La IA no respondió a tiempo');
+      expect(buttons(zone).map(flat)).toEqual(['Volver a intentar', 'Excluir estas páginas', 'Escribir a mano']);
+      await press(byText('Volver a intentar', zone));
+      const dry = http.expectOne(`${RUN}/pages/reread`);
+      expect(dry.request.body).toEqual({ revision: 5, selector: 'failed_ai' });
+      dry.flush(ok(preview(36)));
+      await answerReads();
+      expect(el().querySelectorAll('app-confirmation-modal [role="dialog"]').length).toBe(1);
+      const modal = dialog('app-import-reread-confirm');
+      expect(flat(modal)).toContain('Volver a leer 36 páginas usa ≈ 11 % de tu saldo de IA');
+      expect(flat(modal)).toContain(NOTE);
+      http.expectNone(`${RUN}/pages/reread`);
+      await press(byText('Leer con IA', modal));
+      const sent = await accept('POST', '/pages/reread', { status: 'analyzing' });
+      expect(sent.request.body).toEqual({ revision: 5, selector: 'failed_ai', confirm_replace: true });
+    });
+
+    it('«Mejorar con IA» en una tabla de 2 páginas: una llamada sin gastar, una confirmación y una que confirma', async () => {
+      server.rows['10'] = [importRowFixture(1, { row_ref: '1:p1:f1' }), importRowFixture(2, { row_ref: '1:p2:f1' })];
+      await open({
+        ai_consent: null,
+        sources: [invoicePdf],
+        tables: [importTableFixture({ extracted_by: 'pdf_text', layout: 'raw' })],
+      });
+      await press(byText('Columnas'));
+      await press(byText('Mejorar con IA', dialog('app-import-column-mapper')));
+      await answerReads();
+      const dry = http.expectOne(`${RUN}/pages/reread`);
+      const pages = [{ source_id: 1, n: 1 }, { source_id: 1, n: 2 }];
+      expect(dry.request.body).toEqual({ revision: 5, pages });
+      dry.flush(ok(preview(2)));
+      await answerReads();
+      // Sin permiso de IA dado no se sabe el saldo: el costo se dice sobre lo que trae el plan.
+      expect(flat(dialog('app-import-reread-confirm'))).toContain('≈ 1 % del saldo de IA que tu plan trae en un mes');
+      await press(byText('Leer con IA', dialog('app-import-reread-confirm')));
+      const sent = await accept('POST', '/pages/reread', { status: 'analyzing' });
+      expect(sent.request.body).toEqual({ revision: 5, pages, confirm_replace: true });
+    });
+
+    for (const [pages, asked] of [[[2], [1, 3]], [[1, 2, 3], []]] as [number[], number[]][]) {
+      it(`«Mejorar con IA» deja quietas las páginas excluidas o escritas a mano (${pages.join(', ')} de 3)`, async () => {
+        server.rows['10'] = [importRowFixture(1, { row_ref: '1:p1:f1' }), importRowFixture(2, { row_ref: '1:p3:f1' })];
+        await open({
+          ai_consent: null,
+          sources: [importSourceFixture({ ...invoicePdf, pages_total: 3, pages_done: 3, pages_not_rereadable: pages })],
+          tables: [importTableFixture({ extracted_by: 'pdf_text', layout: 'raw' })],
+        });
+        await press(byText('Columnas'));
+        await press(byText('Mejorar con IA', dialog('app-import-column-mapper')));
+        await answerReads();
+        if (asked.length > 0) {
+          const dry = http.expectOne(`${RUN}/pages/reread`);
+          expect(dry.request.body).toEqual({ revision: 5, pages: asked.map((n) => ({ source_id: 1, n })) });
+          dry.flush(ok(preview(asked.length)));
+          await answerReads();
+          return;
+        }
+        http.expectNone(`${RUN}/pages/reread`);
+        expect(toast.info).toHaveBeenCalledOnceWith('No hay páginas que se puedan leer otra vez');
+      });
+    }
+
+    it('«Mejorar con IA» con filas agregadas a mano al final: llega hasta la última página leída', async () => {
+      server.rows['10'] = [
+        importRowFixture(1, { row_ref: '1:p1:f1' }),
+        importRowFixture(2, { row_ref: '1:p3:f1' }),
+        importRowFixture(3, { row_ref: '1:p1:3' }),
+        importRowFixture(4, { row_ref: '1:p1:4' }),
+      ];
+      await open({
+        ai_consent: null,
+        sources: [importSourceFixture({ ...invoicePdf, pages_total: 3, pages_done: 3 })],
+        tables: [importTableFixture({ extracted_by: 'pdf_text', layout: 'raw' })],
+      });
+      await press(byText('Columnas'));
+      await press(byText('Mejorar con IA', dialog('app-import-column-mapper')));
+      await answerReads();
+      const dry = http.expectOne(`${RUN}/pages/reread`);
+      expect(dry.request.body).toEqual({ revision: 5, pages: [1, 2, 3].map((n) => ({ source_id: 1, n })) });
+      dry.flush(ok(preview(3)));
+      await answerReads();
+    });
+
+    it('sin saldo todavía: lo dice y no abre el modal', async () => {
+      await open({
+        can_confirm: false,
+        available_actions: ['retry_pages'],
+        sources: [importSourceFixture({ format: 'pdf', pages_total: 2, pages_failed_ai: [{ page: 2, code: 'rate_limited' }] })],
+      });
+      await press(byText('Volver a intentar'));
+      http.expectOne(`${RUN}/pages/reread`).flush({ error_code: 'IMPORT_AI_QUOTA_STILL_PAUSED', message: 'x' }, { status: 409, statusText: 'Conflict' });
+      await answerReads();
+      expect(toast.info).toHaveBeenCalledOnceWith('Tu saldo de IA todavía no alcanza para leer estas páginas');
+      expect(el().querySelector('app-import-reread-confirm')).toBeNull();
+    });
+
+    it('respuesta cortada: texto propio, sin culpar al archivo, y con salidas', async () => {
+      await open({
+        can_confirm: false,
+        available_actions: ['retry_pages', 'exclude_pages', 'manual_entry'],
+        sources: [importSourceFixture({ file_name: 'f.pdf', format: 'pdf', pages_total: 3, pages_failed_ai: [{ page: 3, code: 'truncated' }] })],
+      });
+      const zone = strip('failed_ai')!;
+      expect(flat(zone)).toContain('La página tiene demasiados datos para leerla de una sola vez. Tu archivo está bien');
+      byText('Excluir estas páginas', zone)!.click();
+      const out = await accept('POST', '/sources/1/pages/exclude', { sources: [invoicePdf], can_confirm: true }, { rows_removed: 0 });
+      expect(out.request.body).toEqual({ revision: 5, pages: [3] });
+      expect(strip('failed_ai')).toBeNull();
+    });
+
+    it('sin saldo de IA en el plan: franja sin recarga y «Seguir sin IA» salta la lectura', async () => {
+      await open({
+        status: 'needs_input',
+        needs_input_reason: 'ai_unavailable',
+        ai_plan_enabled: false,
+        can_confirm: false,
+        tables: [],
+        sources: [photo],
+        available_actions: ['manual_entry', 'skip_ai'],
+      });
+      const zone = strip('ai_unavailable')!;
+      expect(flat(zone)).toContain('Tu plan no incluye saldo de IA');
+      expect(flat(zone).toLowerCase()).not.toContain('recarga');
+      await press(byText('Seguir sin IA', zone));
+      const skip = http.expectOne(`${RUN}/ai-read`);
+      expect(skip.request.body).toEqual({ mode: 'skip', revision: 5 });
+      server.view = { ...server.view, status: 'ready', needs_input_reason: null, revision: 6, available_actions: [], sources: [{ ...photo, pages_unread: [] }] };
+      skip.flush(ok({ revision: 6, status: 'ready', needs_input_reason: null }));
+      await answerReads();
+      expect(strip('ai_unavailable')).toBeNull();
+      expect(text('[data-testid="without-ai"]')).toContain('Sin IA: las páginas sin leer se pueden escribir a mano');
+    });
+
+    it('una foto sin IA, en el teléfono: Escribir a mano → Productos → 2 filas con la foto arriba → «Cargar 2 registros»', async () => {
+      wide.set(false);
+      panel.set(false);
+      await open({
+        status: 'needs_input',
+        needs_input_reason: 'ai_unavailable',
+        ai_plan_enabled: false,
+        can_confirm: false,
+        tables: [],
+        sources: [photo],
+        available_actions: ['manual_entry', 'skip_ai'],
+      });
+      await press(byText('Escribir a mano', strip('ai_unavailable')!));
+      await answerReads();
+      const start = dialog('app-import-manual-entry');
+      expect(flat(start)).toContain('¿Qué datos hay en esta imagen?');
+      choose(start, 0, 'Productos');
+      await press(byText('Empezar a escribir', start));
+      const manual = importTableFixture({ table_id: '20', extracted_by: 'manual', locator: 'pág. 1', counts: importCountsFixture({}) });
+      server.rows['20'] = [];
+      const created = await accept(
+        'POST',
+        '/tables',
+        { status: 'ready', needs_input_reason: null, tables: [manual], sources: [{ ...photo, pages_unread: [] }], available_actions: [] },
+        { table_id: '20' },
+      );
+      expect(created.request.body).toEqual({ revision: 5, target_key: 'products', source_id: 1, page: 1 });
+
+      const row = (n: number): ImportReviewRow => importRowFixture(n, { row_ref: `m:${n}`, cells: [] });
+      for (const n of [1, 2]) {
+        if (n === 2) await press(el().querySelector<HTMLButtonElement>('[data-add-row] button')!);
+        server.rows['20'] = pagesTo(n).map(row);
+        await accept(
+          'POST',
+          '/tables/20/rows',
+          { can_confirm: true, tables: [{ ...manual, counts: importCountsFixture({ total: n, create: n }) }] },
+          { row_refs: [`m:${n}`] },
+        );
+        const form = dialog('app-import-row-form');
+        expect(form.querySelector('app-import-page-photo img')).withContext(`fila ${n}`).not.toBeNull();
+        const name = form.querySelector<HTMLInputElement>('app-import-field-input input')!;
+        name.value = `Camisa ${n}`;
+        name.dispatchEvent(new Event('input'));
+        await press(byText('Guardar cambios', form));
+        const written = await accept('PATCH', `/tables/20/rows/m%3A${n}`);
+        expect((written.request.body as { cells: object }).cells).toEqual({ '0': `Camisa ${n}` });
+      }
+      expect(primary().textContent).toContain('Cargar 2 registros');
+    });
+
+    it('una página escrita a mano y sin filas no desaparece en silencio: avisa antes de cargar', async () => {
+      const manual = importTableFixture({ table_id: '20', extracted_by: 'manual', locator: 'pág. 2', counts: importCountsFixture({}) });
+      server.rows['20'] = [];
+      await open({ sources: [invoicePdf], tables: [importTableFixture(), manual] });
+      const zone = strip('manual:20')!;
+      expect(flat(zone)).toContain('Todavía no escribiste nada de la pág. 2 de factura.pdf: sus datos no se cargarán');
+      const asked = jasmine.createSpy('confirmRequested');
+      fixture.componentInstance.confirmRequested.subscribe(asked);
+      await press(primary());
+      expect(asked).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(zone);
+      byText('Excluir esta página', zone)!.click();
+      const out = await accept('POST', '/sources/1/pages/exclude', { tables: [importTableFixture(), { ...manual, left_out: true }] }, { rows_removed: 0 });
+      expect(out.request.body).toEqual({ revision: 5, pages: [2] });
+      await press(primary());
+      expect(asked).toHaveBeenCalledOnceWith('load');
+    });
+
+    it('una fila en blanco no es algo escrito: avisa, y «Escribirla» usa esa fila en vez de agregar otra', async () => {
+      const manual = importTableFixture({
+        table_id: '20', extracted_by: 'manual', locator: 'pág. 2', unwritten: true, counts: importCountsFixture({ total: 1, error: 1 }),
+      });
+      server.rows['20'] = [importRowFixture(1, { row_ref: 'm:1', cells: [] })];
+      await open({ sources: [invoicePdf], tables: [importTableFixture(), manual] });
+      const zone = strip('manual:20')!;
+      expect(flat(zone)).toContain('Todavía no escribiste nada de la pág. 2');
+      await press(byText('Escribirla', zone));
+      await answerReads();
+      http.expectNone((req) => req.method !== 'GET');
+      expect(fixture.componentInstance.review.table()?.table_id).toBe('20');
+      expect(el().querySelector('app-import-table-editor')!.contains(document.activeElement)).toBeTrue();
+    });
+
+    for (const extracted_by of ['pdf_text', 'ai'] as const) {
+      it(`«Escribir a mano» sobre una página ya leída (${extracted_by}) agrega la fila en su tabla, sin preguntar qué es`, async () => {
+        await open({
+          sources: [invoicePdf],
+          tables: [importTableFixture({ table_id: '9' }), importTableFixture({ extracted_by, layout: 'raw', locator: 'págs. 1–2' })],
+        });
+        fixture.componentInstance.writeByHand([{ source: invoicePdf, page: 2 }]);
+        const added = await accept('POST', '/tables/10/rows', {}, { row_refs: ['1:p2:m1'] });
+        expect((added.request.body as { revision: number }).revision).toBe(5);
+        expect(fixture.componentInstance.review.table()?.table_id).toBe('10');
+        expect(fixture.componentInstance.manualOpen()).toBeFalse();
+      });
+    }
+
+    it('«Escribir a mano» sobre una tabla que nadie dijo qué es lleva a esa pregunta', async () => {
+      const target = importDecisionFixture({ kind: 'target', options: [{ value: 'products', label: 'Productos' }] });
+      await open({
+        can_confirm: false,
+        sources: [invoicePdf],
+        tables: [importTableFixture({ target: null, extracted_by: 'pdf_text', locator: 'pág. 1' })],
+        decisions: [target],
+      });
+      fixture.componentInstance.writeByHand([{ source: invoicePdf, page: 1 }]);
+      await settle();
+      expect(fixture.componentInstance.manualOpen()).toBeFalse();
+      expect(strip('decision:90')!.contains(document.activeElement)).toBeTrue();
+      http.expectNone((req) => req.method !== 'GET');
+    });
+
+    it('el consumo de IA está en la barra fija', async () => {
+      await open({ ai_consent: importConsentFixture({ 1: [1] }), counters: { ...importReviewFixture().counters, ai_tokens: 9_000 } });
+      expect(el().querySelector('.sticky app-import-ai-usage-chip')).not.toBeNull();
+      expect(solids().length).toBeLessThanOrEqual(1);
+    });
+  });
+
+  /** Saldos con dos cuentas que no están en el PUC, ya en «Con errores». */
+  const openMissingAccounts = async (): Promise<void> => {
+    server.columns['10'] = importColumnsFixture({
+      columns: [
+        { column: '0', header: 'Cuenta', samples: ['X-1'], field: 'account_code', decided_by: 'rule' },
+        { column: '1', header: 'Nombre', samples: ['Caja sur'], field: 'account_name', decided_by: 'rule' },
+      ],
+      fields: [{ key: 'account_code', label: 'Cuenta', required: true }, { key: 'account_name', label: 'Nombre', required: false }],
+    });
+    server.rows['10'] = [2, 3].map((n) =>
+      importRowFixture(n, {
+        action: 'error',
+        status: 'error',
+        cells: [{ column: '0', value: `X-${n}` }, { column: '1', value: `Caja ${n}` }],
+        issues: [{ field: 'account_code', code: 'account_missing', message: `La cuenta X-${n} no existe`, severity: 'error' }],
+      }),
+    );
+    server.counts = { '*': 60, account_code: 40 };
+    await open({ tables: [importTableFixture({ target: 'opening_balances', movement: 'opening_balance', counts: importCountsFixture({ total: 61, create: 1, error: 60 }) })] });
+    await press(el().querySelector<HTMLButtonElement>('[data-filter="error"]')!);
+    await answerReads();
+  };
+
+  it('cuenta que no existe: «Elegir cuenta» y «Crear en el PUC» y «Excluir» solo las de esa cuenta', async () => {
+    await openMissingAccounts();
+    const groups = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li')).map(flat);
+    expect(groups.length).toBe(2);
+    expect(groups[0]).toContain('La cuenta X-2 no existe');
+    expect(groups[0]).toContain('Elegir cuenta');
+    expect(groups[0]).toContain('Crear en el PUC');
+    const [first] = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li'));
+    // Cuenta las de esa cuenta en todas las páginas, no solo las que se ven.
+    byText('Excluir estas 40 filas', first)!.click();
+    const out = await accept('PATCH', '/tables/10/rows/bulk');
+    expect(out.request.body).toEqual({
+      revision: 5,
+      filter: { error_code: 'account_missing', column: '0', message: 'La cuenta X-2 no existe' },
+      exclude: true,
+    });
+    expect(queries.some((query) => query.includes('error_message='))).toBeTrue();
+  });
+
+  it('«Elegir cuenta»: se busca en el PUC y va su código, no su número, a todas las filas de esa cuenta', async () => {
+    const found = { id: 77, code: 'E-7', name: 'Caja general', account_type: 'asset', accepts_entries: true };
+    const lookup = TestBed.inject(ChartAccountLookupService);
+    spyOn(lookup, 'firstPage').and.returnValue(of({ items: [found], total: 1, hasMore: false }));
+    await openMissingAccounts();
+    const first = el().querySelector('ul[aria-label="Motivos de los errores"] li')!;
+    await press(byText('Elegir cuenta', first));
+    const modal = dialog('app-import-bulk-value-modal');
+    modal.querySelector<HTMLElement>('app-account-select [role="button"]')!.click();
+    await settle();
+    fixture.detectChanges();
+    byText('Caja general', modal)!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    fixture.detectChanges();
+    await press(byText('Aplicar a 40 filas', modal));
+    const sent = await accept('PATCH', '/tables/10/rows/bulk');
+    expect(sent.request.body).toEqual({
+      revision: 5,
+      filter: { error_code: 'account_missing', column: '0', message: 'La cuenta X-2 no existe' },
+      set: { column: '0', value: 'E-7' },
+    });
+  });
+
+  it('«Crear en el PUC»: la fila se abre con el código puesto, y salir sin escribir no lo borra', async () => {
+    // El plan de cuentas se enciende con su fase (D21).
+    const deferred = IMPORT_DEFERRED_KINDS as Record<string, unknown>;
+    const before = deferred['chart_of_accounts'];
+    delete deferred['chart_of_accounts'];
+    closeScope = () => {
+      if (before !== undefined) deferred['chart_of_accounts'] = before;
+    };
+    await openMissingAccounts();
+    server.columns['20'] = importColumnsFixture({
+      table_id: '20',
+      columns: [
+        { column: '0', header: 'Código', samples: [], field: 'code', decided_by: 'user' },
+        { column: '1', header: 'Nombre', samples: [], field: 'name', decided_by: 'user' },
+      ],
+      fields: [{ key: 'code', label: 'Código', required: true }, { key: 'name', label: 'Nombre', required: true }],
+    });
+    server.rows['20'] = [];
+    const chart = importTableFixture({
+      table_id: '20', target: 'chart_of_accounts', movement: 'chart_upsert', extracted_by: 'manual', locator: 'PUC', counts: importCountsFixture({}),
+    });
+    await press(byText('Crear en el PUC', el().querySelector('ul[aria-label="Motivos de los errores"] li')!));
+    server.counts = {};
+    const created = await accept('POST', '/tables', { tables: [...server.view.tables, chart] }, { table_id: '20' });
+    expect(created.request.body).toEqual({ revision: 5, target_key: 'chart_of_accounts', movement: 'chart_upsert', source_id: 1 });
+    const blank = importRowFixture(1, { row_ref: 'm:1', cells: [] });
+    server.rows['20'] = [blank];
+    await accept('POST', '/tables/20/rows', { tables: [server.view.tables[0], { ...chart, counts: importCountsFixture({ total: 1, create: 1 }) }] }, { row_refs: ['m:1'] });
+
+    const editor = (): HTMLInputElement | null => el().querySelector('[data-editor]');
+    expect(editor()).withContext('mientras se guarda').toBeNull();
+    const row = { ...blank, row_version: 2, cells: [{ column: '0', value: 'X-2' }, { column: '1', value: 'Caja 2' }] };
+    server.rows['20'] = [row];
+    const filled = await accept('PATCH', '/tables/20/rows/m%3A1', {}, { row });
+    expect((filled.request.body as { cells: object }).cells).toEqual({ '0': 'X-2', '1': 'Caja 2' });
+    expect(editor()!.value).toBe('X-2');
+    expect(document.activeElement).toBe(editor());
+
+    editor()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await answerReads();
+    http.expectNone((req) => req.method !== 'GET');
+    expect(editor()).toBeNull();
+    expect(flat(el().querySelector('app-import-table-editor tbody tr'))).toContain('X-2');
+  });
+
+  it('todos los iconos existen en el registro', () => {
+    for (const name of [
+      'scissors', 'git-merge', 'columns-2', 'link', 'layers', 'inbox', 'panel-right-close', 'maximize', 'chevron-left', 'chevron-right',
+      'chevron-up', 'chevron-down', 'folder-open', 'image', 'file-spreadsheet', 'refresh-cw', 'save', 'upload', 'arrow-right', 'eye',
+      'eye-off', 'pencil', 'plus', 'sparkles', 'ban', 'trash-2', 'external-link', 'history', 'lock',
+    ]) {
+      expect(Object.keys(ICON_REGISTRY)).withContext(name).toContain(name);
+    }
+  });
+});

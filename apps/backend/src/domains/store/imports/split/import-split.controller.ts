@@ -5,6 +5,7 @@ import { PermissionsGuard } from '../../../auth/guards/permissions.guard';
 import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { IMPORT_PERMISSIONS } from '../contracts/imports-contract';
 import { ImportSplitService } from './import-split.service';
+import { AgentImportGuard } from '../vex/agent-import.guard';
 
 /**
  * «Dividir en 2 importaciones» (odd/tasks/importador-universal.md §12.1).
@@ -22,6 +23,7 @@ export class ImportSplitController {
 
   @ApiOperation({ summary: 'Dividir en 2 importaciones (arranca el análisis una sola vez)' })
   @Post(':public_id/split')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.ACCEPTED)
   @Permissions(IMPORT_PERMISSIONS.use)
   async split(@Param('public_id') publicId: string) {

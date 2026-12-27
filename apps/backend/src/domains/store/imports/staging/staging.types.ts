@@ -277,6 +277,8 @@ export interface StagingRunRecord {
   /** Count per table and total, written when the load ends (§18.1, u6-21). */
   tally?: unknown;
   stage_progress: unknown;
+  /** Rows an assistant set aside when it confirmed (`ImportVexRowReservation`, u5-12a). */
+  vex_row_reservation?: unknown;
   /** `{ sources: [{ source_id, code, message }] }` from the AI reader (u4-02). */
   error_detail?: unknown;
   created_at: Date;

@@ -38,6 +38,7 @@ import {
   type ImportRevertRetry,
   type ImportRevertScopeKind,
 } from './import-revert.service';
+import { AgentImportGuard } from '../vex/agent-import.guard';
 
 const SCOPES: readonly ImportRevertScopeKind[] = ['all', 'modules', 'items'];
 const NODES = Object.keys(IMPORT_REVERT_DEPENDENCIES) as ImportRevertNode[];
@@ -99,6 +100,7 @@ export class ImportRevertsController {
 
   @ApiOperation({ summary: 'Vista previa del deshacer: qué se deshará, qué queda bloqueado y por qué (§9.5)' })
   @Post(':public_id/revert/preview')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.revert)
   async preview(@Param('public_id') publicId: string, @Body() dto: ImportRevertRequestDto) {
@@ -108,6 +110,7 @@ export class ImportRevertsController {
 
   @ApiOperation({ summary: 'Descargar todos los bloqueados de lo elegido, con su motivo (XLSX, solo lectura)' })
   @Post(':public_id/revert/blocked')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.revert)
   async blocked(@Param('public_id') publicId: string, @Body() dto: ImportRevertRequestDto, @Res() res: Response): Promise<void> {
@@ -116,6 +119,7 @@ export class ImportRevertsController {
 
   @ApiOperation({ summary: 'Deshacer una importación (en segundo plano, dentro de la ventana de 7 días)' })
   @Post(':public_id/revert')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.ACCEPTED)
   @Permissions(IMPORT_PERMISSIONS.revert)
   async start(@Param('public_id') publicId: string, @Body() dto: ImportRevertRequestDto) {
@@ -124,6 +128,7 @@ export class ImportRevertsController {
 
   @ApiOperation({ summary: 'Solicitar aprobación de la reversión de ajustes de inventario (SP21)' })
   @Post(':public_id/revert/approval')
+  @AgentImportGuard('importer_only')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.revert)
   async requestApproval(@Param('public_id') publicId: string, @Body() dto?: ImportRevertApprovalRequestDto) {

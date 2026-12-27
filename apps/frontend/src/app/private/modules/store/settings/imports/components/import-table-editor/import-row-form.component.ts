@@ -1,17 +1,29 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, model, output, signal, untracked } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { NgTemplateOutlet } from '@angular/common';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  type TemplateRef,
+  computed,
+  effect,
+  input,
+  model,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
-import { InputComponent } from '../../../../../../../shared/components/input/input.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
 import { IMPORT_REVIEW_COPY } from '../../constants/copy/review';
+import type { ImportReviewField } from '../../services/review.api';
+import { ImportFieldInputComponent } from './import-field-input.component';
 import type { ImportCellsEdit, ImportEditorRow } from './table-editor-model';
 
 /** «Corregir» on a phone: the whole row as a form (ODD §14.4 «Tabla»). */
 @Component({
   selector: 'app-import-row-form',
   standalone: true,
-  imports: [ButtonComponent, FormsModule, InputComponent, ModalComponent],
+  imports: [ButtonComponent, ImportFieldInputComponent, ModalComponent, NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <app-modal
@@ -21,16 +33,18 @@ import type { ImportCellsEdit, ImportEditorRow } from './table-editor-model';
       [title]="copy.fixRow(row()?.name ?? '')"
     >
       <form class="flex flex-col gap-3" (submit)="save($event)">
-        @for (cell of row()?.cells ?? []; track cell.column.ref) {
-          <app-input
+        @if (isOpen()) {
+          <ng-container [ngTemplateOutlet]="photo()" />
+        }
+        @for (cell of row()?.cells ?? []; track row()?.row?.row_ref + cell.column.ref) {
+          <app-import-field-input
+            [field]="fieldOf(cell.column.field)"
             [label]="cell.column.label"
-            [name]="cell.column.ref"
-            [helperText]="cell.note ?? ''"
-            [error]="cell.error ?? undefined"
-            [readonly]="readOnly()"
-            [ngModel]="values()[cell.column.ref] ?? cell.value"
-            [ngModelOptions]="{ standalone: true }"
-            (ngModelChange)="set(cell.column.ref, $event)"
+            [helper]="cell.doubt ?? cell.note ?? ''"
+            [error]="cell.error ?? ''"
+            [readOnly]="readOnly()"
+            [value]="values()[cell.column.ref] ?? cell.value"
+            (valueChange)="set(cell.column.ref, $event)"
           />
         }
         <button type="submit" class="hidden" tabindex="-1" aria-hidden="true"></button>
@@ -48,6 +62,9 @@ export class ImportRowFormComponent {
   readonly isOpen = model(false);
   readonly row = input.required<ImportEditorRow | null>();
   readonly readOnly = input(false);
+  /** Data of the module: each one brings its control. */
+  readonly fields = input<readonly ImportReviewField[]>([]);
+  readonly photo = input<TemplateRef<unknown> | null>(null);
   readonly edited = output<ImportCellsEdit>();
 
   readonly copy = IMPORT_REVIEW_COPY;
@@ -61,8 +78,12 @@ export class ImportRowFormComponent {
     });
   }
 
-  set(column: string, value: string | number | null): void {
-    this.values.update((values) => ({ ...values, [column]: String(value ?? '') }));
+  fieldOf(key: string | null): ImportReviewField | null {
+    return this.fields().find((field) => field.key === key) ?? null;
+  }
+
+  set(column: string, value: string): void {
+    this.values.update((values) => ({ ...values, [column]: value }));
   }
 
   save(event?: Event): void {

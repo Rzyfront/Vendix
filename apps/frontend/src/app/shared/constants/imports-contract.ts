@@ -1658,6 +1658,8 @@ export type ImportAiBatchStatus = (typeof IMPORT_AI_BATCH_STATUSES)[number];
 export const IMPORT_AI_BATCH_REASONS = [
   'provider_error',
   'invalid_output',
+  /** The page did not fit in one answer: it was cut and charged, and nothing of it could be kept. */
+  'truncated',
   'rate_limited',
   'deferred',
   'skipped',
@@ -2142,6 +2144,8 @@ export interface ImportSourceView {
   pages_failed_ai: { page: number; code: ImportAiBatchReason }[];
   /** u4-06 (§7.6): pages whose last reread did not work; they keep the rows they had and do not block. */
   pages_reread_failed?: { page: number; code: ImportAiBatchReason }[];
+  /** Pages left out or written by hand: `POST …/pages/reread` refuses them (§7.6). */
+  pages_not_rereadable?: number[];
   status: string;
   /** The kept original (§18.2). `none`: there is no copy; a file only gets one when the load is confirmed. */
   original?: 'kept' | 'deleted' | 'none';

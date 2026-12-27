@@ -1793,6 +1793,26 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       }
     });
 
+    it('una página que al releerla sale cortada y sin nada que rescatar lo dice con su propio motivo (u5-03)', async () => {
+      const { h, read } = rereading([batch([2])], async () => {
+        throw new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      });
+      await read();
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toEqual([{ page: 2, code: 'truncated' }]);
+    });
+
+    it('«Mejorar con IA» sobre una página con filas y la respuesta cortada en la segunda: conserva las filas y dice que se cortó (u5-03)', async () => {
+      const cut = '{"document_kind":"list","tables":[{"page":2,"headers":["Producto","Precio"],"rows":[["Azúcar","2.000"],["Pan';
+      const { h, table, read } = rereading([batch([2])], async () => {
+        throw new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: cut });
+      });
+      const old = table('p2', 2, [['Arroz', '1.000'], ['Sal', '900']]);
+      await read();
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toEqual([{ page: 2, code: 'truncated' }]);
+      expect(live(h).map((t) => t.id)).toEqual([old.id]);
+      expect(tableRows(h, 'p2').map((r) => r.raw.cells[0])).toEqual(['Arroz', 'Sal']);
+    });
+
     it('dos tablas viejas sin encabezado en la página → no hereda y pregunta a dónde va', async () => {
       const { h, table, read } = rereading([batch([2])], ok());
       for (const key of ['p2t1', 'p2t2']) table(key, 2, [['Arroz', '1.000']], { layout: 'grid', column_map: unnamed('name', null) });
@@ -1826,9 +1846,9 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     });
 
     it.each([
-      ['el proveedor falla', async () => { throw timeout(); }],
-      ['la respuesta viene sin filas', ok(150, () => ({ document_kind: 'list', tables: [] }))],
-    ] as [string, Extract][])('si %s la página conserva sus filas y el run vuelve a revisión', async (_name, script) => {
+      ['el proveedor falla', async () => { throw timeout(); }, 'provider_error'],
+      ['la respuesta viene sin filas', ok(150, () => ({ document_kind: 'list', tables: [] })), 'invalid_output'],
+    ] as [string, Extract, string][])('si %s la página conserva sus filas y el run vuelve a revisión', async (_name, script, reason) => {
       const { h, table, read } = rereading([batch([2])], script);
       const old = table('ai-p2', 2, [['Arroz', '1.000']]);
 
@@ -1837,7 +1857,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(tableRows(h, 'ai-p2')).toHaveLength(1);
       expect(h.source(11).pages_failed_ai).toEqual([]);
       expect(h.batches(11).at(-1)).toMatchObject({ status: 'failed' });
-      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toMatchObject([{ page: 2 }]);
+      expect(rereadFailedPages({ pages_failed_ai: h.source(11).pages_failed_ai, ai_batches: h.source(11).ai_batches })).toEqual([{ page: 2, code: reason }]);
       expect(h.run().error_detail).toBeNull();
     });
 

@@ -1,29 +1,10 @@
-/**
- * Annual legal values used by the final settlement: monthly minimum wage
- * (SMMLV) and transport subsidy. They act as a FLOOR over the configured
- * payroll rules, so a store whose rules were never refreshed for the year does
- * not settle a contract with last year's figures.
- *
- * Only years backed by a published decree belong here.
- */
-export interface SettlementLegalValues {
-  minimum_wage: number;
-  transport_subsidy: number;
-  source: string;
-}
+import { LEGAL_VALUES_BY_YEAR } from '../calculation/payroll-legal-values';
 
-const LEGAL_VALUES_BY_YEAR: Readonly<Record<number, SettlementLegalValues>> = {
-  2025: {
-    minimum_wage: 1_423_500,
-    transport_subsidy: 200_000,
-    source: 'Decretos 1572 y 1573 de 2024',
-  },
-  2026: {
-    minimum_wage: 1_750_905,
-    transport_subsidy: 249_095,
-    source: 'Decretos 1469 y 1470 de 2025',
-  },
-};
+/**
+ * In payroll and in the final settlement the legal figures of the year act as
+ * a FLOOR over the configured payroll rules, so a store whose rules were never
+ * refreshed for the year does not pay with last year's figures.
+ */
 
 /** Figures of the year published by Vendix in `payroll_system_defaults`. */
 export interface PublishedLegalValues {

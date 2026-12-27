@@ -1,9 +1,11 @@
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
-import { Observable, map } from 'rxjs';
+import { Observable, map, of, switchMap } from 'rxjs';
 
 import { environment } from '../../../../../../../environments/environment';
 import type {
+  FieldSpecType,
+  ImportAiEstimate,
   ImportDecisionView,
   ImportExistingMatch,
   ImportRowAction,
@@ -12,6 +14,8 @@ import type {
   ImportRowIssue,
   ImportRowStatus,
   ImportSetExistingChoiceResult,
+  ImportRelationTarget,
+  ImportRunStatus,
   ImportRunView,
   ImportTableView,
   ImportTargetKey,
@@ -42,14 +46,26 @@ export interface ImportReviewTableColumn {
   movement?: MovementKind;
 }
 
+/** An electronic document (XML): it is registered in «Documentos recibidos», not loaded (u3-18). */
+export interface ImportReceivedDocument {
+  status: 'pending' | 'registering' | 'registered' | 'failed';
+  document_id?: number;
+  /** Why it was not registered. */
+  message?: string;
+  action: 'register' | 'retry' | null;
+}
+
 /** A table as `GET store/imports/:public_id` serves it to «Revisar». */
 export interface ImportReviewTable extends ImportTableView {
   columns?: ImportReviewTableColumn[];
   existing?: ImportExistingCounts;
   /** «No importar esta hoja»: the person left it out and it can come back. */
   left_out?: true;
+  /** Opened by hand for a page and still with nothing written in it, blank rows included. */
+  unwritten?: true;
   /** Rows the file brings in a table that is not loaded. */
   received_rows?: number;
+  received_document?: ImportReceivedDocument;
 }
 
 /** A module (or the stock of a column) this person cannot load. */
@@ -75,6 +91,10 @@ export interface ImportReviewCell {
   derived?: true;
   before?: string;
   error?: { code: string; message: string };
+  /** The AI read it with doubt. */
+  confidence?: 'low';
+  /** Why the cell is doubtful. */
+  doubt?: { code: string; message: string };
 }
 
 export type ImportRowChange = ImportExistingFieldChange;
@@ -114,8 +134,14 @@ export interface ImportRowsQuery {
   status?: ImportRowStatus;
   action?: ImportRowAction;
   error_code?: string;
+  /** With `error_code`: only the rows whose reason is about this field. */
+  error_field?: string;
+  /** With `error_code`: only the rows whose reason says exactly this. */
+  error_message?: string;
   /** `none`: the rows that repeat nothing. */
   match?: 'existing' | 'possible' | 'other_store' | 'none';
+  /** Rows with a cell read with doubt from a document. */
+  doubtful?: true;
 }
 
 export interface ImportReviewColumn {
@@ -126,13 +152,30 @@ export interface ImportReviewColumn {
   field: string | null;
   decided_by: string;
   movement?: MovementKind;
+  relation?: { to_target: ImportRelationTarget; to_field: string };
 }
 
 export interface ImportReviewField {
   key: string;
   label: string;
   required: boolean;
+  /** Decides the control of «Poner el mismo valor». */
+  type?: FieldSpecType;
+  enum_values?: string[];
+  description?: string;
 }
+
+/** `;`, `|`, a tab, two or more spaces, or a text («' talla '»). */
+export type ImportLayoutSeparator = ';' | '|' | '\t' | '  ' | { text: string };
+
+/** Adjustments of a table (§7.6). `suggested_by` travels back as it came. */
+export type ImportLayoutOp = (
+  | { op: 'split'; col: number; separator: ImportLayoutSeparator }
+  | { op: 'parse'; col: number; date_order?: string; decimal?: string; unit?: string }
+  | { op: 'header_row'; row_ref: string }
+  | { op: 'merge'; cols: [number, number] }
+  | { op: 'drop_rows'; row_refs: string[] }
+) & { suggested_by?: string };
 
 export interface ImportReviewColumns {
   table_id: string;
@@ -143,13 +186,59 @@ export interface ImportReviewColumns {
   /** Keys of the required fields nobody mapped. */
   required_missing: string[];
   fields: ImportReviewField[];
+  /** Adjustments in force; a change sends the whole list again. */
+  layout_ops?: ImportLayoutOp[];
+  /** Its rows and columns can be rearranged (a PDF without a grid, pasted text). */
+  structural?: boolean;
 }
 
+/** One page of a file, as the viewer shows it. */
+export interface ImportPageContent {
+  /** Signed address, valid for 5 minutes. */
+  image_url?: string;
+  text?: string;
+  text_truncated?: boolean;
+}
+
+export interface ImportRereadPage {
+  source_id: number;
+  n: number;
+}
+
+/** Which pages are read again: these ones, the failed ones or the ones AI has not read. */
+export type ImportRereadScope = { pages: ImportRereadPage[] } | { selector: 'failed_ai' | 'improvable' };
+
+/** What reading again costs and replaces, before doing it. */
+export interface ImportRereadPreview {
+  pages: (ImportRereadPage & { mode: string })[];
+  estimate: ImportAiEstimate;
+  rows_replaced: number;
+  /** Pages that did not fit in this request. */
+  pages_left: number;
+  edits_lost: number;
+  provider_note: string | null;
+}
+
+export type ImportHeaderChange = { value: string } | { header_key: string } | null;
+
 export interface ImportRowsBulkEdit {
-  filter: { error_code: string; column?: string };
+  /** `message`: only the rows with that very reason (one missing account of several). */
+  filter: { error_code: string; column?: string; message?: string };
   set?: { column: string; value: string };
   exclude?: true;
 }
+
+/** Lists of the store a value is chosen from. */
+export type ImportListKind = 'categories' | 'taxes' | 'locations';
+
+const LIST_PATHS: Readonly<Record<ImportListKind, string>> = {
+  categories: 'categories',
+  taxes: 'taxes',
+  locations: 'inventory/locations',
+};
+const LIST_LIMIT = 200;
+/** Up to 2.000 names; beyond, what is missing is written by hand. */
+const LIST_PAGES = 10;
 
 interface ApiEnvelope<T> {
   success: boolean;
@@ -165,6 +254,26 @@ interface Revised {
 export class ImportReviewApi {
   private readonly http = inject(HttpClient);
   private readonly base = `${environment.apiUrl}/store/imports`;
+
+  /** Names of a list of the store, to choose one. */
+  list(kind: ImportListKind): Observable<string[]> {
+    return this.listFrom(kind, 1, []);
+  }
+
+  /** One page after another while they come full. */
+  private listFrom(kind: ImportListKind, page: number, before: readonly string[]): Observable<string[]> {
+    const params = new HttpParams({ fromObject: { limit: LIST_LIMIT, page } });
+    return this.data(
+      this.http.get<ApiEnvelope<{ name: string }[]>>(`${environment.apiUrl}/store/${LIST_PATHS[kind]}`, { params }),
+    ).pipe(
+      switchMap((items) => {
+        const names = (Array.isArray(items) ? items : []).map((item) => item.name);
+        const all = [...new Set([...before, ...names])];
+        const more = names.length >= LIST_LIMIT && all.length > before.length && page < LIST_PAGES;
+        return more ? this.listFrom(kind, page + 1, all) : of(all);
+      }),
+    );
+  }
 
   rows(publicId: string, tableId: string, query: ImportRowsQuery): Observable<ImportRowsPage> {
     const params = new HttpParams({
@@ -202,12 +311,7 @@ export class ImportReviewApi {
   }
 
   setExcluded(publicId: string, tableId: string, revision: number, rowRef: string, excluded: boolean): Observable<Revised> {
-    return this.data(
-      this.http.post<ApiEnvelope<Revised>>(
-        `${this.row(publicId, tableId, rowRef)}/${excluded ? 'exclude' : 'include'}`,
-        { revision },
-      ),
-    );
+    return this.post(`${this.row(publicId, tableId, rowRef)}/${excluded ? 'exclude' : 'include'}`, { revision });
   }
 
   /** The same value, or the exclusion, for every row with an error. */
@@ -251,6 +355,87 @@ export class ImportReviewApi {
     });
   }
 
+  // ─── Table by hand and document (§7.6) ────────────────────────────────────
+
+  /** An empty table of a module; with a page, it stands for that page. */
+  createTable(
+    publicId: string,
+    revision: number,
+    table: { target_key: ImportTargetKey; movement?: MovementKind; source_id?: number; page?: number },
+  ): Observable<Revised & { table_id: string }> {
+    return this.post(`${this.run(publicId)}/tables`, { revision, ...table });
+  }
+
+  addRows(publicId: string, tableId: string, revision: number, count: number): Observable<Revised & { row_refs: string[] }> {
+    return this.post(`${this.table(publicId, tableId)}/rows`, { revision, count });
+  }
+
+  /** Only of a table written by hand. */
+  removeRow(publicId: string, tableId: string, revision: number, rowRef: string): Observable<Revised> {
+    const params = new HttpParams({ fromObject: { revision } });
+    return this.data(this.http.delete<ApiEnvelope<Revised>>(this.row(publicId, tableId, rowRef), { params }));
+  }
+
+  setHeader(
+    publicId: string,
+    tableId: string,
+    revision: number,
+    fields: Record<string, ImportHeaderChange>,
+  ): Observable<Revised> {
+    return this.patch(`${this.table(publicId, tableId)}/header`, { revision, fields });
+  }
+
+  /** `ops` replaces every adjustment the table had. */
+  setLayout(
+    publicId: string,
+    tableId: string,
+    revision: number,
+    ops: readonly ImportLayoutOp[],
+  ): Observable<Revised & { edits_lost: number }> {
+    return this.patch(`${this.table(publicId, tableId)}/layout`, { revision, ops });
+  }
+
+  /** `to_target: null`: «No relacionar». */
+  setRelation(
+    publicId: string,
+    tableId: string,
+    revision: number,
+    relation: { column: string; to_target: ImportRelationTarget | null; to_field?: string },
+  ): Observable<Revised> {
+    return this.patch(`${this.table(publicId, tableId)}/relation`, { revision, ...relation });
+  }
+
+  // ─── Pages (u4-06) ────────────────────────────────────────────────────────
+
+  page(publicId: string, sourceId: number, page: number): Observable<ImportPageContent> {
+    return this.data(
+      this.http.get<ApiEnvelope<ImportPageContent>>(`${this.run(publicId)}/sources/${sourceId}/pages/${page}`),
+    );
+  }
+
+  excludePages(publicId: string, sourceId: number, revision: number, pages: readonly number[]): Observable<Revised & { rows_removed: number }> {
+    return this.post(`${this.run(publicId)}/sources/${sourceId}/pages/exclude`, { revision, pages });
+  }
+
+  /** What it would cost; nothing is read nor charged. */
+  previewReread(publicId: string, revision: number, scope: ImportRereadScope): Observable<ImportRereadPreview> {
+    return this.post(`${this.run(publicId)}/pages/reread`, { revision, ...scope });
+  }
+
+  /** Reads them again: this one spends the balance. */
+  confirmReread(
+    publicId: string,
+    revision: number,
+    scope: ImportRereadScope,
+  ): Observable<ImportRereadPreview & Revised & { status: ImportRunStatus }> {
+    return this.post(`${this.run(publicId)}/pages/reread`, { revision, ...scope, confirm_replace: true });
+  }
+
+  /** «Registrar en Documentos recibidos» and «Reintentar». */
+  registerDocument(publicId: string, tableId: string): Observable<ImportReviewView> {
+    return this.post(`${this.table(publicId, tableId)}/received-document`, {});
+  }
+
   /** «Guardar 2 días más». */
   extend(publicId: string): Observable<unknown> {
     return this.http.post(`${this.run(publicId)}/extend`, {});
@@ -270,6 +455,10 @@ export class ImportReviewApi {
 
   private patch<T>(url: string, body: object): Observable<T> {
     return this.data(this.http.patch<ApiEnvelope<T>>(url, body));
+  }
+
+  private post<T>(url: string, body: object): Observable<T> {
+    return this.data(this.http.post<ApiEnvelope<T>>(url, body));
   }
 
   private data<T>(response: Observable<ApiEnvelope<T>>): Observable<T> {

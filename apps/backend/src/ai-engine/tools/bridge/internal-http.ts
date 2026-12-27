@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   agentDeadlineContext,
@@ -76,6 +77,45 @@ export function internalApiBase(): string {
   return `http://127.0.0.1:${port}/${prefix}`;
 }
 
+/** Agent on whose behalf a tool runs (u5-12a). Set by the registry, never by the model. */
+export interface AgentToolCaller {
+  agent_key?: string;
+  conversation_id?: number;
+}
+
+const agentToolCaller = new AsyncLocalStorage<AgentToolCaller>();
+
+/**
+ * Every internal call made inside `run` says which agent and conversation it
+ * comes from. A tool that runs another one passes on its own.
+ */
+export function runAsAgentTool<T>(caller: AgentToolCaller, run: () => T): T {
+  const outer = agentToolCaller.getStore();
+  return agentToolCaller.run(
+    {
+      agent_key: caller.agent_key ?? outer?.agent_key,
+      conversation_id: caller.conversation_id ?? outer?.conversation_id,
+    },
+    run,
+  );
+}
+
+/**
+ * `X-Vendix-Agent` always travels: only tools use this bridge, and an unknown
+ * agent is still an agent. The server holds it to stricter rules than the
+ * screen (§10.3 of the importer), so it is closed by default.
+ */
+function agentHeaders(): Record<string, string> {
+  const caller = agentToolCaller.getStore();
+  const agent = (caller?.agent_key ?? '').replace(/[^\w.-]/g, '').slice(0, 40);
+  return {
+    'X-Vendix-Agent': agent || 'agent',
+    ...(caller?.conversation_id != null
+      ? { 'X-Vendix-Conversation': String(caller.conversation_id) }
+      : {}),
+  };
+}
+
 /**
  * The caller's own credential, plus their correlation id.
  *
@@ -91,7 +131,13 @@ export function internalAuthHeaders(
     Authorization: `Bearer ${context?.access_token ?? ''}`,
     Accept: 'application/json',
     ...(context?.request_id ? { 'X-Request-Id': context.request_id } : {}),
-    ...extra,
+    // No tool passes for the screen nor for another conversation.
+    ...Object.fromEntries(
+      Object.entries(extra).filter(
+        ([name]) => !name.toLowerCase().startsWith('x-vendix-'),
+      ),
+    ),
+    ...agentHeaders(),
   };
 }
 

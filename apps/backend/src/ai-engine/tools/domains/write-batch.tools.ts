@@ -5,6 +5,8 @@ import {
 } from '../interfaces/tool.interface';
 import type { WriteBatchService } from '../../../domains/store/vex/services/write-batch.service';
 import type { WriteBatchStepInput } from '../../../domains/store/vex/services/write-batch.types';
+import { VEX_CHAT_MAX_STOCK_STEPS } from '../../../domains/store/imports/vex/import-vex-rules';
+import { failToImporter, importVexEnabled, newImportHandoff } from './import.tools';
 
 export const PROPOSE_WRITE_BATCH = 'propose_write_batch';
 
@@ -14,6 +16,10 @@ export const PROPOSE_WRITE_BATCH = 'propose_write_batch';
  * parts a single call can open, so a runaway model cannot flood the thread.
  */
 export const WRITE_BATCH_MAX_STEPS_PER_CALL = 100;
+
+/** Providers may namespace the name of a tool (`default_api.adjust_stock`). */
+const isStockStep = (tool: unknown): boolean =>
+  String(tool ?? '').split('.').pop()?.trim() === 'adjust_stock';
 
 export interface WriteBatchToolDeps {
   batches: WriteBatchService;
@@ -101,7 +107,7 @@ export function createWriteBatchTools({
         },
         required: ['goal', 'steps'],
       },
-      handler: async (args) => {
+      handler: async (args, context) => {
         // The agent turn always sets this to its own conversation
         // (`withTurnConversation`); the service refuses `no_conversation`
         // when it is missing or not this user's.
@@ -119,6 +125,19 @@ export function createWriteBatchTools({
               PROPOSE_WRITE_BATCH,
               `Son ${steps.length} cambios y el máximo por llamada es ${WRITE_BATCH_MAX_STEPS_PER_CALL}. No propuse el lote.`,
               `Propón lotes de ${WRITE_BATCH_MAX_STEPS_PER_CALL} cambios (el máximo por llamada), nunca cambios sueltos.`,
+            ),
+          );
+        }
+        // D13: many stock changes at once are a load, and stock loads are
+        // confirmed in the Importer. Decided here, whatever the model reads.
+        const stockSteps = steps.filter((step) => isStockStep(step?.tool)).length;
+        if (importVexEnabled() && stockSteps > VEX_CHAT_MAX_STOCK_STEPS) {
+          return failToImporter(
+            newImportHandoff(
+              'stock',
+              `Son ${stockSteps} ajustes de inventario y en el chat se aprueban hasta ${VEX_CHAT_MAX_STOCK_STEPS} a la vez`,
+              'inventory_adjustments',
+              context,
             ),
           );
         }

@@ -821,6 +821,12 @@ describe('G registry proposal and preview fences', () => {
       });
       expect(fresh.preview).not.toHaveProperty('approvedState');
     }));
+  it('la vista previa de un lote sabe qué agente y qué conversación la piden (u5-12a)', () =>
+    scope(async () => {
+      const f = fixture();
+      await f.registry.previewForConsent('change_record', { quantity: 2 }, { conversationId: 77, invokingAgentKey: 'vex' });
+      expect(f.preview.mock.calls[0][1]).toMatchObject({ store_id: 1, conversation_id: 77, agent_key: 'vex' });
+    }));
   it('sin estado aprobado, el campo se descarta', () =>
     scope(async () => {
       const f = fixture();
