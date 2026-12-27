@@ -339,6 +339,18 @@ export class ImportStockEntryCheck {
     }
   }
 
+  /** Whether the run loaded stock with a cost and no entry, as D17 = «Sí» asks (§6.4). */
+  async leftWithoutEntry(run: Pick<StagingRunRecord, 'id' | 'store_id'>): Promise<boolean> {
+    const [found] = await importScopedQueryRaw<{ left_out: boolean }[]>(
+      this.prisma.withoutScope() as never,
+      importScopedSql`SELECT EXISTS (SELECT 1 FROM "import_run_effects" f
+        WHERE f."run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id }, 'f')}
+          AND f."kind" = 'accounting_entry' AND f."ref_table" = 'inventory_adjustments'
+          AND f."ref_status" = 'skipped_by_decision' AND f."amount" <> 0) AS left_out`,
+    );
+    return !!found?.left_out;
+  }
+
   private countResult(found: EffectTotals, confirmed: ImportStockCountEntries | undefined, loading: boolean): ImportStockCountEntries {
     const known = found.created + found.in_process + found.missing;
     const entries = loading ? Math.max(known, confirmed?.entries_count ?? 0) : known;

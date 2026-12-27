@@ -421,7 +421,16 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       const line = el().querySelector('[data-testid="inventory-reconciliation"]');
       expect(line?.querySelector('svg')?.getAttribute('class')).toContain('text-warning');
       expect(clean(line)).toContain('Saldo 1435 en contabilidad');
-      expect(clean(line)).toContain('Si tus saldos iniciales no se cargaron, corrígelos y vuelve a cargarlos');
+      expect(clean(line)).toContain('Mira de dónde sale la diferencia en Contabilidad');
+      expect(clean(line)).not.toContain('no se cargaron');
+    });
+
+    it('si los saldos iniciales fallaron, dice que el inventario quedó sin asiento y qué hacer', async () => {
+      await open(done({ inventory_reconciliation: { inventory: '100.00', account_code: '1435', balance: '0.00', matches: false, opening_missing: true } }));
+      const line = el().querySelector('[data-testid="inventory-reconciliation"]');
+      expect(line?.querySelector('svg')?.getAttribute('class')).toContain('text-warning');
+      expect(clean(line)).toContain('Tus saldos iniciales no se cargaron y este inventario quedó en existencias, sin asiento en contabilidad. Corrígelos y vuelve a cargarlos');
+      expect(clean(line)).not.toContain('No coinciden');
     });
 
     describe('asientos del inventario', () => {

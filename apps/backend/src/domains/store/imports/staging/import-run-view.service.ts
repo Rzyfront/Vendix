@@ -582,9 +582,7 @@ export class ImportRunViewService {
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
       stock_entry: stockEntry,
-      ...(isAuthor && (await this.comparesInventory(run, tables, stockEntry))
-        ? { inventory_reconciliation: await this.stockEntry!.reconciliation(run) }
-        : {}),
+      ...(isAuthor ? await this.reconciled(run, tables, stockEntry) : {}),
       ...this.loadModules(run, status, tables),
       ...(await this.loadStop(run, status, reason)),
       ...(await this.newReferences(run, tables)),
@@ -703,14 +701,27 @@ export class ImportRunViewService {
     return run.confirmed_revision === null ? null : this.stockEntry.result(run);
   }
 
-  /** §6.4: only the result of a load of opening balances, once its stock entries are made. */
-  private async comparesInventory(run: StagingRunRecord, tables: StagingTableRecord[], stock: ImportStockEntryView | null): Promise<boolean> {
-    if (!this.stockEntry || (run.status !== 'completed' && run.status !== 'partial')) return false;
-    if ((stock?.in_process ?? 0) > 0) return false;
-    const openings = tables.filter((t) => t.target_key === 'opening_balances' && t.status !== 'failed' && this.isIncluded(t));
-    if (openings.length === 0) return false;
+  /**
+   * §6.4: only the result of a load of opening balances, once its stock entries
+   * are made. When none of them loaded, only if the stock of the import came in
+   * without an entry because the person said the balance had it (D17): then it
+   * is in no books, and the result has to say so.
+   */
+  private async reconciled(
+    run: StagingRunRecord,
+    tables: StagingTableRecord[],
+    stock: ImportStockEntryView | null,
+  ): Promise<Pick<ImportRunView, 'inventory_reconciliation'>> {
+    if (!this.stockEntry || (run.status !== 'completed' && run.status !== 'partial')) return {};
+    if ((stock?.in_process ?? 0) > 0) return {};
+    const openings = tables.filter((t) => t.target_key === 'opening_balances' && this.isIncluded(t));
+    if (openings.length === 0) return {};
     const unwritten = await this.unwrittenTables(run.id, openings);
-    return openings.some((t) => !unwritten.has(t.id));
+    const loaded = openings.some((t) => t.status === 'applied' && !unwritten.has(t.id));
+    if (!loaded && !(await this.stockEntry.leftWithoutEntry(run))) return {};
+    const found = await this.stockEntry.reconciliation(run);
+    // Equal figures: another live opening already has it.
+    return { inventory_reconciliation: found && !loaded && !found.matches ? { ...found, opening_missing: true } : found };
   }
 
   /** What a partial load needs to go on with its stock (§18.4.2). */

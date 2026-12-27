@@ -714,7 +714,7 @@ export class ApplyResultComponent {
         found.account_code,
         this.currency.format(found.balance),
       ),
-      hint: found.matches ? null : this.copy.inventoryUnreconciled,
+      hint: found.matches ? null : found.opening_missing ? this.copy.inventoryOpeningMissing : this.copy.inventoryUnreconciled,
     };
   });
 
