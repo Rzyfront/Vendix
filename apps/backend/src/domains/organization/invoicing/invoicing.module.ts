@@ -5,6 +5,7 @@ import { PrismaModule } from '../../../prisma/prisma.module';
 import { ResponseModule } from '../../../common/responses/response.module';
 import { S3Module } from '../../../common/services/s3.module';
 import { OrgInvoicingController } from './invoicing.controller';
+import { OrgFiscalEstablishmentsController } from './establishments/establishments.controller';
 import { OrgInvoicingService } from './invoicing.service';
 import { OrgInvoicingOperationsService } from './org-invoicing-operations.service';
 import { OrgStoreOperationsGate } from '../accounting/org-store-operations.gate';
@@ -27,6 +28,7 @@ import { OrganizationDocumentReceptionConnectionsController } from '../../receiv
   controllers: [
     OrganizationDocumentReceptionConnectionsController,
     OrganizationReceivedDocumentsController,
+    OrgFiscalEstablishmentsController,
     OrgInvoicingController,
   ],
   providers: [OrgInvoicingService, OrgInvoicingOperationsService, OrgStoreOperationsGate],

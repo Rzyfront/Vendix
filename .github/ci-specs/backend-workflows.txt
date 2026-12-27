@@ -91,6 +91,7 @@ src/domains/fiscal-operations/services/tax-declaration-excluded.spec.ts
 src/domains/organization/api-partner/documents/documents.service.spec.ts
 src/domains/organization/api-partner/documents/dto/documents.dto.spec.ts
 src/domains/organization/inventory/adjustments/org-adjustments.service.spec.ts
+src/domains/organization/invoicing/dian-config/dian-config.service.certificate-once.spec.ts
 src/domains/organization/onboarding/onboarding-wizard-org-admin-role.spec.ts
 src/domains/platform-crm/platform-crm-account.service.spec.ts
 src/domains/platform-crm/platform-crm-links.controller.spec.ts
@@ -233,6 +234,7 @@ src/domains/store/invoicing/dian-config/dian-test.service.inheritable.spec.ts
 src/domains/store/invoicing/dian-config/dian-test.service.issuer-nit-guard.spec.ts
 src/domains/store/invoicing/dian-config/dian-test.service.requirements.spec.ts
 src/domains/store/invoicing/dian-config/same-organization-nit.util.spec.ts
+src/domains/store/invoicing/establishments/fiscal-establishments.service.spec.ts
 src/domains/store/invoicing/fiscal-scan-handlers.registrar.spec.ts
 src/domains/store/invoicing/fiscal-scanners.ingest.spec.ts
 src/domains/store/invoicing/invoice-draft-scan/invoice-draft-scanner.ingest.spec.ts

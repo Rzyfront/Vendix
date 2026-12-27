@@ -31,6 +31,11 @@ import {
   withPdfPrintDesign,
 } from '../../print-formats/lib/pdf-print-design';
 import { resolvePaperDefinition } from '../../print-formats/print-templates/paper-defaults';
+import {
+  declaresSellingStore,
+  formatEstablishmentAddress,
+  pickEstablishmentAddress,
+} from '../utils/establishment-address.util';
 
 /**
  * El PDF no publica la fila de la resolución —devuelve un buffer—, así que esto
@@ -70,7 +75,11 @@ const INVOICE_PDF_INCLUDE = {
       name: true,
       legal_name: true,
       logo_url: true,
-      addresses: { orderBy: [{ is_primary: 'desc' }, { id: 'asc' }], take: 1 },
+      // Sin `take`: con NIT de la organización se elige la del local que vende.
+      addresses: {
+        where: { user_id: null },
+        orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+      },
       store_settings: { select: { settings: true } },
     },
   },
@@ -221,7 +230,12 @@ export class InvoicePdfService {
     // estricto es correcto y fallar antes de imprimir un dato fabricado es más
     // barato que imprimirlo. Ver la nota de asimetría en `fiscal-identity.helper.ts`.
     const is_electronic_document = invoice.dian_status !== 'not_applicable';
-    const issuer = this.resolveIssuer(org, store, is_electronic_document);
+    const issuer = this.resolveIssuer(
+      org,
+      store,
+      is_electronic_document,
+      declaresSellingStore(invoice.invoice_type),
+    );
 
     // Optionally download logo
     const logo_url = issuer.logo_url;
@@ -429,8 +443,8 @@ export class InvoicePdfService {
             legal_name: true,
             logo_url: true,
             addresses: {
+              where: { user_id: null },
               orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
-              take: 1,
             },
             store_settings: { select: { settings: true } },
           },
@@ -653,7 +667,13 @@ export class InvoicePdfService {
    *
    * Ver la nota de asimetría lectura/emisión en `fiscal-identity.helper.ts`.
    */
-  private resolveIssuer(org: any, store: any, strict = true) {
+  private resolveIssuer(
+    org: any,
+    store: any,
+    strict = true,
+    /** QUI-1451 · `false` en documento soporte: es una compra, no una venta. */
+    selling_store_address = true,
+  ) {
     const scope: string = org?.fiscal_scope ?? 'STORE';
     const scoped_settings =
       scope === 'STORE'
@@ -702,8 +722,15 @@ export class InvoicePdfService {
       ? resolveTenantFiscalIdentity(source)
       : tryResolveTenantFiscalIdentity(source).identity;
 
-    const address_line =
-      identity.fiscal_address && (identity.city || identity.department)
+    // QUI-1451 · NIT único de la organización: la dirección impresa es la de la
+    // tienda que vende, la misma que declara el XML.
+    const selling =
+      selling_store_address && scope === 'ORGANIZATION'
+        ? pickEstablishmentAddress(store?.addresses)
+        : null;
+    const address_line = selling
+      ? (formatEstablishmentAddress(selling) ?? undefined)
+      : identity.fiscal_address && (identity.city || identity.department)
         ? [identity.fiscal_address, identity.city, identity.department]
             .filter(Boolean)
             .join(', ')

@@ -19,6 +19,8 @@ import { InvoiceFlowService } from './invoice-flow/invoice-flow.service';
 import { CreditNotesService } from './credit-notes/credit-notes.service';
 import { CreditNoteBalanceService } from './credit-notes/credit-note-balance.service';
 import { InvoiceEmissionGateService } from './services/invoice-emission-gate.service';
+import { StoreFiscalEstablishmentController } from './establishments/fiscal-establishment.controller';
+import { FiscalEstablishmentsService } from './establishments/fiscal-establishments.service';
 import { ResolutionsService } from './resolutions/resolutions.service';
 import { ResolutionScannerService } from './resolutions/resolution-scanner.service';
 import { DianHabilitationScannerService } from './dian-config/dian-habilitation-scanner.service';
@@ -116,6 +118,8 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     // cadena «profiles». Express resuelve por orden de registro y el orden es la
     // posición en ESTE array. No lo muevas debajo.
     ProfilesController,
+    // Mismo motivo: `store/invoicing/establishment` antes de `@Get(':id')`.
+    StoreFiscalEstablishmentController,
     // Keep the more-specific received-document prefix ahead of InvoicingController
     // (`GET :id`), which otherwise captures `received-documents` as an invoice id.
     // The nested `connections` collection must precede the parent
@@ -150,6 +154,7 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     CreditNotesService,
     CreditNoteBalanceService,
     ResolutionsService,
+    FiscalEstablishmentsService,
     ResolutionScannerService,
     DianHabilitationScannerService,
     InvoiceDraftScannerService,
@@ -210,6 +215,8 @@ import { StoreDocumentReceptionConnectionsController } from '../../received-docu
     InvoiceRetryQueueService,
     FiscalTransmissionLedgerService,
     PosFiscalEmissionService,
+    // QUI-1451: el panel de la organización lee los establecimientos.
+    FiscalEstablishmentsService,
     // Exported so `DianTestSetRepollJob` can re-poll DIAN for a pending
     // habilitación batch without a second copy of the WS-Security credential
     // loading and the persistence rules.

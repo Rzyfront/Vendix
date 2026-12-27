@@ -434,3 +434,138 @@ describe('DianNumberingRangeService — tipo de documento de lo sincronizado (QU
     expect(report.ranges.find((r) => r.prefix === 'VEPR')?.registered_elsewhere?.blocks_sync).toBe(true);
   });
 });
+
+describe('DianNumberingRangeService — repartir entre tiendas en un solo paso (QUI-1451)', () => {
+  const A = { ...RANGE, prefix: 'NTE', resolution_number: '18764000000001', technical_key: 'a'.repeat(64) };
+  const B = { ...RANGE, prefix: 'SUR', resolution_number: '18764000000002', technical_key: 'b'.repeat(64) };
+  const STORES = [
+    { id: 11, name: 'Tienda Norte' },
+    { id: 12, name: 'Tienda Sur' },
+  ];
+
+  const build = (local_rows: any[] = [], assigned: number[] = []) => {
+    (assertNoCrossTenantNumberingOverlap as jest.Mock).mockReset();
+    (parseNumberingRangeResponse as jest.Mock).mockReturnValue({
+      ranges: [A, B],
+      element_names: [],
+      outcome: 'ranges',
+    });
+    const tx: any = {
+      $executeRaw: jest.fn(),
+      $executeRawUnsafe: jest.fn(),
+      invoice_resolutions: {
+        create: jest.fn(async ({ data }: any) => ({ id: 501, ...data })),
+        update: jest.fn(),
+        findFirst: jest.fn(async ({ where }: any) => local_rows.find((r) => r.id === where.id)),
+      },
+      invoice_resolution_establishments: {
+        createMany: jest.fn(),
+        deleteMany: jest.fn(),
+        findMany: jest.fn(async () => assigned.map((store_id) => ({ store_id }))),
+      },
+      invoices: { findMany: jest.fn(async () => []) },
+      stores: {
+        count: jest.fn(async () => 2),
+        findMany: jest.fn(async ({ where }: any) => STORES.filter((s) => where.id.in.includes(s.id))),
+      },
+      accounting_entities: {
+        findUnique: jest.fn(async () => ({ fiscal_scope: 'ORGANIZATION', store_id: null, organization_id: 9 })),
+        findFirst: jest.fn(async () => ({ organization_id: 9, tax_id: '900123456', dian_configurations: [] })),
+      },
+    };
+    const prisma: any = {
+      withoutScope: () => ({
+        $transaction: (cb: any) => cb(tx),
+        stores: { findFirst: jest.fn(async ({ where }: any) => STORES.find((s) => s.id === where.id) ?? null) },
+      }),
+      invoice_resolutions: {
+        findMany: jest.fn(async () => local_rows),
+        findFirst: jest.fn(async () => ({ id: 501 })),
+        update: jest.fn(),
+      },
+    };
+    const dian: any = {
+      queryNumberingRange: jest.fn(async () => ({
+        raw_response: '<x/>',
+        nit: '900123456',
+        accounting_entity_id: 77,
+        configuration_type: 'invoicing',
+        environment: 'production',
+      })),
+      getConfigById: jest.fn(async () => ({ organization_id: 9, store_id: null, configuration_type: 'invoicing' })),
+    };
+    const service = new DianNumberingRangeService(prisma, dian, {
+      reveal: (r: any) => r.technical_key,
+      sealForWrite: (technical_key: string | null) => ({ technical_key }),
+    } as any);
+    const apply = (...items: Array<[any, number?]>) =>
+      service.applyRanges(1, {
+        ranges: items.map(([range, store_id]) => ({
+          resolution_number: range.resolution_number,
+          prefix: range.prefix,
+          store_id,
+        })),
+      } as any);
+    return { apply, tx, dian };
+  };
+
+  const saved = (over: Record<string, unknown> = {}) => ({
+    ...row(null),
+    prefix: 'NTE',
+    resolution_number: A.resolution_number,
+    technical_key: A.technical_key,
+    document_type: 'sales_invoice',
+    accounting_entity_id: 77,
+    store_id: null,
+    current_number: RANGE.range_from - 1,
+    range_from: RANGE.range_from,
+    ...over,
+  });
+
+  it('cada rango queda en su tienda con una sola consulta a la DIAN', async () => {
+    const { apply, tx, dian } = build();
+    const result = await apply([A, 11], [B, 12]);
+
+    expect(result).toMatchObject({ applied: 2, failed: 0 });
+    expect(tx.invoice_resolutions.create.mock.calls.map(([c]: any) => [c.data.prefix, c.data.store_id])).toEqual([
+      ['NTE', 11],
+      ['SUR', 12],
+    ]);
+    expect(dian.queryNumberingRange).toHaveBeenCalledTimes(1);
+  });
+
+  it('la que ya es de otra tienda no se cambia y dice de quién es; el resto sí entra', async () => {
+    const { apply, tx } = build([saved({ store_id: 12 })]);
+    const result = await apply([A, 11], [B, 11]);
+
+    expect(result).toMatchObject({ applied: 1, failed: 1 });
+    expect(result.results[0].error?.message).toContain('Tienda Sur');
+    expect(tx.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('una compartida desde antes sigue compartida', async () => {
+    const { apply, tx } = build([saved()], [11, 12]);
+    const result = await apply([A, 11]);
+
+    expect(result.results[0].ok).toBe(true);
+    expect(tx.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
+    expect(tx.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+  });
+
+  it('una guardada sin tienda y sin usar queda para la tienda elegida', async () => {
+    const { apply, tx } = build([saved()]);
+    await apply([A, 11]);
+
+    expect(tx.invoice_resolution_establishments.createMany.mock.calls[0][0].data).toEqual([
+      { invoice_resolution_id: 7, store_id: 11, source: 'manual' },
+    ]);
+  });
+
+  it('la misma numeración para dos tiendas se rechaza antes de consultar', async () => {
+    const { apply, dian } = build();
+    await expect(apply([A, 11], [A, 12])).rejects.toMatchObject({
+      errorCode: 'INVOICING_RESOLUTION_ESTABLISHMENT_003',
+    });
+    expect(dian.queryNumberingRange).not.toHaveBeenCalled();
+  });
+});

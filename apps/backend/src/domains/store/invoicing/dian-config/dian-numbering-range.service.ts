@@ -29,7 +29,11 @@ import {
   rangesOverlap,
   type NumberingRegisteredElsewhere,
 } from '../utils/cross-tenant-numbering-guard.util';
-import { lockResolutionForMaintenance } from '../utils/resolution-selection.util';
+import {
+  lockResolutionForMaintenance,
+  resolutionStoreIds,
+} from '../utils/resolution-selection.util';
+import { syncEstablishmentAssignment } from '../utils/establishment-assignment.util';
 import {
   ApplyNumberingRangeItemDto,
   ApplyNumberingRangesDto,
@@ -56,6 +60,11 @@ export interface LocalResolutionView {
   document_type: string;
   /** ISO cuando la resolución está archivada (solo lectura); `null` si no. */
   archived_at: string | null;
+  /**
+   * QUI-1451 · Tiendas que usan esta numeración (varias solo si ya era
+   * compartida). Viaja únicamente en la consulta de la organización.
+   */
+  stores?: Array<{ id: number; name: string }>;
 }
 
 export interface NumberingRangeComparison {
@@ -235,6 +244,8 @@ export interface ApplyNumberingRangesResult {
 interface NumberingRangeSelector {
   resolution_number: string;
   prefix: string;
+  /** Tienda pedida para este rango; ausente ⇒ la del lote. */
+  store_id?: number;
 }
 
 /**
@@ -401,6 +412,7 @@ export class DianNumberingRangeService {
     // El emparejamiento con las filas locales ya ocurrió arriba, así que
     // reordenar aquí no mueve ninguna correspondencia.
     comparisons.sort(sortProductionFirst);
+    await this.attachOwnerStores(comparisons);
 
     const report: NumberingRangeReport = {
       dian_configuration_id: query.dian_configuration_id,
@@ -449,6 +461,40 @@ export class DianNumberingRangeService {
     }
 
     return report;
+  }
+
+  /**
+   * QUI-1451 · En la consulta de la organización (contexto sin tienda) dice de
+   * qué tienda es cada numeración ya guardada, para repartir solo las libres.
+   */
+  private async attachOwnerStores(
+    comparisons: NumberingRangeComparison[],
+  ): Promise<void> {
+    const context = RequestContextService.getContext();
+    if (!context?.organization_id || context.store_id) return;
+    const locals = comparisons.flatMap((row) => row.local ?? []);
+    if (locals.length === 0) return;
+    const rows = await this.prisma.withoutScope().invoice_resolutions.findMany({
+      where: {
+        id: { in: locals.map((row) => row.id) },
+        organization_id: context.organization_id,
+      },
+      select: {
+        id: true,
+        store: { select: { id: true, name: true } },
+        establishments: {
+          select: { store: { select: { id: true, name: true } } },
+          orderBy: { store_id: 'asc' },
+        },
+      },
+    });
+    const by_id = new Map(rows.map((row) => [row.id, row]));
+    for (const local of locals) {
+      const row = by_id.get(local.id);
+      local.stores = row?.store
+        ? [row.store]
+        : (row?.establishments ?? []).map((e) => e.store);
+    }
   }
 
   /**
@@ -547,16 +593,26 @@ export class DianNumberingRangeService {
     // POR TIENDA: la resolución que se crea es de UNA tienda. En modo STORE es
     // la de la configuración; en ORGANIZATION (configuración sin tienda) la
     // elige quien importa y se valida que sea de la organización.
-    const numbering_store_id = await this.resolveNumberingStore(
-      config,
-      query.accounting_entity_id,
-      // Desde el panel de tienda la tienda es implícita: la del contexto.
-      dto.store_id ?? RequestContextService.getContext()?.store_id ?? undefined,
-    );
+    // QUI-1451 · cada rango puede traer SU tienda; la del lote solo hace falta
+    // para los que no la traen.
+    const batch_store_id =
+      selectors.length > 0 && selectors.every((s) => s.store_id !== undefined)
+        ? null
+        : await this.resolveNumberingStore(
+            config,
+            query.accounting_entity_id,
+            // Desde el panel de tienda la tienda es implícita: la del contexto.
+            dto.store_id ??
+              RequestContextService.getContext()?.store_id ??
+              undefined,
+          );
 
     const context: ApplyBatchContext = {
       config_id,
-      config: { organization_id: config.organization_id, store_id: numbering_store_id },
+      config: {
+        organization_id: config.organization_id,
+        store_id: batch_store_id,
+      },
       nit: query.nit,
       accounting_entity_id: query.accounting_entity_id,
       configuration_type: config.configuration_type,
@@ -570,7 +626,21 @@ export class DianNumberingRangeService {
 
     for (const selector of selectors) {
       try {
-        const { applied, target } = await this.applyOne(selector, context);
+        const item_context =
+          selector.store_id === undefined
+            ? context
+            : {
+                ...context,
+                config: {
+                  organization_id: config.organization_id,
+                  store_id: await this.resolveNumberingStore(
+                    config,
+                    query.accounting_entity_id,
+                    selector.store_id,
+                  ),
+                },
+              };
+        const { applied, target } = await this.applyOne(selector, item_context);
         results.push({
           resolution_number: selector.resolution_number,
           prefix: selector.prefix,
@@ -744,6 +814,14 @@ export class DianNumberingRangeService {
         ErrorCodes.INVOICING_RESOLUTION_008,
         blocked_reason ?? undefined,
         { dian_configuration_id: config_id, resolution_number, prefix },
+      );
+    }
+
+    if (existing && selector.store_id !== undefined) {
+      await this.assertOrAssignOwner(
+        existing,
+        context.config.store_id,
+        context.accounting_entity_id,
       );
     }
 
@@ -1218,6 +1296,74 @@ export class DianNumberingRangeService {
     return store.id;
   }
 
+  /**
+   * QUI-1451 · El rango ya está guardado y se pidió para una tienda concreta.
+   * Una numeración es de una sola tienda: si ya tiene dueña (o la comparten
+   * varias desde antes) no se cambia, se dice de quién es. Si no tiene, y no se
+   * ha usado, queda asignada a la tienda pedida.
+   */
+  private async assertOrAssignOwner(
+    local: StoredResolution,
+    store_id: number | null,
+    accounting_entity_id: number | null,
+  ): Promise<void> {
+    if (store_id == null || accounting_entity_id == null) return;
+    await this.prisma.withoutScope().$transaction(async (tx: any) => {
+      const before = await tx.invoice_resolutions.findFirst({
+        where: { id: local.id },
+        select: { id: true, accounting_entity_id: true, store_id: true },
+      });
+      if (!before) return;
+      if (before.store_id === store_id) return;
+      await lockResolutionForMaintenance(
+        tx,
+        {
+          id: local.id,
+          accounting_entity_id: before.accounting_entity_id,
+          document_type: local.document_type,
+          store_id: before.store_id,
+        },
+        {
+          destination: {
+            accounting_entity_id: before.accounting_entity_id,
+            document_type: local.document_type,
+            store_id,
+          },
+        },
+      );
+      const row = await tx.invoice_resolutions.findFirst({
+        where: { id: local.id },
+        select: {
+          id: true,
+          accounting_entity_id: true,
+          store_id: true,
+          prefix: true,
+          current_number: true,
+          range_from: true,
+        },
+      });
+      if (!row) return;
+      const owners = await resolutionStoreIds(tx, row);
+      if (owners.includes(store_id)) return;
+      if (owners.length > 0) {
+        const stores: Array<{ name: string }> = await tx.stores.findMany({
+          where: { id: { in: owners } },
+          select: { name: true },
+          orderBy: { id: 'asc' },
+        });
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+          `La numeración ${row.prefix ?? ''} ya es de ${stores.map((s) => s.name).join(', ')}. Cada numeración pertenece a una sola tienda: elige otra para esta tienda.`,
+          { resolution_id: row.id },
+        );
+      }
+      await syncEstablishmentAssignment(tx, {
+        resolution: row,
+        next_ids: [store_id],
+      });
+    });
+  }
+
   private async createFromDian(
     range: DianNumberingRange,
     config_id: number,
@@ -1614,7 +1760,7 @@ function describeEnvironment(environment: 'production' | 'test'): string {
 function dedupeSelectors(
   items: ApplyNumberingRangeItemDto[],
 ): NumberingRangeSelector[] {
-  const seen = new Set<string>();
+  const seen = new Map<string, number | undefined>();
   const selectors: NumberingRangeSelector[] = [];
 
   for (const item of items) {
@@ -1622,9 +1768,24 @@ function dedupeSelectors(
     const prefix = (item?.prefix ?? '').trim();
     const key = `${normalizeText(resolution_number)}|${normalizeText(prefix)}`;
 
-    if (seen.has(key)) continue;
-    seen.add(key);
-    selectors.push({ resolution_number, prefix });
+    const store_id = item?.store_id ?? undefined;
+
+    if (seen.has(key)) {
+      // El mismo rango pedido para dos tiendas: no se elige una en silencio.
+      if (seen.get(key) !== store_id) {
+        throw new VendixHttpException(
+          ErrorCodes.INVOICING_RESOLUTION_ESTABLISHMENT_003,
+          `La numeración ${prefix} está repetida para dos tiendas. Cada numeración pertenece a una sola tienda.`,
+        );
+      }
+      continue;
+    }
+    seen.set(key, store_id);
+    selectors.push({
+      resolution_number,
+      prefix,
+      ...(store_id === undefined ? {} : { store_id }),
+    });
   }
 
   return selectors;

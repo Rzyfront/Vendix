@@ -245,6 +245,7 @@ export class OrgDianConfigService {
       accounting_entity_id: accounting_entity.id,
       nit: identity.nit,
       nit_dv: identity.nit_dv,
+      include_not_started: resolved_store_id === null,
     });
 
     const config = await this.prisma
@@ -539,23 +540,37 @@ export class OrgDianConfigService {
       });
     }
 
-    const updated = await this.prisma
-      .withoutScope()
-      .dian_configurations.update({
+    const certificate_data = {
+      certificate_s3_key: s3_key,
+      certificate_password_encrypted: this.encryption.encrypt(password),
+      certificate_expiry: expiry,
+      certificate_fingerprint: certificate_info?.fingerprint,
+      certificate_subject: certificate_info?.subject,
+      certificate_issuer: certificate_info?.issuer,
+      certificate_serial_number: certificate_info?.serial_number,
+      certificate_nit: certificate_info?.tax_id,
+      certificate_source: 'manual_upload_validated' as const,
+      certificate_uploaded_at: new Date(),
+    };
+    const client = this.prisma.withoutScope();
+    const siblings = await this.findSiblingsForCertificate(config, s3_key);
+    // Una sola operación: si falla, ninguna fila queda con el archivo nuevo y
+    // la contraseña vieja.
+    const [updated] = await client.$transaction([
+      client.dian_configurations.update({
         where: { id },
-        data: {
-          certificate_s3_key: s3_key,
-          certificate_password_encrypted: this.encryption.encrypt(password),
-          certificate_expiry: expiry,
-          certificate_fingerprint: certificate_info?.fingerprint,
-          certificate_subject: certificate_info?.subject,
-          certificate_issuer: certificate_info?.issuer,
-          certificate_serial_number: certificate_info?.serial_number,
-          certificate_nit: certificate_info?.tax_id,
-          certificate_source: 'manual_upload_validated',
-          certificate_uploaded_at: new Date(),
-        },
-      });
+        data: certificate_data,
+      }),
+      ...siblings.map((sibling) =>
+        client.dian_configurations.update({
+          where: { id: sibling.id },
+          data: {
+            ...certificate_data,
+            inherited_from_dian_configuration_id: id,
+          },
+        }),
+      ),
+    ]);
 
     this.logger.log(`Certificate updated for DIAN config ${id} (org ${organization_id})`);
     emitFiscalOnboardingTransition(this.events, {
@@ -570,8 +585,80 @@ export class OrgDianConfigService {
         replaced_previous: Boolean(config.certificate_s3_key),
       },
     });
+    for (const sibling of siblings) {
+      emitFiscalOnboardingTransition(this.events, {
+        event_type: 'certificate_uploaded',
+        organization_id: sibling.organization_id,
+        store_id: sibling.store_id,
+        accounting_entity_id: sibling.accounting_entity_id,
+        dian_configuration_id: sibling.id,
+        configuration_type: sibling.configuration_type,
+        payload: {
+          certificate_source: 'inherited',
+          inherited_from_dian_configuration_id: id,
+        },
+      });
+    }
 
     return this.maskSensitiveFields(updated);
+  }
+
+  /**
+   * QUI-1451 · El certificado se sube una sola vez: las demás configuraciones
+   * de la organización con el mismo NIT que lo necesitan. Son las que no tienen,
+   * lo tienen vencido o usan el mismo que se está reemplazando (el archivo se
+   * sobrescribe en la misma ruta, así que conservarían la contraseña vieja).
+   * Un certificado distinto y vigente no se toca. Solo filas de la
+   * organización: las de tienda conservan el suyo.
+   */
+  private async findSiblingsForCertificate(
+    config: {
+      id: number;
+      organization_id: number;
+      store_id: number | null;
+      accounting_entity_id: number | null;
+      nit: string;
+      certificate_s3_key: string | null;
+      certificate_fingerprint: string | null;
+      certificate_kms_key_id: string | null;
+    },
+    new_s3_key: string,
+  ) {
+    if (config.store_id !== null || !config.accounting_entity_id) return [];
+    const rows = await this.prisma.withoutScope().dian_configurations.findMany({
+      where: {
+        id: { not: config.id },
+        organization_id: config.organization_id,
+        store_id: null,
+        accounting_entity_id: config.accounting_entity_id,
+        certificate_kms_key_id: config.certificate_kms_key_id,
+      },
+      select: {
+        id: true,
+        organization_id: true,
+        store_id: true,
+        accounting_entity_id: true,
+        configuration_type: true,
+        nit: true,
+        certificate_s3_key: true,
+        certificate_expiry: true,
+        certificate_fingerprint: true,
+      },
+    });
+    const now = Date.now();
+    return rows.filter((row) => {
+      if (this.onlyDigits(row.nit) !== this.onlyDigits(config.nit)) return false;
+      if (!row.certificate_s3_key) return true;
+      if (row.certificate_expiry && row.certificate_expiry.getTime() <= now) {
+        return true;
+      }
+      return (
+        row.certificate_s3_key === new_s3_key ||
+        row.certificate_s3_key === config.certificate_s3_key ||
+        (row.certificate_fingerprint !== null &&
+          row.certificate_fingerprint === config.certificate_fingerprint)
+      );
+    });
   }
 
   async setDefault(id: number) {
