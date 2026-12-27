@@ -63,7 +63,17 @@ import {
               </div>
               <div class="notif-content">
                 <p class="notif-item-title">{{ n.title }}</p>
-                <p class="notif-item-body">{{ n.body }}</p>
+                <p class="notif-item-body" [class.full]="expandedId() === n.id">{{ n.body }}</p>
+                @if (hasLongBody(n)) {
+                  <button
+                    type="button"
+                    class="notif-expand"
+                    [attr.aria-expanded]="expandedId() === n.id"
+                    (click)="toggleBody($event, n)"
+                  >
+                    {{ expandedId() === n.id ? 'Ver menos' : 'Ver completo' }}
+                  </button>
+                }
                 <span class="notif-item-time">{{
                   formatTime(n.created_at)
                 }}</span>
@@ -97,6 +107,8 @@ export class NotificationsDropdownComponent {
   private authFacade = inject(AuthFacade);
 
   readonly isOpen = signal(false);
+  /** Notice whose whole text is shown. */
+  readonly expandedId = signal<number | null>(null);
   private readonly relativeTimeNow = toSignal(
     timer(0, 60_000).pipe(map(() => Date.now())),
     { initialValue: Date.now() },
@@ -126,6 +138,17 @@ export class NotificationsDropdownComponent {
   markAllRead(event: MouseEvent) {
     event.stopPropagation();
     this.notifFacade.markAllRead();
+  }
+
+  /** QUI-1401: this notice lists every pending asset and no screen repeats it. */
+  hasLongBody(n: AppNotification): boolean {
+    return n.data?.alert_type === 'depreciation_pending_closed_month';
+  }
+
+  /** Reads the notice in place, without opening its screen. */
+  toggleBody(event: MouseEvent, n: AppNotification) {
+    event.stopPropagation();
+    this.expandedId.update((id) => (id === n.id ? null : n.id));
   }
 
   onNotificationClick(n: AppNotification) {

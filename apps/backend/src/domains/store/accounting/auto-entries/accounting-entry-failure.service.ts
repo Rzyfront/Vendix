@@ -423,6 +423,37 @@ export class AccountingEntryFailureService {
   }
 
   /**
+   * Vuelve a encolar los asientos que fallaron para esos documentos y siguen
+   * sin resolver. Las omisiones y los avisos (`SKIPPED_*`, `DETECTED_*`) no se
+   * tocan: no son fallos. Devuelve cuántos encoló.
+   */
+  async retryFailedSources(
+    organization_id: number,
+    source_type: string,
+    source_ids: number[],
+    source: JobOriginSource,
+  ): Promise<number> {
+    if (source_ids.length === 0) return 0;
+    const failures = await this.prisma
+      .withoutScope()
+      .accounting_entry_failures.findMany({
+        where: {
+          organization_id,
+          source_type,
+          source_id: { in: source_ids },
+          resolved_at: null,
+          NOT: [
+            { error_message: { startsWith: 'SKIPPED_' } },
+            { error_message: { startsWith: 'DETECTED_' } },
+          ],
+        },
+        select: { id: true },
+      });
+    for (const failure of failures) await this.enqueueRetry(failure.id, source);
+    return failures.length;
+  }
+
+  /**
    * Filtro de tenant para las lecturas que vienen de una petición (C-04,
    * FQ1-TQ1.1). La tabla no está registrada en `StorePrismaService`, así que
    * `withoutScope()` no filtra nada por sí solo: el predicado se arma aquí con

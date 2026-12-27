@@ -661,6 +661,7 @@
 **/shared/components/module-card/module-card.component.spec.ts
 **/shared/components/multi-selector/multi-selector.search.spec.ts
 **/shared/components/my-profile/*.spec.ts
+**/shared/components/notifications-dropdown/notifications-dropdown.component.spec.ts
 **/shared/components/options-dropdown/options-dropdown.adaptive.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.panel-fit.ui.spec.ts
 **/shared/components/options-dropdown/options-dropdown.component.ui.spec.ts
