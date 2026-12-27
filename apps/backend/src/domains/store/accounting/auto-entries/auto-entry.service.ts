@@ -18131,8 +18131,8 @@ export class AutoEntryService {
     // actuales, la declaración se recalculó entre el rechazo y la re-aprobación →
     // posteamos una corrección append-only en vez de dejar los montos viejos.
     if (book.entity_id) {
-      const db = book.is_store ? this.prisma.withoutScope() : this.prisma;
-      const previous = await db.accounting_entries.findFirst({
+      // Sin scope: ese libro puede no ser el vigente (QUI-1451).
+      const previous = await this.prisma.withoutScope().accounting_entries.findFirst({
         where: {
           organization_id: data.organization_id,
           source_type: 'vat_declaration',
@@ -18305,7 +18305,8 @@ export class AutoEntryService {
 
     // Sólo reversar si la liquidación original fue posteada. Si la declaración
     // nunca se aprobó (no hay asiento vat_declaration), no hay nada que reversar.
-    const original = await this.prisma.accounting_entries.findFirst({
+    // Sin scope: se liquidó en un libro que puede no ser ya el vigente (QUI-1451).
+    const original = await this.prisma.withoutScope().accounting_entries.findFirst({
       where: {
         organization_id: data.organization_id,
         source_type: 'vat_declaration',

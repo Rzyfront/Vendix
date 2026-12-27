@@ -371,8 +371,8 @@ describe('AutoEntryService VAT settlement lifecycle (F5 + 2a/2b)', () => {
         opts.postedLines ?? opts.previousEntry?.accounting_entry_lines ?? [],
       );
     const prisma = {
-      accounting_entries: { findFirst: accEntriesFindFirst },
       withoutScope: () => ({
+        accounting_entries: { findFirst: accEntriesFindFirst },
         accounting_entities: {
           findFirst: jest.fn().mockResolvedValue({ id: entityId }),
         },

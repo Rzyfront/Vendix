@@ -983,6 +983,28 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
       expect(await pending(shop)).toEqual([]);
     });
 
+    it.each(SENSES)('anular lo declarado antes del cambio, %s, lo reversa en su libro', async (_name, back) => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const book = await old_book();
+      const sale = await document(shop, book, 190_000);
+      const draft = await declare(shop, book, [sale]);
+      const event = {
+        declaration_id: draft.id,
+        organization_id: shop.organization_id,
+        store_id: back ? undefined : shop.store_id,
+        accounting_entity_id: book,
+        generated_tax_amount: 190_000,
+        deductible_tax_amount: 0,
+        period_end: draft.period_end,
+      };
+      await as(shop, () => service.onVatSettlement(event), shop.store_id);
+      expect(await balances(book, CODES)).toEqual([0, 0, -190_000, 0, 0]);
+      await switchMode();
+      await as(shop, () => service.onVatSettlementReversed(event), shop.store_id);
+      expect(await balances(book, CODES)).toEqual([-190_000, 0, 0, 0, 0]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
     it('con el mes de la tienda ya cerrado, su parte se registra hoy y no se pierde', async () => {
       const shop = await company();
       const old_sale = await document(shop, shop.store_book, 190_000);
