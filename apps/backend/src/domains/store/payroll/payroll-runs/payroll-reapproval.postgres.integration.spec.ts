@@ -220,7 +220,9 @@ describeDestructiveE2E('Nómina revertida y aprobada de nuevo (QUI-1419)', () =>
     await as(() => payroll.approve(id));
     // Sin el enlace en la nómina también se encuentra la vigente.
     await db.payroll_runs.update({ where: { id }, data: { accounting_entry_id: null } });
-    await autoEntry.onPayrollApproved({ payroll_run_id: id, organization_id: organizationId, store_id: storeId });
+    await as(() =>
+      autoEntry.onPayrollApproved({ payroll_run_id: id, organization_id: organizationId, store_id: storeId }),
+    );
     expect((await books(id)).map((entry) => entry.status)).toEqual(['voided', 'posted']);
   });
 
