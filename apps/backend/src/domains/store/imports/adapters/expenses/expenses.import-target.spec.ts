@@ -19,6 +19,7 @@ import {
   type ImportStagingRow,
 } from '../../contracts/imports-contract';
 import type { ApplyCtx, RevertCtx } from '../../contracts/import-target-handler.types';
+import { useImportScope } from '../../contracts/testing/import-scope.testing';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
 import { ImportRunViewService } from '../../staging/import-run-view.service';
@@ -269,6 +270,9 @@ describe('ExpensesImportTarget · row rules', () => {
 });
 
 describe('ExpensesImportTarget · document mode (a receipt = header + lines → ONE expense, D10)', () => {
+  // Expenses load in a later phase: «Cargar» only opens with the module on.
+  useImportScope({}, ['expenses']);
+
   /** What the generic reader of u4-02 stores for a photographed receipt. */
   const readerHeader = [
     { key: 'Establecimiento', value: 'Taxis Libres', row_ref: '1:p1:f1' },

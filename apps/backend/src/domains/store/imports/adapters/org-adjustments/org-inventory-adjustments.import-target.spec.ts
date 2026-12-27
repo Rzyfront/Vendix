@@ -629,7 +629,9 @@ describeTwoStores('Ajustes de organización · Postgres (tiendas A, B y C)', () 
         expect(card).toMatchObject({ governed: 1, message: 'Una tienda exige aprobación para ajustes de inventario: 1 fila' });
         const gates = () =>
           w.q<{ id: number; store_id: number; entity_id: number; status: string }>(
-            Prisma.sql`SELECT id, store_id, entity_id, status::text AS status FROM workflow_approval_gates ORDER BY id`,
+            // Only this organization: other specs leave committed gates in the same database.
+            Prisma.sql`SELECT id, store_id, entity_id, status::text AS status FROM workflow_approval_gates
+              WHERE organization_id = ${h.a.organization_id} ORDER BY id`,
           );
         const approve = () => h.tx.$executeRaw(Prisma.sql`UPDATE workflow_approval_gates SET status = 'approved' WHERE store_id = ${h.c.store_id}`);
 
