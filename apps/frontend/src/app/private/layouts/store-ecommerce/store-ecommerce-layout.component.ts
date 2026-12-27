@@ -67,6 +67,7 @@ import { EcommerceProductOptionsService } from '../../modules/ecommerce/services
 import { AppImageDirective } from '../../../shared/directives/app-image.directive';
 import { IMAGE_DISPLAY, ImageSizes, LOGO_WIDTH } from '../../../shared/utils/image-sizes.util';
 import { resolveStorefrontLogoSizes } from '../../modules/ecommerce/utils/slider-profile-logo.util';
+import { VendixWebpPipe } from '../../../shared/pipes/vendix-webp.pipe';
 
 // Footer types (matching backend interfaces)
 interface FooterStoreInfo {
@@ -117,6 +118,7 @@ interface FooterSettings {
   selector: 'app-store-ecommerce-layout',
   standalone: true,
   imports: [
+    VendixWebpPipe,
     AppImageDirective,
     RouterModule,
     SearchAutocompleteComponent,

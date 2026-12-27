@@ -226,6 +226,7 @@ export const RECOMMENDED_PANEL_ORDER: readonly PanelOrderNode[] = [
       'settings_printers',
       'marketing_social_sales',
       'settings_bulk_uploads',
+      'settings_imports',
       'settings_security',
       'settings_ai_agents',
       'settings_domains',

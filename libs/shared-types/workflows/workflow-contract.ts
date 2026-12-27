@@ -1026,6 +1026,7 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("location_id", "Id de la bodega", "id"),
       tok("quantity_change", "Cambio de cantidad", "number"),
       tok("adjustment_type", "Tipo de ajuste"),
+      tok("reason_code", "Código de motivo"),
     ],
     business_id: ["adjustment_id"],
     once_per: [{ entity: "inventory_adjustment", keys: ["adjustment_id"], label: "el mismo ajuste" }],

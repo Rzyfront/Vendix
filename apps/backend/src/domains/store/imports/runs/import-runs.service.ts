@@ -1,5 +1,7 @@
 import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type Redis from 'ioredis';
+import { REDIS_CLIENT } from '@common/redis/redis.module';
 import type { Queue } from 'bullmq';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '@common/audit/audit.service';
@@ -8,28 +10,23 @@ import {
   type RequestContext,
 } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
-import { withJobOrigin } from '@common/queue/job-origin';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_ANALYZE_QUEUE,
   IMPORT_PERMISSIONS,
-  importRunRequestId,
+  checkImportRunTransition,
+  importCancelKey,
+  isNeedsInputReason,
   type ImportRunContext,
+  type ImportRunFailureCode,
   type ImportRunStatus,
+  type NeedsInputReason,
   type StageProgress,
 } from '../contracts/imports-contract';
-import type {
-  ImportRunOriginF0 as ImportRunOrigin,
-  ImportRunViewF0 as ImportRunView,
-} from '../contracts/imports-f0-legacy.types';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
-import {
-  IMPORT_ANALYZE_JOB_NAME,
-  IMPORT_ANALYZE_JOB_RETENTION_SECONDS,
-  importAnalyzeJobId,
-  type ImportAnalyzeJobData,
-} from '../analysis/import-analyze.types';
+import { importAnalyzeJobId } from '../analysis/import-analyze.types';
 import { ImportRunLimitsService } from './import-run-limits.service';
+import { ImportRunTransitionHooks } from './import-run-hooks';
 import { nextImportRunNumber } from './import-run-number';
 import {
   IMPORT_RUN_IMMEDIATE_CANCEL_STATUSES,
@@ -39,7 +36,9 @@ import {
 import {
   toImportRunStatus,
   toImportRunView,
+  type ImportRunCreatedView,
   type ImportRunRow,
+  type ImportRunStoredOrigin,
   type ImportSourceRow,
 } from './import-run.view';
 
@@ -56,14 +55,21 @@ export const IMPORT_AUDIT_ACTIONS = {
 
 export interface CreateImportRunInput {
   context?: ImportRunContext;
-  origin: ImportRunOrigin;
+  origin: ImportRunStoredOrigin;
 }
 
 export interface ImportRunTransitionOptions {
   /** Narrow the allowed sources (still intersected with the state machine). */
   from?: readonly ImportRunStatus[];
   stage_progress?: StageProgress[];
+  /** Required by every entry to `failed` (closed list of u0-03, §13.2). */
+  failure_code?: ImportRunFailureCode;
+  /** Reason of a `needs_input` target. */
+  needs_input_reason?: NeedsInputReason;
 }
+
+/** TTL of the cooperative cancel key `import:cancel:{public_id}` (§13.3). */
+export const IMPORT_CANCEL_KEY_TTL_SECONDS = 24 * 60 * 60;
 
 /**
  * Lifecycle of an import run (odd/tasks/importador-universal.md §2.1 etapa 0,
@@ -84,6 +90,9 @@ export class ImportRunsService {
     @InjectQueue(IMPORT_ANALYZE_QUEUE) private readonly queue: Queue,
     private readonly limits: ImportRunLimitsService,
     private readonly audit: AuditService,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    /** u2-07: bell and `import.run.finished` after a won move (bound in ImportsModule). */
+    @Optional() private readonly hooks?: ImportRunTransitionHooks,
   ) {}
 
   /**
@@ -111,8 +120,11 @@ export class ImportRunsService {
 
   // ─── HTTP flows ─────────────────────────────────────────────────────────
 
-  /** Creates the run (`uploaded`) and enqueues its analysis. */
-  async create(input: CreateImportRunInput): Promise<ImportRunView> {
+  /**
+   * Creates the run (`uploaded`), without its analysis: the files come after,
+   * and `ImportRunLifecycleService.analyze` enqueues it once they are stored.
+   */
+  async create(input: CreateImportRunInput): Promise<ImportRunCreatedView> {
     const ctx = this.requireTenant();
 
     if (!(await this.limits.consumeHourlyRun(ctx.store_id))) {
@@ -133,38 +145,6 @@ export class ImportRunsService {
       ),
     }));
 
-    const data: ImportAnalyzeJobData = {
-      run_id: run.id,
-      public_id: run.public_id,
-      store_id: ctx.store_id,
-      organization_id: ctx.organization_id,
-      user_id: ctx.user_id,
-      roles: ctx.roles ?? [],
-      permissions: ctx.permissions ?? [],
-      request_id: importRunRequestId(run.public_id),
-      revision: run.revision,
-      enqueued_at: new Date().toISOString(),
-    };
-
-    try {
-      await this.queue.add(
-        IMPORT_ANALYZE_JOB_NAME,
-        withJobOrigin(data, `http:importador/${input.origin}`),
-        {
-          jobId: importAnalyzeJobId(run.public_id, run.revision),
-          attempts: 1,
-          removeOnComplete: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
-          removeOnFail: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
-        },
-      );
-    } catch (error) {
-      this.logger.error(
-        `Import run ${run.public_id} could not be enqueued: ${(error as Error)?.message ?? error}`,
-      );
-      await this.transition(run.id, 'failed', { from: ['uploaded'] });
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
-    }
-
     await this.audit.log({
       userId: ctx.user_id,
       storeId: ctx.store_id,
@@ -183,51 +163,122 @@ export class ImportRunsService {
   }
 
   /** `GET store/imports/:public_id` (polling). */
-  async getView(publicId: string): Promise<ImportRunView> {
+  async getView(publicId: string): Promise<ImportRunCreatedView> {
     const run = await this.findVisible(publicId);
     return toImportRunView(run, await this.loadSources(run.id));
   }
 
   /**
-   * §5 Cancelación, in analysis or preview: immediate, without effects on the
-   * store's data; deletes the staging and drops the queued analysis. Cancelling
-   * an already cancelled run answers its current view (idempotent).
+   * «Descartar importación» before the load (§13.3), author-only (the
+   * controller checks it):
+   *
+   * - `uploaded`, `ready`, `needs_input` (not `approval`): immediate and
+   *   without effects on business data — compare-and-set to `cancelled`,
+   *   staging deleted, queued analysis dropped.
+   * - `analyzing`: the API and the worker are different processes, so the
+   *   request is the key `import:cancel:{public_id}` (TTL 24 h) plus
+   *   `cancel_requested_at`, and the run moves to `cancelled` in the same
+   *   compare-and-set. Every write of the job is conditioned on
+   *   `status = 'analyzing'` (`INSERT … SELECT … WHERE EXISTS`, u2-04), so
+   *   nothing more lands; the job deletes the staging and the key when it
+   *   confirms it stopped (`confirmAnalysisStopped`). A job that had not
+   *   started is removed here and the confirmation happens now.
+   *
+   * The load statuses (`queued`, `applying`, `needs_input(approval)`) are
+   * `ImportRunControlService`'s. Cancelling a cancelled run answers its view.
    */
-  async cancel(publicId: string): Promise<ImportRunView> {
+  async cancel(publicId: string, retried = false): Promise<ImportRunCreatedView> {
     const ctx = this.requireTenant();
     const run = await this.findVisible(publicId);
     const from = toImportRunStatus(run.status);
+    if (from === 'cancelled') return this.getView(publicId);
 
-    if (from !== 'cancelled') {
-      const moved = await this.transition(run.id, 'cancelled', {
-        from: IMPORT_RUN_IMMEDIATE_CANCEL_STATUSES,
+    const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
+    const cancellable =
+      IMPORT_RUN_IMMEDIATE_CANCEL_STATUSES.includes(from) &&
+      !(from === 'needs_input' && reason === 'approval');
+    if (!cancellable) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+
+    let moved: boolean;
+    if (from === 'analyzing') {
+      await this.redis.set(importCancelKey(run.public_id), '1', 'EX', IMPORT_CANCEL_KEY_TTL_SECONDS);
+      const result = await this.prisma.import_runs.updateMany({
+        where: { id: run.id, status: 'analyzing' },
+        data: { status: 'cancelled', needs_input_reason: null, cancel_requested_at: new Date() },
       });
-      if (!moved) {
-        const current = await this.findVisible(publicId);
-        if (current.status !== 'cancelled') {
-          throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      moved = (result?.count ?? 0) > 0;
+      if (moved) {
+        await this.afterMove(run, { status: 'analyzing' }, { status: 'cancelled' });
+        // A job that never started cannot confirm: confirm now.
+        if (await this.dropQueuedAnalysis(run.public_id, run.revision)) {
+          await this.confirmAnalysisStopped(run.id, run.public_id);
         }
       } else {
+        await this.redis.del(importCancelKey(run.public_id)).catch(() => 0);
+      }
+    } else {
+      const check = checkImportRunTransition(
+        { status: from, needs_input_reason: reason },
+        { status: 'cancelled' },
+        { pages_done: 0, completed_at: run.completed_at ?? null },
+      );
+      if (!check.ok) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      const result = await this.prisma.import_runs.updateMany({
+        where: {
+          id: run.id,
+          status: from,
+          ...(from === 'needs_input' ? { needs_input_reason: reason } : {}),
+        },
+        data: { status: 'cancelled', needs_input_reason: null },
+      });
+      moved = (result?.count ?? 0) > 0;
+      if (moved) {
+        await this.afterMove(run, { status: from, needs_input_reason: reason }, { status: 'cancelled' });
         await this.discardStaging(run.id);
         await this.dropQueuedAnalysis(run.public_id, run.revision);
-        await this.audit.log({
-          userId: ctx.user_id,
-          storeId: ctx.store_id,
-          organizationId: ctx.organization_id,
-          action: IMPORT_AUDIT_ACTIONS.cancelled,
-          resource: IMPORT_AUDIT_RESOURCE,
-          resourceId: run.id,
-          metadata: {
-            public_id: run.public_id,
-            origin: run.origin,
-            status_before: from,
-            started_by_user: run.user_id === ctx.user_id,
-          },
-        });
       }
     }
 
+    if (!moved) {
+      const current = await this.findVisible(publicId);
+      if (current.status === 'cancelled') return this.getView(publicId);
+      // Lost the race to the job (e.g. the analysis just moved to `ready`):
+      // cancel once more from the status the run has now.
+      const latest = toImportRunStatus(current.status);
+      if (!retried && latest !== from && IMPORT_RUN_IMMEDIATE_CANCEL_STATUSES.includes(latest)) {
+        return this.cancel(publicId, true);
+      }
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+    }
+
+    await this.audit.log({
+      userId: ctx.user_id,
+      storeId: ctx.store_id,
+      organizationId: ctx.organization_id,
+      action: IMPORT_AUDIT_ACTIONS.cancelled,
+      resource: IMPORT_AUDIT_RESOURCE,
+      resourceId: run.id,
+      metadata: {
+        public_id: run.public_id,
+        origin: run.origin,
+        status_before: from,
+        started_by_user: run.user_id === ctx.user_id,
+      },
+    });
     return this.getView(publicId);
+  }
+
+  /**
+   * The analysis job confirms it stopped (§13.3): when its run was
+   * cancelled, it deletes what a chunk wrote before the cancellation and
+   * the cancel key. Idempotent; a run that is not `cancelled` is untouched.
+   */
+  async confirmAnalysisStopped(runId: number, publicId: string): Promise<boolean> {
+    const run = await this.findForWorker(runId);
+    if (!run || run.status !== 'cancelled') return false;
+    await this.discardStaging(runId);
+    await this.redis.del(importCancelKey(publicId)).catch(() => 0);
+    return true;
   }
 
   // ─── Worker-side helpers (run inside `runIsolated` with the snapshot) ────
@@ -242,7 +293,9 @@ export class ImportRunsService {
   /**
    * Compare-and-set move along the state machine. `true` only if THIS call
    * moved the run; `false` when the run was no longer in an allowed source
-   * status (another actor won the race).
+   * status (another actor won the race) or the guard of u0-03 rejects the
+   * edge (`failed` without `failure_code`, a continuation to `ready`…).
+   * The winner reports the move (`ImportRunTransitionHooks`).
    */
   async transition(
     runId: number,
@@ -253,16 +306,40 @@ export class ImportRunsService {
       (status) => !options.from || options.from.includes(status),
     );
     if (allowed.length === 0) return false;
+    const current = await this.findForWorker(runId);
+    if (!current || !allowed.includes(current.status as ImportRunStatus)) return false;
+    const fromStatus = current.status as ImportRunStatus;
+    const fromReason = isNeedsInputReason(current.needs_input_reason) ? current.needs_input_reason : null;
+    const toPosition = { status: to, needs_input_reason: options.needs_input_reason ?? null };
+    const check = checkImportRunTransition(
+      { status: fromStatus, needs_input_reason: fromReason },
+      toPosition,
+      {
+        // Statuses this service moves never come from the load.
+        pages_done: 0,
+        completed_at: current.completed_at ?? null,
+        failure_code: options.failure_code ?? null,
+      },
+    );
+    if (!check.ok) return false;
     const result = await this.prisma.import_runs.updateMany({
-      where: { id: runId, status: { in: allowed } },
+      where: {
+        id: runId,
+        status: fromStatus,
+        ...(fromStatus === 'needs_input' && { needs_input_reason: fromReason }),
+      },
       data: {
         status: to,
+        needs_input_reason: options.needs_input_reason ?? null,
+        ...(options.failure_code && { failure_code: options.failure_code }),
         ...(options.stage_progress && {
           stage_progress: options.stage_progress,
         }),
       },
     });
-    return (result?.count ?? 0) > 0;
+    if ((result?.count ?? 0) === 0) return false;
+    await this.afterMove(current, { status: fromStatus, needs_input_reason: fromReason }, toPosition);
+    return true;
   }
 
   /** Saves the progress only while the run is still in `status`. */
@@ -338,6 +415,20 @@ export class ImportRunsService {
     })) as ImportSourceRow[];
   }
 
+  private async afterMove(
+    run: Pick<ImportRunRow, 'id' | 'store_id'>,
+    from: { status: ImportRunStatus; needs_input_reason?: NeedsInputReason | null },
+    to: { status: ImportRunStatus; needs_input_reason?: NeedsInputReason | null },
+  ): Promise<void> {
+    await this.hooks?.afterMove({
+      run_id: run.id,
+      store_id: run.store_id,
+      from: { status: from.status, needs_input_reason: from.needs_input_reason ?? null },
+      to: { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
+      sets_completion: false,
+    });
+  }
+
   private async discardStaging(runId: number): Promise<void> {
     await this.prisma.import_staging_rows.deleteMany({
       where: { run_id: runId },
@@ -345,24 +436,28 @@ export class ImportRunsService {
   }
 
   /**
-   * Removes the analysis job if it has not started. An active job cannot be
-   * removed: it sees `cancelled` at its next stage and stops by itself.
+   * Removes the analysis job if it has not started. `true` when no job is
+   * left to confirm the cancellation (removed or absent); an active job
+   * sees `cancelled` at its next chunk and confirms by itself.
    */
   private async dropQueuedAnalysis(
     publicId: string,
     revision: number,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       const job = await this.queue.getJob(importAnalyzeJobId(publicId, revision));
-      if (!job) return;
+      if (!job) return true;
       const state = await job.getState();
       if (state === 'waiting' || state === 'delayed' || state === 'prioritized') {
         await job.remove();
+        return true;
       }
+      return state === 'completed' || state === 'failed' || state === 'unknown';
     } catch (error) {
       this.logger.warn(
         `Import run ${publicId}: queued analysis not removed (${(error as Error)?.message ?? error}); the worker will see it cancelled`,
       );
+      return false;
     }
   }
 }

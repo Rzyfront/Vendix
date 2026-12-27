@@ -45,7 +45,11 @@ describe('DianAxisDetailComponent — heredar habilitación', () => {
     const fixture = TestBed.createComponent(DianAxisDetailComponent);
     await fixture.whenStable();
     const root: HTMLElement = fixture.nativeElement;
-    expect(root.querySelector('app-dian-test-set-panel')).not.toBeNull();
+    expect(root.querySelector(
+        type === 'support_document'
+          ? 'app-dian-support-test-set-panel'
+          : 'app-dian-test-set-panel',
+      )).not.toBeNull();
     if (hasPermission.calls.any()) expect(hasPermission).toHaveBeenCalledWith('invoicing:write');
     return root.querySelector('app-dian-enablement-inheritance-panel') !== null;
   }

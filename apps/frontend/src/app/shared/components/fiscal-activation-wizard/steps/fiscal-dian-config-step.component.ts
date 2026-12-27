@@ -18,7 +18,7 @@ import { FiscalWizardStepHost } from '../wizard-step.contract';
 import { ButtonComponent } from '../../button/button.component';
 import { IconComponent } from '../../icon/icon.component';
 import {
-  DIAN_ENABLEMENT_STATUS_LABELS,
+  dianAxisStatusLabel,
   DIAN_ENVIRONMENT_LABELS,
   FiscalReadinessAxis,
   FiscalReadinessResponse,
@@ -130,10 +130,7 @@ export class FiscalDianConfigStepComponent implements FiscalWizardStepHost {
 
   private readiness_requested = false;
 
-  readonly statusLabel = computed(() => {
-    const status = this.axis()?.enablement_status ?? 'not_started';
-    return DIAN_ENABLEMENT_STATUS_LABELS[status] ?? status;
-  });
+  readonly statusLabel = computed(() => dianAxisStatusLabel(this.axis()));
 
   readonly environmentLabel = computed(() => {
     const env = this.axis()?.environment;

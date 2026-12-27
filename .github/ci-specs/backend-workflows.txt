@@ -99,6 +99,7 @@ src/domains/platform-crm/platform-crm.seed.spec.ts
 src/domains/platform-crm/platform-permission-assignment.spec.ts
 src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
 src/domains/received-documents/services/received-document-pages.service.spec.ts
+src/domains/store/accounting/account-mappings/account-mapping.balance-groups.spec.ts
 src/domains/store/accounting/auto-entries/accounting-events.listener.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.pos-credit-note-lane.spec.ts
 src/domains/store/accounting/auto-entries/auto-entry.refund-withholding-reversal.spec.ts
@@ -135,6 +136,7 @@ src/domains/store/analytics/services/sales-analytics.trends.spec.ts
 src/domains/store/analytics/services/session-product-sales.calculator.spec.ts
 src/domains/store/analytics/utils/reversal-reason.util.spec.ts
 src/domains/store/brands/brands.service.spec.ts
+src/domains/store/bulk-import/bulk-import.module.spec.ts
 src/domains/store/carrier/carrier-delivery.service.assigned-route.spec.ts
 src/domains/store/carrier/carrier-delivery.service.card-terminal.spec.ts
 src/domains/store/cash-registers/sessions/cash-session-reversals.util.spec.ts
@@ -323,8 +325,18 @@ src/domains/store/orders/shared/pending-balance.util.spec.ts
 src/domains/store/orders/utils/installment-schedule-calculator.spec.ts
 src/domains/store/orders/utils/invoice-lock.util.spec.ts
 src/domains/store/payment-links/payment-links.service.spec.ts
+src/domains/store/payment-validation/ai/adapters/payment-classifier.adapter.spec.ts
+src/domains/store/payment-validation/ai/payment-ai-orchestrator.service.spec.ts
+src/domains/store/payment-validation/ai/payment-ai-query.service.spec.ts
+src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
+src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
+src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
+src/domains/store/payment-validation/inbound/email-signature-verifier.service.spec.ts
+src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
 src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
+src/domains/store/payment-validation/services/payment-matching.service.spec.ts
 src/domains/store/payment-validation/services/payment-receipt-upload.service.spec.ts
+src/domains/store/payment-validation/services/payment-scoring.spec.ts
 src/domains/store/payment-validation/services/payment-validation-actions.service.spec.ts
 src/domains/store/payments/counter-charge-balance.spec.ts
 src/domains/store/payments/counter-charge-taxes.spec.ts
@@ -363,6 +375,7 @@ src/domains/store/payroll/pila/pila-report.service.spec.ts
 src/domains/store/payroll/settlements/settlement-calculation.service.spec.ts
 src/domains/store/payroll/settlements/settlement-cases.spec.ts
 src/domains/store/payroll/settlements/settlement-flow.service.spec.ts
+src/domains/store/print-formats/lib/__tests__/roll-table-columns.spec.ts
 src/domains/store/print-formats/listeners/cash-session-blind-close-email.listener.spec.ts
 src/domains/store/print-formats/providers/__tests__/cash-session-close.provider.spec.ts
 src/domains/store/print-formats/providers/dispatch-ticket-line-details.spec.ts

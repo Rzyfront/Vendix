@@ -1,0 +1,58 @@
+import { IMPORT_APPLY_INTERRUPTED } from '../apply/import-apply.types';
+import { importOutcomeReasonText, importRowIssueText, importStockReasonText } from './import-row-outcomes.labels';
+
+/**
+ * Como dueño de una tienda, quiero leer por qué no se cargó cada fila, para
+ * corregirla sin pedir ayuda (u5-04a).
+ */
+describe('motivos de una fila (u5-04a)', () => {
+  const GENERIC = 'La fila tenía un error y no se cargó.';
+
+  it.each(['price_invalid', 'invalid_price', 'invalid_type', 'invalid_row', 'barcode_in_use', 'tax_id_other_supplier', 'tax_id_repeated_in_file', 'IMPORT_ROW_INTERRUPTED', 'required', 'email_in_use', 'not_found'])(
+    '%s tiene texto propio, no el genérico',
+    (code) => {
+      const text = importOutcomeReasonText('error', code);
+      expect(text).toEqual(expect.any(String));
+      expect(text).not.toBe(GENERIC);
+      expect(text).not.toContain(code);
+    },
+  );
+
+  it('un precio negativo es un número: el motivo dice desde cuánto vale', () => {
+    expect(importOutcomeReasonText('error', 'invalid_price')).toContain('mayor o igual a 0');
+  });
+
+  it('un registro interrumpido dice lo mismo que su fila', () => {
+    expect(importOutcomeReasonText('error', 'IMPORT_ROW_INTERRUPTED')).toBe(IMPORT_APPLY_INTERRUPTED.message);
+  });
+
+  it('un código sin texto: el genérico en pantalla y nada en la descarga, nunca el código', () => {
+    expect(importOutcomeReasonText('error', 'algo_raro')).toBe(GENERIC);
+    expect(importRowIssueText('algo_raro')).toBeNull();
+    expect(importRowIssueText(undefined)).toBeNull();
+  });
+
+  it.each(['separate_key_in_use', 'separate_key_required', 'variant_not_allowed', 'lodging_product', 'record_busy', 'page_time_exhausted', 'legal_person_needs_nit', 'missing_legal_name', 'missing_city', 'invalid_municipality', 'document_repeated_in_file', 'sku_repeated_in_file'])(
+    'un repetido que no se pudo cambiar (%s) dice por qué',
+    (code) => {
+      expect(importOutcomeReasonText('error', code)).not.toBe(GENERIC);
+      expect(importRowIssueText(code)).toEqual(expect.any(String));
+    },
+  );
+
+  it('lo que cambió después de la vista previa, y lo que ya estaba igual, tienen su motivo', () => {
+    expect(importOutcomeReasonText('existing', 'changed_since_preview')).toContain('después de la vista previa');
+    expect(importOutcomeReasonText('existing', 'nothing_to_change')).toContain('lo mismo');
+  });
+
+  it('existencia de un producto que ya estaba: dice dónde se carga su cantidad', () => {
+    expect(importStockReasonText('stock_of_existing')).toContain('Inventario → Ajustes');
+  });
+
+  it('sin inventario: la falta de tiempo, el corte y el producto ocupado dicen cada uno lo suyo (u6-33)', () => {
+    expect(importStockReasonText('stock_no_time')).toMatch(/^No alcanzó el tiempo para cargar su cantidad\..*Inventario → Ajustes/);
+    expect(importStockReasonText('IMPORT_ROW_INTERRUPTED')).toBe('La carga se interrumpió antes de registrar su cantidad.');
+    // Lo guardado antes de u6-33 se lee igual.
+    expect(importStockReasonText('stock_busy')).toBe('Otra operación estaba usando el producto en ese momento.');
+  });
+});

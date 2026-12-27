@@ -1,6 +1,6 @@
 import { Component, computed, effect, input, model, output, signal, untracked } from '@angular/core';
 import { ButtonComponent, ModalComponent } from '../../../../../../../shared/components';
-import { customerDisplayName } from '../../../../../../../shared/utils/customer-display-name.util';
+import { customerContactLabel, customerDisplayName } from '../../../../../../../shared/utils/customer-display-name.util';
 import { whatsappUsernameLabel } from '../../../../../../../shared/utils/whatsapp-username.util';
 import { CrmContactMatch } from '../crm-inbox.interface';
 import type { ContactNoun } from '../crm-inbox.utils';
@@ -117,7 +117,7 @@ export class ContactMatchModalComponent {
   }
 
   protected name(match: CrmContactMatch): string {
-    return customerDisplayName(match, match.email || `Cliente #${match.id}`);
+    return customerDisplayName(match, customerContactLabel(match));
   }
 
   protected details(match: CrmContactMatch): string {
