@@ -1341,6 +1341,11 @@ describe('AIAgentService.runAgentStream', () => {
         confirmationToken: 'su-1',
       },
     );
+    // The step says who asks: the limits of the chat depend on it (u5-12a).
+    expect(executionOptions).toHaveBeenLastCalledWith(
+      'create_expense',
+      expect.objectContaining({ confirmationToken: 'su-1', invokingAgentKey: 'vexi' }),
+    );
     expect(result.pending_confirmation).toBeUndefined();
     expect(result.execution?.outcome).not.toBe('completed_verified');
     expect(chunks.map((c) => c.type)).toEqual([

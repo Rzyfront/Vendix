@@ -79,6 +79,11 @@ export interface ToolExecutionContext {
    * a tool argument; absent outside a turn (MCP, scripts).
    */
   conversation_id?: number;
+  /**
+   * Agent that runs the tool (`vex`, `vexi`…), from
+   * `ToolExecutionOptions.invokingAgentKey`. Never a tool argument.
+   */
+  agent_key?: string;
   /** Cooperative cancellation only; never an authority or rollback guarantee. */
   signal?: AbortSignal;
   deadlineMs?: number;
@@ -128,6 +133,8 @@ export interface RegisteredTool {
    * envelope la porten sin depender del default.
    */
   version?: string;
+  /** Arguments that hold what the person pasted: the log only says how long they are. */
+  unloggedArgs?: readonly string[];
   /** Release-owned discovery data only. Never fill this from customer prompts. */
   discovery?: {
     synonyms?: string[];

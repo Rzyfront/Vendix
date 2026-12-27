@@ -452,7 +452,13 @@ export class WriteBatchExecutorService {
             const output = await this.toolRegistry.executeTool(
               step.tool,
               step.arguments,
-              { confirmationToken: token },
+              {
+                confirmationToken: token,
+                invokingAgentKey: 'vex',
+                ...(row.conversation_id != null
+                  ? { conversationId: row.conversation_id }
+                  : {}),
+              },
             );
             dispatch.outcome = 'returned';
             dispatch.output = output;
