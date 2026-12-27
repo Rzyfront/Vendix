@@ -4664,6 +4664,7 @@ describe('D.4 — recálculo de propina al cancelar (F-001)', () => {
       },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue([
           { total_price: 20000, order_item_taxes: [{ tax_amount: 3800 }] },
