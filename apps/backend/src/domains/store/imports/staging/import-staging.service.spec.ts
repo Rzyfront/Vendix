@@ -724,7 +724,9 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
   });
 
   it('un XML recibido no se carga con «Cargar»: sale con «Registrar en Documentos recibidos» solo para quien puede (u3-18)', async () => {
-    const w = build();
+    // As the real handler: no required field and no match key.
+    const receivedXml = fakeHandler({ key: 'received_documents_xml', fields: [field('cufe', 'CUFE', false, ['cufe'])], matchKeys: [], movements: ['create'] });
+    const w = build({ handlers: [products, accounts, customers, suppliers, receivedXml] });
     const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
     Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'received_documents_xml', movement: 'create' });
     rowsOf(w, tableId).forEach((row) => (row.action = 'skip'));

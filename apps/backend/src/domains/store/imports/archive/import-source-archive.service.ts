@@ -302,10 +302,10 @@ export class ImportSourceArchiveService {
 
   /** The copies of the rows of that original: each part of «Dividir» has its own. */
   private async rowsKeysOf(run: StagingRunRecord, source: KeptSource): Promise<string[]> {
-    const holders = await this.prisma.import_sources.findMany({
+    const holders = (await this.prisma.import_sources.findMany({
       where: { store_id: run.store_id, archive_key: source.archive_key, archive_rows_key: { not: null } },
       select: { archive_rows_key: true },
-    });
+    })) as { archive_rows_key: string | null }[];
     return [...new Set(holders.flatMap((h) => h.archive_rows_key ?? []))];
   }
 

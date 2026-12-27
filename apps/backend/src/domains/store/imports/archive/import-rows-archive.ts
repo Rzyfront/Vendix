@@ -391,7 +391,7 @@ export class ImportRowsArchive {
 
   async isThere(key: string): Promise<boolean> {
     const head = await this.s3.headObjectMeta(key);
-    return !!head && head.contentLength > 0;
+    return (head?.contentLength ?? 0) > 0;
   }
 
   /** The kept rows of a file. No AI, no staging: only the copy. */

@@ -18,7 +18,7 @@ import type { ImportRowLedger } from '../normalize/row-ledger';
 
 type Db = Pick<Prisma.TransactionClient, 'import_tables' | 'import_staging_rows' | 'import_decisions'>;
 type Mine = { run_id: number; store_id: number };
-type Source = { id: number; ai_batches: unknown };
+type Source = { id: number; ai_batches?: unknown };
 
 interface HalfTable {
   id: bigint;
