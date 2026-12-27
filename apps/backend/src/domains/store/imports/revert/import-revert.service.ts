@@ -1559,7 +1559,8 @@ export class ImportRevertEngine {
       const going = scope.filter((i) => i.target === target && !held.has(i.id)).map((i) => i.id);
       if (scope.some((i) => i.target === target)) out.push(...((await this.handler(target)?.revertNotices?.(run, going, db)) ?? []));
     }
-    return out;
+    // Two targets may say the same of the books they share.
+    return [...new Set(out)];
   }
 
   /** `settle` of every target: never stops the end of the undo, the reconciler tries again. */
@@ -2270,7 +2271,7 @@ export class ImportRevertService {
     const normalized = normalizeRequest(request);
     return this.readOnly(run, caller, async (db, _adoption, tx) => {
       const decision = await this.decide(db, run, normalized, tx);
-      assertRevertPermissions(decision.plan.scope, caller);
+      assertRevertPermissions(await this.engine.missingPermissions(db, run, decision.plan.scope, caller.granted));
       return this.fileOf(db, run, decision, caller);
     });
   }
@@ -2281,8 +2282,9 @@ export class ImportRevertService {
     const caller = this.caller();
     const run = await this.visibleRun(publicId, caller);
     const outcome = await this.outcomeNow(run, caller, await this.engine.outcome(this.tx.base(), run));
-    assertRevertPermissions(blockedOf(outcome.records).map((r) => r.item), caller);
-    return this.fileOf(this.tx.base(), run, outcome, caller);
+    const db = this.tx.base();
+    assertRevertPermissions(await this.engine.missingPermissions(db, run, blockedOf(outcome.records).map((r) => r.item), caller.granted));
+    return this.fileOf(db, run, outcome, caller);
   }
 
   /**
