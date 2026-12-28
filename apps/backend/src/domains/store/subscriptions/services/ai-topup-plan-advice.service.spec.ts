@@ -142,6 +142,8 @@ describe('AiTopupPlanAdviceService', () => {
 
   it.each([
     ['a plan change waiting for payment', { pending_plan_id: 2 }],
+    ['a plan change at the end of the period', { scheduled_plan_id: 2 }],
+    ['a cancellation on its way', { scheduled_cancel_at: new Date() }],
     ['an overdue subscription', { state: 'grace_soft' }],
     ['no plan', { paid_plan: null, plan: null }],
   ])('says nothing with %s', async (_label, sub) => {

@@ -56,6 +56,7 @@ export interface AiTopup {
   expired: boolean;
   /** Window payment not finished yet: nothing was charged. */
   awaiting_payment: boolean;
+  idempotency_key: string;
   /** Wompi's window, only while the payment is left to finish. */
   checkout?: WompiWidgetConfig;
 }
@@ -79,6 +80,8 @@ export interface AiTopupHistoryPage {
 
 /** Backend error when the subscription has no chargeable saved card. */
 export const AI_TOPUP_NO_CARD_ERROR = 'AI_TOPUP_001';
+const UNANSWERED_KEY = 'vendix.ai-topup.unanswered';
+
 /** The size was turned off or changed after the screen loaded. */
 export const AI_TOPUP_OFFER_CHANGED_ERRORS: readonly string[] = ['AI_TOPUP_005', 'AI_TOPUP_006'];
 /** `failure_reason` when Wompi says the saved card is gone or revoked. */
@@ -133,6 +136,28 @@ export class AiTopupService {
   /** Leaves an unfinished PSE/Nequi payment to start another one. */
   abandon(id: number): Observable<ApiResponse<AiTopup>> {
     return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/abandon`, {});
+  }
+
+  /**
+   * The key of a purchase whose answer never arrived (network down, page left).
+   * Kept for the tab, so opening again shows how it ended before offering
+   * another one.
+   */
+  unanswered(): string | null {
+    try {
+      return sessionStorage.getItem(UNANSWERED_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  setUnanswered(key: string | null): void {
+    try {
+      if (key) sessionStorage.setItem(UNANSWERED_KEY, key);
+      else sessionStorage.removeItem(UNANSWERED_KEY);
+    } catch {
+      // Storage off: the purchase works the same.
+    }
   }
 
   /** Where the bank sends the person back; the server adds `?recarga=<id>`. */

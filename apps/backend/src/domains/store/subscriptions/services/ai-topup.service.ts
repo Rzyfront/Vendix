@@ -84,6 +84,8 @@ export interface AiTopupView {
   expired: boolean;
   /** Window payment the person has not finished: nothing was charged. */
   awaiting_payment: boolean;
+  /** Lets the panel recognize a purchase whose answer it never got. */
+  idempotency_key: string;
 }
 
 /**
@@ -130,6 +132,7 @@ export interface AiTopupConsumeResult {
 }
 
 type TopupRow = {
+  idempotency_key: string;
   id: number;
   store_id: number;
   state: string;
@@ -478,6 +481,7 @@ export class AiTopupService {
       const credited = txns?.find(
         (t) => String(t.id) === row.gateway_transaction_id,
       );
+      await this.recordExtraApprovals(row, txns ?? [], now);
       if (credited?.status === WompiTransactionStatus.VOIDED) {
         return this.reverse(
           row.id,
@@ -669,6 +673,10 @@ export class AiTopupService {
         const closed = await this.closeAbandoned(current, now);
         // Paid in the meantime: show it instead of charging again.
         if (closed.state !== 'failed') return this.toView(closed, now);
+      } else if (current.state === 'paid') {
+        // This request is what found out it was approved: the person did not
+        // know, so it is shown instead of charging another one.
+        return this.toView(current, now);
       }
     }
 
@@ -858,6 +866,37 @@ export class AiTopupService {
       row.validity_days === offer.validity_days &&
       new Prisma.Decimal(row.amount).equals(offer.price)
     );
+  }
+
+  /**
+   * The same reference approved twice: only one is credited, the other one is
+   * kept on the row and logged so support returns that money.
+   */
+  private async recordExtraApprovals(
+    row: TopupRow,
+    txns: WompiTransactionData[],
+    now: Date,
+  ): Promise<void> {
+    const extra = txns
+      .filter(
+        (t) =>
+          t.status === WompiTransactionStatus.APPROVED &&
+          String(t.id) !== row.gateway_transaction_id,
+      )
+      .map((t) => String(t.id));
+    if (!extra.length) return;
+    this.logger.error(
+      `AI_TOPUP_DOUBLE_APPROVAL topupId=${row.id} storeId=${row.store_id} ` +
+        `credited=${row.gateway_transaction_id} extra=${extra.join(',')}`,
+    );
+    const previous =
+      row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+        ? (row.metadata as Prisma.JsonObject)
+        : {};
+    await this.prisma.store_ai_topups.updateMany({
+      where: { id: row.id, state: 'paid' },
+      data: { metadata: { ...previous, extra_approvals: extra }, updated_at: now },
+    });
   }
 
   private async closeAbandoned(row: TopupRow, now: Date): Promise<TopupRow> {
@@ -1239,6 +1278,7 @@ export class AiTopupService {
       gateway_payment_method: row.gateway_payment_method,
       expired,
       awaiting_payment: this.isAwaitingPayment(row),
+      idempotency_key: row.idempotency_key,
     };
   }
 

@@ -69,6 +69,8 @@ export class AiTopupPlanAdviceService {
       select: {
         state: true,
         pending_plan_id: true,
+        scheduled_plan_id: true,
+        scheduled_cancel_at: true,
         paid_plan: true,
         plan: true,
         partner_override: { include: { base_plan: true } },
@@ -81,7 +83,10 @@ export class AiTopupPlanAdviceService {
       },
     });
     const plan = sub?.paid_plan ?? sub?.plan;
-    if (!sub || !plan || sub.pending_plan_id || !ADVICE_STATES.has(String(sub.state))) {
+    // A change or cancellation already on its way: today's plan is not the one
+    // to compare with.
+    const leaving = sub?.pending_plan_id || sub?.scheduled_plan_id || sub?.scheduled_cancel_at;
+    if (!sub || !plan || leaving || !ADVICE_STATES.has(String(sub.state))) {
       return {};
     }
 

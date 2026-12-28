@@ -99,6 +99,7 @@ let nextModalId = 0;
           : 'Sigue usando la IA aunque llegues al tope de tu plan'
       "
       [escapeSuspended]="busy()"
+      [showCloseButton]="!charging()"
     >
       <div class="flex flex-col gap-4 p-4">
         @switch (step()) {
@@ -131,10 +132,16 @@ let nextModalId = 0;
                 vuelvas a comprar mientras tanto.
               </p>
               @if (result()?.payment_method === 'checkout') {
-                <p class="text-xs text-text-secondary max-w-xs">
-                  ¿No terminaste el pago? Puedes intentar de nuevo. Si el banco aprueba
-                  este más tarde, sus tokens también se suman.
-                </p>
+                @if (confirmingLeave()) {
+                  <p class="text-sm font-semibold text-text-primary max-w-xs" role="alert">
+                    Si tu banco aprueba este pago más tarde, te cobraría los dos y
+                    recibirías los tokens de los dos. ¿Intentar de nuevo?
+                  </p>
+                } @else {
+                  <p class="text-xs text-text-secondary max-w-xs">
+                    ¿No terminaste el pago en tu banco? Puedes intentar de nuevo.
+                  </p>
+                }
               }
               @if (errorMessage(); as message) {
                 <p class="text-sm text-red-600 max-w-xs" role="alert">{{ message }}</p>
@@ -365,11 +372,19 @@ let nextModalId = 0;
           }
           @case ('pending') {
             @if (result()?.payment_method === 'checkout') {
-              <app-button variant="ghost" [disabled]="busy()" (clicked)="leavePayment()">
-                Intentar de nuevo
-              </app-button>
+              @if (confirmingLeave()) {
+                <app-button variant="ghost" [loading]="busy()" [disabled]="busy()" (clicked)="leavePayment()">
+                  Sí, intentar de nuevo
+                </app-button>
+              } @else {
+                <app-button variant="ghost" (clicked)="confirmingLeave.set(true)">
+                  Intentar de nuevo
+                </app-button>
+              }
             }
-            <app-button variant="primary" (clicked)="close()">Entendido</app-button>
+            <app-button variant="primary" [disabled]="busy()" (clicked)="close()">
+              {{ confirmingLeave() ? 'Esperar al banco' : 'Entendido' }}
+            </app-button>
           }
           @case ('paid') {
             <app-button variant="primary" (clicked)="close()">Entendido</app-button>
@@ -426,8 +441,13 @@ export class AiTopupModalComponent {
   readonly errorMessage = signal<string | null>(null);
   /** The answer never arrived: the same purchase can be sent again safely. */
   readonly retryable = signal(false);
+  /** Leaving a payment the bank may still approve is asked twice. */
+  readonly confirmingLeave = signal(false);
   /** The no_card step was reached because Wompi revoked the saved card. */
   readonly cardRevoked = signal(false);
+
+  /** A charge is on its way: the modal stays open until it is answered. */
+  readonly charging = computed(() => this.step() === 'processing' && this.busy());
 
   readonly selected = computed(
     () => this.offers().find((o) => o.code === this.selectedCode()) ?? null,
@@ -502,9 +522,11 @@ export class AiTopupModalComponent {
     this.step.set('processing');
     this.errorMessage.set(null);
     this.retryable.set(false);
+    this.topups.setUnanswered(this.idempotencyKey);
     this.ask(
       this.topups.purchase(this.idempotencyKey, offer, method),
       (topup) => {
+        this.topups.setUnanswered(null);
         // The store may already have another payment going on: show that one
         // instead of opening a window for something the person did not pick.
         const isThisSale =
@@ -613,6 +635,9 @@ export class AiTopupModalComponent {
   private onPurchaseError(err: unknown): void {
     const http = err as { status?: number; error?: { error_code?: string }; error_code?: string };
     const code = http?.error?.error_code ?? http?.error_code ?? '';
+    const status = http?.status ?? 0;
+    const unknown = status === 0 || status === 429 || status >= 500;
+    if (!unknown) this.topups.setUnanswered(null);
     if (code === AI_TOPUP_NO_CARD_ERROR) {
       this.cardRevoked.set(false);
       this.step.set('no_card');
@@ -626,8 +651,7 @@ export class AiTopupModalComponent {
       this.errorMessage.set(message);
       return;
     }
-    const status = http?.status ?? 0;
-    this.retryable.set(status === 0 || status === 429 || status >= 500);
+    this.retryable.set(unknown);
     this.errorMessage.set(message);
     this.step.set('failed');
   }
@@ -667,6 +691,7 @@ export class AiTopupModalComponent {
 
   private applyResult(topup: AiTopup): void {
     this.result.set(topup);
+    this.confirmingLeave.set(false);
     this.errorMessage.set(null);
     this.retryable.set(false);
     if (topup.state === 'pending') {
@@ -741,6 +766,7 @@ export class AiTopupModalComponent {
     this.busy.set(false);
     this.result.set(null);
     this.cardRevoked.set(false);
+    this.confirmingLeave.set(false);
     this.step.set(this.initialView());
 
     const returned = this.topupId();
@@ -773,8 +799,15 @@ export class AiTopupModalComponent {
           this.savedCard.set(saved_card);
           if (!offers.some((o) => o.code === this.selectedCode())) this.selectedCode.set(null);
           if (this.method() === 'card' && !saved_card) this.method.set(null);
-          const inFlight = topups.find((t) => t.state === 'pending');
-          if (inFlight && this.step() === 'offer') this.applyResult(inFlight);
+          if (this.step() !== 'offer') return;
+          // A purchase whose answer was lost, or one still going on, is shown
+          // before offering another.
+          const lost = this.topups.unanswered();
+          const known =
+            topups.find((t) => lost !== null && t.idempotency_key === lost) ??
+            topups.find((t) => t.state === 'pending');
+          this.topups.setUnanswered(null);
+          if (known) this.applyResult(known);
         },
         error: () => {
           if (session !== this.session) return;

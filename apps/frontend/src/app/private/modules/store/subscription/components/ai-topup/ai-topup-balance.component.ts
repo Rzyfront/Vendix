@@ -87,6 +87,8 @@ import { PanelDatePipe } from '../../../../../../shared/pipes/panel-date.pipe';
             <app-icon name="clock" [size]="12"></app-icon>
             Tienes una recarga con el pago en confirmación.
           </p>
+        } @else if (hasUnfinished()) {
+          <p class="text-xs text-text-secondary">Tienes una recarga sin terminar de pagar.</p>
         }
       </div>
     }
@@ -111,7 +113,10 @@ export class AiTopupBalanceComponent {
     (this.summary()?.topups ?? []).filter((t) => t.state === 'paid'),
   );
   readonly hasPending = computed(() =>
-    (this.summary()?.topups ?? []).some((t) => t.state === 'pending'),
+    (this.summary()?.topups ?? []).some((t) => t.state === 'pending' && !t.awaiting_payment),
+  );
+  readonly hasUnfinished = computed(() =>
+    (this.summary()?.topups ?? []).some((t) => t.awaiting_payment),
   );
 
   constructor() {

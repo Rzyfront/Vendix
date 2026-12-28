@@ -24,6 +24,7 @@ describe('AiTopupHistoryComponent (QUI-1475)', () => {
     gateway_payment_method: 'PSE',
     expired: false,
     awaiting_payment: false,
+    idempotency_key: 'aitopup_prueba1',
     ...extra,
   });
 

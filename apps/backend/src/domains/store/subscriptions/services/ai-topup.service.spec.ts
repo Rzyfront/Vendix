@@ -1061,6 +1061,32 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     expect(rows).toHaveLength(1);
   });
 
+  it('a payment that turns out approved is shown instead of charging another one', async () => {
+    const { service, client, rows, wompiProcessor } = setup();
+    const first = await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+
+    const second = await service.purchase(1, buy('key-00000002'), later);
+
+    expect(second).toMatchObject({ id: first.id, state: 'paid' });
+    expect(wompiProcessor.processPayment).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(1);
+  });
+
+  it('a second approval of the same payment is credited once and kept for support', async () => {
+    const { service, client, rows } = setup();
+    await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValue(txn('APPROVED'));
+    await service.handleWebhookEvent(rows[0].reference, later);
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [...txn('APPROVED').data, ...txn('APPROVED', { id: 'txn-extra' }).data],
+    } as any);
+    await service.handleWebhookEvent(rows[0].reference, later);
+
+    expect(rows[0].metadata).toMatchObject({ extra_approvals: ['txn-extra'] });
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
+  });
+
   it('leaving a payment asks the bank first: approved is credited, unknown is not closed', async () => {
     const { service, client } = setup();
     const { id } = await service.purchase(1, window(), T0);

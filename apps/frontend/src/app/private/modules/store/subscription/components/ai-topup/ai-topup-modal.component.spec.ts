@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Router, provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { NEVER, of, throwError } from 'rxjs';
 
 import { AiTopupModalComponent } from './ai-topup-modal.component';
 import {
@@ -64,6 +64,7 @@ describe('AiTopupModalComponent', () => {
     gateway_payment_method: null,
     expired: false,
     awaiting_payment: false,
+    idempotency_key: 'aitopup_prueba1',
     ...extra,
   });
   const unfinished = (extra: Partial<AiTopup> = {}) =>
@@ -118,7 +119,12 @@ describe('AiTopupModalComponent', () => {
       'purchase',
       'confirm',
       'abandon',
+      'unanswered',
+      'setUnanswered',
     ]);
+    let lost: string | null = null;
+    service.unanswered.and.callFake(() => lost);
+    service.setUnanswered.and.callFake((key) => (lost = key));
     service.getSummary.and.callFake(() => of({ success: true, data: summary }));
     service.getHistory.and.returnValue(of({ data: [], meta: { total: 0 } }));
     wompi = jasmine.createSpyObj<WompiCheckoutService>('WompiCheckoutService', ['openWidget']);
@@ -261,6 +267,43 @@ describe('AiTopupModalComponent', () => {
     choose('card', 'large');
     modal.buy();
     expect(keys()[2]).not.toBe(keys()[0]);
+  });
+
+  it('reopening after a lost answer shows the purchase that did go through', () => {
+    service.purchase.and.returnValue(throwError(() => ({ status: 0 })));
+    const modal = create();
+    const emitted: AiTopup[] = [];
+    modal.purchased.subscribe((t) => emitted.push(t));
+    choose('card');
+    modal.buy();
+    summary.topups = [topup('paid', { idempotency_key: service.purchase.calls.argsFor(0)[0] })];
+
+    modal.close();
+    fixture.detectChanges();
+    modal.isOpen.set(true);
+    fixture.detectChanges();
+
+    expect(modal.step()).toBe('paid');
+    expect(emitted.length).toBe(1);
+  });
+
+  it('cannot be closed while the charge is on its way', () => {
+    service.purchase.and.returnValue(NEVER);
+    const modal = create();
+    choose('card');
+    modal.buy();
+    expect(modal.charging()).toBeTrue();
+  });
+
+  it('warns that both could be charged before leaving a payment the bank is working on', () => {
+    summary.topups = [topup('pending', { payment_method: 'checkout' })];
+    const modal = create();
+    expect(modal.step()).toBe('pending');
+
+    modal.confirmingLeave.set(true);
+    fixture.detectChanges();
+    expect(text()).toContain('te cobraría los dos');
+    expect(service.abandon).not.toHaveBeenCalled();
   });
 
   it('if the price changed meanwhile it charges nothing and asks to choose again', () => {
