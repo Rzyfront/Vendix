@@ -1,5 +1,5 @@
 import { Injectable, inject } from '@angular/core';
-import { Observable } from 'rxjs';
+import { Observable, Subject } from 'rxjs';
 
 import { NotificationsApiService } from '../../../../../../core/services/notifications.service';
 import {
@@ -17,6 +17,15 @@ export type ImportProgressSignal =
 
 /** Delay before reconnecting, in ms, by consecutive failure (backoff). */
 export const IMPORT_SSE_RECONNECT_MS: readonly number[] = [1_000, 3_000, 10_000, 30_000];
+
+/** The one connection of an import, while somebody watches it. */
+interface SharedStream {
+  signals: Subject<ImportProgressSignal>;
+  watchers: number;
+  /** How the connection is now, for who joins later; `null` before the first answer. */
+  state: ImportProgressSignal | null;
+  close: () => void;
+}
 
 /** Opens the browser stream; replaceable in specs. */
 export type ImportEventSourceFactory = (url: string) => EventSource;
@@ -48,11 +57,16 @@ export function parseImportProgress(raw: unknown, publicId: string): ImportProgr
  * single-use stream ticket, so it reconnects explicitly with backoff; the
  * consumer polls `GET store/imports/:public_id` while the stream is down
  * (other people who can read the import always poll).
+ *
+ * Everyone who watches the same import shares one connection, which closes
+ * with the last of them: the browser allows few per host, and a chat of Vex
+ * may show several cards of the same import.
  */
 @Injectable({ providedIn: 'root' })
 export class ImportProgressSse {
   private readonly notifications = inject(NotificationsApiService);
   private factory: ImportEventSourceFactory = (url) => new EventSource(url);
+  private readonly streams = new Map<string, SharedStream>();
 
   /** Specs replace the browser stream. */
   useFactory(factory: ImportEventSourceFactory): void {
@@ -60,6 +74,39 @@ export class ImportProgressSse {
   }
 
   watch(publicId: string): Observable<ImportProgressSignal> {
+    return new Observable<ImportProgressSignal>((observer) => {
+      let stream = this.streams.get(publicId);
+      if (!stream) {
+        const opened: SharedStream = { signals: new Subject(), watchers: 0, state: null, close: () => undefined };
+        const source = this.connect(publicId).subscribe((signal) => {
+          if (signal.kind !== 'event') opened.state = signal;
+          opened.signals.next(signal);
+        });
+        opened.close = () => source.unsubscribe();
+        this.streams.set(publicId, opened);
+        stream = opened;
+      }
+      const shared = stream;
+      shared.watchers += 1;
+      const following = shared.signals.subscribe(observer);
+      // Never inside `subscribe`: the caller may be in an effect.
+      if (shared.state) {
+        queueMicrotask(() => {
+          if (!following.closed && shared.state) observer.next(shared.state);
+        });
+      }
+      return () => {
+        following.unsubscribe();
+        shared.watchers -= 1;
+        if (shared.watchers > 0) return;
+        this.streams.delete(publicId);
+        shared.close();
+      };
+    });
+  }
+
+  /** One connection, with its reconnection. */
+  private connect(publicId: string): Observable<ImportProgressSignal> {
     return new Observable<ImportProgressSignal>((observer) => {
       let source: EventSource | null = null;
       let timer: ReturnType<typeof setTimeout> | null = null;

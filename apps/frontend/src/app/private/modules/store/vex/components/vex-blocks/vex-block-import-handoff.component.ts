@@ -12,7 +12,7 @@ import {
 } from '../../../../../../shared/constants/imports-contract';
 import { ImportProgressBarComponent } from '../../../settings/imports/components/import-progress-bar/import-progress-bar.component';
 import { ImportStatusBadgeComponent } from '../../../settings/imports/components/import-status-badge/import-status-badge.component';
-import { IMPORT_TARGET_LABELS } from '../../../settings/imports/constants/copy/common';
+import { IMPORT_FAILURE_COPY, IMPORT_TARGET_LABELS } from '../../../settings/imports/constants/copy/common';
 import { IMPORT_HANDOFF_REASON_ICONS, IMPORT_VEX_COPY } from '../../../settings/imports/constants/copy/vex';
 import { IMPORTS_BASE_ROUTE } from '../../../settings/imports/constants/import-return';
 import { IMPORT_TARGET_ICONS } from '../../../settings/imports/constants/import-target-icons';
@@ -173,8 +173,12 @@ export class VexBlockImportHandoffComponent {
   });
 
   readonly endedText = computed(() => {
-    const status = this.view()?.status;
-    return status && isEnded(status) ? this.copy.ended[status] : '';
+    const view = this.view();
+    // «Este análisis falló» would be false: what stopped was the load.
+    if (view?.status === 'failed' && view.failure_code === 'apply_nothing_applied') {
+      return IMPORT_FAILURE_COPY.apply_nothing_applied.text;
+    }
+    return view && isEnded(view.status) ? this.copy.ended[view.status] : '';
   });
 
   /** Why it goes on there. What the import says now wins over what was true when the block was written. */

@@ -37,8 +37,9 @@ export const IMPORT_VEX_COPY = {
   module: (label: string, rows: number): string => `${label} ${importThousands(rows)}`,
   cost: (pages: number, value: number): string =>
     `${pages > 0 ? `Leer ${plural(pages, 'página', 'páginas')}` : 'Leer con IA'} usa ${percent(value)} de tu saldo de IA`,
-  estimate: (tokens: number): string => `Hasta ${plural(tokens, 'token', 'tokens')}`,
-  planMonth: (value: number): string => `${percent(value)} del saldo mensual de tu plan`,
+  /** §14.9: the balance in words of the person, never «tokens» nor «saldo mensual». */
+  estimate: (units: number): string => `Hasta ${plural(units, 'unidad', 'unidades')} de tu saldo de IA`,
+  planMonth: (value: number): string => `${percent(value)} de lo que trae tu plan al mes`,
   progress: (value: number): string => `${value} %`,
   progressLabel: 'Avance de la carga',
   completed: (created: number, updated: number): string =>
@@ -49,5 +50,7 @@ export const IMPORT_VEX_COPY = {
   loadedInPart: (created: number, updated: number): string =>
     `Cargada en parte: ${plural(created + updated, 'registro', 'registros')}`,
   bannerText: 'Viene de tu conversación con Vex',
+  /** When it cannot be known whose conversation it was, or whether it was with Vex. */
+  bannerNeutral: 'Viene de una conversación del chat',
   bannerBack: 'Volver a Vex',
 } as const;
