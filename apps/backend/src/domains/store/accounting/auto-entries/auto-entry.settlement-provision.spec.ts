@@ -200,7 +200,8 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
       return create.mock.calls[0][0] as any;
     };
     const today = await post();
-    expect(today).not.toHaveProperty('entry_date');
+    // Sin fecha elegida ni hora de aprobación, el asiento usa la de hoy.
+    expect(today.entry_date).toBeUndefined();
     expect(
       today.lines.map((l: any) => [l.account_code, l.debit_amount, l.credit_amount]),
     ).toEqual([
