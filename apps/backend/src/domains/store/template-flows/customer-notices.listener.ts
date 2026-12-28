@@ -13,6 +13,7 @@ import {
   formatStoreTime,
   resolveTimezoneCascade,
 } from '../../../common/utils/store-timezone.util';
+import type { AutoDeliveryTrigger } from '../kitchen-fire/auto-delivery.util';
 import { formatMoney } from '../documents/templates/template-tokens';
 
 const CLAIM_TTL_SECONDS = 60 * 24 * 60 * 60;
@@ -131,17 +132,22 @@ export class CustomerNoticesListener {
   }
 
   @OnEvent('order.status_changed', { async: true })
-  async onOrderStatusChanged(event: StoreEvent & { order_id: number; order_number?: string; old_state?: string; new_state?: string }) {
+  async onOrderStatusChanged(event: StoreEvent & { order_id: number; order_number?: string; old_state?: string; new_state?: string;
+    /** QUI-1458: «Entregas automáticas» la dio por entregada, y con qué aviso. */
+    auto_delivery?: AutoDeliveryTrigger }) {
     await this.guard('order.status_changed', async () => {
       if (!event.store_id || !event.order_id || event.old_state === event.new_state) return;
       if (!['processing', 'shipped', 'delivered', 'finished'].includes(event.new_state ?? '')) return;
+      const autoDelivered = event.new_state === 'delivered' && event.auto_delivery != null;
       const flow_key =
         event.new_state === 'processing'
           ? NOTICE_FLOW.order_processing
           : event.new_state === 'shipped'
             ? NOTICE_FLOW.order_ready
             : NOTICE_FLOW.review;
-      if (await this.flowOff(event.store_id, flow_key)) return;
+      // An automatic delivery of a pickup order swaps the notice below, so its
+      // own flow is checked once the order is known.
+      if (!autoDelivered && (await this.flowOff(event.store_id, flow_key))) return;
       const order = await this.prisma.orders.findFirst({
         where: { id: event.order_id, store_id: event.store_id },
         select: {
@@ -159,6 +165,17 @@ export class CustomerNoticesListener {
       if (!order || (!order.customer_id && !order.contact_email?.trim())) return;
       const context = { order_id: order.id, customer_id: order.customer_id };
       const recipient = { customer_id: order.customer_id, email: order.contact_email };
+      const isPickup = order.delivery_type === 'pickup' || order.shipping_method?.type === 'pickup';
+
+      if (autoDelivered && isPickup) {
+        // QUI-1458: the food is still at the counter. Only the kitchen's «Listo»
+        // means it can be picked up; the review waits for the order to finish.
+        if (event.auto_delivery !== 'ready') return;
+        if (await this.flowOff(event.store_id, NOTICE_FLOW.order_ready)) return;
+        await this.notifyReadyForPickup(event.store_id, order, recipient, context);
+        return;
+      }
+      if (autoDelivered && (await this.flowOff(event.store_id, flow_key))) return;
 
       if (event.new_state === 'processing') {
         if (!(await this.claim(`order_processing:${event.store_id}:${order.id}`))) return;
@@ -169,16 +186,25 @@ export class CustomerNoticesListener {
       } else if (event.new_state === 'shipped') {
         // There is no «ready» state: a pickup order that reaches `shipped` is
         // the hand-off the team marks as «Listo para recoger».
-        const isPickup = order.delivery_type === 'pickup' || order.shipping_method?.type === 'pickup';
         if (!isPickup) return;
-        if (!(await this.claim(`order_ready:${event.store_id}:${order.id}`))) return;
-        await this.notify(event.store_id, NOTICE_FLOW.order_ready, recipient, context, {
-          title: 'Tu pedido está listo para recoger',
-          lines: [`Tu pedido ${order.order_number} ya está listo.`, 'Puedes pasar por la tienda a recogerlo.'],
-        });
+        await this.notifyReadyForPickup(event.store_id, order, recipient, context);
       } else {
         await this.requestOrderReview(event.store_id, order, recipient, context);
       }
+    });
+  }
+
+  /** Once per order. */
+  private async notifyReadyForPickup(
+    storeId: number,
+    order: { id: number; order_number: string },
+    recipient: TemplateRecipient,
+    context: TemplateContextRefs,
+  ) {
+    if (!(await this.claim(`order_ready:${storeId}:${order.id}`))) return;
+    await this.notify(storeId, NOTICE_FLOW.order_ready, recipient, context, {
+      title: 'Tu pedido está listo para recoger',
+      lines: [`Tu pedido ${order.order_number} ya está listo.`, 'Puedes pasar por la tienda a recogerlo.'],
     });
   }
 

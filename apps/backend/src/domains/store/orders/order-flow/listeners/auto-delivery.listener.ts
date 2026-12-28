@@ -269,6 +269,7 @@ export class AutoDeliveryListener {
         await this.orderFlow.deliverOrderItem(orderId, line.id, {
           returnOrder: false,
           automatic: true,
+          trigger,
         });
         this.eventEmitter.emit(ORDER_ITEM_AUTO_DELIVERED_EVENT, {
           store_id: storeId,

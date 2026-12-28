@@ -198,6 +198,7 @@ describe('AutoDeliveryListener', () => {
     expect(t.deliverOrderItem).toHaveBeenCalledWith(ORDER, 1, {
       returnOrder: false,
       automatic: true,
+      trigger: 'added',
     });
     expect(t.changes()).toHaveLength(1);
   });
@@ -512,6 +513,7 @@ describe('AutoDeliveryListener', () => {
       expect(t.deliverOrderItem).toHaveBeenLastCalledWith(FOLIO, 2, {
         returnOrder: false,
         automatic: true,
+        trigger: 'ready',
       });
     });
 

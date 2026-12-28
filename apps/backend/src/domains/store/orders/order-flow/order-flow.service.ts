@@ -217,7 +217,7 @@ import {
   restockedDecisionUnits,
   restockStockLineAddons,
 } from '../../kitchen-fire/addon-return';
-import { requestAutoDelivery } from '../../kitchen-fire/auto-delivery.util';
+import { requestAutoDelivery, type AutoDeliveryTrigger } from '../../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { DELIVERY_REOPENED_ACTION } from '../../kitchen-fire/kds-delivery.util';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
@@ -1991,6 +1991,8 @@ export class OrderFlowService {
        * and `state_forced` here). If it throws, the state write rolls back.
        */
       afterStateWrite?: (tx: Prisma.TransactionClient) => Promise<void>;
+      /** QUI-1458: «Entregas automáticas» movió la orden, y con qué aviso. */
+      autoDelivery?: AutoDeliveryTrigger;
     },
   ) {
     if (opts?.inTx && (newState === 'finished' || newState === 'delivered')) {
@@ -2259,6 +2261,7 @@ export class OrderFlowService {
           old_state: previous_order?.state || '',
           new_state: newState,
           ...(opts?.source ? { source: opts.source } : {}),
+          ...(opts?.autoDelivery ? { auto_delivery: opts.autoDelivery } : {}),
         });
 
         this.emitDeliveryCogs({
@@ -7273,6 +7276,7 @@ export class OrderFlowService {
     orderId: number,
     direction: OrderDeliverySyncDirection,
     meta: Record<string, unknown> = {},
+    autoDelivery?: AutoDeliveryTrigger,
   ): Promise<KitchenBridgeResult> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
@@ -7315,7 +7319,7 @@ export class OrderFlowService {
         orderId,
         'delivered',
         { delivered_at: new Date(), all_items_delivered: true, ...meta },
-        { source: 'kitchen_bridge' },
+        { source: 'kitchen_bridge', ...(autoDelivery ? { autoDelivery } : {}) },
       );
       this.logger.log(
         `Order #${orderId} moved to 'delivered' (all items delivered)`,
@@ -7354,9 +7358,12 @@ export class OrderFlowService {
   async syncOrderDeliveryAfterItemChange(
     orderId: number,
     direction: OrderDeliverySyncDirection,
+    autoDelivery?: AutoDeliveryTrigger,
   ): Promise<void> {
     try {
-      await this.syncOrderDeliveryFromItems(orderId, direction);
+      await (autoDelivery
+        ? this.syncOrderDeliveryFromItems(orderId, direction, {}, autoDelivery)
+        : this.syncOrderDeliveryFromItems(orderId, direction));
     } catch (error) {
       this.logger.warn(
         `Delivery sync (${direction}) failed for order #${orderId}: ${(error as Error).message}`,
@@ -7429,7 +7436,12 @@ export class OrderFlowService {
     // QUI-1396: la mesa arma su propia vista; con `false` no se carga la orden.
     // QUI-1458: `automatic` = la hizo «Entregas automáticas»; queda en el
     // historial y en el KDS, y quien la pide avisa una sola vez al final.
-    { returnOrder = true, automatic = false }: { returnOrder?: boolean; automatic?: boolean } = {},
+    // `trigger` = qué la causó; los avisos al cliente dependen de eso.
+    {
+      returnOrder = true,
+      automatic = false,
+      trigger,
+    }: { returnOrder?: boolean; automatic?: boolean; trigger?: AutoDeliveryTrigger } = {},
   ) {
     // 1. Orden debe existir en la tienda del contexto: 404 si no se encuentra
     //    o no pertenece al scope. Solo lo que usan las compuertas de abajo.
@@ -7693,7 +7705,11 @@ export class OrderFlowService {
     //     TODOS los ítems activos (mesa / mostrador / para recoger), la orden
     //     pasa a `delivered` aquí mismo, tenga o no platos de cocina. La
     //     respuesta de abajo ya trae el estado nuevo. Best-effort.
-    await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+    await this.syncOrderDeliveryAfterItemChange(
+      orderId,
+      'advance',
+      automatic ? trigger : undefined,
+    );
 
     // 5c. QUI-1396 — lo que no pasó por cocina (o cuyo ticket ya no se mueve,
     //     como uno vencido) no tiene ticket que avise: el plano de mesas y el
