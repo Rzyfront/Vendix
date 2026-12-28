@@ -639,17 +639,22 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
         }),
       );
       answer({ to_revert: 51 });
-      pick('receivables_opening', 'opening_balances');
       const soft_dependencies: ImportRevertPreview['soft_dependencies'] = [
         { target: 'receivables_opening', count: 38, direction: 'opening_only' },
       ];
-      answer({ to_revert: 13, dragged: [{ target: 'opening_balances', count: 1 }], soft_dependencies });
+      pick('chart_of_accounts');
+      answer({ to_revert: 39 });
+      pick('receivables_opening');
+      answer({ to_revert: 1, soft_dependencies });
       soft()!.click();
       fixture.detectChanges();
-      answer({
-        to_revert: 51,
-        dragged: [{ target: 'opening_balances', count: 1 }, { target: 'receivables_opening', count: 38 }],
-        soft_dependencies,
+      answer({ to_revert: 39, dragged: [{ target: 'receivables_opening', count: 38 }], soft_dependencies });
+      // With the accounts back, the portfolio still goes only because of that box.
+      pick('chart_of_accounts');
+      expect(answer({ to_revert: 51, dragged: [{ target: 'receivables_opening', count: 38 }], soft_dependencies })).toEqual({
+        scope: 'modules',
+        modules: ['chart_of_accounts', 'opening_balances'],
+        include_soft: true,
       });
       expect(module('receivables_opening')).toContain('Se incluye con Saldos iniciales');
       expect(module('opening_balances')).toMatch(/se incluye porque usa esas cuentas/i);
