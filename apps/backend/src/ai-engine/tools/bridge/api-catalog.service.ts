@@ -171,6 +171,38 @@ export interface AgentImportApproval {
   receipt(call: AgentImportCall): { summary: string; note: string } | null;
 }
 
+/** Encoded layers undone before giving up: no real id carries this many. */
+const MAX_ENCODED_LAYERS = 5;
+
+/**
+ * Whether requesting `path` would reach another route than the one it matches.
+ *
+ * The matcher takes any text as a `:param`, and `new URL()` rewrites the path
+ * afterwards: it resolves `.` and `..` (also as `%2e`), turns `\` into `/`,
+ * drops tabs and line breaks and cuts at `?` and `#`. So
+ * `store/imports/<id>/reverts/..` matched a route of counts and asked for the
+ * whole import. An id that merely contains dots is fine.
+ */
+export function leavesItsRoute(path: string): boolean {
+  if (path.includes('\\')) return true;
+  const cut = path.search(/[?#]/);
+  // Cut before its last segment: it matched segments it does not request.
+  if (cut >= 0 && path.slice(cut).includes('/')) return true;
+  let clean = cut < 0 ? path : path.slice(0, cut);
+  if (cut >= 0 && clean.endsWith('/')) return true;
+  for (let layer = 0; layer <= MAX_ENCODED_LAYERS; layer++) {
+    const wrong = clean.split(/[\\/]/).some((segment) => {
+      const visible = Array.from(segment).filter((char) => char > ' ').join('');
+      return visible === '.' || visible === '..' || (visible === '' && segment !== '');
+    });
+    if (wrong) return true;
+    const decoded = clean.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    if (decoded === clean) return false;
+    clean = decoded;
+  }
+  return true;
+}
+
 export const IMPORTER_ROUTE = /^store\/imports(\/|$)/;
 
 /** What the assistants write in the importer by its routes (§10.3, R-K20): the rest stays out of their map. */
@@ -584,6 +616,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
    * first and let a read tool address a destructive route.
    */
   find(path: string, method: CatalogMethod): CatalogEntry | undefined {
+    if (leavesItsRoute(path)) return undefined;
     const normalized = this.normalize(path);
     const sameVerb = this.entries.filter(
       (e) => e.method === method && isReachable(e),
@@ -599,6 +632,7 @@ export class ApiCatalogService implements OnApplicationBootstrap {
 
   /** Every verb catalogued for a path, so a miss can say what IS available. */
   methodsFor(path: string): CatalogMethod[] {
+    if (leavesItsRoute(path)) return [];
     const normalized = this.normalize(path);
     const listed = this.listed();
     const exact = listed.filter((e) => e.path === normalized);
