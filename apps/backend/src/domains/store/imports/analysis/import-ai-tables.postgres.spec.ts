@@ -258,6 +258,11 @@ class OutsideModule {}
 @Module({})
 class NoQueuesModule {}
 
+// A failed `expect` on a row prints its bigint id.
+(BigInt.prototype as any).toJSON ??= function (this: bigint) {
+  return this.toString();
+};
+
 let sequence = 0;
 const TAG = `${process.pid}${Date.now().toString(36)}`;
 
