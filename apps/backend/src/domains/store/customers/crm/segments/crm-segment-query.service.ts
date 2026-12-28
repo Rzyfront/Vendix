@@ -25,7 +25,12 @@ export interface ResolvedSegment {
   store_id: number;
   filter: SegmentGroup;
   from: Prisma.Sql;
+  /** Conditions behind each membership; only a saved segment has them. */
+  membership?: { rule: Prisma.Sql; manual: Prisma.Sql };
 }
+
+/** How a customer belongs to a segment. */
+export type SegmentMembershipVia = 'rule' | 'manual' | 'both';
 
 /** A saved segment: its rules (when `is_dynamic`) plus its manual members. */
 export interface SavedSegmentRef {
@@ -68,6 +73,10 @@ export interface SegmentCustomerRow {
   last_name: string;
   email: string | null;
   phone: string | null;
+  legal_name: string | null;
+  person_type: string | null;
+  /** Only on a saved segment: a preview has no manual members. */
+  via?: SegmentMembershipVia;
   orders_count: number;
   total_spent: string;
   last_order_at: Date | null;
@@ -127,16 +136,34 @@ export class CrmSegmentQueryService {
     )`;
     let filter = MANUAL_SEGMENT_FILTER;
     let condition = member;
+    let rule = Prisma.sql`FALSE`;
     if (saved.is_dynamic) {
       const compiled = await this.compile(storeId, saved.filter, now);
       filter = compiled.filter;
+      rule = compiled.condition;
       condition = Prisma.sql`(${compiled.condition} OR ${member})`;
     }
     return {
       store_id: storeId,
       filter,
       from: segmentCustomersFrom(storeId, condition, customerIds),
+      membership: { rule, manual: member },
     };
+  }
+
+  /** Every customer of the store, with the same limits as a segment. */
+  storeCustomers(): ResolvedSegment {
+    const storeId = this.storeId();
+    return {
+      store_id: storeId,
+      filter: MANUAL_SEGMENT_FILTER,
+      from: segmentCustomersFrom(storeId, Prisma.sql`TRUE`),
+    };
+  }
+
+  /** The customers of `segment` that also match a {@link segmentCustomerSearch}. */
+  narrow(segment: ResolvedSegment, search: Prisma.Sql): ResolvedSegment {
+    return { ...segment, from: Prisma.sql`${segment.from} AND ${search}` };
   }
 
   /**
@@ -298,9 +325,17 @@ export class CrmSegmentQueryService {
 
   /** Newest customers first; contact data masked without `contact:read`. */
   async page(segment: ResolvedSegment, page: number, limit: number) {
+    const via = segment.membership
+      ? Prisma.sql`CASE
+          WHEN NOT ${segment.membership.manual} THEN 'rule'
+          WHEN COALESCE((${segment.membership.rule}), FALSE) THEN 'both'
+          ELSE 'manual'
+        END AS "via",`
+      : Prisma.empty;
     const rows = await this.prisma.withoutScope().$queryRaw<SegmentCustomerRow[]>(
       Prisma.sql`
         SELECT u."id", u."first_name", u."last_name", u."email", u."phone",
+               u."legal_name", u."person_type"::text AS "person_type", ${via}
                COALESCE(os."orders_count", 0)::int AS "orders_count",
                COALESCE(os."total_spent", 0)::text AS "total_spent",
                os."last_order_at"
