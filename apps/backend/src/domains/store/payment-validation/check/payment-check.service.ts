@@ -40,6 +40,7 @@ import {
   isAuthentic,
   isFree,
   reachesStore,
+  receiptAccounts,
 } from './payment-check.rules';
 import { describeCheck } from './payment-check.text';
 
@@ -47,6 +48,8 @@ export const VALIDATE_PERMISSION = 'store:payments:validate';
 const MINUTE = 60_000;
 const MAX_AMOUNT = 1_000_000_000;
 const MAX_SALE_OPTIONS = 5;
+/** Lo máximo que dura aplicar un pago con su comprobante reservado. */
+const APPLY_LOCK_MS = 60_000;
 /** Otra consulta está leyendo la misma foto: se espera su resultado un momento. */
 const READING_POLLS = 16;
 const READING_POLL_MS = 500;
@@ -143,6 +146,7 @@ export class PaymentCheckService {
       analysis_id = photo.read.handoff.analysis_id;
       const missing = missingFields(reading);
       const saved = { ...base, analysis_id };
+      if (reading.not_receipt) return this.unanswered(input, saved, noAnswer('not_receipt'));
       if (reading.amount == null) return this.unanswered(input, saved, noAnswer('missing_amount', { missing }));
       if (missing.includes('confidence')) {
         return this.unanswered(input, saved, noAnswer('unreadable', { missing, asked_amount: reading.amount }));
@@ -217,16 +221,17 @@ export class PaymentCheckService {
       return noAnswer('assistant_off');
     }
     const offered = row.status === 'several_matches' || !!pickedIn(row);
+    const reading = await this.readingOf(row);
     const [notice] =
       offered && row.amount != null && row.window_from && row.window_to
         ? await this.loadNotices(
             { id: noticeId, amount: row.amount, occurred_at: { gte: row.window_from, lte: row.window_to } },
             settings,
-            await this.accounts(settings),
+            receiptAccounts(reading, await this.accounts(settings)),
           )
         : [];
     if (!notice || !isAuthentic(notice)) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NOT_CONFIRMED);
-    return this.evaluate(row, await this.readingOf(row), settings, noticeId);
+    return this.evaluate(row, reading, settings, noticeId);
   }
 
   /** La respuesta en palabras, con la hora de la tienda. */
@@ -252,11 +257,47 @@ export class PaymentCheckService {
 
   /** Lo aplica a la venta con la validación de siempre. Nunca se salta sus advertencias. */
   async apply(id: number, paymentRef: string): Promise<PaymentCheckAnswer> {
-    const ctx = this.context();
     this.assertPermission(PAYMENT_CHECK_PERMISSION);
     if (!this.can(VALIDATE_PERMISSION)) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_APPLY_FORBIDDEN);
-    const parsed = parseValidatableRef(paymentRef);
+    parseValidatableRef(paymentRef);
     const row = await this.ownRow(id);
+    return this.withReceiptLock(row, () => this.applyRow(row, paymentRef));
+  }
+
+  /**
+   * Un comprobante se aplica de a una venta por vez en la tienda: con dos pagos
+   * iguales, dos cajeros no lo usan a la vez en dos ventas. El cobro escribe en sus
+   * propias conexiones y termina antes que esta transacción; si está ocupado no espera.
+   */
+  private async withReceiptLock<T>(row: Row, run: () => Promise<T>): Promise<T> {
+    if (!row.receipt_sha256) return run();
+    const key = `payment_check_receipt:${row.store_id}:${row.receipt_sha256}`;
+    let started = false;
+    let done: { result: T } | null = null;
+    try {
+      await this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          const [lock] = await tx.$queryRaw<Array<{ locked: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS locked`;
+          if (!lock?.locked) throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_IN_PROGRESS);
+          started = true;
+          done = { result: await run() };
+        },
+        { timeout: APPLY_LOCK_MS },
+      );
+    } catch (error) {
+      // Ya quedó cobrado: que falle el cierre de la reserva no lo convierte en error.
+      if (!done) {
+        // Sin conexión libre para reservar: no se cobró nada.
+        if (!started && (error as { code?: string } | null)?.code === 'P2028') throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_IN_PROGRESS);
+        throw error;
+      }
+    }
+    return (done as unknown as { result: T }).result;
+  }
+
+  private async applyRow(row: Row, paymentRef: string): Promise<PaymentCheckAnswer> {
+    const ctx = this.context();
+    const parsed = parseValidatableRef(paymentRef);
     if (row.applied_payment_ref === paymentRef && (await this.isCharged(paymentRef))) return row.answer as unknown as PaymentCheckAnswer;
     if (row.applied_payment_ref || row.status !== 'confirmed' || !row.notice_id) {
       throw new VendixHttpException(ErrorCodes.PAYVAL_CHECK_NOT_CONFIRMED);
@@ -435,7 +476,12 @@ export class PaymentCheckService {
       }
     }
     if (decision.status === 'several_matches') {
-      const several = noAnswer('several_matches', { check_id: row.id, matches: decision.matches, asked_amount: subject.amount });
+      const several = noAnswer('several_matches', {
+        check_id: row.id,
+        matches: decision.matches,
+        asked_amount: subject.amount,
+        missing: reading && !subject.asked_at ? ['occurred_at'] : [],
+      });
       await this.save(row, several, { status: 'several_matches', notice_id: null, follow_up_until: null });
       return several;
     }
@@ -565,7 +611,7 @@ export class PaymentCheckService {
     if (answer.status === 'mismatch' && answer.differences.some((d) => d.field === 'amount')) {
       await this.blocked.record({ ...base, reason: 'amount_mismatch' });
     }
-    const expired = answer.status === 'pending' && !answer.follow_up_until && !answer.untrusted_notice;
+    const expired = answer.status === 'pending' && !answer.follow_up_until && !answer.untrusted_notice && !answer.receipt_state;
     if (expired && (subject.sha256 || subject.payment_ref)) await this.blocked.record({ ...base, reason: 'no_bank_notice' });
   }
 

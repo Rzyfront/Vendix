@@ -78,6 +78,9 @@ function answered(answer: PaymentCheckAnswer, options: CheckTextOptions): string
         '⚠️ No coincide. No entregues todavía.',
         ...answer.differences.map((diff) => difference(diff, options)),
         detail && `En el banco: ${detail}`,
+        answer.differences.some((diff) => diff.field === 'destination_account')
+          ? `Esa cuenta no está entre las de la tienda. Si es tu llave Bre-B, agrégala en ${ASSISTANT} › Conectar mi banco y envíame la foto otra vez.`
+          : '',
       ];
     case 'pending':
       return pending(answer);
@@ -113,7 +116,7 @@ function applyLine(answer: PaymentCheckAnswer, { can_validate, offer_apply = tru
   if (answer.applied_to) return `Ya quedó aplicado ${toSale(answer.applied_to.order_label)}.`;
   if (!can_validate) return 'Para aplicarlo a una venta, pídeselo a quien valida los pagos.';
   const [first, ...rest] = answer.sale_options;
-  if (!first) return 'No hay una venta por validar con ese valor: queda por asignar en Pagos.';
+  if (!first) return 'No hay una venta por validar con ese valor: queda por asignar en Pagos. Si es de una mesa u orden abierta, registra primero ahí la transferencia.';
   if (!offer_apply) return 'Aplícalo a su venta en Vendix, en Pagos › Por validar.';
   return rest.length ? '¿A cuál venta lo aplico?' : `¿Lo aplico ${toSale(first.order_label)}?`;
 }
@@ -151,6 +154,8 @@ function unanswered(result: PaymentCheckNoAnswer, { tz, now }: CheckTextOptions)
       const missing = result.missing.map((field) => MISSING_LABEL[field]).join(' ni ');
       return [`No alcanzo a ver ${missing || 'los datos'} en la foto.`, 'Envíame otra más clara y completa.'];
     }
+    case 'not_receipt':
+      return ['Eso no parece un comprobante de transferencia. ¿Me envías el comprobante o me escribes el valor?'];
     case 'missing_amount':
       return ['No alcanzo a ver el valor en la foto.', 'Envíame otra más clara o escríbeme el valor.'];
     case 'reading':
@@ -158,7 +163,10 @@ function unanswered(result: PaymentCheckNoAnswer, { tz, now }: CheckTextOptions)
     case 'several_matches': {
       const asked = result.asked_amount ? ` de ${checkMoney(result.asked_amount)}` : '';
       return [
-        `Llegaron ${result.matches.length} pagos${asked}. ¿Cuál es?`,
+        result.missing.includes('occurred_at') ? 'No alcanzo a ver la hora en la foto.' : '',
+        result.matches.length === 1
+          ? `Llegó un pago${asked}. Elígelo solo si es el de este comprobante, o envíame una foto donde se vea la hora.`
+          : `Llegaron ${result.matches.length} pagos${asked}. ¿Cuál es?`,
         ...result.matches.map((match, i) => {
           const payer = plainName(match.payer_name);
           return `${i + 1}. ${checkWhen(match.occurred_at, tz, now)}${payer ? `, de ${payer}` : ''} (${plainName(match.bank) ?? 'sin banco'})${match.used ? ', ya se usó' : ''}`;

@@ -31,6 +31,7 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
   let beto: number;
   let transferId: number;
   let accountId: number;
+  let hasBalance = true;
   let sequence = 0;
 
   const files = new Map<string, Buffer>();
@@ -57,7 +58,7 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     const blocked = new BlockedAttemptRecorder(prisma, events as any);
     return new PaymentCheckService(
       prisma, matching, new VexiAttachmentsService(prisma, s3 as any),
-      new ReceiptReadService(prisma, matching, { check: async () => ({ allowed: true }) } as any, vision as any),
+      new ReceiptReadService(prisma, matching, { check: async () => ({ allowed: hasBalance }) } as any, vision as any),
       source, new PaymentReceiptReuseService(prisma, source), uploads as any,
       new PaymentValidationActionsService(prisma, orderFlow, {} as any, matching, audit as any, blocked),
       blocked, queue as any, audit as any,
@@ -179,7 +180,10 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
       });
     }
   });
-  beforeEach(() => vision.read.mockReset());
+  beforeEach(() => {
+    vision.read.mockReset();
+    hasBalance = true;
+  });
   afterAll(() => prisma.$disconnect());
 
   it('dos cajeros aplican el mismo pago a la vez: una venta queda cobrada y el otro sabe que ya se usó', async () => {
@@ -310,6 +314,81 @@ describeDestructiveE2E('Consultar y aplicar un pago contra Postgres real (QUI-14
     }
     await expect(as(ana, () => server().apply(id, second.ref))).rejects.toBeDefined();
     expect(await paymentState(second.paymentId)).toBe('pending');
+  });
+
+  it('dos cajeros aplican a la vez el mismo comprobante a dos ventas, con dos pagos iguales: solo una queda cobrada', async () => {
+    for (let round = 0; round < 5; round++) {
+      const amount = nextAmount();
+      const sales = [await sale(amount), await sale(amount)];
+      const banks = [await notice(amount, { payer_name: 'Ana Cliente' }), await notice(amount, { payer_name: 'Beto Cliente' })];
+      reads(amount);
+      const asked = await Promise.all(
+        [ana, beto].map(async (user, i) => {
+          const file = await photo(user, `a-la-vez-${round}-${run}`);
+          const result = await as(user, () => server().check({ channel: 'vex', attachment_id: file }));
+          if (result.outcome === 'answered') throw new Error('Adivinó');
+          await as(user, () => server().pick(result.check_id as number, banks[i].id));
+          return { user, id: result.check_id as number, ref: sales[i].ref };
+        }),
+      );
+      const results = await Promise.allSettled(asked.map(({ user, id, ref }) => as(user, () => server().apply(id, ref))));
+      const lost = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(lost).toHaveLength(1);
+      expect(['PAYVAL_CHECK_IN_PROGRESS', 'PAYVAL_CHECK_RECEIPT_USED']).toContain(lost[0].reason.errorCode);
+      expect((await Promise.all(sales.map((s) => paymentState(s.paymentId)))).sort()).toEqual(['pending', 'succeeded']);
+      // Al reintentar, el comprobante ya está en la otra venta.
+      const loser = asked[results.findIndex((r) => r.status === 'rejected')];
+      await expect(as(loser.user, () => server().apply(loser.id, loser.ref))).rejects.toMatchObject({ errorCode: 'PAYVAL_CHECK_RECEIPT_USED' });
+    }
+  });
+
+  it('una foto sin hora no se confirma sola; sin saldo para releerla sirve lo ya leído', async () => {
+    const amount = nextAmount();
+    const bank = await notice(amount);
+    reads(amount, { occurred_at: null });
+    const file = await photo(ana, `sin-hora-${run}`);
+    const check = () => as(ana, () => server().check({ channel: 'vex', attachment_id: file }));
+    const expected = { reason: 'several_matches', missing: ['occurred_at'], matches: [{ notice_id: bank.id }] };
+    const first = await check();
+    expect(first).toMatchObject(expected);
+    hasBalance = false;
+    expect(await check()).toMatchObject(expected);
+    expect(vision.read).toHaveBeenCalledTimes(1);
+    if (first.outcome === 'answered') throw new Error('Adivinó');
+    expect(answered(await as(ana, () => server().pick(first.check_id as number, bank.id)))).toMatchObject({ status: 'confirmed' });
+  });
+
+  it('una imagen que no es un comprobante no se trata como pago', async () => {
+    const amount = nextAmount();
+    await notice(amount);
+    reads(amount, { not_receipt: true });
+    const file = await photo(ana, `factura-${run}`);
+    expect(await as(ana, () => server().check({ channel: 'whatsapp', attachment_id: file }))).toMatchObject({ reason: 'not_receipt', matches: [] });
+  });
+
+  it('con dos cuentas, el pago que entró a la otra no confirma ni se puede elegir', async () => {
+    const second = await db.bank_accounts.create({
+      data: { organization_id: organizationId, store_id: store, name: 'Corriente', bank_name: 'Bancolombia', account_number: '000002222' },
+    });
+    const settings = await db.payment_assistant_settings.findFirstOrThrow({ where: { store_id: store } });
+    await db.payment_assistant_settings.update({
+      where: { id: settings.id },
+      data: { destination_accounts: { create: [{ store_id: store, bank_account_id: second.id }] } },
+    });
+    const amount = nextAmount();
+    const deBeto = await notice(amount, { payer_name: 'Beto Cliente', destination_account_last4: '2222' });
+    reads(amount, { payer_name: null });
+    const file = await photo(ana, `cuenta-${run}`);
+    const { check_id, ...first } = answered(await as(ana, () => server().check({ channel: 'vex', attachment_id: file })));
+    expect(first).toMatchObject({ status: 'pending', bank_notice: null, untrusted_notice: false });
+    // Llegan dos a su cuenta: se elige entre esos, nunca el de la otra.
+    const deAna = await notice(amount, { payer_name: 'Ana Cliente' });
+    await notice(amount, { payer_name: 'Luis Cliente' });
+    const asked = await as(ana, () => server().get(check_id));
+    if (asked.outcome === 'answered') throw new Error('Adivinó');
+    expect(asked.matches.map((match) => match.payer_name).sort()).toEqual(['Ana Cliente', 'Luis Cliente']);
+    await expect(as(ana, () => server().pick(check_id, deBeto.id))).rejects.toMatchObject({ errorCode: 'PAYVAL_CHECK_NOT_CONFIRMED' });
+    expect(answered(await as(ana, () => server().pick(check_id, deAna.id)))).toMatchObject({ bank_notice: { notice_id: deAna.id } });
   });
 
   it('cobrada con un paso posterior fallido: queda aplicada y avisa que revise la venta', async () => {

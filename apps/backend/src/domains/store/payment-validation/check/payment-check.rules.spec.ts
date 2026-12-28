@@ -49,7 +49,53 @@ describe('decideCheck', () => {
         status: 'mismatch', notice: null, differences: [{ field: 'destination_account', asked: '9999', bank: null }],
       });
     }
-    expect(decideCheck(ask({ reading: reading({ destination_account_last4: '4321' }) }), [notice()], ACCOUNTS)).toMatchObject({ status: 'confirmed' });
+    const own = ask({ asked_at: AT, reading: reading({ destination_account_last4: '4321' }) });
+    expect(decideCheck(own, [notice()], ACCOUNTS)).toMatchObject({ status: 'confirmed' });
+  });
+
+  describe('la tienda recibe en dos cuentas y la foto dice a cuál se envió', () => {
+    const TWO = [...ACCOUNTS, { account_number: '000002222', bre_b_key: '3001237777', bank_name: 'Bancolombia', bank_code: null }];
+    const toFirst = ask({ asked_at: AT, reading: reading({ destination_account_last4: '4321' }) });
+    const toKey = ask({ asked_at: AT, reading: reading({ destination_account_last4: '7777' }) });
+    const other = (over: Partial<CheckNotice> = {}) => notice({ id: 2, destination_account_last4: '2222', ...over });
+
+    it('el pago de otro cliente a la otra cuenta no la confirma', () => {
+      expect(decideCheck(toFirst, [other()], TWO)).toEqual({ status: 'pending', untrusted: false });
+      expect(decideCheck(toFirst, [used(2, { destination_account_last4: '2222' })], TWO)).toEqual({ status: 'pending', untrusted: false });
+      // Tampoco con la misma referencia: la cuenta manda.
+      const referenced = ask({ asked_at: AT, reading: reading({ destination_account_last4: '4321', reference: 'M12345678' }) });
+      expect(decideCheck(referenced, [other({ reference: 'M12345678' })], TWO)).toEqual({ status: 'pending', untrusted: false });
+    });
+
+    it('con los dos pagos, toma el de su cuenta', () => {
+      expect(decideCheck(toFirst, [other(), notice()], TWO)).toMatchObject({ status: 'confirmed', notice: { id: 1 } });
+    });
+
+    it('la llave Bre-B vale como su cuenta', () => {
+      expect(decideCheck(toKey, [notice(), other()], TWO)).toMatchObject({ status: 'confirmed', notice: { id: 2 } });
+      expect(decideCheck(toKey, [notice()], TWO)).toEqual({ status: 'pending', untrusted: false });
+    });
+
+    it('sin cuenta en la foto se miran todas', () => {
+      expect(decideCheck(ask({ asked_at: AT, reading: reading() }), [other(), notice()], TWO)).toMatchObject({ status: 'several_matches' });
+    });
+  });
+
+  it('una foto sin hora no se confirma sola: la persona dice si es ese pago', () => {
+    expect(decideCheck(ask({ reading: reading() }), [notice()], ACCOUNTS)).toMatchObject({
+      status: 'several_matches', matches: [{ notice_id: 1, used: false }],
+    });
+    expect(decideCheck(ask({ reading: reading() }), [], ACCOUNTS)).toEqual({ status: 'pending', untrusted: false });
+    // La misma referencia sí basta.
+    const referenced = ask({ reading: reading({ reference: 'M12345678' }) });
+    expect(decideCheck(referenced, [notice({ reference: 'M12345678' })], ACCOUNTS)).toMatchObject({ status: 'confirmed' });
+  });
+
+  it('un pago usado a pocos minutos del libre se muestra, aunque el libre quede más cerca', () => {
+    const both = [used(1, { occurred_at: min(1) }), notice({ id: 2 })];
+    expect(decideCheck(ask({ asked_at: AT, reading: reading() }), both, ACCOUNTS)).toMatchObject({
+      status: 'several_matches', matches: [{ notice_id: 2, used: false }, { notice_id: 1, used: true }],
+    });
   });
 
   it('una transferencia rechazada o programada no se confirma con el pago de otra persona', () => {
@@ -95,7 +141,7 @@ describe('decideCheck', () => {
   it('la referencia ayuda a escoger, pero su falta no frena', () => {
     const two = [notice({ id: 1 }), notice({ id: 2, reference: 'M12345678' })];
     expect(decideCheck(ask({ reading: reading({ reference: 'M12345678' }) }), two, ACCOUNTS)).toMatchObject({ status: 'confirmed', notice: { id: 2 } });
-    expect(decideCheck(ask({ reading: reading({ reference: 'X99999999' }) }), [notice()], ACCOUNTS)).toMatchObject({ status: 'confirmed' });
+    expect(decideCheck(ask({ reading: reading({ reference: 'X99999999' }), asked_at: AT }), [notice()], ACCOUNTS)).toMatchObject({ status: 'confirmed' });
   });
 
   it('un aviso de una cuenta que no es de la tienda no cuenta', () => {

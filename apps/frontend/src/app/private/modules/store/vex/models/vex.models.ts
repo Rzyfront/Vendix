@@ -49,7 +49,7 @@ export type VexPaymentCheck = { message: string } & (
     }
   | {
       outcome: 'needs_input';
-      reason: 'assistant_off' | 'reading_off' | 'unreadable' | 'missing_amount' | 'several_matches' | 'reading';
+      reason: 'assistant_off' | 'reading_off' | 'unreadable' | 'missing_amount' | 'not_receipt' | 'several_matches' | 'reading';
       /** Solo en `several_matches`: los pagos iguales entre los que hay que elegir. */
       matches: VexPaymentCheckMatch[];
       asked_amount: number | null;

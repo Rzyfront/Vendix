@@ -34,14 +34,15 @@ const SUPPORTED_MIMES = new Set([
 
 /**
  * QUI-1462: el prompt de la app pide «exactamente» sus campos y el seed no cambia
- * los que ya existen en producción; por eso este campo se pide aquí.
+ * los que ya existen en producción; por eso estos campos se piden aquí.
  */
-const REJECTED_FIELD =
-  'ALSO return one more boolean field that your system prompt does not list, "rejected": true only if the receipt says the transfer was rejected, declined, failed, cancelled or not completed (e.g. "Transacción rechazada", "No se pudo realizar la transferencia"); else false. This field is required and is not an extra field.\n';
+const EXTRA_FIELDS =
+  'ALSO return one more boolean field that your system prompt does not list, "rejected": true only if the receipt says the transfer was rejected, declined, failed, cancelled or not completed (e.g. "Transacción rechazada", "No se pudo realizar la transferencia"); else false. This field is required and is not an extra field.\n' +
+  'ALSO return the boolean field "not_receipt": true only if the document is clearly NOT proof of a money transfer or deposit (e.g. a supplier invoice, a product photo, a menu, a selfie); false for any transfer receipt, even if it is blurry, cropped, scheduled or rejected, and false when in doubt. This field is also required.\n';
 
 const INSTRUCTION =
   'Read this customer bank-transfer receipt. Its pages follow, each one as text extracted from the PDF or as an image. Return ONLY the JSON object per the schema in your system prompt.\n' +
-  REJECTED_FIELD +
+  EXTRA_FIELDS +
   PROMPT_INJECTION_GUARD;
 
 /** Carga los modelos primario y de respaldo de una app (para `engine_path`). */

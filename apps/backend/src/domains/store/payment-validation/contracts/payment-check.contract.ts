@@ -79,10 +79,10 @@ export interface PaymentCheckAnswer {
 
 export interface PaymentCheckNoAnswer {
   outcome: 'needs_input';
-  reason: 'assistant_off' | 'reading_off' | 'unreadable' | 'missing_amount' | 'several_matches' | 'reading';
+  reason: 'assistant_off' | 'reading_off' | 'unreadable' | 'missing_amount' | 'not_receipt' | 'several_matches' | 'reading';
   /** Solo en several_matches: la consulta donde se elige, para que conserve su comprobante. */
   check_id: number | null;
-  /** Solo en several_matches; solo avisos con ese mismo valor. `used`: ya respalda otra venta. */
+  /** Solo en several_matches; solo avisos con ese mismo valor. Puede ser uno solo si la foto no muestra la hora. `used`: ya respalda otra venta. */
   matches: Array<{ notice_id: number; occurred_at: string; payer_name: string | null; bank: string; used: boolean }>;
   /** El valor preguntado o leído, si se supo. */
   asked_amount: number | null;

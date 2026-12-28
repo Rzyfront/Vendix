@@ -20,7 +20,7 @@ describe('describeCheck', () => {
   it('confirmado: valor, hora, quién pagó, banco y a dónde aplicarlo', () => {
     expect(say(answer())).toMatch(/^✅ Confirmado: entraron \$45\.000 a las 0?3:42.*, de Rosa Prueba\. Banco: Nequi\.\n¿Lo aplico a la Mesa 12\?$/);
     expect(say(answer({ sale_options: [MESA, { ...MESA, order_label: 'Mesa 3' }] }))).toContain('¿A cuál venta lo aplico?');
-    expect(say(answer({ sale_options: [] }))).toContain('por asignar en Pagos');
+    expect(say(answer({ sale_options: [] }))).toContain('registra primero ahí la transferencia');
     expect(say(answer({ bank_notice: { ...NOTICE, payer_bank: 'Daviplata' } }))).toContain('Banco: Nequi. Pagó desde Daviplata.');
     const applied = { sale_options: [], can_apply: false, applied_to: MESA };
     expect(say(answer({ ...applied, warning: true }))).toContain('un paso posterior no se completó. Revisa la mesa o la orden.');
@@ -51,6 +51,8 @@ describe('describeCheck', () => {
     expect(text).toContain('Valor: en el comprobante o la pregunta, $45.000; en el banco, $4.500.');
     const account = say(answer({ status: 'mismatch', bank_notice: null, differences: [{ field: 'destination_account', asked: '9999', bank: null }] }));
     expect(account).toContain('termina en 9999');
+    expect(account).toContain('Si es tu llave Bre-B, agrégala en Pagos › Asistente de validación › Conectar mi banco');
+    expect(text).not.toContain('Bre-B');
   });
 
   it('sin respuesta: qué falta y cómo seguir', () => {
@@ -64,6 +66,9 @@ describe('describeCheck', () => {
       ],
     });
     expect(say(several)).toMatch(/Llegaron 2 pagos de \$45\.000\. ¿Cuál es\?\n1\. .*, de Ana \(Nequi\)\n2\. .*\(Nequi\), ya se usó$/);
+    const undated = say({ ...several, matches: several.matches.slice(0, 1), missing: ['occurred_at'] });
+    expect(undated).toContain('No alcanzo a ver la hora en la foto.\nLlegó un pago de $45.000. Elígelo solo si es el de este comprobante');
+    expect(say(none({ reason: 'not_receipt' }))).toMatch(/^Eso no parece un comprobante de transferencia\. ¿.*\?$/);
   });
 
   it('un nombre del aviso es un dato: sin saltos, enlaces ni formato', () => {

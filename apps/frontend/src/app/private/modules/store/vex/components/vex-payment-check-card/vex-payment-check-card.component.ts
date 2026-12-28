@@ -14,6 +14,7 @@ import { RouterLink } from '@angular/router';
 import { Subject, exhaustMap, takeUntil, timer } from 'rxjs';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import { panelHour } from '../../../../../../shared/utils/panel-reading.util';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { VexPaymentCheck, VexPaymentCheckMatch, VexPaymentCheckSale, VexUiBlock } from '../../models/vex.models';
@@ -100,6 +101,7 @@ export class VexPaymentCheckCardComponent {
   private readonly api = inject(VexApiService);
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly timezone = inject(STORE_TIMEZONE);
 
   protected readonly copy = VEX_COPY.blocks.payment_check;
 
@@ -214,8 +216,10 @@ export class VexPaymentCheckCardComponent {
       });
   }
 
+  /** La hora de la tienda, la misma del mensaje. */
   protected hour(iso: string): string {
-    return new Intl.DateTimeFormat('es', panelHour({ hour: '2-digit', minute: '2-digit' })).format(new Date(iso));
+    const timeZone = this.timezone() ?? undefined;
+    return new Intl.DateTimeFormat('es', panelHour({ hour: '2-digit', minute: '2-digit', timeZone })).format(new Date(iso));
   }
 
   /** Un corte de red no detiene la espera: la siguiente vuelta lo intenta otra vez. */

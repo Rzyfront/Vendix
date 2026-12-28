@@ -48,6 +48,7 @@ export const PAYMENT_RECEIPT_VISION_SCHEMA: ExtractionSchema = {
       destination_account_last4: STR,
       scheduled: { type: 'boolean' },
       rejected: { type: 'boolean' },
+      not_receipt: { type: 'boolean' },
       edit_signals: { type: 'array', items: STR },
       confidence: NUM,
     },
@@ -161,6 +162,7 @@ export function normalizeReceiptReading(raw: unknown): ReceiptHandoffReading {
     scheduled: r.scheduled === true,
     // Solo cuando lo dice: las lecturas de siempre no cambian de forma.
     ...(r.rejected === true ? { rejected: true } : {}),
+    ...(r.not_receipt === true ? { not_receipt: true } : {}),
     edit_signals: cleanEditSignals(r.edit_signals),
     confidence: cleanConfidence100(r.confidence),
   };

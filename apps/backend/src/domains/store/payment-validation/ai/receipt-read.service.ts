@@ -86,17 +86,23 @@ export class ReceiptReadService {
 
     const key = receiptFileKey(input.sha256) + (input.nonce ? `:manual:${input.nonce}` : '');
     let retake_done = false;
+    let known: AnalysisRow | null = null;
     if (!input.nonce) {
-      const known = await this.known(input);
+      known = await this.known(input);
       const handoff = known && this.handoff(input, known);
       if (handoff) {
         retake_done = !!input.retry_incomplete && handoff.missing.length > 0 && !(await this.alreadyReread(input, key));
         if (!retake_done) return { status: 'ready', handoff, reused: true, row: known };
       }
     }
+    // Repetir una lectura incompleta es opcional: si no se puede, vale la que ya había.
+    const earlier = (): ReadOnceDetail | null => {
+      const handoff = known && this.handoff(input, known);
+      return handoff ? { status: 'ready', handoff, reused: true, row: known } : null;
+    };
 
     const { allowed } = await this.pool.check(input.store_id);
-    if (!allowed) return { status: 'no_balance', row: null, error_code: 'AI_POOL_001' };
+    if (!allowed) return earlier() ?? { status: 'no_balance', row: null, error_code: 'AI_POOL_001' };
 
     const claim = await claimAnalysis(this.prisma, input.store_id, {
       kind: 'receipt_read',
@@ -111,7 +117,7 @@ export class ReceiptReadService {
       if (row.status === 'pending' || row.status === 'running') return { status: 'in_progress', row };
       const handoff = row.status === 'done' ? this.handoff(input, row) : null;
       if (handoff) return { status: 'ready', handoff, reused: true, row };
-      return { status: 'unreadable', row, error_code: row.error_code };
+      return earlier() ?? { status: 'unreadable', row, error_code: row.error_code };
     }
 
     // Una relectura parte de lo que ya se sabía: si falla o sale peor, eso queda.
@@ -139,7 +145,7 @@ export class ReceiptReadService {
         tokens,
         ...trace,
       });
-      return { status: no_balance ? 'no_balance' : 'unreadable', row, error_code };
+      return earlier() ?? { status: no_balance ? 'no_balance' : 'unreadable', row, error_code };
     }
     const row = await finishAnalysis(this.prisma, claim.row, {
       status: 'done',

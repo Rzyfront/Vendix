@@ -4,6 +4,7 @@ import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { STORE_TIMEZONE } from '../../../../../../shared/services/store-timezone.token';
 import type { VexPaymentCheck, VexUiBlock } from '../../models/vex.models';
 import { VexApiService } from '../../services/vex-api.service';
 import { VexPaymentCheckCardComponent } from './vex-payment-check-card.component';
@@ -46,6 +47,7 @@ describe('VexPaymentCheckCardComponent', () => {
         provideRouter([]),
         { provide: VexApiService, useValue: api },
         { provide: ToastService, useValue: toast },
+        { provide: STORE_TIMEZONE, useValue: () => 'Asia/Tokyo' },
       ],
     });
   });
@@ -124,6 +126,8 @@ describe('VexPaymentCheckCardComponent', () => {
       ],
     });
     expect(el.textContent).toContain('Ana · Ya se usó');
+    // 20:42 UTC en la hora de la tienda, no en la del equipo.
+    expect(el.textContent).toContain('1. 05:42');
     api.pickPaymentCheck.and.returnValue(of(answer()));
     tap(el, 'Bancolombia');
     expect(api.pickPaymentCheck).toHaveBeenCalledOnceWith(9, 4);

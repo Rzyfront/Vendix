@@ -52,6 +52,8 @@ export type CheckDecision =
 const MIN_REFERENCE = 6;
 const MAX_MATCHES = 5;
 const SAME_PAYER_MS = 10 * 60_000;
+/** La hora de la foto y la del banco no son exactas: a esta distancia, dos pagos iguales se confunden. */
+const CLOSE_MS = 3 * 60_000;
 
 export const bankLabel = (bank: string | null): string => supportedBank(bank)?.name ?? bank ?? 'Banco';
 
@@ -61,6 +63,13 @@ export function reachesStore(notice: Pick<CheckNotice, 'bank' | 'destination_acc
     return accounts.some((a) => lastDigits(a.account_number) === notice.destination_account_last4);
   }
   return neverSendsAccount(notice.bank) && accounts.some((a) => noticeBankAgrees(notice.bank, a.bank_name, a.bank_code) === true);
+}
+
+/** Las cuentas a las que dice la foto que se envió, por su número o su llave Bre-B; todas si no lo dice o no es ninguna. */
+export function receiptAccounts(reading: ReceiptHandoffReading | null, accounts: CheckAccount[]): CheckAccount[] {
+  const shown = reading?.destination_account_last4;
+  const own = shown ? accounts.filter((a) => endsIn(a, shown)) : [];
+  return own.length ? own : accounts;
 }
 
 /** Lo único que confirma: aviso leído por plantilla, firmado, del correo autorizado y con cuenta comprobada. */
@@ -85,8 +94,11 @@ const sameReference = (reading: ReceiptHandoffReading | null, notice: CheckNotic
  * avisos posibles devuelve las opciones, y nunca dice que hay otra transferencia
  * parecida sin la misma referencia o el mismo pagador.
  */
-export function decideCheck(question: CheckQuestion, notices: CheckNotice[], accounts: CheckAccount[]): CheckDecision {
+export function decideCheck(question: CheckQuestion, all: CheckNotice[], accounts: CheckAccount[]): CheckDecision {
   const { reading, asked_at } = question;
+  // La cuenta de destino manda: lo que entró a otra cuenta de la tienda es de otra persona.
+  const destination = receiptAccounts(reading, accounts);
+  const notices = destination === accounts ? all : all.filter((n) => reachesStore(n, destination));
   let same = notices.filter((n) => Math.abs(n.amount - question.amount) < 0.01);
 
   // La persona dio la misma hora del aviso.
@@ -119,11 +131,13 @@ export function decideCheck(question: CheckQuestion, notices: CheckNotice[], acc
   // Con foto, un aviso usado puede ser justo el de ESTA transferencia, y también el libre: elige la persona.
   if (reading && free.length && nearestUsed) {
     const nearestFree = Math.min(...free.map(distance));
-    const candidates = byNearest.filter((n) => distance(n) <= nearestFree);
+    const candidates = byNearest.filter((n) => distance(n) <= nearestFree + CLOSE_MS);
     if (candidates.length) return several([...free, ...candidates].sort((a, b) => distance(a) - distance(b)).slice(0, MAX_MATCHES));
   }
-  if (free.length === 1) return { status: 'confirmed', notice: free[0] };
-  if (free.length > 1) return several(free);
+  // Una foto sin hora puede ser vieja: la persona dice si es ese pago.
+  const undated = !!reading && !asked_at && !byReference.length;
+  if (free.length === 1 && !undated) return { status: 'confirmed', notice: free[0] };
+  if (free.length) return several(free);
 
   const other = reading ? otherAmount(question, notices) : null;
   if (other) {

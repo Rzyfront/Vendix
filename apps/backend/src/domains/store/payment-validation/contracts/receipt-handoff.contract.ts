@@ -6,8 +6,11 @@ export const receiptFileKey = (sha256: ReceiptSha256) => `file:${sha256}`;
 export const RECEIPT_MIN_CONFIDENCE = 70;
 export type ReceiptMissingField = 'amount' | 'occurred_at' | 'confidence';
 
-/** `rejected`: el comprobante dice que la transferencia no se hizo. */
-export type ReceiptHandoffReading = ReceiptReading & { rejected?: boolean };
+/**
+ * `rejected`: el comprobante dice que la transferencia no se hizo.
+ * `not_receipt`: el archivo claramente no es un comprobante de transferencia.
+ */
+export type ReceiptHandoffReading = ReceiptReading & { rejected?: boolean; not_receipt?: boolean };
 
 export interface ReceiptHandoff {
   store_id: number;
