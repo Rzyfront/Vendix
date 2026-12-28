@@ -16,7 +16,7 @@ import type {
 } from '../../contracts/imports-contract';
 import { parseNumberCell } from '../../normalize/value-parsers';
 import { IMPORT_TARGET_NOTICES, importDecisionKey, type ImportTargetCard } from '../../staging/staging.types';
-import { splitStoredTaxId } from '../../../accounting/third-parties/third-party-search';
+import { PARTY_TAX_ID_TOO_LONG, partyTaxId, partyTaxIdTooLong } from './accounting-table-reader';
 import { classTypeNature, normalizeChartCode, parseNature } from './chart-of-accounts.import-target';
 import {
   NOT_IN_FILE,
@@ -159,7 +159,7 @@ export interface OpeningCard extends ImportTargetCard {
 }
 
 /** Short mark of a list that is part of an answer. */
-const markOf = (list: readonly (string | number)[]): string => createHash('sha256').update(list.join()).digest('hex').slice(0, 8);
+export const markOf = (list: readonly (string | number)[]): string => createHash('sha256').update(list.join()).digest('hex').slice(0, 8);
 
 export const OPENING_VALUES = {
   /** The one the staging already reads as «leave this out». */
@@ -422,6 +422,8 @@ export interface OpeningPlan {
   cards: OpeningCard[];
   /** The card without a valid answer, if any. */
   pending: OpeningCard | null;
+  /** Kinds of every card without a valid answer; `pending` is the first one. */
+  unanswered: OpeningCard['kind'][];
   table_errors: string[];
   lines: OpeningLine[];
   debits: Decimal;
@@ -546,10 +548,12 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     for (const p of all) {
       if (p.outcome.action === 'create' && p.outcome.issues.some((i) => i.severity === 'error')) p.outcome.action = 'error';
     }
+    const open = cards.filter((c) => !chosenIn(c, decisions[importDecisionKey(c.kind, c.column)]));
     return {
       rows: new Map(all.map((p) => [p.row.id, p.outcome])),
       cards,
-      pending: cards.find((c) => !chosenIn(c, decisions[importDecisionKey(c.kind, c.column)])) ?? null,
+      pending: open[0] ?? null,
+      unanswered: open.map((c) => c.kind),
       table_errors,
       lines,
       debits,
@@ -972,6 +976,7 @@ function checkAccounts(rows: readonly Parsed[], input: OpeningPlanInput): string
   const contrary = new Set<string>();
   for (const p of rows) {
     const { code, outcome } = p;
+    if (partyTaxIdTooLong(p.tax_id)) outcome.issues.push(issue('third_party_tax_id', 'third_party_too_long', `No se puede cargar: ${PARTY_TAX_ID_TOO_LONG}. Corrígelo o deja la celda vacía.`));
     if (!code || without_chart || outcome.issues.some((i) => i.code === 'invalid_code')) continue;
     const account = accounts.get(code);
     const child = children.get(code);
@@ -1033,7 +1038,7 @@ function resultAccounts(
 
 // ── What the stock and the portfolio already recorded (§6.4) ────────────────
 
-const partyKey = (tax_id: string | null): string | null => (tax_id ? splitStoredTaxId(tax_id).digits || null : null);
+const partyKey = (tax_id: string | null): string | null => partyTaxId(tax_id).digits || null;
 
 /** `120.000.000`, and its side when it is not the debit. */
 const signed = (net: Decimal): string => (net.isZero() ? '0' : `${formatAmount(net.abs())}${net.isNegative() ? ' cr' : ' db'}`);

@@ -21,7 +21,7 @@ import {
 import { readEntryChains } from '../../accounting/entry-reversal-chain';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { VOID_ENTRIES, mayInBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
-import { ImportTableError, stockColumnMovement, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult } from '../../apply/import-apply.types';
+import { ImportTableError, stockColumnMovement, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type {
   ApplyCtx,
@@ -64,6 +64,7 @@ import {
   provisionalPrefix,
   query,
   record,
+  recordItemRows,
   refusal,
   type ComingChartReader,
   type Db,
@@ -94,6 +95,7 @@ import {
   type OpeningFound,
   type OpeningLine,
   type OpeningPlan,
+  type OpeningPlanInput,
 } from './opening-balances.plan';
 
 /**
@@ -212,10 +214,10 @@ export async function balanceOfRun(
   reader: AccountingTableReader,
   store_id: number,
   run_id: number,
-): Promise<{ table_id: string; document_header: unknown; answers: Decisions } | null> {
-  const [table] = await query<{ id: string; document_header: unknown }>(
+): Promise<{ table_id: string; status: string; document_header: unknown; answers: Decisions } | null> {
+  const [table] = await query<{ id: string; status: string; document_header: unknown }>(
     db,
-    importScopedSql`SELECT t."id"::text AS id, t."document_header" FROM "import_tables" t
+    importScopedSql`SELECT t."id"::text AS id, t."status", t."document_header" FROM "import_tables" t
       WHERE t."run_id" = ${run_id} AND ${tenantSql({ store_id }, 't')} AND t."target_key" = 'opening_balances'
         AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[])
         AND (t."decided_by" -> 'replaced_by') IS NULL
@@ -224,7 +226,7 @@ export async function balanceOfRun(
   if (!table) return null;
   const answers: Decisions = await reader.answersOf(db, store_id, run_id, table.id);
   if ([answers.opening_exists, answers.opening_overlap].includes(OPENING_VALUES.skip)) return null;
-  return { table_id: table.id, document_header: table.document_header, answers };
+  return { table_id: table.id, status: table.status, document_header: table.document_header, answers };
 }
 
 /** What accounting lacks to post on that date; the preview leaves out what this import brings (§6.1). */
@@ -248,6 +250,11 @@ export async function missingToPost(
   });
 }
 
+/** Some card but the ones the period itself settles is still unanswered: the table does not load. */
+export const asksSomethingElse = ({ unanswered }: { unanswered: readonly string[] }): boolean =>
+  unanswered.some((kind) => kind !== 'period' && kind !== 'fiscal_not_ready');
+export const lacksOnlyPeriod = (not_ready: readonly { code: string }[]): boolean => not_ready.length > 0 && not_ready.every((m) => m.code === 'FISCAL_PERIOD');
+
 /** D17 as the staging saves it: one card for the whole run. */
 export interface SubledgersCard {
   options: ImportDecisionOption[];
@@ -270,6 +277,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
   private readonly replaced = new Map<string, { move: ImportRunMove; revert_public_id: string }>();
   /** Replacements whose new entry is written, by run: {@link finishTable} does them. */
   private readonly replacing = new Map<string, Replacement>();
+  /** The entry each transaction wrote and the rows it took: the runner creates its item after the page. */
+  private readonly written = new WeakMap<object, { run_id: number; entry_id: number; row_ids: number[] }>();
 
   private readonly reader: AccountingTableReader;
 
@@ -529,7 +538,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const cutoff = await openingCutoff(db, this.reader, tenant, entity_id, openingHeaderDate(info.document_header), decisions.period ?? null, mayCreatePeriod(person.granted, shared));
     const openings = await this.openingsOf(db, tenant, entity_id, person, loading, shared);
     const recorded = await this.recordedOf(db, tenant, entity_id, info.run_id);
-    const plan = planOpeningBalance({
+    const input: OpeningPlanInput = {
       rows,
       excluded_rows: await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
       recorded: recorded.amounts,
@@ -543,7 +552,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       accounting_excluded: info.chart_tables.length > 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude,
       not_ready: await missingToPost(this.readiness, tenant, cutoff, info, loading),
       has: await this.modulesOf(db, tenant, info.targets),
-    });
+    };
+    let plan = planOpeningBalance(input);
+    // The period it lacks is one nobody created because another card asks again: that card is the reason.
+    if (loading && asksSomethingElse(plan) && lacksOnlyPeriod(input.not_ready)) plan = planOpeningBalance({ ...input, not_ready: [] });
     if (plan.lines.length > 0) plan.notices.unshift(...sharedBooksNotice(shared));
     return { plan, cutoff, openings, shared };
   }
@@ -638,6 +650,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
     decisions: Decisions,
     granted: Granted = [],
+    control?: ImportPrepareControl,
   ): Promise<void> {
     const date = decisions.period;
     if (!isIsoDay(date)) return;
@@ -645,6 +658,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     if (left_out || (await this.periods.findOpenPeriodForDate(new Date(`${date}T00:00:00Z`)))) return;
     // The permission may have been taken away since the person accepted.
     if (!mayCreatePeriod(granted, await storesSharingBooks(this.base(), this.fiscalScope, snapshot.organization_id))) return;
+    // With another card unanswered the table does not load: its period would stay open and empty.
+    if (control && (await this.asksMore(snapshot, control.table_id.toString(), decisions, granted))) return;
     try {
       await this.periods.create(monthPeriodOf(date));
       this.logger.log(`opening import ${snapshot.public_id}: period ${monthPeriodOf(date).name} created`);
@@ -652,6 +667,19 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       if (!(error instanceof ConflictException) && !refusal(error)) throw error;
       this.logger.warn(`opening import ${snapshot.public_id}: period not created: ${(error as Error).message}`);
     }
+  }
+
+  private async asksMore(
+    { store_id, organization_id, user_id }: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id'>,
+    table_id: string,
+    decisions: Decisions,
+    granted: Granted,
+  ): Promise<boolean> {
+    const db = this.base();
+    const tenant = { store_id, organization_id };
+    const entity_id = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
+    const rows = await this.reader.tableRows(db, store_id, table_id);
+    return asksSomethingElse((await this.evaluate(db, tenant, entity_id, table_id, rows, decisions, { user_id, granted }, true)).plan);
   }
 
   /** One entry: every row of the table goes in the same call. */
@@ -689,7 +717,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     if (waiting?.kind === 'fiscal_not_ready') throw new ImportTableError('IMPORT_FISCAL_NOT_READY', waiting.message);
     if (plan.table_errors.length > 0) throw new ImportTableError('IMPORT_ROW_INVALID', plan.table_errors.join('. '));
     // What only skips rows («no cargar las tablas contables») needs no period.
-    if (cutoff.period_id === null && [...plan.rows.values()].some((o) => o.action !== 'skip')) {
+    if (cutoff.period_id === null && !asksSomethingElse(plan) && [...plan.rows.values()].some((o) => o.action !== 'skip')) {
       throw new ImportTableError('IMPORT_ROW_INVALID', `Ningún periodo abierto cubre el ${formatDay(cutoff.date)}: créalo en Contabilidad → Periodos y vuelve a cargar`);
     }
     if (waiting) {
@@ -754,10 +782,11 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
         by: { public_id: run.public_id, number: run.number },
       });
     }
+    this.written.set(tx, { run_id: run.id, entry_id: entry.entry_id, row_ids: written.map((r) => r.id) });
     // One item, the entry; the other rows say they are in it.
     return [
       ...written.map((r, index): ImportApplyRowResult => index > 0
-        ? { row_id: BigInt(r.id), status: 'created', items: [] }
+        ? { row_id: BigInt(r.id), status: 'created', entity_id: entry.entry_id, items: [] }
         : {
             row_id: BigInt(r.id),
             status: 'created',
@@ -832,7 +861,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const { id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id, tx: ctx.tx });
     const replacement = this.replacing.get(ctx.run_public_id);
     this.replacing.delete(ctx.run_public_id);
+    const written = this.written.get(ctx.tx);
+    this.written.delete(ctx.tx);
     try {
+      if (written) await this.recordRows(ctx.tx, store_id, written);
       if (replacement) {
         await this.replace(replacement, ctx);
         await this.assertOnlyOpening(ctx.tx, organization_id, id, replacement);
@@ -843,6 +875,16 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       if (isEntryNumberConflict(error)) throw numberConflict();
       throw (replacement && refusal(error)) || error;
     }
+  }
+
+  /** «Lo importado» shows the whole balance, not only its first row. */
+  private async recordRows(tx: Db, store_id: number, { run_id, entry_id, row_ids }: { run_id: number; entry_id: number; row_ids: number[] }): Promise<void> {
+    const [item] = await query<{ id: bigint }>(
+      tx,
+      importScopedSql`SELECT i."id" FROM "import_run_items" i
+        WHERE i."run_id" = ${run_id} AND ${tenantSql({ store_id }, 'i')} AND i."entity" = ${this.key} AND i."action" = 'posted' AND i."entity_id" = ${entry_id}`,
+    );
+    if (item) await recordItemRows(tx, store_id, row_ids.map((row_id) => ({ item_id: BigInt(item.id), row_id })));
   }
 
   /**

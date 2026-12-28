@@ -72,6 +72,7 @@ import {
   provisionalPrefix,
   query,
   record,
+  recordItemRows,
   refusal,
   type ComingChartReader,
   type Db,
@@ -96,6 +97,7 @@ import {
 } from './journal-entries.plan';
 import { formatDay } from './opening-balances.plan';
 import type { OpeningBalancesImportTarget } from './opening-balances.import-target';
+import { groupedEvents } from './receivables-opening.import-target';
 
 /**
  * Historical entries of the universal importer
@@ -120,6 +122,8 @@ import type { OpeningBalancesImportTarget } from './opening-balances.import-targ
  */
 
 type Decisions = Partial<Record<string, string>>;
+/** `false` = the preview; `before_periods` = the load, before it creates the periods the person accepted. */
+type Moment = boolean | 'before_periods';
 
 export const JOURNAL_SOURCE_TYPE = 'import_journal';
 const INVENTORY_KEY = 'inventory.adjusted.inventory';
@@ -159,6 +163,13 @@ interface Loading extends Evaluation {
 }
 
 const RUN_SELECT = { id: true, public_id: true, number: true, store_id: true, organization_id: true, user_id: true } as const;
+
+/** The load that puts the initial stock back had to leave: the reconciler goes on. */
+export class InitialStockLeftError extends Error {
+  constructor() {
+    super('the initial stock is not all back yet: the reconciler goes on');
+  }
+}
 
 export class JournalEntriesImportTarget implements ImportTargetHandler, ImportApplyHandlerHooks {
   private readonly logger = new Logger(JournalEntriesImportTarget.name);
@@ -415,8 +426,9 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     rows: ImportStagingRow[],
     decisions: Decisions,
     person: Person,
-    loading: boolean,
+    moment: Moment,
   ): Promise<Evaluation> {
+    const loading = moment !== false;
     const info = await this.reader.tableInfo(db, tenant, table_id);
     const accounts = await this.reader.planAccounts(db, tenant.organization_id, entity_id);
     if (!loading) await this.reader.addComingAccounts(db, tenant, entity_id, info, accounts);
@@ -476,11 +488,14 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       stock,
       ...(loading
         ? { answered: await this.answeredOf(db, tenant.store_id, info.run_id, table_id), kept_out: await this.reader.leftOutRows(db, tenant.store_id, table_id) }
-        : { picked: await this.pickedOf(db, tenant.store_id, info.run_id, table_id) }),
+        : {
+            picked: await this.pickedOf(db, tenant.store_id, info.run_id, table_id),
+            excluded_rows: await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
+          }),
     };
     let plan = planJournalEntries(input);
     if (!input.accounting_excluded) {
-      const not_ready = await this.missingOf(tenant, info, plan, loading);
+      const not_ready = await this.missingOf(tenant, info, plan, moment);
       if (not_ready.length > 0) plan = planJournalEntries({ ...input, not_ready });
     }
     const chosen = new Set(plan.revert_groups);
@@ -516,14 +531,16 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
   }
 
   /** What accounting lacks; the preview leaves out what this import brings (§6.1). */
-  private async missingOf(tenant: Tenant, info: TableInfo, plan: JournalPlan, loading: boolean) {
+  private async missingOf(tenant: Tenant, info: TableInfo, plan: JournalPlan, moment: Moment) {
+    const loading = moment !== false;
     const date = plan.entries.map((e) => e.date).sort().at(-1) ?? localDateString(new Date(), DEFAULT_STORE_TIMEZONE);
     const { missing } = await this.readiness.isProcessReady('manual_journal_entry', { ...tenant, date: new Date(`${date}T00:00:00Z`) });
     const brings_chart = !loading && (info.chart_tables.length > 0 || info.puc_seed === CHART_DECISION_VALUES.puc_seed.seed);
     return missing.filter((m) => {
       if (m.code === 'CHART_OF_ACCOUNTS') return !brings_chart;
       // Each entry already says why by itself: its card, or the reason it stays out.
-      if (m.code === 'FISCAL_PERIOD') return loading && plan.entries.length > 0;
+      // Loading, the period it lacks may be one nobody created because another card asks again.
+      if (m.code === 'FISCAL_PERIOD') return moment === true && plan.entries.length > 0 && !plan.pending;
       return true;
     });
   }
@@ -618,9 +635,10 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     const table_id = control.table_id.toString();
     const entity_id = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
     const rows = await this.reader.tableRows(db, tenant.store_id, table_id);
-    let found = await this.evaluate(db, tenant, entity_id, table_id, rows, decisions, person, true);
+    let found = await this.evaluate(db, tenant, entity_id, table_id, rows, decisions, person, 'before_periods');
     // Without the permission (taken away since the person accepted) the plan creates none.
-    if (found.plan.create_periods.length > 0 && decisions.period) {
+    // With another card unanswered the table does not load: its periods would stay open and empty.
+    if (found.plan.create_periods.length > 0 && decisions.period && !found.plan.pending) {
       for (const period of found.plan.create_periods) {
         if (await this.periods.findOpenPeriodForDate(new Date(`${period.start_date}T00:00:00Z`))) continue;
         try {
@@ -708,7 +726,7 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
       throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, 'No tienes permiso para anular asientos: no se puede revertir la carga inicial.');
     }
     if (plan.pending?.kind === 'fiscal_not_ready') throw new ImportTableError('IMPORT_FISCAL_NOT_READY', plan.pending.message);
-    if (plan.pending) throw new ImportTableError('decision_required', `${plan.pending.message}. Revisa la importación y vuelve a cargar`);
+    if (plan.pending) throw new ImportTableError('decision_required', await this.whyAsksAgain(tx, tenant.store_id, run.id, table_id, plan.pending));
     const [missing] = plan.create_periods;
     if (missing) throw new ImportTableError('IMPORT_ROW_INVALID', `Ningún periodo abierto cubre ${missing.name}: créalo en Contabilidad → Periodos y vuelve a cargar`);
     const scope = { organization_id: tenant.organization_id, accounting_entity_id: entity_id };
@@ -736,6 +754,22 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     };
     this.loading.set(tx, loading);
     return loading;
+  }
+
+  /** What changed since the person answered: they already said yes to a card, and nobody asked for another one. */
+  private async whyAsksAgain(db: Db, store_id: number, run_id: number, table_id: string, card: JournalCard): Promise<string> {
+    const again = 'Revisa la importación y vuelve a cargar';
+    if (card.kind === 'auto_entries_overlap') {
+      const { periods } = await this.answeredOf(db, store_id, run_id, table_id);
+      const listed = record(card.details).periods;
+      const arrived = (Array.isArray(listed) ? listed.map(record) : []).filter((p) => !periods.includes(Number(p.id)));
+      if (arrived.length > 0) {
+        const n = arrived.reduce((total, p) => total + Number(p.count), 0);
+        const where = arrived.map((p) => String(p.name)).join(', ');
+        return `Después de que revisaste, Vendix contabilizó ${n === 1 ? '1 asiento automático' : `${n} asientos automáticos`} en ${where} (por ejemplo, con otra hoja de esta misma importación). Tus asientos de ${arrived.length === 1 ? 'ese periodo' : 'esos periodos'} quedarían dos veces, así que esta hoja no se cargó. ${again}: te preguntará si los excluyes o los importas igual`;
+      }
+    }
+    return `${card.message}. ${again}`;
   }
 
   private async write(rows: ImportStagingRow[], ctx: ImportApplyPageCtx): Promise<ImportApplyRowResult[]> {
@@ -792,11 +826,14 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
           FROM unnest(${items}::bigint[], ${written.map((w) => w.entry_id)}::int[]) AS v(item_id, entry_id)
           WHERE i."id" = v.item_id AND i."run_id" = ${table.run.id} AND ${tenantSql({ store_id: table.tenant.store_id }, 'i')}`,
       );
+      await recordItemRows(tx, table.tenant.store_id, entries.flatMap((entry, i) => entry.lines.map((line) => ({ item_id: items[i], row_id: line.row_id }))));
       const heads = new Map(entries.map((entry, i) => [entry.lines[0].row_id, { entry, id: written[i].entry_id }]));
+      const entry_of = new Map(entries.flatMap((entry, i) => entry.lines.map((line) => [line.row_id, written[i].entry_id] as const)));
       return rows.map((r): ImportApplyRowResult => {
         const head = heads.get(r.id);
         if (kept_out(r)) return { row_id: BigInt(r.id), status: 'skipped' };
-        if (!head) return { row_id: BigInt(r.id), status: 'created', items: [] };
+        // In the item of its entry, and its result says which one it is.
+        if (!head) return { row_id: BigInt(r.id), status: 'created', entity_id: entry_of.get(r.id), items: [] };
         return {
           row_id: BigInt(r.id),
           status: 'created',
@@ -846,7 +883,11 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
     try {
       if (table && table.plan.revert_groups.length > 0) await this.takeOutInTable(tx, table);
       const { id } = await this.fiscalScope.resolveAccountingEntityForFiscal({ organization_id, store_id, tx });
-      if (table && table.plan.entries.length > 0) await this.entries.renumberProvisionalEntries(tx, id, provisionalPrefix(ctx.run_public_id));
+      if (table && table.plan.entries.length > 0) {
+        const events = groupedEvents(tx);
+        await this.entries.renumberProvisionalEntries(events.tx, id, provisionalPrefix(ctx.run_public_id));
+        await events.save();
+      }
     } catch (error) {
       if (isEntryNumberConflict(error)) throw numberConflict();
       if (error instanceof InitialStockBlockedError) {
@@ -875,12 +916,18 @@ export class JournalEntriesImportTarget implements ImportTargetHandler, ImportAp
   /**
    * End of a load or of an undo (§6.5.1 points 1.3 and 1.4): the initial stock
    * this run took out counts again when its entries were not published or are
-   * all undone. Idempotent.
+   * all undone. Idempotent. Thousands of loads take many pages: `goOn` is
+   * asked before each one but the first, and a `false` leaves the rest as it is.
    */
-  async settle(run: { id: number; store_id: number }): Promise<{ restored: number; waiting: number }> {
+  async settle(run: { id: number; store_id: number }, goOn?: () => Promise<boolean>): Promise<{ restored: number; waiting: number }> {
     const db = this.base();
     const found = await this.runOf(db, { id: run.id, store_id: run.store_id });
-    const sheets = await this.stock.settle(db, found, (fn) => this.serializable(fn));
+    let pages = 0;
+    const sheets = await this.stock.settle(db, found, async (fn) => {
+      if (goOn && pages > 0 && !(await goOn())) throw new InitialStockLeftError();
+      pages += 1;
+      return this.serializable(fn);
+    });
     for (const { table_id, waiting } of sheets) await this.tellWaiting(db, found, table_id, waiting);
     return { restored: sheets.reduce((n, s) => n + s.restored, 0), waiting: sheets.reduce((n, s) => n + s.waiting, 0) };
   }
