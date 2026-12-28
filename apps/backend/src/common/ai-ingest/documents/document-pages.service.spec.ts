@@ -750,7 +750,7 @@ describe('DocumentPagesService', () => {
       const memory = new Error('Create skia surface failed');
       installPdfMock([createPage(1, [], undefined, memory)]);
       const error: any = await service
-        .renderPdfPages(pdfFile(), { pageRange: { from: 1, to: 1 }, maxPages: 1 })
+        .renderPdfPages(pdfFile().buffer, { pageRange: { from: 1, to: 1 }, maxPages: 1 })
         .catch((e: unknown) => e);
       expect(error).toMatchObject({ errorCode: 'AI_INGEST_INVALID_FILE' });
       expect(error.cause).toBe(memory);
