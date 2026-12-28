@@ -387,7 +387,7 @@ export class MemoryStagingRepository {
       .flatMap((row) => ((row.errors ?? []) as Row[]).filter((e) => e.severity === 'error').map((e) => ({ row, code: e.code as string, field: (e.field || null) as string | null, message: e.message as string })));
   }
 
-  async errorReasons(tenant: StagingTenant, runId: number, tableId: bigint, apart: readonly string[], limit: number): Promise<StagingErrorReason[]> {
+  async errorReasons(tenant: StagingTenant, runId: number, tableId: bigint, apart: readonly string[], limit: number): Promise<{ reasons: StagingErrorReason[]; total: number }> {
     const out = new Map<string, StagingErrorReason & { rows: Set<string> }>();
     for (const { row, code, field, message } of this.reasonsOf(tenant, runId, tableId)) {
       const key = JSON.stringify([code, field, apart.includes(code) ? message : null]);
@@ -395,10 +395,11 @@ export class MemoryStagingRepository {
       known.rows.add(String(row.id));
       out.set(key, known);
     }
-    return [...out.values()]
+    const reasons = [...out.values()]
       .map(({ rows, ...reason }) => ({ ...reason, count: rows.size }))
       .sort((a, b) => b.count - a.count)
       .slice(0, limit);
+    return { reasons, total: out.size };
   }
 
   async rowsWithReason(tenant: StagingTenant, runId: number, tableId: bigint, reason: { code: string; field: string | null; message?: string }): Promise<bigint[]> {

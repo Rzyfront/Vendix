@@ -126,18 +126,20 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
       const ids = await h.tx.$queryRawUnsafe<{ id: bigint; row_number: number }[]>('SELECT id, row_number FROM import_staging_rows WHERE table_id = $1', t);
       const id = (n: number) => BigInt(ids.find((r) => Number(r.row_number) === base + n)!.id);
 
-      expect(await repo.errorReasons(tenantOf(h.a), run.id, t, ['account_missing'], 50)).toEqual([
+      expect(await repo.errorReasons(tenantOf(h.a), run.id, t, ['account_missing'], 50)).toEqual({ total: 4, reasons: [
         { code: 'invalid', field: 'price', message: 'Precio inválido', count: 2, row_id: id(1) },
         { code: 'invalid', field: null, message: 'Fila incompleta', count: 1, row_id: id(1) },
         { code: 'account_missing', field: 'code', message: '1 no está', count: 1, row_id: id(3) },
         { code: 'account_missing', field: 'code', message: '2 no está', count: 1, row_id: id(4) },
-      ]);
+      ] });
+      // The list is cut, not the number of reasons.
+      expect(await repo.errorReasons(tenantOf(h.a), run.id, t, ['account_missing'], 1)).toMatchObject({ total: 4, reasons: [{ field: 'price' }] });
       const found = (field: string | null, code = 'invalid', message?: string) => repo.rowsWithReason(tenantOf(h.a), run.id, t, { code, field, message });
       expect(await found(null)).toEqual([id(1)]);
       expect(await found('price')).toEqual([id(1), id(2)]);
       expect(await found('code', 'account_missing', '2 no está')).toEqual([id(4)]);
       // The tenant of another store sees nothing.
-      expect(await repo.errorReasons(tenantOf(h.b), run.id, t, [], 50)).toEqual([]);
+      expect(await repo.errorReasons(tenantOf(h.b), run.id, t, [], 50)).toEqual({ total: 0, reasons: [] });
       expect(await repo.rowsWithReason(tenantOf(h.b), run.id, t, { code: 'invalid', field: null })).toEqual([]);
     });
   });

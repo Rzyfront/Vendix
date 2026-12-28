@@ -102,6 +102,7 @@ import { IMPORT_SPLIT_PREVIOUS_DONE, importFilesRowLimit } from '../split/import
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingRowCount, type StagingTenant } from './import-staging.repository';
+import { ImportStagingValidationService } from './import-staging-validation.service';
 import { importProgressSummary, importRunAiTokens, importStagesOf } from '../progress/import-progress.event';
 import {
   autoMapColumns,
@@ -308,6 +309,8 @@ export interface StagingRowsPageView {
   rows: StagingRowView[];
   /** With `action: 'error'`: the reasons of the whole table, not only of this page. */
   error_groups?: StagingErrorGroupView[];
+  /** Reasons that are not in `error_groups`: the list is cut. */
+  error_groups_left?: number;
 }
 
 export interface StagingColumnView {
@@ -465,6 +468,8 @@ export class ImportRunViewService {
     @Optional() private readonly duplicates?: ImportDuplicateFileCheck,
     /** u4-05: actions of the AI pauses (`ai_quota`, `subscription_state`, §8.5). */
     @Optional() private readonly aiPause?: AiPauseService,
+    /** u5-31: which rows repeat inside the file (absent in unit specs that do not ask). */
+    @Optional() private readonly validation?: ImportStagingValidationService,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -797,8 +802,8 @@ export class ImportRunViewService {
     }
     if (query.doubtful) Object.assign(where, { extraction_confidence: { not: null, lt: 1 }, excluded: false });
     if (query.repeated) {
-      const groups = await this.repo.duplicateGroups(this.access.tenantOf(run), run.id, tableId);
-      Object.assign(where, { match_key: { in: groups.map((g) => g.match_key) }, excluded: false });
+      const { keys, without } = await this.validation!.repeatedRows(run, tableId);
+      Object.assign(where, { match_key: { in: keys }, excluded: false, ...(without.length ? { id: { notIn: without } } : {}) });
     }
 
     const [total, rows] = await Promise.all([
@@ -819,22 +824,27 @@ export class ImportRunViewService {
       page_size: pageSize,
       total,
       rows: rows.map((row) => this.rowView(row, table, columns, matches)),
-      ...(query.action === 'error' ? { error_groups: await this.errorGroups(run, table, columns) } : {}),
+      ...(query.action === 'error' ? await this.errorGroups(run, table, columns) : {}),
     };
   }
 
-  private async errorGroups(run: StagingRunRecord, table: StagingTableRecord, columns: StagingColumn[]): Promise<StagingErrorGroupView[]> {
-    const reasons = await this.repo.errorReasons(this.access.tenantOf(run), run.id, table.id, REASONS_APART, MAX_ERROR_GROUPS);
+  private async errorGroups(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    columns: StagingColumn[],
+  ): Promise<Pick<StagingRowsPageView, 'error_groups' | 'error_groups_left'>> {
+    const { reasons, total } = await this.repo.errorReasons(this.access.tenantOf(run), run.id, table.id, REASONS_APART, MAX_ERROR_GROUPS);
     const first = reasons.filter((reason) => REASONS_APART.includes(reason.code)).map((reason) => reason.row_id);
     const rows = first.length
       ? ((await this.prisma.import_staging_rows.findMany({ where: { run_id: run.id, table_id: table.id, id: { in: first } } })) as StagingRowRecord[])
       : [];
     const none: StagingRowMatches = { labels: new Map(), before: new Map(), existing: new Map() };
     const cells = new Map(rows.map((row) => [row.id.toString(), this.rowView(row, table, columns, none).cells]));
-    return reasons.map(({ row_id, ...reason }) => {
+    const error_groups = reasons.map(({ row_id, ...reason }) => {
       const own = cells.get(row_id.toString());
       return { ...taxIssueForReader(reason), ...(own ? { cells: own } : {}) };
     });
+    return { error_groups, ...(total > reasons.length ? { error_groups_left: total - reasons.length } : {}) };
   }
 
   /** Whether any row that would load has a value in `field` (§10.3, effective movements). */
@@ -902,7 +912,11 @@ export class ImportRunViewService {
     };
   }
 
-  /** Columns nobody decided about, with a known header and without a value in any row that loads. */
+  /**
+   * Columns nobody decided about, with a known header and without a value in
+   * any row that loads. Only with a row that replaces its record: nothing else
+   * clears data, and knowing it takes reading the whole table.
+   */
   private async emptyColumns(
     run: StagingRunRecord,
     table: StagingTableRecord,
@@ -914,6 +928,12 @@ export class ImportRunViewService {
     const left = new Set(
       columns.filter((c) => !c.field && c.decided_by !== 'user' && known.get(c.ref) && !samples.get(c.ref)?.length).map((c) => c.ref),
     );
+    if (left.size === 0) return new Map();
+    const replaced = await this.prisma.import_staging_rows.findFirst({
+      where: { run_id: run.id, table_id: table.id, excluded: false, action: 'update', existing_choice: 'replace' },
+      select: { id: true },
+    });
+    if (!replaced) return new Map();
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     let after: bigint | null = null;
     while (left.size > 0) {

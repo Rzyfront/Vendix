@@ -396,12 +396,13 @@ export class ImportStagingRepository {
    * Why the rows of a table do not load, in the whole table: each reason with
    * its data and how many rows it has. A reason of `apart` is told by its
    * message too. The message and the row are the ones of its first row.
+   * `total`: every reason, also the ones past `limit`.
    */
-  async errorReasons(tenant: StagingTenant, runId: number, tableId: bigint, apart: readonly string[], limit: number): Promise<StagingErrorReason[]> {
-    const rows = await importScopedQueryRaw<{ code: string; field: string | null; message: string | null; n: number; row_id: bigint | number }[]>(
+  async errorReasons(tenant: StagingTenant, runId: number, tableId: bigint, apart: readonly string[], limit: number): Promise<{ reasons: StagingErrorReason[]; total: number }> {
+    const rows = await importScopedQueryRaw<{ code: string; field: string | null; message: string | null; n: number; row_id: bigint | number; total: number }[]>(
       this.client,
       importScopedSql`
-      SELECT code, field, count(DISTINCT id)::int AS n, (array_agg(message ORDER BY row_number))[1] AS message, (array_agg(id ORDER BY row_number))[1] AS row_id
+      SELECT code, field, count(DISTINCT id)::int AS n, (array_agg(message ORDER BY row_number))[1] AS message, (array_agg(id ORDER BY row_number))[1] AS row_id, count(*) OVER ()::int AS total
       FROM (
         SELECT s.id, s.row_number, e ->> 'code' AS code, nullif(e ->> 'field', '') AS field, e ->> 'message' AS message
         FROM import_staging_rows s
@@ -413,7 +414,8 @@ export class ImportStagingRepository {
       ORDER BY n DESC, min(row_number)
       LIMIT ${limit}`,
     );
-    return rows.map((r) => ({ code: r.code, field: r.field, message: r.message ?? '', count: Number(r.n), row_id: BigInt(r.row_id) }));
+    const reasons = rows.map((r) => ({ code: r.code, field: r.field, message: r.message ?? '', count: Number(r.n), row_id: BigInt(r.row_id) }));
+    return { reasons, total: Number(rows[0]?.total ?? 0) };
   }
 
   /** The rows {@link errorReasons} counts for one reason; `field: null` is a reason of the whole row. */

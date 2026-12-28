@@ -140,7 +140,7 @@ function build(opts: { tokensCap?: number; handlers?: ReturnType<typeof fakeHand
     getStatus: jest.fn(async () => ({ windows: [{ key: 'month', tokens_cap: opts.tokensCap ?? 1000 }] })),
   };
   const capabilities = new ImportPlanCapabilitiesService(pool as any);
-  const view = new ImportRunViewService(prisma, repo as any, registry, decisions, access, capabilities as any);
+  const view = new ImportRunViewService(prisma, repo as any, registry, decisions, access, capabilities as any, undefined, undefined, undefined, undefined, undefined, validation);
   const staging = new ImportStagingService(prisma, repo as any, registry, access, view, validation, decisions);
   const writer = new ImportStagingWriterService(prisma, repo as any, access, validation, decisions);
   const queue = { add: jest.fn(async () => undefined) };
@@ -3023,6 +3023,52 @@ describe('Pendientes de Revisar (u5-31)', () => {
     expect([page.total, page.rows.map((r) => r.row_number)]).toEqual([4, [1, 4, 2, 5]]);
   });
 
+  it('al corregir los repetidos uno por uno, la tarjeta sigue contando los de toda la tabla y conserva «Revisar»', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3), productRow(4, { sku: 'SKU-1' }), productRow(5, { sku: 'SKU-2' })]);
+    const card = () => w.db.rows('import_decisions', { run_id: run.id, kind: 'duplicate' }).find((d: any) => d.status !== 'obsolete')!;
+    const revision = () => fresh(w, run).revision;
+    const edit = (n: number, cells: Record<string, string>) =>
+      asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, rowsOf(w, tableId)[n - 1].row_ref, { revision: revision(), cells }));
+    const seen = async () => (await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { repeated: true }))).total;
+    await asUser(AUTHOR, () => w.staging.decide(run.public_id, card().id, { revision: revision(), value: 'review' }));
+
+    // The price of a row that still repeats its SKU: the others are not lost.
+    await edit(1, { '2': '99' });
+    expect(card()).toMatchObject({ status: 'resolved', chosen: { value: 'review' }, suggested: { details: { keys: 2, rows: 4 } } });
+    expect(await seen()).toBe(4);
+    // A group is solved: the number goes down with the rows.
+    await edit(4, { '0': 'SKU-4' });
+    expect(card().suggested.details).toEqual({ keys: 1, rows: 2 });
+    expect(await seen()).toBe(2);
+    await edit(5, { '0': 'SKU-5' });
+    expect(card().suggested.details).toEqual({ keys: 0, rows: 0 });
+    expect(await seen()).toBe(0);
+    // One that repeats again keeps the answer of the person: nothing is left out behind their back.
+    await edit(5, { '0': 'SKU-3' });
+    expect(card()).toMatchObject({ chosen: { value: 'review' }, suggested: { details: { keys: 1, rows: 2 } } });
+    expect(rowsOf(w, tableId).filter((r) => r.action === 'skip')).toHaveLength(0);
+  });
+
+  it('con más de 50 motivos dice cuántos faltan por mostrar', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, Array.from({ length: 53 }, (_, i) => productRow(i + 1)));
+    mark(w, tableId, Object.fromEntries(Array.from({ length: 53 }, (_, i) => [i + 1, [error('account_missing', `X-${i} no está en tu plan de cuentas.`, 'sku')]])));
+    const page = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { action: 'error', page_size: 1 }));
+    expect([page.error_groups?.length, page.error_groups_left]).toEqual([50, 3]);
+  });
+
+  it('poner un valor por un motivo sin columna llega a todas sus filas, también pasando de una página', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, Array.from({ length: 1_050 }, (_, i) => productRow(i + 1)));
+    mark(w, tableId, Object.fromEntries(Array.from({ length: 1_020 }, (_, i) => [i + 1, [error('invalid', 'Fila incompleta')]])));
+    const res = await asUser(AUTHOR, () =>
+      w.staging.bulk(run.public_id, tableId, { revision: run.revision, filter: { error_code: 'invalid', field: null }, set: { column: '3', value: 'Otra' } }),
+    );
+    expect(res.updated).toBe(1_020);
+    expect(rowsOf(w, tableId).filter((r) => r.edited)).toHaveLength(1_020);
+  });
+
   it('una columna vacía en todas las filas dice qué dato es; con un valor o con su campo asignado, no', async () => {
     const w = build();
     const map = PRODUCT_MAP.map((c) => (c.field === 'category' ? { ...c, field: null } : c));
@@ -3030,6 +3076,10 @@ describe('Pendientes de Revisar (u5-31)', () => {
     const { run, tableId } = await analyzed(w, AUTHOR, blank, { column_map: map });
     const emptyOf = async () =>
       (await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId))).columns.filter((c) => c.empty_of).map((c) => [c.header, c.empty_of]);
+    // Without a row that replaces its record nothing is cleared: there is nothing to say.
+    expect(await emptyOf()).toEqual([]);
+    const replace = (world: World, id: bigint) => Object.assign(rowsOf(world, id)[0], { action: 'update', existing_choice: 'replace' });
+    replace(w, tableId);
     // «Precio» is empty too, but it has its field: «Reemplazar» clears it.
     expect(await emptyOf()).toEqual([['Categoría', { field: 'category', label: 'Categoría' }]]);
     await asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '3', { revision: run.revision, field: 'category' }));
@@ -3037,6 +3087,7 @@ describe('Pendientes de Revisar (u5-31)', () => {
 
     const other = build();
     const far = await analyzed(other, AUTHOR, Array.from({ length: 80 }, (_, i) => productRow(i + 1, i === 79 ? {} : { category: '' })), { column_map: map });
+    replace(other, far.tableId);
     const columns = await asUser(AUTHOR, () => other.view.columns(far.run as any, far.tableId));
     expect(columns.columns.some((c) => c.empty_of)).toBe(false);
   });

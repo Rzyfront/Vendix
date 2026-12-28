@@ -310,20 +310,20 @@ export class ImportStagingService {
     if (body.filter.column && !filterColumn) throw invalid('La columna no existe en esta tabla.');
     if (body.set && !byRef.has(body.set.column)) throw invalid('La columna no existe en esta tabla.');
 
+    const ids =
+      !filterColumn && body.filter.field !== undefined
+        ? await this.repo.rowsWithReason(this.access.tenantOf(run), run.id, tableId, {
+            code: body.filter.error_code,
+            field: body.filter.field,
+            message: body.filter.message,
+          })
+        : null;
     const where = {
       run_id: run.id,
       table_id: tableId,
       excluded: false,
-      ...(!filterColumn && body.filter.field !== undefined
-        ? {
-            id: {
-              in: await this.repo.rowsWithReason(this.access.tenantOf(run), run.id, tableId, {
-                code: body.filter.error_code,
-                field: body.filter.field,
-                message: body.filter.message,
-              }),
-            },
-          }
+      ...(ids
+        ? { id: { in: ids } }
         : {
             errors: {
               array_contains: [
@@ -350,11 +350,13 @@ export class ImportStagingService {
       } else if (body.set) {
         const set = body.set;
         let cursor: bigint | null = null;
+        let from = 0;
         for (;;) {
           // Keyset cursor by id: a row whose error survives the value is not
           // read twice, and no query carries the ids already touched.
           const rows = (await this.prisma.import_staging_rows.findMany({
-            where: cursor === null ? where : { AND: [where, { id: { gt: cursor } }] },
+            // Known ids go by pages too: all of them do not fit in one query.
+            where: ids ? { ...where, id: { in: ids.slice(from, from + PAGE) } } : { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
             orderBy: { id: 'asc' },
             take: PAGE,
           })) as StagingRowRecord[];
@@ -369,15 +371,16 @@ export class ImportStagingService {
               return { id: row.id, raw: { ...raw, edits: { ...(raw.edits ?? {}), [set.column]: value } } };
             }),
           );
-          const ids = rows.map((r) => r.id);
+          const touched = rows.map((r) => r.id);
           await this.prisma.import_staging_rows.updateMany({
-            where: { run_id: run.id, table_id: tableId, id: { in: ids } },
+            where: { run_id: run.id, table_id: tableId, id: { in: touched } },
             data: { edited: true, row_version: { increment: 1 } },
           });
-          cursor = ids[ids.length - 1];
+          cursor = touched[touched.length - 1];
+          from += PAGE;
           updated += rows.length;
-          if (!whole) await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id), { documents: false });
-          if (rows.length < PAGE) break;
+          if (!whole) await this.validation.revalidateRows(bumped, tableId, touched, { documents: false });
+          if (ids ? from >= ids.length : rows.length < PAGE) break;
         }
       }
       if (updated > 0 && (body.exclude || whole)) await this.validation.revalidateTable(bumped, tableId);
