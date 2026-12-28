@@ -1,6 +1,6 @@
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { OrgPayrollRunsComponent } from './org-payroll-runs.component';
 import {
@@ -43,6 +43,7 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
       'listWithholdingsPending',
       'regularizeWithholdings',
       'runAction',
+      'sendRun',
     ]);
     api.listRuns.and.returnValue(of({ success: true, data: [], meta: { total: 0, total_pages: 0 } }));
     api.listWithholdingsPending.and.returnValue(
@@ -144,22 +145,26 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
     ['Aprobar', 'approve', 'Nómina aprobada'],
     ['Marcar pagada', 'mark-paid', 'Nómina marcada como pagada'],
   ] as const) {
-    it(`«${label}» dice qué pasó y muestra los avisos de Contabilidad`, () => {
-      const { component, api, toast } = setup(['organization:payroll:runs:manage']);
-      const press = () =>
-        component.actions().find((a) => a.label === label)!.action({ id: 5 } as OrgPayrollRun);
+    it(`«${label}» dice qué pasó y muestra los avisos de Contabilidad`, async () => {
+      const { component, api, toast, fixture } = setup(['organization:payroll:runs:manage']);
+      const press = async () => {
+        component.actions().find((a) => a.label === label)!.action!({ id: 5 } as OrgPayrollRun);
+        // «Marcar pagada» reads the run before paying it.
+        await new Promise((resolve) => setTimeout(resolve));
+        await fixture.whenStable();
+      };
       const warning = 'noviembre de 2026 está cerrado en Contabilidad y su asiento quedó pendiente.';
       api.runAction.and.returnValue(
         of({ success: true, data: { id: 5, accounting_warnings: [warning] } as OrgPayrollRun }),
       );
-      press();
+      await press();
       expect(api.runAction).toHaveBeenCalledOnceWith(5, action);
       expect(toast.success).toHaveBeenCalledOnceWith(done);
       expect(toast.warning).toHaveBeenCalledOnceWith(warning, 'Revisa la contabilidad', 12000);
 
       toast.warning.calls.reset();
       api.runAction.and.returnValue(of({ success: true, data: { id: 5 } as OrgPayrollRun }));
-      press();
+      await press();
       expect(toast.warning).not.toHaveBeenCalled();
     });
   }
@@ -168,5 +173,110 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
     const { component, api } = setup(['organization:payroll:runs:manage'], { note: undefined });
     await component.regularize({ id: 1, payroll_number: 'NOM-1' });
     expect(api.regularizeWithholdings).not.toHaveBeenCalled();
+  });
+
+  describe('QUI-1417: the withholding that could not be recorded', () => {
+    const row = (extra: Partial<OrgPayrollRun> = {}) =>
+      ({ id: 7, payroll_number: 'NOM-7', status: 'approved', ...extra }) as OrgPayrollRun;
+    const manage = () => setup(['organization:payroll:runs:manage']);
+    const click = async (
+      { component, fixture }: ReturnType<typeof setup>,
+      label: string,
+      run: OrgPayrollRun,
+    ) => {
+      component.actions().find((a) => a.label === label)!.action!(run);
+      // The action reads the run and may ask first: let all its promises finish.
+      await new Promise((resolve) => setTimeout(resolve));
+      await fixture.whenStable();
+    };
+
+    it('approving shows what is missing, next to what was done', async () => {
+      const page = manage();
+      page.api.runAction.and.returnValue(
+        of({ success: true, data: row({ accounting_warnings: ['Falta el concepto'] }) }),
+      );
+      await click(page, 'Aprobar', row({ status: 'calculated' }));
+      expect(page.toast.warning).toHaveBeenCalledWith(
+        'Falta el concepto',
+        'Revisa la contabilidad',
+        12000,
+      );
+      expect(page.toast.success).toHaveBeenCalledOnceWith('Nómina aprobada');
+    });
+
+    it('asks before paying while it is pending, and going back does not pay', async () => {
+      const page = manage();
+      page.api.getRun.and.returnValue(
+        of({ success: true, data: row({ withholdings_pending: true }) }),
+      );
+      page.api.runAction.and.returnValue(of({ success: true, data: row({ status: 'paid' }) }));
+
+      page.dialog.confirm.and.resolveTo(false);
+      await click(page, 'Marcar pagada', row());
+      expect(page.dialog.confirm).toHaveBeenCalledTimes(1);
+      expect(page.api.runAction).not.toHaveBeenCalled();
+
+      page.dialog.confirm.and.resolveTo(true);
+      await click(page, 'Marcar pagada', row());
+      expect(page.api.runAction).toHaveBeenCalledOnceWith(7, 'mark-paid');
+    });
+
+    it('a double click asks and pays only once', async () => {
+      const page = manage();
+      page.api.getRun.and.returnValue(
+        of({ success: true, data: row({ withholdings_pending: true }) }),
+      );
+      page.api.runAction.and.returnValue(of({ success: true, data: row({ status: 'paid' }) }));
+      page.dialog.confirm.and.resolveTo(true);
+      const pay = page.component.actions().find((a) => a.label === 'Marcar pagada')!.action!;
+      pay(row());
+      await click(page, 'Marcar pagada', row());
+      expect(page.dialog.confirm).toHaveBeenCalledTimes(1);
+      expect(page.api.runAction).toHaveBeenCalledOnceWith(7, 'mark-paid');
+    });
+
+    it('pays without asking when nothing is pending, and never unchecked', async () => {
+      const page = manage();
+      page.api.getRun.and.returnValue(of({ success: true, data: row() }));
+      page.api.runAction.and.returnValue(of({ success: true, data: row({ status: 'paid' }) }));
+      await click(page, 'Marcar pagada', row());
+      expect(page.dialog.confirm).not.toHaveBeenCalled();
+      expect(page.api.runAction).toHaveBeenCalledTimes(1);
+      expect(page.toast.success).toHaveBeenCalledWith('Nómina marcada como pagada');
+
+      page.api.getRun.and.returnValue(throwError(() => new Error('offline')));
+      await click(page, 'Marcar pagada', row());
+      expect(page.api.runAction).toHaveBeenCalledTimes(1);
+      expect(page.toast.error).toHaveBeenCalled();
+    });
+
+    it('the open run keeps saying it', async () => {
+      const page = manage();
+      page.component.selected.set(row({ withholdings_pending: true }));
+      await page.fixture.whenStable();
+      const notice = () =>
+        (page.fixture.nativeElement as HTMLElement).querySelector(
+          '[data-testid="org-withholdings-not-recorded"]',
+        );
+      expect(notice()?.textContent).toContain('Se vuelve a intentar');
+      // The tab of this panel, not the store's «Tipos de retención».
+      expect(notice()?.textContent).toContain('Retenciones y declaraciones → Retención en la fuente');
+      expect(notice()?.textContent).not.toContain('Establecimiento');
+      page.component.selected.set(row({ withholdings_pending: true, store_id: 10 }));
+      await page.fixture.whenStable();
+      expect(notice()?.textContent).toContain('elige la tienda de esta nómina en «Establecimiento»');
+      page.component.selected.set(row({ status: 'paid', withholdings_pending: true }));
+      await page.fixture.whenStable();
+      expect(notice()?.textContent).toContain('tu contador debe sumarla');
+    });
+
+    it('offers «Transmitir a la DIAN» only with electronic payroll enabled', () => {
+      const send = manage().component.actions().find((a) => a.label === 'Transmitir a la DIAN')!;
+      const show = send.show as (run: OrgPayrollRun) => boolean;
+      expect(show(row({ can_transmit: true }))).toBeTrue();
+      expect(show(row({ can_transmit: true, status: 'draft' }))).toBeFalse();
+      expect(show(row({ can_transmit: false }))).toBeFalse();
+      expect(show(row())).toBeFalse();
+    });
   });
 });

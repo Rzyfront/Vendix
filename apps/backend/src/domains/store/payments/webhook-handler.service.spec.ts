@@ -292,6 +292,129 @@ describe('WebhookHandlerService', () => {
     });
   });
 
+  describe('Addi (QUI-1406)', () => {
+    const addi = { reference: 'addi_7_1_ab' };
+    const given = (paymentState: string, orderState: string) => {
+      const payment = { id: 70, order_id: 1, state: paymentState, amount: 100, gateway_response: { addi } };
+      const db = prisma as any;
+      db.payments.findUnique.mockResolvedValue(payment);
+      db.payments.findFirst.mockResolvedValue(payment);
+      db.orders.findUnique.mockResolvedValue({ id: 1, store_id: 7, state: orderState, grand_total: 100, payments: [payment], order_items: [] });
+      db.$queryRaw.mockResolvedValue([{ id: 1, state: orderState }]);
+      return db;
+    };
+
+    it('un aviso tardío no cuenta como dinero: ni confirma el pedido ni lo contabiliza', async () => {
+      const db = given('cancelled', 'cancelled');
+      await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
+      const { data } = db.payments.updateMany.mock.calls[0][0];
+      expect(data).toMatchObject({
+        state: 'cancelled',
+        paid_at: expect.any(Date),
+        transaction_id: 'app-1',
+        // What `returnLateApprovals` looks for.
+        gateway_response: { late_return: { status: 'pending' }, gateway_event: { addi } },
+      });
+      expect(data.gateway_response).not.toHaveProperty('reconciliation_required');
+      expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+      const emitted = (service as any).eventEmitter.emit.mock.calls.map(([name]: [string]) => name);
+      expect(emitted).not.toContain('payment.received');
+    });
+
+    it('la aprobación de un pago fallido con el pedido abierto otra vez no se pierde: queda por atender', async () => {
+      const db = given('failed', 'pending_payment');
+      await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
+      expect(db.payments.updateMany.mock.calls[0][0]).toMatchObject({
+        where: { state: 'failed' },
+        data: {
+          state: 'cancelled',
+          gateway_response: { late_return: { status: 'pending' } },
+        },
+      });
+      expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+    });
+
+    it('con Wompi no cambia nada: su aprobación tardía sigue recibida y por conciliar', async () => {
+      const db = given('cancelled', 'cancelled');
+      await service['updatePaymentStatus']('wompi-1', 'succeeded', { transaction: { id: 'wompi-1' } });
+      const { data } = db.payments.updateMany.mock.calls[0][0];
+      expect(data).toMatchObject({
+        state: 'succeeded',
+        gateway_response: {
+          reconciliation_required: true,
+          reconciliation_reason: 'approved_after_local_cancellation',
+        },
+      });
+      expect(data.gateway_response).not.toHaveProperty('late_return');
+    });
+
+    it('no cancela solo un pedido con una compra tardía por resolver', async () => {
+      const db = given('cancelled', 'pending_payment');
+      (await db.payments.findFirst()).gateway_response = { addi, late_return: { status: 'pending' } };
+      await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
+      expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
+    });
+
+    it('lo que ya se devolvió no vuelve a entrar si Addi repite su aviso', async () => {
+      const db = given('refunded', 'cancelled');
+      await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
+      expect(db.payments.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each(['cancelled', 'succeeded'])(
+      'un aviso repetido no revive el pago de un pedido que la tienda canceló (pago %s)',
+      async (state) => {
+        const db = given(state, 'cancelled');
+        (await db.payments.findFirst()).paid_at = new Date();
+        await service.applyAddiPayment(70, 'succeeded', { addi }, 'app-1');
+        expect(db.payments.updateMany).not.toHaveBeenCalled();
+      },
+    );
+
+    it('sin aprobar, cancela el pedido y con eso libera su inventario', async () => {
+      const db = given('pending', 'pending_payment');
+      const payment = await db.payments.findFirst();
+      db.payments.updateMany.mockImplementation(async ({ data }: any) => {
+        Object.assign(payment, data);
+        return { count: 1 };
+      });
+      await service.applyAddiPayment(70, 'cancelled', { addi });
+      expect(orderFlow.cancelOrder).toHaveBeenCalledTimes(1);
+      given('cancelled', 'pending_payment');
+      await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
+      expect(orderFlow.cancelOrder).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['tiene un abono', { state: 'succeeded', amount: 30 }],
+      ['le devolvieron parte de un abono', { state: 'partially_refunded', amount: 30 }],
+      ['queda por cobrar al entregar', { state: 'pending', amount: 100 }],
+      ['la tienda anuló un pago', { state: 'cancelled', amount: 100, gateway_response: { cancelled_by: 'owner' } }],
+    ])('no cancela solo el pedido si %s, tampoco si pasa mientras se bloquea', async (_case, other) => {
+      const db = given('cancelled', 'pending_payment');
+      const order = await db.orders.findUnique();
+      const attended = { ...order, payments: [...order.payments, other] };
+
+      await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
+      const { assertStillCancelable } = (orderFlow.cancelOrder as jest.Mock).mock.calls[0][3];
+      expect(() => assertStillCancelable(order)).not.toThrow();
+      expect(() => assertStillCancelable(attended)).toThrow();
+
+      (orderFlow.cancelOrder as jest.Mock).mockClear();
+      db.orders.findUnique.mockResolvedValue(attended);
+      await service.cancelUnpaidAddiOrder(1, 'cancelled', { addi });
+      expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
+    });
+
+    it('si Addi aprobó otro valor mientras se cerraba, el pago sigue abierto para revisarlo', async () => {
+      const db = given('pending', 'pending_payment');
+      (await db.payments.findFirst()).gateway_response = { addi: { ...addi, review: true } };
+      await service.applyAddiPayment(70, 'cancelled', { addi });
+      expect(db.payments.updateMany).not.toHaveBeenCalled();
+      expect(orderFlow.cancelOrder).not.toHaveBeenCalled();
+    });
+  });
+
   describe('table payment projection (B.2)', () => {
     it('delegates projection to order confirmation without a second webhook write', async () => {
       (prisma.orders.findUnique as jest.Mock).mockResolvedValue({
@@ -854,6 +977,25 @@ describe('WebhookHandlerService', () => {
         expect((service as any).eventEmitter.emit).toHaveBeenCalledWith(LATE_EVENT, {
           store_id: 7, order_id: 1, payment_id: 8, order_reopened: true,
         });
+      });
+
+      it('Addi (QUI-1406): nunca reabre el pedido con reservas; queda por revisar, sin contar como dinero, y no avisa dos veces', async () => {
+        arrange({ bookings: 1, cancelledBookings: 1 });
+        (prisma.payments.findUnique as jest.Mock).mockResolvedValue({ id: 8, order_id: 1, state: 'cancelled', gateway_response: {} });
+
+        await service.applyAddiPayment(8, 'succeeded', { addi: { reference: 'addi_7_1_ab' } }, 'app-1');
+
+        expect(orderFlow.reactivateOrder).not.toHaveBeenCalled();
+        expect(orderFlow.confirmPayment).not.toHaveBeenCalled();
+        expect((prisma.payments.updateMany as jest.Mock).mock.calls[0][0].data).toMatchObject({
+          // Not money of the order until it is known whether Addi pays it or cancels it.
+          state: 'cancelled',
+          gateway_response: { late_return: { status: 'pending' }, order_state: 'cancelled', previous_payment_state: 'cancelled' },
+        });
+        const emitted = (service as any).eventEmitter.emit.mock.calls.map(([name]: [string]) => name);
+        expect(emitted).not.toContain('payment.received');
+        // «Pago recibido… devuelve el dinero» would make the store pay back what Addi cancels.
+        expect(emitted).not.toContain(LATE_EVENT);
       });
 
       it('si no se puede reabrir (p. ej. stock) el pago queda en conciliación, sin error, y se avisa con el pedido cancelado', async () => {

@@ -104,6 +104,7 @@ import {
   lockRefundAndReadVoidNotice,
   minutesUntil,
   readVoidNoticedAt,
+  usedAddiRefund,
   voidedPaymentsStillHeld,
   waitText,
   CANCELLATION_UNRETURNED_EVENT,
@@ -381,6 +382,8 @@ export interface CancellationPendingLeg {
   /** La devolución se le pedirá a la pasarela tras el commit: el reembolso nace
    * reservado (`gatewayRefundClaim`), por si el proceso muere sin respuesta. */
   asks_gateway?: boolean;
+  /** QUI-1406 — la pasarela ya dijo que no la devuelve: la hace y la cierra una persona. */
+  manual_payout?: boolean;
   /** QUI-1360 — abono hecho con saldo a favor (`SURPLUS_ABONO_REFERENCE`): no entró
    * por ningún medio de esta venta, así que lo devuelve y lo cierra una persona. */
   customer_credit?: boolean;
@@ -467,7 +470,8 @@ export function selectRefundableLegs<T extends RefundLeg>(
 ): T[] {
   const received = (payments ?? []).some((p) => CHANNEL_PAYMENT_STATES.includes(p.state));
   const isOpenOnlineCharge = (p: T) =>
-    p.state === 'pending' && p.store_payment_method?.system_payment_method?.type === 'wompi';
+    p.state === 'pending' &&
+    ['wompi', 'addi'].includes(p.store_payment_method?.system_payment_method?.type ?? '');
   return (payments ?? [])
     .filter(
       (p) =>
@@ -547,7 +551,7 @@ export async function onlinePaymentBlocksOriginalRefund(
     .map(
       (p) =>
         !isDepositAdvancePayment(p.transaction_id) &&
-        p.store_payment_method?.system_payment_method?.type === 'wompi',
+        ['wompi', 'addi'].includes(p.store_payment_method?.system_payment_method?.type ?? ''),
     );
   if (!isOnline.includes(true)) return false;
   if (isOnline.includes(false)) return true;
@@ -1054,6 +1058,7 @@ export class RefundFlowService {
           gateway_response: {
             ...cancellationSnapshot(breakdown, leg),
             ...(leg.asks_gateway ? gatewayRefundClaim() : {}),
+            ...(leg.manual_payout ? { manual_payout_required: true, gateway_cannot_return: true } : {}),
             ...(leg.customer_credit
               ? { manual_payout_required: true, gateway_cannot_return: true, customer_credit: true }
               : {}),
@@ -1260,7 +1265,8 @@ export class RefundFlowService {
   ): Promise<GatewayReversalOutcome> {
     // Wompi solo sabe anular el cobro completo: si se devuelve una parte, también
     // saldría el resto (p. ej. un sobrante que ya es saldo a favor del cliente).
-    if (toCents(amount) + 1 < toCents(payment.amount)) {
+    // Addi sí devuelve una parte.
+    if (methodType !== 'addi' && toCents(amount) + 1 < toCents(payment.amount)) {
       return {
         status: 'failed', message: 'La pasarela solo devuelve el pago completo.', cannotReturn: true,
       };
@@ -1879,7 +1885,7 @@ export class RefundFlowService {
         message: ErrorCodes.REFUND_PAYMENT_VOIDED_001.devMessage,
       },
     };
-    if (paymentType !== 'wompi') return calculation;
+    if (paymentType !== 'wompi' && paymentType !== 'addi') return calculation;
     // QUI-1359 — se avisa en el resumen, no después de enviar.
     const returned = new Set(dto.items.map((item) => item.order_item_id));
     const undelivered =
@@ -1889,7 +1895,7 @@ export class RefundFlowService {
       ? ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001
       : calculation.interest
       ? ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001
-      : this.gatewayReturnBlock(channelPayments, paymentType, calculation);
+      : this.gatewayReturnBlock(channelPayments, paymentType, calculation, order.refunds);
     return block
       ? { ...calculation, original_payment_block: { code: block.code, message: block.devMessage } }
       : calculation;
@@ -2156,7 +2162,7 @@ export class RefundFlowService {
       throw new VendixHttpException(ErrorCodes.REFUND_ORIGINAL_MIXED_ONLINE_001);
     }
     if (awaitsReversal) {
-      this.assertGatewayCanReturn(channelPayments, paymentType, calculation);
+      this.assertGatewayCanReturn(channelPayments, paymentType, calculation, order.refunds);
       await this.assertSerialsCanReturn(
         order,
         calculation.items.map((item) => ({
@@ -2346,6 +2352,7 @@ export class RefundFlowService {
               })),
               paymentType,
               calculation,
+              fresh.refunds,
             );
           }
         }
@@ -3741,6 +3748,7 @@ export class RefundFlowService {
    */
   private gatewayReturnBlock(
     payments: ReadonlyArray<{
+      id: number;
       state: string;
       transaction_id?: string | null;
       gateway_reference?: string | null;
@@ -3749,6 +3757,7 @@ export class RefundFlowService {
     }>,
     paymentType: string | null,
     calculation: RefundCalculationResult,
+    refunds: Parameters<typeof usedAddiRefund>[1],
   ) {
     const transactionId =
       paymentType === 'wompi'
@@ -3762,7 +3771,16 @@ export class RefundFlowService {
       }
     }
     // `reversePaymentWithProcessor` only takes a payment that is still whole.
-    if (payments[0].state !== 'succeeded') return ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    // QUI-1406 — except Addi's: what went back another way does not use its only refund.
+    if (paymentType === 'addi' && usedAddiRefund(payments[0].id, refunds)) {
+      return ErrorCodes.REFUND_ADDI_ONCE_001;
+    }
+    if (
+      payments[0].state !== 'succeeded' &&
+      !(paymentType === 'addi' && payments[0].state === 'partially_refunded')
+    ) {
+      return ErrorCodes.REFUND_GATEWAY_PAYMENT_STATE_001;
+    }
     return null;
   }
 

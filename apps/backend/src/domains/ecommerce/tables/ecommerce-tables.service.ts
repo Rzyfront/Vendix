@@ -48,6 +48,7 @@ import { S3Service } from '@common/services/s3.service';
 import {
   resolveTip,
   resolveTipPolicy,
+  type TipsSettingsLike,
 } from '../../../common/utils/tip.util';
 import { storeIsRestaurant } from '../../../common/helpers/industry-capabilities.helper';
 import { AddItemsToTableSessionDto } from '../../store/tables/dto';
@@ -289,6 +290,36 @@ const DINER_PAID_SELECT = {
     },
   },
 } satisfies Prisma.ordersSelect;
+
+/**
+ * Propina sugerida que ve el comensal, sobre los productos brutos. `null` si la
+ * tienda no la sugiere o la orden ya tiene propina.
+ */
+function suggestedTipFor(
+  order: {
+    tip_amount?: unknown;
+    subtotal_amount?: unknown;
+    tax_amount?: unknown;
+    stores?: { store_settings?: { settings?: unknown } | null } | null;
+  },
+  payable: number,
+): BillView['suggested_tip'] {
+  if (Number(order.tip_amount ?? 0) > 0) return null;
+  const settings = order.stores?.store_settings?.settings as { pos?: { tips?: TipsSettingsLike } } | null | undefined;
+  const { suggested } = resolveTipPolicy(settings?.pos?.tips, true);
+  if (!suggested) return null;
+  const round2 = (v: number) => Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
+  const grossBase = round2(Number(order.subtotal_amount ?? 0) + Number(order.tax_amount ?? 0));
+  const { amount } = resolveTip({ tip_type: suggested.type, tip_value: suggested.value }, grossBase, round2);
+  if (!(amount > 0)) return null;
+  return {
+    label: suggested.type === 'percentage' ? `Propina sugerida (${suggested.value}%)` : 'Propina sugerida',
+    type: suggested.type,
+    value: suggested.value,
+    amount,
+    total_with_tip: round2(payable + amount),
+  };
+}
 
 /**
  * QUI-1343 — what the diner already paid, from the settled payments, as the
@@ -1237,44 +1268,15 @@ export class EcommerceTablesService {
     );
 
     // Propina sugerida (informativa). Base = productos brutos del bill.
-    let suggestedTip: BillView['suggested_tip'] = null;
-    const existingTip = Number((orderRow as any)?.tip_amount ?? 0);
-    if (!(existingTip > 0)) {
-      const policy = resolveTipPolicy(
-        (orderRow?.stores?.store_settings?.settings as any)?.pos?.tips,
-        true,
-      );
-      if (policy.suggested) {
-        const round2 = (v: number) =>
-          Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
-        const grossBase = round2(
-          Number(order?.subtotal_amount ?? 0) +
-            Number((order as any)?.tax_amount ?? 0),
-        );
-        const amount = resolveTip(
-          {
-            tip_type: policy.suggested.type,
-            tip_value: policy.suggested.value,
-          },
-          grossBase,
-          round2,
-        ).amount;
-        if (amount > 0) {
-          suggestedTip = {
-            label:
-              policy.suggested.type === 'percentage'
-                ? `Propina sugerida (${policy.suggested.value}%)`
-                : 'Propina sugerida',
-            type: policy.suggested.type,
-            value: policy.suggested.value,
-            amount,
-            total_with_tip: round2(
-              (balanceDue > 0 ? balanceDue : grandTotal) + amount,
-            ),
-          };
-        }
-      }
-    }
+    const suggestedTip = suggestedTipFor(
+      {
+        tip_amount: orderRow?.tip_amount,
+        subtotal_amount: order?.subtotal_amount,
+        tax_amount: (order as any)?.tax_amount,
+        stores: orderRow?.stores,
+      },
+      balanceDue > 0 ? balanceDue : grandTotal,
+    );
 
     return {
       table: { id: table.id, name: table.name },
@@ -1576,6 +1578,9 @@ export class EcommerceTablesService {
       select: {
         currency: true,
         ...DINER_PAID_SELECT,
+        subtotal_amount: true,
+        tax_amount: true,
+        stores: { select: { store_settings: { select: { settings: true } } } },
       },
     });
     if (!order) {
@@ -1627,6 +1632,10 @@ export class EcommerceTablesService {
     // do NOT close the session and do NOT touch cash registers /
     // accounting; the staff will reconcile in their own flow.
     if (methodType === 'cash' || methodType === 'bank_transfer') {
+      // QUI-1449 — el comensal ve «Total con propina» y puede transferir ese
+      // valor, aunque el pago se registre sin ella. La validación automática lo
+      // usa para no tomar ese dinero como el de otro cliente.
+      const suggestedTip = methodType === 'bank_transfer' ? suggestedTipFor(order, amount) : null;
       const payment = await this.prisma.payments.create({
         data: {
           order_id: session.order_id,
@@ -1643,6 +1652,7 @@ export class EcommerceTablesService {
             table_id: table.id,
             method_type: methodType,
             diner_user_id: userId ?? null,
+            ...(suggestedTip ? { suggested_tip: suggestedTip.amount } : {}),
           },
         },
       });

@@ -290,7 +290,7 @@ describe('notification flow catalog', () => {
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
       // QUI-1452: + stock_transfer_shortage.
-      expect(enumTypes.length).toBe(120);
+      expect(enumTypes.length).toBe(121);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -488,7 +488,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 129 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 130 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -504,9 +504,10 @@ describe('notification flow catalog', () => {
       // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
       // plus «Enviar cada cierre» of the cash registers (QUI-1379).
       // plus the change proposed by an external AI (QUI-1385).
+      // plus each payment the assistant validates alone (QUI-1449).
       // plus the depreciation left pending by a closed month (QUI-1401).
       // plus the shortage of a transfer (QUI-1452).
-      expect(adminFlows).toHaveLength(130);
+      expect(adminFlows).toHaveLength(131);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -697,7 +698,9 @@ describe('notification flow catalog', () => {
       'order_awaiting_carrier', 'scheduled_order_reminder',
       'payment_received', 'payment_receipt_submitted', 'payment_late',
       // QUI-1197 F4 already sends it from develop: not a new notice, it starts on.
-      'payment_receipt_suspicious', 'kitchen_ticket_ready',
+      'payment_receipt_suspicious',
+      // QUI-1449: it only exists in stores that turned the automatic validation on.
+      'payment_auto_validated', 'kitchen_ticket_ready',
       'table_call_waiter', 'table_request_bill', 'table_request_split', 'qr_table_scan',
       'table_payment_pending', 'table_payment_confirmed', 'table_item_added', 'table_guest_count',
       'customer_queue_new', 'customer_queue_selected', 'customer_queue_consumed',

@@ -226,7 +226,7 @@ describe('orden de los asientos de un mismo documento', () => {
     expect(k.posted()).toEqual(['payroll.approved', 'payroll.paid']);
   });
 
-  it.each(['cancelled', 'calculated'])(
+  it.each(['cancelled', 'calculated', 'draft'])(
     'nómina «%s» mientras su asiento esperaba: al reabrir el mes y reintentar no entra nada',
     async (status) => {
       const k = build();

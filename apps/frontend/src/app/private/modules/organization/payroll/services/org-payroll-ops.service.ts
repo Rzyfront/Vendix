@@ -67,7 +67,9 @@ export interface OrgPayrollRun {
   withholdings_regularization_required?: boolean;
   /** QUI-1125: the withholding cutoff cannot be read; payment is refused. */
   withholdings_cutoff_unverifiable?: boolean;
-  /** QUI-1419: algo contable quedó pendiente al aprobar o pagar (p. ej. mes cerrado). */
+  /** QUI-1417: the withholding should already be recorded and it is not. */
+  withholdings_pending?: boolean;
+  /** What approving or paying could not record (withholding, or the entry of a closed month). */
   accounting_warnings?: string[];
 }
 
@@ -113,6 +115,7 @@ export interface OrgPayrollRunCreate {
 
 export interface OrgDianSendResult {
   dian_summary?: { sent: number; failed: number; message?: string };
+  accounting_warnings?: string[];
 }
 
 /** F7b · F7-R14: operational payroll API of the organization panel. */

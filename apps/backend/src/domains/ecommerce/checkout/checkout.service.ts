@@ -77,6 +77,7 @@ import {
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { WompiProcessor } from '../../store/payments/processors/wompi/wompi.processor';
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
+import { AddiPaymentsService } from '../../store/payments/services/addi-payments.service';
 import { WebhookHandlerService } from '../../store/payments/services/webhook-handler.service';
 import { PaymentGatewayService } from '../../store/payments/services/payment-gateway.service';
 import * as crypto from 'crypto';
@@ -284,7 +285,20 @@ export class CheckoutService {
     // por el mismo motivo; sin él reserva todo en la bodega por defecto.
     @Optional()
     private readonly sellableStockAllocator?: SellableStockAllocator,
+    // QUI-1406: cierra el pedido que quedó esperando a Addi. `@Optional()` por el mismo motivo.
+    @Optional()
+    private readonly addiPayments?: AddiPaymentsService,
   ) {}
+
+  /**
+   * QUI-1406: con Addi el carrito se conserva hasta que apruebe, así que otro pedido del
+   * mismo cliente es la misma compra: el que esperaba a Addi se cierra. Un invitado no
+   * tiene identidad comprobada; el suyo lo cierra su navegador, con la llave del pedido.
+   */
+  private async closeOrdersWaitingAddi(customerId: number): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (storeId) await this.addiPayments?.closeWaitingOrders(storeId, customerId);
+  }
 
   /**
    * QUI-1060 modo Plan: a plan line is priced by the server, never by the cart. Each unit of the
@@ -1746,7 +1760,8 @@ export class CheckoutService {
     };
   }
 
-  private async assertOrderAccess(
+  /** Only its buyer, or a guest with the order's public token. */
+  async assertOrderAccess(
     orderId: number,
     customerId: number | null,
     publicOrderToken?: string,
@@ -2558,6 +2573,14 @@ export class CheckoutService {
         throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_002);
       }
 
+      // QUI-1406: a WhatsApp order is settled in the chat; Addi charges in its own page.
+      if (
+        payment_method.system_payment_method.type === 'addi' &&
+        dto.channel === 'whatsapp'
+      ) {
+        throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_002);
+      }
+
       // FIX QUI-467: block wallet payment for anonymous users. Even if a guest
       // crafts a request manually, the server must refuse wallet — the wallet
       // is per-customer (prepaid balance) and needs an authenticated identity.
@@ -2589,6 +2612,9 @@ export class CheckoutService {
 
     // Strict carta schedule gate (same OR window semantics as the public menu).
     await this.assertCartItemsWithinMenuWindows(cart_items);
+
+    // QUI-1406: before looking at the stock, which that order still keeps apart.
+    if (user_id) await this.closeOrdersWaitingAddi(user_id);
 
     // QUI-999: ecommerce always takes the matrix default (no cashier choice).
     const earlyLineDestinations =
@@ -3746,7 +3772,9 @@ export class CheckoutService {
       ? await this.createGuestOrderArtifacts(order.id, guest_customer)
       : null;
 
-    if (!is_guest) {
+    // QUI-1406: with Addi the cart waits for the approval, so a customer who is not
+    // approved can pay another way (`AddiPaymentsService` empties it).
+    if (!is_guest && payment_method?.system_payment_method?.type !== 'addi') {
       // QUI-628: stamp the cart as converted BEFORE clearCart so the cart row
       // preserves the conversion link. clearCart wipes the items + subtotal
       // but leaves the cart row, so converted_order_id survives.
@@ -4142,6 +4170,9 @@ export class CheckoutService {
 
     // Strict carta schedule gate (same OR window semantics as the public menu).
     await this.assertCartItemsWithinMenuWindows(cart_items);
+
+    // QUI-1406: before looking at the stock, which that order still keeps apart.
+    if (user_id) await this.closeOrdersWaitingAddi(user_id);
 
     // QUI-999: ecommerce always takes the matrix default (no cashier choice).
     const earlyLineDestinations =
@@ -5054,7 +5085,7 @@ export class CheckoutService {
    * Throws BadRequestException (Spanish message — user-visible via the
    * widget callback chain) on any violation.
    */
-  private async validateRedirectUrl(
+  async validateRedirectUrl(
     rawUrl: string | undefined,
     storeId: number | null,
   ): Promise<string> {

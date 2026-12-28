@@ -87,6 +87,9 @@ src/common/workflows/contract/workflow-validator.p6.spec.ts
 src/common/workflows/contract/workflow-validator.spec.ts
 src/domains/api-v1/api-v1-support-documents.controller.spec.ts
 src/domains/ecommerce/account/account.service.spec.ts
+src/domains/ecommerce/payment-requests/payment-requests-public.service.spec.ts
+src/domains/store/coupons/coupon-usage.util.spec.ts
+src/domains/store/payments/services/addi-payments.service.spec.ts
 src/domains/ecommerce/tables/ecommerce-tables.service.spec.ts
 src/domains/ecommerce/workflows-public/ecommerce-documents-signing.controller.spec.ts
 src/domains/ecommerce/workflows-public/workflow-public-captcha.service.spec.ts
@@ -389,10 +392,13 @@ src/domains/store/payment-validation/ai/payment-ai-orchestrator.service.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-query.service.spec.ts
 src/domains/store/payment-validation/ai/payment-ai-signals.spec.ts
 src/domains/store/payment-validation/ai/payment-ai.processor.spec.ts
+src/domains/store/payment-validation/auto/payment-auto-rules.spec.ts
+src/domains/store/payment-validation/auto/payment-auto-validation.service.spec.ts
 src/domains/store/payment-validation/inbound/bancolombia-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/email-signature-verifier.service.spec.ts
 src/domains/store/payment-validation/inbound/nequi-notice.parser.spec.ts
 src/domains/store/payment-validation/inbound/payment-notice-receiver.service.spec.ts
+src/domains/store/payment-validation/services/payment-assistant-settings.service.spec.ts
 src/domains/store/payment-validation/services/payment-bank-guide.service.spec.ts
 src/domains/store/payment-validation/services/payment-center-query.service.spec.ts
 src/domains/store/payment-validation/services/payment-matching.service.spec.ts
@@ -519,6 +525,7 @@ src/domains/store/vex/vex.controller.durable.spec.ts
 src/domains/store/vexi/vexi-activity.service.spec.ts
 src/domains/store/vexi/vexi-plan-state.service.spec.ts
 src/domains/store/withholding-tax/withholding-flow.service.spec.ts
+src/domains/store/withholding-tax/withholding-resolver.service.spec.ts
 src/domains/store/withholding-tax/withholding-tax.controller.spec.ts
 src/domains/store/withholding-tax/withholding-tax.purchase-notice.spec.ts
 src/domains/store/workflows/access/workflow-access.service.spec.ts

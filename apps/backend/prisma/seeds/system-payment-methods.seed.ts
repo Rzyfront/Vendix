@@ -262,6 +262,22 @@ export async function seedSystemPaymentMethods(
       dian_code: '1', // Wompi multiplexa tarjeta/PSE/Nequi: el instrumento real no se persiste.
     },
     {
+      // QUI-1406: sus llaves se guardan en Conectores. Nace apagado
+      // (`is_active: false`): ninguna tienda lo ve hasta que la plataforma lo
+      // active, después de probarlo con llaves de prueba de Addi.
+      name: 'addi',
+      display_name: 'Addi (compra ahora, paga después)',
+      description: 'El cliente paga a cuotas con Addi y la tienda recibe la venta completa.',
+      type: 'addi',
+      provider: 'addi',
+      is_active: false,
+      requires_config: true,
+      default_config: { environment: 'SANDBOX' },
+      supported_currencies: ['COP'],
+      processing_mode: 'ONLINE',
+      dian_code: '1',
+    },
+    {
       name: 'wallet',
       display_name: 'Saldo Wallet (Prepago)',
       description: 'Permite a los clientes pagar con saldo precargado en su wallet interna de la tienda.',

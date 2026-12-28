@@ -1,6 +1,7 @@
 import { DEFAULT_ASSISTANT_SETTINGS, ResolvedAssistantSettings } from '../payment-validation.types';
 import {
   amountMatches,
+  amountRangeForNotice,
   amountTolerance,
   nameSimilarity,
   scoreCandidate,
@@ -188,6 +189,24 @@ describe('amountMatches / amountTolerance (ticket 22)', () => {
     expect(amountTolerance(1_000_000, s)).toBe(5000); // 0,5 % de 1.000.000
     expect(amountMatches(1_000_000, 1_005_000, s)).toBe(true);
     expect(amountMatches(1_000_000, 1_005_001, s)).toBe(false);
+  });
+
+  it.each([
+    ['sin tolerancia: $1 por los centavos', 0, 0, 149_999, 150_001],
+    ['absoluta', 100, 0, 149_900, 150_100],
+    ['porcentual, medida sobre el cobro más alto', 0, 0.5, 149_246.23, 150_753.77],
+  ])('rango de cobros para un aviso: %s', (_name, abs, pct, low, high) => {
+    const s = settings({ amount_tolerance_abs: abs, amount_tolerance_pct: pct });
+    const range = amountRangeForNotice(150_000, s);
+    expect(Math.abs(range.gte - low)).toBeLessThan(0.02);
+    expect(Math.abs(range.lte - high)).toBeLessThan(0.02);
+    // Todo cobro que cruza con el aviso está dentro.
+    for (let cents = 14_800_000; cents <= 15_200_000; cents += 1) {
+      const amount = cents / 100;
+      if (amountMatches(amount, 150_000, s) && !(amount >= range.gte && amount <= range.lte)) {
+        throw new Error(`fuera del rango: ${amount}`);
+      }
+    }
   });
 
   it('valores negativos o inválidos no abren la tolerancia', () => {

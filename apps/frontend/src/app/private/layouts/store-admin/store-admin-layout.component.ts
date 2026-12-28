@@ -267,13 +267,15 @@ import { PanelHistoryService } from '../../../shared/services/panel-history.serv
       </div>
     </div>
 
-    <!-- Weekly Report Takeover (Tu Semana en Vendix) -->
+    <!-- Weekly Report Takeover (Tu Semana en Vendix). Se descarga al abrirla. -->
     @if (showWeeklyReportTakeover() && weeklyReportSnapshot(); as wr) {
-      <app-weekly-report-stories
-        [report]="wr"
-        (closed)="onCloseWeeklyReport()"
-        (viewed)="onCloseWeeklyReport()"
-      ></app-weekly-report-stories>
+      @defer (on immediate) {
+        <app-weekly-report-stories
+          [report]="wr"
+          (closed)="onCloseWeeklyReport()"
+          (viewed)="onCloseWeeklyReport()"
+        ></app-weekly-report-stories>
+      }
     }
 
     <!-- QUI-1228: sections of Configuración -->

@@ -435,6 +435,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     },
   ),
 
+  admin(
+    'payment_auto_validated',
+    'payments',
+    'Pago validado por el asistente',
+    'Cuando la validación automática de pagos, que está en pruebas, confirma sola una transferencia, para que la revises.',
+    {
+      keywords: ['pago', 'transferencia', 'validado', 'automática', 'asistente', 'aviso del banco'],
+      user_preference: { group: 'payments', kind: 'broadcast' },
+    },
+  ),
+
   admin('payment_failed', 'payments', 'Pago rechazado', 'Cuando la pasarela rechaza o no completa el pago en línea de un pedido.', {
     keywords: ['pago', 'rechazado', 'fallido', 'declinado', 'tarjeta', 'wompi', 'pasarela'],
     new_notice: true,

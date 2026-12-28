@@ -73,7 +73,7 @@ const EXPENSE_SOURCES = [
   'expense.refunded',
 ];
 /** Lo que descuenta el banco al abonar: tarjetas y pasarelas. */
-const CARD_METHODS: payment_methods_type_enum[] = ['card', 'wompi', 'paypal'];
+const CARD_METHODS: payment_methods_type_enum[] = ['card', 'wompi', 'paypal', 'addi'];
 const DAY_MS = 86_400_000;
 
 export interface Account {

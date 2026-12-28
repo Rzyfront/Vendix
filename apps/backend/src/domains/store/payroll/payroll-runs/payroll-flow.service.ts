@@ -32,6 +32,11 @@ import {
   operationIsGoverned,
 } from '../../workflows/gates/approval-gate';
 import { AuditResource, AuditService } from '../../../../common/audit/audit.service';
+import {
+  LABOR_WITHHOLDING_CONCEPT_CODE,
+  LABOR_WITHHOLDING_CONCEPT_NAME,
+  hasLaborConceptName,
+} from '../../withholding-tax/labor-withholding-concept.util';
 import { voidEntryWithReversal } from '../../accounting/journal-entries/journal-entry-flow.service';
 import { voidAdvanceDeductionCarries } from '../../accounting/auto-entries/advance-deduction-books.util';
 import { livePayrollAccrualWhere } from '../../accounting/auto-entries/payroll-accrual.util';
@@ -91,6 +96,7 @@ const PAYROLL_WITHHOLDINGS_CUTOFF_KEY = 'payroll_withholdings_tracking_from';
  * QUI-1125: advisory-lock key (with the run id) serializing every booking of a
  * run's labor withholding: «Regularizar retención» and the booking on DIAN
  * acceptance / approval / payment (`persistAcceptedRunWithholdings`).
+ * «Revertir aprobación» takes it too, so it removes every row booked so far.
  */
 const PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY = 471209;
 
@@ -129,6 +135,13 @@ const hasLiveDianDocument = (run: { payroll_items?: any[] }): boolean =>
 
 /** Statuses from which a run can still be marked as paid. */
 const PAYROLL_PAYABLE_STATUSES: PayrollStatus[] = ['approved', 'sent', 'accepted'];
+
+/** Statuses that owe no withholding: the approval is missing or was undone. */
+const PAYROLL_UNAPPROVED_STATUSES: PayrollStatus[] = [
+  'draft',
+  'calculated',
+  'cancelled',
+];
 
 /**
  * QUI-1125 · DT-88: statuses whose missing withholding can be regularized.
@@ -189,20 +202,43 @@ const STATUS_LABELS_ES: Record<string, string> = {
   cancelled: 'Cancelada',
 };
 
+/** Where the store fixes the concept; the organization panel swaps it for its own. */
+export const WITHHOLDING_CONCEPTS_PLACE_ES =
+  'Contabilidad → Retenciones y declaraciones → Tipos de retención';
+
+/** QUI-1417: what is missing, and where, when no labor concept can be used. */
+const LABOR_CONCEPT_MISSING_ES = `Falta el concepto «${LABOR_WITHHOLDING_CONCEPT_NAME}»: créalo con ese mismo nombre, tipo «Retefuente» y aplica a «Otros», en ${WITHHOLDING_CONCEPTS_PLACE_ES}. El código es libre y la tasa no cambia lo ya retenido.`;
+const LABOR_CONCEPT_AMBIGUOUS_ES = `Hay más de un concepto activo llamado «${LABOR_WITHHOLDING_CONCEPT_NAME}»: deja activo solo uno en ${WITHHOLDING_CONCEPTS_PLACE_ES}.`;
+const laborConceptInactiveEs = (name: string) =>
+  `El concepto «${name}» está inactivo: edítalo y actívalo en ${WITHHOLDING_CONCEPTS_PLACE_ES}.`;
+const LABOR_WITHHOLDING_UNEXPECTED_ES =
+  'Ocurrió un error al guardarla; si se repite, contacta a soporte.';
+
+/** The declaration takes these rows by the day they are recorded. */
+const WITHHOLDINGS_RETRY_ES =
+  'Se vuelve a intentar al marcar la nómina como pagada y quedará en la declaración del mes en que se registre.';
+
 /**
  * FQ3 r1 · P2-1: shown when the labor withholding could not be recorded for
  * the withholding declaration. It is retried when the run is marked as paid.
  */
-const PAYROLL_WITHHOLDINGS_PENDING_WARNING =
-  'La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones; se vuelve a intentar al marcar la nómina como pagada.';
-/** QUI-1125 · DT-88: the labor withholding concept is missing. */
-const PAYROLL_WITHHOLDINGS_CONCEPT_MISSING_ES =
-  'No se pudo registrar la retención: falta el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones. Créalo y vuelve a intentar.';
-const PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING =
-  'La nómina quedó pagada, pero su retención en la fuente sigue sin llegar a la declaración de retenciones. Revisa que exista el concepto «Salarios y pagos laborales» en Contabilidad → Retenciones y pide a tu contador que la registre.';
-
-/** Concepto de retefuente laboral sembrado por withholding-tax.seed.ts */
-const LABOR_WITHHOLDING_CONCEPT_CODE = 'RTE_SALARIOS';
+const withholdingsPendingWarning = (problem: string) =>
+  `La nómina quedó aprobada, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} ${WITHHOLDINGS_RETRY_ES}`;
+/** QUI-1417: same, when it was the DIAN acceptance that should record it. */
+const withholdingsPendingOnDianWarning = (problem: string) =>
+  `La DIAN aceptó la nómina, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} ${WITHHOLDINGS_RETRY_ES}`;
+/** QUI-1417: same, for a run sent before the cutoff: paying does not retry it. */
+const withholdingsFailedOnDianWarning = (problem: string) =>
+  `La DIAN aceptó la nómina, pero su retención en la fuente no llegó a la declaración de retenciones. ${problem} La retención de esta nómina debe sumarla tu contador al presentar la declaración.`;
+/**
+ * QUI-1417: accepted by DIAN before the tracking cutoff (or the cutoff cannot
+ * be read): it may be recorded without the marker, so it is not repeated.
+ */
+const WITHHOLDINGS_UNVERIFIED_ON_PAY_ES =
+  'La nómina quedó pagada, pero no pudimos confirmar que su retención en la fuente esté en la declaración de retenciones. Pide a tu contador que lo revise antes de presentarla.';
+/** Nothing retries a paid run: the accountant adds it to the declaration. */
+const withholdingsFailedOnPayWarning = (problem: string) =>
+  `La nómina quedó pagada, pero su retención en la fuente sigue sin llegar a la declaración de retenciones. ${problem} La retención de esta nómina debe sumarla tu contador al presentar la declaración.`;
 
 const PAYROLL_RUN_INCLUDE = {
   store: {
@@ -791,7 +827,11 @@ export class PayrollFlowService {
   >(
     run: T,
   ): Promise<
-    T & { can_transmit: boolean; withholdings_regularization_required?: boolean }
+    T & {
+      can_transmit: boolean;
+      withholdings_regularization_required?: boolean;
+      withholdings_pending?: boolean;
+    }
   > {
     const can_transmit = await this.canTransmitPayroll(run);
     // QUI-1125: only runs with their items (detail) can be judged.
@@ -800,7 +840,7 @@ export class PayrollFlowService {
     return {
       ...run,
       can_transmit,
-      ...(await this.describeWithholdingsRegularization(run as any)),
+      ...(await this.describeWithholdings(run as any, can_transmit)),
     };
   }
 
@@ -871,13 +911,56 @@ export class PayrollFlowService {
       : 'not_needed';
   }
 
-  /** Run-detail flags of {@link getWithholdingsRegularizationState}. */
-  private async describeWithholdingsRegularization(run: any) {
+  /**
+   * Run-detail flags: {@link getWithholdingsRegularizationState} and, when the
+   * run is not one of those, {@link hasPendingWithholdings}.
+   */
+  private async describeWithholdings(run: any, can_transmit: boolean) {
     const state = await this.getWithholdingsRegularizationState(run);
     return {
+      withholdings_pending:
+        state === 'not_needed' &&
+        (await this.hasPendingWithholdings(run, can_transmit)),
       withholdings_regularization_required: state === 'required',
       withholdings_cutoff_unverifiable: state === 'cutoff_unverifiable',
     };
+  }
+
+  /**
+   * QUI-1417: the run's withholding should already be recorded and it is not,
+   * so the detail keeps saying it. Same rule as the retry on payment. A run
+   * DIAN accepted before the cutoff (or with an unreadable one) proves nothing
+   * without the marker, so it is not reported.
+   */
+  private async hasPendingWithholdings(
+    run: any,
+    can_transmit: boolean,
+  ): Promise<boolean> {
+    if (
+      !PAYROLL_REGULARIZABLE_STATUSES.includes(run.status) ||
+      !this.lacksBookedWithholdings(run)
+    ) {
+      return false;
+    }
+    return run.dian_status === 'accepted'
+      ? this.wasSentAfterWithholdingsCutoff(run)
+      : !can_transmit;
+  }
+
+  /** The run withheld from someone and carries no «already recorded» marker. */
+  private lacksBookedWithholdings(run: any): boolean {
+    return (
+      !run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY] &&
+      (run.payroll_items || []).some(
+        (item: any) => Number(item?.deductions?.retention || 0) > 0,
+      )
+    );
+  }
+
+  /** From the cutoff on, every booking made on DIAN acceptance stamps the marker. */
+  private async wasSentAfterWithholdingsCutoff(run: any): Promise<boolean> {
+    const cutoff = await this.getWithholdingsTrackingFrom();
+    return !!cutoff && !!run.sent_at && new Date(run.sent_at) >= cutoff;
   }
 
   /** Refuses a run whose regularization state forbids paying/regularizing. */
@@ -945,30 +1028,40 @@ export class PayrollFlowService {
    *
    * Failures are logged and swallowed: the DIAN acceptance already happened
    * and must never be rolled back because of a fiscal bookkeeping error.
+   *
+   * Returns null when nothing is left to record, or (QUI-1417) what prevented
+   * it, in Spanish, for the notice.
    */
   private async persistAcceptedRunWithholdings(
     run: any,
     previous_dian_status: string | null | undefined,
-  ): Promise<boolean> {
-    if (previous_dian_status === 'accepted') return true;
+  ): Promise<string | null> {
+    if (previous_dian_status === 'accepted') return null;
     // Already booked (on approval for a store that does not transmit,
     // P-FQ3.1 = A, or regularized): the rows exist, do not repeat. The run's
     // own marker is the key — the accrual entry can exist without
     // withholdings (pay before DIAN) or be missing while withholdings exist
     // (accrual flow disabled).
-    if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return true;
+    if (run.applied_rules?.[WITHHOLDINGS_BOOKED_KEY]) return null;
     const has_retention = (run.payroll_items || []).some(
       (item: any) => Number(item?.deductions?.retention || 0) > 0,
     );
-    if (!has_retention) return true;
+    if (!has_retention) return null;
 
     try {
       await this.prisma.$transaction(async (tx: any) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY}::integer, ${run.id}::integer)`;
         const current = await tx.payroll_runs.findFirst({
           where: { id: run.id },
-          select: { applied_rules: true },
+          select: { applied_rules: true, status: true },
         });
+        // Its approval was reverted meanwhile: approving again books it.
+        if (
+          current &&
+          PAYROLL_UNAPPROVED_STATUSES.includes(current.status as PayrollStatus)
+        ) {
+          return;
+        }
         const current_rules =
           (current?.applied_rules as Record<string, unknown>) ??
           (run.applied_rules as Record<string, unknown>) ??
@@ -990,7 +1083,7 @@ export class PayrollFlowService {
           },
         });
       });
-      return true;
+      return null;
     } catch (error) {
       // Never revert the DIAN acceptance because of this side effect.
       this.logger.error(
@@ -998,8 +1091,58 @@ export class PayrollFlowService {
           `they will be missing from the withholding declaration until backfilled. ${(error as Error).message}`,
         (error as Error).stack,
       );
-      return false;
+      return error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.WHT_CONCEPT_NOT_FOUND.code
+        ? error.message
+        : LABOR_WITHHOLDING_UNEXPECTED_ES;
     }
+  }
+
+  /**
+   * QUI-1417: books the withholding when DIAN accepts the run and returns the
+   * notices for the person, if it could not. An already paid run, or one sent
+   * before the tracking cutoff, has no later retry.
+   */
+  private async bookWithholdingsOnDianAcceptance(
+    run: any,
+    previous_dian_status: string | null | undefined,
+  ): Promise<string[]> {
+    const problem = await this.persistAcceptedRunWithholdings(
+      run,
+      previous_dian_status,
+    );
+    if (!problem) return [];
+    if (run.status === 'paid') return [withholdingsFailedOnPayWarning(problem)];
+    return [
+      (await this.wasSentAfterWithholdingsCutoff(run))
+        ? withholdingsPendingOnDianWarning(problem)
+        : withholdingsFailedOnDianWarning(problem),
+    ];
+  }
+
+  /**
+   * Last attempt to book a run's withholding, when it is paid. Returns the
+   * notice for the person, or null when nothing is pending.
+   *
+   * QUI-1417: a run DIAN accepted without the marker is retried only when it
+   * was sent after the tracking cutoff: from then on every booking stamps the
+   * marker, so its absence proves the withholding is missing. Before it, the
+   * rows may exist unmarked and booking again would declare them twice.
+   */
+  private async bookPendingWithholdingsOnPay(
+    run: any,
+    can_transmit: boolean,
+  ): Promise<string | null> {
+    if (run.dian_status === 'accepted') {
+      if (!this.lacksBookedWithholdings(run)) return null;
+      if (!(await this.wasSentAfterWithholdingsCutoff(run))) {
+        return WITHHOLDINGS_UNVERIFIED_ON_PAY_ES;
+      }
+    } else if (can_transmit) {
+      return null; // booked when DIAN accepts it
+    }
+    const problem = await this.persistAcceptedRunWithholdings(run, null);
+    return problem ? withholdingsFailedOnPayWarning(problem) : null;
   }
 
   /**
@@ -1018,33 +1161,7 @@ export class PayrollFlowService {
 
     const year = new Date(run.period_start).getUTCFullYear();
 
-    // Labor concept: prefer the entity-specific concept, fall back to the
-    // organization-level default (accounting_entity_id=null, seeded).
-    const concept =
-      (await client.withholding_concepts.findFirst({
-        where: {
-          organization_id: run.organization_id,
-          accounting_entity_id: run.accounting_entity_id,
-          code: LABOR_WITHHOLDING_CONCEPT_CODE,
-          is_active: true,
-        },
-      })) ??
-      (await client.withholding_concepts.findFirst({
-        where: {
-          organization_id: run.organization_id,
-          accounting_entity_id: null,
-          code: LABOR_WITHHOLDING_CONCEPT_CODE,
-          is_active: true,
-        },
-      }));
-
-    if (!concept) {
-      throw new VendixHttpException(
-        ErrorCodes.WHT_CONCEPT_NOT_FOUND,
-        `Labor withholding concept '${LABOR_WITHHOLDING_CONCEPT_CODE}' not found for organization #${run.organization_id}. ` +
-          'Run the withholding-tax seed to create it.',
-      );
-    }
+    const concept = await this.resolveLaborConcept(client, run);
 
     // UVT of the period year, resolved by the same rule the calculation used.
     const uvt = await resolveUvt(client, {
@@ -1101,6 +1218,64 @@ export class PayrollFlowService {
       `Payroll run #${run.id}: persisted ${items.length} labor withholding calculation(s) for year ${year}`,
     );
     return booked_ids;
+  }
+
+  /**
+   * Labor concept of the run: the seeded code first (entity-specific, then the
+   * organization default with accounting_entity_id=null). QUI-1417: without it,
+   * the active retefuente concept created by hand with the name the notice
+   * asks for. Two of them are never guessed. Throws saying what is missing.
+   */
+  private async resolveLaborConcept(client: any, run: any): Promise<any> {
+    const seeded =
+      (await client.withholding_concepts.findFirst({
+        where: {
+          organization_id: run.organization_id,
+          accounting_entity_id: run.accounting_entity_id,
+          code: LABOR_WITHHOLDING_CONCEPT_CODE,
+          is_active: true,
+        },
+      })) ??
+      (await client.withholding_concepts.findFirst({
+        where: {
+          organization_id: run.organization_id,
+          accounting_entity_id: null,
+          code: LABOR_WITHHOLDING_CONCEPT_CODE,
+          is_active: true,
+        },
+      }));
+    if (seeded) return seeded;
+
+    const concepts: any[] = await client.withholding_concepts.findMany({
+      where: {
+        organization_id: run.organization_id,
+        withholding_type: 'retefuente',
+        OR: [
+          { accounting_entity_id: run.accounting_entity_id ?? null },
+          { accounting_entity_id: null },
+        ],
+      },
+      orderBy: { id: 'asc' },
+    });
+    const named = concepts.filter((concept) =>
+      hasLaborConceptName(concept.name),
+    );
+    const active = named.filter((concept) => concept.is_active);
+    if (active.length === 1) return active[0];
+
+    const inactive =
+      concepts.find(
+        (concept) =>
+          concept.code === LABOR_WITHHOLDING_CONCEPT_CODE && !concept.is_active,
+      ) ?? named.find((concept) => !concept.is_active);
+    throw new VendixHttpException(
+      ErrorCodes.WHT_CONCEPT_NOT_FOUND,
+      active.length > 1
+        ? LABOR_CONCEPT_AMBIGUOUS_ES
+        : inactive
+          ? laborConceptInactiveEs(inactive.name)
+          : LABOR_CONCEPT_MISSING_ES,
+    );
   }
 
   /** Read-only check shown before «Calcular»: figures of the period's year. */
@@ -1235,7 +1410,7 @@ export class PayrollFlowService {
     const can_transmit = await this.canTransmitPayroll(updated);
     if (can_transmit) return { ...updated, can_transmit };
 
-    const withholdings_booked = await this.persistAcceptedRunWithholdings(
+    const withholdings_problem = await this.persistAcceptedRunWithholdings(
       updated,
       null,
     );
@@ -1256,7 +1431,7 @@ export class PayrollFlowService {
       source_id: id,
     });
     const accounting_warnings = [
-      ...(withholdings_booked ? [] : [PAYROLL_WITHHOLDINGS_PENDING_WARNING]),
+      ...(withholdings_problem ? [withholdingsPendingWarning(withholdings_problem)] : []),
       ...(closed_month
         ? [
             `La nómina quedó aprobada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
@@ -1267,6 +1442,7 @@ export class PayrollFlowService {
     return {
       ...booked,
       can_transmit,
+      ...(await this.describeWithholdings(booked, can_transmit)),
       ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
@@ -1307,15 +1483,26 @@ export class PayrollFlowService {
       `Payroll run #${id} sent to provider: ${success ? 'OK' : 'FAILED'}`,
     );
 
+    let accounting_warnings: string[] = [];
     if (success) {
-      await this.persistAcceptedRunWithholdings(updated, run.dian_status);
+      accounting_warnings = await this.bookWithholdingsOnDianAcceptance(
+        updated,
+        run.dian_status,
+      );
       this.emitPayrollDianAcceptedAccounting(
         updated,
         RequestContextService.getContext()?.user_id,
       );
     }
 
-    return this.withTransmission(updated);
+    return {
+      ...(await this.withTransmission(updated)),
+      // `updated` was read before the booking: its marker is not there yet.
+      ...(success && {
+        withholdings_pending: accounting_warnings.length > 0,
+      }),
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
+    };
   }
 
   /**
@@ -1339,11 +1526,13 @@ export class PayrollFlowService {
 
     // FQ3 r1 · P2-1: a store that does not transmit retries the withholdings
     // its approval could not book (or an approval from before this release).
-    // The marker keeps it idempotent; the DIAN path books on acceptance.
+    // The marker keeps it idempotent. QUI-1417: so does a run DIAN already
+    // accepted whose withholding could not be booked then.
     const can_transmit = await this.canTransmitPayroll(run);
-    const withholdings_booked = can_transmit
-      ? true
-      : await this.persistAcceptedRunWithholdings(run, run.dian_status);
+    const withholdings_warning = await this.bookPendingWithholdingsOnPay(
+      run,
+      can_transmit,
+    );
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const paid = await this.updateUnchangedRun(tx, run, {
@@ -1403,7 +1592,7 @@ export class PayrollFlowService {
       'payroll.approved',
     );
     const accounting_warnings = [
-      ...(withholdings_booked ? [] : [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING]),
+      ...(withholdings_warning ? [withholdings_warning] : []),
       ...(closed_month
         ? [
             `La nómina quedó pagada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
@@ -1415,6 +1604,7 @@ export class PayrollFlowService {
     return {
       ...updated,
       can_transmit,
+      ...(await this.describeWithholdings(updated, can_transmit)),
       ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
@@ -1502,7 +1692,7 @@ export class PayrollFlowService {
       ) {
         throw new VendixHttpException(
           ErrorCodes.WHT_CONCEPT_NOT_FOUND,
-          PAYROLL_WITHHOLDINGS_CONCEPT_MISSING_ES,
+          `No se pudo registrar la retención. ${error.message}`,
         );
       }
       throw error;
@@ -1596,15 +1786,32 @@ export class PayrollFlowService {
       );
     }
 
-    // QUI-1419: same lock as the accrual and its retry. Either the entry is already
-    // booked (and the run is not cancelled), or it leaves the tray with the run.
     const updated = await this.prisma.$transaction(async (tx) => {
+      // Same locks, in the same order, as `revertApproval`. QUI-1419: the accrual
+      // and its retry; either the entry is already booked (and the run is not
+      // cancelled), or it leaves the tray with the run. QUI-1417: a withholding
+      // being booked right now (a payment at the same time) finishes first and is
+      // seen here; one that arrives later finds the run cancelled.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${run.id}::integer)`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY}::integer, ${run.id}::integer)`;
       const current = await tx.payroll_runs.findFirst({
         where: { id: run.id },
         select: { accounting_entry_id: true, applied_rules: true },
       });
-      if (current) this.assertNotBooked(current);
+      if (current) {
+        // Like `revertApproval`: also by origin, for an entry whose link did not
+        // reach the run.
+        const accrual = current.accounting_entry_id
+          ? null
+          : await tx.accounting_entries.findFirst({
+              where: livePayrollAccrualWhere(run.id),
+              select: { id: true },
+            });
+        this.assertNotBooked({
+          ...current,
+          accounting_entry_id: current.accounting_entry_id ?? accrual?.id ?? null,
+        });
+      }
 
       const cancelled = await this.updateUnchangedRun(tx, run, { status: 'cancelled' });
       await this.dropPendingAccrual(tx, run);
@@ -1747,30 +1954,13 @@ export class PayrollFlowService {
       );
     }
 
-    const applied_rules = (run.applied_rules as Record<string, any>) ?? {};
-    const withholding_ids: number[] = Array.isArray(
-      applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY],
-    )
-      ? applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY]
-      : [];
-    if (applied_rules[WITHHOLDINGS_BOOKED_KEY] && withholding_ids.length === 0) {
-      const has_retention = (run.payroll_items ?? []).some(
-        (item: any) => Number(item?.deductions?.retention || 0) > 0,
-      );
-      if (has_retention) {
-        // Booked before this release: the rows cannot be told apart from
-        // other runs' rows, so they are not deleted blindly.
-        throw new VendixHttpException(
-          ErrorCodes.PAYROLL_REVERT_001,
-          'Las retenciones de esta nómina se registraron antes de que existiera la reversa y no se pueden identificar una por una. Pide a tu contador que la anule con un ajuste contable.',
-        );
-      }
-    }
-
     const result = await this.prisma.$transaction(async (tx: any) => {
       // Same lock the accrual takes per run: an accrual being booked right
       // now finishes before the revert reads it (or sees the run reverted).
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${run.id}::integer)`;
+      // Same for the withholding: a payment booking it right now finishes
+      // first, and the marker is read below, never from the earlier read.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_WITHHOLDINGS_REGULARIZE_LOCK_KEY}::integer, ${run.id}::integer)`;
 
       const current = await tx.payroll_runs.findFirst({
         where: { id: run.id },
@@ -1779,12 +1969,35 @@ export class PayrollFlowService {
           accounting_entry_id: true,
           cune: true,
           payment_date: true,
+          applied_rules: true,
         },
       });
       if (!current || current.status !== 'approved' || current.cune) {
         throw new VendixHttpException(
           ErrorCodes.PAYROLL_REVERT_001,
           'La nómina cambió de estado mientras la revertías (se pagó o se transmitió). Recarga la página.',
+        );
+      }
+
+      const applied_rules =
+        (current.applied_rules as Record<string, any>) ?? {};
+      const withholding_ids: number[] = Array.isArray(
+        applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY],
+      )
+        ? applied_rules[WITHHOLDINGS_BOOKED_IDS_KEY]
+        : [];
+      if (
+        applied_rules[WITHHOLDINGS_BOOKED_KEY] &&
+        withholding_ids.length === 0 &&
+        (run.payroll_items ?? []).some(
+          (item: any) => Number(item?.deductions?.retention || 0) > 0,
+        )
+      ) {
+        // Booked before the ids were kept: the rows cannot be told apart from
+        // other runs' rows, so they are not deleted blindly.
+        throw new VendixHttpException(
+          ErrorCodes.PAYROLL_REVERT_001,
+          'Las retenciones de esta nómina se registraron antes de que existiera la reversa y no se pueden identificar una por una. Pide a tu contador que la anule con un ajuste contable.',
         );
       }
 
@@ -1853,6 +2066,7 @@ export class PayrollFlowService {
         reverted,
         entry_id: entry?.id ?? null,
         reversal,
+        withholding_ids,
         withholdings_deleted: deleted.count,
       };
     });
@@ -1871,7 +2085,7 @@ export class PayrollFlowService {
         voided_entry_id: result.entry_id,
         reversal_entry_id: result.reversal?.id ?? null,
         reversal_entry_number: result.reversal?.entry_number ?? null,
-        withholding_calculation_ids: withholding_ids,
+        withholding_calculation_ids: result.withholding_ids,
         withholdings_deleted: result.withholdings_deleted,
       },
       run.id,
@@ -1998,8 +2212,12 @@ export class PayrollFlowService {
       `Payroll run #${id} sent to DIAN: ${sent} sent, ${failed} failed`,
     );
 
+    let accounting_warnings: string[] = [];
     if (success) {
-      await this.persistAcceptedRunWithholdings(updated, run.dian_status);
+      accounting_warnings = await this.bookWithholdingsOnDianAcceptance(
+        updated,
+        run.dian_status,
+      );
       this.emitPayrollDianAcceptedAccounting(
         updated,
         RequestContextService.getContext()?.user_id,
@@ -2016,6 +2234,7 @@ export class PayrollFlowService {
         message,
         item_results: results,
       },
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
 
@@ -2179,6 +2398,7 @@ export class PayrollFlowService {
       run.cune,
     );
 
+    let accounting_warnings: string[] = [];
     // If status changed to accepted, update the payroll run. The screen asks on
     // its own: a run paid in the meantime must not go back to «Aceptada».
     if (
@@ -2196,7 +2416,10 @@ export class PayrollFlowService {
       ).count
     ) {
       const updated = await this.getPayrollRun(id);
-      await this.persistAcceptedRunWithholdings(updated, run.dian_status);
+      accounting_warnings = await this.bookWithholdingsOnDianAcceptance(
+        updated,
+        run.dian_status,
+      );
       this.emitPayrollDianAcceptedAccounting(
         updated,
         RequestContextService.getContext()?.user_id,
@@ -2224,6 +2447,7 @@ export class PayrollFlowService {
       payroll_number: run.payroll_number,
       current_status: run.status,
       dian_status: status_response,
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
 }

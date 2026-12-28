@@ -120,6 +120,24 @@ describe('PaymentTimeoutCleanupJob', () => {
       });
     });
 
+    it('Addi: un pago que espera su respuesta, o que está en revisión, no se cancela a las 2 horas', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        NOT: {
+          payments: {
+            some: {
+              state: 'pending',
+              store_payment_method: { system_payment_method: { type: 'addi' } },
+            },
+          },
+        },
+      });
+    });
+
     it('contra entrega: un domicilio por cobrar al entregar no se cancela a las 2 horas, sin importar el canal', async () => {
       const { job, prisma } = buildJob();
 

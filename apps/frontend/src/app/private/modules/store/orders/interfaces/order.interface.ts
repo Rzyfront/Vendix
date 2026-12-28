@@ -176,6 +176,8 @@ export interface Order {
   retained_money?: number;
   /** Solo en el listado: lo que cancelar le pedirá devolver a Wompi. */
   wompi_money?: number;
+  /** Igual, para lo pagado con Addi. */
+  addi_money?: number;
   /** QUI-578 — detail only; null when the order was never forced. */
   forced_transition?: OrderForcedTransition | null;
   /** T13 (QUI-995) — derived production state of the sale. */
@@ -921,6 +923,10 @@ export interface Payment {
     credit_payment_leg?: boolean;
     /** QUI-1359 — cuándo avisó Wompi que anuló este pago. */
     void_noticed_at?: string;
+    /** QUI-1406 — solicitud a Addi; `review`: aprobó otro valor. */
+    addi?: { review?: boolean; message?: string | null };
+    /** QUI-1406 — Addi aprobó algo ya cerrado: qué se hizo con ese dinero. */
+    late_return?: { status: string; message?: string };
     metadata?: {
       register_id?: string;
       is_pos_payment?: boolean;
@@ -1022,6 +1028,9 @@ export type OrderState =
   | 'finished'
   // Bug 7: estado intermedio para órdenes con envío a domicilio + platos.
   | 'pending_delivery';
+
+/** QUI-1406 — cómo quedó una compra tardía: Addi la canceló, o se la pagó a la tienda. */
+export type AddiLateAnswer = 'returned' | 'paid';
 
 export type PaymentStatus =
   | 'pending'

@@ -170,6 +170,14 @@ describe('OrderFlowService — carril forzado (QUI-557)', () => {
         expect(eventEmitterMock.emit).not.toHaveBeenCalled();
       });
 
+      it('QUI-1406: no se saca de «Cancelada» mientras se le pide a Addi cancelar la compra', async () => {
+        withOrder('cancelled', { payments: [{ gateway_response: { late_return: { status: 'asking' } } }] });
+        await expect(service.forceOrderState(ORDER_ID, 'processing', { reason: 'manual' })).rejects.toMatchObject({
+          errorCode: 'PAY_ADDI_RETURNING_001',
+        });
+        expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      });
+
       it('una venta de contado cancelada se sigue pudiendo forzar', async () => {
         withOrder('cancelled', { payment_form: '1' });
         const updateState = jest.spyOn(service as any, 'updateOrderState').mockResolvedValue({ id: ORDER_ID });

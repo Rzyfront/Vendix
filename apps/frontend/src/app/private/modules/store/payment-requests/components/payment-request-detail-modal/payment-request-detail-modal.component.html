@@ -54,6 +54,33 @@
         </p>
       }
 
+      @if (addiLate(); as late) {
+        <div class="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] space-y-2" data-testid="addi-late">
+          <p class="text-xs font-semibold text-[var(--color-text-primary)]">Compra tardía con Addi: {{ late.amount | currency }}</p>
+          <p class="text-xs text-[var(--color-text-secondary)]">{{ late.message }}</p>
+          @if (canAnswerAddi()) {
+            @if (pendingAction() === 'addi-returned' || pendingAction() === 'addi-paid') {
+              <p class="text-xs text-[var(--color-text-primary)]">
+                {{ pendingAction() === 'addi-paid'
+                  ? '¿Addi ya te pagó esta compra? No se suma a esta solicitud: queda como dinero por devolverle al cliente. Después no se puede cambiar.'
+                  : '¿La ves cancelada en el portal de aliados de Addi? No queda nada por devolver. Después no se puede cambiar.' }}
+              </p>
+              <div class="flex justify-end gap-2">
+                <app-button variant="secondary" size="sm" [disabled]="working()" (clicked)="backFromAction()">Volver</app-button>
+                <app-button variant="primary" size="sm" [loading]="working()" (clicked)="answerAddi(pendingAction() === 'addi-paid' ? 'paid' : 'returned')">
+                  {{ pendingAction() === 'addi-paid' ? 'Sí, me la pagó' : 'Sí, la canceló' }}
+                </app-button>
+              </div>
+            } @else if (!pendingAction()) {
+              <div class="flex flex-wrap gap-2">
+                <app-button variant="outline" size="sm" (clicked)="startAction('addi-returned')">Addi ya la canceló</app-button>
+                <app-button variant="outline" size="sm" (clicked)="startAction('addi-paid')">Addi me la pagó</app-button>
+              </div>
+            }
+          }
+        </div>
+      }
+
       <div class="space-y-2">
         <h4 class="text-xs font-bold uppercase tracking-wider text-[var(--color-text-secondary)] flex items-center gap-1.5">
           <app-icon name="receipt" [size]="14" /> Comprobante de transferencia

@@ -36,6 +36,7 @@
       [purchaseConfirmed]="is_new_order()"
       [orderId]="order.id"
       (receiptUploaded)="loadOrder(order.id)"
+      (addiResolved)="loadOrder(order.id)"
     >
       <!-- Orden de estación de servicio: qué se atiende, quién lo trabaja, datos de recepción y pago -->
       @if (order.service_session; as svc) {

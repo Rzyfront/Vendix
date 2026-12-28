@@ -3972,9 +3972,9 @@
                       }}</span>
                       <span
                         class="px-2 py-0.5 text-[10px] font-black uppercase rounded-md"
-                        [ngClass]="getPaymentStateClass(payment.state)"
+                        [ngClass]="getPaymentStateClass(isAddiUnderReview(payment) ? 'pending' : payment.state)"
                       >
-                        {{ getPaymentStateLabel(payment.state) }}
+                        {{ isAddiUnderReview(payment) ? 'Por revisar con Addi' : payment.state === 'pending' && payment.store_payment_method?.system_payment_method?.type === 'addi' ? 'Esperando a Addi' : getPaymentStateLabel(payment.state) }}
                       </span>
                     </div>
                     @if (paymentCollectorLabel(payment); as collectedBy) {
@@ -4028,6 +4028,33 @@
                       <p class="text-[11px] font-medium text-text-secondary mt-1">
                         Motivo: {{ cancelLabel }}
                       </p>
+                    }
+                    @if (addiPaymentNote(payment); as note) {
+                      <p class="mt-1 text-xs font-semibold text-warning" role="alert" data-testid="payment-addi-note">
+                        {{ note }}
+                      </p>
+                    }
+                    @if (canAnswerAddi(payment)) {
+                      <div class="mt-2 flex flex-wrap gap-2" data-testid="payment-addi-answer">
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [loading]="answeringAddi()?.paymentId === payment.id && answeringAddi()?.answer === 'returned'"
+                          [disabled]="answeringAddi() !== null"
+                          (clicked)="answerAddi(payment, 'returned')"
+                        >
+                          Addi ya la canceló
+                        </app-button>
+                        <app-button
+                          variant="outline"
+                          size="xsm"
+                          [loading]="answeringAddi()?.paymentId === payment.id && answeringAddi()?.answer === 'paid'"
+                          [disabled]="answeringAddi() !== null"
+                          (clicked)="answerAddi(payment, 'paid')"
+                        >
+                          Addi me la pagó
+                        </app-button>
+                      </div>
                     }
                     @if (isVoidedByGateway(payment)) {
                       <p
@@ -4975,7 +5002,7 @@
             }
             @if (cancelWompiMoney() > 0) {
               <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-wompi-money">
-                Le pediremos a Wompi que devuelva {{ cancelWompiMoney() | currency }} al cliente. Si no
+                Le pediremos a {{ cancelGatewayName() }} que devuelva {{ cancelWompiMoney() | currency }} al cliente. Si no
                 lo confirma, queda pendiente y te avisamos.
               </p>
             }

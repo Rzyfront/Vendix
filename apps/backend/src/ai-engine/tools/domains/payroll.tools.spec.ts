@@ -34,6 +34,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         approve: jest.fn(),
         pay: jest.fn(),
         sendToDian: jest.fn(),
+        withTransmission: jest.fn(async (r: any) => r),
       },
       pilaReportService: {
         getContributionsForPeriod: jest.fn(),
@@ -941,6 +942,93 @@ describe('payroll.tools · contrato canónico T4', () => {
       expect(deps.payrollRunsService.findOne).not.toHaveBeenCalled();
       expect(deps.payrollFlowService.pay).not.toHaveBeenCalled();
       expect(out.error).toMatch(/payroll_run_id inválido/);
+    });
+  });
+
+  describe('QUI-1417: el aviso de la retención que no se registró', () => {
+    const accounting_warnings = ['Falta el concepto «Salarios y pagos laborales».'];
+    const cases: Array<[string, string, string, (run: any) => any]> = [
+      ['approve_payroll', 'approve', 'calculated', (r) => r],
+      ['pay_payroll', 'pay', 'approved', (r) => r],
+      [
+        'send_payroll_dian',
+        'sendToDian',
+        'approved',
+        (r) => ({
+          payroll_run: r,
+          dian_summary: { total_items: 1, sent: 1, failed: 0, all_success: true },
+        }),
+      ],
+      [
+        'get_payroll_dian_status',
+        'getDianStatus',
+        'sent',
+        () => ({ payroll_run_id: 12, dian_status: { status: 'accepted' } }),
+      ],
+    ];
+
+    it.each(cases)('%s lo entrega, y sin aviso no agrega nada', async (name, method, status, answer) => {
+      const saved = { ...calculatedRun, status };
+      for (const warned of [true, false]) {
+        const { deps, tools } = buildTools();
+        deps.payrollRunsService.findOne.mockResolvedValue(saved);
+        deps.payrollFlowService[method].mockResolvedValue({
+          ...answer(saved),
+          ...(warned && { accounting_warnings }),
+        });
+        const out = await run(tools, name, { payroll_run_id: 12 });
+        expect(out.error).toBeUndefined();
+        expect(out.accounting_warnings).toEqual(warned ? accounting_warnings : undefined);
+        if (!warned) {
+          expect(out.summary).toBeUndefined();
+          continue;
+        }
+        // The card cuts at 200 characters: where to fix it must fit.
+        expect(out.summary).not.toContain('…');
+        expect(out.summary).toContain(
+          name === 'pay_payroll'
+            ? 'Pide a tu contador'
+            : name === 'approve_payroll'
+              ? 'Tipos de retención'
+              : 'si se vuelve a intentar al pagar',
+        );
+      }
+    });
+
+    it.each([
+      ['approve_payroll', 'approve', 'calculated'],
+      ['pay_payroll', 'pay', 'approved'],
+    ])('QUI-1419: %s con el mes cerrado no culpa a la retención', async (name, method, status) => {
+      const saved = { ...calculatedRun, status };
+      const closed = 'La nómina quedó lista, pero mayo de 2026 está cerrado en Contabilidad y su asiento quedó pendiente.';
+      for (const warnings of [[closed], [...accounting_warnings, closed]]) {
+        const { deps, tools } = buildTools();
+        deps.payrollRunsService.findOne.mockResolvedValue(saved);
+        deps.payrollFlowService[method].mockResolvedValue({ ...saved, accounting_warnings: warnings });
+        const out = await run(tools, name, { payroll_run_id: 12 });
+        expect(out.accounting_warnings).toEqual(warnings);
+        expect(out.summary).toContain('su mes está cerrado en Contabilidad');
+        expect(out.summary).not.toContain('…');
+        expect(out.summary.includes('retención')).toBe(warnings.length > 1);
+      }
+    });
+
+    it('pay_payroll avisa antes de pagar que es el último intento', async () => {
+      const { deps, tools } = buildTools();
+      const saved = { ...calculatedRun, status: 'approved' };
+      deps.payrollRunsService.findOne.mockResolvedValue(saved);
+      deps.payrollFlowService.withTransmission.mockResolvedValueOnce({
+        ...saved,
+        withholdings_pending: true,
+      });
+      const pending = await preview(tools, 'pay_payroll', { payroll_run_id: 12 });
+      expect(pending.status).toBe('warning');
+      expect(pending.message).toContain('por última vez, en la declaración de este mes');
+
+      deps.payrollFlowService.withTransmission.mockRejectedValueOnce(new Error('db'));
+      const unknown = await preview(tools, 'pay_payroll', { payroll_run_id: 12 });
+      expect(unknown.status).toBe('warning');
+      expect(unknown.message).toContain('No pude comprobar');
     });
   });
 

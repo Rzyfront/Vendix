@@ -1,5 +1,7 @@
 import { WompiClient } from '../processors/wompi/wompi.client';
 import { WompiEnvironment } from '../processors/wompi/wompi.types';
+import { AddiClient } from '../processors/addi/addi.client';
+import { AddiEnvironment } from '../processors/addi/addi.types';
 
 /** `store_payment_methods.custom_config`, decrypted. */
 export type GatewayConfig = Record<string, unknown>;
@@ -196,8 +198,95 @@ const WOMPI: PaymentGateway = {
   },
 };
 
+const ADDI: PaymentGateway = {
+  type: 'addi',
+  account_key: 'client_id',
+  unchecked_help:
+    'El usuario y la contraseña de notificación no se pueden comprobar: confirma que sean los de tu portal de aliados. Sin ellos ningún pago se confirma.',
+  label: 'Addi',
+  description: 'El cliente paga a cuotas y tú recibes la venta completa. Solo en la tienda en línea y en los enlaces de pago.',
+  fields: [
+    {
+      key: 'client_id',
+      label: 'Client ID',
+      secret: false,
+      placeholder: 'Client ID de tu comercio',
+      help: 'En el portal de aliados de Addi: Integraciones.',
+    },
+    {
+      key: 'client_secret',
+      label: 'Client Secret',
+      secret: true,
+      placeholder: 'Client Secret de tu comercio',
+      help: 'En el portal de aliados de Addi: Integraciones.',
+    },
+    {
+      key: 'ally_slug',
+      label: 'Nombre del comercio en Addi (ally slug)',
+      secret: false,
+      placeholder: 'mi-tienda-ecommerce',
+      help: 'Te lo entrega Addi junto con las llaves. Con él se consultan tu mínimo y tu máximo.',
+    },
+    {
+      key: 'callback_user',
+      label: 'Usuario de notificación',
+      secret: false,
+      placeholder: 'Usuario',
+      help: 'En el portal de aliados: Integraciones › Credenciales de notificación.',
+    },
+    {
+      key: 'callback_password',
+      label: 'Contraseña de notificación',
+      secret: true,
+      placeholder: 'Contraseña',
+      help: 'En el portal de aliados: Integraciones › Credenciales de notificación.',
+    },
+  ],
+  environments: [
+    { value: AddiEnvironment.SANDBOX, label: 'Pruebas', kind: 'test' },
+    { value: AddiEnvironment.PRODUCTION, label: 'Producción', kind: 'production' },
+  ],
+  default_environment: AddiEnvironment.SANDBOX,
+  // Each request tells Addi where to send its notice: there is nothing to register.
+  webhook_path: null,
+  webhook_help: null,
+
+  keysProblem(config) {
+    return /\s/.test(text(config.ally_slug).trim())
+      ? 'El nombre del comercio en Addi (ally slug) no lleva espacios.'
+      : null;
+  },
+
+  async check(config) {
+    const client = new AddiClient({
+      client_id: text(config.client_id),
+      client_secret: text(config.client_secret),
+      ally_slug: text(config.ally_slug),
+      callback_user: text(config.callback_user),
+      callback_password: text(config.callback_password),
+      environment: config.environment as AddiEnvironment,
+    });
+    const keys = await askGateway(
+      this.label,
+      () => client.getToken(),
+      'Addi no reconoce el Client ID o el Client Secret.',
+    );
+    if (keys.result !== 'accepted') return keys;
+    let active = true;
+    const ally = await askGateway(
+      this.label,
+      async () => {
+        active = (await client.getAllyConfig(100_000)).isActiveAlly !== false;
+      },
+      'Addi no encuentra ese nombre de comercio (ally slug).',
+    );
+    if (ally.result !== 'accepted' || active) return ally;
+    return { result: 'rejected', message: 'Addi tiene este comercio inactivo. Escríbele a soporte_aliados@addi.com.' };
+  },
+};
+
 /** Gateways of Conectores › Pagos, in the order they are shown. */
-export const PAYMENT_GATEWAYS: readonly PaymentGateway[] = [WOMPI];
+export const PAYMENT_GATEWAYS: readonly PaymentGateway[] = [WOMPI, ADDI];
 
 export function findPaymentGateway(type?: string | null): PaymentGateway | undefined {
   return PAYMENT_GATEWAYS.find((gateway) => gateway.type === type);

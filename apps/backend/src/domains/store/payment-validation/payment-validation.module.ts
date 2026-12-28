@@ -47,6 +47,8 @@ import { PaymentAiQueueService } from './ai/payment-ai-queue.service';
 import { PaymentAiQueryService } from './ai/payment-ai-query.service';
 import { PaymentAiController } from './ai/payment-ai.controller';
 import { PaymentReceiptReuseService } from './ai/payment-receipt-reuse.service';
+import { PaymentAutoValidationService } from './auto/payment-auto-validation.service';
+import { PaymentAutoValidationJob } from './auto/payment-auto-validation.job';
 import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service';
 
 /**
@@ -118,6 +120,9 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentAiQueryService,
     PaymentAiProcessor,
     PaymentAiSweeperJob,
+    // QUI-1449: validación automática (en pruebas, apagada por defecto).
+    PaymentAutoValidationService,
+    PaymentAutoValidationJob,
   ],
   exports: [PAYMENT_NOTICE_RECEIVER, PaymentValidationActionsService, PaymentReceiptUploadService],
 })

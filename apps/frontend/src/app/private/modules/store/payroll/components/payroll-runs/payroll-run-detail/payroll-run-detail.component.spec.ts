@@ -4,7 +4,7 @@ import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideMockStore, MockStore } from '@ngrx/store/testing';
 import { provideMockActions } from '@ngrx/effects/testing';
-import { NEVER, of, throwError } from 'rxjs';
+import { NEVER, Observable, Subject, of, throwError } from 'rxjs';
 import {
   PayrollRunDetailComponent,
   PAYROLL_PLAN_NOTICE,
@@ -16,6 +16,8 @@ import { AccessGateService } from '../../../../../../../core/services/access-gat
 import { PayrollRun } from '../../../interfaces/payroll.interface';
 import * as selectors from '../../../state/selectors/payroll.selectors';
 import {
+  approvePayrollRun,
+  approvePayrollRunSuccess,
   calculatePayrollRun,
   payPayrollRun,
   regularizePayrollRunWithholdings,
@@ -47,6 +49,7 @@ const run = (status: PayrollRun['status']): PayrollRun =>
 describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () => {
   let fixture: ComponentFixture<PayrollRunDetailComponent>;
   let store: MockStore;
+  let actions$: Observable<any> = NEVER;
   const emission = signal<boolean | null>(null);
   const getLegalValuesNotice = jasmine.createSpy('getLegalValuesNotice');
   const confirm = jasmine.createSpy('confirm');
@@ -54,15 +57,13 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
   const setup = async (
     status: PayrollRun['status'],
     canEmit: boolean | null,
-    canTransmit?: boolean,
+    // The detail always carries it; by default, a store that transmits if its plan does.
+    canTransmit: boolean = canEmit !== false,
   ) => {
     emission.set(canEmit);
     fixture = TestBed.createComponent(PayrollRunDetailComponent);
     fixture.componentRef.setInput('isOpen', true);
-    fixture.componentRef.setInput(
-      'payrollRun',
-      canTransmit === undefined ? run(status) : { ...run(status), can_transmit: canTransmit },
-    );
+    fixture.componentRef.setInput('payrollRun', { ...run(status), can_transmit: canTransmit });
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -70,6 +71,7 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
 
   beforeEach(() => {
+    actions$ = NEVER;
     TestBed.configureTestingModule({
       imports: [PayrollRunDetailComponent],
       providers: [
@@ -88,7 +90,7 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
             { selector: selectors.selectBankExportLoading, value: false },
           ],
         }),
-        provideMockActions(() => NEVER),
+        provideMockActions(() => actions$),
         {
           provide: PayrollService,
           useValue: { getNovelties: () => of({ data: [] }), getLegalValuesNotice },
@@ -178,7 +180,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
 
   it('approved + plan without electronic payroll: the main button pays, it does not send', async () => {
     await setup('approved', false);
-    fixture.componentInstance.onNextStep();
+    void fixture.componentInstance.onNextStep();
+    await settle();
     expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
     expect(store.dispatch).not.toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
   });
@@ -187,7 +190,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
     await setup('approved', true);
     expect(text()).not.toContain(LITERAL);
     expect(text()).toContain('Enviada');
-    fixture.componentInstance.onNextStep();
+    void fixture.componentInstance.onNextStep();
+    await settle();
     expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
   });
 
@@ -226,7 +230,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       expect(text()).not.toContain('Enviar a la DIAN');
       expect(text()).toContain('Activar nómina electrónica');
       expect(text()).not.toContain('Tu plan no incluye la nómina electrónica');
-      fixture.componentInstance.onNextStep();
+      void fixture.componentInstance.onNextStep();
+      await settle();
       expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
       expect(store.dispatch).not.toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
     });
@@ -235,7 +240,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       await setup('approved', false, false);
       expect(text()).toContain('Marcar Pagada');
       expect(text()).toContain('Tu plan no incluye la nómina electrónica');
-      fixture.componentInstance.onNextStep();
+      void fixture.componentInstance.onNextStep();
+      await settle();
       expect(store.dispatch).toHaveBeenCalledWith(payPayrollRun({ id: 77 }));
     });
 
@@ -244,7 +250,8 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       expect(text()).not.toContain(LITERAL);
       expect(text()).toContain('Enviar a la DIAN');
       expect(text()).not.toContain('Activar nómina electrónica');
-      fixture.componentInstance.onNextStep();
+      void fixture.componentInstance.onNextStep();
+      await settle();
       expect(store.dispatch).toHaveBeenCalledWith(sendPayrollRun({ id: 77 }));
     });
 
@@ -255,6 +262,181 @@ describe('PayrollRunDetailComponent · pago sin nómina electrónica (FQ3)', () 
       );
       expect(notice).not.toBeNull();
       expect(notice!.classList.contains('hidden')).toBeFalse();
+    });
+  });
+
+  describe('QUI-1417 ($16): abrir y volver a abrir', () => {
+    const show = async (value: PayrollRun | null, loadFailed = false) => {
+      fixture.componentRef.setInput('payrollRun', value);
+      fixture.componentRef.setInput('loadFailed', loadFailed);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    it('mientras carga el detalle (fila de la lista) no ofrece ninguna acción', async () => {
+      await setup('approved', true, false);
+      await show(run('approved'));
+      expect(text()).toContain('Cargando nómina');
+      for (const action of ['Marcar Pagada', 'Enviar', 'Enviada', 'Revertir aprobación', 'Cancelar esta nómina', '0 empleados']) {
+        expect(text()).not.toContain(action);
+      }
+      (store.dispatch as jasmine.Spy).calls.reset();
+      await fixture.componentInstance.onNextStep();
+      await fixture.componentInstance.onFastTrack();
+      expect(store.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('si el detalle no carga, lo dice y deja reintentar', async () => {
+      await setup('approved', true, false);
+      const retry = jasmine.createSpy('retry');
+      fixture.componentInstance.retryLoad.subscribe(retry);
+      await show(run('approved'), true);
+      expect(text()).toContain('No se pudo cargar el detalle');
+      (fixture.nativeElement as HTMLElement)
+        .querySelector<HTMLButtonElement>('[data-testid="payroll-run-loading"] button')!
+        .click();
+      expect(retry).toHaveBeenCalledTimes(1);
+    });
+
+    it('«Enviar a la DIAN» solo sale si la tienda tiene nómina electrónica', async () => {
+      await setup('approved', true, false);
+      expect(text()).not.toContain('Enviar a la DIAN');
+      await setup('approved', true, true);
+      expect(text()).toContain('Enviar a la DIAN');
+    });
+
+    it('lo que quedó a medio confirmar en una nómina no pasa a la siguiente', async () => {
+      await setup('approved', false, false);
+      fixture.componentInstance.quickProcessEnabled.set(true);
+      fixture.componentInstance.cancelConfirmStep.set(2);
+      fixture.componentInstance.revertConfirm.set(true);
+      await show({ ...run('approved'), id: 78, can_transmit: false });
+      expect(fixture.componentInstance.quickProcessEnabled()).toBeFalse();
+      expect(fixture.componentInstance.cancelConfirmStep()).toBe(0);
+      expect(fixture.componentInstance.revertConfirm()).toBeFalse();
+    });
+  });
+
+  describe('QUI-1417: avisos de retención y estado de la DIAN guardado', () => {
+    for (const warned of [true, false]) {
+      it(`«Procesar Completo» ${warned ? 'se detiene en «Aprobada» si falta la retención' : 'sin avisos sigue hasta pagar'}`, async () => {
+        const answers = new Subject<any>();
+        actions$ = answers;
+        await setup('calculated', false, false);
+        fixture.componentInstance.quickProcessEnabled.set(true);
+        await fixture.componentInstance.onFastTrack();
+        expect(store.dispatch).toHaveBeenCalledWith(approvePayrollRun({ id: 77 }));
+
+        answers.next(
+          approvePayrollRunSuccess({
+            payrollRun: {
+              ...run('approved'),
+              can_transmit: false,
+              ...(warned && { accounting_warnings: ['Falta el concepto'] }),
+            },
+          }),
+        );
+        await settle();
+
+        const paid = (store.dispatch as jasmine.Spy).calls
+          .allArgs()
+          .some(([action]) => action.type === payPayrollRun.type);
+        expect(paid).toBe(!warned);
+        expect(fixture.componentInstance.fastTracking()).toBe(!warned);
+        expect(fixture.componentInstance.quickProcessEnabled()).toBe(!warned);
+      });
+    }
+
+    for (const [status, says, omits] of [
+      ['approved', 'Se vuelve a intentar al marcarla como pagada y quedará en la declaración del mes en que se registre', 'tu contador'],
+      ['paid', 'tu contador debe sumarla', 'Se vuelve a intentar al marcarla'],
+    ] as const) {
+      it(`retención pendiente en «${status}»: el detalle lo dice y se quita al registrarse`, async () => {
+        await setup(status, false, false);
+        const show = async (withholdings_pending: boolean) => {
+          fixture.componentRef.setInput('payrollRun', {
+            ...run(status),
+            can_transmit: false,
+            withholdings_pending,
+          });
+          fixture.detectChanges();
+          await fixture.whenStable();
+          fixture.detectChanges();
+        };
+        const notice = () =>
+          (fixture.nativeElement as HTMLElement)
+            .querySelector('[data-testid="withholdings-pending"]')
+            ?.textContent?.replace(/\s+/g, ' ');
+        await show(true);
+        expect(notice()).toContain(says);
+        expect(notice()).not.toContain(omits);
+        await show(false);
+        expect(notice()).toBeUndefined();
+      });
+    }
+
+    for (const [step, status, transmits, pending, asks] of [
+      ['onNextStep', 'approved', false, true, true],
+      ['onNextStep', 'sent', true, true, true],
+      ['onNextStep', 'accepted', true, true, true],
+      ['onFastTrack', 'approved', false, true, true],
+      ['onNextStep', 'approved', false, false, false],
+    ] as const) {
+      it(`${step} en «${status}» ${asks ? 'pide confirmar antes de pagar con la retención pendiente' : 'paga de una vez sin retención pendiente'}`, async () => {
+        await setup(status, transmits, transmits);
+        fixture.componentRef.setInput('payrollRun', {
+          ...run(status),
+          can_transmit: transmits,
+          withholdings_pending: pending,
+        });
+        fixture.detectChanges();
+        const paid = () =>
+          (store.dispatch as jasmine.Spy).calls
+            .allArgs()
+            .filter(([action]) => action.type === payPayrollRun.type).length;
+
+        if (asks) {
+          confirm.and.resolveTo(false);
+          await fixture.componentInstance[step]();
+          expect(confirm.calls.mostRecent().args[0].message).toContain(
+            'por última vez y quedará en la declaración de este mes',
+          );
+          expect(paid()).toBe(0);
+          expect(fixture.componentInstance.loading()).toBeFalse();
+          confirm.and.resolveTo(true);
+        }
+        void fixture.componentInstance[step]();
+        await settle();
+        expect(confirm).toHaveBeenCalledTimes(asks ? 2 : 0);
+        expect(paid()).toBe(1);
+      });
+    }
+
+    it('una nómina «Rechazada» no muestra un botón vacío', async () => {
+      await setup('rejected', false, false);
+      expect(fixture.componentInstance.canProcess).toBeFalse();
+      const empty = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('[slot="footer"] app-button'),
+      ).filter((button) => !button.textContent?.trim());
+      expect(empty).toEqual([]);
+    });
+
+    it('una nómina ya aceptada por la DIAN lo dice al recargar y no ofrece enviarla otra vez', async () => {
+      await setup('paid', true, true);
+      expect(text()).toContain('Enviar a la DIAN');
+      fixture.componentRef.setInput('payrollRun', {
+        ...run('paid'),
+        can_transmit: true,
+        dian_status: 'accepted',
+        cune: 'cune-guardado',
+      });
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+      expect(text()).toContain('Aceptado');
+      expect(text()).toContain('cune-guardado');
+      expect(text()).not.toMatch(/(Enviar|Reenviar) a la DIAN/);
     });
   });
 

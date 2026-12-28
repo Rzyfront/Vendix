@@ -54,6 +54,49 @@ describe('WithholdingResolverService.evaluate (pure core)', () => {
     is_self_withholder: false,
   };
 
+  describe('QUI-1417: el concepto de salarios es solo de nómina', () => {
+    const sale = (concepts: EvaluableConcept[]) =>
+      resolver.evaluate({
+        role: 'self',
+        base: 1_000_000,
+        uvtValue: UVT,
+        concepts,
+        tenant: { ...agentTenant, is_self_withholder: true },
+      });
+    const labor = (overrides: Partial<EvaluableConcept>): EvaluableConcept => ({
+      ...retefuente,
+      id: 9,
+      code: '365',
+      name: ' Salarios y Pagos laborales',
+      min_uvt_threshold: 95,
+      applies_to: 'other',
+      ...overrides,
+    });
+
+    it.each([
+      ['creado a mano', labor({})],
+      ['el de la semilla', labor({ code: 'RTE_SALARIOS', name: 'Otro nombre' })],
+    ])('%s: solo no aplica, y no le gana al concepto de la venta', (_case, concept) => {
+      expect(sale([concept])).toEqual([]);
+      expect(sale([concept, retefuente]).map((l) => l.concept_code)).toEqual([
+        'RF-SERVICIOS',
+      ]);
+    });
+
+    it('tampoco lo usa el cliente que retiene a la tienda', () => {
+      expect(
+        resolver.evaluate({
+          role: 'suffered',
+          base: 10_000_000,
+          uvtValue: UVT,
+          concepts: [labor({})],
+          tenant: agentTenant,
+          customer: { is_withholding_agent: true },
+        }),
+      ).toEqual([]);
+    });
+  });
+
   describe('CASO 1 — practiced (tenant buys, withholds supplier)', () => {
     it('(i) régimen simple supplier → no retefuente practiced', () => {
       const lines = resolver.evaluate({

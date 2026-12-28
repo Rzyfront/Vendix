@@ -500,6 +500,32 @@ describe('RefundFlowService — order_events (plan order-truth-and-invoice-tz)',
       });
     });
 
+    it('QUI-1406: lo que Addi pagó con el pedido cancelado queda por devolver a mano, sin asiento', async () => {
+      const tx: any = {
+        refunds: {
+          findFirst: jest.fn().mockResolvedValue(null),
+          create: jest.fn().mockResolvedValue({ id: 7201 }),
+        },
+      };
+      const amount = new Prisma.Decimal(200000);
+      mockCalculationService.calculateCancellationRefund.mockResolvedValueOnce({
+        ...breakdownOf(200000), shippingTax: new Prisma.Decimal(0), tip: new Prisma.Decimal(0),
+      });
+
+      await service.recordCancellationPendingRefunds(
+        tx,
+        { ...cancelOrderFixture, retained_remainder: amount } as any,
+        [{ payment_id: 802, amount, unbooked_amount: amount, method_label: 'x', method_type: 'addi', manual_payout: true }],
+        'Pago tardío',
+      );
+
+      expect(tx.refunds.create.mock.calls[0][0].data).toMatchObject({
+        state: 'processing',
+        payment_id: 802,
+        gateway_response: { manual_payout_required: true, gateway_cannot_return: true, unbooked_amount: 200000 },
+      });
+    });
+
     it('piernas que exceden el techo: lanza antes de crear y no registra', async () => {
       const tx: any = { refunds: { findFirst: jest.fn(), create: jest.fn() } };
       mockCalculationService.calculate.mockResolvedValue({ max_refundable: 50000 });

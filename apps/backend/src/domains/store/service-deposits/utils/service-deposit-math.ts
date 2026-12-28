@@ -68,7 +68,7 @@ export function applicableCents(input: {
 }
 
 /** Methods that settle through a gateway, a link or at delivery: they never settle a deposit in person (D3). */
-export const DEPOSIT_NOT_IN_PERSON_METHODS = ['wompi', 'paypal', 'cash_on_delivery', 'wallet'];
+export const DEPOSIT_NOT_IN_PERSON_METHODS = ['wompi', 'paypal', 'cash_on_delivery', 'wallet', 'addi'];
 
 /** D3: why a gateway, link or cash-on-delivery method cannot seat a desk deposit (SERVICE_DEPOSIT_014). */
 export const NOT_IN_PERSON_DEPOSIT_MESSAGE =

@@ -465,6 +465,9 @@ export function buildCreditPaymentLegs(
         detail,
       );
     }
+    if (method.system_payment_method.type === 'addi') {
+      throw new VendixHttpException(ErrorCodes.PAY_ADDI_ONLINE_ONLY_001, undefined, detail);
+    }
     const kind = legKind(method);
     let change = 0;
     if (kind === 'cash' && input.amount_received != null) {

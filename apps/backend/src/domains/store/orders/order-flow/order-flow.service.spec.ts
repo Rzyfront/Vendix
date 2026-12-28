@@ -1556,6 +1556,46 @@ describe('OrderFlowService.cancelOrder — kitchenDisposition y reversa de hojas
     expect(order).toEqual(['production.sale_cancelled', 'release']);
   });
 
+  it.each([
+    ['sin pagar: el cliente recupera su cupón', 'pending', null, true],
+    ['ya pagado: el cupón se queda gastado', 'cancelled', new Date(), false],
+  ])('QUI-1406: cancelar un pedido de Addi %s', async (_case, state, paid_at, released) => {
+    const { service, prismaMock } = buildKitchenHarness('pending');
+    const order = await service.getOrder(ORDER_ID);
+    (order as any).payments = [{
+      id: 8, state, paid_at, amount: 100, store_payment_method: { system_payment_method: { type: 'addi' } },
+    }];
+    Object.assign(prismaMock, {
+      payments: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+      refunds: { findFirst: jest.fn().mockResolvedValue(null) },
+      coupon_uses: { findMany: jest.fn().mockResolvedValue([{ coupon_id: 5 }]), updateMany: jest.fn() },
+      coupons: { updateMany: jest.fn() },
+    });
+
+    await service.cancelOrder(ORDER_ID, { reason });
+
+    expect((prismaMock as any).coupons.updateMany).toHaveBeenCalledTimes(released ? 1 : 0);
+    const notes = prismaMock.orders.update.mock.calls
+      .map(([{ data }]: any) => data.internal_notes)
+      .find(Boolean);
+    expect(JSON.parse(notes)._flow_metadata.coupon_use_released).toBe(released || undefined);
+  });
+
+  it('QUI-1406: si con la orden bloqueada ya no se debe cancelar, no cambia nada', async () => {
+    const { service, prismaMock, stock } = buildKitchenHarness('pending');
+    const assertStillCancelable = jest.fn(() => {
+      throw new Error('it has another payment now');
+    });
+
+    await expect(service.cancelOrder(ORDER_ID, { reason }, false, { assertStillCancelable })).rejects.toThrow(
+      'it has another payment now',
+    );
+
+    expect(assertStillCancelable).toHaveBeenCalledWith(expect.objectContaining({ id: ORDER_ID }));
+    expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
+    expect(stock.releaseReservationsByReference).not.toHaveBeenCalled();
+  });
+
   it('QUI-1089 (P1-1): cancelar la orden cancela sus reservas activas en la misma transacción', async () => {
     const { service, prismaMock } = buildKitchenHarness('pending');
     const lineBookings = {
@@ -7085,6 +7125,23 @@ describe('OrderFlowService.confirmPayment — B8 (release-855) settles the balan
       'pendiente de confirmación',
     );
     expect(prismaMock.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1406: no confirma un pago que se le está pidiendo a Addi cancelar', async () => {
+    const grandTotal = new Prisma.Decimal('59.50');
+    jest.spyOn(service as any, 'getOrder').mockResolvedValue(buildOrder({
+      id: ORDER_ID,
+      state: 'pending_payment',
+      grand_total: grandTotal,
+      payments: [{
+        ...buildPayment({ id: 5006, state: 'succeeded', amount: grandTotal }),
+        gateway_response: { late_return: { status: 'asking' } },
+        store_payment_method: { system_payment_method: { type: 'addi' } },
+      }],
+    }));
+
+    await expect(service.confirmPayment(ORDER_ID)).rejects.toMatchObject({ errorCode: 'PAY_ADDI_RETURNING_001' });
+    expect(prismaMock.orders.updateMany).not.toHaveBeenCalled();
   });
 
   it('never marks the ON_DELIVERY promise succeeded without selecting the actual tender', async () => {

@@ -112,8 +112,8 @@ export function toPublicPaymentMethod(m: StorePaymentMethodRow) {
   return base;
 }
 
-/** How the payment page renders a method: pay with Wompi, send a transfer receipt, or read instructions. */
-export type PublicMethodKind = 'wompi' | 'transfer' | 'info';
+/** How the payment page renders a method: pay with Wompi or Addi, send a transfer receipt, or read instructions. */
+export type PublicMethodKind = 'wompi' | 'addi' | 'transfer' | 'info';
 
 /** A method the payment page shows, ready to render. */
 export interface OnlinePageMethod {
@@ -157,7 +157,7 @@ export async function listOnlinePageMethods(
     const type = m.type as string;
     const instructions = m.payment_instructions as Record<string, unknown> | undefined;
     const kind: PublicMethodKind | null =
-      type === 'wompi' ? 'wompi' : type === 'bank_transfer' ? 'transfer' : instructions ? 'info' : null;
+      type === 'wompi' || type === 'addi' ? type : type === 'bank_transfer' ? 'transfer' : instructions ? 'info' : null;
     if (!kind) continue;
     methods.push({
       ...(kind === 'transfer' ? { id: m.id as number } : {}),
@@ -171,10 +171,15 @@ export async function listOnlinePageMethods(
 }
 
 /**
- * True when the payment page can actually collect `amount`: it offers Wompi
+ * True when the payment page can actually collect `amount`: it offers Wompi, Addi
  * or a bank transfer (an instructions-only method has nothing to submit, so
  * the payment could never be settled from the page).
  */
 export function canCollectOnPage(methods: OnlinePageMethod[]): boolean {
-  return methods.some((m) => m.kind === 'wompi' || m.kind === 'transfer');
+  return methods.some((m) => m.kind !== 'info');
+}
+
+/** Same, but only Addi can: it has to be asked whether it takes the amount. */
+export function onlyAddiCollects(methods: OnlinePageMethod[]): boolean {
+  return canCollectOnPage(methods) && !methods.some((m) => m.kind === 'wompi' || m.kind === 'transfer');
 }

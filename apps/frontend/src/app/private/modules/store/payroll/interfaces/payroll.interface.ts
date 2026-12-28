@@ -86,6 +86,11 @@ export interface PayrollRun {
    * run cannot be paid nor regularized until support fixes it.
    */
   withholdings_cutoff_unverifiable?: boolean;
+  /**
+   * QUI-1417: the withholding should already be in the declaration and it is
+   * not. Paying the run retries it; once paid nothing does. Absent on list rows.
+   */
+  withholdings_pending?: boolean;
   /** Accounting side effects that did not complete (e.g. labor withholding). */
   accounting_warnings?: string[];
   items?: PayrollItem[];
@@ -587,6 +592,7 @@ export interface DianStatusView {
   payroll_number: string;
   current_status: string;
   dian_status: DianStatusResponse;
+  accounting_warnings?: string[];
 }
 
 /** Per-item send result inside the DIAN send summary. */
@@ -621,6 +627,7 @@ export interface DianSendResult {
     message?: string;
     item_results: DianItemResult[];
   };
+  accounting_warnings?: string[];
 }
 
 /** Body for POST runs/:id/items/:itemId/send-adjustment (Nota de Ajuste 103). */

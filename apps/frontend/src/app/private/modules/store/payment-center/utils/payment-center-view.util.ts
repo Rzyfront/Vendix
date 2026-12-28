@@ -5,6 +5,7 @@ import {
   METHOD_TYPE_LABELS,
   PaymentCenterItem,
   STATE_LABELS,
+  VALIDATED_BY_ASSISTANT_LABEL,
   VALIDATION_LABELS,
   VALIDATION_VARIANTS,
   originLabel,
@@ -57,7 +58,8 @@ export function bankAccountLabel(item: Pick<PaymentCenterItem, 'bank_account'>):
   return account.last4 ? `${account.name} ···${account.last4}` : account.name;
 }
 
-export function validationLabel(item: Pick<PaymentCenterItem, 'validation_state'>): string {
+export function validationLabel(item: Pick<PaymentCenterItem, 'validation_state' | 'validation_source'>): string {
+  if (item.validation_state === 'validated' && item.validation_source === 'assistant') return VALIDATED_BY_ASSISTANT_LABEL;
   return VALIDATION_LABELS[item.validation_state] ?? item.validation_state;
 }
 

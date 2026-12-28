@@ -1,4 +1,4 @@
-import { Component, inject, DestroyRef } from '@angular/core';
+import { Component, inject, DestroyRef, signal } from '@angular/core';
 import { toSignal , takeUntilDestroyed} from '@angular/core/rxjs-interop';
 import { ActivatedRoute } from '@angular/router';
 import { Store } from '@ngrx/store';
@@ -10,6 +10,7 @@ import {
   loadPayrollRuns,
   loadPayrollRunStats,
   loadPayrollRun,
+  loadPayrollRunFailure,
   cancelPayrollRunSuccess } from '../state/actions/payroll.actions';
 import {
   selectPayrollRuns,
@@ -55,7 +56,9 @@ import { reloadOnPageSizeChange } from '../../../../../shared/utils/panel-readin
 
       <vendix-payroll-run-detail
         [(isOpen)]="isPayrollRunDetailModalOpen"
-        [payrollRun]="selectedPayrollRun"
+        [payrollRun]="selectedPayrollRun()"
+        [loadFailed]="detailLoadFailed()"
+        (retryLoad)="loadOpenRun()"
       ></vendix-payroll-run-detail>
     </div>
   ` })
@@ -65,8 +68,8 @@ export class PayrollRunsPageComponent {
   private currencyService = inject(CurrencyFormatService);
   private destroyRef = inject(DestroyRef);
   private route = inject(ActivatedRoute);
-  /** Run requested through `?run=<id>` (reports «Ver nómina»), until it loads. */
-  private pendingRunId: number | null = null;
+  /** Run the detail shows; answers of any other run are ignored. */
+  private openRunId: number | null = null;
 readonly payrollRuns = toSignal(this.store.select(selectPayrollRuns), {
     initialValue: [] as PayrollRun[] });
   readonly payrollRunsLoading = toSignal(
@@ -75,8 +78,10 @@ readonly payrollRuns = toSignal(this.store.select(selectPayrollRuns), {
   );
 
   isPayrollRunCreateModalOpen = false;
-  isPayrollRunDetailModalOpen = false;
-  selectedPayrollRun: PayrollRun | null = null;
+  readonly isPayrollRunDetailModalOpen = signal(false);
+  /** List row while the detail loads, then the detail itself. */
+  readonly selectedPayrollRun = signal<PayrollRun | null>(null);
+  readonly detailLoadFailed = signal(false);
 
   constructor() {
     this.currencyService.loadCurrency();
@@ -91,13 +96,8 @@ readonly payrollRuns = toSignal(this.store.select(selectPayrollRuns), {
         filter((run): run is PayrollRun => run !== null),
       )
       .subscribe((run) => {
-        if (
-          this.isPayrollRunDetailModalOpen &&
-          (this.selectedPayrollRun?.id === run.id ||
-            this.pendingRunId === run.id)
-        ) {
-          this.selectedPayrollRun = run;
-          this.pendingRunId = null;
+        if (this.isPayrollRunDetailModalOpen() && this.openRunId === run.id) {
+          this.selectedPayrollRun.set(run);
         }
       });
 
@@ -107,16 +107,20 @@ readonly payrollRuns = toSignal(this.store.select(selectPayrollRuns), {
       .subscribe((params) => {
         const id = Number(params.get('run'));
         if (Number.isInteger(id) && id > 0) {
-          this.pendingRunId = id;
-          this.isPayrollRunDetailModalOpen = true;
-          this.store.dispatch(loadPayrollRun({ id }));
+          this.openDetail(id, null);
         }
       });
 
     this.actions$
       .pipe(ofType(cancelPayrollRunSuccess), takeUntilDestroyed(this.destroyRef))
       .subscribe(() => {
-        this.isPayrollRunDetailModalOpen = false;
+        this.isPayrollRunDetailModalOpen.set(false);
+      });
+
+    this.actions$
+      .pipe(ofType(loadPayrollRunFailure), takeUntilDestroyed(this.destroyRef))
+      .subscribe(({ id }) => {
+        if (id === this.openRunId) this.detailLoadFailed.set(true);
       });
 
     this.destroyRef.onDestroy(() => {
@@ -128,9 +132,20 @@ readonly payrollRuns = toSignal(this.store.select(selectPayrollRuns), {
   }
 
   viewPayrollRun(payrollRun: PayrollRun): void {
-    this.selectedPayrollRun = payrollRun;
-    this.isPayrollRunDetailModalOpen = true;
-    this.store.dispatch(loadPayrollRun({ id: payrollRun.id }));
+    this.openDetail(payrollRun.id, payrollRun);
+  }
+
+  loadOpenRun(): void {
+    if (this.openRunId === null) return;
+    this.detailLoadFailed.set(false);
+    this.store.dispatch(loadPayrollRun({ id: this.openRunId }));
+  }
+
+  private openDetail(id: number, row: PayrollRun | null): void {
+    this.openRunId = id;
+    this.selectedPayrollRun.set(row);
+    this.isPayrollRunDetailModalOpen.set(true);
+    this.loadOpenRun();
   }
 
   refreshPayrollRuns(): void {

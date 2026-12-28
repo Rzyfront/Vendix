@@ -3451,7 +3451,7 @@ export class PosComponent {
     // backend down the direct-payment code path with an async gateway payload.
     // The canonical, future-proof rule: a method is online iff its
     // `PaymentMethod.type` is one of the known online gateways.
-    const ONLINE_PAYMENT_TYPES = new Set(['wompi', 'epayco', 'mercadopago']);
+    const ONLINE_PAYMENT_TYPES = new Set(['wompi', 'epayco', 'mercadopago', 'addi']);
     const dto: PayOrderDto = {
       store_payment_method_id: Number(submit.storePaymentMethodId),
       payment_type: ONLINE_PAYMENT_TYPES.has(String(submit.methodType))

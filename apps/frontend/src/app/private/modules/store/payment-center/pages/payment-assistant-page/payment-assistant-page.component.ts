@@ -38,6 +38,8 @@ import {
   ASSISTANT_TEST_POLL_MS,
   AssistantConnectionStatus,
   AssistantGmailCode,
+  AssistantMode,
+  AssistantModeOption,
   AssistantSettings,
   AssistantSettingsUpdate,
   AssistantTestResult,
@@ -115,7 +117,7 @@ export function connectionText(
  * Pestaña «Asistente de validación» (QUI-1197 F3). Configura el asistente sin
  * IA: interruptor general, correo de avisos con su dirección opaca, guía por
  * banco y por correo, cuentas de destino, remitente autorizado, ventana,
- * tolerancia, modo (automático aún no disponible, G1), «Probar» en vivo (G2)
+ * tolerancia, modo (el automático está en pruebas, QUI-1449), «Probar» en vivo (G2)
  * y estado de la conexión. Plan: odd/tasks/qui-1197-pagos-asistente.md.
  */
 @Component({
@@ -172,7 +174,13 @@ export class PaymentAssistantPageComponent {
   readonly emailOn = computed(() => !!this.settings()?.enabled && !!this.settings()?.notices_email_enabled);
   /** Notices on but no address: the environment receives no email, so nothing can arrive or be tested. */
   readonly emailUnavailable = computed(() => !!this.settings()?.notices_email_enabled && !this.mailboxAddress());
-  readonly autoOption = computed(() => this.settings()?.mode_options.find((o) => o.value === 'auto') ?? null);
+  /** «Activa desde … por …», only while the automatic validation is on. */
+  readonly autoActiveText = computed(() => {
+    const s = this.settings();
+    if (s?.mode !== 'auto' || !s.auto?.enabled_at) return '';
+    const by = s.auto.enabled_by ? ` por ${s.auto.enabled_by}` : '';
+    return `Activa desde ${formatPanelDateTime(s.auto.enabled_at, this.timezone())}${by}. Solo valida pagos registrados desde ese momento.`;
+  });
   readonly limits = computed(() => this.settings()?.limits ?? null);
   /** The AI switch only works with the assistant on, the feature available and the validate permission. */
   readonly aiEditable = computed(() => this.canEdit() && !!this.settings()?.enabled && !!this.settings()?.ai.available);
@@ -331,6 +339,65 @@ export class PaymentAssistantPageComponent {
     }
   }
 
+  /** «Validación automática» needs the assistant on; going back to «Solo indicador» is always possible. */
+  canPickMode(option: AssistantModeOption): boolean {
+    const s = this.settings();
+    if (!s || !this.canEdit() || this.savingToggle() || !option.available || s.mode === option.value) return false;
+    return option.value === 'indicator' || s.enabled;
+  }
+
+  /** Saved at once like the switches: turning it off takes effect right away (QUI-1449). */
+  async selectMode(mode: AssistantMode): Promise<void> {
+    const s = this.settings();
+    const option = s?.mode_options.find((o) => o.value === mode);
+    if (!s || !option || !this.canPickMode(option)) return;
+    const auto = mode === 'auto';
+    const { auto_threshold: threshold, auto_max_amount: cap } = this.form.controls;
+    // The figures on screen are the ones the person accepts, so they are saved with the mode.
+    const figures = { auto_threshold: toInt(threshold.value), auto_max_amount: toNumber(cap.value) };
+    if (auto) {
+      if (threshold.invalid || cap.invalid) {
+        threshold.markAsTouched();
+        cap.markAsTouched();
+        this.toast.error('Revisa el umbral y el tope antes de activarla.');
+        return;
+      }
+      const ok = await this.dialog.confirm({
+        title: 'Activar la validación automática (en pruebas)',
+        message:
+          this.autoRiskText(s, figures) +
+          'Al activarla aceptas ese riesgo y la responsabilidad de revisar cada pago que valide. Aplica a los pagos que se registren desde ahora.',
+        confirmText: 'Activar y asumir el riesgo',
+        cancelText: 'Cancelar',
+        confirmVariant: 'danger',
+      });
+      if (!ok || this.savingToggle()) return;
+    }
+    this.savingToggle.set(true);
+    try {
+      const saved = await firstValueFrom(this.api.update(auto ? { mode, acknowledge_auto_risk: true, ...figures } : { mode }));
+      if (auto) {
+        threshold.reset(saved.auto_threshold);
+        cap.reset(saved.auto_max_amount);
+      }
+      this.apply(saved, { keepForm: true });
+      this.toast.success(auto ? 'Validación automática activada' : 'Validación automática apagada');
+    } catch (error) {
+      this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar el cambio.');
+    } finally {
+      this.savingToggle.set(false);
+    }
+  }
+
+  /** What the person accepts: the figures that will apply and what can go wrong. */
+  private autoRiskText(s: AssistantSettings, figures: { auto_threshold: number; auto_max_amount: number }): string {
+    return (
+      `El asistente dará por recibidas, sin que nadie las revise, las transferencias de hasta ${this.formatMoney(figures.auto_max_amount)} con puntaje de ${figures.auto_threshold} o más. ` +
+      'Puede equivocarse: si valida un pago que no llegó, la orden queda pagada y podrías entregar el pedido o emitir la factura. ' +
+      (s.ai.enabled ? '' : 'Con la IA apagada no se revisa el comprobante. ')
+    );
+  }
+
   async loadAiUsage(): Promise<void> {
     this.aiUsageLoading.set(true);
     this.aiUsageError.set(null);
@@ -440,6 +507,20 @@ export class PaymentAssistantPageComponent {
       auto_threshold: toInt(v.auto_threshold),
       auto_max_amount: toNumber(v.auto_max_amount),
     };
+    const s = this.settings();
+    const figures = { auto_threshold: toInt(v.auto_threshold), auto_max_amount: toNumber(v.auto_max_amount) };
+    // While it is on, accepting more payments means accepting the risk again (QUI-1449).
+    if (s?.mode === 'auto' && (figures.auto_max_amount > s.auto_max_amount || figures.auto_threshold < s.auto_threshold)) {
+      const ok = await this.dialog.confirm({
+        title: 'Cambiar la validación automática (en pruebas)',
+        message: this.autoRiskText(s, figures) + 'Al guardar aceptas ese riesgo y la responsabilidad de revisar cada pago que valide.',
+        confirmText: 'Guardar y asumir el riesgo',
+        cancelText: 'Cancelar',
+        confirmVariant: 'danger',
+      });
+      if (!ok || this.saving()) return;
+      changes.acknowledge_auto_risk = true;
+    }
     this.saving.set(true);
     try {
       const saved = await firstValueFrom(this.api.update(changes));

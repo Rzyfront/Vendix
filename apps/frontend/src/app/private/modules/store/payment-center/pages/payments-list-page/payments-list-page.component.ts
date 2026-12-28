@@ -45,6 +45,7 @@ import {
   STATE_LABELS,
   StoreBankAccount,
   VALIDATION_LABELS,
+  VALIDATOR_LABELS,
 } from '../../interfaces/payment-center.interface';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { EXPORT_MAX_ROWS, PaymentExportService } from '../../services/payment-export.service';
@@ -56,6 +57,7 @@ import {
   stateVariant,
   listMatchText,
   validationColor,
+  validationLabel,
   VARIANT_COLOR,
 } from '../../utils/payment-center-view.util';
 import { BankConnectionStripComponent } from '../../components/bank-connection-strip/bank-connection-strip.component';
@@ -88,6 +90,7 @@ const LIST_URL: ListUrlConfig = {
     date_from: urlDate(),
     date_to: urlDate(),
     validation_state: urlOneOf(Object.keys(VALIDATION_LABELS), true),
+    validation_source: urlOneOf(Object.keys(VALIDATOR_LABELS), true),
     state: urlOneOf(Object.keys(STATE_LABELS), true),
     source: urlOneOf(Object.keys(SOURCE_LABELS), true),
     method_type: urlOneOf(Object.keys(METHOD_TYPE_LABELS), true),
@@ -119,6 +122,7 @@ export function paymentFiltersFromValues(values: FilterValues): Partial<PaymentC
     date_from: one('date_from'),
     date_to: one('date_to'),
     validation_state: list('validation_state') as PaymentCenterFilters['validation_state'],
+    validation_source: list('validation_source'),
     state: states?.includes('succeeded') && !states.includes('captured') ? [...states, 'captured'] : states,
     source: list('source') as PaymentCenterFilters['source'],
     method_type: list('method_type'),
@@ -180,7 +184,7 @@ export class PaymentsListPageComponent implements OnInit {
     limit: initialPageSize(PAGE_SIZE),
   });
   readonly filterValues = signal<FilterValues>({ sort: 'recent', ...this.restored.values });
-  readonly rows = signal<PaymentCenterItem[]>([]);
+  readonly rows = signal<Array<PaymentCenterItem & { validation_label: string }>>([]);
   readonly total = signal(0);
   readonly totalPages = signal(1);
   readonly loading = signal(false);
@@ -198,6 +202,7 @@ export class PaymentsListPageComponent implements OnInit {
       f.date_to ||
       f.state?.length ||
       f.validation_state?.length ||
+      f.validation_source?.length ||
       f.method_type?.length ||
       f.bank_account_id?.length ||
       f.source?.length ||
@@ -216,6 +221,7 @@ export class PaymentsListPageComponent implements OnInit {
       { key: 'sort', label: 'Ordenar por', type: 'select', options: options(Object.fromEntries(Object.entries(SORTS).map(([k, v]) => [k, v.label]))), defaultValue: 'recent', countsAsActive: false },
       { key: 'date', label: 'Fecha', type: 'date-range', calendar: true, withTime: true, emptyWhenUnset: true, startKey: 'date_from', endKey: 'date_to', presetKey: 'date_preset' },
       { key: 'validation_state', label: 'Estado de validación', type: 'multi-select', options: options(VALIDATION_LABELS), placeholder: 'Todos' },
+      { key: 'validation_source', label: 'Validado por', type: 'multi-select', options: options(VALIDATOR_LABELS), placeholder: 'Todos' },
       { key: 'state', label: 'Estado del pago', type: 'multi-select', options: options(this.stateOptions()), placeholder: 'Todos' },
       { key: 'source', label: 'Origen', type: 'multi-select', options: options(SOURCE_LABELS), placeholder: 'Todos' },
       { key: 'method_type', label: 'Método', type: 'multi-select', options: options(METHOD_TYPE_LABELS), placeholder: 'Todos' },
@@ -225,7 +231,7 @@ export class PaymentsListPageComponent implements OnInit {
     ];
     const accounts = this.bankAccounts();
     if (accounts.length) {
-      configs.splice(6, 0, {
+      configs.splice(7, 0, {
         key: 'bank_account_id',
         label: 'Cuenta de destino',
         type: 'multi-select',
@@ -256,8 +262,7 @@ export class PaymentsListPageComponent implements OnInit {
       label: 'Validación',
       badge: true,
       badgeConfig: { type: 'custom', colorFn: (_v, item: PaymentCenterItem) => validationColor(item) },
-      badgeTransform: (v) => VALIDATION_LABELS[v as keyof typeof VALIDATION_LABELS] ?? String(v),
-      transform: (v) => VALIDATION_LABELS[v as keyof typeof VALIDATION_LABELS] ?? String(v),
+      transform: (_v, item: PaymentCenterItem) => validationLabel(item),
     },
     {
       key: 'match',
@@ -272,9 +277,9 @@ export class PaymentsListPageComponent implements OnInit {
     titleKey: 'customer',
     titleTransform: (item: PaymentCenterItem) => item.customer?.name || 'Sin cliente',
     subtitleTransform: (item: PaymentCenterItem) => `${originLabel(item)} · ${this.formatDate(item.created_at)}`,
-    badgeKey: 'validation_state',
+    // The shared card badge only gets the value of its key, so the text travels in the row.
+    badgeKey: 'validation_label',
     badgeConfig: { type: 'custom', colorFn: (_v, item: PaymentCenterItem) => validationColor(item) },
-    badgeTransform: (v) => VALIDATION_LABELS[v as keyof typeof VALIDATION_LABELS] ?? String(v),
     detailKeys: [
       { key: 'method', label: 'Método', icon: 'credit-card', transform: (_v, item: PaymentCenterItem) => methodLabel(item) },
       { key: 'state', label: 'Estado', icon: 'circle', transform: (v) => stateLabel(v) },
@@ -425,7 +430,7 @@ export class PaymentsListPageComponent implements OnInit {
             this.onPageChange(last);
             return;
           }
-          this.rows.set(result.data);
+          this.rows.set(result.data.map((item) => ({ ...item, validation_label: validationLabel(item) })));
           this.total.set(result.total);
           this.totalPages.set(result.totalPages);
           this.loading.set(false);

@@ -33,6 +33,7 @@ import {
 } from '../interfaces/org-withholding.interface';
 import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
 import {
+  APPLIES_TO_OPTIONS,
   formatCivilDate,
   formatFraction,
   formatUvt,
@@ -153,20 +154,21 @@ interface ConceptFormControls {
               placeholder="Seleccionar"
             ></app-selector>
             <app-selector
-              label="Aplica a"
+              label="Tipo de tercero al que aplica"
               formControlName="supplier_type_filter"
               [options]="supplierTypeFilterOptions"
               placeholder="Seleccionar"
             ></app-selector>
           </div>
 
-          <!-- applies_to (free context label) + PUC -->
+          <!-- Operation (applies_to) + PUC -->
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <app-input
-              label="Contexto (applies_to)"
+            <app-selector
+              label="Aplica a *"
               formControlName="applies_to"
-              placeholder="Ej: compras, servicios"
-            ></app-input>
+              [options]="appliesToOptions"
+              placeholder="Seleccionar"
+            ></app-selector>
             <div>
             <app-account-code-select
               formControlName="account_code"
@@ -238,10 +240,13 @@ export class OrgWithholdingConceptFormModalComponent {
   readonly save = output<OrgCreateConceptDto>();
 
   readonly withholdingTypeOptions: SelectorOption[] = [
-    { value: 'retefuente', label: 'Retención en la fuente' },
-    { value: 'reteiva', label: 'Retención de IVA' },
-    { value: 'reteica', label: 'Retención de ICA' },
+    { value: 'retefuente', label: 'Retefuente' },
+    { value: 'reteiva', label: 'ReteIVA' },
+    { value: 'reteica', label: 'ReteICA' },
   ];
+
+  /** QUI-1417: the operations the backend accepts, named as in the store. */
+  readonly appliesToOptions: SelectorOption[] = APPLIES_TO_OPTIONS;
 
   readonly supplierTypeFilterOptions: SelectorOption[] = [
     { value: 'any', label: 'Cualquiera' },
@@ -272,7 +277,10 @@ export class OrgWithholdingConceptFormModalComponent {
     supplier_type_filter: new FormControl<SupplierTypeFilter>('any', {
       nonNullable: true,
     }),
-    applies_to: new FormControl('', { nonNullable: true }),
+    applies_to: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.required],
+    }),
     account_code: new FormControl<string | null>(null),
     is_active: new FormControl(true, { nonNullable: true }),
   });
@@ -430,7 +438,7 @@ export class OrgWithholdingConceptFormModalComponent {
         raw.min_uvt_threshold === null
           ? 0
           : Number(raw.min_uvt_threshold),
-      applies_to: raw.applies_to ? String(raw.applies_to).trim() : '',
+      applies_to: raw.applies_to,
       supplier_type_filter: raw.supplier_type_filter || 'any',
       withholding_type: raw.withholding_type || 'retefuente',
       is_active: !!raw.is_active,

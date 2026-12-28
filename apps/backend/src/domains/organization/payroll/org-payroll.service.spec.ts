@@ -3,6 +3,7 @@ import {
   RequestContextService,
 } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { WITHHOLDING_CONCEPTS_PLACE_ES } from '../../store/payroll/payroll-runs/payroll-flow.service';
 import { OrgPayrollService } from './org-payroll.service';
 
 /**
@@ -157,6 +158,13 @@ describe('OrgPayrollService (F7b)', () => {
       revertApproval: jest.fn(async () => ({ id: 50 })),
       getDianStatus: jest.fn(async () => ({})),
       withTransmission: jest.fn(async (r: unknown) => r),
+      canTransmitPayroll: jest.fn(async (r: { store_id: number | null }) => {
+        seen.transmitStores = [
+          ...((seen.transmitStores as unknown[]) ?? []),
+          RequestContextService.getStoreId() ?? null,
+        ];
+        return r.store_id === 10;
+      }),
       sendToDian: jest.fn(async () => ({ dian_summary: { sent: 1 } })),
       regularizeWithholdings: jest.fn(async () => {
         seen.regularizeStore = RequestContextService.getStoreId();
@@ -683,6 +691,51 @@ describe('OrgPayrollService (F7b)', () => {
     });
   });
 
+  it.each([
+    [1, 'Retención en la fuente (elige la tienda de esta nómina en «Establecimiento»)'],
+    [null, 'Retención en la fuente'],
+  ])('QUI-1417: the notices send to the tab of the organization (run of store %s)', async (store_id, place) => {
+    const { service, flow } = build({
+      run: { id: 50, organization_id: ORG, store_id, status: 'approved', send_status: 'not_applicable' },
+    });
+    const warned = {
+      accounting_warnings: [`Falta el concepto: créalo en ${WITHHOLDING_CONCEPTS_PLACE_ES}. El código es libre.`],
+    };
+    for (const method of ['approve', 'pay', 'getDianStatus', 'sendToDian'] as const) {
+      flow[method].mockResolvedValue(warned as never);
+    }
+    const answers = [
+      await inOrg(() => service.approve(50)),
+      await inOrg(() => service.markPaid(50)),
+      await inOrg(() => service.getDianStatus(50)),
+      await inOrg(() => service.sendToDian(50)),
+    ];
+    for (const answer of answers) {
+      expect((answer as { accounting_warnings?: string[] }).accounting_warnings).toEqual([
+        `Falta el concepto: créalo en Contabilidad → Retenciones y declaraciones → ${place}. El código es libre.`,
+      ]);
+    }
+  });
+
+  it('QUI-1417: the list says which runs can be transmitted, asked once per store in its context', async () => {
+    const { service, orgPrisma, seen } = build({});
+    const run = (id: number, store_id: number | null) => ({
+      id,
+      organization_id: ORG,
+      store_id,
+      accounting_entity_id: 7,
+    });
+    orgPrisma.payroll_runs.findMany.mockResolvedValueOnce([
+      run(1, 10),
+      run(2, 10),
+      run(3, 20),
+      run(4, null),
+    ] as never);
+    const { data } = await inOrg(() => service.listRuns({} as never));
+    expect(data.map((r) => r.can_transmit)).toEqual([true, true, false, false]);
+    expect(seen.transmitStores).toEqual([10, 20, null]);
+  });
+
   describe('plan gate only on DIAN transmission (F7-R15, R10)', () => {
     it('calculate, approve, mark-paid, cancel and revert never ask for the plan', async () => {
       const { service, planGate, flow } = build({ items: [] });
@@ -727,6 +780,35 @@ describe('OrgPayrollService (F7b)', () => {
       expect(flow.regularizeWithholdings).toHaveBeenCalledWith(50, undefined);
       expect(seen.regularizeStore).toBeUndefined();
       expect(storeGate.assertStoreOperable).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [SUR.id, 'Retención en la fuente (elige la tienda de esta nómina en «Establecimiento»)'],
+      [null, 'Retención en la fuente'],
+    ])('QUI-1417: without the concept, the error sends to the tab of the organization (run of store %s)', async (store_id, place) => {
+      const { service, flow } = build({ run: { ...storeRun, store_id } });
+      flow.regularizeWithholdings.mockRejectedValueOnce(
+        new VendixHttpException(
+          ErrorCodes.WHT_CONCEPT_NOT_FOUND,
+          `No se pudo registrar la retención. Falta el concepto: créalo en ${WITHHOLDING_CONCEPTS_PLACE_ES}. El código es libre.`,
+        ),
+      );
+      const error = await inOrg(() => service.regularizeWithholdings(50)).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(VendixHttpException);
+      const http = error as VendixHttpException;
+      expect(http.errorCode).toBe(ErrorCodes.WHT_CONCEPT_NOT_FOUND.code);
+      expect(http.getStatus()).toBe(ErrorCodes.WHT_CONCEPT_NOT_FOUND.httpStatus);
+      expect((http.getResponse() as { message: string }).message).toBe(
+        `No se pudo registrar la retención. Falta el concepto: créalo en Contabilidad → Retenciones y declaraciones → ${place}. El código es libre.`,
+      );
+    });
+
+    it('any other error of regularizing passes unchanged', async () => {
+      const { service, flow } = build({ run: storeRun });
+      const original = new VendixHttpException(ErrorCodes.PAYROLL_WHT_REG_002);
+      flow.regularizeWithholdings.mockRejectedValueOnce(original);
+      const error = await inOrg(() => service.regularizeWithholdings(50)).catch((e: unknown) => e);
+      expect(error).toBe(original);
     });
 
     it('a run of another organization answers 404 and books nothing', async () => {
