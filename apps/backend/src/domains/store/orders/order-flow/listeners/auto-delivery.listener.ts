@@ -135,6 +135,7 @@ export class AutoDeliveryListener {
         payment_form: true,
         fulfillment_schedule: { select: { id: true } },
         table_sessions: { take: 1, select: { id: true } },
+        lodging_folio: { select: { room_charges: { select: { item_ids: true } } } },
       },
     });
     if (!order) return;
@@ -147,11 +148,18 @@ export class AutoDeliveryListener {
         : order.service_session_id != null
           ? 'station'
           : 'sale';
-    // Un pedido programado o en línea se confirma completo al enviarse.
+    // En la cuenta de una habitación, solo lo cargado está en firme.
+    const chargedToRoom = new Set(
+      (order.lodging_folio?.room_charges ?? []).flatMap((charge) => charge.item_ids),
+    );
+    // Un pedido programado o en línea se confirma completo al enviarse. Una orden
+    // cancelada no entrega nada: solo importa a dónde pasaron las líneas del aviso.
     const whole =
-      account === 'sale' &&
-      (request.whole_order === true ||
-        (trigger === 'sent' && (scheduled || order.channel === 'ecommerce')));
+      order.state !== 'cancelled' &&
+      (request.all_lines === true ||
+        (account === 'sale' &&
+          (request.whole_order === true ||
+            (trigger === 'sent' && (scheduled || order.channel === 'ecommerce')))));
     const requested = whole ? null : await this.requestedLines(request);
     if (requested && requested.ids.length === 0) return;
 
@@ -164,6 +172,14 @@ export class AutoDeliveryListener {
       orderBy: { id: 'asc' },
       select: AUTO_DELIVERY_LINE_SELECT,
     });
+    if (requested && rows.length < requested.ids.length) {
+      const here = new Set(rows.map((row) => row.id));
+      await this.followMovedLines(
+        request,
+        requested.ids.filter((id) => !here.has(id)),
+        store.settings,
+      );
+    }
     const lines = rows.map((row) => ({
       ...row,
       product: row.products,
@@ -200,7 +216,12 @@ export class AutoDeliveryListener {
     const due: typeof lines = [];
     const waiting: Array<{ line: (typeof lines)[number]; until: AutoDeliveryWait }> = [];
     for (const line of lines) {
-      const decision = decideAutoDelivery(store, facts, line, notice);
+      const decision = decideAutoDelivery(
+        store,
+        chargedToRoom.has(line.id) ? { ...facts, account: 'room' } : facts,
+        line,
+        notice,
+      );
       if (decision.action === 'deliver') {
         due.push(line);
         continue;
@@ -217,7 +238,9 @@ export class AutoDeliveryListener {
     // y el historial dice por qué. «Listo» ya trae la suya, y una venta completa
     // se vuelve a mirar entera.
     const toNote = waiting.filter(
-      ({ line, until }) => until !== 'ready' && requested && !requested.waiting.has(line.id),
+      ({ line, until }) =>
+        until !== 'ready' &&
+        (request.all_lines === true || (requested != null && !requested.waiting.has(line.id))),
     );
     if (toNote.length > 0) {
       await this.orderHistory.recordMany(
@@ -268,6 +291,42 @@ export class AutoDeliveryListener {
       this.orderSse.pushOrderEvent(storeId, orderId, 'order.list_updated', {
         reason: 'items',
         auto_delivery_failed: failures,
+      });
+    }
+  }
+
+  /**
+   * El aviso trae la orden del momento en que se guardó, pero una línea puede
+   * estar hoy en otra: el cargo a habitación la pasa a la cuenta del huésped y
+   * su ticket de cocina conserva la orden de origen. Se sigue la línea, siempre
+   * dentro de la misma tienda.
+   */
+  private async followMovedLines(
+    request: AutoDeliveryRequest,
+    itemIds: number[],
+    settings: unknown,
+  ): Promise<void> {
+    const moved = await this.prisma.order_items.findMany({
+      where: {
+        id: { in: itemIds },
+        order_id: { not: request.order_id },
+        cancelled_at: null,
+        orders: { store_id: request.store_id },
+      },
+      orderBy: { id: 'asc' },
+      select: { id: true, order_id: true },
+    });
+    const byOrder = new Map<number, number[]>();
+    for (const line of moved) {
+      byOrder.set(line.order_id, [...(byOrder.get(line.order_id) ?? []), line.id]);
+    }
+    for (const [orderId, ids] of byOrder) {
+      await this.run({
+        store_id: request.store_id,
+        order_id: orderId,
+        trigger: request.trigger,
+        order_item_ids: ids,
+        settings,
       });
     }
   }

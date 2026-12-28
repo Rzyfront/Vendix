@@ -40,16 +40,25 @@ export const PRODUCED_VOID_REASON =
 /**
  * Why a station line cannot be removed from the account (the trash shows it, `removeItem` throws it), or null.
  * Same facts as above; `produced` = its production order already produced (by product + variant); `charged` = the
- * account is already charged (QUI-1210: the only way out is the refund from the order detail).
+ * account is already charged (QUI-1210: the only way out is the refund from the order detail). `autoDelivery` =
+ * «Entregas automáticas» is on (QUI-1458): only then the station sends drinks to the bar by itself, so only then one
+ * still waiting there can be removed, with the table's own rule.
  */
-export function removeBlockedReason(line: ServedLineCandidate, produced: boolean, charged: boolean): string | null {
+export function removeBlockedReason(
+  line: ServedLineCandidate,
+  produced: boolean,
+  charged: boolean,
+  autoDelivery = false,
+): string | null {
   if (line.cancelled_at) return `${line.product_name} se canceló: no se cobra y queda como registro.`;
   if (charged) return LINE_CHARGED_TEXT;
-  // QUI-1458: a drink still waiting at the bar can be removed, with the table's own rule. A dish keeps the line
-  // with any KDS row, even a cancelled one.
-  if (tableLineSentOrDelivered(line) || line.kitchen_ticket_items?.some((row) => row.is_delivery_only !== true)) {
-    return LINE_FIRED_OR_DELIVERED_TEXT;
-  }
+  // Any KDS row (even a cancelled one) keeps the line: deleting it would orphan the ticket history. With
+  // `autoDelivery`, a row that only waits at the bar does not count.
+  const rows = line.kitchen_ticket_items ?? [];
+  const reachedKitchen = autoDelivery
+    ? tableLineSentOrDelivered(line) || rows.some((row) => row.is_delivery_only !== true)
+    : !!line.delivered_at || line.inventory_consumed_at_fire === true || rows.length > 0;
+  if (reachedKitchen) return LINE_FIRED_OR_DELIVERED_TEXT;
   if (produced) return `${line.product_name} ya se produjo; no se puede quitar de la cuenta.`;
   return null;
 }

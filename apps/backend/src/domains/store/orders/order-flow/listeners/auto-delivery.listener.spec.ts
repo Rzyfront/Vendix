@@ -10,6 +10,8 @@ jest.mock('../order-flow.service', () => ({ OrderFlowService: class OrderFlowSer
 describe('AutoDeliveryListener', () => {
   const STORE = 5;
   const ORDER = 80;
+  /** Cuenta del huésped: a ella pasa lo que se carga a la habitación. */
+  const FOLIO = 500;
 
   interface Line {
     id: number;
@@ -18,6 +20,15 @@ describe('AutoDeliveryListener', () => {
     kitchen?: string;
     ticket?: number;
     delivered_at?: Date | null;
+    /** Orden y tienda donde está hoy; ausentes = la del aviso. */
+    order?: number;
+    store?: number;
+  }
+
+  interface LineWhere {
+    id?: { in: number[] };
+    order_id: number | { not: number };
+    orders?: { store_id: number };
   }
 
   /** La cuenta en memoria; `deliverOrderItem` marca la línea como la real. */
@@ -28,7 +39,14 @@ describe('AutoDeliveryListener', () => {
       order = {},
       waiting = [],
       onDelivery = false,
-    }: { restaurant?: object; order?: object; waiting?: number[]; onDelivery?: boolean } = {},
+      folio = {},
+    }: {
+      restaurant?: object;
+      order?: object;
+      waiting?: number[];
+      onDelivery?: boolean;
+      folio?: { charged?: number[]; state?: string };
+    } = {},
   ) {
     const prisma = {
       store_settings: {
@@ -38,23 +56,38 @@ describe('AutoDeliveryListener', () => {
       },
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
       orders: {
-        findFirst: jest.fn().mockResolvedValue({
-          id: ORDER,
-          state: 'processing',
-          channel: 'pos',
-          delivery_type: 'direct_delivery',
-          service_session_id: null,
-          fulfillment_schedule: null,
-          table_sessions: [{ id: 1 }],
-          ...order,
+        findFirst: jest.fn(async ({ where }: { where: { id: number } }) => {
+          const base = {
+            id: where.id,
+            channel: 'pos',
+            delivery_type: 'direct_delivery',
+            service_session_id: null,
+            fulfillment_schedule: null,
+          };
+          return where.id === FOLIO
+            ? {
+                ...base,
+                state: folio.state ?? 'draft',
+                table_sessions: [],
+                lodging_folio: { room_charges: [{ item_ids: folio.charged ?? [] }] },
+              }
+            : { ...base, state: 'processing', table_sessions: [{ id: 1 }], lodging_folio: null, ...order };
         }),
       },
       order_items: {
-        findMany: jest.fn(async ({ where }: { where: { id?: { in: number[] } } }) =>
+        findMany: jest.fn(async ({ where }: { where: LineWhere }) =>
           lines
             .filter((line) => !where.id || where.id.in.includes(line.id))
+            .filter((line) => {
+              const at = line.order ?? ORDER;
+              return typeof where.order_id === 'number'
+                ? at === where.order_id
+                : at !== where.order_id.not;
+            })
+            .filter((line) => !where.orders || (line.store ?? STORE) === where.orders.store_id)
             .map((line) => ({
               id: line.id,
+              order_id: line.order ?? ORDER,
               product_name: line.product_name,
               item_type: line.type,
               cancelled_at: null,
@@ -445,6 +478,118 @@ describe('AutoDeliveryListener', () => {
     const paid = build([water(1)], { order: { table_sessions: [], remaining_balance: 0 } });
     await paid.listener.handleRequest(charge);
     expect(paid.delivered()).toEqual([1]);
+  });
+
+  // La línea pasa a la cuenta del huésped; su ticket conserva la orden de origen.
+  describe('cargo a la habitación', () => {
+    /** Así queda la orden de origen después del cargo. */
+    const source = { state: 'cancelled', table_sessions: [] };
+    const chargeNotice = (ids: number[]) => ({
+      store_id: STORE,
+      order_id: FOLIO,
+      trigger: 'added' as const,
+      order_item_ids: ids,
+    });
+    const ready = { store_id: STORE, order_id: ORDER, ticket_id: 40 };
+    const inRoom = (line: Line): Line => ({ ...line, order: FOLIO });
+
+    it('al cargar queda entregada la gaseosa; el plato, con su «Listo», una sola vez', async () => {
+      const lines = [inRoom(water(1)), inRoom(dish(2, 'pending'))];
+      const t = build(lines, { order: source, folio: { charged: [1, 2] } });
+      await t.listener.handleRequest(chargeNotice([1, 2]));
+      expect(t.delivered()).toEqual([1]);
+      expect(t.history.recordMany).not.toHaveBeenCalled();
+
+      lines[1].kitchen = 'ready';
+      await t.listener.handleTicketReady(ready);
+      await t.listener.handleTicketReady(ready);
+      await t.listener.handleRequest(chargeNotice([1, 2]));
+      expect(t.delivered()).toEqual([1, 2]);
+      expect(t.deliverOrderItem).toHaveBeenLastCalledWith(FOLIO, 2, {
+        returnOrder: false,
+        automatic: true,
+      });
+    });
+
+    it('«Listo» plato por plato: también lo encuentra en la cuenta del huésped', async () => {
+      const t = build([inRoom(dish(2, 'ready'))], { order: source, folio: { charged: [2] } });
+      await t.listener.handleRequest({
+        store_id: STORE,
+        order_id: ORDER,
+        trigger: 'ready',
+        order_item_ids: [2],
+      });
+      expect(t.deliverOrderItem.mock.calls.map(([order, id]) => [order, id])).toEqual([[FOLIO, 2]]);
+    });
+
+    it('mesa cargada antes del «Listo»: el plato se entrega en la cuenta del huésped', async () => {
+      const t = build([inRoom(dish(2, 'ready'))], {
+        order: { ...source, table_sessions: [{ id: 1 }] },
+        folio: { charged: [2] },
+      });
+      await t.listener.handleTicketReady(ready);
+      expect(t.deliverOrderItem.mock.calls.map(([order, id]) => [order, id])).toEqual([[FOLIO, 2]]);
+    });
+
+    it('cocina en papel: el plato se entrega con el envío que hace el cargo', async () => {
+      const t = build([inRoom(dish(2, 'pending')), inRoom(dish(3, 'pending', 41))], {
+        order: source,
+        folio: { charged: [2, 3] },
+        restaurant: { kitchen_mode: 'physical' },
+      });
+      await t.listener.handleFired({
+        store_id: STORE,
+        order_id: ORDER,
+        kitchen_ticket_id: 40,
+        kitchen_ticket_ids: [40, 41],
+      });
+      expect(t.delivered()).toEqual([2, 3]);
+    });
+
+    it('el huésped ya salió: el plato que faltaba se entrega con su «Listo»', async () => {
+      const t = build([inRoom(dish(2, 'ready'))], {
+        order: source,
+        folio: { charged: [2], state: 'finished' },
+      });
+      await t.listener.handleTicketReady(ready);
+      expect(t.delivered()).toEqual([2]);
+    });
+
+    it('lo que está en la cuenta sin venir de un cargo sigue esperando el cobro', async () => {
+      const t = build([inRoom(water(1)), inRoom(water(9))], { folio: { charged: [1] } });
+      await t.listener.handleRequest(chargeNotice([1, 9]));
+      expect(t.delivered()).toEqual([1]);
+    });
+
+    it('nunca sigue una línea a otra tienda', async () => {
+      const t = build([{ ...inRoom(dish(2, 'ready')), store: 99 }], {
+        order: source,
+        folio: { charged: [2] },
+      });
+      await t.listener.handleTicketReady(ready);
+      expect(t.deliverOrderItem).not.toHaveBeenCalled();
+    });
+
+    it('apagado: ni el cargo ni el «Listo» entregan', async () => {
+      const t = build([inRoom(water(1)), inRoom(dish(2, 'ready'))], {
+        order: source,
+        folio: { charged: [1, 2] },
+        restaurant: { auto_delivery: false },
+      });
+      await t.listener.handleRequest(chargeNotice([1, 2]));
+      await t.listener.handleTicketReady(ready);
+      expect(t.deliverOrderItem).not.toHaveBeenCalled();
+      expect(t.prisma.orders.findFirst).not.toHaveBeenCalled();
+    });
+  });
+
+  it('una orden guardada que pasa a una mesa: se entrega lo que ya traía, sin esperar el cobro', async () => {
+    const seated = { store_id: STORE, order_id: ORDER, trigger: 'added' as const, all_lines: true };
+    const t = build([water(1), dish(2, 'pending')], { order: { state: 'created' } });
+    await t.listener.handleRequest(seated);
+    await t.listener.handleRequest(seated);
+    expect(t.delivered()).toEqual([1]);
+    expect(t.history.recordMany).not.toHaveBeenCalled();
   });
 
   it('un domicilio nunca queda entregado al cliente', async () => {

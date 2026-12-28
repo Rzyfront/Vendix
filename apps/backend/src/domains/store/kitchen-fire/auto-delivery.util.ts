@@ -24,6 +24,8 @@ import { normalizeKitchenMode } from './kitchen-mode.util';
  * | sin cocina, a domicilio · producción · con reserva | nunca sola          |
  *
  * Una cuenta de mesa o estación no espera por su canal, la abra quien la abra.
+ * Lo cargado a una habitación ya es una cuenta en firme: sus existencias salieron
+ * con el cargo y no espera el cobro del hospedaje.
  * Una venta a crédito o contra entrega es una venta en firme: no espera el pago.
  */
 
@@ -49,6 +51,8 @@ export interface AutoDeliveryRequest {
   ticket_ids?: number[];
   /** Se cobró o vendió: toda la venta. En mesas y estaciones, solo lo que esperaba. */
   whole_order?: boolean;
+  /** La venta pasó a una mesa: se miran todas sus líneas, que nadie anotó antes. */
+  all_lines?: boolean;
   /** Solo si la orden ya no debe nada: quien avisa no sabe si fue un abono. */
   only_if_paid?: boolean;
   /** El comensal lo pidió por QR: espera a que el pedido se envíe. */
@@ -136,8 +140,11 @@ export async function loadAutoDeliveryStore(
   return isAutoDeliveryEnabled(facts) ? facts : null;
 }
 
-/** `table`/`station`: cuenta abierta. `sale`: venta sin cuenta (caja, en línea, orden guardada). */
-export type AutoDeliveryAccount = 'table' | 'station' | 'sale';
+/**
+ * `table`/`station`: cuenta abierta. `room`: línea ya cargada a una habitación.
+ * `sale`: venta sin cuenta (caja, en línea, orden guardada).
+ */
+export type AutoDeliveryAccount = 'table' | 'station' | 'room' | 'sale';
 
 /**
  * Cómo se paga una orden que sigue en `pending_payment`. `unconfirmed`: pago en
@@ -218,9 +225,12 @@ export function decideAutoDelivery(
   notice: AutoDeliveryNotice,
 ): AutoDeliveryDecision {
   const onAccount = order.account !== 'sale';
+  const inRoom = order.account === 'room';
   if (line.cancelled_at) return { action: 'skip', reason: 'cancelled' };
   // Cobrar cierra la mesa o la atención: es lo que confirma lo pedido por QR.
-  const justClosed = order.state === 'finished' && onAccount && notice.charged === true;
+  // Lo cargado a la habitación puede estar listo después de la salida del huésped.
+  const justClosed =
+    order.state === 'finished' && onAccount && (inRoom || notice.charged === true);
   if (['cancelled', 'refunded', 'finished'].includes(order.state) && !justClosed) {
     return { action: 'skip', reason: 'order_closed' };
   }
@@ -267,13 +277,15 @@ export function decideAutoDelivery(
   // A crédito o contra entrega la venta ya quedó en firme.
   if (
     order.state === 'pending_payment' &&
+    !inRoom &&
     order.pending_payment !== 'credit' &&
     order.pending_payment !== 'on_delivery'
   ) {
     return waitFor('payment');
   }
-  // Va a la barra con un envío que falta: espera su «Listo».
-  if (notice.bar_lines_await_send && isBarLine(store, line)) return waitFor('ready');
+  // Va a la barra con un envío que falta: espera su «Listo». El cargo a la
+  // habitación ya envió lo suyo.
+  if (!inRoom && notice.bar_lines_await_send && isBarLine(store, line)) return waitFor('ready');
   // La misma compuerta del botón: un plato sin enviar a cocina no se entrega.
   return canDeliverItem({
     order_state: order.state,

@@ -128,6 +128,7 @@ describe('Entregas automáticas · qué se entrega solo', () => {
   const table = { account: 'table' as const, ...draft };
   const qrTable = { ...table, channel: 'ecommerce', delivery_type: 'dine_in' };
   const station = { account: 'station' as const, ...draft };
+  const room = { account: 'room' as const, ...draft };
   const online = { channel: 'ecommerce', delivery_type: 'pickup' };
   const credit = { ...unpaid, pending_payment: 'credit' as const };
   const onDelivery = { ...unpaid, pending_payment: 'on_delivery' as const };
@@ -165,6 +166,11 @@ describe('Entregas automáticas · qué se entrega solo', () => {
     ['guardada sin cobrar, se envía a cocina', { state: 'created' }, water, { trigger: 'sent' }, 'espera:payment'],
     ['guardada, se cobra', { state: 'created' }, water, { charged: true }, 'entrega'],
     ['borrador de caja', draft, water, { charged: true }, 'espera:payment'],
+    ['cargado a la habitación, agua', room, water, {}, 'entrega'],
+    ['cargado a la habitación, plato en cocina', room, pending, {}, 'espera:ready'],
+    ['cargado a la habitación, plato listo', room, ready, { trigger: 'ready' }, 'entrega'],
+    ['cargado a la habitación, plato listo tras la salida', { ...room, state: 'finished' }, ready, { trigger: 'ready' }, 'entrega'],
+    ['cargado a una habitación cancelada', { ...room, state: 'cancelled' }, ready, { trigger: 'ready' }, 'no:order_closed'],
     ['en línea, sin enviar', online, water, {}, 'espera:sent'],
     ['en línea, enviado', online, water, { trigger: 'sent' }, 'entrega'],
     ['en línea contra entrega, enviado', { ...online, ...onDelivery }, water, { trigger: 'sent' }, 'entrega'],

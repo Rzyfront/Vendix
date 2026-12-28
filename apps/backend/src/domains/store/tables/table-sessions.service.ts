@@ -2577,6 +2577,16 @@ export class TableSessionsService {
         delivery_type: 'dine_in',
       });
     }
+    if (outcome.mode === 'opened') {
+      // QUI-1458: la venta guardada pasó a ser cuenta de mesa. Desde aquí el
+      // cobro solo mira lo que quedó anotado, así que se avisa lo que ya traía.
+      requestAutoDelivery(this.eventEmitter, {
+        store_id: storeId,
+        order_id: scopedOrder.id,
+        trigger: 'added',
+        all_lines: true,
+      });
+    }
 
     this.logger.log(
       `Order assigned to table: order=${scopedOrder.id} table=${outcome.targetTable.id} mode=${outcome.mode} shipping_removed=${outcome.plan.remove_shipping} user=${userId}`,

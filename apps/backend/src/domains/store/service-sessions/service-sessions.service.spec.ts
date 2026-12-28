@@ -2600,9 +2600,11 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     });
 
     describe('QUI-1458: cerveza que espera en la barra', () => {
-      const setup = (rows: object[]) => {
+      const setup = (rows: object[], auto_delivery = true) => {
         prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, store_id: 1, status: 'open', order_id: 200, settled_at: null });
         const { tx, items } = buildOrderTx([{ name: 'Cerveza', gross: 10000 }]);
+        tx.store_settings.findFirst.mockResolvedValue({ settings: { restaurant: { auto_delivery } } });
+        tx.stores = { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) };
         tx.service_sessions.findFirst.mockResolvedValue({ settled_at: null });
         tx.payments = { findMany: jest.fn().mockResolvedValue([]) };
         tx.order_items.findFirst.mockResolvedValue({ ...items[0], products: { product_type: 'physical', track_inventory: true }, product_variants: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: rows });
@@ -2622,6 +2624,13 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         await expect(service.removeItem(30, 1)).resolves.toEqual({ deleted: true, itemId: 1, grand_total: 0 });
         expect(seam.cancelOrderItemInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ orderItemId: 1, skipTotalsRecalc: true }));
         expect(seam.runOrderItemCancelEffectsAfterCommit).toHaveBeenCalledWith(200, 1, 1, effects);
+        expect(tx.order_items.delete).not.toHaveBeenCalled();
+      });
+
+      it('con «Entregas automáticas» apagada sigue bloqueada, como antes', async () => {
+        const { tx, seam } = setup([{ id: 3, status: 'pending', is_delivery_only: true }], false);
+        await expect(service.removeItem(30, 1)).rejects.toMatchObject({ message: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden' });
+        expect(seam.cancelOrderItemInTx).not.toHaveBeenCalled();
         expect(tx.order_items.delete).not.toHaveBeenCalled();
       });
 

@@ -391,6 +391,22 @@ describe('KitchenFireService — plato por plato (QUI-1327)', () => {
       );
     });
 
+    it('si el plato ya pasó a la cuenta de una habitación, se deshace en esa cuenta', async () => {
+      const t = delivered(true);
+      const findItem = t.prisma.kitchen_ticket_items.findFirst.getMockImplementation();
+      t.prisma.kitchen_ticket_items.findFirst.mockImplementation(async (args: any) => ({
+        ...(await findItem(args)),
+        order_item: { order_id: 500, is_takeaway: false },
+      }));
+      await t.service.unmarkTicketItemReady(1);
+      expect(t.prisma.order_events.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ order_id: { in: [500, 7] } }) }),
+      );
+      expect(t.prisma.order_items.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 101, order_id: 500 } }),
+      );
+    });
+
     it('un ticket vencido no se reabre', async () => {
       const t = delivered(true);
       t.state.status = 'expired';

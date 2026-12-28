@@ -2570,13 +2570,17 @@ export class ServiceSessionsService {
           (order.payments ?? []).some(
             (payment) => SETTLED_PAYMENT_STATES.has(payment.state) && !isDepositAdvancePayment(payment.transaction_id),
           )));
+    // QUI-1458: only a drink at the bar depends on «Entregas automáticas»; without one, nothing is read.
+    const autoDelivery = order?.order_items.some((line) => line.kitchen_ticket_items?.some((row) => row.is_delivery_only === true))
+      ? (await loadAutoDeliveryStore(this.prisma, storeId)) != null
+      : false;
     const normalizedOrder = order
       ? (({ users, payments, refunds: _refunds, ...orderData }) => ({
           ...orderData,
           order_items: orderData.order_items.map((line) => {
             const produced = line.fulfillment_destination === 'production' && producedKeys.has(productionKey(line.product_id, line.product_variant_id));
             // The trash shows the API's own reason (same function `removeItem` throws).
-            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced, accountCharged), is_main_service: line.id === mainServiceLineId };
+            return { ...line, produced, remove_blocked_reason: removeBlockedReason(line, produced, accountCharged, autoDelivery), is_main_service: line.id === mainServiceLineId };
           }),
           payments: payments?.map((payment) => ({
             id: payment.id,
@@ -3237,7 +3241,10 @@ export class ServiceSessionsService {
               select: { id: true },
             }))
           : false;
-      const blocked = removeBlockedReason(item, produced, false);
+      // QUI-1458: same rule as `findOne`; the setting is read only for a drink at the bar.
+      const autoDelivery = item.kitchen_ticket_items.some((row) => row.is_delivery_only === true)
+        && (await loadAutoDeliveryStore(tx, storeId)) != null;
+      const blocked = removeBlockedReason(item, produced, false, autoDelivery);
       if (blocked) throw new VendixHttpException(ErrorCodes.STATION_006, blocked);
       const done = async () => {
         const totals = await this.recalcOrderTotals(tx, session.order_id!, now);

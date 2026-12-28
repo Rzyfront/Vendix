@@ -222,6 +222,7 @@ src/domains/store/expenses/expense-flow/expense-flow.payment-source.spec.ts
 src/domains/store/expenses/expense-receipt.service.spec.ts
 src/domains/store/expenses/expense-scan.processor.spec.ts
 src/domains/store/expenses/expense-scanner.ingest.spec.ts
+src/domains/store/hospitality/reservations/room-charges/room-charges.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments-bulk.service.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments.release-by-product.spec.ts
 src/domains/store/inventory/adjustments/inventory-adjustments.service.spec.ts
@@ -487,6 +488,7 @@ src/domains/store/settings/settings.service.rnt.spec.ts
 src/domains/store/stores/stores.dashboard-stats.spec.ts
 src/domains/store/tables/dto/bulk-create-tables.dto.spec.ts
 src/domains/store/tables/dto/update-table-positions.dto.spec.ts
+src/domains/store/tables/order-table-assignment.spec.ts
 src/domains/store/tables/table-sessions.controller.spec.ts
 src/domains/store/tables/table-sessions.service.spec.ts
 src/domains/store/tables/tables.service.spec.ts

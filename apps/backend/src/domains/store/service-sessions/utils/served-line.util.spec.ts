@@ -57,10 +57,13 @@ describe('served-line.util (D9: una sola regla de «lo servido»)', () => {
 
   it('QUI-1458: lo que espera en la barra se puede quitar, como en la mesa; un plato con comanda, no', () => {
     const row = (status: string, is_delivery_only = true) => ({ ...base, kitchen_ticket_items: [{ id: 1, status, is_delivery_only }] });
-    expect(removeBlockedReason(row('pending'), false, false)).toBeNull();
-    expect(removeBlockedReason(row('ready'), false, false)).toBeNull();
-    expect(removeBlockedReason(row('delivered'), false, false)).not.toBeNull();
+    expect(removeBlockedReason(row('pending'), false, false, true)).toBeNull();
+    expect(removeBlockedReason(row('ready'), false, false, true)).toBeNull();
+    expect(removeBlockedReason(row('delivered'), false, false, true)).not.toBeNull();
     for (const status of ['pending', 'in_preparation', 'ready', 'cancelled']) {
+      expect(removeBlockedReason(row(status, false), false, false, true)).not.toBeNull();
+      // Con «Entregas automáticas» apagada, cualquier fila bloquea, también la de la barra.
+      expect(removeBlockedReason(row(status), false, false)).not.toBeNull();
       expect(removeBlockedReason(row(status, false), false, false)).not.toBeNull();
     }
   });
