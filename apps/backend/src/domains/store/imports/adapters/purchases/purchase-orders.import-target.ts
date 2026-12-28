@@ -37,6 +37,7 @@ import {
 import { documentTablePage } from '../../extract/document/document-check.types';
 import { printedAmount } from '../../extract/document/document-figures';
 import { labelKey, summaryKind } from '../../extract/document/document-labels';
+import { compareSupplierNit, differentNames, givesSupplierNit, joinSupplierNit, readSupplierNit, type SupplierNit } from '../../extract/document/document-totals';
 import { documentForms, documentKey, nameKey, sameDocument, type TypedDocument } from '../../match/import-existing.core';
 import {
   candidatesOf,
@@ -76,7 +77,7 @@ import { contextStoreId } from '../import-adapter.helpers';
  *   not found goes to a card: `supplier` (choose one, or create it with the
  *   suppliers target) and `purchase_lines` (load the order without those
  *   lines). Products are never created: an invoice has no sale price.
- * - Two pages with the same lines and total may be the original and its copy:
+ * - Two pages with the same lines may be the original and its copy:
  *   the `relation` card asks which one loads, and nothing does until then.
  * - Writes with `PurchaseOrdersService.create(dto, { tx })` (C1, D18): always
  *   `draft`, without down payment or payment plan. It moves no stock and
@@ -232,7 +233,8 @@ export const PURCHASE_ORDER_IMPORT_FIELDS: readonly FieldSpec[] = [
     label: 'IVA (%)',
     type: 'percent',
     required: false,
-    synonyms: ['iva', '% iva', 'iva %', 'tarifa iva', 'porcentaje iva', 'impuesto', 'tax', 'tax rate'],
+    // The title says which tax it is ({@link taxNamed}): «INC» never travels as VAT.
+    synonyms: ['iva', '% iva', 'iva %', 'tarifa iva', 'porcentaje iva', 'impuesto', 'tax', 'tax rate', 'inc', '% inc', 'inc %', 'tarifa inc', 'impoconsumo', '% impoconsumo', 'impoconsumo %', 'tarifa impoconsumo'],
     examples: ['19'],
   },
   {
@@ -320,7 +322,10 @@ interface HeaderValue {
   assigned: boolean;
 }
 
-export type PurchaseHeader = Partial<Record<PurchaseHeaderKey, HeaderValue>>;
+export type PurchaseHeader = Partial<Record<PurchaseHeaderKey, HeaderValue>> & {
+  /** Every NIT it prints and whose each one is, as the check of the total reads them. */
+  seller?: SupplierNit;
+};
 
 const headerKey = (value: string): string =>
   (nameKey(value.replace(/\./g, '')) ?? '')
@@ -379,6 +384,8 @@ export function readPurchaseHeader(stored: unknown): PurchaseHeader {
         : text(assigned.value);
     if (field && value) header[field] = { value, assigned: true };
   }
+  const seller = readSupplierNit(stored);
+  if (seller.own || seller.others.length > 0) header.seller = seller;
   return header;
 }
 
@@ -403,12 +410,13 @@ const sameNit = (a: string, b: string): boolean => sameDocument(nitOf(a), nitOf(
 
 /** `next` is another page of the invoice of `first`, not another invoice. */
 function samePurchase(first: PurchaseHeader, next: PurchaseHeader): boolean {
-  const nit = compared(first.nit, next.nit, sameNit);
+  const numbered = !!first.invoice_number && !!next.invoice_number;
+  const same_number = numbered && invoiceKey(first.invoice_number!.value) === invoiceKey(next.invoice_number!.value);
+  const nit = first.seller && next.seller ? compareSupplierNit(first.seller, next.seller, same_number) : null;
   // Two suppliers may use the same number: another NIT is always another invoice.
   if (nit === 'other') return false;
-  if (first.invoice_number && next.invoice_number) {
-    if (invoiceKey(first.invoice_number.value) !== invoiceKey(next.invoice_number.value)) return false;
-    return nit === 'same' || compared(first.supplier, next.supplier, (a, b) => !differentNames(a, b)) !== 'other';
+  if (numbered) {
+    return same_number && (nit === 'same' || compared(first.supplier, next.supplier, (a, b) => !differentNames(a, b)) !== 'other');
   }
   if (nit === 'same') return true;
   const name = compared(first.supplier, next.supplier, (a, b) => nameKey(a) === nameKey(b));
@@ -423,10 +431,13 @@ function repeatedPurchase(a: PurchaseHeader, b: PurchaseHeader): boolean {
 /** What the person wrote wins; the total is the one of the last page, the rest of the first. */
 function mergeHeaders(headers: readonly PurchaseHeader[]): PurchaseHeader {
   const out: PurchaseHeader = {};
-  for (const header of headers) {
+  for (const { seller, ...header } of headers) {
+    // The first page may have given the NIT of the buyer.
+    const corrects = !!out.seller && !!seller && givesSupplierNit(out.seller, seller);
+    if (seller) out.seller = out.seller ? joinSupplierNit(out.seller, seller) : seller;
     for (const [key, value] of Object.entries(header) as [PurchaseHeaderKey, HeaderValue][]) {
       const known = out[key];
-      if (!known || (value.assigned && !known.assigned) || (key === 'total' && value.assigned === known.assigned)) {
+      if (!known || (key === 'nit' && corrects && !known.assigned) || (value.assigned && !known.assigned) || (key === 'total' && value.assigned === known.assigned)) {
         out[key] = value;
       }
     }
@@ -503,7 +514,7 @@ export interface PurchaseLine {
   issues: ImportRowIssue[];
 }
 
-/** Two readings of the discount of a line; the line itself is `as_read`, still in doubt. */
+/** Two readings of the discount of a line; the line itself takes nothing off and says its doubt. */
 interface DiscountDoubt {
   /** `cost`: there is a unit cost and the line total ignores the discount; `amount`: there is only the line total. */
   of: 'cost' | 'amount';
@@ -760,18 +771,24 @@ export function readPurchaseLine(data: Record<string, unknown> | null | undefine
     amount: isMoney(amount) ? amount : null,
     issues,
   };
-  if (unclear) return { ...line, doubt: { of: 'cost', as_read: line, other: withoutDiscount(line) } };
+  const unsureOf = (what: string, off: number): ImportRowIssue =>
+    issue(
+      'amount',
+      'discount_unsure',
+      `No se sabe si ${what} ya trae el descuento de ${money(off)}, y el total de la factura no lo confirma: se carga sin restarlo. Revísalo`,
+      'warning',
+    );
+  if (unclear) {
+    // Taking it off would load less than what the line says: only the total of the invoice can tell to.
+    const plain = withoutDiscount(line);
+    const own = plain.issues.filter((i) => i.code !== 'discount_in_cost' && !DISCOUNT_READING_CODES.includes(i.code));
+    return { ...plain, issues: [...own, unsureOf('el costo', discount)], doubt: { of: 'cost', as_read: line, other: plain } };
+  }
   if (!pending || hasError(issues)) return line;
   const inCost = issue('amount', 'discount_in_cost', 'El costo sale del total de la línea, que ya trae el descuento: no se resta otra vez', 'warning');
-  const unsure = issue(
-    'amount',
-    'discount_unsure',
-    `No se sabe si el total de la línea ya trae el descuento de ${money(pending.discount)}, y el total de la factura no lo confirma: se carga sin restarlo. Revísalo`,
-    'warning',
-  );
   return {
     ...line,
-    issues: [...issues, unsure],
+    issues: [...issues, unsureOf('el total de la línea', pending.discount)],
     doubt: { of: 'amount', as_read: { ...line, issues: [...issues, inCost] }, other: { ...line, ...pending } },
   };
 }
@@ -1039,6 +1056,8 @@ interface TotalScope {
   pages: readonly (number | null)[];
   /** The `document_total` card is open for all those pages: it asks, and holds the load. */
   held: boolean;
+  /** «1 y 2»: pages with the same lines that the person said are not copies. */
+  alike: string | null;
 }
 
 /**
@@ -1048,7 +1067,7 @@ interface TotalScope {
  * (`held`); it is never guessed here. That check compares all the lines too,
  * so it says nothing of the ones the order leaves out: that is said here.
  */
-function totalNotice({ lines, totals, loaded, left_out, printed, figures, pages, held }: TotalScope): ImportRowIssue | null {
+function totalNotice({ lines, totals, loaded, left_out, printed, figures, pages, held, alike }: TotalScope): ImportRowIssue | null {
   const margin = marginOf(lines);
   const ownTax = totals.total - lines.reduce((sum, l) => sum + lineNet(l), 0);
   const charges = ownCharges(lines, figures);
@@ -1110,8 +1129,9 @@ function totalNotice({ lines, totals, loaded, left_out, printed, figures, pages,
   else if (lines.every((l) => l.tax_rate === null)) hints.push('Puede faltar el IVA: la factura no lo trae en cada línea');
   if (pages.length > 1) {
     const copies = new Set(told).size < told.length || (times > 1 && Math.abs(totals.total - times * printed) <= margin);
-    if (copies) hints.push('Si son el original y su copia, deja por fuera las páginas repetidas');
-    hints.push('Si el archivo trae varias facturas, súbelas en archivos separados');
+    if (alike) hints.push(`Las páginas ${alike} traen las mismas líneas: si una es copia de la otra, déjala por fuera`);
+    else if (copies) hints.push('Si son el original y su copia, deja por fuera las páginas repetidas');
+    else hints.push('Si el archivo trae varias facturas, súbelas en archivos separados');
   }
   return notice('document_total_mismatch', hints);
 }
@@ -1161,10 +1181,11 @@ function isTaxBox(table: PurchaseTable, rows: readonly ImportStagingRow[]): bool
 }
 
 /**
- * Pages of one invoice that bring the same lines and do not print another
- * total. `asked`: the ones a card already asked about. They stay together while
- * they are there, whatever the person corrects in one of them: else fixing a
- * SKU would bring the copy back into the order.
+ * Pages of one invoice that bring the same lines, whatever total each prints:
+ * the one of a copy may be misread, even as the sum of both. `asked`: the ones
+ * a card already asked about. They stay together while they are there, whatever
+ * the person corrects in one of them: else fixing a SKU would bring the copy
+ * back into the order.
  */
 function repeatedPages(
   tables: readonly PurchaseTable[],
@@ -1177,20 +1198,14 @@ function repeatedPages(
     const figure = (value: unknown): string => String(number(value) === 'invalid' ? text(value) : number(value));
     return [code ? invoiceKey(code) : (nameKey(text(data.name)) ?? ''), figure(data.quantity), figure(data.unit_cost ?? data.amount)].join('|');
   };
-  const groups: { signature: string; total: number | null; tables: PurchaseTable[] }[] = [];
+  const groups: { signature: string; tables: PurchaseTable[] }[] = [];
   for (const table of tables) {
     const own = rows.get(table.id) ?? [];
     if (own.length === 0 || pageOf(table) === null) continue;
     const signature = own.map(said).sort().join('\n');
-    const printed = table.header.total ? number(table.header.total.value) : null;
-    const total = typeof printed === 'number' ? printed : null;
-    const same = groups.find(
-      (g) => g.signature === signature && (g.total === null || total === null || g.total === total) && !g.tables.some((t) => pageOf(t) === pageOf(table)),
-    );
-    if (same) {
-      same.tables.push(table);
-      same.total ??= total;
-    } else groups.push({ signature, total, tables: [table] });
+    const same = groups.find((g) => g.signature === signature && !g.tables.some((t) => pageOf(t) === pageOf(table)));
+    if (same) same.tables.push(table);
+    else groups.push({ signature, tables: [table] });
   }
   let out = groups.filter((g) => g.tables.length > 1).map((g) => new Set(g.tables));
   for (const ids of asked) {
@@ -1298,13 +1313,6 @@ const LINES_INVALID = issue(
   'document_lines_invalid',
   'Otra línea de la factura tiene errores; corrígela o exclúyela para cargar la orden',
 );
-
-/** Two names with no word in common: the invoice's code may be another product's. */
-function differentNames(a: string, b: string): boolean {
-  const words = (value: string): string[] => (nameKey(value) ?? '').split(/[^a-z0-9ñ]+/).filter((w) => w.length > 2);
-  const [left, right] = [words(a), new Set(words(b))];
-  return left.length > 0 && right.size > 0 && !left.some((word) => right.has(word));
-}
 
 // ─── Adapter ────────────────────────────────────────────────────────────────
 
@@ -1490,7 +1498,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       out.cards.set(tableId, [...(out.cards.get(tableId) ?? []), card]);
     };
     const documentIssues: ImportRowIssue[] = [];
-    const { aside, tables: asideTables, unanswered } = this.pagesAside(document, ask);
+    const { aside, tables: asideTables, unanswered, alike } = this.pagesAside(document, ask);
     for (const [id, why] of aside) {
       out.left_out.add(id);
       out.issues.set(id, [why]);
@@ -1545,6 +1553,11 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       }
     }
     const kept = rows.map((row, index) => ({ row, line: lines[index], product: products[index] })).filter(({ row }) => !out.left_out.has(row.id));
+    if (kept.length === 0) {
+      for (const { id } of rows) {
+        out.issues.set(id, [issue('sku', 'line_left_out', 'Ninguna línea de la factura está en tu catálogo: no se crea la orden. Crea los productos o corrige su SKU para cargarla', 'warning')]);
+      }
+    }
 
     // Header.
     const value = (key: PurchaseHeaderKey, field: string): string | null => {
@@ -1642,10 +1655,9 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         }),
         // The original and its copy may be short of the same: two equal cards, each of its own lines.
         held: pages.every((page) => page.held?.lines === settled.length && page.held.total === pages[0].held?.total),
+        alike,
       });
       if (notice) notices.push(notice);
-      const alike = totals.matches ? this.samePagesApart(document, asideTables) : null;
-      if (alike) notices.push(alike);
       // «Total 11.900» of a line with 19 %, and nothing else printed.
       const unsure = kept.some(({ row, line }) => (line.tax_rate ?? 0) > 0 && number(row.data.unit_cost) === null && !NET_TITLE.test(labelKey(tables.get(row.table_id)?.titles?.get('amount') ?? '')));
       const tax = totals.total - settled.reduce((sum, l) => sum + lineNet(l), 0);
@@ -1737,13 +1749,13 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
   /**
    * Rows of the pages that are not lines to add: the box of taxes, and the
    * copy of a page when the person says which one stays. Without an answer the
-   * whole invoice waits. Read whole also when loading: a line left out must
+   * whole invoice waits (`misread`: and their totals are not the same). Read whole also when loading: a line left out must
    * not make two pages look the same, and a copy is still a copy.
    */
   private pagesAside(
     document: PurchaseDocument,
     ask: (tableId: string, card: ImportTargetCard) => void,
-  ): { aside: Map<number, ImportRowIssue>; tables: Map<string, PurchaseAside>; unanswered: ImportRowIssue | null } {
+  ): { aside: Map<number, ImportRowIssue>; tables: Map<string, PurchaseAside>; unanswered: ImportRowIssue | null; alike: string | null; misread: boolean } {
     const aside = new Map<number, ImportRowIssue>();
     const asideTables = new Map<string, PurchaseAside>();
     const byTable = new Map<string, ImportStagingRow[]>();
@@ -1760,6 +1772,8 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       }
     }
     let unanswered: ImportRowIssue | null = null;
+    let alike: string | null = null;
+    let misread = false;
     /** Page left out → the one that stays. */
     const copies = new Map<number, { of: number; why: ImportRowIssue }>();
     for (const pages of repeatedPages(document.tables.filter((t) => !taxes.includes(t)), byTable, document.asked_pages)) {
@@ -1769,9 +1783,12 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
         ...pages.map((t, i) => ({ value: `${PURCHASE_KEEP_PAGE}${t.id}`, label: `Cargar solo la página ${numbers[i]}` })),
         { value: PURCHASE_KEEP_ALL_PAGES, label: 'No son copias: cargar todas' },
       ];
+      const totals = pages.map((t) => (t.header.total ? number(t.header.total.value) : null)).filter((total) => typeof total === 'number');
+      const differ = new Set(totals).size > 1;
       ask(pages[0].id, {
         kind: 'relation',
-        impact: 'low',
+        // Asked instead of the difference of the total, it holds the load as that card does.
+        impact: differ ? 'high' : 'low',
         message: `Las páginas ${named} se leyeron con las mismas líneas: ¿son el original y su copia?`,
         options,
         details: { pages: numbers },
@@ -1785,7 +1802,10 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
           leave(page.id, 'copy', why);
           copies.set(pageOf(page) as number, { of: pageOf(stays) as number, why });
         }
-      } else if (answer !== PURCHASE_KEEP_ALL_PAGES) {
+      } else if (answer === PURCHASE_KEEP_ALL_PAGES) {
+        alike ??= named;
+      } else {
+        misread ||= differ;
         unanswered ??= issue(undefined, 'pages_repeated', `Las páginas ${named} se leyeron con las mismas líneas: elige cuál se carga, para no comprar dos veces lo mismo`);
       }
     }
@@ -1804,22 +1824,7 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       if (!copy || linePages.some((l) => l.page === owner && !l.copy)) continue;
       if (page === owner || boxes.some((b) => b.owner === copy.of && b.page !== b.owner)) leave(id, 'copy', copy.why);
     }
-    return { aside, tables: asideTables, unanswered };
-  }
-
-  /** Pages with the same lines that print different totals: they are added up, and somebody has to know. */
-  private samePagesApart(document: PurchaseDocument, asideTables: ReadonlyMap<string, PurchaseAside>): ImportRowIssue | null {
-    const byTable = new Map<string, ImportStagingRow[]>();
-    for (const row of document.rows) byTable.set(row.table_id, [...(byTable.get(row.table_id) ?? []), row]);
-    const tables = document.tables.filter((t) => !asideTables.has(t.id));
-    const asked = new Set(repeatedPages(tables, byTable, document.asked_pages).flat());
-    // Without their totals, the ones a card did not ask about.
-    const bare = tables.filter((t) => !asked.has(t)).map((t) => ({ ...t, header: {} }));
-    const [pages] = repeatedPages(bare, byTable, []);
-    if (!pages) return null;
-    const numbers = pages.map((t) => pageOf(t) as number);
-    const named = `${numbers.slice(0, -1).join(', ')} y ${numbers[numbers.length - 1]}`;
-    return issue(undefined, 'pages_alike', `Las páginas ${named} traen las mismas líneas con otro total y se suman todas: si alguna es copia, déjala por fuera`, 'warning');
+    return { aside, tables: asideTables, unanswered, alike, misread };
   }
 
   /** SKU or barcode as `check-lines`; else the one active product with that exact name. */
@@ -2054,8 +2059,11 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
     for (const own of await this.allDocuments(db, tenant, scope.run_id)) {
       // A box or a copy always goes with other pages.
       if (own.tables.length < 2 || (scope.source_id !== undefined && own.source_id !== scope.source_id)) continue;
-      const { tables } = this.pagesAside(await this.readDocument(db, { ...own, twins: [] }, tenant), () => undefined);
-      tables.forEach((as, id) => out.set(id, as));
+      const { tables, misread } = this.pagesAside(await this.readDocument(db, { ...own, twins: [] }, tenant), () => undefined);
+      // Original and copy with different totals: the card that asks which one
+      // stays holds the load, and what the total is compared with depends on it.
+      if (misread) for (const { id } of own.tables) out.set(id, 'copy');
+      else tables.forEach((as, id) => out.set(id, as));
     }
     return out;
   }
@@ -2233,7 +2241,11 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       },
       select: { entity_id: true },
     });
-    if (written) return written.entity_id === null ? {} : { entity_id: written.entity_id };
+    if (written) {
+      if (written.entity_id === null) return {};
+      const own = document.rows.filter((row) => row.table_id === tableId);
+      return { entity_id: written.entity_id, left_out: await this.notInOrder(tx, tenant, written.entity_id, own) };
+    }
     if (document.rows.some((row) => row.status === 'error')) {
       return fail('document_lines_invalid', 'La factura tiene líneas con errores; corrígelas o exclúyelas en Revisar');
     }
@@ -2262,6 +2274,34 @@ export class PurchaseOrdersImportTarget implements ImportTargetHandler {
       left_out: assessment.left_out,
       ...(created.tax_warning ? { notices: [issue('tax_rate', 'tax_warning', created.tax_warning, 'warning')] } : {}),
     };
+  }
+
+  /**
+   * Rows without their line in an order that was already written: a product
+   * deleted since then takes its line with it. What cannot be told is not there.
+   */
+  private async notInOrder(tx: Db, tenant: Tenant, orderId: number, rows: readonly ImportStagingRow[]): Promise<Set<number>> {
+    const [lines, items] = [
+      rows.map((row) => readPurchaseLine(row.data)),
+      await tx.purchase_order_items.findMany({
+        where: { purchase_order_id: orderId, purchase_orders: { organization_id: tenant.organization_id, location: { store_id: tenant.store_id } } },
+        select: { product_id: true, product_variant_id: true, quantity_ordered: true, products: { select: { sku: true, name: true } }, product_variants: { select: { sku: true } } },
+      }),
+    ];
+    const products = await this.matchProducts(tx, tenant, lines);
+    const out = new Set<number>();
+    rows.forEach(({ id }, index) => {
+      const [{ sku, name, quantity }, { product_id, product_variant_id }] = [lines[index], products[index]];
+      const has = items.some((item) => {
+        if (item.quantity_ordered !== quantity) return false;
+        if (product_id !== undefined) return item.product_id === product_id && (item.product_variant_id ?? null) === (product_variant_id ?? null);
+        // Archived since then: the order still has it.
+        const code = item.product_variant_id === null ? item.products.sku : item.product_variants?.sku;
+        return sku ? nameKey(sku) === nameKey(code) : !!name && nameKey(name) === nameKey(item.products.name);
+      });
+      if (!has) out.add(id);
+    });
+    return out;
   }
 
   /** The writer under its own savepoint: a refusal leaves the page usable. */

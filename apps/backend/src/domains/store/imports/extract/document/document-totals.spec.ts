@@ -43,7 +43,7 @@ describe('groupDocuments · NIT del proveedor (u5-46)', () => {
 
   it('lo que la persona escribió en la primera página no choca con lo mal leído de las demás', () => {
     const corrected = { detected: read([['NIT', '900123450']]), assigned: { nit: { value: A } } };
-    expect(groups(corrected, [['NIT', '900123450']], [['NIT', B]])).toEqual([[1, 2, 3]]);
+    expect(groups(corrected, [['NIT', '900123450']], [['NIT', B]])).toEqual([[1, 2], [3]]);
     expect(groups([['NIT', B]], corrected)).toEqual([[1], [2]]);
   });
 
@@ -85,5 +85,121 @@ describe('el control de una sola factura no cambia con el NIT en sus páginas (u
     expect(JSON.parse(before)[2]).toHaveLength(1);
     expect(result([A, null, null, null], total)).toBe(before);
     expect(result([A, withDv(A), A, null], total)).toBe(before);
+  });
+});
+
+describe('groupDocuments · el NIT escrito y el del comprador (u5-50)', () => {
+  it('escribir o confirmar el NIT de la primera página no junta a dos proveedores', () => {
+    const pages = (first: unknown) => [first, [['NIT', A]], [['NIT', B]], []] as const;
+    for (const value of [A, withDv(A), '900555444']) {
+      expect(groups(...pages({ detected: read([['NIT', A]]), assigned: { nit: { value } } }))).toEqual([[1, 2], [3, 4]]);
+    }
+    // Las que no imprimen NIT siguen con la suya.
+    const written = { detected: [], assigned: { nit: { value: A } } };
+    expect(groups(written, [], [['NIT', B]], [])).toEqual([[1, 2], [3, 4]]);
+  });
+
+  const FE: Pairs = [['Factura No.', 'FE-1']];
+  it('el mismo número y el NIT que otra página rotula como del comprador es la misma factura', () => {
+    expect(groups([...FE, ['NIT', A], ['NIT cliente', B]], [...FE, ['NIT', B]])).toEqual([[1, 2]]);
+    expect(groups([...FE, ['NIT', B]], [...FE, ['NIT', A], ['NIT del adquiriente', B]])).toEqual([[1, 2]]);
+    expect(groups([...FE, ['NIT', A], ['NIT/CC cliente', B]], [...FE], [...FE, ['NIT', B]])).toEqual([[1, 2, 3]]);
+    // Quien emite la factura electrónica por el proveedor, solo si la página lo dice.
+    expect(groups([...FE, ['NIT', A], ['NIT proveedor tecnológico', B]], [...FE, ['NIT', B]])).toEqual([[1, 2]]);
+    // La primera imprime los dos y la otra repite uno.
+    expect(groups([...FE, ['NIT', A], ['NIT', B]], [...FE, ['NIT', B]])).toEqual([[1, 2]]);
+  });
+
+  it('dos proveedores con el mismo número siguen siendo dos; ante la duda, también', () => {
+    const C = '830111222';
+    expect(groups([...FE, ['NIT', A]], [...FE, ['NIT', B]])).toEqual([[1], [2]]);
+    expect(groups([...FE, ['NIT', A], ['NIT cliente', B]], [...FE, ['NIT proveedor', B]])).toEqual([[1], [2]]);
+    expect(groups([...FE, ['NIT', A], ['NIT cliente', B]], [...FE, ['NIT', B], ['NIT cliente', C]])).toEqual([[1], [2]]);
+    expect(groups([...FE, ['Proveedor', 'Textiles Norte'], ['NIT', A], ['NIT cliente', B]], [...FE, ['Proveedor', 'Ferretería Sur'], ['NIT', B]])).toEqual([[1], [2]]);
+    expect(groups([...FE, ['NIT', A], ['NIT', C]], [...FE, ['NIT', C], ['NIT', B]])).toEqual([[1], [2]]);
+    // Sin el mismo número, el rótulo no alcanza.
+    expect(groups([['NIT', A], ['NIT cliente', B]], [['NIT', B]])).toEqual([[1], [2]]);
+  });
+});
+
+/**
+ * u5-50 · Como dueño que sube una factura con descuento e IVA por línea, quiero
+ * que solo se dé por bueno el total que corresponde a sus líneas.
+ */
+describe('una sola base para las líneas y su IVA (u5-50)', () => {
+  type Line = Record<string, string>;
+  const check = (pairs: Pairs, lines: Line[], titles = Object.keys(lines[0])) => {
+    const table: DocumentCheckTable = {
+      id: 't1',
+      page: 1,
+      included: true,
+      photo: false,
+      header: read(pairs),
+      columns: titles.map((header, i) => ({ ref: String(i), header, field: null })),
+      rows: lines.map((line, i) => {
+        const values = Object.fromEntries(titles.map((title, k) => [String(k), line[title] ?? '']));
+        return { id: `r${i}`, row_number: i + 1, page: 1, values, read: values, excluded: false, edited: new Set<string>(), uncertain: [], unrecovered: [] };
+      }),
+    };
+    return validateDocumentExtraction([table]).totals.map((t) => t.total);
+  };
+  const balanced = (pairs: Pairs, lines: Line[]) => check(pairs, lines).map((t) => t.balanced);
+  const line = (extra: Line = {}): Line => ({ Producto: 'Arroz', Cantidad: '10', 'Valor unitario': '1.000', 'Descuento %': '10', 'IVA %': '19', ...extra });
+
+  it.each<[string, Pairs, Line, boolean]>([
+    ['el correcto', [['Total', '10.710']], line(), true],
+    ['las líneas sin descuento con el IVA de después', [['Total', '11.710']], line(), false],
+    ['lo mismo, con ese IVA impreso', [['IVA', '1.710'], ['Total', '11.710']], line(), false],
+    ['el correcto, con el IVA impreso', [['IVA', '1.710'], ['Total', '10.710']], line(), true],
+    ['el correcto, con todo impreso', [['Subtotal', '10.000'], ['Descuento', '1.000'], ['IVA', '1.710'], ['Total', '10.710']], line(), true],
+    ['la línea ya traía el descuento', [['Total', '10.710']], line({ 'Valor total': '9.000' }), true],
+    ['la línea ya lo traía, con el IVA impreso', [['IVA', '1.710'], ['Total', '10.710']], line({ 'Valor total': '9.000' }), true],
+    ['el IVA de antes del descuento', [['Total', '10.900']], line(), true],
+    ['el descuento es solo informativo', [['Total', '11.900']], line(), true],
+  ])('descuento e IVA por línea, %s', (_label, pairs, one, right) => {
+    expect(balanced(pairs, [one])).toEqual([right]);
+  });
+
+  const taxed: Line = { Producto: 'Arroz', Cantidad: '1', 'Valor unitario': '150.000', 'IVA %': '19', 'Valor total': '150.000' };
+  const less: [string, string] = ['Descuento', '15.000'];
+  it('un descuento general antes del IVA que la factura no imprime: 135.000 + 25.650', () => {
+    const [total] = check([less, ['Total', '160.650']], [taxed]);
+    expect(total).toMatchObject({ balanced: true, lines: 150000, expected: 160650, difference: 0 });
+    expect(total.adjustments).toEqual([{ kind: 'discount', amount: -15000 }, { kind: 'tax', amount: 25650 }]);
+    // Con dos tarifas baja igual cada una; un flete aparte se suma después.
+    const exempt: Line = { ...taxed, Producto: 'Sal', 'Valor unitario': '50.000', 'Valor total': '50.000', 'IVA %': '0' };
+    expect(balanced([['Descuento', '20.000'], ['Total', '205.650']], [taxed, exempt])).toEqual([true]);
+    expect(balanced([less, ['Flete', '5.000'], ['Total', '165.650']], [taxed])).toEqual([true]);
+    // Con el descuento de cada línea, el general se quita de lo que queda: (10.000 − 1.000 − 500) × 1,19.
+    expect(balanced([['Descuento general', '500'], ['Total', '10.115']], [line()])).toEqual([true]);
+  });
+
+  it.each<[string, Pairs]>([
+    ['otro total', [less, ['Total', '161.650']]],
+    ['el total sin ningún descuento impreso', [['Total', '160.650']]],
+    ['un anticipo no baja el IVA', [['Anticipo', '15.000'], ['Total', '160.650']]],
+    ['el descuento sin bajar las líneas', [less, ['Total', '175.650']]],
+    ['el IVA impreso dice otra cosa', [less, ['IVA', '28.500'], ['Total', '160.650']]],
+  ])('sigue sin cuadrar: %s', (_label, pairs) => {
+    expect(balanced(pairs, [taxed])).toEqual([false]);
+  });
+
+  const plain: Line = { Producto: 'Arroz', Cantidad: '1', 'Valor unitario': '100.000', 'Valor total': '100.000' };
+  it('«Descuento: 10 %» es el 10 % de las líneas, no 10 pesos', () => {
+    expect(balanced([['Descuento', '10 %'], ['Total', '90.000']], [plain])).toEqual([true]);
+    expect(balanced([['Descuento', '10 %'], ['Total', '99.990']], [plain])).toEqual([false]);
+    expect(balanced([['Descuento', '10 %'], ['Descuento', '10.000'], ['Total', '80.000']], [plain])).toEqual([false]);
+    expect(balanced([['IVA', '19 %'], ['Total', '100.019']], [plain])).toEqual([false]);
+    // Antes del IVA de cada línea, y el mismo que ya trae cada una.
+    expect(balanced([['Descuento', '10 %'], ['Total', '160.650']], [taxed])).toEqual([true]);
+    expect(balanced([['Descuento', '10 %'], ['Total', '10.710']], [line()])).toEqual([true]);
+    // Sin un total no hay nada que cotejar.
+    expect(check([['Descuento', '10 %']], [plain])).toEqual([]);
+  });
+
+  it('la fila «Descuento | 10 %» del cuadro se lee igual', () => {
+    const box = (total: string) => [plain, { Producto: 'Descuento', 'Valor total': '10 %' }, { Producto: 'Total', 'Valor total': total }];
+    expect(balanced([], box('90.000'))).toEqual([true]);
+    expect(balanced([], box('99.990'))).toEqual([false]);
   });
 });
