@@ -383,6 +383,8 @@ class WorkerMedido {
         lecturas: eventos.filter((x) => x.t === 'hilo' || x.t === 'lectura').map(({ en: _en, ...x }) => x),
         ...this.limites(),
         avisos: this.registro.slice(r).slice(0, 8),
+        // Si un producto queda sin inventario por algo distinto del tiempo, aquí queda el error.
+        avisos_inventario: this.registro.slice(r).filter((x) => /stock/i.test(x) && !x.includes('no time left')).slice(0, 8),
       };
     };
   }
