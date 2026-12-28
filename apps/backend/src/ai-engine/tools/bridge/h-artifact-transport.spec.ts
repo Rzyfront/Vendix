@@ -124,9 +124,11 @@ describe('u5-42: el puente no sale de la ruta que coincide', () => {
 
   const WRONG = [
     '..', '.', '%2e%2e', '%2E%2e', '%2E%2E', '.%2e', '%2e', '%252e%252e', '%25252E.', '../', '..?a=1', '..#x', '.\t.', ' .. ',
+    // `new URL()` drops tabs and line breaks before reading the `%xx`.
+    '%\t2e%\t2e', '%2\ne%2\ne', '.%\t2e', '%\r2E.', '%\t252e%252\ne', 'mana\tgement', '\u0000..', 'x\u007f',
     '%2e%2e%2ftables', 'x%2f..', '..\\tables', 'x\\y', '%5c..', '?a=1', '#x', ' ', '%20',
   ];
-  it.each(WRONG)('lectura y escritura con «%s»: rechazadas sin ninguna petición', async (last) => {
+  it.each(WRONG)('lectura y escritura con %j: rechazadas sin ninguna petición', async (last) => {
     const path = `store/things/run-1/reverts/${last}`;
     expect(await read(path)).toMatchObject({ error_code: 'API_BRIDGE_PATH_INVALID' });
     for (const method of ['PATCH', 'DELETE']) {
@@ -141,8 +143,8 @@ describe('u5-42: el puente no sale de la ruta que coincide', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it.each(['store/things/../things/reverts/x', 'store/things/run-1?/reverts/latest', 'store/things/run-1#/reverts/latest', '../things/run-1/reverts/x'])(
-    'tampoco en medio de la ruta: %s',
+  it.each(['store/things/%\t2e%\t2e/reverts/x', 'sto\nre/things/run-1/reverts/x', 'store/things/../things/reverts/x', 'store/things/run-1?/reverts/latest', 'store/things/run-1#/reverts/latest', '../things/run-1/reverts/x'])(
+    'tampoco en medio de la ruta: %j',
     async (path) => {
       expect(await read(path)).toMatchObject({ error_code: 'API_BRIDGE_PATH_INVALID' });
       expect(fetch).not.toHaveBeenCalled();

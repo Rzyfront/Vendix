@@ -447,7 +447,7 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
       expect(await read('store/imports/history')).not.toHaveProperty('error');
       // u5-42: `reverts/..` matched the counts of an undo and asked for the whole import.
       const asked = jest.spyOn(global, 'fetch');
-      for (const last of ['..', '%2e%2e', '%2E%2E', '%252e%252e']) {
+      for (const last of ['..', '%2e%2e', '%2E%2E', '%252e%252e', '%\t2e%\t2e', '%2\ne%2\ne']) {
         expect(await read(`store/imports/run-1/reverts/${last}`)).toMatchObject({ error_code: 'API_BRIDGE_PATH_INVALID' });
       }
       expect(asked).not.toHaveBeenCalled();

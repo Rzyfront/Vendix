@@ -184,6 +184,9 @@ const MAX_ENCODED_LAYERS = 5;
  * whole import. An id that merely contains dots is fine.
  */
 export function leavesItsRoute(path: string): boolean {
+  // `new URL()` drops these BEFORE reading the `%xx`: `%<tab>2e` becomes a dot
+  // that decoding here would never see. No real path carries one.
+  if (Array.from(path).some((char) => char < ' ' || char === '\u007f')) return true;
   if (path.includes('\\')) return true;
   const cut = path.search(/[?#]/);
   // Cut before its last segment: it matched segments it does not request.
@@ -192,11 +195,19 @@ export function leavesItsRoute(path: string): boolean {
   if (cut >= 0 && clean.endsWith('/')) return true;
   for (let layer = 0; layer <= MAX_ENCODED_LAYERS; layer++) {
     const wrong = clean.split(/[\\/]/).some((segment) => {
-      const visible = Array.from(segment).filter((char) => char > ' ').join('');
-      return visible === '.' || visible === '..' || (visible === '' && segment !== '');
+      const visible = Array.from(segment)
+        .filter((char) => char > ' ')
+        .join('');
+      return (
+        visible === '.' ||
+        visible === '..' ||
+        (visible === '' && segment !== '')
+      );
     });
     if (wrong) return true;
-    const decoded = clean.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+    const decoded = clean.replace(/%([0-9a-f]{2})/gi, (_, hex: string) =>
+      String.fromCharCode(parseInt(hex, 16)),
+    );
     if (decoded === clean) return false;
     clean = decoded;
   }
