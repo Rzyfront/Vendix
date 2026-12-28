@@ -982,7 +982,10 @@ export function createApiBridgeTools({
           : undefined;
 
         for (const change of changes ?? []) {
-          change.from = await methodName(change.field, change.from);
+          change.from = (await methodName(
+            change.field,
+            change.from,
+          )) as typeof change.from;
           change.to = await methodName(change.field, change.to);
         }
 
