@@ -10406,7 +10406,6 @@ export class OrderFlowService {
         select: {
           cancelled_at: true,
           delivered_at: true,
-          inventory_committed: true,
           addons_consumed_at: true,
           ...PARTIAL_CANCEL_LINE_SELECT,
         },
