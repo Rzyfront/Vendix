@@ -764,8 +764,22 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
     return ready;
   }
 
+  /**
+   * What the load turned on of a dish is said from how it was when the page
+   * began: by the call of this row, a failed row of an earlier call may have
+   * shown it already, and the undo would leave it visible.
+   */
   protected override async save(chunk: readonly ReadyUnit[], ctx: ApplyCtx): Promise<WriterRowResult[]> {
     const results = await super.save(chunk, ctx);
+    const now = this.visibility.get(ctx)?.now ?? {};
+    const dishes = new Map(chunk.map((unit) => [unit.prepared.row_number, dishOf(unit)]));
+    for (const result of results) {
+      const product = dishes.get(result.row) ?? null;
+      if (result.status !== 'created' || product === null) continue;
+      const known = new Set((result.effects ?? []).map(effectKey));
+      const missing = shownFlags(product, now[product]).filter((effect) => !known.has(effectKey(effect)));
+      if (missing.length > 0) result.effects = [...(result.effects ?? []), ...missing];
+    }
     const left = results.flatMap((result) => (result.status === 'created' ? [] : (result.effects ?? [])));
     if (left.length > 0) this.orphans.set(ctx, [...(this.orphans.get(ctx) ?? []), ...left]);
     return results;
