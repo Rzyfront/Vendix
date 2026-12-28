@@ -143,8 +143,15 @@ class MemoryRevertStore extends ImportRevertStore {
     return new Map(this.tablesMap);
   }
 
-  async affectedStoreIds() {
-    return [];
+  /** Stores of the warehouses an organization run still has to undo in, by item. */
+  readonly places = new Map<number, number>();
+
+  async affectedStoreIds(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[] | null) {
+    return [...new Set([...this.places].filter(([id]) => !ids || ids.includes(id)).map(([, store]) => store))];
+  }
+
+  async storeNames(_db: ImportApplyDb, _run: ImportRevertRunRow, ids: readonly number[]) {
+    return new Map(ids.map((id) => [id, `Tienda ${id}`]));
   }
 
   async liveItems(
@@ -561,6 +568,8 @@ class Harness {
     { notify: this.notify } as unknown as NotificationDispatcher,
     this.interrupted,
     this.hooks as never,
+    undefined,
+    this.perms,
   );
   readonly runner = new ImportRevertRunner(
     this.engine,

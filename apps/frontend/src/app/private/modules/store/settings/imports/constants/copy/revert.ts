@@ -228,6 +228,7 @@ export const IMPORT_REVERT_REASONS: Readonly<Record<RevertBlockReason, string>> 
   window_expired: 'Pasaron los 7 días para deshacer',
   key_taken: 'Su código o documento ya lo tiene otro registro',
   tax_not_approved: 'Cambia su impuesto: lo deshace el dueño o el contador',
+  location_store_changed: 'Su bodega cambió de tienda mientras se deshacía; intenta de nuevo',
   not_found: 'Ya no existe',
   already_reverted: 'Ya se había deshecho',
 };

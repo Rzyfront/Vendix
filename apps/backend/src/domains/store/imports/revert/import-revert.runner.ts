@@ -98,6 +98,8 @@ interface RevertState {
   run: ImportRevertRunRow;
   revert: ImportRevertRow;
   keys: string[];
+  /** Stores those keys lock. */
+  stores: readonly number[];
   started: number;
   cadence: ImportProgressCadence;
   stage: StageProgress[];
@@ -158,6 +160,7 @@ export class ImportRevertRunner {
       run,
       revert,
       keys: this.keysOf(run, revert, stores),
+      stores: [run.store_id, ...stores],
       started: this.clock.now(),
       cadence: new ImportProgressCadence(() => this.clock.now()),
       stage: run.stage_progress.filter((s) => s.stage !== 'revert'),
@@ -338,7 +341,7 @@ export class ImportRevertRunner {
         if (free.length > 0) {
           const marks = await this.engine.revertUnit(
             { ...unit, items: free },
-            { run, revert, now: this.effectiveNow(state), owner_job_id: state.jobId, created_products },
+            { run, revert, now: this.effectiveNow(state), owner_job_id: state.jobId, created_products, store_ids: state.stores },
           );
           bump(state.counts, marks);
           const fresh = marks
