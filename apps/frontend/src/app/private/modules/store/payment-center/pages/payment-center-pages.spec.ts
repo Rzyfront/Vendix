@@ -246,6 +246,13 @@ describe('Pagos · bandeja con avisos «Sin leer / revisar» y original (E14, D1
     expect(link.show!(partial)).toBeTrue();
   });
 
+  it('a notice set aside until someone says its store does not claim to be counted already (QUI-1467)', () => {
+    const { page } = inbox(true);
+    const copy = { ...partial, status: 'discarded', trust: { reason: 'duplicate_source' }, duplicate_of_notice_id: null } as BankNotice;
+    expect(page.usageText(copy)).toContain('no se usa mientras no se diga de cuál es');
+    expect(page.usageText({ ...copy, duplicate_of_notice_id: 5 })).toContain('cuenta una sola vez');
+  });
+
   it('«Descargar original» shows only with permission to validate and while the original exists', () => {
     const { page } = inbox(true);
     const download = page.actions.find((a) => a.label === 'Descargar original')!;

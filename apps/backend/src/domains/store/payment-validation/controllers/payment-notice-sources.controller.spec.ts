@@ -8,6 +8,7 @@ describe('PaymentNoticeSourcesController (QUI-1467)', () => {
   it.each([
     ['list', 'store:payments:view'],
     ['held', 'store:payments:view'],
+    ['waiting', 'store:payments:view'],
     ['create', 'store:payments:validate'],
     ['update', 'store:payments:validate'],
     ['remove', 'store:payments:validate'],

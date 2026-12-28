@@ -40,6 +40,7 @@ import {
   NEEDS_REVIEW_LABEL,
   isNoticeLinkable,
   isSourceCopy,
+  WAITING_STORE_TEXT,
   noticeDisplayStatus,
   noticeNeedsReview,
   noticeReasonLabel,
@@ -311,6 +312,7 @@ export class PaymentNoticesPageComponent implements OnInit {
   usageText(n: BankNotice): string {
     if (n.used_by) return `Usado en el pago ${refLabel(n.used_by.payment_ref)} · ${this.date(n.used_by.used_at)}`;
     if (n.status === 'untrusted') return noticeReasonLabel(n.trust?.reason) || 'Sin firma del banco o remitente no autorizado';
+    if (isSourceCopy(n) && n.duplicate_of_notice_id === null) return WAITING_STORE_TEXT;
     if (n.status === 'discarded') return noticeReasonLabel(n.reason ?? n.trust?.reason) || 'Descartado';
     if (noticeNeedsReview(n)) return `${n.review?.reason || 'Formato no reconocido'}: revisa el aviso y enlázalo a mano`;
     return '';

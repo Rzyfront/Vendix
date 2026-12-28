@@ -423,6 +423,77 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
       expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
     });
 
+    it('una venta que ya tiene su aviso no atrae el siguiente del mismo valor: es de la otra tienda', async () => {
+      const { a, b, mail } = await sharedPair('6680');
+      const amount = nextAmount();
+      await pendingSale(a.storeId, a.accountId, amount);
+      await send(mail, amount, '6680');
+      const [first] = await usable(a.storeId, amount);
+      // Norte recibió otra transferencia igual y todavía no registra su venta.
+      await send(mail, amount, '6680');
+      await holds.retry();
+      expect(await both(a, b, amount)).toMatchObject([{ id: first.id }]);
+      const [held] = await asOwner(a.storeId, () => holds.list());
+      expect(held).toMatchObject({ reason: 'no_sale' });
+      expect(held.stores.map((store) => store.id).sort()).toEqual([a.storeId, b.storeId].sort());
+
+      await pendingSale(b.storeId, a.accountId, amount);
+      await holds.retry();
+      expect(await usable(a.storeId, amount)).toMatchObject([{ id: first.id }]);
+      expect(await usable(b.storeId, amount)).toHaveLength(1);
+
+      // Centro valida el suyo y registra otro pedido igual que nadie ha pagado.
+      const paid = await db.payments.findFirstOrThrow({ where: { orders: { store_id: a.storeId } } });
+      await db.bank_payment_notice_uses.create({
+        data: { store_id: a.storeId, notice_id: first.id, source_type: 'order_payment', source_id: paid.id, method: 'manual' },
+      });
+      await db.bank_payment_notices.update({ where: { id: first.id }, data: { status: 'assigned' } });
+      await db.payments.update({ where: { id: paid.id }, data: { state: 'succeeded' } });
+      const unpaid = await pendingSale(a.storeId, a.accountId, amount);
+      const payment = await db.payments.findFirstOrThrow({ where: { order_id: unpaid.id } });
+      const { candidates } = await asOwner(a.storeId, () => matching.candidatesForPayment(`order_payment:${payment.id}`));
+      expect(candidates).toHaveLength(0);
+    });
+
+    it('con dos ventas iguales en la misma tienda, cada aviso va a una y el tercero espera', async () => {
+      const { a, b, mail } = await sharedPair('6681');
+      const amount = nextAmount();
+      await pendingSale(a.storeId, a.accountId, amount);
+      await pendingSale(a.storeId, a.accountId, amount);
+      for (let i = 0; i < 3; i++) await send(mail, amount, '6681');
+      expect(await usable(a.storeId, amount)).toHaveLength(2);
+      expect(await usable(b.storeId, amount)).toHaveLength(0);
+      expect(await asOwner(a.storeId, () => holds.list())).toMatchObject([{ reason: 'no_sale', amount }]);
+    });
+
+    it('dos transferencias iguales a la vez y una sola venta: una va a la tienda y la otra espera', async () => {
+      const { a, b, mail } = await sharedPair('6682');
+      for (let round = 1; round <= 4; round++) {
+        const amount = nextAmount();
+        await pendingSale(a.storeId, a.accountId, amount);
+        await Promise.all([send(mail, amount, '6682'), send(mail, amount, '6682')]);
+        expect(await both(a, b, amount)).toMatchObject([{ store_id: a.storeId }]);
+        expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(round);
+      }
+    });
+
+    it('quien no maneja las dos tiendas sabe que un aviso espera al dueño, sin ver sus datos', async () => {
+      const { a, b, mail } = await sharedPair('6683');
+      await send(mail, nextAmount(), '6683');
+      const asManager = <T>(storeId: number, fn: () => Promise<T>): Promise<T> =>
+        RequestContextService.runIsolated(
+          { store_id: storeId, organization_id: organizationId, user_id: userId, is_super_admin: false, is_owner: false, roles: ['manager'], permissions: [] } as never,
+          fn,
+        );
+      for (const { storeId } of [a, b]) {
+        expect(await asManager(storeId, () => holds.list())).toEqual([]);
+        expect(await asManager(storeId, () => holds.waitingForOwner())).toEqual({ count: 1 });
+        expect(await asOwner(storeId, () => holds.waitingForOwner())).toEqual({ count: 0 });
+      }
+      const other = await seedStore('6684');
+      expect(await asManager(other.storeId, () => holds.waitingForOwner())).toEqual({ count: 0 });
+    });
+
     const both = async (a: { storeId: number }, b: { storeId: number }, amount: number) =>
       [...(await usable(a.storeId, amount)), ...(await usable(b.storeId, amount))];
 
@@ -625,6 +696,24 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
         expect(await both(a, b, amount)).toMatchObject([{ store_id: b.storeId }]);
       });
 
+      it('una venta que ya tiene su aviso no atrae el siguiente, llegue primero por uno u otro correo', async () => {
+        const { a, b, mailA, mailB } = await ownMails('9110');
+        for (const [first, second] of [[mailA, mailB], [mailB, mailA]]) {
+          const amount = nextAmount();
+          await pendingSale(a.storeId, a.accountId, amount);
+          await send(mailA, amount, '9110');
+          await send(mailB, amount, '9110');
+          const [kept] = await usable(a.storeId, amount);
+          await send(first, amount, '9110');
+          await send(second, amount, '9110');
+          expect(await both(a, b, amount)).toMatchObject([{ id: kept.id }]);
+          await pendingSale(b.storeId, a.accountId, amount);
+          await holds.retry();
+          expect(await usable(a.storeId, amount)).toMatchObject([{ id: kept.id }]);
+          expect(await usable(b.storeId, amount)).toHaveLength(1);
+        }
+      });
+
       it('una tienda desactivada no se queda con el aviso de la otra, llegue antes o después', async () => {
         const { a, b, mailA, mailB } = await ownMails('9106');
         await db.stores.update({ where: { id: a.storeId }, data: { is_active: false } });
@@ -734,6 +823,21 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
             (await new PaymentMatchingService(storeScopedTx(tx, b.storeId)).candidatesForPayment(`order_payment:${payment.id}`)).candidates),
         )) as Array<{ trusted: boolean }>;
         expect(candidates[0]).toMatchObject({ trusted: true });
+      });
+
+      it('sin poder comprobar la firma, con una sola Nequi en el correo va a su dueña para revisar, sin preguntar', async () => {
+        const [a, b] = [await seedStore('8856'), await seedStore('8867', {}, 'Nequi')];
+        const mail = await addMail([a.storeId, b.storeId], [a.accountId, b.accountId]);
+        const amount = nextAmount();
+        await sendNequi(mail, amount, undefined, false);
+        expect(await noticesOf(a.storeId, amount)).toHaveLength(0);
+        expect(await noticesOf(b.storeId, amount)).toMatchObject([{ status: 'untrusted' }]);
+        expect(await asOwner(a.storeId, () => holds.list())).toHaveLength(0);
+
+        // La venta registrada después recibe la sugerencia, nunca como «Verificado».
+        const order = await pendingSale(b.storeId, b.accountId, amount);
+        const payment = await db.payments.findFirstOrThrow({ where: { order_id: order.id } });
+        expect(await candidateOf(b.storeId, payment.id)).toMatchObject({ band: 'review', trusted: false });
       });
 
       it('la Nequi de la otra tienda que avisa a su propio correo no confunde', async () => {

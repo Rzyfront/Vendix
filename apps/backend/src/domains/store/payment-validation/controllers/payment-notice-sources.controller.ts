@@ -50,6 +50,12 @@ export class PaymentNoticeSourcesController {
     return this.responseService.success(await this.holds.list(), 'Avisos por ubicar obtenidos');
   }
 
+  @Get('held-notices/waiting')
+  @Permissions('store:payments:view')
+  async waiting() {
+    return this.responseService.success(await this.holds.waitingForOwner(), 'Avisos que esperan al dueño obtenidos');
+  }
+
   @Post('held-notices/:id/assign')
   @Permissions('store:payments:validate')
   async assign(@Param('id', ParseIntPipe) id: number, @Body() dto: AssignHeldNoticeDto) {

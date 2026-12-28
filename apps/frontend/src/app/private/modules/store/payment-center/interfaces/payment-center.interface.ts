@@ -190,6 +190,8 @@ export interface BankNotice {
   raw?: { available: boolean; expires_at: string | null };
   /** Mail it came through; null for the ones from before having several. */
   source?: { id: number; name: string; email: string | null } | null;
+  /** The notice this one is a copy of; null in a copy = nobody has said yet whose payment it is. */
+  duplicate_of_notice_id?: number | null;
 }
 
 export interface CandidatesResult {
@@ -399,6 +401,9 @@ export const HISTORY_LABELS: Record<string, string> = {
 export const DUPLICATE_SOURCE_REASON = 'duplicate_source';
 
 export const isSourceCopy = (notice: BankNotice): boolean => notice.trust?.reason === DUPLICATE_SOURCE_REASON;
+
+/** Set aside when the same payment arrived through another store's mail: no store uses it yet. */
+export const WAITING_STORE_TEXT = 'El mismo pago llegó por el correo de otra tienda: no se usa mientras no se diga de cuál es';
 
 /** Motivo legible de un aviso no confiable o descartado (`status_reason`). */
 export const NOTICE_REASON_LABELS: Record<string, string> = {

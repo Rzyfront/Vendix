@@ -8,9 +8,10 @@ import { neverSendsAccount, supportedBank } from '../payment-validation.types';
 import type { PaymentNoticeOutcome } from '../inbound/payment-notice.types';
 import { LoadedPayment, PaymentMatchingService, lastDigits } from '../services/payment-matching.service';
 import { hasCollectedWithoutNotice } from '../auto/collected-transfers';
-import { amountMatches, amountRangeForNotice, noticeBankAgrees, withinWindow } from '../services/payment-scoring';
+import { amountMatches, amountRangeForNotice, amountTolerance, noticeBankAgrees, withinWindow } from '../services/payment-scoring';
 import { accountsThatMayReceive, provenLast4 } from '../services/recipient-account.util';
 import { accountsVisibleTo, manageableStores } from './notice-source.access';
+import { leavesSaleFree } from './free-sale';
 import {
   copiesOf,
   createHold,
@@ -34,8 +35,10 @@ interface StoreAnswer {
   store_id: number;
   /** El dinero llegó a una cuenta que esta tienda ve. */
   owns_account: boolean;
-  /** Tiene una venta pendiente por ese valor. */
+  /** Tiene una venta pendiente por ese valor que ninguno de sus avisos cubre ya. */
   has_sale: boolean;
+  /** Los avisos usables que se tuvieron en cuenta para decirlo. */
+  rivals: { where: Record<string, unknown>; ids: number[] } | null;
   /** Sus cuentas donde pudo entrar este dinero. */
   account_ids: number[];
   last4: string | null;
@@ -71,8 +74,8 @@ function choicesOf(candidates: number[], linked: Array<{ store_id: number }>, ac
 /**
  * QUI-1467 — un correo de la organización sirve a varias tiendas y el aviso no
  * dice de cuál es la venta. Va a la única dueña de la cuenta o, si la comparten,
- * a la única con una venta pendiente por ese valor, si ninguna otra ya cobró una
- * transferencia igual sin aviso. Dos tiendas con su propia
+ * a la única con una venta pendiente por ese valor que no tenga ya su aviso, si
+ * ninguna otra cobró una transferencia igual sin aviso. Dos tiendas con su propia
  * Nequi en el mismo correo siempre son duda: tener la venta no prueba que el
  * dinero sea de esa tienda. Con duda no lo recibe
  * ninguna: queda aquí hasta que una persona elige. Nunca se copia a varias. Si
@@ -123,6 +126,10 @@ export class PaymentNoticeHoldsService {
       const same = twin && answers.find((answer) => answer.store_id === twin.store_id);
       const isCopy = !!twin && !isStronger(data, twin);
       const store = same ?? (isCopy ? (answers.find((answer) => answer.owns_account) ?? answers[0]) : null) ?? ('store' in route ? route.store : null);
+      if (store && !twin && (await this.gotAnother(tx, store))) {
+        const waiting = { reason: 'no_sale' as const, candidates: answers.map((answer) => answer.store_id) };
+        return { id: null, hold_id: await createHold(tx, delivery, waiting) };
+      }
       if (store) return { id: (await this.saveIn(store, delivery, tx)).id };
       await createHold(tx, delivery, route as Exclude<Route, { store: StoreAnswer }>);
       return { id: null };
@@ -201,6 +208,8 @@ export class PaymentNoticeHoldsService {
     if (!owners.length && possible.length > 1 && possible.some((answer) => answer.several_accounts)) {
       return { reason: 'several_accounts', candidates: possible.map((answer) => answer.store_id) };
     }
+    // El aviso no dice la cuenta, pero solo una tienda pudo recibirlo: no hay nada que preguntar.
+    if (!owners.length && possible.length === 1) return this.ifOn(possible[0], 'no_sale');
     const candidates = owners.length ? owners : possible.length ? possible : answers;
     if (!candidates.some((answer) => answer.has_sale)) {
       return { reason: 'no_sale', candidates: candidates.map((answer) => answer.store_id) };
@@ -247,31 +256,84 @@ export class PaymentNoticeHoldsService {
         where: accountsVisibleTo(storeId, source.organization_id),
         select: { id: true, account_number: true, bank_name: true, bank_code: true },
       });
-    const ofBank = accounts.filter((account) => noticeBankAgrees(data.bank, account.bank_name, account.bank_code) !== false);
-    const reached = last4 ? ofBank.filter((account) => lastDigits(account.account_number) === last4) : [];
     // Sin saber la cuenta, una venta a otro banco tampoco es de este aviso.
-    const saleAccounts = (last4 ? reached : ofBank).map((account) => account.id);
+    const accountsFor = (bank: string | null, digits: string | null): number[] =>
+      accounts
+        .filter((account) => noticeBankAgrees(bank, account.bank_name, account.bank_code) !== false)
+        .filter((account) => !digits || lastDigits(account.account_number) === digits)
+        .map((account) => account.id);
+    const saleAccounts = accountsFor(data.bank, last4);
     return {
       store_id: storeId,
       last4,
-      owns_account: reached.length > 0,
-      has_sale: await this.hasSale(data, new Set(saleAccounts)),
+      owns_account: !!last4 && saleAccounts.length > 0,
+      ...(await this.freeSale(storeId, data, last4, accountsFor)),
       account_ids: saleAccounts,
       may_own: accounts.some((account) => possible.some((each) => each.id === account.id)),
       several_accounts: possible.length > 1,
     };
   }
 
-  private async hasSale(data: NoticeData, accountIds: Set<number>): Promise<boolean> {
-    if (data.amount == null || !data.occurred_at) return false;
+  /**
+   * ¿La tienda tiene una venta pendiente por ese valor y sin su aviso? La que ya
+   * tiene uno esperando que la validen no atrae el siguiente: puede ser el de otra
+   * tienda que todavía no registra su venta.
+   */
+  private async freeSale(
+    storeId: number,
+    data: NoticeData,
+    last4: string | null,
+    accountsFor: (bank: string | null, last4: string | null) => number[],
+  ): Promise<Pick<StoreAnswer, 'has_sale' | 'rivals'>> {
+    if (data.amount == null || !data.occurred_at) return { has_sale: false, rivals: null };
     const settings = await this.matching.getSettings();
     const pending = await this.matching.loadPendingPayments();
-    return pending.some(
-      (payment: LoadedPayment) =>
-        amountMatches(payment.amount, data.amount as number, settings) &&
-        withinWindow(payment, data.occurred_at as Date, settings) &&
-        (payment.bank_account_id == null || accountIds.has(payment.bank_account_id)),
-    );
+    const salesFor = (amount: number, occurredAt: Date, accountIds: number[]): LoadedPayment[] =>
+      pending.filter(
+        (payment) =>
+          amountMatches(payment.amount, amount, settings) &&
+          withinWindow(payment, occurredAt, settings) &&
+          (payment.bank_account_id == null || accountIds.includes(payment.bank_account_id)),
+      );
+    const mine = salesFor(data.amount, data.occurred_at, accountsFor(data.bank, last4));
+    if (!mine.length) return { has_sale: false, rivals: null };
+
+    // Un peso de más a cada lado: aquí solo se acota la consulta.
+    const reach = (sale: LoadedPayment) => amountTolerance(sale.amount, settings) + 1;
+    const where = {
+      store_id: storeId,
+      status: { in: ['unassigned', 'untrusted'] },
+      use: { is: null },
+      occurred_at: { not: null },
+      amount: {
+        gte: Math.min(...mine.map((sale) => sale.amount - reach(sale))),
+        lte: Math.max(...mine.map((sale) => sale.amount + reach(sale))),
+      },
+    };
+    const rivals = await this.prisma.withoutScope().bank_payment_notices.findMany({
+      where,
+      select: { id: true, amount: true, occurred_at: true, bank: true, destination_account_last4: true },
+      orderBy: { id: 'asc' },
+    });
+    const refs = (sales: LoadedPayment[]) => sales.map((sale) => sale.ref);
+    return {
+      has_sale: leavesSaleFree(
+        rivals.map((rival) =>
+          refs(salesFor(Number(rival.amount), rival.occurred_at as Date, accountsFor(rival.bank, rival.destination_account_last4))),
+        ),
+        refs(mine),
+      ),
+      rivals: { where, ids: rivals.map((rival) => rival.id) },
+    };
+  }
+
+  /** Con el candado puesto: mientras se preguntaba, ¿la tienda recibió otro aviso que cubra esa venta? */
+  private async gotAnother(tx: any, { rivals }: StoreAnswer): Promise<boolean> {
+    if (!rivals) return false;
+    return !!(await tx.bank_payment_notices.findFirst({
+      where: { ...rivals.where, id: { notIn: rivals.ids } },
+      select: { id: true },
+    }));
   }
 
   /** `tx` va sin alcance de tienda: cada consulta dice la suya. */
@@ -309,11 +371,10 @@ export class PaymentNoticeHoldsService {
 
   // ==================== A la espera ====================
 
-  /** Avisos que esperan tienda, para quien maneja todas las tiendas en duda. */
-  async list() {
+  /** Los que tienen a esta tienda entre las posibles, los pueda responder esta persona o no. */
+  private async waitingHere() {
     const storeId = RequestContextService.getStoreId();
-    const mine = new Map((await manageableStores(this.prisma)).map((store) => [store.id, store.name]));
-    if (!storeId || !mine.size) return [];
+    if (!storeId) return [];
     const active = await this.activeStoreIds();
     const rows = await this.prisma.withoutScope().payment_notice_holds.findMany({
       where: {
@@ -331,7 +392,21 @@ export class PaymentNoticeHoldsService {
     });
     return rows
       .map((row) => ({ ...row, choices: choicesOf(row.candidate_store_ids, row.source.stores, active) }))
-      .filter((row) => row.choices.includes(storeId) && row.choices.every((id) => mine.has(id)))
+      .filter((row) => row.choices.includes(storeId));
+  }
+
+  /** Cuántos espera que responda otra persona. Solo el número: el aviso puede ser de otra tienda. */
+  async waitingForOwner(): Promise<{ count: number }> {
+    const mine = new Set((await manageableStores(this.prisma)).map((store) => store.id));
+    return { count: (await this.waitingHere()).filter((row) => !row.choices.every((id) => mine.has(id))).length };
+  }
+
+  /** Avisos que esperan tienda, para quien maneja todas las tiendas en duda. */
+  async list() {
+    const mine = new Map((await manageableStores(this.prisma)).map((store) => [store.id, store.name]));
+    if (!mine.size) return [];
+    return (await this.waitingHere())
+      .filter((row) => row.choices.every((id) => mine.has(id)))
       .map((row) => {
         const notice = row.notice as unknown as HeldNotice;
         return {
@@ -403,8 +478,9 @@ export class PaymentNoticeHoldsService {
 
   /**
    * Reserva la espera y guarda el aviso a la vez: dos personas no lo mandan a dos
-   * tiendas. `asked`: los que se tuvieron en cuenta; si mientras tanto llegó otro,
-   * no se entrega y devuelve `null`, porque falta preguntarle a su tienda.
+   * tiendas. `asked`: los que se tuvieron en cuenta; si mientras tanto llegó otro
+   * o la tienda recibió uno que cubre su venta, no se entrega y devuelve `null`:
+   * se vuelve a preguntar.
    */
   private resolve(
     holdId: number,
@@ -418,7 +494,7 @@ export class PaymentNoticeHoldsService {
       // Primero el candado, como al recibir: así nadie espera al otro.
       await lockPayment(tx, source.organization_id, data, baseHash);
       const copies = await copiesOf(tx, source.organization_id, holdId);
-      if (asked && asked.length !== copies.length + 1) return null;
+      if (asked && (asked.length !== copies.length + 1 || (await this.gotAnother(tx, answer)))) return null;
       const taken = await tx.payment_notice_holds.updateMany({
         where: { id: holdId, status: 'pending' },
         data: { status: 'assigned', resolved_store_id: answer.store_id, resolved_at: new Date(), resolved_by_user_id: userId },

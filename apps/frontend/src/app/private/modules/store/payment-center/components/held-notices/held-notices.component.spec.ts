@@ -36,9 +36,10 @@ describe('HeldNoticesComponent (QUI-1467)', () => {
     fixture.detectChanges();
   }
 
-  async function open(notices: HeldNotice[], canValidate = true): Promise<jasmine.Spy> {
-    api = jasmine.createSpyObj<PaymentAssistantService>('PaymentAssistantService', ['heldNotices', 'assignHeldNotice', 'discardHeldNotice']);
+  async function open(notices: HeldNotice[], canValidate = true, forOwner = 0): Promise<jasmine.Spy> {
+    api = jasmine.createSpyObj<PaymentAssistantService>('PaymentAssistantService', ['heldNotices', 'heldForOwner', 'assignHeldNotice', 'discardHeldNotice']);
     api.heldNotices.and.returnValues(of(notices), of([]));
+    api.heldForOwner.and.returnValue(of(forOwner));
     api.assignHeldNotice.and.returnValue(of(undefined));
     api.discardHeldNotice.and.returnValue(of(undefined));
     dialog = jasmine.createSpyObj<DialogService>('DialogService', ['confirm']);
@@ -87,6 +88,15 @@ describe('HeldNoticesComponent (QUI-1467)', () => {
     expect(toast.success).toHaveBeenCalledWith('Aviso enviado a Norte');
     expect(placed).toHaveBeenCalledTimes(1);
     expect(text().trim()).toBe('');
+  });
+
+  it('who cannot answer reads that it waits for the owner, without any detail', async () => {
+    await open([], true, 1);
+    expect(text().trim()).toBe('1 aviso espera que el dueño diga de qué tienda es');
+    TestBed.resetTestingModule();
+    await open([], true, 2);
+    expect(text()).toContain('2 avisos esperan que el dueño diga de qué tienda es');
+    expect(text()).not.toContain('¿De qué tienda es este pago?');
   });
 
   it('says so when the notice could not be proven', async () => {

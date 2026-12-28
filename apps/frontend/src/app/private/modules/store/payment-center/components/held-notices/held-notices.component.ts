@@ -14,7 +14,8 @@ import { PaymentAssistantService } from '../../services/payment-assistant.servic
 
 /**
  * QUI-1467 · Avisos de un correo de varias tiendas que no se sabe de cuál son.
- * Solo los recibe quien maneja todas esas tiendas; sin ninguno no se ve nada.
+ * Los responde quien maneja todas esas tiendas; a los demás una línea les dice
+ * que esperan al dueño. Sin ninguno no se ve nada.
  */
 @Component({
   selector: 'app-held-notices',
@@ -23,6 +24,12 @@ import { PaymentAssistantService } from '../../services/payment-assistant.servic
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
+    @if (forOwner(); as count) {
+      <p class="mb-3 flex min-h-10 items-center gap-2 rounded-xl border border-border bg-warning/10 px-3 py-2 text-xs text-text-primary" data-testid="held-for-owner">
+        <app-icon name="alert-triangle" [size]="14" class="shrink-0 text-warning" />
+        <span class="min-w-0 flex-1">{{ count === 1 ? '1 aviso espera' : count + ' avisos esperan' }} que el dueño diga de qué tienda es</span>
+      </p>
+    }
     @if (notices().length) {
       <app-card class="mb-3 block" [responsive]="true">
         <h3 class="text-sm font-semibold text-text-primary">¿De qué tienda es este pago?</h3>
@@ -68,6 +75,8 @@ export class HeldNoticesComponent {
 
   readonly REASON = HELD_REASON_TEXT;
   readonly notices = signal<HeldNotice[]>([]);
+  /** Waiting for someone who manages every store in doubt. */
+  readonly forOwner = signal(0);
   readonly working = signal(false);
 
   constructor() {
@@ -76,11 +85,13 @@ export class HeldNoticesComponent {
   }
 
   private async load(): Promise<void> {
-    try {
-      this.notices.set(await firstValueFrom(this.api.heldNotices()));
-    } catch {
-      // The inbox works without this question; it is asked on the next visit.
-    }
+    // The inbox works without either of them; they are asked for on the next visit.
+    const [notices, forOwner] = await Promise.allSettled([
+      firstValueFrom(this.api.heldNotices()),
+      firstValueFrom(this.api.heldForOwner()),
+    ]);
+    if (notices.status === 'fulfilled') this.notices.set(notices.value);
+    if (forOwner.status === 'fulfilled') this.forOwner.set(forOwner.value);
   }
 
   money(value: number | null): string {

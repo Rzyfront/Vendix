@@ -73,6 +73,11 @@ export class PaymentAssistantService {
     return this.http.get<Envelope<HeldNotice[]>>(`${this.base}/held-notices`).pipe(map((r) => r.data ?? []));
   }
 
+  /** How many wait for the owner because this person does not manage every store in doubt. */
+  heldForOwner(): Observable<number> {
+    return this.http.get<Envelope<{ count: number }>>(`${this.base}/held-notices/waiting`).pipe(map((r) => r.data?.count ?? 0));
+  }
+
   assignHeldNotice(id: number, storeId: number): Observable<void> {
     return this.http
       .post<Envelope<unknown>>(`${this.base}/held-notices/${id}/assign`, { store_id: storeId })
