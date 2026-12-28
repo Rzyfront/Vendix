@@ -34,6 +34,17 @@ import { ReturnedMoneyService } from './returned-money.service';
 type Row = Record<string, any>;
 type Effect = 'owed' | 'discount';
 
+/** Copia para deshacer: `structuredClone` deja fechas de otro contexto, que no son `Date` en Jest. */
+const snapshot = <T>(value: T): T => {
+  const revive = (v: any): any => {
+    if (Object.prototype.toString.call(v) === '[object Date]') return new Date(v.getTime());
+    if (Array.isArray(v)) return Array.from(v, revive);
+    if (v === null || typeof v !== 'object') return v;
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, revive(x)]));
+  };
+  return revive(structuredClone(value));
+};
+
 const matches = (row: any, where: any): boolean =>
   Object.entries(where ?? {}).every(([key, cond]: [string, any]) => {
     if (cond === undefined) return true;
@@ -253,7 +264,7 @@ function build(sold: Sale = SALE) {
       $executeRaw: jest.fn(async () => 1),
       $transaction: jest.fn((work: any) => {
         const turn = queue.then(async () => {
-          const before = structuredClone(t);
+          const before = snapshot(t);
           try {
             return await work(prisma);
           } catch (error) {
