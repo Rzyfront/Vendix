@@ -205,7 +205,7 @@ describe('WebhookHandlerService', () => {
       expect(handlePaymentCompleted).toHaveBeenCalledWith('wl_9', txn, 7);
     });
 
-    it.each([[{ not: null }], [['wl_9']], [9], [true], [''], ['  '], [null], [undefined]])(
+    it.each([[{ id: 1 }], [['wl_9']], [9], [true], [''], ['  '], [null], [undefined]])(
       'ignores a payment link code that is not a non-empty text: %p',
       async (payment_link_id) => {
         (prisma.payments.findFirst as jest.Mock).mockResolvedValue(null);

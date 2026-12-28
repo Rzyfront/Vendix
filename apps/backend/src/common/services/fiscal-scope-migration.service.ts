@@ -6,9 +6,11 @@ import {
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
+import { AutoEntryService } from '../../domains/store/accounting/auto-entries/auto-entry.service';
 import { AuditService } from '../audit/audit.service';
 import {
   ErrorCodes,
@@ -45,23 +47,9 @@ const FISCAL_SCOPE_TX_LIMITS = {
   lockTimeout: 5_000,
 };
 
-/**
- * Avisos de la bandeja contable que no dejan un asiento por registrar en este
- * cambio: el movimiento cuelga de una venta, un costo o una entrega que no está en
- * la contabilidad, o el asiento ya existe. Si ese origen está fallando, tiene su
- * propia fila, que sí cuenta. Reintentados después, entran al libro de su origen.
- */
-const NOTICES_WITHOUT_ENTRY = [
-  { error_message: { startsWith: 'SKIPPED_SALE_COST_NOT_BOOKED' } },
-  {
-    AND: [
-      { error_message: { startsWith: 'SKIPPED_ORIGIN_UNPOSTED' } },
-      // El origen no se pudo leer: todavía puede faltar el asiento.
-      { NOT: { error_message: { contains: 'No se pudo comprobar el origen' } } },
-    ],
-  },
-  { error_message: { startsWith: 'DETECTED_' } },
-];
+/** Avisos que esperan a un origen que puede no estar en la contabilidad. */
+const NOTICES_WAITING_FOR_ORIGIN = ['SKIPPED_ORIGIN_UNPOSTED', 'SKIPPED_SALE_COST_NOT_BOOKED'];
+const NOTICES_CHECKED_AT_ONCE = 10;
 
 /**
  * Bloqueos que se resuelven solos o con tiempo: no impiden dejar el cambio listo.
@@ -119,6 +107,8 @@ export class FiscalScopeMigrationService {
     private readonly eventEmitter?: EventEmitter2,
     @Optional()
     private readonly fiscalStatusResolver?: FiscalStatusResolverService,
+    @Optional()
+    private readonly moduleRef?: ModuleRef,
   ) {}
 
   async proposeChange(
@@ -626,12 +616,20 @@ export class FiscalScopeMigrationService {
       });
     }
 
+    const pending_where = {
+      organization_id,
+      resolved_at: null,
+      // Su asiento ya existe: no hay nada por registrar.
+      NOT: { error_message: { startsWith: 'DETECTED_' } },
+      id: { notIn: await this.noticesWithoutEntry(organization_id, client) },
+    };
     const pendingEntries = await client.accounting_entry_failures.count({
-      where: { organization_id, resolved_at: null, NOT: NOTICES_WITHOUT_ENTRY },
+      where: pending_where,
     });
     if (pendingEntries > 0) {
       const store_names = await this.storesWithPendingEntries(
         organization_id,
+        pending_where,
         client,
       );
       preview.blockers.push({
@@ -644,6 +642,55 @@ export class FiscalScopeMigrationService {
         },
       });
     }
+  }
+
+  /**
+   * Avisos abiertos de los que hoy se comprueba que no hay asiento por hacer: su origen no
+   * está en la contabilidad ni pendiente de entrar. Si no se puede comprobar, no está aquí.
+   */
+  private async noticesWithoutEntry(
+    organization_id: number,
+    client: any,
+  ): Promise<number[]> {
+    if (!this.moduleRef) return [];
+    const notices: Array<{
+      id: number;
+      organization_id: number;
+      source_type: string | null;
+      error_message: string;
+      event_payload: unknown;
+    }> = await client.accounting_entry_failures.findMany({
+      where: {
+        organization_id,
+        resolved_at: null,
+        OR: NOTICES_WAITING_FOR_ORIGIN.map((cause) => ({
+          error_message: { startsWith: cause },
+        })),
+      },
+      select: {
+        id: true,
+        organization_id: true,
+        source_type: true,
+        error_message: true,
+        event_payload: true,
+      },
+    });
+    const ids: number[] = [];
+    for (let i = 0; i < notices.length; i += NOTICES_CHECKED_AT_ONCE) {
+      await Promise.all(
+        notices.slice(i, i + NOTICES_CHECKED_AT_ONCE).map(async (notice) => {
+          try {
+            const entries = this.moduleRef!.get(AutoEntryService, { strict: false });
+            if (!(await entries.noticeCanPost(notice))) ids.push(notice.id);
+          } catch (error) {
+            this.logger.warn(
+              `Accounting notice #${notice.id} could not be checked, it still counts: ${(error as Error).message}`,
+            );
+          }
+        }),
+      );
+    }
+    return ids;
   }
 
   /** Tiendas con meses anteriores abiertos, para no buscarlas una por una. */
@@ -665,16 +712,12 @@ export class FiscalScopeMigrationService {
   /** Para nombrar las tiendas: la persona sabe a cuál entrar. */
   private async storesWithPendingEntries(
     organization_id: number,
+    where: object,
     client: any,
   ): Promise<string[]> {
     const rows: Array<{ store_id: number | null }> =
       await client.accounting_entry_failures.findMany({
-        where: {
-          organization_id,
-          resolved_at: null,
-          store_id: { not: null },
-          NOT: NOTICES_WITHOUT_ENTRY,
-        },
+        where: { ...where, store_id: { not: null } },
         distinct: ['store_id'],
         select: { store_id: true },
       });

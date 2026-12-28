@@ -132,6 +132,19 @@ describe('asiento de una devolución sin devolver dinero', () => {
       expect(service.postAutoEntry).not.toHaveBeenCalled();
     });
 
+    it('el aviso puede dejar asiento solo si el costo de la venta entró o está pendiente', async () => {
+      const canPost = async (opts: Parameters<typeof build>[0]) => {
+        const service = build({ entries: [] });
+        await service.onReturnDecisionCost(returned);
+        const [[skip]] = (service as any).entry_failure_service.recordSkip.mock.calls;
+        return build(opts).noticeCanPost({ ...skip, error_message: `${skip.cause}: ${skip.detail}` });
+      };
+      expect(await canPost({ entries: [] })).toBe(false);
+      expect(await canPost({ entries: [['order.completed', 8, 1000]] })).toBe(true);
+      expect(await canPost({ entries: [], tray: [['order.completed', 8, 1000]] })).toBe(true);
+      expect(await canPost({ entries: [], tray: [['order.completed', 9, 1000]] })).toBe(false);
+    });
+
     it('reponerlo sí carga su costo, como siempre', async () => {
       const service = build({ entries: [] });
       expect(await service.onReturnDecisionCost(EVENT)).toMatchObject({ source_type: 'return_decision.delivered' });

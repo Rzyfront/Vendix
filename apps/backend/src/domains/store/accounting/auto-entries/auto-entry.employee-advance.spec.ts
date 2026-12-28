@@ -417,13 +417,29 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
 
     // Reintentarlos antes que la entrega no asienta nada y siguen abiertos.
     const retries = skips.map((s) => s.event_payload.employee_advance);
+    const canPost = () =>
+      Promise.all(
+        skips.map((s) =>
+          service.noticeCanPost({ ...s, error_message: `${s.cause}: ${s.detail}` }),
+        ),
+      );
+    // La entrega sigue pendiente: los dos pueden entrar después.
+    await expect(canPost()).resolves.toEqual([true, true]);
     for (const { step, event: saved } of retries) {
       await expect(service.retryEmployeeAdvance(step, saved)).resolves.toBe(false);
     }
     expect(posted).toHaveLength(0);
 
+    // Sin entrega en los libros ni en la bandeja no hay asiento por hacer.
+    const other = { ...skips[0].event_payload };
+    const { service: empty } = build();
+    await expect(
+      empty.noticeCanPost({ ...skips[0], error_message: 'SKIPPED_ORIGIN_UNPOSTED: x', event_payload: other }),
+    ).resolves.toBe(false);
+
     // Con la entrega ya asentada, todo cuadra en cero.
     await service.createAutoEntry(failed().event_payload);
+    await expect(canPost()).resolves.toEqual([true, true]);
     for (const { step, event: saved } of retries) {
       await expect(service.retryEmployeeAdvance(step, saved)).resolves.toBe(true);
     }

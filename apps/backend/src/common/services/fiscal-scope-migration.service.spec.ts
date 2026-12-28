@@ -202,46 +202,56 @@ describe('FiscalScopeMigrationService', () => {
       });
     });
 
-    it('los avisos que no dejan asiento por registrar no frenan; los asientos que faltan sí', async () => {
-      const rows = [
-        'SKIPPED_ORIGIN_UNPOSTED: La CxC #7 nace de la venta #5, que no tiene asiento de venta',
-        'SKIPPED_ORIGIN_UNPOSTED: La entrega del anticipo ANT-1 no está en la contabilidad.',
-        'SKIPPED_SALE_COST_NOT_BOOKED: La venta no tiene asiento de costo',
-        'DETECTED_TAX_MISMATCH: el impuesto se desvía',
+    it('un aviso no frena solo si se comprueba que no hay asiento por hacer; la tienda sale de la misma lista', async () => {
+      const failures = [
+        { id: 1, store_id: 10, error_message: 'SKIPPED_ORIGIN_UNPOSTED: sin origen' },
+        { id: 2, store_id: 10, error_message: 'SKIPPED_SALE_COST_NOT_BOOKED: sin costo' },
+        { id: 3, store_id: 10, error_message: 'DETECTED_TAX_MISMATCH: el asiento ya existe' },
       ];
-      const open = (where: any) =>
-        rows.filter(
-          (message) =>
-            !where.NOT.some(({ error_message, AND }: any) =>
-              AND
-                ? message.startsWith(AND[0].error_message.startsWith) &&
-                  !message.includes(AND[1].NOT.error_message.contains)
-                : message.startsWith(error_message.startsWith),
-            ),
-        );
+      const matches = (row: any, where: any): boolean =>
+        !row.error_message.startsWith(where.NOT?.error_message.startsWith) &&
+        !where.id?.notIn.includes(row.id) &&
+        (where.OR?.some((c: any) => row.error_message.startsWith(c.error_message.startsWith)) ?? true);
       const client = upClient({
         accounting_entry_failures: {
-          count: jest.fn(async ({ where }: any) => open(where).length),
-          findMany: jest.fn(async ({ where }: any) =>
-            open(where).map(() => ({ store_id: 10 })),
-          ),
+          count: jest.fn(async ({ where }: any) => failures.filter((r) => matches(r, where)).length),
+          findMany: jest.fn(async ({ where }: any) => failures.filter((r) => matches(r, where))),
         },
       });
-      const propose = () => createService(client).proposeChange(1, 'ORGANIZATION', 10);
-      expect((await propose()).blockers).toEqual([]);
+      const can_post = new Map<number, boolean | Error>();
+      const noticeCanPost = jest.fn(async ({ id }: any) => {
+        const answer = can_post.get(id) ?? false;
+        if (answer instanceof Error) throw answer;
+        return answer;
+      });
+      const pending = async () => {
+        const service = new FiscalScopeMigrationService(
+          { withoutScope: () => client } as any,
+          { invalidateFiscalScopeCache: jest.fn() } as any,
+          { log: jest.fn() } as any,
+          undefined,
+          undefined,
+          { get: () => ({ noticeCanPost }) } as any,
+        );
+        const { blockers } = await service.proposeChange(1, 'ORGANIZATION', 10);
+        return blockers.map(({ code, details }: any) => [code, details.count]);
+      };
+      const blocks = (count: number) => [['FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES', count]];
 
-      // El origen no se pudo leer, o el asiento falló: ese sí falta.
-      rows.push(
-        'SKIPPED_ORIGIN_UNPOSTED: No se pudo comprobar el origen de la CxC #8',
-        'Cuenta contable no encontrada',
-        'SKIPPED_MISSING_MAPPING: falta la cuenta',
+      expect(await pending()).toEqual([]);
+      // Su origen ya entró o está pendiente.
+      can_post.set(1, true);
+      expect(await pending()).toEqual(blocks(1));
+      // La comprobación falló.
+      can_post.set(2, new Error('sin conexión'));
+      expect(await pending()).toEqual(blocks(2));
+      // Los demás motivos ni se comprueban: siempre frenan.
+      failures.push(
+        { id: 4, store_id: 10, error_message: 'SKIPPED_FLOW_DISABLED: la nómina contable está apagada' },
+        { id: 5, store_id: 10, error_message: 'Cuenta contable no encontrada' },
       );
-      expect((await propose()).blockers).toEqual([
-        expect.objectContaining({
-          code: 'FISCAL_SCOPE_PENDING_ACCOUNTING_ENTRIES',
-          details: expect.objectContaining({ count: 3 }),
-        }),
-      ]);
+      expect(await pending()).toEqual(blocks(4));
+      expect(noticeCanPost.mock.calls.map(([row]) => row.id)).not.toContain(4);
     });
 
     it('si solo lo impide la fecha, ofrece dejarlo listo para el primer día del mes siguiente', async () => {
