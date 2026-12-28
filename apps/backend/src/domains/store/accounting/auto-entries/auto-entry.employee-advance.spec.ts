@@ -419,7 +419,8 @@ describe('AutoEntryService · anticipos a empleados (QUI-1399)', () => {
     const retries = skips.map((s) => s.event_payload.employee_advance);
     const canPost = () =>
       Promise.all(
-        skips.map((s) =>
+        // Los dos primeros: cada reintento vuelve a dejar el suyo.
+        skips.slice(0, 2).map((s) =>
           service.noticeCanPost({ ...s, error_message: `${s.cause}: ${s.detail}` }),
         ),
       );

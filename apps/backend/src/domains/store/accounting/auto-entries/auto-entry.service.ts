@@ -2625,7 +2625,13 @@ export class AutoEntryService {
       where: {
         organization_id,
         resolved_at: null,
-        NOT: { error_message: { startsWith: 'DETECTED_' } },
+        NOT: {
+          OR: [
+            { error_message: { startsWith: 'DETECTED_' } },
+            // Una devolución que espera su costo no es el origen de otra: si puede entrar, cuenta ella.
+            { error_message: { startsWith: 'SKIPPED_SALE_COST_NOT_BOOKED' } },
+          ],
+        },
         OR: keys.map((key) => {
           const [source_type, id] = key.split('#');
           return { source_type, source_id: { in: [Number(id)] } };
