@@ -1187,13 +1187,14 @@ export class ExpensesImportTarget implements ImportTargetHandler {
               row_ref: head.row_ref,
               entity: this.key,
             },
-            select: { id: true },
+            select: { entity_id: true },
           })
         : null;
       if (!loaded) {
         return failAll('document_head_not_loaded', 'La primera línea del documento no se cargó; el gasto no se escribió');
       }
-      for (const row of mine) out.set(row.id, { row_id: BigInt(row.id), status: 'skipped' });
+      const { entity_id } = loaded;
+      for (const row of mine) out.set(row.id, { row_id: BigInt(row.id), status: 'skipped', ...(entity_id === null ? {} : { entity_id }) });
       return out;
     }
     const written = await writeOne(fold.dto);
@@ -1203,7 +1204,7 @@ export class ExpensesImportTarget implements ImportTargetHandler {
         row.id,
         row.id === fold.head_row_id
           ? { row_id: BigInt(row.id), status: 'created', entity_id: written.id }
-          : { row_id: BigInt(row.id), status: 'skipped' },
+          : { row_id: BigInt(row.id), status: 'skipped', entity_id: written.id },
       );
     }
     return out;

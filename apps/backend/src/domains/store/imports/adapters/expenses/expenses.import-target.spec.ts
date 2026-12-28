@@ -893,6 +893,7 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
       const results = await w.as(() => w.target.applyPage(rows, ctx));
       expect(results.map((r) => r.status)).toEqual(['created', 'skipped']);
       const expenseId = results[0].entity_id as number;
+      expect(results[1].entity_id).toBe(expenseId);
       expect(await expenseOf(h, expenseId)).toMatchObject({
         store_id: w.store.store_id,
         state: 'pending',
@@ -1027,7 +1028,8 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
         undo_mode: 'exact',
       });
       const folded = await w.as(() => w.target.applyPage([rows[1]], applyCtx(w)));
-      expect(folded).toEqual([expect.objectContaining({ status: 'skipped' })]);
+      // Of the expense that page wrote (u6-02).
+      expect(folded.map((r) => [r.status, r.entity_id])).toEqual([['skipped', head.entity_id]]);
       expect(await count(h, expenses)).toBe(1);
     });
   });

@@ -98,6 +98,7 @@ import {
   importItemActionOf,
   isApplyCapableHandler,
   IMPORT_COUNT_EXCLUDED,
+  importFoldedRecord,
   importResultRecord,
   isImportApprovalRequiredError,
   rowsWithoutStockOwner,
@@ -1858,7 +1859,10 @@ export class ImportApplyRunner {
         if (row.action !== 'skip' && !outcomes.has(row.id)) {
           // The rows of a stock table are the adjustments themselves; in Productos they are the product.
           const left_out = !!handler.requestApprovals && importAdjustmentsExcluded(decisions);
-          outcomes.set(row.id, left_out ? leftOut(row.id) : { row_id: row.id, outcome: !isChosen(row) && keeps ? 'existing' : 'unchanged' });
+          const folded = importFoldedRecord(result, plan.target);
+          if (left_out) outcomes.set(row.id, leftOut(row.id));
+          else if (folded) outcomes.set(row.id, { row_id: row.id, outcome: 'unchanged', ...folded });
+          else outcomes.set(row.id, { row_id: row.id, outcome: !isChosen(row) && keeps ? 'existing' : 'unchanged' });
         }
         continue;
       }

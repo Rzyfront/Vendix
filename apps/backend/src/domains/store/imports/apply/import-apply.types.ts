@@ -589,6 +589,18 @@ export const IMPORT_APPLY_FORBIDDEN: ImportApplyRowError = {
 };
 
 /**
+ * A row the handler left out (`skipped`) but whose content is in a record of
+ * this load: a line of an invoice is in its order. It is of that record, and
+ * undoing the record undoes it. Without an id nothing took it.
+ */
+export function importFoldedRecord(
+  result: Pick<ImportApplyRowResult, 'entity' | 'entity_id'>,
+  target: string | null,
+): { entity: string | null; entity_id: number } | null {
+  return typeof result.entity_id === 'number' ? { entity: result.entity ?? target, entity_id: result.entity_id } : null;
+}
+
+/**
  * The record a written row is, for its result (`import_row_outcomes`): the one
  * its item names. A size of a product is a `product_variants`: its id under
  * `products` would be another product.

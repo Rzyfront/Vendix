@@ -6,6 +6,7 @@ import {
   IMPORT_STOCK_NOT_LOADED,
   importAfterColumns,
   importItemActionOf,
+  importFoldedRecord,
   importResultRecord,
   isApplyCapableHandler,
   type ImportApplyHandler,
@@ -260,7 +261,7 @@ export class PrismaImportRevertInterruptedPages extends ImportRevertInterruptedP
     const loaded: ImportLoadedRow[] = results.map((result) => ({
       row_id: Number(result.row_id),
       outcome: result.status === 'created' ? 'created' : result.status === 'updated' ? 'updated' : 'unchanged',
-      ...importResultRecord(result, table.target_key),
+      ...(result.status === 'skipped' ? importFoldedRecord(result, table.target_key) : importResultRecord(result, table.target_key)),
       ...(withoutStock.has(Number(result.row_id)) ? { failure_code: IMPORT_STOCK_NOT_LOADED } : {}),
     }));
     if (loaded.length > 0) {
