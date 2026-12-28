@@ -1092,6 +1092,10 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
     } as any);
     expect((await service.handleWebhookEvent(rows[0].reference, later))?.state).toBe('paid');
     expect(rows[0].gateway_transaction_id).toBe('txn-extra');
+    expect(rows[0].metadata).toMatchObject({
+      extra_approvals: [],
+      returned_transaction_id: 'txn-w',
+    });
   });
 
   it('leaving a payment asks the bank first: approved is credited, unknown is not closed', async () => {

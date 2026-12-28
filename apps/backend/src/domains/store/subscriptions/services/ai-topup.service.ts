@@ -496,7 +496,15 @@ export class AiTopupService {
         if (standing) {
           await this.prisma.store_ai_topups.updateMany({
             where: { id: row.id, state: 'paid' },
-            data: { gateway_transaction_id: String(standing.id), updated_at: now },
+            data: {
+              gateway_transaction_id: String(standing.id),
+              metadata: {
+                ...this.metadataOf(row),
+                extra_approvals: this.extraApprovals(txns ?? [], String(standing.id)),
+                returned_transaction_id: row.gateway_transaction_id,
+              },
+              updated_at: now,
+            },
           });
           return this.toView(row, now);
         }
@@ -895,26 +903,38 @@ export class AiTopupService {
     txns: WompiTransactionData[],
     now: Date,
   ): Promise<void> {
-    const extra = txns
-      .filter(
-        (t) =>
-          t.status === WompiTransactionStatus.APPROVED &&
-          String(t.id) !== row.gateway_transaction_id,
-      )
-      .map((t) => String(t.id));
+    const extra = this.extraApprovals(txns, row.gateway_transaction_id);
     if (!extra.length) return;
     this.logger.error(
       `AI_TOPUP_DOUBLE_APPROVAL topupId=${row.id} storeId=${row.store_id} ` +
         `credited=${row.gateway_transaction_id} extra=${extra.join(',')}`,
     );
-    const previous =
-      row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
-        ? (row.metadata as Prisma.JsonObject)
-        : {};
     await this.prisma.store_ai_topups.updateMany({
       where: { id: row.id, state: 'paid' },
-      data: { metadata: { ...previous, extra_approvals: extra }, updated_at: now },
+      data: {
+        metadata: { ...this.metadataOf(row), extra_approvals: extra },
+        updated_at: now,
+      },
     });
+  }
+
+  /** Approved transactions other than the one that pays for the tokens. */
+  private extraApprovals(
+    txns: WompiTransactionData[],
+    creditedId: string | null,
+  ): string[] {
+    return txns
+      .filter(
+        (t) =>
+          t.status === WompiTransactionStatus.APPROVED && String(t.id) !== creditedId,
+      )
+      .map((t) => String(t.id));
+  }
+
+  private metadataOf(row: TopupRow): Prisma.JsonObject {
+    return row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)
+      ? (row.metadata as Prisma.JsonObject)
+      : {};
   }
 
   private async closeAbandoned(row: TopupRow, now: Date): Promise<TopupRow> {
