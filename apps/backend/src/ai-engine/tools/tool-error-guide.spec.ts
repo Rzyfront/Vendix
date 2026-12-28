@@ -4,6 +4,7 @@ import {
   httpErrorMessage,
   isReadableSpanish,
   refusedWrite,
+  SAME_NIT_NEXT_STEP,
   toolErrorMessage,
   toolFailure,
   withToolNextStep,
@@ -12,6 +13,13 @@ import { TOOL_ERROR_MESSAGES_ES } from './tool-error-messages.es';
 import { normalizeToolResult } from './tool-result.normalizer';
 
 describe('tool-error-guide', () => {
+  it('same NIT in two stores: says what the guide screen says', () => {
+    expect(SAME_NIT_NEXT_STEP).toContain('se conservan');
+    expect(SAME_NIT_NEXT_STEP).toContain('no se repiten las pruebas');
+    expect(SAME_NIT_NEXT_STEP).toContain('programado para el día 1');
+    expect(SAME_NIT_NEXT_STEP).not.toContain('no se trasladan');
+  });
+
   it('a missing cash session offers to open it', () => {
     const failure = toolFailure(
       new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001),

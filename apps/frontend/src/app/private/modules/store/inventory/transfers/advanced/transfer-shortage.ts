@@ -434,3 +434,37 @@ export const recoverable = (event: TransferEvent): number =>
   event.event_type === 'lost' && event.stock_transfer_item_id != null
     ? event.quantity - num(event.quantity_recovered)
     : 0;
+
+/** Lo que cambia en un traslado cuando otra persona registra algo. */
+const transferProgress = (transfer: {
+  status: string;
+  stock_transfer_items?: ReadonlyArray<object> | null;
+}): string =>
+  JSON.stringify([
+    transfer.status,
+    (transfer.stock_transfer_items ?? []).map((item) => {
+      const line = item as Record<string, unknown>;
+      return [
+        line['id'],
+        ...[
+          'quantity_dispatched',
+          'quantity_received',
+          'quantity_lost',
+          'quantity_returned',
+          'quantity_resend_requested',
+          'quantity_resent',
+          'quantity_recovered',
+        ].map((field) => Number(line[field] ?? 0)),
+      ];
+    }),
+  ]);
+
+/** El servidor rechazó por un cruce con otra persona, y no por los datos enviados. */
+export const isTransferConflict = (error: unknown): boolean =>
+  (error as { status?: number } | null)?.status === 409;
+
+/** Hay datos nuevos: sin ellos se conserva lo que la persona estaba escribiendo. */
+export const transferMoved = (
+  shown: Parameters<typeof transferProgress>[0],
+  current: Parameters<typeof transferProgress>[0],
+): boolean => transferProgress(shown) !== transferProgress(current);

@@ -66,6 +66,7 @@ import { extractApiErrorMessage } from '../../../../../core/utils/api-error-hand
 import {
   PriceTiersService,
 } from '../../price-tiers/services/price-tiers.service';
+import { VexFabClearDirective } from '../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { BulkCustomerChangesPanelComponent } from './bulk-customer-changes-panel.component';
 import { BulkCustomerConfirmModalComponent } from './bulk-customer-confirm-modal.component';
 import {
@@ -118,6 +119,7 @@ const PAGE_SIZE = 20;
     BulkCustomerSelectedStackComponent,
     BulkCustomerChangesPanelComponent,
     BulkCustomerConfirmModalComponent,
+    VexFabClearDirective,
   ],
   templateUrl: './customers-bulk-edit-page.component.html',
 })

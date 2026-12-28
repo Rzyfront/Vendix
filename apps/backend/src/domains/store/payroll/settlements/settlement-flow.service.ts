@@ -753,12 +753,19 @@ export class SettlementFlowService {
       },
       include: SETTLEMENT_DETAIL_INCLUDE,
     });
-    // QUI-1419: un asiento que esperaba en la bandeja ya no corresponde.
+    // QUI-1419: los asientos que esperaban en la bandeja ya no corresponden, tampoco
+    // el paso de sus prestaciones entre libros (lleva el id de la liquidación).
     if (settlement.status === 'approved') {
       await this.prisma.withoutScope().accounting_entry_failures.updateMany({
         where: {
           organization_id: settlement.organization_id,
-          source_type: 'settlement.approved',
+          source_type: {
+            in: [
+              'settlement.approved',
+              'settlement.carried_out',
+              'settlement.carried_in',
+            ],
+          },
           source_id: id,
           resolved_at: null,
         },
