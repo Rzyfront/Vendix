@@ -7,7 +7,16 @@ import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
 import { ImportApplyProcessor } from './import-apply.processor';
 import { ImportApplyReconciler, importArchiveBackoffSeconds } from './import-apply.reconciler';
 import { ImportApplyRepository } from './import-apply.repository';
-import { BullImportArchiveQueue, IMPORT_ARCHIVE_JOB_NAME, ImportArchiveQueue, importArchiveJobId } from './import-archive-job';
+import {
+  BullImportArchiveQueue,
+  IMPORT_ARCHIVE_JOB_NAME,
+  IMPORT_ARCHIVE_SLICE_MS,
+  IMPORT_ARCHIVE_YIELD_MS,
+  ImportArchiveQueue,
+  importArchiveGuardKey,
+  importArchiveJobId,
+  importArchiveTriesKey,
+} from './import-archive-job';
 
 /**
  * u6-02 · el trabajo que escribe el archivo histórico (odd/tasks/
@@ -23,10 +32,12 @@ const RUN = { id: 7, public_id: '11111111-1111-4111-8111-111111111111', store_id
 /** The jobs asked for, in order. */
 class RecordedQueue extends ImportArchiveQueue {
   readonly asked: number[] = [];
+  readonly deaths = new Map<number, number>();
   live = false;
-  async enqueue(run: { id: number }): Promise<boolean> {
+  async enqueue(run: { id: number }, deaths = 0): Promise<boolean> {
     if (this.live) return false;
     this.asked.push(run.id);
+    this.deaths.set(run.id, deaths);
     return true;
   }
 }
@@ -44,7 +55,11 @@ describe('Trabajo del archivo histórico (u6-02)', () => {
     const [name, data, options] = queue.add.mock.calls[0] as any[];
     expect(name).toBe(IMPORT_ARCHIVE_JOB_NAME);
     expect(data).toMatchObject({ run_id: 7, store_id: 1, organization_id: 2, user_id: 3, permissions: [] });
-    expect(options).toMatchObject({ jobId: importArchiveJobId(RUN.public_id), attempts: 1 });
+    // BullMQ takes the loads, without a priority, first.
+    expect(options).toMatchObject({ jobId: importArchiveJobId(RUN.public_id), attempts: 1, priority: 10 });
+    expect(data).not.toHaveProperty('deaths');
+    await archives.enqueue(RUN, 2);
+    expect((queue.add.mock.calls[1] as any[])[1]).toMatchObject({ deaths: 2 });
   });
 
   it.each(['waiting', 'delayed', 'active'])('%s: no se pide otra vez', async (state) => {
@@ -93,6 +108,53 @@ describe('Trabajo del archivo histórico (u6-02)', () => {
     expect(job.moveToDelayed).toHaveBeenCalledTimes(1);
   });
 
+  it('uno a la vez en cada worker: el segundo vuelve a la cola sin leer nada y corre cuando el primero termina', async () => {
+    const { processor, seen, job } = worker('complete');
+    const archives = (processor as any).archives;
+    let end!: (outcome: string) => void;
+    archives.execute.mockImplementationOnce(() => new Promise((resolve) => (end = resolve)));
+    const first = processor.process(job as any, 't');
+    const other = { ...job, updateData: jest.fn(async () => undefined), moveToDelayed: jest.fn(async () => undefined) };
+    const before = Date.now();
+    await expect(processor.process(other as any, 't')).rejects.toBeInstanceOf(DelayedError);
+    expect(archives.execute).toHaveBeenCalledTimes(1);
+    const [until] = other.moveToDelayed.mock.calls[0] as any[];
+    expect(until - before).toBeGreaterThanOrEqual(IMPORT_ARCHIVE_YIELD_MS);
+    end('complete');
+    await first;
+    await expect(processor.process(other as any, 't')).resolves.toEqual({ outcome: 'complete' });
+    expect(seen).toHaveLength(1);
+  });
+
+  it('suelta su puesto a los 5 minutos, y también si falla', async () => {
+    const { processor, seen, job } = worker('complete');
+    const archives = (processor as any).archives;
+    archives.execute.mockImplementationOnce(async () => {
+      throw new Error('database down');
+    });
+    await expect(processor.process(job as any, 't')).rejects.toThrow('database down');
+    const now = jest.spyOn(Date, 'now');
+    const start = 1_800_000_000_000;
+    now.mockReturnValue(start);
+    archives.execute.mockImplementationOnce(async (_ref: unknown, stop: () => boolean) => {
+      seen.push(stop());
+      now.mockReturnValue(start + IMPORT_ARCHIVE_SLICE_MS);
+      seen.push(stop());
+      return 'complete';
+    });
+    await processor.process(job as any, 't');
+    now.mockRestore();
+    expect(seen).toEqual([false, true]);
+  });
+
+  it('las entregas que murieron llegan al escritor; al soltar su puesto la cuenta empieza de nuevo', async () => {
+    const { processor, job } = worker('chained');
+    const dead = { ...job, data: { ...job.data, deaths: 3 } };
+    await expect(processor.process(dead as any, 't')).rejects.toBeInstanceOf(DelayedError);
+    expect((processor as any).archives.execute.mock.calls[0][2]).toBe(3);
+    expect(job.updateData).toHaveBeenCalledWith(expect.objectContaining({ deaths: 0 }));
+  });
+
   it('las esperas crecen hasta 6 horas', () => {
     expect([0, 1, 2, 3, 20].map(importArchiveBackoffSeconds)).toEqual([120, 360, 1080, 3240, 21_600]);
   });
@@ -118,10 +180,14 @@ describeTwoStores('Pedir el archivo histórico · Postgres (u6-02)', () => {
       const { queue, repo } = withQueue(env);
       (env.runner as any).repo = repo;
       const { run, job } = await setupRun(h, h.a, skus('W', 3));
+      const waits = [importArchiveGuardKey(run.public_id), importArchiveTriesKey(run.public_id)];
+      for (const key of waits) await env.redis.set(key, '9', 'EX', 600);
       expect(await env.runner.execute(job, JOB)).toBe('completed');
       expect(queue.asked).toEqual([run.id]);
       const row = await h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: h.a.store_id } });
       expect([row.status, row.archive_status]).toEqual(['completed', 'pending']);
+      // Other results: what failed before does not make them wait.
+      expect(await Promise.all(waits.map((key) => env.redis.get(key)))).toEqual([null, null]);
     });
   });
 
@@ -140,10 +206,26 @@ describeTwoStores('Pedir el archivo histórico · Postgres (u6-02)', () => {
       expect((await reconciler.reconcile(new Date())).archives).toBe(queue.asked.length);
       expect(mine()).toEqual([pending, writing, failed]);
 
-      // The one that failed waits; the others are asked again until their job lives.
+      expect([pending, writing, failed].map((id) => queue.deaths.get(id))).toEqual([0, 1, 0]);
+
+      // The one that failed and the one whose worker died wait; the pending one is asked again until its job lives.
       queue.asked.length = 0;
       await reconciler.reconcile(new Date());
+      expect(mine()).toEqual([pending]);
+
+      // After the wait, the one that died again counts one more.
+      const { public_id } = await h.tx.import_runs.findFirstOrThrow({ where: { id: writing, store_id: h.b.store_id } });
+      await env.redis.del(importArchiveGuardKey(public_id));
+      queue.asked.length = 0;
+      queue.live = true;
+      await reconciler.reconcile(new Date());
+      // Its job lives: nothing died, nothing is counted nor waits.
+      expect(await env.redis.get(importArchiveTriesKey(public_id))).toBe('1');
+      expect(await env.redis.get(importArchiveGuardKey(public_id))).toBeNull();
+      queue.live = false;
+      await reconciler.reconcile(new Date());
       expect(mine()).toEqual([pending, writing]);
+      expect(queue.deaths.get(writing)).toBe(2);
       queue.live = true;
       expect((await reconciler.reconcile(new Date())).archives).toBe(0);
     });

@@ -16,7 +16,24 @@ export const IMPORT_ARCHIVE_JOB_NAME = 'import-archive';
 /** One per run: asking twice for the same archive queues it once. */
 export const importArchiveJobId = (publicId: string): string => `import-archive-${publicId}`;
 
-export type ImportArchiveJobData = ImportJobSnapshot;
+export interface ImportArchiveJobData extends ImportJobSnapshot {
+  /** Deliveries before this one that ended without a word (a dead worker). */
+  deaths?: number;
+}
+
+/**
+ * One archive at a time in each worker, and only for this long before it goes
+ * back to the queue: it shares the slots of the loads and the one thread that
+ * parses workbooks, which the analysis of every store waits for.
+ */
+export const IMPORT_ARCHIVE_SLICE_MS = 5 * 60_000;
+/** Until the next slice, or until the archive that is running ends its own. */
+export const IMPORT_ARCHIVE_YIELD_MS = 15_000;
+/** BullMQ takes the jobs without a priority (loads and undos) first. */
+const ARCHIVE_PRIORITY = 10;
+
+export const importArchiveGuardKey = (publicId: string): string => `import:archive-wait:${publicId}`;
+export const importArchiveTriesKey = (publicId: string): string => `import:archive-tries:${publicId}`;
 
 export interface ImportArchiveJobRun {
   id: number;
@@ -32,7 +49,7 @@ const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 
 /** Asks for the archive of a run whose `archive_status` says it is due. */
 export abstract class ImportArchiveQueue {
   /** `false` when its job is already there: it reads the results when it gets to them. */
-  abstract enqueue(run: ImportArchiveJobRun): Promise<boolean>;
+  abstract enqueue(run: ImportArchiveJobRun, deaths?: number): Promise<boolean>;
 }
 
 @Injectable()
@@ -41,7 +58,7 @@ export class BullImportArchiveQueue extends ImportArchiveQueue {
     super();
   }
 
-  async enqueue(run: ImportArchiveJobRun): Promise<boolean> {
+  async enqueue(run: ImportArchiveJobRun, deaths = 0): Promise<boolean> {
     const jobId = importArchiveJobId(run.public_id);
     const earlier = await this.queue.getJob(jobId);
     if (earlier) {
@@ -58,9 +75,11 @@ export class BullImportArchiveQueue extends ImportArchiveQueue {
       roles: [],
       permissions: [],
       request_id: importRunRequestId(run.public_id),
+      ...(deaths > 0 ? { deaths } : {}),
     };
     await this.queue.add(IMPORT_ARCHIVE_JOB_NAME, withJobOrigin(data, 'job:import-archive', run.user_id), {
       jobId,
+      priority: ARCHIVE_PRIORITY,
       // `import_runs.archive_status` is what is tried again, by the reconciler.
       attempts: 1,
       removeOnComplete: true,

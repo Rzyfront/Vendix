@@ -9,7 +9,7 @@ import { IMPORT_REVERT_JOB_NAME, type ImportRevertJobData } from '../revert/impo
 import { ImportRevertRunner, type ImportRevertOutcome } from '../revert/import-revert.runner';
 import { ImportArchiveWriterService, type ImportArchiveOutcome } from '../archive/import-archive-writer.service';
 import { ImportApplySignals } from './import-apply.ports';
-import { IMPORT_ARCHIVE_JOB_NAME, type ImportArchiveJobData } from './import-archive-job';
+import { IMPORT_ARCHIVE_JOB_NAME, IMPORT_ARCHIVE_SLICE_MS, IMPORT_ARCHIVE_YIELD_MS, type ImportArchiveJobData } from './import-archive-job';
 import {
   IMPORT_APPLY_CHAIN_DEADLINE_MS,
   IMPORT_APPLY_CHAIN_DELAY_MS,
@@ -51,6 +51,7 @@ import {
 })
 export class ImportApplyProcessor extends WorkerHost {
   private readonly logger = new Logger(ImportApplyProcessor.name);
+  private archiving = false;
 
   constructor(
     private readonly runner: ImportApplyRunner,
@@ -80,7 +81,7 @@ export class ImportApplyProcessor extends WorkerHost {
         request_id: data.request_id,
       },
       (): Promise<ImportApplyOutcome | ImportRevertOutcome | ImportArchiveOutcome> => {
-        if (job.name === IMPORT_ARCHIVE_JOB_NAME) return this.archive(data);
+        if (job.name === IMPORT_ARCHIVE_JOB_NAME) return this.archive(data as ImportArchiveJobData);
         return revert
           ? revert.execute(data as ImportRevertJobData, String(job.id))
           : this.runner.execute(data as ImportApplyJobData, String(job.id));
@@ -98,10 +99,12 @@ export class ImportApplyProcessor extends WorkerHost {
     }
     if (outcome === 'chained') {
       this.logger.log(`[ImportApply] run=${data.public_id} job=${job.id} → chained`);
-      const at = Date.now() + IMPORT_APPLY_CHAIN_DELAY_MS;
+      const at = Date.now() + (job.name === IMPORT_ARCHIVE_JOB_NAME ? IMPORT_ARCHIVE_YIELD_MS : IMPORT_APPLY_CHAIN_DELAY_MS);
       await job.updateData({
         ...data,
         kind: 'chain',
+        // It ended with its word: what follows is not after a death.
+        ...(job.name === IMPORT_ARCHIVE_JOB_NAME ? { deaths: 0 } : {}),
         queued_attempts: 0,
         enqueued_at: new Date().toISOString(),
         deadline_at: importApplyDeadline(at, IMPORT_APPLY_CHAIN_DEADLINE_MS),
@@ -113,13 +116,20 @@ export class ImportApplyProcessor extends WorkerHost {
     return { outcome };
   }
 
-  /** Between two chunks of 500 rows it stops for a deploy, or at 55 min like a load. */
-  private archive(data: ImportArchiveJobData): Promise<ImportArchiveOutcome> {
+  /** Between two chunks of 500 rows it stops for a deploy, or at the end of its slice; a second one waits its turn. */
+  private async archive(data: ImportArchiveJobData): Promise<ImportArchiveOutcome> {
     if (!this.archives) throw new Error('import-apply: no writer for the archive jobs');
+    if (this.archiving) return 'chained';
+    this.archiving = true;
     const started = Date.now();
-    return this.archives.execute(
-      { id: data.run_id, store_id: data.store_id },
-      () => !!this.signals?.shutdownRequested() || Date.now() - started >= IMPORT_LIMITS.applyChainAfterMs,
-    );
+    try {
+      return await this.archives.execute(
+        { id: data.run_id, store_id: data.store_id },
+        () => !!this.signals?.shutdownRequested() || Date.now() - started >= IMPORT_ARCHIVE_SLICE_MS,
+        data.deaths,
+      );
+    } finally {
+      this.archiving = false;
+    }
   }
 }

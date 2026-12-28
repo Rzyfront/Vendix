@@ -24,7 +24,7 @@ import { ImportApplyTransactions } from './import-apply.ports';
 import { ImportApplyRepository, LOAD_END_TX, type ImportApplyTableRow } from './import-apply.repository';
 import { askImportApprovals, importApprovalRequest, importApprovalWithdrawal, importWaitingTable } from './import-apply-approvals';
 import type { ImportApplyHandler } from './import-apply.types';
-import { ImportArchiveQueue } from './import-archive-job';
+import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey } from './import-archive-job';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
 const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 'waiting-children']);
@@ -84,14 +84,13 @@ export const IMPORT_RECONCILER_SETTLE_BACKOFF_SECONDS = 15 * 60;
 const settleGuardKey = (publicId: string): string => `import:settle:${publicId}`;
 
 /**
- * A historical archive that failed (S3 down, a secret missing) is tried again
- * at once, then after 2, 6, 18… minutes, up to every 6 hours: it never stops.
+ * A historical archive that failed (S3 down, a secret missing) or whose worker
+ * died is tried again at once, then after 2, 6, 18… minutes, up to every 6
+ * hours: it never stops.
  */
 const ARCHIVE_BACKOFF_SECONDS = 2 * 60;
 const ARCHIVE_BACKOFF_MAX_SECONDS = 6 * 60 * 60;
 const ARCHIVE_TRIES_TTL_SECONDS = 7 * 24 * 60 * 60;
-const archiveGuardKey = (publicId: string): string => `import:archive-wait:${publicId}`;
-const archiveTriesKey = (publicId: string): string => `import:archive-tries:${publicId}`;
 /** Seconds until the attempt after number `tries` (0 = the first one again). */
 export const importArchiveBackoffSeconds = (tries: number): number =>
   Math.min(ARCHIVE_BACKOFF_SECONDS * 3 ** Math.min(tries, 10), ARCHIVE_BACKOFF_MAX_SECONDS);
@@ -642,12 +641,15 @@ export class ImportApplyReconciler {
   }
 
   private async requeueArchive(run: CandidateRun): Promise<boolean> {
-    if (run.archive_status === 'failed') {
-      const tries = Number(await this.redis.get(archiveTriesKey(run.public_id)).catch(() => null)) || 0;
-      if (!(await this.firstIn(archiveGuardKey(run.public_id), importArchiveBackoffSeconds(tries)))) return false;
-      await this.redis.set(archiveTriesKey(run.public_id), String(tries + 1), 'EX', ARCHIVE_TRIES_TTL_SECONDS).catch(() => null);
-    }
-    return this.archives!.enqueue(run);
+    if (run.archive_status === 'pending') return this.archives!.enqueue(run);
+    const wait = importArchiveGuardKey(run.public_id);
+    if (await this.redis.get(wait).catch(() => null)) return false;
+    const tries = Number(await this.redis.get(importArchiveTriesKey(run.public_id)).catch(() => null)) || 0;
+    // `writing` without a job: its worker died. With one, nothing is asked nor counted.
+    if (!(await this.archives!.enqueue(run, run.archive_status === 'writing' ? tries + 1 : 0))) return false;
+    await this.redis.set(wait, '1', 'EX', importArchiveBackoffSeconds(tries)).catch(() => null);
+    await this.redis.set(importArchiveTriesKey(run.public_id), String(tries + 1), 'EX', ARCHIVE_TRIES_TTL_SECONDS).catch(() => null);
+    return true;
   }
 
   private async settle(run: CandidateRun): Promise<boolean> {

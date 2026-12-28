@@ -4,6 +4,7 @@ import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
 import { S3Service } from '@common/services/s3.service';
 import { importRunArchivePrefix, ownsImportArchiveKey } from '../cleanup/import-archive-key';
+import { documentTablePage } from '../extract/document/document-check.types';
 import { ImportExtractError } from '../extract/tabular/tabular-limits';
 import { buildHeaderNames } from '../normalize/layout-detection';
 import { isStagingTableReplaced } from '../staging/staging.types';
@@ -26,6 +27,8 @@ export const IMPORT_ARCHIVE_CHUNK_ROWS = 500;
 const CHUNK_CONTENT_TYPE = 'application/gzip';
 /** Times one job looks again at a run whose results changed while it wrote. */
 const MAX_ROUNDS = 5;
+/** Deliveries in a row that died without a word (the worker ran out of memory) before the platform is told. */
+export const IMPORT_ARCHIVE_ALERT_DEATHS = 3;
 
 export type ImportArchiveOutcome = 'complete' | 'chained' | 'failed' | 'skipped';
 
@@ -56,8 +59,9 @@ export const importArchiveChunkKey = (
  *
  * - The rows go to S3 (NDJSON, gzip, encrypted, {@link IMPORT_ARCHIVE_CHUNK_ROWS}
  *   per object): the first line has the columns, the next ones `{ n, c }`
- *   (row of the file and its cells). Object 0 also has in `head` what the
- *   sheet had above the table (titles and its header row).
+ *   (row of the file and its cells). Object 0 also has the `name` of the
+ *   sheet as it came and in `head` what it had above the table (titles and
+ *   its header row).
  * - Postgres has one `import_archives` per table and one entry per row, with
  *   its date, number, total, state and the HMAC of its third party.
  * - Object first, index after, chunk by chunk: a dead worker goes on from the
@@ -82,10 +86,17 @@ export class ImportArchiveWriterService {
     this.reader = new ImportArchiveReader(s3);
   }
 
-  /** `stop`: asked between chunks (a deploy, or a job that is taking too long). */
-  async execute(ref: { id: number; store_id: number }, stop: () => boolean = () => false): Promise<ImportArchiveOutcome> {
+  /**
+   * `stop`: asked after each new chunk (a deploy, or a job that is taking too
+   * long), so every delivery goes at least one further. `deaths`: deliveries
+   * before this one that ended without a word.
+   */
+  async execute(ref: { id: number; store_id: number }, stop: () => boolean = () => false, deaths = 0): Promise<ImportArchiveOutcome> {
     const run = await this.repo.run(ref);
     if (!run || run.archive_status === null || run.archive_status === 'complete') return 'skipped';
+    if (deaths >= IMPORT_ARCHIVE_ALERT_DEATHS) {
+      this.tell(run, 'IMPORT_ARCHIVE_INTERRUPTED', 'El archivo histórico de una importación se corta siempre antes de terminar', `Se cortó ${deaths} veces seguidas. La carga sí terminó y se sigue intentando.`);
+    }
     try {
       for (let round = 0; round < MAX_ROUNDS; round += 1) {
         if (!(await this.repo.move(run, ['pending', 'writing', 'failed'], 'writing'))) return 'skipped';
@@ -94,8 +105,8 @@ export class ImportArchiveWriterService {
         // Not when it went back to `pending` meanwhile: its results changed again.
         if (await this.repo.move(run, ['writing'], 'complete')) return 'complete';
       }
-      // Still `pending`: the reconciler takes it.
-      return 'complete';
+      // Still `pending`: the same job goes on later.
+      return 'chained';
     } catch (error) {
       if (error instanceof ArchiveStop) return 'chained';
       await this.failed(run, error);
@@ -109,19 +120,25 @@ export class ImportArchiveWriterService {
     await this.repo.move(run, ['writing', 'pending'], 'failed');
     await this.repo.failOpen(run);
     const secret = error instanceof ArchiveSecretMissingError;
+    if (secret) {
+      this.tell(run, 'IMPORT_ARCHIVE_SECRET_MISSING', 'Falta IMPORT_ARCHIVE_SECRET: el importador no puede guardar el archivo histórico', message);
+    } else {
+      this.tell(run, 'IMPORT_ARCHIVE_FAILED', 'El importador no pudo guardar el archivo histórico de una importación (la carga sí terminó)', message);
+    }
+  }
+
+  private tell(run: ArchiveRun, errorType: string, title: string, message: string): void {
     this.alerts?.capture({
       source: 'job',
       process: 'import-apply · archivo histórico',
-      errorType: secret ? 'IMPORT_ARCHIVE_SECRET_MISSING' : 'IMPORT_ARCHIVE_FAILED',
+      errorType,
       severity: 'critical',
-      title: secret
-        ? 'Falta IMPORT_ARCHIVE_SECRET: el importador no puede guardar el archivo histórico'
-        : 'El importador no pudo guardar el archivo histórico de una importación (la carga sí terminó)',
+      title,
       message: message.slice(0, 500),
       details: { run_id: run.id },
       storeId: run.store_id,
       organizationId: run.organization_id,
-      groupKey: secret ? 'import-archive-secret-missing' : 'import-archive-failed',
+      groupKey: errorType.toLowerCase().replace(/_/g, '-'),
       context: { module: 'Importador', action: 'guardar el archivo histórico (D21)', origin: 'job:import-archive' },
     });
   }
@@ -130,7 +147,12 @@ export class ImportArchiveWriterService {
 
   private async write(run: ArchiveRun, stop: () => boolean): Promise<void> {
     for (const source of await this.repo.sources(run)) {
-      if (source.archive_deleted_at || (await this.repo.isSourceArchived(run, source.id))) continue;
+      if (source.archive_deleted_at) {
+        // What an earlier attempt left half-written never says that it is still being written.
+        await this.repo.failOpen(run, source.id);
+        continue;
+      }
+      if (await this.repo.isSourceArchived(run, source.id)) continue;
       const secret = importArchiveSecret();
       if (!secret) throw new ArchiveSecretMissingError('IMPORT_ARCHIVE_SECRET is not set');
       const file = new SourceArchive(this.repo, this.s3, run, source, secret, stop);
@@ -139,8 +161,9 @@ export class ImportArchiveWriterService {
         else await this.writeAddedByHand(run, source, file);
       } catch (error) {
         // Its owner deleted the original meanwhile: there is nothing left to read.
-        if (!(error instanceof ArchiveStop) && (await this.repo.originalDeleted(run, source.id))) continue;
-        throw error;
+        if (error instanceof ArchiveStop || !(await this.repo.originalDeleted(run, source.id))) throw error;
+        await this.repo.failOpen(run, source.id);
+        continue;
       }
       await file.close();
     }
@@ -174,9 +197,10 @@ export class ImportArchiveWriterService {
         return;
       }
       sheets.assertRead();
-      return;
     }
-    if (source.archive_key && (copy.size === 0 || source.pages_pending.length > 0 || hasPages(source.pages_failed_ai))) {
+    // Its rows are in its copy, if somebody read it: without one, or with pages left, the original says the rest.
+    const unread = parts ? parts.left_out || (parts.free_text && !hasDocumentRows(copy)) : copy.size === 0;
+    if (source.archive_key && (unread || source.pages_pending.length > 0 || hasPages(source.pages_failed_ai))) {
       await file.original();
     }
   }
@@ -219,6 +243,9 @@ export class ImportArchiveWriterService {
   }
 }
 
+/** Rows the document lane read, not the ones written by hand. */
+const hasDocumentRows = (copy: ReadonlyMap<string, ImportReadRow[]>): boolean =>
+  [...copy].some(([table_key, rows]) => rows.length > 0 && documentTablePage({ table_key, is_manual: false, locator: null }) !== null);
 const hasPages = (value: unknown): boolean => Array.isArray(value) && value.length > 0;
 
 function headOf(sourceId: number, key: string, table: ArchiveTable | null, name: string): Omit<ArchiveHead, 'columns'> {
@@ -227,7 +254,7 @@ function headOf(sourceId: number, key: string, table: ArchiveTable | null, name:
     table_key: key,
     kind: table?.target_key ?? table?.deferred_kind ?? table?.unsupported_kind ?? 'unknown',
     source_system: table?.source_system ?? null,
-    name: maskArchiveLabel(name).slice(0, 255),
+    name,
   };
 }
 
@@ -253,6 +280,8 @@ interface Span {
   first: number;
   last: number;
   read: number;
+  /** The other part of «Dividir» has rows of it too. */
+  shared: boolean;
   sink?: TableSink;
 }
 
@@ -331,8 +360,9 @@ class Sheets {
       if (span) {
         span.first = Math.min(span.first, first_row);
         span.last = Math.max(span.last, last_row);
+        span.shared = true;
       } else {
-        spans.set(table.table_key, { table, mine: live.includes(table), first: first_row, last: last_row, read: 0 });
+        spans.set(table.table_key, { table, mine: live.includes(table), first: first_row, last: last_row, read: 0, shared: false });
       }
     }
     if (spans.size > 0) {
@@ -354,7 +384,8 @@ class Sheets {
     if (!span) {
       // Past the last table: only a column nobody read has something there.
       const last = sheet.spans[sheet.spans.length - 1];
-      if (row.c.length && last.mine && (this.run.split_part === null || this.run.split_part === 1)) {
+      // Of a divided file, whoever has that table keeps it; the first part, when both do.
+      if (row.c.length && last.mine && (!last.shared || this.run.split_part === 1)) {
         await this.sinkOf(sheet, last, part).push(row);
       }
       return;
@@ -528,15 +559,18 @@ class TableSink {
   }
 
   private async flush(): Promise<void> {
-    if (this.file.stop()) throw new ArchiveStop();
     const { repo, run, secret, s3 } = this.file;
-    this.opened ??= await repo.open(run, { ...this.meta, columns: this.columns() });
+    this.opened ??= await repo.open(run, { ...this.meta, name: maskArchiveLabel(this.meta.name).slice(0, 255), columns: this.columns() });
     const { rows, chunk } = this;
     this.rows = [];
     this.chunk += 1;
     this.indexer ??= new ImportArchiveIndexer(this.names(), rows.map((r) => r.c), this.rendered, { secret, store_id: run.store_id });
     if (this.opened.chunks.has(chunk)) return;
-    const first = { columns: this.names(), ...(chunk === 0 && this.head.length ? { head: this.head } : {}) };
+    const first = {
+      columns: this.names(),
+      ...(chunk === 0 ? { name: this.meta.name } : {}),
+      ...(chunk === 0 && this.head.length ? { head: this.head } : {}),
+    };
     const body = [first, ...rows].map((line) => `${JSON.stringify(line)}\n`).join('');
     await s3.putObjectEncrypted(
       importArchiveChunkKey(run, this.meta.source_id, this.meta.table_key, chunk),
@@ -545,5 +579,7 @@ class TableSink {
     );
     const indexer = this.indexer;
     await repo.insertEntries(run, this.opened.id, rows.map((row) => ({ row_number: row.n, chunk, reason: null, ...indexer.read(row.c) })));
+    // After the chunk, never before: a delivery that only finds written ones still moves on.
+    if (this.file.stop()) throw new ArchiveStop();
   }
 }

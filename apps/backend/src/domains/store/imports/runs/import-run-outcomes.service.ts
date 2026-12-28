@@ -26,7 +26,7 @@ import {
 } from '../common/import-tenant-sql';
 import { clearImportCancel } from '../common/import-cancel-signal';
 import { renewImportDraftLife } from './import-run-draft-life';
-import { ImportArchiveQueue } from '../apply/import-archive-job';
+import { ImportArchiveQueue, importArchiveGuardKey, importArchiveTriesKey } from '../apply/import-archive-job';
 import { ImportAiLaneDispatcher } from '../analysis/import-ai-lane.dispatcher';
 import {
   IMPORT_RUN_LOAD_END_STATUSES,
@@ -274,7 +274,11 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     }
     if (facts.archive_status === 'pending') {
       // If the queue does not answer, the reconciler asks again.
-      await this.step(move, 'archive', async () => this.archives?.enqueue(facts));
+      await this.step(move, 'archive', async () => {
+        // Other results, another count: what failed before does not make this one wait.
+        await this.redis.del(importArchiveGuardKey(facts.public_id), importArchiveTriesKey(facts.public_id)).catch(() => 0);
+        await this.archives?.enqueue(facts);
+      });
     }
     if (importRunMoveFinishes(move)) {
       await this.step(move, 'finished', () => this.emitFinished(facts, move.to.status));

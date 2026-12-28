@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { importScopedExecuteRaw, importScopedQueryRaw, importScopedSql, tenantSql, tenantWhere } from '../common/import-tenant-sql';
 import type { ImportRowLedger } from '../normalize/row-ledger';
@@ -95,6 +96,7 @@ const TABLE_SELECT = {
 
 /** Rows whose state is written per statement. */
 const STATE_STRETCH_ROWS = 5_000;
+const SYNC_TX = { maxWait: 10_000, timeout: 60_000 } as const;
 
 @Injectable()
 export class ImportArchiveRepository {
@@ -254,11 +256,12 @@ export class ImportArchiveRepository {
   }
 
   /** A failed attempt leaves its half-written tables to be seen; the next one takes them again. */
-  async failOpen(run: RunRef): Promise<void> {
+  async failOpen(run: RunRef, sourceId?: number): Promise<void> {
     await importScopedExecuteRaw(
       this.db,
       importScopedSql`UPDATE "import_archives" SET "status" = 'failed', "updated_at" = now()
-        WHERE "run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id })} AND "status" = 'writing'`,
+        WHERE "run_id" = ${run.id} AND ${tenantSql({ store_id: run.store_id })} AND "status" = 'writing'
+          AND ("source_id" = ${sourceId ?? null}::int OR ${sourceId ?? null}::int IS NULL)`,
     );
   }
 
@@ -272,7 +275,9 @@ export class ImportArchiveRepository {
    *
    * `loaded`: some try loaded it and it is still there; `reverted`: it was
    * loaded and undone («Carga deshecha»); `archive_only`: the rest, with its
-   * reason. A row whose personal data was erased (u6-14) keeps saying so.
+   * reason. A record that was already gone when it was undone
+   * (`not_applicable`) is undone too. A row whose personal data was erased
+   * (u6-14) keeps saying so.
    */
   async syncStates(run: RunRef): Promise<void> {
     const store = { store_id: run.store_id };
@@ -297,10 +302,24 @@ export class ImportArchiveRepository {
     }
   }
 
-  private async syncStretch(storeId: number, archiveId: number, from: number, to: number): Promise<void> {
+  /**
+   * Holds the archive while it writes: an import and its retry may do it at
+   * once, and the one that waits reads the results after the other wrote.
+   */
+  private syncStretch(storeId: number, archiveId: number, from: number, to: number): Promise<void> {
+    return this.db.$transaction(async (tx: Prisma.TransactionClient) => {
+      await importScopedQueryRaw(
+        tx,
+        importScopedSql`SELECT a."id" FROM "import_archives" a WHERE a."id" = ${archiveId} AND ${tenantSql({ store_id: storeId }, 'a')} FOR UPDATE`,
+      );
+      await this.writeStates(tx, storeId, archiveId, from, to);
+    }, SYNC_TX);
+  }
+
+  private async writeStates(tx: Prisma.TransactionClient, storeId: number, archiveId: number, from: number, to: number): Promise<void> {
     const store = { store_id: storeId };
     await importScopedExecuteRaw(
-      this.db,
+      tx,
       importScopedSql`WITH RECURSIVE target AS (
           SELECT a."id", a."run_id", a."source_id", a."table_key", s."archive_key"
           FROM "import_archives" a JOIN "import_sources" s ON s."id" = a."source_id" AND s."run_id" = a."run_id"
@@ -329,8 +348,8 @@ export class ImportArchiveRepository {
             JOIN "import_row_outcomes" o ON o."run_id" = y."run_id" AND o."source_id" = y."source_id" AND o."table_key" = y."table_key"
               AND o."row_number" BETWEEN ${from}::int AND y.last_row AND ${tenantSql(store, 'o')}
             LEFT JOIN LATERAL (
-              SELECT COALESCE(BOOL_OR(m."revert_status" = 'reverted'), false) AS reverted,
-                COALESCE(BOOL_OR(m."revert_status" <> 'reverted'), false) AS live
+              SELECT COALESCE(BOOL_OR(m."revert_status" = 'reverted' OR (m."revert_status" = 'not_applicable' AND o."outcome" <> 'unchanged')), false) AS reverted,
+                COALESCE(BOOL_OR(m."revert_status" NOT IN ('reverted', 'not_applicable')), false) AS live
               FROM "import_run_items" m
               WHERE m."run_id" = o."run_id" AND m."entity" = o."entity" AND m."entity_id" = o."entity_id" AND ${tenantSql(store, 'm')}
             ) i ON true
