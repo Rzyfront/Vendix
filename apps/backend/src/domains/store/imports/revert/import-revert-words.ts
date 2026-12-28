@@ -56,13 +56,16 @@ const MESSAGES: Readonly<Record<string, string>> = {
  * Before the first undo there is no stored key yet: the probe only says
  * «already used». For these modules that has a name and a place to go.
  */
-const USED_DOWNSTREAM: Readonly<Partial<Record<ImportRevertNode, string>>> = {
-  purchase_orders: 'Ya se aprobó, se recibió o se pagó; gestiónala desde Compras',
-  expenses: 'Ya se aprobó, se rechazó o está en un documento recibido; gestiónalo desde Gastos',
+const BEFORE_UNDO: Readonly<Partial<Record<ImportRevertNode, Partial<Record<RevertBlockReason, string>>>>> = {
+  purchase_orders: { used_downstream: 'Ya se aprobó, se recibió o se pagó; gestiónala desde Compras' },
+  expenses: {
+    used_downstream: 'Ya se aprobó, se rechazó o está en un documento recibido; gestiónalo desde Gastos',
+    payment_registered: 'Ya se pagó; gestiónalo desde Gastos',
+  },
 };
 
 export const importRevertTargetText = (target: ImportRevertNode, reason: RevertBlockReason): string | undefined =>
-  reason === 'used_downstream' ? USED_DOWNSTREAM[target] : undefined;
+  BEFORE_UNDO[target]?.[reason];
 
 const VARIANT_ZEROED = 'imports.revert.products.variant_zeroed';
 

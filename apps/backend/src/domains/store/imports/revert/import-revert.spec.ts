@@ -1352,6 +1352,7 @@ describe('what stays, and who said no (u5-22)', () => {
   it('before the first undo a purchase or an expense in use already says where to manage it (u5-26)', () => {
     expect(importRevertTargetText('purchase_orders', 'used_downstream')).toContain('desde Compras');
     expect(importRevertTargetText('expenses', 'used_downstream')).toContain('desde Gastos');
+    expect(importRevertTargetText('expenses', 'payment_registered')).toBe('Ya se pagó; gestiónalo desde Gastos');
     expect(importRevertTargetText('purchase_orders', 'window_expired')).toBeUndefined();
     expect(importRevertTargetText('products', 'used_downstream')).toBeUndefined();
   });
