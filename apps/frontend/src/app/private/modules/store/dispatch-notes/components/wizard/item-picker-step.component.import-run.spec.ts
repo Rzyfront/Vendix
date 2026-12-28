@@ -395,7 +395,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       });
     });
 
-    it('una línea sin costo ni SKU en un traslado queda en 0 y lo dice', () => {
+    it('una línea sin precio ni SKU en un traslado queda en 0 y lo dice, hablando de precio (u5-50)', () => {
       wizard.setDirection('outbound');
       wizard.setSubtype('transfer_out');
       api.lines.and.returnValue(
@@ -409,8 +409,8 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       expect(step.importLinesNotices()).toEqual([
         {
           kind: 'unpriced',
-          title: '1 línea sin costo',
-          hint: DOCUMENT_LINES_COPY.unpricedDispatchHint,
+          title: '1 línea sin precio',
+          hint: 'El archivo no trae su precio, o lo trae en 0: la remisión queda sin el valor de estas líneas.',
           labels: ['Sin código'],
           keys: ['3:'],
         },

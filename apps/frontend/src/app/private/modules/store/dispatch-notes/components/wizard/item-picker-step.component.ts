@@ -108,8 +108,11 @@ const IMPORT_MARK_LOOKUPS = 150;
 export const serialsUnknown = (count: number): string =>
   `No pudimos consultar en el catálogo si ${count === 1 ? '1 producto de la importación lleva' : `${count} productos de la importación llevan`} serial: revísa${count === 1 ? 'lo' : 'los'} antes de confirmar la remisión.`;
 
-/** The same notice in a note that goes out: what its items carry is a value, not a cost. */
+/** The same notice in a note that goes out: what its items carry is a price or a value, not a cost. */
 function inTermsOfValue(notice: DocumentLinesNotice): DocumentLinesNotice {
+  if (notice.kind === 'unpriced') {
+    return { ...notice, title: notice.title.replace(/sin costo$/, 'sin precio'), hint: notice.hint.replace('no trae su costo', 'no trae su precio') };
+  }
   if (notice.kind !== 'mixed') return notice;
   const reword = (text: string): string => text.replace(/sin costo/g, 'sin valor').replace(/El costo/g, 'El valor');
   return { ...notice, title: reword(notice.title), hint: reword(notice.hint), labels: notice.labels.map((label) => label.replace(/sin costo$/, 'sin valor')) };
