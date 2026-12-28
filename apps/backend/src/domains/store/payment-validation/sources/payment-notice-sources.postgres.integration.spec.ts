@@ -142,7 +142,10 @@ describeDestructiveE2E('Varios correos que avisan, contra Postgres real (QUI-146
     });
   }
   const methodOf = async (storeId: number) =>
-    (await db.store_payment_methods.create({ data: { store_id: storeId, system_payment_method_id: transferId, state: 'enabled' } })).id;
+    (
+      (await db.store_payment_methods.findFirst({ where: { store_id: storeId, system_payment_method_id: transferId } })) ??
+      (await db.store_payment_methods.create({ data: { store_id: storeId, system_payment_method_id: transferId, state: 'enabled' } }))
+    ).id;
 
   beforeAll(async () => {
     assertDisposableDatabase();
