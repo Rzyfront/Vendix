@@ -35,6 +35,8 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
     payments: Array<{ day: number; amount: number; state: 'succeeded' | 'refunded' | 'partially_refunded' | 'cancelled' }>;
     refund?: {
       day: number; amount: number; tax: number; shipping?: number;
+      /** Intereses que salieron aparte de `amount` (QUI-1398). */
+      interest?: number;
       /** Unidades que vuelven al inventario (de 2). */
       units?: number;
       /** `payment`: enlazada al pago. `notes`: varios pagos en efectivo. `abono`: de Cartera. */
@@ -114,6 +116,7 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
             : null,
           amount: refund.amount, tax_refund: refund.tax, shipping_refund: refund.shipping ?? 0,
           subtotal_refund: refund.amount - refund.tax - (refund.shipping ?? 0),
+          interest_refund: refund.interest ?? 0,
           state: 'completed', refund_method: 'cash',
           requested_at: at(refund.day), processed_at: at(refund.day), created_at: at(refund.day),
           refund_items: refund.units
@@ -221,6 +224,18 @@ describeDestructiveE2E('Panel, Estado de Resultados e impuestos dicen lo mismo (
       panel: -33_613.45, balance: -40_000, accumulated: 0, statement: 0,
     });
     expect(await read(0, 1)).toMatchObject({ panel: 0, balance: 0, accumulated: 0, statement: 0 });
+  });
+
+  it('los intereses que se devuelven con el abono tampoco restan', async () => {
+    const read = await sell({
+      state: 'cancelled',
+      payments: [{ day: 0, amount: 42_000, state: 'cancelled' }],
+      refund: { day: 1, amount: 40_000, interest: 2_000, tax: 6_386.55, link: 'payment' },
+    });
+    expect(await read(0, 0)).toMatchObject({ income: 42_000, balance: 42_000 });
+    expect(await read(0, 1)).toMatchObject({
+      income: 42_000, refunds: 42_000, panel: 0, balance: 0, accumulated: 0, statement: 0,
+    });
   });
 
   it('dos abonos en efectivo de días distintos, devueltos juntos', async () => {

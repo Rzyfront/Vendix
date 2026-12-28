@@ -1504,7 +1504,7 @@ export class FinancialAnalyticsService {
         COALESCE(SUM(entry.amount), 0) AS accumulated_returned_income
       FROM (
         SELECT
-          r.amount * paid.share AS amount,
+          (r.amount + r.interest_refund) * paid.share AS amount,
           ${REFUND_PASSTHROUGH_TAX_SQL} * paid.share AS tax,
           paid.state,
           paid.at
