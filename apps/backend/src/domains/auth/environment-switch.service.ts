@@ -66,8 +66,10 @@ export class EnvironmentSwitchService {
   /**
    * Active stores this person can enter with `switchEnvironment('STORE_ADMIN')`,
    * by its same rule: every store of the organization for `ANY_STORE_ROLES`,
-   * only the assigned ones for the rest. Read-only: it grants nothing, and the
-   * switch checks the access again.
+   * only the assigned ones for the rest. A role given in one store counts only
+   * there, as in the session it opens (`buildActiveUserRolesWhere`): a manager
+   * of A assigned to B would enter B without that role. Read-only: it grants
+   * nothing, and the switch checks the access again.
    */
   async listEnterableStores(
     userId: number,
@@ -78,18 +80,30 @@ export class EnvironmentSwitchService {
         state: true,
         organization_id: true,
         organizations: { select: { account_type: true } },
-        user_roles: { select: { roles: { select: { name: true } } } },
+        user_roles: {
+          select: { store_id: true, roles: { select: { name: true } } },
+        },
       },
     });
     if (!user || isSessionBlockedState(user.state)) {
       throw new UnauthorizedException('Usuario no encontrado');
     }
 
-    const role_names = user.user_roles.map((ur) => ur.roles?.name ?? '');
+    /** Stores where one of `names` holds; `null` = the whole organization. */
+    const storesOf = (names: readonly string[]): number[] | null => {
+      const held = user.user_roles.filter((ur) =>
+        names.includes(ur.roles?.name ?? ''),
+      );
+      return held.some((ur) => ur.store_id === null)
+        ? null
+        : held.flatMap((ur) => ur.store_id ?? []);
+    };
+    const any_store = storesOf(ANY_STORE_ROLES);
+    const entry = storesOf(STORE_ENTRY_ROLES);
     if (
       !user.organization_id ||
       isApiPartnerOrg(user.organizations) ||
-      !role_names.some((name) => STORE_ENTRY_ROLES.includes(name))
+      entry?.length === 0
     ) {
       return [];
     }
@@ -98,9 +112,17 @@ export class EnvironmentSwitchService {
       where: {
         organization_id: user.organization_id,
         is_active: true,
-        ...(role_names.some((name) => ANY_STORE_ROLES.includes(name))
+        ...(any_store === null
           ? {}
-          : { store_users: { some: { user_id: userId } } }),
+          : {
+              OR: [
+                { id: { in: any_store } },
+                {
+                  ...(entry === null ? {} : { id: { in: entry } }),
+                  store_users: { some: { user_id: userId } },
+                },
+              ],
+            }),
       },
       select: { slug: true, name: true },
       orderBy: [{ name: 'asc' }, { id: 'asc' }],

@@ -1,5 +1,5 @@
 import { IMPORT_TARGET_LABELS } from '../../../constants/copy/common';
-import { IMPORT_REVIEW_COPY, type ImportDecisionText, importDecisionText } from '../../../constants/copy/review';
+import { IMPORT_REVIEW_COPY, type ImportDecisionText, importAutoEntriesAnswer, importDecisionText } from '../../../constants/copy/review';
 import type {
   ImportExistingChoiceCounts,
   ImportExistingCounts,
@@ -252,16 +252,31 @@ export const importIsColumnDecision = (decision: ImportDecisionView): boolean =>
 const ACTION_DECISIONS: readonly ImportDecisionView['kind'][] = ['row_limit', 'staging_capacity', 'fiscal_not_ready'];
 export const importIsActionDecision = (decision: ImportDecisionView): boolean => ACTION_DECISIONS.includes(decision.kind);
 
+const NONE_REPEATED = 'Ya no quedan registros repetidos en el archivo';
+
 export function importDecisionTextOf(
   decision: ImportDecisionView,
   view: ImportReviewView,
   columns?: ImportReviewColumns,
 ): ImportDecisionText {
   const table = view.tables.find((entry) => entry.table_id === decision.table_id);
-  return importDecisionText(decision, {
+  const text = importDecisionText(decision, {
     sheet: table ? importTableName(table, view.sources) : '',
     column: decision.column ? importColumnHeader(decision.column, columns) : '',
     target: table?.target ?? null,
+  });
+  // The card stays with its answer once the last repeated one was solved.
+  return decision.kind === 'duplicate' && decision.details?.['keys'] === 0 ? { ...text, title: NONE_REPEATED } : text;
+}
+
+/** The card came back with the option of reverting the loads `value` picked: there is something to see. */
+export function importOffersLoads(decision: ImportDecisionView, value: string): boolean {
+  const asked = importAutoEntriesAnswer(value);
+  if (asked?.stock?.kind !== 'revert') return false;
+  const picked = [...asked.stock.groups].sort().join('+');
+  return decision.options.some((option) => {
+    const answer = importAutoEntriesAnswer(option.value);
+    return answer?.autos === asked.autos && answer.stock?.kind === 'revert' && [...answer.stock.groups].sort().join('+') === picked;
   });
 }
 

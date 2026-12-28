@@ -8,8 +8,10 @@ import {
   voidEntryWithReversal,
   type VoidPlacement,
 } from '../../accounting/journal-entries/journal-entry-flow.service';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 import {
   importScopedExecuteRaw,
+  importScopedQueryRaw,
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
@@ -110,6 +112,42 @@ const PLACEMENT_BLOCKS: Record<string, RevertBlockReason> = {
   declaration_presented: 'declaration_presented',
 };
 
+/**
+ * Bank reconciliation, in ANY state, that holds the entry `entry` (SQL of its
+ * id): crossed with a movement, one of the entries crossed with a single
+ * movement, or an approved adjustment. `NULL` = none. The only condition of
+ * the preview, of the undo and of the initial stock of the historical entries.
+ */
+export const entryReconciliationSql = (entry: Prisma.Sql): Prisma.Sql => Prisma.sql`(
+  SELECT br."reconciliation_id" FROM (
+    SELECT m."reconciliation_id" FROM "bank_reconciliation_matches" m WHERE m."accounting_entry_id" = ${entry}
+    UNION ALL
+    SELECT m."reconciliation_id" FROM "bank_reconciliation_match_items" mi
+      JOIN "bank_reconciliation_matches" m ON m."id" = mi."match_id" WHERE mi."accounting_entry_id" = ${entry}
+    UNION ALL
+    SELECT j."reconciliation_id" FROM "bank_reconciliation_adjustments" j
+      WHERE j."accounting_entry_id" = ${entry} AND j."status" = 'approved'
+  ) br ORDER BY br."reconciliation_id" LIMIT 1)`;
+
+/**
+ * The void found, once the entry was already marked, that it can no longer be
+ * undone: whoever opened the transaction must roll it back. The undo engine
+ * leaves the record blocked with `reason`.
+ */
+export class EntryReversalRollbackError extends Error {
+  constructor(
+    readonly reason: RevertBlockReason,
+    readonly entry_id: number,
+  ) {
+    super(`Import entry reversal rolled back: ${reason}`);
+    this.name = 'EntryReversalRollbackError';
+  }
+}
+
+/** A reconciliation completed between the decision and the write (QUI-1330). */
+const isEntryReconciled = (error: unknown): boolean =>
+  error instanceof VendixHttpException && error.errorCode === ErrorCodes.ACC_ENTRY_RECONCILED.code;
+
 /** Prisma errors after which the whole item transaction is retried. */
 const RETRYABLE_CODES = new Set(['P2002', 'P2034']);
 
@@ -136,6 +174,7 @@ const ENTRY_SELECT = {
   fiscal_period_id: true,
   total_debit: true,
   total_credit: true,
+  source_type: true,
   source_document_type: true,
   source_document_id: true,
   source_reference: true,
@@ -171,6 +210,7 @@ type LoadedEntry = Omit<VoidableEntry, 'accounting_entity_id'> & {
   /** Nullable in the schema; `decide` blocks an entry without it. */
   accounting_entity_id: number | null;
   status: string;
+  source_type: string | null;
   entry_date: Date;
   fiscal_period: {
     id: number;
@@ -531,7 +571,9 @@ export class ImportEntryReversalAdapter {
       { organization_id: input.organization_id, user_id: input.user_id ?? null },
       decision.placement,
       input.reason?.trim() || `Reversión de importación #${input.run_number}`,
-    );
+    ).catch((error: unknown) => {
+      throw isEntryReconciled(error) ? new EntryReversalRollbackError('entry_reconciled', entry.id) : error;
+    });
     if (big) await copyReversedLines(tx, input.organization_id, entry.id, reversal_entry.id);
     this.logger.log(
       `import ${goal} ${ctx.revert_public_id}: entry #${entry.id} voided, reversal #${reversal_entry.id}`,
@@ -623,18 +665,17 @@ export class ImportEntryReversalAdapter {
       };
     }
 
-    const match = await tx.bank_reconciliation_matches.findFirst({
-      where: {
-        accounting_entry_id: entry.id,
-        accounting_entry: { organization_id: input.organization_id },
-      },
-      select: { id: true, reconciliation_id: true },
-    });
-    if (match) {
+    const [held] = await importScopedQueryRaw<{ reconciliation_id: number | null }[]>(
+      tx,
+      importScopedSql`SELECT ${entryReconciliationSql(Prisma.sql`e."id"`)} AS reconciliation_id
+        FROM "accounting_entries" e
+        WHERE e."id" = ${entry.id} AND ${tenantSql({ organization_id: input.organization_id }, 'e')}`,
+    );
+    if (held?.reconciliation_id != null) {
       return {
         kind: 'blocked',
         reason: 'entry_reconciled',
-        ref: { ref_table: 'bank_reconciliations', ref_id: match.reconciliation_id },
+        ref: { ref_table: 'bank_reconciliations', ref_id: Number(held.reconciliation_id) },
       };
     }
 
@@ -690,6 +731,8 @@ export class ImportEntryReversalAdapter {
         entry_number: entry.entry_number,
         entry_date: entry.entry_date,
         accounting_entity_id: entry.accounting_entity_id,
+        fiscal_period_id: entry.fiscal_period_id,
+        source_type: entry.source_type,
         total_debit: entry.total_debit,
         fiscal_period: entry.fiscal_period,
       },

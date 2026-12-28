@@ -764,6 +764,7 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
   it.each([
     ['todas leídas', [['saved', [1, 2]]], false],
     ['una dejada por fuera sin leerla', [['saved', [1]], ['excluded', [2]]], true],
+    ['una cuyo último lote falló', [['saved', [1]], ['failed', [2]]], true],
     ['una leída y después excluida', [['saved', [1, 2]], ['excluded', [2]]], true],
     ['una excluida y después leída', [['excluded', [2]], ['saved', [1, 2]]], false],
     ['un lote que se dividió y sus mitades leídas', [['excluded', [1, 2], { split: true }], ['saved', [1]], ['saved', [2]]], false],

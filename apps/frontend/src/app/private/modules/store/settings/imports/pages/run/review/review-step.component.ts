@@ -123,6 +123,7 @@ import {
   importIsActionDecision,
   importIsColumnDecision,
   importModulesAcrossFiles,
+  importOffersLoads,
   importPendingAnalysis,
   importReplacedRows,
   importReviewSummary,
@@ -1785,8 +1786,9 @@ export class ReviewStepComponent {
     if (!(await this.review.decide(decision, answer.value, answer.typed))) return;
     this.reopened.set(null);
     if (importPicksLoads(decision, answer.value)) {
-      // Nothing was decided: the same card comes back with how the stock would end.
-      this.review.announcement.set(this.copy.stockLoads.picked);
+      // Nothing was decided: the same card comes back with how the stock would end, or with why those cannot be reverted.
+      const back = this.decisions().find(({ id }) => id === decision.id) ?? decision;
+      this.review.announcement.set(importOffersLoads(back, answer.value) ? this.copy.stockLoads.picked : this.textOf(back).title);
       this.afterRender(() => this.focusPending(`decision:${decision.id}`));
       return;
     }

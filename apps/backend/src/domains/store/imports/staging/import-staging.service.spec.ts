@@ -1035,6 +1035,34 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         expect(t.seen()).not.toHaveProperty(D17);
       });
 
+      it('responder D17 valida una sola vez la hoja de existencias de la organización (u5-25)', async () => {
+        const question = { options: [option('yes'), option('no')], suggested: 'yes', subject: 'run', details: { message: '¿Ya incluyen…?' } };
+        const subledgersCard = jest.fn(async (..._args: unknown[]) => question);
+        const balance = {
+          ...fakeHandler({ key: 'opening_balances', fields: [field('account_code', 'Cuenta', true, ['cuenta'])], matchKeys: [], movements: ['opening_balance'] }),
+          subledgersCard,
+        };
+        const stock = {
+          ...fakeHandler({ key: 'org_inventory_adjustments', fields: [field('sku', 'SKU', true, ['sku'])], matchKeys: [], movements: ['initial_stock'] }),
+          initialStockStores: jest.fn(async () => [7]),
+        };
+        const w = build({ handlers: [balance as any, stock as any] });
+        const { run, tableId } = await analyzed(w, AUTHOR, [['A']], {
+          target_key: 'org_inventory_adjustments', movement: 'initial_stock',
+          column_map: [{ column_index: 0, header: 'SKU', field: 'sku', decided_by: 'rule' }],
+        });
+        await asUser(AUTHOR, async () => {
+          await w.validation.revalidateTable(await w.access.reload(run), tableId);
+          await w.decisions.settle(await w.access.reload(run));
+        });
+        expect(subledgersCard).toHaveBeenLastCalledWith(expect.anything(), run.id, [7]);
+        const card = w.db.rows('import_decisions', { run_id: run.id }).find((c: any) => c.kind === D17 && c.status === 'open');
+        stock.validateRows.mockClear();
+        await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'yes' } as any));
+        expect(stock.validateRows).toHaveBeenCalledTimes(1);
+        expect((stock.validateRows.mock.calls as any[])[0][1].decisions).toMatchObject({ [D17]: 'yes' });
+      });
+
       it('doble conteo: cada cuenta tiene su tarjeta y su respuesta, y se van por separado', async () => {
         const t = await opening();
         const card = (column: string | undefined, ...values: string[]) => ({ kind: DOUBLE, impact: 'high', message: column ?? 'general', options: values.map(option), details: {}, ...(column ? { column } : {}) });

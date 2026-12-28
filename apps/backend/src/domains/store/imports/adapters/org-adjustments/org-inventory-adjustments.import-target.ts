@@ -27,16 +27,23 @@ import type {
   RevertCtx,
 } from '../../contracts/import-target-handler.types';
 import { PosteriorActivityProbe } from '../../revert/posterior-activity.probe';
+import { STAGING_IGNORED_TABLE_STATUSES, isStagingTableReplaced } from '../../staging/staging.types';
+import { subledgersStoresOfRun, type SubledgersStores } from '../import-subledgers-answer';
 import {
   INVENTORY_ADJUSTMENT_IMPORT_FIELDS,
+  INVENTORY_APPROVAL_DECISION,
   INVENTORY_NO_ENTRY_DECISION,
   ImportApprovalRequiredError,
   InventoryAdjustmentsImportTarget,
+  decisionReader,
   issue,
   looseKey,
+  subledgersAnswer,
   text,
   type Catalog,
   type Db,
+  type ExistingCountLine,
+  type InitialStockLine,
   type InventoryApplyRowResult,
   type InventoryApprovalCard,
   type InventoryApprovalCounts,
@@ -46,6 +53,7 @@ import {
   type ProductRefusal,
   type RowPlan,
   type RowPlanInput,
+  type StoredDecision,
 } from '../inventory-adjustments.import-target';
 
 /**
@@ -103,12 +111,30 @@ interface OrgCatalog extends Catalog {
   accounts: Map<number | null, string | null>;
   /** The catalog of a page that is being written, not of a preview. */
   loading?: boolean;
-  /** The stores post their stock and the central warehouse does not. */
-  central_unposted?: boolean;
+  /** Stock rows of the products of the catalog, read at once (`stockPlaceKey`); absent, each row asks for its own. */
+  stocked?: ReadonlySet<string>;
+  /** What to say of the central warehouse, when some store posts its stock and it does not. */
+  central_warning?: string | null;
 }
 
-/** How long a load trusts that the accounts of a store work (their entries are made after the page anyway). */
+/** How long a load trusts what it read of the accounting of a store (its entries are made after the page anyway). */
 const ACCOUNTS_OK_MS = 30_000;
+
+/** Column of a warehouse row of a store with stock of its own, for the costs of the preview. */
+interface CostedStock {
+  product_id: number;
+  variant_id: number | null;
+  location_id: number;
+  store_id: number | null;
+  quantity: number;
+  cost: number;
+}
+
+/** Entries the initial stock of the file will make, each one in the store of its location. */
+export interface OrgStockPlan {
+  initial: InitialStockLine[];
+  counts: ExistingCountLine[];
+}
 
 /**
  * The accounts could not be read in the middle of a load: no row is wrong.
@@ -153,11 +179,17 @@ export const ORG_INVENTORY_ADJUSTMENT_IMPORT_FIELDS: readonly FieldSpec[] =
 
 export const ORG_SCOPE_REQUIRED_MESSAGE =
   'Este archivo ajusta bodegas de la organización: impórtalo desde el panel de la organización, en Inventario → Ajustes de Stock';
+/** Code the preview leaves on an initial stock that will load as a count. */
+const COUNT_FALLBACK_CODE = 'count_fallback';
 const COUNT_FALLBACK_WARNING =
   'Ya hay existencias de este producto en la bodega: se registrará como diferencia de conteo';
 const COST_NOT_USED = ', sin usar el costo del archivo';
 export const CENTRAL_WITHOUT_ENTRY_WARNING =
-  'La bodega central no tiene contabilidad propia porque cada tienda lleva la suya: cambia la existencia, pero no se registra un asiento';
+  'La bodega central no tiene contabilidad propia porque cada tienda lleva la suya: cambia la existencia, pero no se registra un asiento, y tampoco entrará a los libros de una tienda cuando lo traslades. Si este inventario ya es de una tienda, cárgalo en la bodega de esa tienda';
+export const CENTRAL_NOT_CHECKED_WARNING =
+  'No pudimos comprobar si la bodega central registra asientos. Si cada tienda lleva su contabilidad, este inventario no entrará a los libros, tampoco cuando lo traslades a una tienda. Si ya es de una tienda, cárgalo en la bodega de esa tienda';
+export const COUNT_WITHOUT_STOCK_WARNING =
+  'Este producto no tiene existencias en esa bodega: entrará con la cantidad contada. Revisa que la bodega sea la correcta';
 /** The location changed of store after the run took its locks. */
 export const STORE_CHANGED_MESSAGE =
   'La bodega cambió de tienda mientras se cargaba el archivo: vuelve a importar esta fila';
@@ -173,6 +205,10 @@ interface AccountsPlace {
   organization_id: number;
   store_id: number | null;
 }
+const costsKey = (product: Pick<ProductRef, 'product_id' | 'variant_id'>): string =>
+  `${product.product_id}:${product.variant_id ?? 'base'}`;
+const stockPlaceKey = (product: Pick<ProductRef, 'product_id' | 'variant_id'>, locationId: number): string =>
+  `${costsKey(product)}:${locationId}`;
 const accountsKey = (place: AccountsPlace): string => `${place.organization_id}:${place.store_id ?? 'central'}`;
 
 const refusal = (product: ProductRefusal): { issue: ImportRowIssue } => ({
@@ -193,10 +229,14 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
   override readonly revertPermission =
     IMPORT_TARGET_PERMISSIONS.org_inventory_adjustments.revert as readonly string[];
 
+  /** The opening balances, once registered (D17). */
+  private readonly balances: NonNullable<ConstructorParameters<typeof InventoryAdjustmentsImportTarget>[4]>;
   /** Catalog of the page each transaction is writing: its stores share it. */
   private readonly pages = new WeakMap<object, OrgCatalog>();
   /** Until when the accounts of a store (`organization:store`) are known to work. */
   private readonly accountsOk = new Map<string, number>();
+  /** Whether a store makes entries of its stock, and until when that is trusted. */
+  private readonly posting = new Map<string, { posts: boolean; until: number }>();
 
   constructor(
     prisma: StorePrismaService,
@@ -208,6 +248,7 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     requests?: ConstructorParameters<typeof InventoryAdjustmentsImportTarget>[5],
   ) {
     super(prisma, adjustments, reversal, undefined, opening, requests);
+    this.balances = opening ?? (() => null);
   }
 
   // ── Tenant of a row ────────────────────────────────────────────────────────
@@ -232,6 +273,67 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     runStoreId: number,
   ): Promise<number> {
     return (await this.productStores(db, organizationId, [productId])).get(productId) ?? runStoreId;
+  }
+
+  protected override stockStoreId(): number | null {
+    return RequestContextService.getStoreId() ?? null;
+  }
+
+  /** Of the store that holds the stock: only its own balance may already include it. */
+  protected override async asksSubledgers(tenant: { store_id: number; organization_id: number }, runId: number): Promise<boolean> {
+    const store = this.stockStoreId();
+    const card = await this.balances()?.subledgersCard(tenant, runId, [store]);
+    return !!card?.details.stores?.some(({ id }) => id === store);
+  }
+
+  /**
+   * The engine answers nothing for a store that keeps no accounting, or for
+   * the central warehouse when each store has its own: announced, the stock
+   * would wait for ever for an entry. Unread, the engine decides.
+   */
+  protected override async postsStock(storeId: number | null): Promise<boolean> {
+    return (await this.postsOf({ organization_id: Number(RequestContextService.getOrganizationId()), store_id: storeId })) !== false;
+  }
+
+  /**
+   * Read outside the pages and kept for a while: a page is a transaction.
+   * `fresh`: a «no» from before is asked again, because trusted by mistake it
+   * leaves the stock without its entry and without a trace.
+   */
+  private async postsOf(place: AccountsPlace, fresh = false): Promise<boolean | null> {
+    const known = this.posting.get(accountsKey(place));
+    if (known && known.until > Date.now() && (known.posts || !fresh)) return known.posts;
+    const posts = await this.stockEntry.posts(place);
+    if (posts === null) this.posting.delete(accountsKey(place));
+    else this.posting.set(accountsKey(place), { posts, until: Date.now() + ACCOUNTS_OK_MS });
+    return posts;
+  }
+
+  /** The request opens in the store of the location, which does not see the products of the others. */
+  protected override async approvalProductNames(
+    db: Db,
+    dtos: readonly { product_id: number }[],
+  ): Promise<ReadonlyMap<number, string>> {
+    const org = { organization_id: Number(RequestContextService.getOrganizationId()) };
+    const found = await importScopedQueryRaw<{ id: number; name: string }[]>(
+      db,
+      importScopedSql`SELECT p."id", p."name" FROM "products" p JOIN "stores" st ON st."id" = p."store_id"
+        WHERE ${tenantSql(org, 'st')} AND p."id" = ANY(${[...new Set(dtos.map((dto) => dto.product_id))]}::int[])`,
+    );
+    return new Map(found.map((p) => [Number(p.id), p.name]));
+  }
+
+  /** «Sí» of D17 is only about the stores its card named. */
+  protected override async emitsInPreview(db: Db, scope: ImportValidateScope, location: LocationRow): Promise<boolean> {
+    if (scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value) return true;
+    if (scope.run_id === undefined) return false;
+    const key = 'org_stock_answered';
+    let stores = scope.pass?.get(key) as SubledgersStores | null | undefined;
+    if (stores === undefined) {
+      stores = await subledgersStoresOfRun(db, scope.run_id, Number(RequestContextService.getStoreId()));
+      scope.pass?.set(key, stores);
+    }
+    return stores?.has((location as OrgLocation).store_id) === false;
   }
 
   private async productStores(db: RawDb, organizationId: number, ids: number[]): Promise<Map<number, number>> {
@@ -424,9 +526,13 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
 
     const others = [...org.by_store.values()].flatMap((products) => products.get(parsed.sku) ?? []);
     const usable = others.filter((p): p is ProductRef => !('error' in p));
+    // «Tienda» with the central warehouse says whose product it is: the one of
+    // another store is never adjusted instead.
+    const named = location.store_id === null && store !== null;
     const here: ProductRef[] = [];
-    for (const product of usable) {
-      if (await this.stockOf(db, org.organization_id, product.product_id, product.variant_id, location.id)) here.push(product);
+    for (const product of named ? [] : usable) {
+      const known = org.stocked?.has(stockPlaceKey(product, location.id));
+      if (known ?? (await this.stockOf(db, org.organization_id, product.product_id, product.variant_id, location.id))) here.push(product);
     }
     // Central warehouse with nothing there yet: the only product of the
     // organization with that SKU, unless the file named another store.
@@ -501,21 +607,37 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
   }
 
   protected override async planRow(db: Db, catalog: Catalog, input: RowPlanInput): Promise<RowPlan> {
-    const plan = await this.planOrgRow(db, catalog, input);
     const org = catalog as OrgCatalog;
-    const central = (input.location as OrgLocation).store_id === null;
-    if (!('dto' in plan) || !central || !input.emits || org.loading) return plan;
-    org.central_unposted ??= await this.centralWithoutEntry(org.organization_id);
-    if (!org.central_unposted) return plan;
+    let plan = await this.planOrgRow(db, catalog, input);
+    if (!('dto' in plan) || org.loading) return plan;
+    const { product, location } = input;
+    if (
+      input.movement === 'stock_count' &&
+      input.current === 0 &&
+      !(await this.stockOf(db, org.organization_id, product.product_id, product.variant_id, location.id))
+    ) {
+      plan = { ...plan, warning: COUNT_WITHOUT_STOCK_WARNING, warning_code: 'count_without_stock' };
+    }
+    if ((location as OrgLocation).store_id !== null || !input.emits) return plan;
+    if (org.central_warning === undefined) org.central_warning = await this.centralWarning(org);
+    if (org.central_warning === null) return plan;
     return plan.warning
-      ? { ...plan, warning: `${plan.warning}. ${CENTRAL_WITHOUT_ENTRY_WARNING}` }
-      : { ...plan, warning: CENTRAL_WITHOUT_ENTRY_WARNING, warning_code: 'central_without_entry' };
+      ? { ...plan, warning: `${plan.warning}. ${org.central_warning}` }
+      : { ...plan, warning: org.central_warning, warning_code: 'central_without_entry' };
   }
 
-  /** The store of the run makes entries of its stock and the central warehouse does not. */
-  private async centralWithoutEntry(organization_id: number): Promise<boolean> {
-    if ((await this.stockEntry.posts({ organization_id, store_id: null })) !== false) return false;
-    return (await this.stockEntry.posts({ organization_id, store_id: Number(RequestContextService.getStoreId()) })) === true;
+  /** Any store of the organization may be the one that later receives this stock, not only the one of the run. */
+  private async centralWarning({ organization_id, stores }: OrgCatalog): Promise<string | null> {
+    const central = await this.postsOf({ organization_id, store_id: null });
+    if (central === true) return null;
+    let unread = central === null;
+    for (const { id } of stores) {
+      const posts = await this.postsOf({ organization_id, store_id: id });
+      if (posts === true) return central === null ? CENTRAL_NOT_CHECKED_WARNING : CENTRAL_WITHOUT_ENTRY_WARNING;
+      unread ||= posts === null;
+    }
+    // No store keeps accounting: there is nothing to say of the central one.
+    return unread ? CENTRAL_NOT_CHECKED_WARNING : null;
   }
 
   private async planOrgRow(db: Db, catalog: Catalog, input: RowPlanInput): Promise<RowPlan> {
@@ -643,6 +765,188 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     return found[0]?.scope === 'organization';
   }
 
+  // ── What the file will post (§18.4.2) ──────────────────────────────────────
+
+  /** Rows of the initial stock sheets that load, with the columns that place them. */
+  private async initialStockTables(runId: number): Promise<{ id: bigint }[]> {
+    const sheets = (await this.prisma.import_tables.findMany({
+      where: { run_id: runId, target_key: this.key, movement: 'initial_stock' },
+      select: { id: true, status: true, decided_by: true },
+      orderBy: { id: 'asc' },
+    })) as { id: bigint; status: string; decided_by: unknown }[];
+    return sheets.filter((sheet) => !STAGING_IGNORED_TABLE_STATUSES.includes(sheet.status) && !isStagingTableReplaced(sheet));
+  }
+
+  /**
+   * Stores (`null`: the central warehouse) where the file puts an initial
+   * stock: D17 asks about their balances. A row over existing stock is a
+   * count and has nothing to do with an opening balance.
+   */
+  async initialStockStores(run: { id: number; store_id: number; organization_id: number }): Promise<(number | null)[]> {
+    const tables = await this.initialStockTables(run.id);
+    if (tables.length === 0) return [];
+    const db = this.prisma.withoutScope() as unknown as Db;
+    const places = await importScopedQueryRaw<{ store: string | null; location: string | null }[]>(
+      db,
+      importScopedSql`SELECT DISTINCT r."data" ->> 'store' AS store, r."data" ->> 'location' AS location FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id: run.store_id }, 'r')} AND r."run_id" = ${run.id} AND r."table_id" = ANY(${tables.map((t) => t.id)}::bigint[])
+          AND r."excluded" = false AND r."action" = 'create' AND r."status" IN ('valid', 'warning')
+          AND NOT (COALESCE(r."errors", '[]'::jsonb) @> ${JSON.stringify([{ code: COUNT_FALLBACK_CODE }])}::jsonb)`,
+    );
+    if (places.length === 0) return [];
+    const catalog = await this.loadPlaces(db, run.organization_id);
+    const stores = new Set<number | null>();
+    for (const place of places) {
+      const where = this.locate(catalog, text(place.store), text(place.location));
+      if ('location' in where) stores.add(where.location.store_id);
+    }
+    return [...stores].sort((a, b) => (a ?? 0) - (b ?? 0));
+  }
+
+  /**
+   * What the initial stock sheets of the run will write, in the order of the
+   * load and with its rules: an initial load where there is nothing, a count
+   * where there is. Read-only, and in bulk: it is part of every reading of
+   * «Revisar».
+   */
+  async orgStockPlan(run: { id: number; store_id: number; organization_id: number }): Promise<OrgStockPlan> {
+    const out: OrgStockPlan = { initial: [], counts: [] };
+    const tables = await this.initialStockTables(run.id);
+    if (tables.length === 0) return out;
+    const db = this.prisma.withoutScope() as unknown as Db;
+    const answers = (
+      (await this.prisma.import_decisions.findMany({
+        where: { run_id: run.id, status: 'resolved' },
+        select: { kind: true, chosen: true, table_id: true, suggested: true },
+      })) as { kind: string; chosen: unknown; suggested: unknown; table_id: bigint | null }[]
+    ).map((d): StoredDecision => ({ ...d, table_id: d.table_id === null ? null : String(d.table_id) }));
+    const decided = decisionReader(answers);
+    const loads = tables.filter((t) => decided(INVENTORY_APPROVAL_DECISION.kind, String(t.id)) !== INVENTORY_APPROVAL_DECISION.exclude);
+    if (loads.length === 0) return out;
+    const staged = await importScopedQueryRaw<{ id: bigint | number; table_id: string; data: Record<string, unknown> | null }[]>(
+      db,
+      importScopedSql`SELECT r."id", r."table_id"::text AS table_id, r."data" FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id: run.store_id }, 'r')} AND r."run_id" = ${run.id} AND r."table_id" = ANY(${loads.map((t) => t.id)}::bigint[])
+          AND r."excluded" = false AND r."action" = 'create' AND r."status" IN ('valid', 'warning')
+        ORDER BY r."table_id", r."row_number", r."id"`,
+    );
+    const parsed = staged.flatMap((row) => {
+      const values = this.parse(row.data ?? {}, 'initial_stock').parsed;
+      return values ? [{ row_id: Number(row.id), table_id: row.table_id, values }] : [];
+    });
+    if (parsed.length === 0) return out;
+    const catalog = await this.loadCatalog(db, run.store_id, parsed.map((p) => p.values.sku), null);
+    catalog.stocked = await this.stockedPlaces(db, catalog);
+    const placed: { row_id: number; table_id: string; values: OrgParsedRow; product: ProductRef; location: OrgLocation }[] = [];
+    for (const row of parsed) {
+      const place = await this.resolvePlace(db, catalog, row.values);
+      if (!('issue' in place)) placed.push({ ...row, product: place.product, location: place.location as OrgLocation });
+    }
+    const costs = await this.costsOf(db, run.organization_id, placed.map((p) => p.product));
+    const shared = (await this.operatingScope.getOperatingScope(run.organization_id)) === 'ORGANIZATION';
+    const seen = new Set<string>();
+    for (const { row_id, table_id, values, product, location } of placed) {
+      const at = stockPlaceKey(product, location.id);
+      if (seen.has(`${table_id}:${at}`)) continue;
+      seen.add(`${table_id}:${at}`);
+      const levels = costs.stock.get(costsKey(product)) ?? [];
+      const level = levels.find((l) => l.location_id === location.id);
+      const current = level?.quantity ?? 0;
+      const store_id = location.store_id;
+      if (current !== 0) {
+        const unit_cost = level?.cost || costs.of(product);
+        if (values.quantity !== current) out.counts.push({ row_id, store_id, change: values.quantity - current, unit_cost });
+        if (level) level.quantity = values.quantity;
+        continue;
+      }
+      const unit_cost = values.unit_cost ?? costs.of(product);
+      out.initial.push({
+        table_id, row_id, store_id, sku: values.sku, location_id: location.id, quantity: values.quantity, unit_cost,
+        emits: subledgersAnswer(answers, store_id) !== INVENTORY_NO_ENTRY_DECISION.value,
+      });
+      costs.receive(product, location, values.quantity, unit_cost, shared);
+    }
+    return out;
+  }
+
+  /** Where the organization holds stock of the products of a catalog. */
+  private async stockedPlaces(db: Db, catalog: OrgCatalog): Promise<ReadonlySet<string>> {
+    const products = [...catalog.by_store.values()].flatMap((bySku) => [...bySku.values()].flatMap((p) => ('error' in p ? [] : [p.product_id])));
+    if (products.length === 0) return new Set();
+    const found = await importScopedQueryRaw<{ product_id: number; variant_id: number | null; location_id: number }[]>(
+      db,
+      importScopedSql`SELECT s."product_id", s."product_variant_id" AS variant_id, s."location_id"
+        FROM "stock_levels" s JOIN "inventory_locations" l ON l."id" = s."location_id"
+        WHERE ${tenantSql({ organization_id: catalog.organization_id }, 'l')}
+          AND s."product_id" = ANY(${[...new Set(products)]}::int[])`,
+    );
+    return new Set(
+      found.map((s) =>
+        stockPlaceKey({ product_id: Number(s.product_id), variant_id: s.variant_id === null ? null : Number(s.variant_id) }, Number(s.location_id)),
+      ),
+    );
+  }
+
+  /**
+   * Cost each product gives an initial load that brings none (the one of the
+   * variant, else of the product), and how a load moves it: the next one of
+   * the same product in another warehouse sees the average the writer left.
+   */
+  private async costsOf(db: Db, organizationId: number, products: readonly ProductRef[]) {
+    const org = { organization_id: organizationId };
+    const ids = [...new Set(products.map((p) => p.product_id))];
+    const variants = [...new Set(products.flatMap((p) => p.variant_id ?? []))];
+    const base = await importScopedQueryRaw<{ id: number; cost: string | null }[]>(
+      db,
+      importScopedSql`SELECT p."id", p."cost_price"::text AS cost FROM "products" p JOIN "stores" st ON st."id" = p."store_id"
+        WHERE ${tenantSql(org, 'st')} AND p."id" = ANY(${ids}::int[])`,
+    );
+    const own = await importScopedQueryRaw<{ id: number; cost: string | null }[]>(
+      db,
+      importScopedSql`SELECT v."id", v."cost_price"::text AS cost FROM "product_variants" v
+        JOIN "products" p ON p."id" = v."product_id" JOIN "stores" st ON st."id" = p."store_id"
+        WHERE ${tenantSql(org, 'st')} AND v."id" = ANY(${variants}::int[])`,
+    );
+    const levels = await importScopedQueryRaw<(Omit<CostedStock, 'cost'> & { cost: string | null })[]>(
+      db,
+      importScopedSql`SELECT s."product_id", s."product_variant_id" AS variant_id, s."location_id", l."store_id",
+          s."quantity_on_hand" AS quantity, s."cost_per_unit"::text AS cost
+        FROM "stock_levels" s JOIN "inventory_locations" l ON l."id" = s."location_id"
+        WHERE ${tenantSql(org, 'l')} AND s."product_id" = ANY(${ids}::int[])`,
+    );
+    const productCost = new Map(base.map((p) => [Number(p.id), Number(p.cost ?? 0)]));
+    const variantCost = new Map(own.map((v) => [Number(v.id), Number(v.cost ?? 0)]));
+    const stock = new Map<string, CostedStock[]>();
+    for (const l of levels) {
+      const level: CostedStock = {
+        product_id: Number(l.product_id),
+        variant_id: l.variant_id === null ? null : Number(l.variant_id),
+        location_id: Number(l.location_id),
+        store_id: l.store_id === null ? null : Number(l.store_id),
+        quantity: Number(l.quantity),
+        cost: Number(l.cost ?? 0),
+      };
+      stock.set(costsKey(level), [...(stock.get(costsKey(level)) ?? []), level]);
+    }
+    const costOf = (p: ProductRef): number =>
+      (p.variant_id === null ? 0 : (variantCost.get(p.variant_id) ?? 0)) || (productCost.get(p.product_id) ?? 0);
+    const receive = (p: ProductRef, at: OrgLocation, quantity: number, cost: number, shared: boolean): void => {
+      const levels = stock.get(costsKey(p)) ?? [];
+      // One inventory for the organization, or the one of a store with the central warehouse.
+      const counted = levels.filter((l) => l.quantity > 0 && (shared || at.store_id === null || l.store_id === null || l.store_id === at.store_id));
+      const units = counted.reduce((sum, l) => sum + l.quantity, 0);
+      const value = counted.reduce((sum, l) => sum + l.quantity * (l.cost || costOf(p)), 0);
+      const average = (value + quantity * cost) / (units + quantity);
+      if (p.variant_id === null) productCost.set(p.product_id, average);
+      else variantCost.set(p.variant_id, average);
+      stock.set(costsKey(p), [
+        ...levels.filter((l) => l.location_id !== at.id),
+        { product_id: p.product_id, variant_id: p.variant_id, location_id: at.id, store_id: at.store_id, quantity, cost },
+      ]);
+    };
+    return { of: costOf, stock, receive };
+  }
+
   // ── Validation, approvals and load ─────────────────────────────────────────
 
   override async validateRows(rows: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportRowValidation[]> {
@@ -703,9 +1007,9 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     const groups = await this.rowsByStore(db, rows);
     // The runner calls this before the first page of a table: the accounts are
     // read now, and not while its transactions are open.
-    const emits = scope.decisions?.[INVENTORY_NO_ENTRY_DECISION.kind] !== INVENTORY_NO_ENTRY_DECISION.value;
-    if (scope.movement === 'initial_stock' && emits) {
-      const organization_id = Number(RequestContextService.getOrganizationId());
+    const organization_id = Number(RequestContextService.getOrganizationId());
+    for (const store_id of groups.keys()) await this.postsOf({ organization_id, store_id }, true);
+    if (scope.movement === 'initial_stock') {
       for (const store_id of groups.keys()) {
         const place = { organization_id, store_id };
         if ((this.accountsOk.get(accountsKey(place)) ?? 0) <= Date.now()) await this.readAccounts(place);
@@ -754,10 +1058,11 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
         waiting ??= error;
         total.required += error.required;
         total.approved += error.approved;
+        total.rejected += error.rejected;
       }
     }
     if (waiting) {
-      throw new ImportApprovalRequiredError('pending', total.required, total.approved, waiting.gate_id);
+      throw new ImportApprovalRequiredError('pending', total.required, total.approved, waiting.gate_id, total.rejected);
     }
     return total;
   }
@@ -841,6 +1146,12 @@ export class OrgInventoryAdjustmentsImportTarget extends InventoryAdjustmentsImp
     }
     const out: RevertOutcome[] = [];
     for (const item of items) {
+      const owner = stores.get(item.id) ?? null;
+      // Like the load: the locks and the permission were taken in other stores.
+      if (owner !== null && ctx.store_ids && !ctx.store_ids.includes(owner)) {
+        out.push({ item_id: item.id, status: 'blocked', reason: 'location_store_changed', message_key: 'imports.revert.blocked.location_store_changed' });
+        continue;
+      }
       out.push(...(await this.inStoreTenant(stores.get(item.id) ?? null, () => super.revert([item], effects, ctx))));
     }
     return out;

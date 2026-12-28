@@ -253,6 +253,8 @@ const hasDocumentRows = (copy: ReadonlyMap<string, ImportReadRow[]>): boolean =>
  * Pages the person left out before or after reading them (a range, «Continuar
  * con lo leído», «Excluir página»): their last batch was never saved. One cut
  * in halves was read by them, and a reread that failed keeps what the page had.
+ * `isExcludedPage` is not enough: a page whose last batch failed or never ended
+ * was not read either, and when in doubt the archive leads to the original.
  */
 function hasLeftOutPages(value: unknown): boolean {
   const last = new Map<number, ImportAiBatch>();

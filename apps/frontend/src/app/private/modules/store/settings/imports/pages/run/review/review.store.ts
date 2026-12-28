@@ -50,6 +50,10 @@ const PAGES_ROWS = 200;
 /** `<file>:p<page>:f<row>`; one added by hand to the table of a page is `<file>:p<page>:<n>`. */
 const READ_ROW = /:p\d+(?::t\d+)?:f\d+$/;
 
+/** Values of each column the server sends (`samples`): with fewer, the column has few or none. */
+const COLUMN_SAMPLES = 3;
+const filledColumns = (row: ImportReviewRow): string[] => row.cells.filter(({ value }) => !!value.trim()).map(({ column }) => column);
+
 /** One reason of the rows with an error, in the whole table. */
 export interface ImportErrorGroup {
   key: string;
@@ -174,6 +178,8 @@ export class ReviewStore {
   private rowsRequest = 0;
   /** Grows when the columns of the tables may have changed; editing a row does not. */
   private readonly columnsStamp = signal(0);
+  /** By table: grows when an edit of its rows may change which columns come empty (`empty_of`). */
+  private readonly emptyStamps = signal<Readonly<Record<string, number>>>({});
   private readonly columnsRead = new Map<string, string>();
   /** Stamp of the columns that already arrived. */
   private readonly columnsLoaded = new Map<string, number>();
@@ -187,7 +193,7 @@ export class ReviewStore {
   private readonly columnsKey = computed(() => {
     const ids = this.tables()
       .filter((table) => table.target)
-      .map((table) => [table.table_id, importReplacedRows(table) > 0]);
+      .map((table) => [table.table_id, importReplacedRows(table) > 0, this.emptyStamps()[table.table_id] ?? 0]);
     return JSON.stringify([this.view()?.public_id ?? null, this.columnsStamp(), ids]);
   });
 
@@ -295,18 +301,34 @@ export class ReviewStore {
         const current = this.rowsSig()?.rows.find((entry) => entry.row_ref === row.row_ref) ?? row;
         return this.api.editRow(id, tableId, revision, current, cells);
       },
-      { rowsOnly: true, done: (answer) => answer.row && this.patchRow(tableId, answer.row) },
+      {
+        rowsOnly: true,
+        done: (answer) => {
+          if (answer.row) this.patchRow(tableId, answer.row);
+          const written = Object.keys(cells).filter((column) => !!cells[column]?.trim());
+          this.checkEmptyColumns(tableId, written, filledColumns(row).filter((column) => column in cells && !written.includes(column)));
+        },
+      },
     );
   }
 
   setExcluded(tableId: string, row: ImportReviewRow, excluded: boolean): Promise<boolean> {
     return this.edit((id, revision) => this.api.setExcluded(id, tableId, revision, row.row_ref, excluded), {
       rowsOnly: true,
+      done: () => this.checkEmptyColumns(tableId, excluded ? [] : filledColumns(row), excluded ? filledColumns(row) : []),
     });
   }
 
   editRows(tableId: string, change: ImportRowsBulkEdit): Promise<boolean> {
-    return this.edit((id, revision) => this.api.editRows(id, tableId, revision, change), { rowsOnly: true });
+    const { set } = change;
+    return this.edit((id, revision) => this.api.editRows(id, tableId, revision, change), {
+      rowsOnly: true,
+      done: () => {
+        // Which rows left is not known here: any column may have lost its values.
+        if (!set) this.checkEmptyColumns(tableId, [], (this.allColumns()[tableId]?.columns ?? []).map(({ column }) => column));
+        else this.checkEmptyColumns(tableId, set.value.trim() ? [set.column] : [], set.value.trim() ? [] : [set.column]);
+      },
+    });
   }
 
   /** What to do with a repeated row; `null` when it was not saved. */
@@ -377,7 +399,10 @@ export class ReviewStore {
   }
 
   removeRow(tableId: string, row: ImportReviewRow): Promise<boolean> {
-    return this.edit((id, revision) => this.api.removeRow(id, tableId, revision, row.row_ref), { rowsOnly: true });
+    return this.edit((id, revision) => this.api.removeRow(id, tableId, revision, row.row_ref), {
+      rowsOnly: true,
+      done: () => this.checkEmptyColumns(tableId, [], filledColumns(row)),
+    });
   }
 
   setHeader(tableId: string, fields: Record<string, ImportHeaderChange>): Promise<boolean> {
@@ -558,6 +583,23 @@ export class ReviewStore {
     return saved;
   }
 
+  /**
+   * «Viene vacía en todas las filas» is worked out by the server over the whole
+   * table. Its columns are asked again only if the edit gave a value to one it
+   * says is empty (`filled`), or took one from a column nobody assigned that has
+   * few of them (`cleared`); any other edit of a row leaves them as they are.
+   */
+  private checkEmptyColumns(tableId: string, filled: readonly string[], cleared: readonly string[]): void {
+    const table = this.tables().find((entry) => entry.table_id === tableId);
+    if (!table || importReplacedRows(table) === 0) return;
+    const changes = (this.allColumns()[tableId]?.columns ?? []).some(({ column, field, decided_by, empty_of, samples }) =>
+      empty_of
+        ? filled.includes(column)
+        : !field && decided_by !== 'user' && samples.length < COLUMN_SAMPLES && cleared.includes(column),
+    );
+    if (changes) this.emptyStamps.update((stamps) => ({ ...stamps, [tableId]: (stamps[tableId] ?? 0) + 1 }));
+  }
+
   private accountOf(cells: readonly ImportReviewCell[], field: string | null): { code: string; name: string } | null {
     const columns = this.columns()?.columns ?? [];
     const valueOf = (key: string | null): string => {
@@ -631,7 +673,9 @@ export class ReviewStore {
     if (!view) return;
     const stamp = this.columnsStamp();
     // With «Reemplazar» the server also says which columns come empty.
-    const markOf = (table: ImportReviewTable): string => `${stamp}|${importReplacedRows(table) > 0}`;
+    const emptyStamps = this.emptyStamps();
+    const markOf = (table: ImportReviewTable): string =>
+      `${stamp}|${importReplacedRows(table) > 0}|${emptyStamps[table.table_id] ?? 0}`;
     await Promise.all(
       this.tables()
         .filter((table) => table.target && this.columnsRead.get(table.table_id) !== markOf(table))

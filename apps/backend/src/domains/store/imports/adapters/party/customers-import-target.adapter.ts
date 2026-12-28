@@ -1078,6 +1078,24 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return ids.length === 1 && away.every((customer) => !customer.here && customer.active) ? ids[0] : null;
   }
 
+  /**
+   * Customer of the store with the document of the row. The writer does not
+   * say who the row was when it linked them from another store and something
+   * else of the row failed.
+   */
+  async customerOfDocument(row: ImportStagingRow, ctx: ApplyCtx): Promise<number | null> {
+    const document = rowDocument(row.data);
+    if (document.number === null) return null;
+    const { store_id, organization_id } = ctx.snapshot;
+    const found = await readExistingCustomers(ctx.tx as unknown as ExistingRawClient, { store_id, organization_id }, {
+      documents: documentForms(document),
+      emails: [],
+      names: [],
+    });
+    const here = partiesWithDocument(found.document, document).filter((customer) => customer.here && customer.active);
+    return here.length === 1 ? here[0].id : null;
+  }
+
   protected override async extraLaterActivity(
     probe: PosteriorActivityProbe,
     items: ImportRunItemV2[],
@@ -1086,6 +1104,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     return [
       ...(await this.linkedElsewhere(probe, items, ctx)),
       ...(await this.linkActivity(probe, items, ctx)),
+      ...(await this.linkOfOthers(probe, items, ctx)),
       ...(await changedAddresses(probe, items, customerAddressOf, ctx)),
     ];
   }
@@ -1176,6 +1195,35 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter imple
     }
     // First: a link that is gone has nothing left to keep.
     return [...own, ...used];
+  }
+
+  /**
+   * Another address of a customer the run linked with the store is another
+   * item: the link and every address go together, so what keeps the link keeps
+   * them all. A link already withdrawn keeps nothing.
+   */
+  private async linkOfOthers(probe: PosteriorActivityProbe, items: ImportRunItemV2[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    const mine = probe.probed(items).filter((item) => item.action === 'updated' && item.entity_id !== null);
+    if (mine.length === 0) return [];
+    const { run_id, store_id } = probe.run;
+    const linked = await ctx.tx.import_run_items.findMany({
+      where: {
+        run_id,
+        store_id,
+        entity: this.key,
+        action: 'linked',
+        entity_id: { in: mine.map((item) => item.entity_id as number) },
+        revert_status: { notIn: ['reverted', 'not_applicable'] },
+      },
+      select: { entity_id: true },
+    });
+    const ids = new Set(linked.map((item) => item.entity_id));
+    const signals = await this.linkActivity(
+      probe,
+      mine.filter((item) => ids.has(item.entity_id)).map((item) => ({ ...item, action: 'linked' as const })),
+      ctx,
+    );
+    return signals.filter((signal) => signal.reason !== 'already_reverted');
   }
 
   /** Removes the link the run created; the customer is not touched. */

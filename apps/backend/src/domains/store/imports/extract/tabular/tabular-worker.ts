@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { setFlagsFromString } from 'node:v8';
 import { Worker } from 'node:worker_threads';
 import { IMPORT_LIMITS } from '../../contracts/import-decisions';
@@ -39,11 +40,17 @@ export interface TabularWorkerOutcome {
    * thread waits for an ack, so it is never above 1).
    */
   max_buffered_chunks: number;
+  /**
+   * Why an xlsx was read whole, with several times the memory, instead of by
+   * parts; null when it was not (xls and ods are always whole: null too).
+   */
+  read_whole: string | null;
 }
 
 type WorkerMessage =
   | { type: 'chunk'; chunk: TabularChunk }
   | { type: 'warning'; warning: TabularExtractWarning }
+  | { type: 'read_whole'; reason: string }
   | { type: 'row_limit'; rows: number; at_least?: boolean }
   | { type: 'fail'; reason: ImportExtractReason; message: string }
   | {
@@ -63,6 +70,17 @@ export const wholeFileOptions = (ctx: Pick<TabularExtractorContext, 'whole'>): R
       }
     : {};
 
+/**
+ * XML of a sheet the thread reads at a time (u5-18): its cells take about ten
+ * times as much. With 100.000 × 40 the thread alone adds 70 to 100 MiB when the
+ * file is shared with it (`sharedBytes`) and 101 to 113 when it is copied; 138
+ * with 4 MB in the same time, and 675 when it reads the workbook whole.
+ * 0 reads it whole, as xls and ods are read.
+ */
+const XLSX_WINDOW_BYTES = 1024 * 1024;
+
+const logger = new Logger('ImportTabularWorker');
+
 const PARSE_TIMEOUT_MESSAGE =
   'El archivo tarda demasiado en leerse. Divídelo en archivos más pequeños o guarda solo las hojas que necesitas.';
 const OUT_OF_MEMORY_MESSAGE =
@@ -73,11 +91,26 @@ const OUT_OF_MEMORY_MESSAGE =
  * whole ArrayBuffer behind a Buffer, so a view over a bigger buffer (a stored
  * ZIP entry is a slice of the whole ZIP) would copy all of it. A fresh,
  * unpooled copy of the view is transferred instead (one copy, exact size).
+ * Bytes from `sharedBytes` are not copied: the thread reads the same ones.
  */
-export function threadBytes(view: Uint8Array): Uint8Array<ArrayBuffer> {
+export function threadBytes(view: Uint8Array): Uint8Array {
+  if (view.buffer instanceof SharedArrayBuffer) {
+    return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+  }
   const copy = new Uint8Array(view.byteLength);
   copy.set(view);
   return copy;
+}
+
+/**
+ * A workbook in memory that the thread can read too. Whoever keeps the file
+ * while its rows come out would otherwise hold it twice (u5-18). Nobody writes
+ * on it after this copy, and the one given can be let go.
+ */
+export function sharedBytes(file: Buffer): Buffer {
+  const shared = Buffer.from(new SharedArrayBuffer(file.length));
+  shared.set(file);
+  return shared;
 }
 
 /**
@@ -131,6 +164,7 @@ export async function* runTabularWorker(
   const queue: WorkerMessage[] = [];
   let failure: Error | null = null;
   let maxBuffered = 0;
+  let readWhole: string | null = null;
   let wake: (() => void) | null = null;
   const notify = () => {
     const w = wake;
@@ -152,13 +186,14 @@ export async function* runTabularWorker(
     enforceThreadHeapCap();
     worker = new Worker(TABULAR_WORKER_SOURCE, {
       eval: true,
-      transferList: [bytes.buffer],
+      transferList: bytes.buffer instanceof ArrayBuffer ? [bytes.buffer] : [],
       workerData: {
         mode: job.mode,
         bytes,
         paths: resolveLibraries(),
         options: {
           chunkRows: IMPORT_EXTRACT_CHUNK_ROWS,
+          windowBytes: XLSX_WINDOW_BYTES,
           maxColumns: IMPORT_LIMITS.maxColumnsPerTable,
           maxSheets: IMPORT_LIMITS.maxSheetsPerWorkbook,
           freeTextMaxChars: IMPORT_LIMITS.freeTextMaxChars,
@@ -225,6 +260,12 @@ export async function* runTabularWorker(
         job.onWarning?.(message.warning);
         continue;
       }
+      if (message.type === 'read_whole') {
+        // Logged now: the thread may run out of memory from here on.
+        readWhole = message.reason;
+        logger.warn(`Excel de ${job.bytes.length} bytes leído entero y no por partes (${job.mode}): ${message.reason}`);
+        continue;
+      }
       if (message.type === 'chunk') {
         yield message.chunk;
         // The consumer asked for more: let the thread produce the next chunk.
@@ -245,6 +286,7 @@ export async function* runTabularWorker(
         payload: message.payload,
         peak_heap_bytes: message.peak_heap_bytes,
         max_buffered_chunks: maxBuffered,
+        read_whole: readWhole,
       });
       return;
     }

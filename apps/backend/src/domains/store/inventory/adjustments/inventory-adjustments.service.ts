@@ -221,6 +221,12 @@ export interface AdjustmentApprovalRequestOptions {
    * request (`createAdjustment`, replayed by the worker).
    */
   retry_by_requester?: boolean;
+  /**
+   * Name of the products that may be of another store than the one of the
+   * context (importer of an organization): the scoped read does not find them
+   * and the request would say no name. Absent = today's request.
+   */
+  product_names?: ReadonlyMap<number, string>;
 }
 
 export type BatchAdjustmentOutcome =
@@ -650,7 +656,12 @@ export class InventoryAdjustmentsService {
     const inputs: (ApprovalGateInput | null)[] = [];
     const decisions: GateDecision[] = [];
     for (const item of items) {
-      const gateInput = await this.adjustmentGateInput(item);
+      const found = await this.adjustmentGateInput(item);
+      const name = options.product_names?.get(item.product_id);
+      const gateInput =
+        found && name && !found.context?.product_name
+          ? { ...found, context: { ...found.context, product_name: name } }
+          : found;
       const input =
         gateInput && options.retry_by_requester
           ? {

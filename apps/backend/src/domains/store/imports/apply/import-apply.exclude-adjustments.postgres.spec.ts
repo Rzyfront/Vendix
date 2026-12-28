@@ -4,16 +4,25 @@ jest.mock('bullmq', () => jest.requireActual('./import-apply.fakes-spec').bullmq
 import * as fs from 'fs';
 import * as path from 'path';
 import type { TestingModule } from '@nestjs/testing';
+import { ModuleRef } from '@nestjs/core';
+import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { GlobalPrismaService } from '../../../../prisma/services/global-prisma.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
+import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
+import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { WorkflowEngineService } from '../../workflows/engine/workflow-engine.service';
 import { ApprovalGateProcessor } from '../../workflows/gates/approval-gate.processor';
+import { withdrawGate } from '../../workflows/gates/gate-resolution';
 import { WorkflowsModule } from '../../workflows/workflows.module';
+import { ImportStockEntryCheck } from '../accounting/import-stock-entry.check';
+import { IMPORT_WITHDRAW_RETRIES } from '../adapters/import-approval-marks';
+import { OrgAdjustmentsImportTargetsRegistrar } from '../adapters/org-adjustments/org-adjustments-import-targets.registrar';
 import type { ImportTargetKey } from '../contracts/imports-contract';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportsController } from '../imports.controller';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
@@ -180,9 +189,11 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
     db().inventory_adjustments.count({ where: { products: { store_id: store.store_id }, adjustment_type: { in: types } } });
 
   /** One file read and validated, with «Actualizar» for what exists and «Solicitar aprobación». */
-  async function preview(store: SpecStore, sheets: Sheet[]): Promise<any> {
+  async function preview(store: SpecStore, sheets: Sheet[], context?: object): Promise<any> {
     const tenant = { store_id: store.store_id, organization_id: store.organization_id };
-    const run = await db().import_runs.create({ data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready' } });
+    const run = await db().import_runs.create({
+      data: { ...tenant, user_id: store.user_id, number: ++sequence, status: 'ready', ...(context ? { context } : {}) },
+    });
     const source = await db().import_sources.create({
       data: { ...tenant, run_id: run.id, file_name: 'lista.xlsx', sha256: 'a'.repeat(64), size_bytes: 1, storage_status: 'stored' },
     });
@@ -598,6 +609,211 @@ describeDestructiveE2E('u5-36 · la carga espera aprobación: excluir los ajuste
     expect(await check(owner, run)).toBe('resumed');
     expect((await gatesOf(owner)).every((g) => g.status === 'cancelled')).toBe(true);
     expect([(await reload(run)).status, await stockOf(old.id), launchesOf(run)]).toEqual(['completed', 7, 1]);
+  });
+
+  it('dos filas del mismo producto y bodega (+5 y +3): dos solicitudes, y al excluir se cierran las dos, también si el stock se movió', async () => {
+    const { owner } = await createStore();
+    for (const moved of [false, true]) {
+      const old = await product(owner);
+      const run = await preview(owner, [{ ...ADJUSTMENTS, rows: [[old.sku, 5], [old.sku, 3]] }]);
+      expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
+      const own = async () => (await gatesOf(owner)).filter((g) => g.entity_id === old.id);
+      expect((await own()).map((g) => g.status)).toEqual(['pending', 'pending']);
+      if (moved) {
+        await db().stock_levels.updateMany({ where: { product_id: old.id }, data: { quantity_on_hand: 6, quantity_available: 6 } });
+        expect(await check(owner, run)).toBe('waiting');
+      }
+      expect(await exclude(owner, run)).toMatchObject({ data: { excluded: 2 } });
+      expect((await work(owner, run)).status).toBe('completed');
+      expect(new Set((await own()).map((g) => g.status))).toEqual(new Set(['cancelled']));
+      expect([await stockOf(old.id), await written(owner)]).toEqual([moved ? 6 : 7, 0]);
+    }
+  });
+
+  it('dos clics a la vez en «Excluir ajustes y seguir»: uno gana, el otro recibe 409 y la carga se lanza una sola vez', async () => {
+    const { owner } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...COUNTS, rows: [[old.sku, 30]] }]);
+    await work(owner, run, 'confirm');
+    const { revision } = await reload(run);
+    const clicks = await Promise.allSettled([1, 2].map(() => exclude(owner, run, PERMISSIONS, revision)));
+    expect(clicks.map((c) => c.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const lost = clicks.find((c): c is PromiseRejectedResult => c.status === 'rejected');
+    expect(lost?.reason.getStatus()).toBe(409);
+    expect(launchesOf(run)).toBe(1);
+    expect(await db().import_decisions.count({ where: { run_id: run.id, kind: 'approval' } })).toBe(1);
+  });
+
+  describe('ajustes de organización, con su destino encendido', () => {
+    useImportScope({}, ['org_inventory_adjustments']);
+
+    const ORG_COUNTS: Omit<Sheet, 'rows'> = { target: 'org_inventory_adjustments', movement: 'stock_count', fields: ['sku', 'location', 'quantity'] };
+    beforeEach(() => {
+      if (!registry.get('org_inventory_adjustments')) {
+        const get = <T>(token: any): T => app.get(token, { strict: false });
+        new OrgAdjustmentsImportTargetsRegistrar(
+          registry, prisma, get(InventoryAdjustmentsService), get(OperatingScopeService), get(ImportStockEntryCheck), app.get(ModuleRef),
+        ).onModuleInit();
+      }
+    });
+
+    it('la solicitud dice el nombre del producto aunque sea de otra tienda (u5-25)', async () => {
+      const { owner } = await createStore();
+      const tag = uid();
+      const other = await db().stores.create({ data: { organization_id: owner.organization_id, name: `Otra ${tag}`, slug: `o-${tag}`, tax_id: `8${tag}`.slice(0, 15) } });
+      // A transfer left it in the warehouse of this store.
+      const foreign = await product(owner);
+      await db().products.update({ where: { id: foreign.id }, data: { store_id: other.id, name: 'Café de la otra tienda' } });
+      const { code } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: owner.store_id } });
+      const run = await preview(owner, [{ ...ORG_COUNTS, rows: [[foreign.sku, code, 30]] }], { module: 'org_inventory_adjustments', scope: 'organization' });
+      expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
+      const gates = await gatesOf(owner);
+      expect(gates.map((g) => [g.entity_id, g.context.product_name])).toEqual([[foreign.id, 'Café de la otra tienda']]);
+    });
+
+    it('organización: «Excluir» pide el permiso de la organización; con él, la solicitud se cierra y ninguna bodega cambia', async () => {
+      const { owner } = await createStore();
+      const old = await product(owner);
+      const { code } = await db().inventory_locations.findFirstOrThrow({ where: { store_id: owner.store_id } });
+      const run = await preview(owner, [{ ...ORG_COUNTS, rows: [[old.sku, code, 30]] }], { module: 'org_inventory_adjustments', scope: 'organization' });
+      expect((await work(owner, run, 'confirm')).status).toBe('needs_input');
+      // The permission of the store is not the one of the organization.
+      const refused = await failure(exclude(owner, run));
+      expect(refused.getStatus()).toBe(403);
+      expect((await reload(run)).status).toBe('needs_input');
+      expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['pending']);
+
+      expect(await exclude(owner, run, [...PERMISSIONS, 'organization:inventory:adjustments:create'])).toMatchObject({ data: { excluded: 1 } });
+      expect((await work(owner, run)).status).toBe('completed');
+      expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['cancelled']);
+      expect([await stockOf(old.id), await written(owner)]).toEqual([7, 0]);
+    });
+  });
+
+  // ─── Solicitudes que no se pudieron cerrar ──────────────────────────────
+
+  it('si cerrar lo que se reabrió falla, «Revisar aprobaciones» responde lo que pasó y la carga ya siguió (u5-25)', async () => {
+    const { owner } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...COUNTS, rows: [[old.sku, 30]] }]);
+    await work(owner, run, 'confirm');
+    const target = registry.get('inventory_adjustments') as any;
+    const real = target.requestApprovals.bind(target);
+    const withdraw = jest.spyOn(target, 'withdrawApprovals');
+    jest.spyOn(target, 'requestApprovals').mockImplementationOnce(async (...args: unknown[]) => {
+      await exclude(owner, run);
+      await work(owner, run);
+      withdraw.mockRejectedValueOnce(new Error('a propósito'));
+      return real(...args);
+    });
+    expect(await check(owner, run)).toBe('resumed');
+    expect(withdraw).toHaveBeenCalled();
+    expect([(await reload(run)).status, await stockOf(old.id), launchesOf(run)]).toEqual(['completed', 7, 1]);
+  });
+
+  it('una solicitud sin empezar que no se pudo cerrar no queda como retirada por quien la pidió (u5-25)', async () => {
+    const { owner } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...COUNTS, rows: [[old.sku, 30]] }]);
+    await work(owner, run, 'confirm');
+    const [gate] = await gatesOf(owner);
+    expect(gate.instance_id).toBeNull();
+    const client = db();
+    const failing = new Proxy(client, {
+      get: (of, key) => {
+        if (key === '$transaction') return async () => { throw new Error('a propósito'); };
+        const value = Reflect.get(of, key);
+        return typeof value === 'function' ? value.bind(of) : value;
+      },
+    });
+    await expect(as(owner, () => withdrawGate(failing, engine, gate, 'x'))).rejects.toThrow('a propósito');
+    const [left] = await gatesOf(owner);
+    expect(left.status).toBe('pending');
+    expect(left.request).not.toHaveProperty('withdrawn');
+  });
+
+  it('si tampoco se puede quitar la marca, quien llama recibe el error que impidió cerrarla (u5-25)', async () => {
+    const { owner } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...COUNTS, rows: [[old.sku, 30]] }]);
+    await work(owner, run, 'confirm');
+    const [gate] = await gatesOf(owner);
+    const client = db();
+    let writes = 0;
+    const failing = new Proxy(client, {
+      get: (of, key) => {
+        if (key === '$transaction') return async () => { throw new Error('la causa'); };
+        // The first one leaves the mark, the second one takes it away.
+        if (key === '$executeRaw') return async (...args: unknown[]) => { if (++writes > 1) throw new Error('la marca'); return of.$executeRaw(...args); };
+        const value = Reflect.get(of, key);
+        return typeof value === 'function' ? value.bind(of) : value;
+      },
+    });
+    await expect(as(owner, () => withdrawGate(failing, engine, gate, 'x'))).rejects.toThrow('la causa');
+    expect(writes).toBe(2);
+  });
+
+  /** One started request of a count that the person leaves out while closing it fails. */
+  async function leftOpen() {
+    const { owner, boss } = await createStore();
+    const old = await product(owner);
+    const run = await preview(owner, [{ ...COUNTS, rows: [[old.sku, 30]] }]);
+    await work(owner, run, 'confirm');
+    const [gate] = await gatesOf(owner);
+    await start(owner, [gate]);
+    await exclude(owner, run);
+    const cancel = jest.spyOn(engine, 'cancel').mockRejectedValue(new Error('a propósito'));
+    expect((await work(owner, run)).status).toBe('completed');
+    expect(cancel).toHaveBeenCalled();
+    expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['pending']);
+    return { owner, boss, run, gate, old, cancel };
+  }
+  /** One pass of the reconciler as if the pause between tries had ended. */
+  const nextPass = async (run: any) => {
+    await app.get(REDIS_CLIENT, { strict: false }).del(`import:withdraw:${run.public_id}`);
+    await pass();
+  };
+
+  it('si no se pudo cerrar y después la cancela otra persona, quien la pidió sí recibe el aviso', async () => {
+    const { owner, boss, gate, cancel } = await leftOpen();
+    cancel.mockRestore();
+    const { instance_id } = await db().workflow_approval_gates.findUniqueOrThrow({ where: { id: gate.id } });
+    await as(boss, () => engine.cancel({ instanceId: instance_id, reason: 'La cancela el jefe' }));
+    const processor = app.get(ApprovalGateProcessor, { strict: false }) as any;
+    const sent = jest.spyOn(processor.notifications, 'sendToUser').mockResolvedValue(undefined);
+    const [row] = await db().workflow_outbox.findMany({ where: { store_id: owner.store_id, kind: 'gate_resolved' } });
+    await as(owner, () => processor.resolved(row));
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(sent.mock.calls[0][4]).toContain('La cancela el jefe');
+  });
+
+  it('el reconciliador la cierra después, sin tocar el inventario', async () => {
+    const { owner, run, old, cancel } = await leftOpen();
+    cancel.mockRestore();
+    await nextPass(run);
+    expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['cancelled']);
+    expect([await stockOf(old.id), await written(owner)]).toEqual([7, 0]);
+  });
+
+  it('una que nunca se deja cerrar se intenta un número limitado de veces', async () => {
+    const { owner, run, cancel } = await leftOpen();
+    cancel.mockClear();
+    for (let i = 0; i < IMPORT_WITHDRAW_RETRIES + 2; i += 1) await nextPass(run);
+    expect(cancel).toHaveBeenCalledTimes(IMPORT_WITHDRAW_RETRIES);
+    expect((await gatesOf(owner)).map((g) => g.status)).toEqual(['pending']);
+  });
+
+  it('excluye y cancela la importación antes del trabajo: su solicitud se cierra; la que otra importación espera, no', async () => {
+    const { owner } = await createStore();
+    const [alone, shared] = [await product(owner), await product(owner)];
+    const run = await preview(owner, [{ ...COUNTS, rows: [[alone.sku, 30], [shared.sku, 40]] }]);
+    const other = await preview(owner, [{ ...COUNTS, rows: [[shared.sku, 40]] }]);
+    for (const each of [run, other]) await work(owner, each, 'confirm');
+    await exclude(owner, run);
+    await db().import_runs.update({ where: { id: run.id }, data: { status: 'cancelled', needs_input_reason: null } });
+    await nextPass(run);
+    const states = new Map((await gatesOf(owner)).map((g) => [g.entity_id, g.status]));
+    expect([states.get(alone.id), states.get(shared.id)]).toEqual(['cancelled', 'pending']);
   });
 
   // ─── Quién y cuándo ─────────────────────────────────────────────────────

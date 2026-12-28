@@ -51,8 +51,10 @@
         "id": "read",
         "section": "steps",
         "tool": "import_status",
-        "instruction": "Repite si analiza",
-        "depends_on": [],
+        "instruction": "Repite si analiza o cambió",
+        "depends_on": [
+          "run"
+        ],
         "approval": "none",
         "arguments": {
           "public_id": "${steps.run.public_id}"
@@ -62,20 +64,26 @@
         "id": "resolve",
         "section": "steps",
         "tool": "import_resolve",
-        "instruction": "Lo que responda la persona",
-        "depends_on": [],
+        "instruction": "Pregunta",
+        "depends_on": [
+          "read"
+        ],
         "approval": "individual",
         "arguments": {
           "public_id": "${steps.run.public_id}",
-          "decisions": "respuestas a ${steps.read}"
+          "decisions": [
+            "<persona dijo a ${steps.read}>"
+          ]
         }
       },
       {
         "id": "confirm",
         "section": "steps",
         "tool": "import_confirm",
-        "instruction": "Di los conteos",
-        "depends_on": [],
+        "instruction": "Di conteos",
+        "depends_on": [
+          "read"
+        ],
         "approval": "individual",
         "arguments": {
           "public_id": "${steps.run.public_id}",
@@ -201,14 +209,14 @@
 # importar-datos
 
 ## steps
-Existencias: aquí, nunca en lote
-requires_importer: muestra handoff.url
-Cambió la revision: repite `read`
-Sin permiso, módulo o adjunto: omítelo y dilo
-Sin pasos: cerrado o sin permiso; usa `carga-masiva-*`
+Stock aquí, no lote
+requires_importer: da handoff.url
+Adjunto perdido: pídelo
+Sin permiso o módulo: omite y dilo
+Sin pasos (cerrado o sin permiso): carga-masiva-*
 
 ## activation
-Archivo o lista; no un solo registro
+Archivo o lista, no un dato
 
 ## inputs
 - `attachment_ids` — archivos adjuntos en el chat.
