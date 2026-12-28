@@ -7,7 +7,7 @@ import { createWriteBatchTools } from '../../../../ai-engine/tools/domains/write
 import { buildToolManifest, localToolScores } from '../../../../ai-engine/tools/tool-catalog';
 import { agentToolCore } from '../../../../ai-engine/tools/tool-router.service';
 import { relevantTop } from '../../../../ai-engine/tools/tool-working-set';
-import { parsePlaybookMarkdown } from '../../../../ai-engine/playbooks/playbook-validator';
+import { parsePlaybookMarkdown, validatePlaybookCatalog } from '../../../../ai-engine/playbooks/playbook-validator';
 import { PlaybookService, type LoadedPlaybook } from '../../../../ai-engine/playbooks/playbook.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
@@ -187,7 +187,7 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
     expect(args.confirm.revision).toBe('${steps.read.revision}');
     // A list, as the tool takes it, with a gap to fill: neither `[]` (a review without
     // answers) nor the whole result of `import_status`. Copied as is, the schema refuses it.
-    expect(args.resolve.decisions).toEqual(['<respuesta a ${steps.read}>']);
+    expect(args.resolve.decisions).toEqual(['<persona dijo a ${steps.read}>']);
     const { decisions } = world().registry.get('import_resolve')!.parameters.properties as Record<string, any>;
     expect([decisions.type, decisions.items.type]).toEqual(['array', 'object']);
   });
@@ -195,7 +195,14 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
   it('importar-datos: lo que se responde lo dice la persona, no se reenvían las preguntas', () => {
     const resolve = documents.find((d) => d.id === 'importar-datos')!.contract.steps.find((s) => s.id === 'resolve')!;
     expect(resolve.instruction).toBe('Pregunta');
+    expect(JSON.stringify(resolve.arguments?.decisions)).toMatch(/persona dijo/);
     expect(JSON.stringify(resolve.arguments ?? {})).not.toContain('steps.read.decisions');
+  });
+
+  it('importar-datos: el arranque lo acepta; un hueco sin `${…}` tumbaría todos los procesos (u5-44)', () => {
+    const playbook = documents.find((d) => d.id === 'importar-datos')!;
+    const tools = world().registry.getAll();
+    expect(() => validatePlaybookCatalog([playbook], { tools, endpoints: [] })).not.toThrow();
   });
 
   /** `approvals` does not fit after `steps`: what the person must hear is in `steps`. */
@@ -232,7 +239,7 @@ describe('u5-14 · con el Importador abierto a Vex (O5)', () => {
       expect(importer.section.steps[0].tool).toBe('import_start');
       expect(importer.section.steps[0].instruction).toMatch(/pegado tal cual en text/);
       expect(importer.section.steps.map((s) => s.tool)).not.toContain('propose_write_batch');
-      expect(importer.section.body).toMatch(/Existencias: no en lote/);
+      expect(importer.section.body).toMatch(/Stock aquí, no lote/);
 
       const count = load('ajustar-inventario-conteo');
       expect(count.section.id).toBe('activation');
