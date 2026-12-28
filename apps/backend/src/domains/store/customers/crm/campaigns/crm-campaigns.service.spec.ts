@@ -1010,8 +1010,21 @@ describe('CrmCampaignsService', () => {
       await expect(
         errorCode(asStore(() => service.createPrepared({ name: 'x', channel: 'sms', prepared: true }))),
       ).resolves.toBe('CRM_CAMPAIGN_004');
+    });
+
+    it('QUI-1482 · a prepared campaign may keep its usual segments, still without a date or a cost', async () => {
+      const { service, prisma } = setup();
+      const created = await asStore(() =>
+        service.createPrepared({ name: 'x', channel: 'sms', body: 'x', prepared: true, segment_id: 4 }),
+      );
+      expect(prisma.crm_campaigns.create.mock.calls[0][0].data).toMatchObject({ is_prepared: true, segment_ids: [4] });
+      expect(created.estimate).toBeNull();
       await expect(
-        errorCode(asStore(() => service.createPrepared({ name: 'x', channel: 'sms', body: 'x', prepared: true, segment_id: 4 }))),
+        errorCode(
+          asStore(() =>
+            service.createPrepared({ name: 'x', channel: 'sms', body: 'x', prepared: true, scheduled_at: '2999-01-01T10:00:00Z' }),
+          ),
+        ),
       ).resolves.toBe('CRM_CAMPAIGN_004');
     });
 
@@ -1466,11 +1479,13 @@ describe('CrmCampaignsService', () => {
         { id: 1, status: 'failed', error_code: 'SPEND_LIMIT', error_message: 'cap', status_reason_code: null, conversation },
         { id: 2, status: 'sent', error_code: null, error_message: null, status_reason_code: null, conversation },
       ]);
-      const { data } = await asStore(() => service.recipients(30, { status: 'queued' }));
+      const found = { replied_at: null, reply_id: null, opted_out_at: null, total: 2 };
+      prisma.$queryRaw.mockResolvedValueOnce([{ id: 1, ...found }, { id: 2, ...found }]);
+      const { data, total } = await asStore(() => service.recipients(30, { status: 'queued' }));
+      expect(total).toBe(2);
       expect(data.map((row) => row.failure_reason)).toEqual(['Se llegó al tope mensual de SMS de la tienda.', null]);
-      expect(prisma.crm_messages.count).toHaveBeenCalledWith({
-        where: { campaign_id: 30, status: { in: ['queued', 'sending'] } },
-      });
+      // The query itself runs against Postgres in `campaign-recipients.postgres.integration.spec`.
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
     });
   });
 });
