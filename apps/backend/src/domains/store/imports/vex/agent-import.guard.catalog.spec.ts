@@ -8,11 +8,11 @@ import { controllerSources, routesOf, SRC, UNKNOWN, type ControllerSource, type 
  * vieja o nueva quede abierta al asistente sin que alguien lo haya decidido.
  *
  * Every route of the store that takes a file, or whose path says `bulk`,
- * `batch`, `import` or `scan`, carries `@AgentImportGuard` or is written down
+ * `batch`, `import`, `scan` or `excel`, carries `@AgentImportGuard` or is written down
  * here with its reason. A new one fails until someone decides. The routes come
  * from the metadata Nest reads, not from a list.
  */
-const LOOKS_LIKE_A_LOAD = /(bulk|batch|import|scan)/;
+const LOOKS_LIKE_A_LOAD = /(bulk|batch|import|scan|excel)/;
 const READS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 /** Routes of other modules that keep no mark: what they do, and why they are not a load of records. */
@@ -57,7 +57,6 @@ const PASS: Record<AgentImportPassReason, Record<string, string>> = {
     'POST store/customers/:customerId/crm/data-sheet/upload': 'un documento de la ficha de un cliente',
     'POST store/customers/bulk-edit': 'edita clientes que ya existen, elegidos en la lista',
     'POST store/customers/crm/opportunities/:id/attachments': 'un adjunto',
-    'POST store/customers/crm/segments/:id/members/import': 'asocia a un segmento clientes que ya existen; no crea ninguno',
     'POST store/customers/crm/whatsapp-templates/media': 'una imagen de plantilla',
     'POST store/data-collection/templates/import': 'una plantilla de formulario',
     'POST store/dispatch-routes/:id/scan/confirm': 'cierra una ruta con su planilla',
@@ -131,7 +130,7 @@ describe('Catálogo de rutas que cargan datos', () => {
     ]);
   });
 
-  it('toda ruta con archivo, o que diga bulk, batch, import o scan, lleva marca o está en la lista con su motivo', () => {
+  it('toda ruta con archivo, o que diga bulk, batch, import, scan o excel, lleva marca o está en la lista con su motivo', () => {
     expect(undecided(all)).toEqual([]);
   });
 
@@ -152,6 +151,7 @@ describe('Catálogo de rutas que cargan datos', () => {
       file: [
         'POST store/bulk-uploads/jobs/:id/retry',
         'POST store/customers/ai-import/async', 'POST store/customers/bulk/jobs', 'POST store/customers/bulk/upload',
+        'POST store/customers/crm/segments/:id/members/import',
         'POST store/memberships/bulk-scan/async',
         'POST store/payroll/employees/bulk/jobs', 'POST store/payroll/employees/bulk/upload',
         'POST store/payroll/employees/bulk/upload-session', 'POST store/payroll/employees/bulk/upload/file',
@@ -172,7 +172,10 @@ describe('Catálogo de rutas que cargan datos', () => {
   });
 
   it('lo marcado `pass` en una vía de carga solo lee o valida', () => {
-    const pass = found.filter((r) => r.meta?.mark === 'pass');
+    const all = found.filter((r) => r.meta?.mark === 'pass');
+    // The Importer changes a tax by its name; this one also leaves a product without tax or out of the IVA.
+    expect(all.filter((r) => r.meta?.reason === 'not_bulk_load').map((r) => r.route)).toEqual(['POST store/products/taxes/excel/apply']);
+    const pass = all.filter((r) => r.meta?.reason !== 'not_bulk_load');
     expect(pass.map((r) => r.meta?.reason)).toEqual(pass.map(() => 'reads_only'));
     expect(pass.map((r) => r.route).filter((route) => /\/(upload|jobs|apply|commit|batch)/.test(route))).toEqual([]);
     expect(pass.map((r) => r.route)).toEqual(

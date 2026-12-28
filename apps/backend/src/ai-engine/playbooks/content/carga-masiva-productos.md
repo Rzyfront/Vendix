@@ -219,8 +219,8 @@ Detalle de los pasos:
 - `verify` (apply) → `bulk_session_status` v1: Confirma el estado final, conteos creados/actualizados y filas restantes.
 
 ## steps
-Si tienes `import_start`, usa `importar-datos`, no estos pasos.
-Repetidos o huérfanas: una pregunta; no inventes. Qué decirle: sección `approvals`.
+Si tienes `import_start`, usa `importar-datos`, no estos pasos, salvo una carga ya empezada.
+Da el informe, pregunta por repetidos o huérfanas y luego la tarjeta.
 
 ## approvals
 Ningún producto se crea ni actualiza antes de mostrar el informe de validación y recibir aprobación mediante la tarjeta de `write_endpoint`.

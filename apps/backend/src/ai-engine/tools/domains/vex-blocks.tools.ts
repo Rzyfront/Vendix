@@ -1,9 +1,29 @@
-import { RegisteredTool } from '../interfaces/tool.interface';
+import {
+  RegisteredTool,
+  type ToolExecutionContext,
+} from '../interfaces/tool.interface';
 import {
   buildToolErrorEnvelope,
   buildToolSuccessEnvelope,
 } from '../interfaces/tool.interface';
 import type { VexBlockService } from '../../../domains/store/vex/services/vex-block.service';
+import {
+  IMPORT_PERMISSIONS,
+  IMPORT_TARGET_KEYS,
+  isImportTargetKey,
+} from '../../../domains/store/imports/contracts/imports-contract';
+import type { ImportRunAccessService } from '../../../domains/store/imports/staging/import-run-access.service';
+import type { ImportVexEligibility } from '../../../domains/store/imports/vex/import-vex-eligibility';
+import {
+  importHandoffMessage,
+  newImportReason,
+} from '../../../domains/store/imports/vex/import-vex-rules';
+import {
+  PASTED_FILE_NAME,
+  importRunUrl,
+  mayUseImporter,
+  newImportHandoff,
+} from './import.tools';
 
 export interface VexBlockToolDeps {
   blocks: VexBlockService;
@@ -791,4 +811,123 @@ export function createVexBlockTools({
       },
     },
   ];
+}
+
+export interface ImportHandoffBlockDeps {
+  /** Read when the tool runs: the module of Vex and the one of the importer do not import each other. */
+  blocks: () => Pick<VexBlockService, 'create' | 'toUiBlock'>;
+  access: Pick<ImportRunAccessService, 'visible'>;
+  eligibility: Pick<ImportVexEligibility, 'evaluate'>;
+}
+
+const HANDOFF_TOOL = 'vex_render_import_handoff';
+
+/**
+ * Block with the link to the Importer (u5-13, §10.4). It keeps the way to the
+ * import, never its data: the screen reads the state live. The reason, its text
+ * and the link are the ones of the server; whatever the model writes there is
+ * ignored. Registered by `ImportToolsRegistrar`, which holds the importer.
+ */
+export function createImportHandoffBlockTool({
+  blocks,
+  access,
+  eligibility,
+}: ImportHandoffBlockDeps): RegisteredTool {
+  /** What the link leads to: the import, or a new one of a module (rows that were only pasted). */
+  const handoffTo = async (
+    args: Record<string, any>,
+    context: ToolExecutionContext,
+  ) => {
+    const publicId =
+      typeof args.public_id === 'string' ? args.public_id.trim() : '';
+    if (!publicId) {
+      const target = isImportTargetKey(args.context) ? args.context : undefined;
+      const reason = newImportReason(target);
+      const { url, message } = newImportHandoff(
+        reason,
+        importHandoffMessage(reason, target),
+        target,
+        context,
+      );
+      return { public_id: null, context: target ?? null, reason, message, url, from_attachment: false };
+    }
+    // Another store's import, or one the person cannot see, is the usual 404.
+    const run = await access.visible(publicId);
+    const { view, handoff } = await eligibility.evaluate(run, context.conversation_id);
+    return {
+      public_id: view.public_id,
+      context: view.context_hint ?? view.tables.find((t) => t.target)?.target ?? null,
+      reason: handoff?.reason ?? null,
+      message: handoff?.message ?? null,
+      url: importRunUrl(view.public_id, context),
+      from_attachment: view.origin === 'vex' && view.sources.some((s) => s.file_name !== PASTED_FILE_NAME),
+    };
+  };
+
+  return {
+    name: HANDOFF_TOOL,
+    version: '1',
+    domain: 'imports',
+    requiredPermissions: [IMPORT_PERMISSIONS.use],
+    permissionCheck: mayUseImporter,
+    readOnly: true,
+    description:
+      'Deja en la conversación una tarjeta con el botón que abre el Importador; ella sola muestra el motivo, los conteos, el costo y cómo va la carga. Úsala cuando import_start, import_status o import_confirm respondan requires_importer, o si la persona pide «ábreme esa importación». No la uses para saber cómo va (import_status) ni para cargar (import_confirm). Requiere el public_id de la importación o, si aún no existe, el módulo en context. Una sola vez por importación: la tarjeta se actualiza sola. Devuelve el block_id; el enlace lo pone el servidor, no lo escribas.',
+    discovery: {
+      synonyms: ['abrir el importador', 'enlace de la importación', 'botón para revisar la carga'],
+    },
+    parameters: {
+      type: 'object',
+      properties: {
+        public_id: {
+          type: 'string',
+          description: 'Importación que devolvió import_start o import_status.',
+        },
+        context: {
+          type: 'string',
+          enum: [...IMPORT_TARGET_KEYS],
+          description: 'Módulo de una importación nueva. Solo sin public_id.',
+        },
+      },
+      required: [],
+    },
+    handler: async (args, context) => {
+      const conversationId = context.conversation_id;
+      if (!conversationId) {
+        return JSON.stringify(
+          buildToolErrorEnvelope(
+            HANDOFF_TOOL,
+            'No hay una conversación de Vex abierta donde dejar la tarjeta.',
+            'Escribe el enlace de handoff.url tal como llegó.',
+          ),
+        );
+      }
+      const data = await handoffTo(args, context);
+      try {
+        const block = await blocks().create({
+          conversation_id: conversationId,
+          kind: 'import_handoff',
+          spec: {},
+          data,
+        });
+        return JSON.stringify(
+          buildToolSuccessEnvelope(HANDOFF_TOOL, {
+            block_id: block.id,
+            kind: 'import_handoff',
+            version: block.version,
+            block: await blocks().toUiBlock(block),
+            note: 'La tarjeta ya muestra el motivo, los conteos y el botón: dilo en una frase, sin repetir el enlace.',
+          }),
+        );
+      } catch {
+        return JSON.stringify(
+          buildToolErrorEnvelope(
+            HANDOFF_TOOL,
+            'No pude dejar la tarjeta en la conversación.',
+            `Muestra el enlace tal cual: ${data.url}`,
+          ),
+        );
+      }
+    },
+  };
 }

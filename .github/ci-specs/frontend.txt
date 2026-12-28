@@ -753,10 +753,10 @@
 **/store/accounting/components/bank-reconciliation/bank-accounts.component.spec.ts
 **/store/accounting/components/bank-reconciliation/bank-reconciliation-v2.spec.ts
 **/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts
-**/store/accounting/components/payables/payables.cancelled.spec.ts
-**/store/accounting/components/receivables/receivable-payment-modal.component.spec.ts
 **/store/accounting/components/journal-entries/journal-entries-source.spec.ts
 **/store/accounting/components/journal-entries/journal-entry-create/journal-entry-create.component.spec.ts
+**/store/accounting/components/payables/payables.cancelled.spec.ts
+**/store/accounting/components/receivables/receivable-payment-modal.component.spec.ts
 **/store/accounting/components/receivables/receivables.cancelled.spec.ts
 **/store/accounting/components/reports/shared/current-fiscal-period.spec.ts
 **/store/accounting/components/reports/vex-fiscal-log/vex-fiscal-log.component.spec.ts
@@ -846,6 +846,7 @@
 **/store/tools/vendix-print/vendix-print.page.spec.ts
 **/store/vex/components/vex-batch-card/vex-batch-card.component.spec.ts
 **/store/vex/components/vex-blocks/vex-block-export.util.spec.ts
+**/store/vex/components/vex-blocks/vex-block-import-handoff.component.spec.ts
 **/store/vex/components/vex-blocks/vex-block-registry.spec.ts
 **/store/vex/components/vex-composer/vex-composer.component.spec.ts
 **/store/vex/components/vex-followup-chip/vex-followup-chip.spec.ts

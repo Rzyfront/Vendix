@@ -146,7 +146,7 @@ export interface ImportVexStatusView {
 }
 
 const TOOL_DOMAIN = 'imports';
-const PASTED_FILE_NAME = 'pegado.txt';
+export const PASTED_FILE_NAME = 'pegado.txt';
 const POLL_MS = 1_000;
 const ATTACHMENT_HANDLE = /^(?:att_)?(\d{1,15})$/;
 const MAX_DECISIONS_PER_CALL = 50;
@@ -173,7 +173,8 @@ const shownFileName = (name: string): string => maskClassifierText(name.split(/[
 /** Until O5 the tools are registered — the playbook needs them at boot — but nobody is offered them. */
 export { importVexEnabled };
 
-const mayUse = (held: readonly string[]): boolean => importVexEnabled() && held.includes(IMPORT_PERMISSIONS.use);
+/** Gate of every tool of the importer. */
+export const mayUseImporter = (held: readonly string[]): boolean => importVexEnabled() && held.includes(IMPORT_PERMISSIONS.use);
 
 /** Same source as the gate of the registry: permissions, or the roles when that list came empty. */
 export function mayOpenImporter(): boolean {
@@ -201,10 +202,13 @@ export const runHandoff = (
   message: string,
   publicId: string,
   context: ToolExecutionContext,
-): ImportVexHandoff => withImporterUrl(reason, message, () => runUrl(publicId, context));
+): ImportVexHandoff => withImporterUrl(reason, message, () => importRunUrl(publicId, context));
 
-const withImporterUrl = (reason: ImportVexHandoffReason, message: string, url: () => string): ImportVexHandoff =>
-  mayOpenImporter() ? { reason, message, url: url() } : { reason, message: `${message}. ${NO_IMPORTER_ACCESS}` };
+export const withImporterUrl = (reason: ImportVexHandoffReason, message: string, url: () => string | undefined): ImportVexHandoff => {
+  if (!mayOpenImporter()) return { reason, message: `${message}. ${NO_IMPORTER_ACCESS}` };
+  const link = url();
+  return link ? { reason, message, url: link } : { reason, message };
+};
 
 /** Agent and conversation of a link, from the server's context: never from the model. */
 const cameFrom = (context: Pick<ToolExecutionContext, 'agent_key' | 'conversation_id'>) => ({
@@ -212,7 +216,7 @@ const cameFrom = (context: Pick<ToolExecutionContext, 'agent_key' | 'conversatio
   conversation_id: context.conversation_id,
 });
 
-const runUrl = (publicId: string, context: ToolExecutionContext): string =>
+export const importRunUrl = (publicId: string, context: ToolExecutionContext): string =>
   buildImportHandoffUrl({ public_id: publicId, ...cameFrom(context) });
 
 /** Link to a new import; the module goes only when it is a registered one. */
@@ -263,7 +267,7 @@ function decisionOf(card: ImportDecisionView, tables: readonly StagingTableView[
 /** The run as Vex sees it, with the rule of the chat already applied. */
 async function readRun(deps: ImportToolDeps, run: StagingRunRecord, context: ToolExecutionContext) {
   const verdict = await deps.eligibility.evaluate(run, context.conversation_id);
-  const url = runUrl(verdict.view.public_id, context);
+  const url = importRunUrl(verdict.view.public_id, context);
   return { view: verdict.view, url, handoff: verdict.handoff && { ...verdict.handoff, url } };
 }
 
@@ -363,8 +367,22 @@ const refusal = (target: string, message: string, errorCode?: string): ToolPrevi
   ...(errorCode ? { errorCode } : {}),
 });
 
+/** The file is already in the chat: `import_start` analyzes it, nobody uploads it again (§10.4). */
+const startWith = ({ attachment_id, url, reason }: ImportVexHandoff): string =>
+  attachment_id && url && reason !== 'unsupported'
+    ? ` Para analizarlo desde el chat, llama a import_start con attachment_ids ${JSON.stringify([attachment_id])}.`
+    : '';
+
+/** Vex paints the block; who does not have it (Vexi) writes the link of the server in the message (SP17). */
+const SHOW_HANDOFF =
+  'Muestra el motivo y el enlace del Importador: con vex_render_import_handoff si la tienes; si no, copia handoff.url tal como llega.';
+
 export const toImporter = (target: string, handoff: ImportVexHandoff): ToolPreview =>
-  refusal(target, handoff.url ? `${handoff.message}. Ábrelo en el Importador: ${handoff.url}` : `${handoff.message}.`, 'requires_importer');
+  refusal(
+    target,
+    handoff.url ? `${handoff.message}.${startWith(handoff)} Ábrelo en el Importador: ${handoff.url}` : `${handoff.message}.`,
+    'requires_importer',
+  );
 
 const fail = (error: string, extra: Record<string, unknown> = {}): string =>
   JSON.stringify({ error, error_code: 'IMPORT_NOT_APPLIED', next_step: 'Explícalo tal cual y espera a la persona; no lo reintentes a ciegas.', ...extra });
@@ -376,7 +394,7 @@ export const failToImporter = (handoff: ImportVexHandoff, extra: Record<string, 
     requires_importer: true,
     handoff,
     next_step: handoff.url
-      ? 'Muestra el motivo y el enlace del Importador tal como llega en handoff.url.'
+      ? `${SHOW_HANDOFF}${startWith(handoff)}`
       : 'Dilo tal cual, sin enlace, y no intentes cargarlo por otra vía.',
   });
 
@@ -570,13 +588,13 @@ async function waitForAnalysis(deps: ImportToolDeps, publicId: string, context: 
   return JSON.stringify({
     public_id: publicId,
     status: 'analyzing',
-    url: runUrl(publicId, context),
+    url: importRunUrl(publicId, context),
     next_step: 'El análisis sigue en curso. Muestra el enlace y consulta import_status con este public_id; no vuelvas a llamar a import_start.',
   });
 }
 
 function nextStepOf(view: ImportVexStatusView): string {
-  if (view.handoff) return 'Muestra el motivo y el enlace del Importador (handoff.url). No ofrezcas leer con IA ni confirmar en el chat.';
+  if (view.handoff) return `${SHOW_HANDOFF} No ofrezcas leer con IA ni confirmar en el chat.`;
   if (view.status === 'uploaded' || view.status === 'analyzing') return 'Sigue en análisis: vuelve a consultar import_status más tarde.';
   if (view.status === 'queued' || view.status === 'applying') return 'La carga está en curso: consulta import_status para el resultado.';
   if (view.status === 'import_failed') return 'El análisis o la carga falló: dilo y ofrece subir el archivo de nuevo.';
@@ -696,6 +714,9 @@ async function planConfirm(
   return { ok: true, value: { view, repeated: await repeatedFilesOf(deps, view) } };
 }
 
+/** Row of the card of `import_confirm` for each repeated file. */
+export const REPEATED_FILE_FIELD = 'already_loaded_';
+
 /** Repeated files the approved card told about; it travels signed with the arguments. */
 const approvedConfirm = (repeated: readonly ImportVexRepeatedFile[]) => ({ already_loaded: repeated.map((r) => r.file) });
 
@@ -725,7 +746,7 @@ async function previewConfirm(deps: ImportToolDeps, args: Record<string, unknown
   const loaded = modules.reduce((n, m) => n + m.create + m.update, 0);
   const saveOnly = view.confirm_mode === 'save_only';
   const changes: ToolPreview['changes'] = repeated.map((r) => ({
-    field: `already_loaded_${r.file}`,
+    field: `${REPEATED_FILE_FIELD}${r.file}`,
     label: 'Archivo repetido',
     from: null,
     to: r.message,
@@ -803,7 +824,7 @@ async function runConfirm(deps: ImportToolDeps, args: Record<string, unknown>, c
     number: view.number,
     status: done.status,
     confirmed_revision: done.confirmed_revision,
-    url: runUrl(view.public_id, context),
+    url: importRunUrl(view.public_id, context),
     next_step: 'La carga quedó en cola: consulta import_status hasta que termine y di cuántos registros se crearon. No digas que ya terminó.',
   });
 }
@@ -813,7 +834,7 @@ async function runConfirm(deps: ImportToolDeps, args: Record<string, unknown>, c
 const PUBLIC_ID = { type: 'string', description: 'Identificador de la importación (public_id) que devolvió import_start.' };
 
 export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
-  const gate = { requiredPermissions: [IMPORT_PERMISSIONS.use], permissionCheck: mayUse };
+  const gate = { requiredPermissions: [IMPORT_PERMISSIONS.use], permissionCheck: mayUseImporter };
   return [
     {
       name: 'import_start',
@@ -824,6 +845,7 @@ export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
       description:
         'Crea una importación con adjuntos del chat (Excel, CSV, PDF, fotos) o un texto pegado y la analiza SIN leer con IA escaneados ni fotos. Úsala para «importa este archivo» o «pasa mis clientes a Vendix». No la uses para cargar (import_confirm) ni para ver cómo va (import_status). Requiere el attachment_id directo, sin read_attachment antes, o el texto. No carga nada. Devuelve conteos por módulo, decisiones pendientes o el enlace al Importador (requires_importer); con status "analyzing", sigue con import_status.',
       discovery: {
+        dependencies: ['vex_render_import_handoff'],
         synonyms: ['importar archivo', 'subir excel', 'cargar listado de clientes', 'importar productos', 'pasar mis datos a vendix', 'analizar archivo para cargar'],
       },
       parameters: {
@@ -863,7 +885,7 @@ export function createImportTools(deps: ImportToolDeps): RegisteredTool[] {
       readOnly: true,
       description:
         'Consulta una importación: etapa, conteos por módulo, decisiones pendientes, costo de IA y resultado de la carga. Úsala para «cómo va la importación» o «ya terminó de cargar». No la uses para responder decisiones (import_resolve) ni para cargar (import_confirm). Requiere el public_id de import_start. Devuelve esa vista, nunca el contenido del archivo. Si already_loaded trae avisos, dilos antes de proponer la carga; si requires_importer es true, muestra handoff.message y handoff.url.',
-      discovery: { synonyms: ['estado de la importación', 'cómo va la carga', 'terminó de importar', 'resultado de la importación'] },
+      discovery: { dependencies: ['vex_render_import_handoff'], synonyms: ['estado de la importación', 'cómo va la carga', 'terminó de importar', 'resultado de la importación'] },
       parameters: { type: 'object', properties: { public_id: PUBLIC_ID }, required: ['public_id'] },
       handler: async (args, context) => {
         const view = await readStatus(deps, await deps.access.visible(String(args.public_id ?? '')), context);

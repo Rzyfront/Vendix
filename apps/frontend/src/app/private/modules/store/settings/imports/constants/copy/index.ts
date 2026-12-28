@@ -8,3 +8,4 @@ export * from './common';
 export * from './history';
 export * from './revert';
 export * from './review';
+export * from './vex';

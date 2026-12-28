@@ -207,8 +207,8 @@ Usar cuando la persona quiera subir un listado de proveedores desde Excel o CSV 
 Requiere permiso `store:inventory:suppliers:create`. El servicio respeta automáticamente el alcance operativo (tienda u organización).
 
 ## steps
-Si tienes `import_start`, usa `importar-datos`, no estos pasos.
-Repetidos: pregunta; no inventes códigos. Qué decirle: sección `approvals`.
+Si tienes `import_start`, usa `importar-datos`, no estos pasos, salvo una carga ya empezada.
+Informe, pregunta (no inventes códigos) y la tarjeta.
 
 ## approvals
 Toda persistencia pasa por `write_endpoint` tras aprobación explícita.

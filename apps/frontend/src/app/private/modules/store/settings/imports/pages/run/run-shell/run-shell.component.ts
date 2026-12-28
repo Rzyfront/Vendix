@@ -28,6 +28,7 @@ import { ToastService } from '../../../../../../../../shared/components/toast/to
 import type { ImportRunView } from '../../../../../../../../shared/constants/imports-contract';
 import { ImportConfirmModalComponent } from '../../../components/import-confirm-modal/import-confirm-modal.component';
 import { ImportOriginalFileComponent } from '../../../components/import-original-file/import-original-file.component';
+import { ImportVexBannerComponent } from '../../../components/import-vex-banner/import-vex-banner.component';
 import { IMPORT_COMMON_COPY, IMPORT_FAILURE_COPY } from '../../../constants/copy/common';
 import { IMPORTS_HISTORY_ROUTE } from '../../../constants/import-return';
 import { ImportRunStore } from '../../../state/import-run.store';
@@ -71,6 +72,7 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
     IconComponent,
     ImportConfirmModalComponent,
     ImportOriginalFileComponent,
+    ImportVexBannerComponent,
     StepsLineComponent,
     NewImportComponent,
     AnalyzeStepComponent,
@@ -108,6 +110,12 @@ const UPLOAD_SCREEN: ImportScreenInfo = importScreenFor({ status: 'uploaded', ne
         />
       }
       @default {
+        <app-import-vex-banner
+          [from]="query().get('from')"
+          [conversation]="query().get('conversation')"
+          [origin]="view()?.origin ?? null"
+        />
+
         @if (store.connectionLost()) {
           <app-alert-banner tone="token" variant="warning" icon="refresh-cw" class="mb-3">
             {{ copy.connectionLost }}
@@ -211,7 +219,7 @@ export class RunShellComponent {
   private readonly publicId = toSignal(this.route.paramMap.pipe(map((params) => params.get('public_id'))), {
     initialValue: this.route.snapshot.paramMap.get('public_id'),
   });
-  private readonly query = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
+  readonly query = toSignal(this.route.queryParamMap, { initialValue: this.route.snapshot.queryParamMap });
 
   /** The view of THIS route (a stale one from another import never paints). */
   readonly view = computed<ImportRunView | null>(() => {

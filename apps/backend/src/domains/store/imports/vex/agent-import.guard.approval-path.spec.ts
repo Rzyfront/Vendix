@@ -31,6 +31,8 @@ import { InventoryAdjustmentsController } from '../../inventory/adjustments/inve
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
 import { InventorySerialNumbersController } from '../../inventory/serial-numbers/inventory-serial-numbers.controller';
 import { InventorySerialNumbersService } from '../../inventory/serial-numbers/inventory-serial-numbers.service';
+import { CrmSegmentMembersService } from '../../customers/crm/segments/crm-segment-members.service';
+import { CrmSegmentsController } from '../../customers/crm/segments/crm-segments.controller';
 import { MemberBulkScannerController } from '../../memberships/member-bulk-scanner.controller';
 import { MemberBulkScannerService } from '../../memberships/member-bulk-scanner.service';
 import { EmployeesBulkController } from '../../payroll/employees/employees-bulk.controller';
@@ -45,6 +47,8 @@ import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportAiController } from '../ai/import-ai.controller';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
 import { ImportsController } from '../imports.controller';
+import { ImportHistoryController } from '../history/import-history.controller';
+import { ImportRowOutcomesController } from '../outcomes/import-row-outcomes.controller';
 import { ImportRevertsController } from '../revert/import-reverts.controller';
 import { ImportRevertService } from '../revert/import-revert.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
@@ -52,7 +56,7 @@ import { ImportRunLifecycleService } from '../staging/import-run-lifecycle.servi
 import { agentImportRowsKey, AgentImportCounterService } from './agent-import-counter.service';
 import { AgentImportRowsSource } from './agent-import-rows.interceptor';
 import { ImportVexEligibility } from './import-vex-eligibility';
-import { importRouteCard } from './import-tools.registrar';
+import { importRouteApproval, importRouteCard } from './import-tools.registrar';
 import { ANA, customers, LOAD, world } from './testing/import-tools-world';
 
 /**
@@ -85,7 +89,9 @@ function serviceDouble(): any {
 const CONTROLLERS = [
   BulkImportController, InventoryAdjustmentsController, InventorySerialNumbersController, BankTransactionsController,
   ProductsBulkController, ProductsBulkImageController, EmployeesBulkController, CustomersBulkController,
-  CustomerAiImportController, MemberBulkScannerController, ImportAiController, ImportRevertsController, ImportsController,
+  CustomerAiImportController, MemberBulkScannerController, ImportAiController, ImportRevertsController,
+  // Before `ImportsController`, as in the module: `history` is not a `:public_id`.
+  ImportHistoryController, ImportsController, CrmSegmentsController, ImportRowOutcomesController,
 ];
 
 type Token = abstract new (...args: any[]) => unknown;
@@ -114,6 +120,7 @@ const MARKED: [string, object, boolean, Reach, string, string | undefined][] = [
   ['memberships/bulk-scan/async', {}, true, [AiScanJobService, 'enqueue'], 'file', 'memberships'],
   ['products/bulk-images/upload', {}, true, [ProductsBulkImageService, 'processImageZip'], 'file', 'product_images_zip'],
   ['products/bulk-images/upload-session', { session_id: 's' }, false, [ProductsBulkImageService, 'processImageZipFromSession'], 'file', 'product_images_zip'],
+  ['customers/crm/segments/5/members/import', { identifiers: ['a@correo.co'] }, false, [CrmSegmentMembersService, 'importIdentifiers'], 'file', 'crm_segment_members'],
   ['customers/ai-import/commit', { customers: [] }, false, [CustomerAiImportService, 'commit'], 'ai_rows', 'customers'],
   ['memberships/bulk-scan/commit', { members: [] }, false, [MemberBulkScannerService, 'commitRoster'], 'ai_rows', 'memberships'],
 ];
@@ -179,7 +186,8 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
     process.env.PORT = String((app.getHttpServer().address() as AddressInfo).port);
     delete process.env.API_PREFIX;
     catalog = app.get(ApiCatalogService);
-    catalog.registerAgentImportCheck('chat', importRouteCard(w.tools));
+    const routeCard = importRouteCard(w.tools);
+    catalog.registerAgentImportCheck('chat', routeCard, importRouteApproval(routeCard));
     registry = w.toolRegistry;
     registry.registerMany(
       createApiBridgeTools({
@@ -343,6 +351,83 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
       expect(w.confirmations.issue).not.toHaveBeenCalled();
     });
 
+    it('con el archivo en el chat, la tarjeta y el siguiente paso mandan a import_start con ese adjunto', async () => {
+      const preview = await card('store/customers/ai-import/async', {}, { attachment_id: 'att_41' });
+      expect(preview).toMatchObject({ token: null, message: expect.stringMatching(/import_start.*"att_41"/) });
+      const old = await approveOld('store/customers/ai-import/async', {}, { attachment_id: 'att_41' });
+      expect(old.next_step).toMatch(/import_start.*"att_41"/);
+      // Without a file there is nothing to start.
+      expect((await approveOld('store/customers/bulk/upload', { customers: [] })).next_step).not.toContain('import_start');
+    });
+
+    it('sin permiso del Importador, el 409 dice por qué no hay enlace', async () => {
+      const without = <T>(fn: () => Promise<T>) =>
+        as(async () => {
+          const context = RequestContextService.getContext()!;
+          return RequestContextService.runIsolated(
+            { ...context, permissions: (context.permissions ?? []).filter((p) => p !== 'store:imports:use') } as any, fn,
+          );
+        });
+      const out = await without(async () =>
+        JSON.parse(await registry.executeTool('write_endpoint', { path: 'store/customers/ai-import/async', method: 'POST', body: {}, attachment_id: 'att_41' }, {
+          confirmationToken: 'token-viejo', conversationId: 77, invokingAgentKey: 'vex',
+        })),
+      );
+      expect(out).toMatchObject({ applied: false, error_code: 'REQUIRES_IMPORTER' });
+      expect(out.handoff.url).toBeUndefined();
+      expect(out.handoff.message).toMatch(/No tienes acceso al Importador/);
+      expect(out.next_step).not.toContain('import_start');
+    });
+
+    describe('confirmar una importación por write_endpoint', () => {
+      const confirmArgs = (run: any) => ({ path: `store/imports/${run.public_id}/confirm`, method: 'POST', body: { revision: run.revision } });
+      const options = { conversationId: 77, invokingAgentKey: 'vex' };
+      const propose = (args: any) =>
+        as(async () => {
+          const error = (await registry.executeTool('write_endpoint', args, options).catch((e: unknown) => e)) as any;
+          return error.getResponse().details;
+        });
+      const approve = (args: any) =>
+        as(async () => JSON.parse(await registry.executeTool('write_endpoint', args, { ...options, confirmationToken: 'token-de-tarjeta' })));
+
+      it('dice que quedó en cola, no que ya se creó', async () => {
+        const { run } = await w.ready(customers(3));
+        const args = confirmArgs(run);
+        await propose(args);
+        const out = await approve(args);
+        expect(w.launcher.launch).toHaveBeenCalledTimes(1);
+        expect(out.applied).toBe(true);
+        expect(out.summary).toMatch(/en cola/);
+        expect(out.note).toMatch(/import_status/);
+        expect(JSON.stringify(out)).not.toMatch(/lo creé|quedó aplicado/);
+      });
+
+      it('si el aviso de archivo repetido aparece después de la tarjeta, no carga y vuelve a preguntar', async () => {
+        const { run } = await w.ready(customers(3));
+        const args = confirmArgs(run);
+        expect((await propose(args)).preview.message).not.toContain('ya se cargó');
+        w.repeated.set(w.db.rows('import_sources', { run_id: run.id })[0].id, { via: 'bulk', loaded_at: '2026-12-04T15:00:00.000Z' });
+        try {
+          const blind = await approve(args);
+          expect(blind).toMatchObject({ applied: false, error: expect.stringContaining('Este archivo ya se cargó el 04/12/2026') });
+          expect(w.launcher.launch).not.toHaveBeenCalled();
+          expect((await propose(args)).preview.message).toContain('ya se cargó');
+          expect((await approve(args)).summary).toMatch(/en cola/);
+          expect(w.launcher.launch).toHaveBeenCalledTimes(1);
+        } finally {
+          w.repeated.clear();
+        }
+      });
+    });
+
+    it('call_endpoint no lee filas, columnas ni decisiones de una importación; el historial sí', async () => {
+      const read = (path: string) => as(async () => JSON.parse(await registry.executeTool('call_endpoint', { path }, { conversationId: 77, invokingAgentKey: 'vex' })));
+      for (const path of ['run-1', 'run-1/decisions', 'run-1/tables/1/columns', 'run-1/tables/1/rows', 'run-1/outcomes', 'run-1/reverts/latest/blocked']) {
+        expect(await read(`store/imports/${path}`)).toMatchObject({ error: expect.any(String), note: expect.stringContaining('import_status') });
+      }
+      expect(await read('store/imports/history')).not.toHaveProperty('error');
+    });
+
     it('confirmar por la ruta muestra la misma regla que import_confirm: 501 filas van por enlace', async () => {
       const { run } = await w.ready(customers(501));
       const path = `store/imports/${run.public_id}/confirm`;
@@ -414,12 +499,14 @@ describe('Rutas viejas y rutas del Importador, pedidas por un asistente', () => 
       });
     });
 
-    it('el mapa del asistente trae las lecturas del Importador, confirmar y responder; nada más', async () => {
+    it('el mapa del asistente trae el historial y los conteos del deshacer, confirmar y responder; nada con valores del archivo', async () => {
       const routes = await as(async () => mapOfImports().map((e) => `${e.method} ${e.path}`));
       expect(routes.filter((route) => !route.startsWith('GET ')).sort()).toEqual([
         'PATCH store/imports/:public_id/decisions/:decision_id', 'POST store/imports/:public_id/confirm',
       ]);
-      expect(routes.some((route) => route.startsWith('GET '))).toBe(true);
+      expect(routes.filter((route) => route.startsWith('GET ')).sort()).toEqual([
+        'GET store/imports/:public_id/reverts/:revert_public_id', 'GET store/imports/:public_id/reverts/latest', 'GET store/imports/history',
+      ]);
     });
   });
 

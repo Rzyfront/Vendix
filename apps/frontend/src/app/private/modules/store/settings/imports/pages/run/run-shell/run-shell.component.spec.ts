@@ -286,4 +286,37 @@ describe('RunShell (u5-01, §14.3 · §14.6)', () => {
     expect(h1).not.toBeNull();
     expect(document.activeElement).toBe(h1);
   });
+
+  describe('El enlace de Vex (u5-13)', () => {
+    const CONVERSATION = `${environment.apiUrl}/store/ai-chat/conversations/77`;
+    const fromVex = async (view: ImportRunView, query = '?from=vex&conversation=77'): Promise<void> => {
+      await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}${query}`);
+      http.expectOne(`${BASE}/${view.public_id}`).flush({ success: true, data: view });
+      await settle();
+      harness.detectChanges();
+      for (const request of http.match(CONVERSATION)) if (!request.cancelled) request.flush({ success: true, data: { id: 77 } });
+      await settle();
+      harness.detectChanges();
+    };
+
+    for (const [status, selector, badge] of [
+      ['analyzing', 'app-import-analyze-step', 'Analizando'],
+      ['ready', 'app-import-review-step', 'Lista para cargar'],
+      ['applying', 'app-import-apply-step', 'Cargando'],
+      ['completed', 'app-import-apply-step', 'Completada'],
+    ] as const) {
+      it(`una importación en ${status} abre su pantalla con el aviso y «Volver a Vex»`, async () => {
+        await fromVex(importRunViewFixture({ status, origin: 'vex', public_id: `imp_vex_${status}` }));
+        expect(shell().querySelector(selector)).not.toBeNull();
+        expect(root().querySelector('app-sticky-header')!.textContent).toContain(badge);
+        expect(shell().querySelector('app-import-vex-banner')!.textContent).toContain('Viene de tu conversación con Vex');
+        expect(buttonByText('Volver a Vex', shell())).toBeDefined();
+      });
+    }
+
+    it('hecha en pantalla: sin aviso', async () => {
+      await open(importRunViewFixture({ status: 'completed', public_id: 'imp_screen' }));
+      expect(shell().textContent).not.toContain('Viene de tu conversación con Vex');
+    });
+  });
 });

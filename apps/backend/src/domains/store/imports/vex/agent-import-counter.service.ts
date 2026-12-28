@@ -97,7 +97,9 @@ export class AgentImportCounterService {
     if (delta === 0) return;
     try {
       // Without `until` (kept by a run from before it existed) the window is taken as its own.
-      const lasts = reservation.until === undefined ? '' : String(Math.max(0, reservation.until - Date.now()) + WINDOW_SLACK_MS);
+      // Past its end the figure goes negative and no window matches: the one there now is another's,
+      // even in its last hour.
+      const lasts = reservation.until === undefined ? '' : String(reservation.until - Date.now() + WINDOW_SLACK_MS);
       await this.redis.eval(ADJUST, 1, reservation.key, String(delta), lasts);
     } catch (error) {
       // The window keeps the rows as loaded until it expires: never the other way.

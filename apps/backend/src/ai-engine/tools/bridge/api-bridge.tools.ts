@@ -11,6 +11,7 @@ import {
   type CatalogMethod,
   type CatalogField,
   holdsRoutePermission,
+  IMPORTER_ROUTE,
 } from './api-catalog.service';
 import { IRREVERSIBLE_DOMAINS } from './capability-registry.service';
 import { VexiAttachmentsService } from '../../../domains/store/vexi/vexi-attachments.service';
@@ -22,13 +23,16 @@ import {
   importVexEnabled,
   type ImportVexHandoffReason,
 } from '../../../domains/store/imports/vex/import-vex-rules';
-import type { ToolExecutionContext } from '../interfaces/tool.interface';
+import {
+  APPROVED_STATE_ARG,
+  type ToolExecutionContext,
+} from '../interfaces/tool.interface';
 import {
   failToImporter,
-  mayOpenImporter,
   newImportHandoff,
   runHandoff,
   toImporter,
+  withImporterUrl,
   type ImportVexHandoff,
 } from '../domains/import.tools';
 import {
@@ -195,13 +199,12 @@ function handoffOfResponse(
       !details?.reason
     )
       return null;
-    const url = mayOpenImporter() ? details.handoff?.url : undefined;
     return withAttachment(
-      {
-        reason: details.reason,
-        message: String(message ?? importHandoffMessage(details.reason)),
-        ...(url ? { url } : {}),
-      },
+      withImporterUrl(
+        details.reason,
+        String(message ?? importHandoffMessage(details.reason)),
+        () => details.handoff?.url,
+      ),
       args,
     );
   } catch {
@@ -775,6 +778,17 @@ export function createApiBridgeTools({
         }
 
         const entry = catalog.find(String(args.path), 'GET');
+        if (
+          !entry &&
+          importVexEnabled() &&
+          IMPORTER_ROUTE.test(requestPath(args.path))
+        ) {
+          return JSON.stringify({
+            error:
+              'Las filas, columnas y decisiones de una importación no se leen desde el chat.',
+            note: 'Consulta import_status para el estado, los conteos y las decisiones; los datos se revisan en el Importador.',
+          });
+        }
         if (!entry) {
           const others = catalog.methodsFor(String(args.path));
           return JSON.stringify({
@@ -1063,7 +1077,7 @@ export function createApiBridgeTools({
           changes,
         } as any;
       },
-      handler: async (args) => {
+      handler: async (args, toolContext) => {
         const context = internalRequestContext();
         const token = context?.access_token;
 
@@ -1111,7 +1125,30 @@ export function createApiBridgeTools({
           });
         }
 
+        const importCall = {
+          path: requestPath(args.path),
+          body: (args.body as Record<string, unknown> | undefined) ?? {},
+        };
+        const importApproval = importVexEnabled()
+          ? catalog.agentImportApproval?.(entry)
+          : undefined;
+
         try {
+          // The person approved a card that did not say it: they see it first.
+          const stale = await importApproval?.stale(
+            importCall,
+            args[APPROVED_STATE_ARG],
+            toolContext ?? {},
+          );
+          if (stale) {
+            return JSON.stringify({
+              applied: false,
+              error: stale,
+              next_step:
+                'Díselo a la persona y vuelve a proponer la carga; no la des por hecha.',
+            });
+          }
+
           // Multipart ONLY when the handler actually declares a file interceptor.
           // Choosing it because an attachment exists sends `multipart/form-data` to
           // a route with no multer in front of it, and then nothing parses the body:
@@ -1206,11 +1243,15 @@ export function createApiBridgeTools({
                 ? 'eliminé'
                 : 'actualicé';
 
+          const receipt = importApproval?.receipt(importCall);
+
           return JSON.stringify({
             applied: true,
-            summary: appliedName
-              ? `Listo, ${appliedVerb} «${appliedName}».`
-              : `Listo, lo ${appliedVerb}.`,
+            summary:
+              receipt?.summary ??
+              (appliedName
+                ? `Listo, ${appliedVerb} «${appliedName}».`
+                : `Listo, lo ${appliedVerb}.`),
             data:
               responseBody.length > MAX_RESPONSE_CHARS
                 ? responseBody.slice(0, MAX_RESPONSE_CHARS)
@@ -1222,7 +1263,9 @@ export function createApiBridgeTools({
                     'El documento quedó guardado junto al registro, así que la persona puede consultarlo desde ahí.',
                 }
               : {}),
-            note: 'El cambio quedó aplicado. Confírmaselo en una frase y, si el módulo está en pantalla, refresca la vista con ui_refresh.',
+            note:
+              receipt?.note ??
+              'El cambio quedó aplicado. Confírmaselo en una frase y, si el módulo está en pantalla, refresca la vista con ui_refresh.',
           });
         } catch (error: any) {
           // An aborted write can already have committed: the registry must

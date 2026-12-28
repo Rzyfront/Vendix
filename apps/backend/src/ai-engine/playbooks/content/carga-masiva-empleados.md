@@ -207,8 +207,8 @@ Usar cuando la persona quiera subir o actualizar empleados de nómina desde Exce
 Requiere permiso `store:payroll:employees:bulk:upload`.
 
 ## steps
-Si tienes `import_start`, usa `importar-datos`, no estos pasos.
-Repetidos: dilos; no inventes salarios. Qué decirle: sección `approvals`.
+Si tienes `import_start`, usa `importar-datos`, no estos pasos, salvo una carga ya empezada.
+Da el informe, pregunta (no inventes salarios) y luego la tarjeta.
 
 ## approvals
 Toda escritura pasa por `write_endpoint` con aprobación explícita.

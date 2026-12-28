@@ -64,7 +64,7 @@
         "id": "apply",
         "section": "steps",
         "tool": "write_endpoint",
-        "instruction": "Con `session_id`; estaciones: su `apply_endpoint`.",
+        "instruction": "Con session_id; estaciones: su apply_endpoint.",
         "depends_on": [
           "validate"
         ],
@@ -214,8 +214,8 @@ Usar cuando la persona quiera importar masivamente planes de servicio (paquetes,
 Planes usan permiso `store:products:create` (`store/bulk-import/services/apply`); estaciones usan `store:reservations:update` (`store/bulk-import/service-stations/apply`). Si un archivo mezcla ambos tipos, pedir separarlos o elegir `service_kind`.
 
 ## steps
-Si tienes `import_start`, usa `importar-datos`, no estos pasos.
-Planes y estaciones, aparte. Qué decirle: sección `approvals`.
+Si tienes `import_start`, usa `importar-datos`, no estos pasos, salvo carga ya empezada.
+Planes, aparte. Informe, pregunta y tarjeta.
 
 ## approvals
 Toda escritura requiere aprobación explícita en la tarjeta de `write_endpoint`.

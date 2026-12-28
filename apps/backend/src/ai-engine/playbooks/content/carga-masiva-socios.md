@@ -208,8 +208,8 @@ Usar cuando la persona quiera cargar un padrón de socios o membresías desde Ex
 Requiere permiso `store:memberships:bulk_import`.
 
 ## steps
-Si tienes `import_start`, usa `importar-datos`, no estos pasos.
-Planes nuevos: dilos antes de cargar. Qué decirle: sección `approvals`.
+Si tienes `import_start`, usa `importar-datos`, no estos pasos, salvo una carga ya empezada.
+Da el informe con los planes nuevos, pregunta y luego la tarjeta.
 
 ## approvals
 Toda escritura requiere aprobación explícita en la tarjeta de `write_endpoint`.
