@@ -34,7 +34,10 @@ export function spokenAmount(amount: number, currency: string | null | undefined
 const clean = (text: string | null | undefined): string =>
   (text ?? '').replace(/\s+/g, ' ').trim().slice(0, 60).trim();
 
-/** «Pago confirmado: cuarenta y cinco mil pesos, por Nequi. Mesa 12. De Andrea.» */
+/**
+ * «Pago confirmado: cuarenta y cinco mil pesos, por Nequi. Mesa 12. De Andrea.»
+ * Con `unverified` dice «Pago registrado»: nadie lo ha comparado con el banco.
+ */
 export function confirmedPhrase(
   payment: {
     amount: number;
@@ -44,12 +47,13 @@ export function confirmedPhrase(
     customer?: string | null;
   },
   detail: PaymentVoiceDetail,
+  unverified = false,
 ): string {
   const bank = detail === 'amount' ? '' : clean(payment.bank);
   const table = detail === 'table' || detail === 'customer' ? clean(payment.table) : '';
   const customer = detail === 'customer' ? clean(payment.customer) : '';
   return [
-    `Pago confirmado: ${spokenAmount(payment.amount, payment.currency)}${bank ? `, por ${bank}` : ''}`,
+    `Pago ${unverified ? 'registrado' : 'confirmado'}: ${spokenAmount(payment.amount, payment.currency)}${bank ? `, por ${bank}` : ''}`,
     // Una mesa llamada solo «12» se dice «Mesa 12».
     table && (/^\d+$/.test(table) ? `Mesa ${table}` : table),
     customer && `De ${customer}`,

@@ -34,6 +34,8 @@ export const RECHECK_DELAYS_MS = [300, 700, 1_500, 3_000] as const;
 const RECEIVED_STATES = ['succeeded', 'captured'];
 /** El dinero que llega a una cuenta. El efectivo y el datáfono los ve quien cobra. */
 const ANNOUNCED_METHODS = ['bank_transfer', 'wompi', 'addi'];
+/** El nombre guardado de una pasarela enumera bancos que no intervinieron en el pago. */
+const GATEWAY_NAMES: Record<string, string> = { wompi: 'Wompi', addi: 'Addi' };
 
 const SILENT: PaymentVoiceClaimResult = { play: false, text: null, tone: null };
 
@@ -43,7 +45,7 @@ interface StoredAnnouncement {
   tone: 'confirmed' | 'review';
   occurred_at: string;
   cash_session_id: number | null;
-  /** Venta hecha en la tienda; un pedido en línea no suena en una caja cualquiera. */
+  /** Venta de la caja o de una mesa; un pedido en línea no suena en una caja cualquiera. */
   in_store: boolean;
 }
 
@@ -63,6 +65,8 @@ interface SavedPayment {
   received: boolean;
   /** `false`: efectivo, datáfono, o el cobro de una solicitud que ya se anunció. */
   announced: boolean;
+  /** Transferencia que el equipo anotó como recibida, sin comparar con el banco. */
+  unverified: boolean;
   amount: number;
   currency: string;
   paid_at: Date | null;
@@ -76,6 +80,12 @@ interface ChargeDetails {
   metadata?: { is_pos_payment?: boolean };
   service_rental?: { payment_request_id?: number };
 }
+
+/** Cobro hecho en la caja, en «Registrar pago» o en una cuenta dividida. */
+const registeredByStaff = (details: ChargeDetails): boolean =>
+  details.payment_type === 'direct' ||
+  details.metadata?.is_pos_payment === true ||
+  details.financial_request !== undefined;
 
 const NO_PLACE: PaymentPlace = {
   order_id: null,
@@ -142,7 +152,7 @@ export class PaymentVoiceService {
         occurred_at: (saved.paid_at ?? new Date()).toISOString(),
       },
       place,
-      { tone: 'confirmed', text: confirmedPhrase({ ...place, ...saved }, voice.detail) },
+      { tone: 'confirmed', text: confirmedPhrase({ ...place, ...saved }, voice.detail, saved.unverified) },
     );
   }
 
@@ -304,6 +314,7 @@ export class PaymentVoiceService {
         saved: {
           received: request.status === 'paid',
           announced: true,
+          unverified: false,
           amount: Number(request.amount),
           currency: request.currency,
           paid_at: request.paid_at,
@@ -344,6 +355,8 @@ export class PaymentVoiceService {
     if (!payment) return NO_PLACE;
     const { orders: order, store_payment_method: method } = payment;
     const details = (payment.gateway_response ?? {}) as ChargeDetails;
+    const type = method?.system_payment_method?.type ?? '';
+    const atTable = order.table_sessions.length > 0;
     return {
       order_id: order.id,
       cash_session_id: await this.registerOf(
@@ -351,11 +364,13 @@ export class PaymentVoiceService {
         payment.collected_by_user_id,
         order.origin_cash_session_id,
         details,
-        order.table_sessions.length > 0,
+        atTable,
       ),
       created_by_user_id: order.created_by_user_id,
-      in_store: order.channel === 'pos',
+      // La mesa que abre el comensal con el QR nace como orden en línea, pero está en el local.
+      in_store: order.channel === 'pos' || atTable,
       bank:
+        GATEWAY_NAMES[type] ??
         noticeBank ??
         payment.bank_account?.bank_name ??
         method?.display_name ??
@@ -367,9 +382,8 @@ export class PaymentVoiceService {
       saved: {
         received: RECEIVED_STATES.includes(payment.state),
         // El cobro que nace de una solicitud pagada ya se anunció con ella.
-        announced:
-          ANNOUNCED_METHODS.includes(method?.system_payment_method?.type ?? '') &&
-          !details.service_rental?.payment_request_id,
+        announced: ANNOUNCED_METHODS.includes(type) && !details.service_rental?.payment_request_id,
+        unverified: type === 'bank_transfer' && !use && registeredByStaff(details),
         amount: Number(payment.amount),
         currency: payment.currency ?? 'COP',
         paid_at: payment.paid_at,
@@ -389,11 +403,7 @@ export class PaymentVoiceService {
     details: ChargeDetails,
     atTable: boolean,
   ): Promise<number | null> {
-    const chargedInStore =
-      details.payment_type === 'direct' ||
-      details.metadata?.is_pos_payment === true ||
-      details.financial_request !== undefined ||
-      (atTable && originId === null);
+    const chargedInStore = registeredByStaff(details) || (atTable && originId === null);
     if (!collectorId || !chargedInStore) return originId;
     const session = await this.prisma.cash_register_sessions.findFirst({
       where: { store_id: storeId, status: 'open', opened_by: collectorId },

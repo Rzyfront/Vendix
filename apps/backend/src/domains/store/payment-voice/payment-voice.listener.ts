@@ -12,6 +12,13 @@ import type { PaymentRequestPaidEvent } from '../payment-requests/payment-reques
 import { PaymentVoiceService } from './payment-voice.service';
 
 /**
+ * Efectivo y datáfono, como los nombra el aviso de cobro (nombre del sistema o
+ * tipo). Nunca suenan: se descartan sin ir a la base (tope de consultas de
+ * cobrar). Cualquier otro nombre lo decide el servicio con el pago guardado.
+ */
+const SILENT_METHODS = new Set(['efectivo', 'cash', 'datáfono', 'voucher']);
+
+/**
  * QUI-1465 — corre en el proceso que confirmó el pago (API o worker) y después
  * de guardarlo. Nunca lanza: sin voz, el cobro sigue igual.
  */
@@ -33,8 +40,8 @@ export class PaymentVoiceListener {
    */
   @OnEvent('payment.received')
   onReceived(event: PaymentReceivedEvent): void {
-    const { payment_id, store_id, replayed } = event;
-    if (!payment_id || replayed) return;
+    const { payment_id, store_id, replayed, payment_method } = event;
+    if (!payment_id || replayed || SILENT_METHODS.has(payment_method?.trim().toLowerCase())) return;
     this.received(store_id, `order_payment:${payment_id}`);
   }
 

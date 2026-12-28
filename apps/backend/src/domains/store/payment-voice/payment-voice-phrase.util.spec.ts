@@ -17,6 +17,10 @@ describe('payment voice phrases (QUI-1465)', () => {
     expect(confirmedPhrase(payment, 'customer')).toBe(`${base}, por Nequi. Mesa 12. De Andrea Ruiz`);
   });
 
+  it('una transferencia que nadie comparó con el banco no se da por confirmada', () => {
+    expect(confirmedPhrase(payment, 'bank', true)).toBe('Pago registrado: cuarenta y cinco mil pesos, por Nequi');
+  });
+
   it('sin banco, mesa o cliente la frase sigue completa; una mesa «12» se dice «Mesa 12»', () => {
     expect(confirmedPhrase({ amount: 1000, table: '12' }, 'customer')).toBe('Pago confirmado: mil pesos. Mesa 12');
     expect(confirmedPhrase({ amount: 1000 }, 'customer')).toBe('Pago confirmado: mil pesos');

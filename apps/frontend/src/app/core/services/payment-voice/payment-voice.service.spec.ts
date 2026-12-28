@@ -112,11 +112,17 @@ describe('PaymentVoiceService (QUI-1465)', () => {
     expect(say).toHaveBeenCalledTimes(1);
   });
 
-  it('says here what was confirmed at the table, and the payment requests this person made', async () => {
+  it('says here what was confirmed at the table; a payment request of this person waits for the device that confirmed', async () => {
     chargedHere.push('order_payment:a');
     service.receive(paid('a', 950));
     await claim('origin', win);
     service.receive({ ...paid('b', null), payment_ref: 'payment_request:7' });
+    await settle();
+    http.expectNone(() => true);
+    jasmine.clock().tick(OPEN_REGISTER_DELAY_MS);
+    await claim('origin', win);
+    chargedHere.push('payment_request:8');
+    service.receive({ ...paid('d', null), payment_ref: 'payment_request:8' });
     await claim('origin', win);
     // Un pago de orden creada por esta persona no basta: pudo cobrarse en otro equipo.
     service.receive(paid('c', 951));

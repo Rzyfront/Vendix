@@ -16,7 +16,7 @@ import type {
   PaymentVoiceTone,
 } from './payment-voice.types';
 
-/** El equipo que cobró pide el anuncio primero; las demás cajas esperan esto. */
+/** El equipo que cobró o confirmó pide el anuncio primero; los demás esperan esto. */
 export const OPEN_REGISTER_DELAY_MS = 3_000;
 /** Un pago más viejo ya no se dice. Mismo tope del servidor. */
 const MAX_AGE_MS = 2 * 60_000;
@@ -70,7 +70,7 @@ export class PaymentVoiceService {
     // caja abierta todavía pueden decirlo.
     this.held = [...this.held, received].slice(-MAX_HELD);
     this.waitForTouch();
-    if (!this.askedForTouch && (this.chargedHere(signal) || this.preferences.current().announceAll)) {
+    if (!this.askedForTouch && (this.chargedHere(signal) || this.requestedByMe(signal) || this.preferences.current().announceAll)) {
       this.askedForTouch = true;
       this.toast.info('Toca la pantalla para oír los pagos en este equipo.', undefined, 8_000);
     }
@@ -98,6 +98,9 @@ export class PaymentVoiceService {
   private attend(received: Received): void {
     if (this.chargedHere(received.signal)) {
       this.enqueue(received, ['origin', ...this.everything()]);
+    } else if (this.requestedByMe(received.signal)) {
+      // Puede tener Vendix abierto en otro equipo: primero habla el que confirmó.
+      setTimeout(() => this.enqueue(received, ['origin', ...this.everything()]), OPEN_REGISTER_DELAY_MS);
     } else if (this.preferences.current().announceAll) {
       this.enqueue(received, ['announce_all']);
     } else {
@@ -109,9 +112,13 @@ export class PaymentVoiceService {
     return this.preferences.current().announceAll ? ['announce_all'] : [];
   }
 
-  /** Lo cobró o lo confirmó este equipo, o es una solicitud de pago que creó esta persona. */
-  private chargedHere({ order_id, payment_ref, created_by_user_id }: PaymentVoiceSignal): boolean {
-    if (this.here.wasChargedHere(order_id) || this.here.wasChargedHere(payment_ref)) return true;
+  /** Lo cobró o lo confirmó este equipo. */
+  private chargedHere({ order_id, payment_ref }: PaymentVoiceSignal): boolean {
+    return this.here.wasChargedHere(order_id) || this.here.wasChargedHere(payment_ref);
+  }
+
+  /** Una solicitud de pago que creó esta persona, en este equipo o en otro. */
+  private requestedByMe({ payment_ref, created_by_user_id }: PaymentVoiceSignal): boolean {
     return (
       !!payment_ref?.startsWith('payment_request:') &&
       created_by_user_id !== null &&

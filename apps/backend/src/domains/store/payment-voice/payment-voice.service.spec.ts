@@ -252,8 +252,36 @@ describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => 
     expect(t.sse.push).toHaveBeenCalledTimes(1);
     expect(await t.claim('origin', { event_id: EVENT })).toMatchObject({
       play: true,
-      text: 'Pago confirmado: cuarenta y cinco mil pesos, por Transferencia. Mesa 12. De Andrea',
+      text: 'Pago registrado: cuarenta y cinco mil pesos, por Transferencia. Mesa 12. De Andrea',
     });
+  });
+
+  it('la que se cobró en la caja y ya tiene su aviso del banco sí se da por confirmada', async () => {
+    const t = build({ payment: pos });
+    t.prisma.bank_payment_notice_uses.findFirst.mockResolvedValue({ notice_id: 4 });
+    await t.service.publishReceived(STORE, REF);
+    expect((await t.claim('origin', { event_id: EVENT })).text).toContain('Pago confirmado');
+  });
+
+  it('el comensal abre la mesa con el QR y paga con Wompi: suena una vez en una caja abierta', async () => {
+    const wompi = {
+      display_name: 'Wompi (Nequi, PSE, Tarjetas, Bancolombia)',
+      system_payment_method: { display_name: 'Wompi (Nequi, PSE, Tarjetas, Bancolombia)', type: 'wompi' },
+    };
+    const t = build({
+      channel: 'ecommerce',
+      cashSession: null,
+      payment: { collected_by_user_id: null, gateway_response: { table_session_id: 4 }, store_payment_method: wompi },
+    });
+    t.open.push({ id: 6, opened_by: 8 }, { id: 9, opened_by: 9 });
+    await t.service.publishReceived(STORE, REF);
+    // Sin caja abierta no le toca.
+    expect(await t.claim('open_register', { user: 7, event_id: EVENT })).toEqual(SILENT);
+    expect(await t.claim('open_register', { user: 8, event_id: EVENT })).toMatchObject({
+      play: true,
+      text: 'Pago confirmado: cuarenta y cinco mil pesos, por Wompi. Mesa 12. De Andrea',
+    });
+    expect(await t.claim('open_register', { user: 9, device: 'equipo-caja-9', event_id: EVENT })).toEqual(SILENT);
   });
 
   it.each(['cash', 'card', 'voucher', 'wallet', 'cash_on_delivery'])('con %s no suena', async (type) => {
@@ -327,6 +355,18 @@ describe('PaymentVoiceListener (QUI-1465)', () => {
       [STORE, 'order_payment:10'],
       [STORE, 'payment_request:7'],
     ]);
+  });
+
+  it('el efectivo y el datáfono se descartan sin ir a la base', () => {
+    const publishReceived = jest.fn(async () => undefined);
+    const listener = new PaymentVoiceListener({ publishReceived } as unknown as PaymentVoiceService);
+    const paid = { store_id: STORE, payment_id: 10 } as PaymentReceivedEvent;
+    for (const payment_method of ['Efectivo', 'cash', 'Datáfono', 'voucher']) {
+      listener.onReceived({ ...paid, payment_method });
+    }
+    expect(publishReceived).not.toHaveBeenCalled();
+    listener.onReceived({ ...paid, payment_method: 'Transferencia Bancaria' });
+    expect(publishReceived).toHaveBeenCalledTimes(1);
   });
 
   it('un fallo de la voz nunca sale del oyente', async () => {
