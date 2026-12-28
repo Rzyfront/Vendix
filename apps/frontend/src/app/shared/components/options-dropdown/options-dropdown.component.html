@@ -216,12 +216,12 @@
             <!-- Valor en dinero: se escribe con los separadores de la tienda
                  («50.000») y entrega el número («50000»). -->
             @if (filter.type === 'amount') {
-              <app-input
-                [currency]="true"
-                size="sm"
-                [inputId]="filterControlId(filter.key)"
-                [ngModel]="getFilterValue(filter.key) || null"
+              <input
+                appCurrencyInput
+                [id]="filterControlId(filter.key)"
+                [ngModel]="getFilterValue(filter.key) ? +getFilterValue(filter.key) : null"
                 (ngModelChange)="onFilterChange(filter.key, $event)"
+                class="date-filter-input"
                 [placeholder]="filter.placeholder || ''"
                 [disabled]="filter.disabled || false"
                 />

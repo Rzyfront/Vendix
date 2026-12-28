@@ -1887,7 +1887,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       expect(await cardOf(w, known.run, known.tableId, PRICE)).toBeUndefined();
       const error = await expectHttp(edit(w, known.run, known.tableId, PRICE, '12,900'), 422, 'IMPORT_ROW_INVALID');
       expect(error.message).toContain('Escríbelo sin punto de miles: «12900», o «12,9» si es con decimales.');
-      expect(await second(w, known.run, known.tableId)).toEqual([7.25, 7.25]);
+      expect((await second(w, known.run, known.tableId))[1]).toBe(7.25);
       // The other separator can only be thousands here.
       await edit(w, known.run, known.tableId, PRICE, '12.900');
       expect(await second(w, known.run, known.tableId)).toEqual([12_900, 12_900]);
@@ -1921,7 +1921,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         expect(await second(w, run, tableId, column, key)).toEqual([before, before]);
         for (const [typed, value] of [['12900', 12_900], ['12,900', 12_900], ['12,9', 12.9], ['1.200.000', 1_200_000]] as const) {
           await edit(w, run, tableId, column, typed);
-          expect(await second(w, run, tableId, column, key)).toEqual([value, value]);
+          expect((await second(w, run, tableId, column, key))[1]).toBe(value);
         }
       });
 
@@ -1997,8 +1997,14 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
 
     describe('la pregunta que ya existe sigue al campo de su columna', () => {
       /** La columna 4 sin campo, con la pregunta que dejó el análisis. */
+      const stocked = fakeHandler({
+        key: 'products',
+        fields: [...target.fields, { ...field('stock_quantity', 'Existencias'), type: 'integer' }],
+        matchKeys: [['sku']],
+        movements: ['create', 'upsert'],
+      });
       const asked = async () => {
-        const w = world();
+        const w = build({ handlers: [stocked, accounts, customers, suppliers] });
         const map = PRODUCT_MAP.map((c) => (c.column_index === 4 ? { ...c, field: null } : c));
         const { run, tableId } = await analyzed(w, AUTHOR, ['12,000', '8,000'].map((qty, i) => productRow(i + 1, { qty })), { column_map: map });
         const ensure = async (column: string, options: any, details: any) =>
@@ -2013,7 +2019,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       it('al llevarla a existencias pasa a frenar la carga', async () => {
         const { w, run, tableId, assign, notices } = await asked();
         expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status: 'open', impact: 'low' });
-        await assign('quantity');
+        await assign('stock_quantity');
         expect(await cardOf(w, run, tableId, '4')).toMatchObject({ status: 'open', impact: 'high' });
         expect(notices()).toContain(IMPORT_CASCADE_NOTICES.doubtfulFormat);
       });

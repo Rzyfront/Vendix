@@ -86,7 +86,7 @@ describe('OptionsDropdownComponent accessible identity', () => {
       await render();
       click('.filters-trigger');
       await render();
-      const field = fixture.debugElement.query(By.css('app-input input')).nativeElement as HTMLInputElement;
+      const field = fixture.debugElement.query(By.css('input[appCurrencyInput]')).nativeElement as HTMLInputElement;
       expect((fixture.debugElement.query(By.css('.filter-label')).nativeElement as HTMLLabelElement).htmlFor).toBe(field.id);
       field.dispatchEvent(new Event('focus'));
       field.value = typed;

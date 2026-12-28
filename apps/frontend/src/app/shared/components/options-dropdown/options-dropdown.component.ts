@@ -22,10 +22,10 @@ import { switchMap } from 'rxjs/operators';
 
 import { IconComponent } from '../icon/icon.component';
 import { IconName } from '../icon/icons.registry';
-import { InputComponent } from '../input/input.component';
 import { SelectorComponent } from '../selector/selector.component';
 import { MultiSelectorComponent } from '../multi-selector/multi-selector.component';
 import { DateRangeFilterComponent } from '../date-range-filter/date-range-filter.component';
+import { CurrencyInputDirective } from '../../directives/currency-input.directive';
 import { DateRangeFilter } from '../../interfaces/date-range-filter.interface';
 
 import { describeOpenRange, shortDay } from '../../utils/date-range-presets.util';
@@ -63,7 +63,7 @@ const VIEWPORT_MARGIN = 8;
   imports: [
     FormsModule,
     IconComponent,
-    InputComponent,
+    CurrencyInputDirective,
     SelectorComponent,
     MultiSelectorComponent,
     DateRangeFilterComponent,
