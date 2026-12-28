@@ -10,6 +10,7 @@ use crate::document::{Document, Item};
 use crate::layout::PageLayout;
 use crate::mono::Mono;
 use crate::paper::Roll;
+use crate::sheet::Margins;
 use std::fmt::Write;
 
 const TICKET_80: &str = include_str!("../../../assets/ticket-80.css");
@@ -55,6 +56,23 @@ pub fn fit_js(layout: PageLayout, name: &str) -> String {
 }})()"#,
         room = px(layout.content_width_mm),
         left = px(layout.left_mm),
+    )
+}
+
+/// Prepara una hoja carta, media carta o A4: el diseño queda como en la vista previa y
+/// solo cambian los bordes, que dependen del papel. El tamaño va en los ajustes de
+/// impresión. `name` es el nombre del trabajo en Windows.
+pub fn sheet_js(m: Margins, name: &str) -> String {
+    let name = serde_json::Value::from(name);
+    format!(
+        r#"(() => {{
+  document.title = {name};
+  const css = document.createElement('style');
+  css.textContent = '@page{{size:auto !important;margin:{:.2}mm {:.2}mm {:.2}mm {:.2}mm !important}}';
+  document.head.append(css);
+  return 1;
+}})()"#,
+        m.top, m.right, m.bottom, m.left,
     )
 }
 

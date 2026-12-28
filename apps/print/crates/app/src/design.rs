@@ -6,8 +6,10 @@ use std::time::{Duration, Instant};
 use vendix_print_core::html::{file_url, height_mm};
 use vendix_print_core::job::Fault;
 use vendix_print_core::mono::Mono;
+use vendix_print_core::sheet::{Margins, Placed, Plan};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    COREWEBVIEW2_PRINT_MEDIA_SIZE_CUSTOM, COREWEBVIEW2_PRINT_MEDIA_SIZE_DEFAULT, COREWEBVIEW2_PRINT_STATUS,
+    COREWEBVIEW2_PRINT_MEDIA_SIZE_CUSTOM, COREWEBVIEW2_PRINT_MEDIA_SIZE_DEFAULT,
+    COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT, COREWEBVIEW2_PRINT_STATUS,
     COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE, COREWEBVIEW2_PRINT_STATUS_SUCCEEDED,
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2_16, ICoreWebView2Controller,
     ICoreWebView2Environment, ICoreWebView2Environment6, ICoreWebView2PrintSettings, ICoreWebView2PrintSettings2,
@@ -28,6 +30,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, Interface, PCWSTR};
 
 const LIMIT: Duration = Duration::from_secs(45);
+/// Un documento de muchas páginas tarda más en pasar al controlador que un tiquete.
+const PAGES: Duration = Duration::from_secs(120);
 /// Un logo que no baja no puede dejar a la cocina sin comanda: pasado esto se
 /// imprime con lo que haya cargado.
 const LOAD: Duration = Duration::from_secs(12);
@@ -84,6 +88,38 @@ pub struct Page {
     pub height_mm: f64,
     /// Lo que ocupa el contenido, que puede ser menos.
     pub content_mm: f64,
+}
+
+/// Lo que se le pide a WebView2: papel vertical, orientación y bordes.
+#[derive(Clone, Copy)]
+struct Format {
+    width_mm: f64,
+    height_mm: f64,
+    landscape: bool,
+    margins: Margins,
+}
+
+impl From<Page> for Format {
+    /// Un tiquete trae sus bordes en el diseño.
+    fn from(p: Page) -> Self {
+        Self {
+            width_mm: p.width_mm,
+            height_mm: p.height_mm,
+            landscape: false,
+            margins: Margins::default(),
+        }
+    }
+}
+
+impl From<Placed> for Format {
+    fn from(p: Placed) -> Self {
+        Self {
+            width_mm: p.short_mm,
+            height_mm: p.long_mm,
+            landscape: p.landscape,
+            margins: p.margins,
+        }
+    }
 }
 
 /// Qué hizo el controlador con el papel a la medida.
@@ -190,15 +226,20 @@ impl Engine {
         })
     }
 
-    fn settings(&self, page: Page) -> windows::core::Result<ICoreWebView2PrintSettings> {
+    fn settings(&self, f: Format) -> windows::core::Result<ICoreWebView2PrintSettings> {
         unsafe {
             let s = self.env.cast::<ICoreWebView2Environment6>()?.CreatePrintSettings()?;
-            s.SetPageWidth(page.width_mm / MM_PER_INCH)?;
-            s.SetPageHeight(page.height_mm / MM_PER_INCH)?;
-            s.SetMarginTop(0.0)?;
-            s.SetMarginBottom(0.0)?;
-            s.SetMarginLeft(0.0)?;
-            s.SetMarginRight(0.0)?;
+            s.SetOrientation(if f.landscape {
+                COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE
+            } else {
+                COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT
+            })?;
+            s.SetPageWidth(f.width_mm / MM_PER_INCH)?;
+            s.SetPageHeight(f.height_mm / MM_PER_INCH)?;
+            s.SetMarginTop(f.margins.top / MM_PER_INCH)?;
+            s.SetMarginBottom(f.margins.bottom / MM_PER_INCH)?;
+            s.SetMarginLeft(f.margins.left / MM_PER_INCH)?;
+            s.SetMarginRight(f.margins.right / MM_PER_INCH)?;
             s.SetShouldPrintBackgrounds(true)?;
             s.SetShouldPrintHeaderAndFooter(false)?;
             Ok(s)
@@ -208,8 +249,9 @@ impl Engine {
     fn print_once(
         &self,
         printer: &str,
-        page: Page,
+        format: Format,
         custom: bool,
+        limit: Duration,
     ) -> Result<windows::core::Result<COREWEBVIEW2_PRINT_STATUS>, Fault> {
         let (tx, rx) = channel();
         let handler = PrintCompletedHandler::create(Box::new(move |result, status| {
@@ -217,7 +259,7 @@ impl Engine {
             Ok(())
         }));
         let started = (|| unsafe {
-            let s = self.settings(page)?;
+            let s = self.settings(format)?;
             let s2 = s.cast::<ICoreWebView2PrintSettings2>()?;
             s2.SetPrinterName(&HSTRING::from(printer))?;
             s2.SetMediaSize(if custom {
@@ -230,7 +272,7 @@ impl Engine {
         match started {
             Err(e) => Ok(Err(e)),
             // Ya se entregó: si no contesta, no se sabe si salió y no se repite solo.
-            Ok(()) => wait(&rx, "imprimir")
+            Ok(()) => wait_for(&rx, "imprimir", limit)
                 .map_err(|e| Fault::doubtful(format!("{e}. Mira si salió algo en el papel antes de repetir."))),
         }
     }
@@ -238,22 +280,26 @@ impl Engine {
     /// `custom`: con papel a la medida; si no, con el que el controlador tiene puesto.
     /// `own`: si rechaza la medida, la página para usar el papel suyo.
     pub fn print(&self, printer: &str, page: Page, mut custom: bool, own: Option<Page>) -> Result<Printed, Fault> {
-        let mut result = self.print_once(printer, page, custom)?;
+        let mut result = self.print_once(printer, page.into(), custom, LIMIT)?;
         // Solo se reintenta cuando rechazó los ajustes: en ese caso no imprimió nada.
         if custom && matches!(&result, Err(e) if e.code() == E_INVALIDARG) {
             let Some(own) = own else { return Ok(Printed::Refused) };
             custom = false;
-            result = self.print_once(printer, own, custom)?;
+            result = self.print_once(printer, own.into(), custom, LIMIT)?;
         }
-        match result.map_err(explain)? {
-            COREWEBVIEW2_PRINT_STATUS_SUCCEEDED => Ok(if custom { Printed::Fitted } else { Printed::OwnPaper }),
-            COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE => {
-                Err("La impresora no está disponible: apagada, desconectada o con error en Windows.".into())
-            }
-            _ => Err(Fault::doubtful(
-                "Windows reportó un error al imprimir. Mira si salió algo en el papel antes de repetir.",
-            )),
+        check(result)?;
+        Ok(if custom { Printed::Fitted } else { Printed::OwnPaper })
+    }
+
+    /// Una copia de una hoja ya cargada con los bordes de `plan.first`. `Some`: el
+    /// controlador rechazó la medida, no salió nada y hay que cargarla para ese papel.
+    pub fn print_sheet(&self, printer: &str, plan: &Plan) -> Result<Option<Placed>, Fault> {
+        let first = plan.first;
+        let result = self.print_once(printer, first.into(), !first.own_paper, PAGES)?;
+        if matches!(&result, Err(e) if e.code() == E_INVALIDARG) && plan.fallback.is_some() {
+            return Ok(plan.fallback);
         }
+        check(result).map(|()| None)
     }
 
     pub fn pdf(&self, page: Page) -> Result<Vec<u8>, String> {
@@ -263,7 +309,7 @@ impl Engine {
             Ok(())
         }));
         unsafe {
-            let s = self.settings(page).map_err(explain)?;
+            let s = self.settings(page.into()).map_err(explain)?;
             self.view
                 .cast::<ICoreWebView2_16>()
                 .and_then(|v| v.PrintToPdfStream(&s, &handler))
@@ -272,6 +318,18 @@ impl Engine {
         wait(&rx, "dibujar el documento")?
             .map_err(explain)?
             .ok_or_else(|| "WebView2 no dibujó el documento".into())
+    }
+}
+
+fn check(result: windows::core::Result<COREWEBVIEW2_PRINT_STATUS>) -> Result<(), Fault> {
+    match result.map_err(explain)? {
+        COREWEBVIEW2_PRINT_STATUS_SUCCEEDED => Ok(()),
+        COREWEBVIEW2_PRINT_STATUS_PRINTER_UNAVAILABLE => {
+            Err("La impresora no está disponible: apagada, desconectada o con error en Windows.".into())
+        }
+        _ => Err(Fault::doubtful(
+            "Windows reportó un error al imprimir. Mira si salió algo en el papel antes de repetir.",
+        )),
     }
 }
 

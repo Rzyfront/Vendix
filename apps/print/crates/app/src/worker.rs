@@ -12,6 +12,7 @@ use vendix_print_core::layout::{DriverPage, PageLayout, direct_layout, head, pap
 use vendix_print_core::mono::Mono;
 use vendix_print_core::paper::{Dpi, Head};
 use vendix_print_core::route::{self, Height, Route, Way, speaks_escpos};
+use vendix_print_core::sheet::{self, SheetPage};
 use vendix_print_core::{escpos, html, net};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 
@@ -139,9 +140,14 @@ impl Worker {
                 Target::Windows(name) if !jobs.is_empty() => {
                     reply(Reply::Sent(claim.clone()));
                     let (name, reply) = (name.clone(), reply.clone());
+                    let limit = if o.sheet.page.is_some() {
+                        spooler::PAGES_TOO_LONG
+                    } else {
+                        spooler::TOO_LONG
+                    };
                     std::thread::spawn(move || {
-                        let outcome =
-                            spooler::settle(&name, &jobs, sent).map_or_else(Outcome::from, |()| Outcome::Impreso);
+                        let outcome = spooler::settle(&name, &jobs, sent, limit)
+                            .map_or_else(Outcome::from, |()| Outcome::Impreso);
                         reply(Reply::Done(claim, outcome));
                     });
                 }
@@ -158,6 +164,9 @@ impl Worker {
             return Err("El equipo estuvo suspendido antes de imprimir.".into());
         }
         let s = &o.sheet;
+        if let Some(page) = s.page {
+            return self.put_pages(o, page, note);
+        }
         let copies = copies(s);
         let printer = match &o.target {
             Target::Windows(name) => Some(spooler::ready(name)?),
@@ -199,6 +208,53 @@ impl Worker {
             Target::Network(ip, port) => net::send(*ip, *port, &bytes).map(|_| Vec::new())?,
         };
         Ok(Handed { jobs, sent: 1 })
+    }
+
+    /// Una hoja carta, media carta o A4, siempre por el controlador: es el que sabe de
+    /// bandejas, tinta y papel.
+    fn put_pages(&mut self, o: &SheetOrder, page: SheetPage, note: &mut Option<String>) -> Result<Handed, Fault> {
+        let Target::Windows(name) = &o.target else {
+            return Err(
+                "Una impresora de red solo imprime en rollo. Para imprimir hojas, instálala en Windows.".into(),
+            );
+        };
+        let s = &o.sheet;
+        let printer = spooler::ready(name)?;
+        let (short, long) = page.paper();
+        let mut plan = page.plan(printer.page, spooler::accepted(&printer, short, long))?;
+        *note = Some(plan.first.label());
+        let document = s.document();
+        self.suspect = true;
+        self.open_engine()?;
+        let engine = self.engine.as_ref().expect("se acaba de abrir");
+        let load = |placed: sheet::Placed| {
+            engine.load(&s.html, placed.short_mm, &html::sheet_js(placed.margins, &document))
+        };
+        load(plan.first)?;
+        let copies = copies(s);
+        let mut done = 0;
+        while done < copies {
+            match engine
+                .print_sheet(name, &plan)
+                .map_err(|f| partial(f, done, copies))?
+            {
+                // Rechazó la medida sin imprimir: sale en el papel que tiene.
+                Some(own) => {
+                    plan = sheet::Plan {
+                        first: own,
+                        fallback: None,
+                    };
+                    *note = Some(own.label());
+                    load(own).map_err(|e| partial(e.into(), done, copies))?;
+                }
+                None => done += 1,
+            }
+        }
+        self.suspect = false;
+        Ok(Handed {
+            jobs: spooler::jobs_named(name, &document)?,
+            sent: copies as usize,
+        })
     }
 
     /// `true` si hubo que abrir WebView2.
