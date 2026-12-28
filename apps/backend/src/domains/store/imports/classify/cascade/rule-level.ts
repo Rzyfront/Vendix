@@ -21,6 +21,7 @@ import { importDefaultMovement } from '../../match/import-existing-choice';
 import type { NormalizedColumn, NormalizedRow, NormalizedTable } from '../../normalize/normalize.types';
 import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
+  currentPlanOrBooking,
   formatSignature,
   headerSignature,
   historyEvidence,
@@ -110,6 +111,8 @@ export type RuleOutcome =
       candidates: RuleCandidate[];
       /** It may be history (§18.3): only the person picks its module, no later level suggests one. */
       undecided?: true;
+      /** Nothing in it is of a module (§18.3): unless a later level names one, it is only kept. */
+      unknown?: true;
     };
 
 export interface RuleLevelOptions {
@@ -359,15 +362,52 @@ function partyOf(best: RuleCandidate, live: readonly RuleCandidate[], names: rea
   return identified ? best : null;
 }
 
+/** Fields that do not name a record. */
+const FIGURE_TYPES: ReadonlySet<string> = new Set(['date', 'money', 'number', 'integer', 'percent']);
+
+/**
+ * Nobody knows what the table is: no module finds in it what names one of its
+ * records («Producto», «NIT»; a date or an amount is of anything), nor a header
+ * that may be one shortened («Desc art», «Ref int»), which the person would
+ * recognize. Without its own headers there is nothing to say so.
+ */
+function isUnknownTable(input: CascadeTableInput, scored: readonly RuleCandidate[], options: RuleLevelOptions): boolean {
+  const table = input.table;
+  if (!table || table.header_source === 'positional' || table.rows.length === 0 || options.contextHint) return false;
+  // A document or free text was written by the reader, not by the person.
+  if (input.format !== 'sheet' && input.format !== 'zip') return false;
+  const names = (c: RuleCandidate): boolean => {
+    const spec = options.catalog.find((s) => s.key === c.key)!;
+    const required = new Set(spec.required_groups.flat());
+    return [...c.columns.values()].some(
+      (key) => required.has(key) && !FIGURE_TYPES.has(spec.fields.find((f) => f.key === key)?.type ?? ''),
+    );
+  };
+  if (scored.some((c) => c.required_ok || names(c))) return false;
+  const needed = new Set(
+    options.catalog.flatMap((spec) => {
+      const synonyms = synonymsOf(spec);
+      return spec.required_groups.flat().flatMap((field) => (synonyms[field] ?? []).flatMap((name) => headerKey(name).split(' ')));
+    }),
+  );
+  const words = table.columns.flatMap((c) => headerKey(c.header).split(' ')).filter((word) => word.length >= 3 && !needed.has(word));
+  return !words.some((word) => [...needed].some((name) => name.length > word.length + 1 && name.startsWith(word)));
+}
+
 /** How sure the headers, the name and the sampled cells of a table are about it being history. */
 function historyOf(input: CascadeTableInput): HistoryEvidence | null {
-  const columns = input.table?.columns ?? [];
   return historyEvidence(
-    columns.map((c) => c.header),
+    (input.table?.columns ?? []).map((c) => c.header),
     tableName(input),
-    (input.table?.rows ?? []).map((row) => columns.map((c) => row.cells[c.index]?.raw ?? '')),
+    cellsOf(input),
   );
 }
+
+/** The sampled cells, in the order of the headers. */
+const cellsOf = (input: CascadeTableInput): string[][] => {
+  const columns = input.table?.columns ?? [];
+  return (input.table?.rows ?? []).map((row) => columns.map((c) => row.cells[c.index]?.raw ?? ''));
+};
 
 /** The sheet, or the file when it has no sheets («ventas.csv»). */
 const tableName = (input: CascadeTableInput): string => input.sheet_name ?? tableNameOf(input.locator);
@@ -378,10 +418,16 @@ const tableName = (input: CascadeTableInput): string => input.sheet_name ?? tabl
  * system is what its profile says.
  */
 export function isStockHistory(input: CascadeTableInput, profiles?: ImportSourceProfileRegistry | null): boolean {
-  if (!input.table) return false;
+  return stockHistoryKind(input, profiles) !== null;
+}
+
+/** Which history {@link isStockHistory} says it is, or `null`. */
+export function stockHistoryKind(input: CascadeTableInput, profiles?: ImportSourceProfileRegistry | null): ImportUnsupportedKind | null {
+  if (!input.table) return null;
   const match = profiles?.match(input.table.columns.map((c) => c.header), input.sheet_name);
-  if (match) return isPastStock(match.sheet.unsupported);
-  return isHistoryRecord(historyOf(input));
+  if (match) return isPastStock(match.sheet.unsupported) ? match.sheet.unsupported! : null;
+  const history = historyOf(input);
+  return isHistoryRecord(history) ? history.kind : null;
 }
 
 /** Default movement R picks when the table did not say (low impact first). */
@@ -525,8 +571,10 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     return { kind: 'unsupported', unsupported_kind: history.kind, via: 'headers', ...(history.cause.column ? { history_column: history.cause.column } : {}) };
   }
   const undecided = { ...empty, candidates, undecided: true } as RuleOutcome;
+  const current = currentPlanOrBooking(headers, tableName(input), cellsOf(input));
   const offKind =
     offModuleSignature(headers, (kind) => !!options.deferredKinds[kind]) ??
+    (current && options.deferredKinds[current] ? current : null) ??
     (history ? null : bestDeferred(scored, options, table.columns, input.sheet_name));
   if (offKind) return deferrableOutcome(offKind, 'headers', options)!;
   if (history) return undecided;
@@ -542,7 +590,8 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     const deferred = deferrableOutcome(headerSig.kind, 'headers', options);
     if (deferred) return deferred;
   }
-  if (candidates.length === 0) return empty;
+  const unknown = isUnknownTable(input, scored, options) ? { unknown: true as const } : {};
+  if (candidates.length === 0) return { ...empty, ...unknown } as RuleOutcome;
 
   const templateCandidates = candidates.filter((candidate) => {
     if (isDemoted(candidate) || !candidate.required_ok) return false;
@@ -571,7 +620,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
 
   const live = candidates.filter((c) => !isDemoted(c));
   const [best, second] = live;
-  if (!best) return { ...empty, candidates } as RuleOutcome;
+  if (!best) return { ...empty, candidates, ...unknown } as RuleOutcome;
   const tied = candidates.filter((c) => isStrongCandidate(c) && best.score - c.score < RULE_MIN_MARGIN);
   const party = partyOf(best, live, [tableName(input), ...headers]);
   const strong = isStrongCandidate;
@@ -592,7 +641,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
       decidedBy = 'context';
     }
   }
-  if (!winner) return { ...empty, candidates } as RuleOutcome;
+  if (!winner) return { ...empty, candidates, ...unknown } as RuleOutcome;
 
   const spec = options.catalog.find((s) => s.key === winner!.key)!;
   return {

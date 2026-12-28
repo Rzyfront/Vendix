@@ -18,11 +18,13 @@ import {
   importRunCanExtend,
 } from '../contracts/import-decisions';
 import { VENDIX_TEMPLATE_SYSTEM } from '../classify/cascade/rule-level';
-import { historyEvidence, isHistoryRecord, isPastStock, tableNameOf, type HistoryEvidence } from '../classify/cascade/signatures';
+import { IMPORT_FORMAT_TARGETS } from '../classify/cascade/target-catalog';
+import { historyEvidence, isChosenHistoryTarget, isHistoryRecord, isPastStock, tableNameOf, type HistoryEvidence } from '../classify/cascade/signatures';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
   IMPORT_SOURCE_ERROR_CODES,
+  IMPORT_TARGET_KEYS,
   IMPORT_TARGET_MOVEMENTS,
   importCanLoad,
   importTargetEnabled,
@@ -147,6 +149,10 @@ export type StagingTableView = ImportTableView & {
   columns: StagingTableColumnSummary[];
   /** Rows that repeat a record and are not loaded (§18.4.1); inside `counts.skip`. */
   existing: ImportExistingCounts;
+  /** Only kept, in the archive of the import: «Se guarda para consulta» (§18.3). */
+  destination?: 'archive';
+  /** …and the modules «Cambiar destino» offers for it; empty when it goes to none. */
+  move_to?: ImportTargetKey[];
   /** «No importar esta hoja»: the person left it out; its rows stay and it can come back. */
   left_out?: true;
   /** Opened by hand for a page and still with nothing written in it, blank rows included. */
@@ -513,7 +519,7 @@ export class ImportRunViewService {
     const unwritten = await this.unwrittenTables(run.id, tables);
     const accesses = this.access.isEditable(run) ? await this.newAccesses(run, tables) : new Map<bigint, number>();
     const tableViews = tables.map((t) => {
-      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable, existingByTable);
+      const view = this.tableView(this.access.isEditable(run), t, sourceById.get(t.source_id), countsByTable, existingByTable);
       const received_rows = received.get(t.id.toString());
       return { ...view, ...(received_rows !== undefined ? { received_rows } : {}), ...(unwritten.has(t.id) ? { unwritten: true as const } : {}), ...(accesses.has(t.id) ? { new_accesses: accesses.get(t.id) } : {}), ...documentLinesDeliveryView(view, run, viewer), ...receivedXmlView(t, run, viewer, undefined, xmlUnclosed) };
     });
@@ -1021,6 +1027,17 @@ export class ImportRunViewService {
     return isPastStock(table.unsupported_kind) || this.readsAsHistory(run, table);
   }
 
+  /**
+   * §18.3 · whether a table of history may go to `target`: only the purchases
+   * already made, to «Compras», when the person says so (D18).
+   */
+  async historyMayGoTo(run: StagingRunRecord, table: StagingTableRecord, target: string | null): Promise<boolean> {
+    if (table.unsupported_kind) return isChosenHistoryTarget(table.unsupported_kind, target);
+    // Without rows yet it is what the cascade reads next, which checks it again.
+    const evidence = target === null ? null : await this.historyEvidence(run, table);
+    return isHistoryRecord(evidence) && isChosenHistoryTarget(evidence.kind, target);
+  }
+
   /** What the columns and the first rows of the table say, without looking at its mark. */
   async readsAsHistory(run: StagingRunRecord, table: StagingTableRecord): Promise<boolean> {
     return isHistoryRecord(await this.historyEvidence(run, table));
@@ -1058,7 +1075,8 @@ export class ImportRunViewService {
   /** The first table of history that would load, or `null`. */
   async historyToLoad(run: StagingRunRecord, tables: StagingTableRecord[]): Promise<StagingTableRecord | null> {
     for (const table of tables) {
-      if (this.isIncluded(table) && (await this.isStockHistory(run, table))) return table;
+      if (!this.isIncluded(table) || !(await this.isStockHistory(run, table))) continue;
+      if (!(await this.historyMayGoTo(run, table, table.target_key))) return table;
     }
     return null;
   }
@@ -1385,7 +1403,28 @@ export class ImportRunViewService {
     return { ...view, details: { ...view.details, reason: total.message, printed, expected, difference } };
   }
 
+  /**
+   * The modules a table of the archive may be moved to today. The same rules
+   * as the move itself (`planMove`), read from the table alone.
+   */
+  private archiveMoves(table: StagingTableRecord): ImportTargetKey[] {
+    const kind = isImportUnsupportedKind(table.unsupported_kind) ? table.unsupported_kind : 'other';
+    if (kind === 'hidden_sheet') return [];
+    const mark = record(table.decided_by)[STOCK_HISTORY_KEY];
+    // A voucher that does not say what it was; only the mark tells it from a sheet nobody knows.
+    if (kind === 'other' && mark !== false) return [];
+    const history = isPastStock(kind) || mark === true;
+    return IMPORT_TARGET_KEYS.filter(
+      (key) =>
+        this.registry.has(key) &&
+        importTargetEnabled(key) &&
+        !IMPORT_FORMAT_TARGETS.has(key) &&
+        (!history || isChosenHistoryTarget(kind, key)),
+    );
+  }
+
   private tableView(
+    editable: boolean,
     table: StagingTableRecord,
     source: StagingSourceRecord | undefined,
     counts: Map<string, ImportTableCounts>,
@@ -1418,7 +1457,7 @@ export class ImportRunViewService {
           ? { left_out: true as const }
           : {}),
       ...(isImportDeferredKind(table.deferred_kind) ? { deferred_kind: table.deferred_kind } : {}),
-      ...(isImportUnsupportedKind(table.unsupported_kind) ? { unsupported_kind: table.unsupported_kind } : {}),
+      ...this.archiveView(table, editable),
       counts: counts.get(table.id.toString()) ?? {
         total: 0,
         create: 0,
@@ -1431,6 +1470,21 @@ export class ImportRunViewService {
       existing: existing.get(table.id.toString()) ?? { existing: 0, possible: 0, other_store: 0 },
       columns: this.tableColumnsSummary(table),
       ...(notices.length ? { notices } : {}),
+    };
+  }
+
+  /**
+   * A table without a module is one of the archive (§18.3). An old import may
+   * have it without a kind this version knows: it is read as «other», and
+   * nothing is written.
+   */
+  private archiveView(table: StagingTableRecord, editable: boolean): Pick<StagingTableView, 'unsupported_kind' | 'destination' | 'move_to'> {
+    const known = isImportUnsupportedKind(table.unsupported_kind) ? table.unsupported_kind : null;
+    if (!known && table.status !== 'unsupported') return {};
+    return {
+      unsupported_kind: known ?? 'other',
+      destination: 'archive',
+      move_to: editable ? this.archiveMoves(table) : [],
     };
   }
 

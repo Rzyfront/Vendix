@@ -47,11 +47,11 @@ import {
   defaultMovement,
   forcedTargetRule,
   isProductTarget,
-  isStockHistory,
   ruleLevel,
   type RuleOutcome,
+  stockHistoryKind,
 } from './rule-level';
-import { hasPayrollHeaders, hiddenSheetMayBePayroll, isPastStock, isSupplierDataHeader } from './signatures';
+import { hasPayrollHeaders, hiddenSheetMayBePayroll, isChosenHistoryTarget, isPastStock, isSupplierDataHeader } from './signatures';
 import { maskClassifierText } from '../masker';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
@@ -322,8 +322,9 @@ export class ImportCascadeService {
         results.push(result);
         continue;
       }
-      // What says it is history never gets here (§18.3): Revisar does not read the table again.
-      result.stock_history = false;
+      // What says it is history only gets here as the purchases the person sent
+      // to «Compras» (D18): Revisar does not read the table again.
+      result.stock_history = byPerson && stockHistoryKind(table, this.profiles) !== null;
       work.push(this.startWork(table, rule, specs, byPerson));
       results.push(result);
     }
@@ -468,7 +469,8 @@ export class ImportCascadeService {
       return { done };
     }
     // A corrected file that turned out to be history does not follow the old choice (§18.3).
-    if (isStockHistory(table, this.profiles)) return null;
+    const history = stockHistoryKind(table, this.profiles);
+    if (history && !isChosenHistoryTarget(history, value)) return null;
     const spec = specs.find((s) => s.key === value && !this.deferredKinds[s.key as ImportDeferredKind]);
     return spec ? { rule: forcedTargetRule(table, spec) } : null;
   }
@@ -740,7 +742,7 @@ export class ImportCascadeService {
       impact: 'low',
       status: 'resolved',
       options: [
-        ...(history ? [] : this.targetOptions(specs)),
+        ...this.targetOptions(specs).filter((option) => !history || isChosenHistoryTarget(kind, option.value)),
         { value, label: label ?? value },
       ],
       suggested: value,
@@ -794,6 +796,16 @@ export class ImportCascadeService {
         }
         if (isImportUnsupportedKind(kind)) kindSuggestion = { value, confidence };
       }
+    }
+
+    // Nobody knows what it is, neither R nor K: only kept, and the person may
+    // still say which module it is of (§18.3). It is not history: that is what
+    // tells it from a voucher of `other`, which goes to no module.
+    if (!w.target && w.rule.unknown && !kindSuggestion && w.kTarget?.kind !== 'choice') {
+      const out = this.unsupportedResult(result, 'other', 'rule');
+      out.target.confidence = null;
+      out.decisions = [this.kindCard(specs, `${UNSUPPORTED_CHOICE_PREFIX}other`, 'rule', null, true)];
+      return out;
     }
 
     // ── Target ──

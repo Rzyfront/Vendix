@@ -50,6 +50,7 @@ import { ImportsController } from '../imports.controller';
 import { ImportsModule } from '../imports.module';
 import { ImportApplySignals } from '../apply/import-apply.ports';
 import { ImportApplyProcessor } from '../apply/import-apply.processor';
+import { ImportApplyRunner } from '../apply/import-apply.runner';
 import { ImportApplyReconciler } from '../apply/import-apply.reconciler';
 import { BullImportArchiveQueue, ImportArchiveQueue } from '../apply/import-archive-job';
 import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
@@ -497,27 +498,24 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     }
   });
 
-  it('una tabla que nadie reconoce llega con todas sus filas y se mapea a mano', async () => {
+  it('una tabla que nadie reconoce se guarda para consulta; con «Cambiar destino» llega con todas sus filas y se mapea a mano (u6-03)', async () => {
     const run = await analyzed(a, {
       'raro.csv': csv([['Alfa', 'Beta', 'Gama'], ['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]),
     });
-    // A low-impact question (§13.2) leaves the run in review, but it cannot load.
-    expect(await runOf(run)).toMatchObject({ status: 'ready' });
-    expect((await review(a, run)).can_confirm).toBe(false);
-    const [table] = await tablesOf(run);
-    expect(table.target_key).toBeNull();
-    expect((await rowsOf(run, table)).map((r) => r.raw.cells)).toEqual([['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]);
-    const [card] = await openCards(run);
-    expect(card).toMatchObject({ kind: 'target', impact: 'low' });
-    expect((card.options as Row[]).map((o) => o.value)).toEqual(expect.arrayContaining(['products', 'customers']));
+    expect(await openCards(run)).toEqual([]);
+    const view = await review(a, run);
+    expect(view).toMatchObject({ status: 'ready', confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables[0]).toMatchObject({ unsupported_kind: 'other', destination: 'archive', received_rows: 2 });
+    expect(view.tables[0].move_to).toEqual(expect.arrayContaining(['products', 'customers']));
 
-    // «Es de productos» and the columns by hand.
-    const staging = app.get(ImportStagingService);
-    const revision = async () => (await runOf(run)).revision as number;
-    await inStore(a, async () =>
-      staging.decide(run.public_id, card.id, { revision: await revision(), value: 'products' } as any),
-    );
-    expect((await tablesOf(run))[0].target_key).toBe('products');
+    // «Cambiar destino» → Productos, «Analizar» and the columns by hand.
+    const [aside] = await tablesOf(run);
+    await edit(a, run, (s, revision) => s.moveTable(run.public_id, aside.id, { revision, target_key: 'products' }));
+    expect((await review(a, run)).can_confirm).toBe(false);
+    await reanalyze(a, run);
+    const [table] = await tablesOf(run);
+    expect(table.target_key).toBe('products');
+    expect((await rowsOf(run, table)).map((r) => r.raw.cells)).toEqual([['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']]);
     await setColumn(a, run, table, 'Alfa', 'name');
     await setColumn(a, run, table, 'Beta', 'sku');
     expect((await rowsOf(run)).map((r) => r.data)).toEqual([
@@ -795,9 +793,11 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     const rare = [['Alfa', 'Beta', 'Gama'], ['x1', 'y1', 'z1'], ['x2', 'y2', 'z2']];
     const run = await analyzed(a, { 'raro.csv': csv(rare) });
     const [source] = await sourcesOf(run);
+    const [aside] = await tablesOf(run);
+    // Nobody knows it: it is only kept until the person says what it is (u6-03).
+    await edit(a, run, (s, revision) => s.moveTable(run.public_id, aside.id, { revision, target_key: 'products' }));
+    await reanalyze(a, run);
     const [table] = await tablesOf(run);
-    const [card] = await openCards(run);
-    await edit(a, run, (s, revision) => s.decide(run.public_id, card.id, { revision, value: 'products' } as any));
     await setColumn(a, run, table, 'Alfa', 'name');
     await setColumn(a, run, table, 'Beta', 'sku');
     await editCell(a, run, table, (await rowsOf(run))[0], 'Alfa', 'Nombre a mano');
@@ -1281,6 +1281,45 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
     expect(await review(a, run)).toMatchObject({ confirm_mode: 'load', can_confirm: true });
     await confirmRun(a, run);
     expect((await runOf(run)).status).toBe('queued');
+  });
+
+  /**
+   * u6-03 · como dueño que sube el libro de su otro sistema, quiero que lo que
+   * no tiene módulo se guarde para consulta, para confirmarlo sin responder
+   * nada y sin que cree facturas, órdenes, abonos ni inventario.
+   */
+  it('u6-03 · Ventas, Cotizaciones, Kardex, Compras anteriores y una hoja desconocida: se confirma, las cinco quedan en el archivo y ningún módulo cambia', async () => {
+    const MODULES = [
+      ...['products', 'store_users', 'orders', 'sales_orders', 'invoices', 'quotations', 'payments', 'purchase_orders'],
+      ...['inventory_movements', 'inventory_adjustments', 'stock_levels', 'accounting_entries'],
+    ];
+    const written = async () =>
+      Promise.all(MODULES.map(async (name) => [name, (await db().$queryRawUnsafe(`SELECT count(*)::int AS n FROM "${name}"`))[0].n]));
+    const before = await written();
+    const run = await analyzed(a, {
+      'libro.xlsx': xlsx({
+        Ventas: [['CUFE', 'No. factura', 'Fecha', 'Cliente', 'Total'], ['abc', 'FV-1', '2025-11-01', 'Ana', 9000]],
+        Cotizaciones: [['Número', 'Fecha', 'Cliente', 'Teléfono', 'Total'], [12, '2025-11-01', 'Ana', '3001112233', 9000]],
+        Kardex: [['Fecha', 'SKU', 'Producto', 'Tipo', 'Cantidad'], ['2025-11-01', 'A1', 'Café', 'Entrada', 10], ['2025-11-02', 'A1', 'Café', 'Salida', 3]],
+        'Compras anteriores': [['Fecha', 'Proveedor', 'Producto', 'Cantidad', 'Costo'], ['2025-11-01', 'Granos', 'Café', 10, 5000]],
+        Encuesta: [['Pregunta', 'Respuesta', 'Puntaje'], ['¿Volverías?', 'Sí', 5]],
+      }),
+    });
+    const KINDS = ['historical_sales', 'quotes', 'inventory_movements', 'purchases_history', 'other'];
+    const view = await review(a, run);
+    expect(view).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+    expect(view.tables.map((t: Row) => [t.destination, t.unsupported_kind])).toEqual(KINDS.map((kind) => ['archive', kind]));
+    expect(await openCards(run)).toEqual([]);
+
+    await confirmRun(a, run);
+    const job = jobs.at(-1)!;
+    const { apply_job_id } = await runOf(run);
+    await app.get(ImportApplyRunner, { strict: false }).execute(job as any, apply_job_id ?? 'job');
+    expect((await runOf(run)).archive_status).toBe('pending');
+    await app.get(ImportArchiveWriterService, { strict: false }).execute({ id: run.id, store_id: a.store_id });
+    const kept = await db().import_archives.findMany({ where: { run_id: run.id }, include: { entries: true }, orderBy: { id: 'asc' } });
+    expect(kept.map((t: Row) => [t.kind, t.status, t.entries.length])).toEqual(KINDS.map((kind, i) => [kind, 'complete', i === 2 ? 2 : 1]));
+    expect(await written()).toEqual(before);
   });
 
   it('B1 · repetidos desde el archivo: el producto de la tienda sale «Ya existe» y la «María» de la segunda hoja, «Posible repetido»', async () => {

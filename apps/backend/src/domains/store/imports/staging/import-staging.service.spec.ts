@@ -3436,6 +3436,99 @@ describe('Alcance de B1 en la vista previa y al confirmar (u6-00)', () => {
     expect(fresh(w, run).revision).toBe(revision);
   });
 
+  describe('hojas que solo se guardan para consulta (u6-03, §18.3)', () => {
+    const KNOWN = { status: 'unsupported', decided_by: { target: { key: null, decided_by: 'rule' } } };
+    const modules = () =>
+      build({
+        handlers: [
+          fakeHandler({ key: 'products', fields: [field('sku', 'SKU', true, ['sku'])], matchKeys: [['sku']], movements: ['create'] }),
+          fakeHandler({ key: 'inventory_adjustments', fields: [field('sku', 'SKU', true, ['sku'])], matchKeys: [['sku']], movements: ['initial_stock'] }),
+          fakeHandler({ key: 'purchase_orders', fields: [field('sku', 'SKU', true, ['sku'])], matchKeys: [['sku']], movements: ['purchase'] }),
+        ],
+      });
+    const move = (w: World, run: any, id: bigint, target_key: string) =>
+      asUser(AUTHOR, () => w.staging.moveTable(run.public_id, id, { revision: fresh(w, run).revision, target_key }));
+    const shown = async (w: World, run: any, id: bigint): Promise<any> =>
+      (await at(w, run)).tables.find((t: any) => t.table_id === id.toString());
+    const book = async (w: World, tables: Record<string, unknown>[]) => {
+      const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1)], CREATE);
+      w.db.rows('import_tables', { id: tableId })[0].status = 'skipped';
+      return { run, source, rows: tables.map((data) => aside(w, run, source, data)) };
+    };
+
+    it('un run viejo «unsupported» se ve como archivo, sin modificar ninguna fila', async () => {
+      const w = modules();
+      // As older versions left them: without a kind, with one nobody knows, or without the mark.
+      const { run, rows } = await book(w, [
+        { status: 'unsupported', unsupported_kind: null },
+        { status: 'unsupported', unsupported_kind: 'algo_viejo' },
+        { status: 'unsupported', unsupported_kind: 'other' },
+        { status: 'unsupported', unsupported_kind: 'historical_sales' },
+        { status: 'unsupported', unsupported_kind: 'fixed_assets' },
+      ]);
+      const before = JSON.stringify(w.db.rows('import_tables', { run_id: run.id }), (_k, v) => (typeof v === 'bigint' ? String(v) : v));
+      const view = await at(w, run);
+      expect(view).toMatchObject({ confirm_mode: 'save_only', can_confirm: true });
+      const seen = rows.map((r) => (view.tables as any[]).find((t) => t.table_id === r.id.toString()));
+      expect(seen.map((t) => [t.destination, t.unsupported_kind])).toEqual([
+        ['archive', 'other'],
+        ['archive', 'other'],
+        ['archive', 'other'],
+        ['archive', 'historical_sales'],
+        ['archive', 'fixed_assets'],
+      ]);
+      expect(seen.slice(0, 4).map((t) => t.move_to)).toEqual([[], [], [], []]);
+      expect(JSON.stringify(w.db.rows('import_tables', { run_id: run.id }), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).toBe(before);
+      for (const row of rows.slice(0, 4)) await expectHttp(move(w, run, row.id, 'products'), 422, 'IMPORT_ROW_INVALID');
+      // Closed, it is only read.
+      w.db.rows('import_runs', { id: run.id })[0].status = 'completed';
+      expect((await shown(w, run, rows[4].id)).move_to).toEqual([]);
+    });
+
+    it('con «Compras» apagado, unas compras anteriores no ofrecen ningún módulo', async () => {
+      const w = modules();
+      const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history' }]);
+      expect(await shown(w, run, rows[0].id)).toMatchObject({ destination: 'archive', move_to: [] });
+      await expectHttp(move(w, run, rows[0].id, 'purchase_orders'), 422, 'IMPORT_ROW_INVALID');
+    });
+
+    describe('con todos los módulos encendidos', () => {
+      useImportScope();
+
+      it('lo que ofrece «Cambiar destino» es lo que el servidor acepta', async () => {
+        const w = modules();
+        const { run, rows } = await book(w, [
+          { ...KNOWN, unsupported_kind: 'quotes' },
+          { ...KNOWN, unsupported_kind: 'other', decided_by: { ...KNOWN.decided_by, stock_history: false } },
+          { ...KNOWN, unsupported_kind: 'inventory_movements' },
+          { ...KNOWN, unsupported_kind: 'payments_history', decided_by: { stock_history: false } },
+          { ...KNOWN, unsupported_kind: 'purchases_history' },
+          { ...KNOWN, unsupported_kind: 'hidden_sheet' },
+        ]);
+        const all = ['inventory_adjustments', 'products', 'purchase_orders'];
+        const offers = await Promise.all(rows.map(async (r) => [...(await shown(w, run, r.id)).move_to].sort()));
+        expect(offers).toEqual([all, all, [], [], ['purchase_orders'], []]);
+        for (const [i, table] of rows.entries()) {
+          for (const target of all.filter((key) => !offers[i].includes(key))) {
+            await expectHttp(move(w, run, table.id, target), 422, 'IMPORT_ROW_INVALID');
+          }
+        }
+        // A sheet nobody knew goes where the person says, and its file waits for «Analizar».
+        await move(w, run, rows[1].id, 'products');
+        expect(w.db.rows('import_tables', { id: rows[1].id })[0]).toMatchObject({ target_key: 'products', unsupported_kind: null, status: 'pending' });
+        expect((await at(w, run)).can_confirm).toBe(false);
+      });
+
+      it('compras anteriores que la persona manda a «Compras» no siguen después a ajustes', async () => {
+        const w = modules();
+        const { run, rows } = await book(w, [{ ...KNOWN, unsupported_kind: 'purchases_history', locator: 'Compras' }]);
+        await move(w, run, rows[0].id, 'purchase_orders');
+        expect(w.db.rows('import_tables', { id: rows[0].id })[0]).toMatchObject({ target_key: 'purchase_orders', decided_by: { stock_history: true } });
+        await expectHttp(move(w, run, rows[0].id, 'inventory_adjustments'), 422, 'IMPORT_ROW_INVALID');
+      });
+    });
+  });
+
   describe('un kardex no carga sus cantidades, por el camino que sea (§18.3)', () => {
     const stockProducts = fakeHandler({
       key: 'products',

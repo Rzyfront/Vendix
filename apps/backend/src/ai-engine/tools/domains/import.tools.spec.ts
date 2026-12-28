@@ -416,8 +416,8 @@ describe('Herramientas import_* de Vex (u5-11)', () => {
     });
 
     it.each([
-      ['historical_sales', 'unsupported_kind', 'Ventas históricas: Se podrá cargar en la próxima versión. Tu archivo queda guardado'],
-      ['other', 'unsupported_kind', 'Este tipo de dato: Se podrá cargar en la próxima versión. Tu archivo queda guardado'],
+      ['historical_sales', 'unsupported_kind', 'Ventas históricas: Se guarda para consulta'],
+      ['other', 'unsupported_kind', 'Este tipo de dato: Se guarda para consulta'],
       ['hidden_sheet', 'unsupported_kind', 'Hoja oculta: no se carga. Si la necesitas, muéstrala en Excel y vuelve a subir el archivo'],
       ['chart_of_accounts', 'deferred_kind', 'Plan de cuentas: aún no se importa aquí'],
     ])('una tabla «%s» dice qué es y qué pasa con ella', async (kind, column, note) => {

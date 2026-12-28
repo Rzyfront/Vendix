@@ -270,11 +270,235 @@ const HISTORY_SIGNATURES: readonly { kind: ImportUnsupportedKind; test: (h: Head
       h.has('comision', 'comisiones') &&
       h.has('vendedor', 'asesor', 'empleado', 'beneficiario') &&
       h.has(...DATE, 'periodo', 'mes', 'base', 'venta', 'ventas', 'factura', 'valor comision') &&
-      !h.has('salario', 'sueldo', 'cargo') &&
+      // Next to what was earned in all, it is one more column of a payroll.
+      !h.has('salario', 'sueldo', 'cargo', 'devengado', 'devengados', 'total devengado', 'neto a pagar') &&
       // A priced product with the commission it pays is a product.
       !(h.is(...PRICE, ...SALE_PRICE) && !h.has(...DATE, 'periodo', 'mes', 'factura')),
   },
 ];
+
+const STAFF = ['empleado', 'empleados', 'empleada', 'trabajador', 'trabajadores', 'colaborador', 'colaboradores', 'employee', 'employees'];
+const STAFF_ADVANCE = ['anticipo', 'anticipos', 'prestamo', 'prestamos', 'adelanto', 'adelantos'];
+const CONTACT = ['telefono', 'celular', 'correo', 'email'];
+/** A price of the product itself, whatever else the header says («Precio», «Precio de venta»). */
+const isPriced = (h: HeaderSet): boolean => h.is(...PRICE, ...SALE_PRICE);
+/** What every sale, purchase or invoice has: none of the kinds below is one. */
+const isTrade = (h: HeaderSet): boolean => h.has(...INVOICE, 'pedido') || h.is(...RECORD_TOTAL);
+const SHIPPING_ZONE = [
+  ...['zona', 'ciudad', 'departamento', 'municipio', 'barrio', 'destino', 'distancia', 'km', 'kilometros', 'peso', 'transportadora'],
+];
+const SHIPPING_FEE = ['tarifa', 'costo', 'valor', 'precio', 'flete'];
+const PLAN = ['plan separe', 'planes separe', 'separe', 'layaway'];
+const BOOKING = ['cita', 'citas', 'reserva', 'reservas', 'booking', 'agendamiento'];
+const BOOKING_DATE = [...RECORD_DATE, 'fecha cita', 'fecha de cita', 'fecha de la cita', 'fecha reserva', 'fecha de reserva', 'fecha de la reserva'];
+
+/**
+ * More data only kept for reference (§18.3), of no module of the importer but
+ * often read as one: a quote as a customer, an advance as an employee. Either
+ * its headers name it (`headers`), or the name of its sheet does and they fit
+ * (`sheet` + `named`). It stays out by itself; the person may still move it.
+ */
+const ARCHIVE_SIGNATURES: readonly {
+  kind: ImportUnsupportedKind;
+  headers?: (h: HeaderSet) => boolean;
+  sheet?: RegExp;
+  named?: (h: HeaderSet) => boolean;
+}[] = [
+  {
+    kind: 'payroll_history',
+    headers: (h) =>
+      h.has('devengado', 'devengados', 'total devengado', 'neto a pagar', 'neto pagado') &&
+      h.has('salario', 'sueldo', 'cedula', 'nombre empleado', 'deducciones', ...STAFF),
+    sheet: /\bnominas? (liquidadas?|pagadas?|historicas?|anterior(es)?)\b|\b(historial|historico|liquidacion(es)?) de nominas?\b/,
+    named: (h) => h.has('cedula', 'documento', 'nombre', 'periodo', ...STAFF),
+  },
+  {
+    kind: 'employee_advances',
+    headers: (h) => isStaffAdvance(h),
+    sheet: /\b(anticipos?|prestamos?|adelantos?)( (de|a))?( los)? (empleados?|trabajadores|colaboradores|personal|nomina)\b/,
+    named: (h) => h.has(...AMOUNT, ...TOTALS, ...STAFF_ADVANCE, 'cuotas'),
+  },
+  {
+    kind: 'quotes',
+    headers: (h) =>
+      h.is('cotizacion', 'no cotizacion', 'no de cotizacion', 'cotizacion no', 'codigo cotizacion', 'quote', 'quote no') &&
+      h.has(...DATE, ...AMOUNT, ...TOTALS, 'cliente') &&
+      !(isPriced(h) && !h.is(...RECORD_DATE) && !h.has('cliente')),
+    sheet: /\b(cotizacion|cotizaciones|quotes?)\b/,
+    named: (h) => h.is(...RECORD_DATE) || h.has(...AMOUNT, ...TOTALS),
+  },
+  {
+    kind: 'fixed_assets',
+    // «Vida útil» alone is also how long a product lasts.
+    headers: (h) =>
+      !isPriced(h) &&
+      (h.has('depreciacion', 'activo fijo', 'activos fijos') ||
+        (h.has('vida util') && h.has('valor adquisicion', 'valor de adquisicion', 'fecha adquisicion', 'fecha de adquisicion', 'valor en libros', 'valor residual'))),
+    sheet: /\bactivos? fijos?\b/,
+    named: () => true,
+  },
+  {
+    kind: 'cost_centers',
+    headers: (h) =>
+      h.is('codigo centro de costo', 'codigo centro de costos', 'nombre centro de costo', 'nombre centro de costos') &&
+      !h.has(...PERSON, ...STAFF, ...PRODUCT_ONLY, ...DEBIT, ...CREDIT, ...AMOUNT, 'documento', 'cargo', 'salario', 'proveedor'),
+    sheet: /\bcentros? de costos?\b/,
+    named: (h) => h.has('codigo', 'nombre', 'descripcion', 'centro') && !h.has(...DATE, ...AMOUNT, ...PRODUCT_ONLY),
+  },
+  {
+    kind: 'bank_accounts',
+    headers: (h) =>
+      h.has('banco', 'entidad bancaria') &&
+      h.has('numero de cuenta', 'cuenta bancaria', 'no cuenta', 'numero cuenta') &&
+      !h.has(...PERSON, ...STAFF, ...DATE, 'documento', 'identificacion', 'razon social', 'proveedor', 'cargo', 'salario', 'sueldo', 'contacto'),
+    sheet: /\bcuentas? (bancarias?|de bancos?)\b|^bancos$/,
+    named: (h) => h.has('banco', 'entidad', 'cuenta') && !h.has(...DATE),
+  },
+  {
+    kind: 'locations',
+    headers: (h) =>
+      h.has('nombre bodega', 'codigo bodega', 'nombre de la bodega', 'codigo de bodega') &&
+      h.has('direccion', 'ciudad', 'responsable', 'encargado') &&
+      !h.has(...PRODUCT_ONLY, ...STOCK_QUANTITY, 'cliente', 'proveedor', 'nit'),
+    sheet: /^(las )?(bodegas?|almacenes|sedes|sucursales)$|\blistado de (bodegas|sedes)\b/,
+    named: (h) =>
+      h.has('direccion', 'ciudad', 'codigo', 'nombre', 'responsable', 'encargado') &&
+      !isPriced(h) &&
+      !h.has(...PRODUCT_ONLY, ...STOCK_QUANTITY, 'cliente', 'proveedor', 'nit', 'cedula'),
+  },
+  {
+    kind: 'coupons',
+    headers: (h) =>
+      h.has('cupon', 'cupones', 'coupon', 'codigo promocional', 'codigo de descuento') &&
+      h.has('descuento', 'porcentaje', 'valor', 'usos', 'vigencia', 'vence', 'vencimiento', 'fecha inicio', 'fecha fin') &&
+      !h.has('cliente') && !isTrade(h) && !isPriced(h),
+    sheet: /\b(cupon|cupones|coupons?)\b/,
+    named: (h) => h.has('codigo', 'descuento', 'porcentaje', 'valor', 'cupon'),
+  },
+  {
+    kind: 'promotions',
+    headers: (h) =>
+      h.only(['promocion', 'promociones', 'promotion'], ['precio', 'valor', 'costo', 'price', 'aplica', 'en']) &&
+      h.has('descuento', 'porcentaje', 'inicio', 'desde', 'hasta', 'vigencia', 'fin') &&
+      !h.has('cliente') && !isTrade(h) && !isPriced(h),
+    sheet: /\b(promocion|promociones|promotions?)\b/,
+    named: (h) => h.has('descuento', 'porcentaje', 'inicio', 'desde', 'hasta', 'vigencia', 'fin') && !isPriced(h),
+  },
+  {
+    kind: 'crm_records',
+    headers: (h) =>
+      !isTrade(h) &&
+      ((h.is('oportunidad', 'no oportunidad', 'nombre oportunidad', 'nombre de la oportunidad', 'opportunity') &&
+        h.has('etapa', 'probabilidad', 'cliente', 'valor', 'cierre', 'estado', 'responsable')) ||
+        (h.is('tarea', 'tareas', 'task') &&
+          h.has('responsable', 'asignado', 'fecha limite', 'vence', 'vencimiento', 'estado', 'prioridad', 'cliente'))),
+    sheet: /\b(oportunidad|oportunidades|tareas)\b|^notas( de)?( los)?( clientes?)?$/,
+    named: (h) => h.has('nota', 'notas', 'cliente', 'responsable', 'estado', 'asunto', 'etapa', 'tarea', 'oportunidad', 'comentario'),
+  },
+  {
+    kind: 'vehicles',
+    // A customer with their plate is still a customer, and a workshop invoice an invoice.
+    headers: (h) =>
+      h.has('placa', 'placas') &&
+      h.has('modelo', 'vehiculo', 'conductor', 'soat', 'cilindraje', 'chasis', 'kilometraje', 'tecnomecanica') &&
+      !h.has(...CONTACT, 'sku', ...QUANTITY) && !isTrade(h) && !isPriced(h),
+    sheet: /\b(vehiculos?|automotores|flota)\b/,
+    named: (h) => h.has('placa', 'marca', 'modelo', 'conductor') && !isPriced(h),
+  },
+  {
+    kind: 'shipping_rates',
+    headers: (h) =>
+      h.both(SHIPPING_FEE, ['envio', 'envios', 'domicilio', 'domicilios']) &&
+      h.has(...SHIPPING_ZONE) &&
+      !h.has(...PRODUCT_ONLY, ...CONTACT, 'cliente', 'direccion') && !isTrade(h),
+    sheet: /\b(tarifas?|costos?|zonas?) (de )?(envios?|domicilios?|fletes?)\b|^(envios|domicilios|fletes)$/,
+    named: (h) => h.has(...SHIPPING_ZONE) && h.has(...SHIPPING_FEE) && !h.has(...PRODUCT_ONLY, 'cliente') && !isTrade(h),
+  },
+];
+
+/** Money given in advance or lent to who works in the store: an amount of a person, never their list. */
+function isStaffAdvance(h: HeaderSet): boolean {
+  return (
+    h.has(...STAFF_ADVANCE) && h.has(...STAFF) && !h.has('cliente', 'proveedor', 'cargo', 'eps', 'arl', 'devengado', 'devengados', 'neto a pagar')
+  );
+}
+
+/** Headers of advances or loans to employees: data of employees, as a payroll (§18.2). */
+export function isEmployeeAdvanceTable(headers: readonly string[]): boolean {
+  return isStaffAdvance(new HeaderSet(headers));
+}
+
+/** Cells of a plan or a booking that already ended. */
+const ENDED: Readonly<Record<'layaway' | 'booking', RegExp>> = {
+  layaway: /^(terminad|finalizad|entregad|completad|cancelad|cerrad|pagad|liquidad|anulad)/,
+  // «Pagada» or «Confirmada» may still be for tomorrow.
+  booking: /^(terminad|finalizad|completad|cancelad|cerrad|cumplid|atendid|realizad|anulad|no asistio)/,
+};
+const ENDED_NAME = /\b(terminad|finalizad|entregad|cancelad|cerrad|anterior|pasad|historic|historial)/;
+
+/** The last day a date cell may be, whichever way it was written; `null` = it does not say. */
+function latestDay(value: string): number | null {
+  const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(value);
+  if (iso) return Date.UTC(+iso[1], +iso[2] - 1, +iso[3]);
+  const local = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/.exec(value);
+  if (!local) return null;
+  const [a, b, year] = [+local[1], +local[2], +local[3]];
+  const days = [[a, b], [b, a]].filter(([, month]) => month <= 12).map(([day, month]) => Date.UTC(year, month - 1, day));
+  return days.length ? Math.max(...days) : null;
+}
+
+/**
+ * Layaway plans or bookings (§18.3). The ones that ended are only kept; the
+ * current ones are of their own module. In doubt they are current: nobody
+ * archives by itself what the store still has to deliver.
+ */
+function planOrBooking(t: TableFacts, sheet: string): 'layaway' | 'booking' | null {
+  const { h } = t;
+  // A plan or a booking has its total, and never the number of an invoice.
+  if (LIST_SHEET_NAME.test(sheet) || h.has(...INVOICE) || isPriced(h)) return null;
+  const about = h.has('cliente', 'nombre', 'documento', 'cedula');
+  if ((h.has(...PLAN) || /\b(planes? separe|separes?|layaways?)\b/.test(sheet)) && about) return 'layaway';
+  const dated = h.is(...BOOKING_DATE);
+  if (h.has('sku') || t.lines || !dated) return null;
+  const shaped = h.has('servicio', 'hora', 'profesional', 'especialista', 'cliente');
+  return shaped && (h.has(...BOOKING) || /\b(citas|reservas|agenda|agendamientos?)\b/.test(sheet)) ? 'booking' : null;
+}
+
+function hasEnded(t: TableFacts, what: 'layaway' | 'booking', sheet: string, rows: readonly (readonly string[])[], today: number): boolean {
+  const cells = (index: number) => rows.map((row) => (row[index] ?? '').trim()).filter(Boolean);
+  const owed = t.columns.findIndex((column) => column.has(...BALANCE, 'pendiente'));
+  if (what === 'layaway' && owed >= 0 && cells(owed).some((value) => /[1-9]/.test(value))) return false;
+  const state = t.columns.findIndex((column) => column.is('estado', 'estado del plan', 'estado de la cita', 'estado reserva', 'status'));
+  if (state >= 0 && cells(state).length > 0) return cells(state).every((value) => ENDED[what].test(headerKey(value)));
+  if (ENDED_NAME.test(sheet)) return true;
+  if (what === 'layaway') return owed >= 0 && cells(owed).length > 0;
+  const day = t.columns.findIndex((column) => column.is(...BOOKING_DATE));
+  const days = day < 0 ? [] : cells(day).map(latestDay);
+  return days.length > 0 && days.every((value) => value !== null && value < today);
+}
+
+/** A plan or a booking that is not over: of `layaway_opening` or `bookings_opening`, while they are off. */
+export function currentPlanOrBooking(
+  headers: readonly string[],
+  sheetName?: string,
+  rows: readonly (readonly string[])[] = [],
+  today: number = Date.now(),
+): Extract<ImportDeferredKind, 'layaway_opening' | 'bookings_opening'> | null {
+  const t = tableFacts(headers, rows);
+  const sheet = headerKey(sheetName ?? '');
+  const what = planOrBooking(t, sheet);
+  if (!what || hasEnded(t, what, sheet, rows, today)) return null;
+  return what === 'layaway' ? 'layaway_opening' : 'bookings_opening';
+}
+
+/** The kind of {@link ARCHIVE_SIGNATURES} a table is, with what said it. */
+function archiveEvidence(t: TableFacts, sheet: string, sheetName: string | undefined, rows: readonly (readonly string[])[]): HistoryEvidence | null {
+  const list = LIST_SHEET_NAME.test(sheet);
+  const found = ARCHIVE_SIGNATURES.find((sig) => sig.headers?.(t.h) || (!list && !!sheet && sig.sheet?.test(sheet) && sig.named?.(t.h)));
+  if (found) return strong(found.kind, found.headers?.(t.h) ? {} : { sheet: sheetName });
+  const what = planOrBooking(t, sheet);
+  return what && hasEnded(t, what, sheet, rows, Date.now()) ? strong(what === 'layaway' ? 'layaway_history' : 'bookings_history') : null;
+}
 
 /** What the cells of a table say about being movements of stock. */
 interface MovementCells {
@@ -455,6 +679,14 @@ function sheetHistory(t: TableFacts, sheet: string): ImportUnsupportedKind | nul
  */
 export function isPastStock(kind: string | null | undefined): boolean {
   return kind === 'inventory_movements' || kind === 'historical_sales' || kind === 'purchases_history' || kind === 'payments_history';
+}
+
+/**
+ * The only module a history may go to, and only if the person picks it (D18):
+ * the purchases already made, to «Compras». The rest never load.
+ */
+export function isChosenHistoryTarget(kind: string | null | undefined, target: string | null | undefined): boolean {
+  return kind === 'purchases_history' && target === 'purchase_orders';
 }
 
 /** The table says it is history: `other` is a voucher that does not tell if it was sold or bought. */
@@ -686,6 +918,8 @@ export function historyEvidence(
   if (isInvoiceLines(h)) return unlessList(strong('historical_sales', causeOf(t, (x) => x.has(...INVOICE))));
   const other = HISTORY_SIGNATURES.find((sig) => sig.test(h));
   if (other) return strong(other.kind);
+  const archive = archiveEvidence(t, sheet, sheetName, rows);
+  if (archive) return archive;
 
   const named = sheetHistory(t, sheet);
   /** «Ventas» tells better than its columns which history it is, unless they say entrada / salida. */
@@ -952,6 +1186,7 @@ export function hasPayrollHeaders(headers: readonly string[]): boolean {
   const set = new HeaderSet(headers);
   return (
     headerSignature(headers)?.kind === SETTLED_PAYROLL.kind ||
+    isStaffAdvance(set) ||
     headers.some(isEmployeeHeader) ||
     STAFF_SIGNS.filter((names) => set.has(...names)).length >= 2
   );
