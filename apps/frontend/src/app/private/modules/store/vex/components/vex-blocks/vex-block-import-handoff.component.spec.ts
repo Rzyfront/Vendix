@@ -163,7 +163,16 @@ describe('VexBlockImportHandoffComponent (u5-13)', () => {
     expect(block.button('Subir de nuevo')).toBeDefined();
   });
 
-  for (const failure_code of ['analysis_infra', 'file_unreadable', 'upload_unverified'] as const) {
+  it('si no se pudo verificar el archivo, lo dice así (u5-45)', async () => {
+    const block = paint();
+    await block.answer({ status: 'failed', failure_code: 'upload_unverified' });
+    expect(block.text()).toContain('No pudimos verificar el archivo que subiste');
+    expect(block.text()).not.toContain('Este análisis falló');
+    block.button('Subir de nuevo')!.click();
+    expect(navigated.length).toBe(1);
+  });
+
+  for (const failure_code of ['analysis_infra', 'file_unreadable'] as const) {
     it(`${failure_code}: falló el análisis y se ofrece «Subir de nuevo» (u5-42)`, async () => {
       const block = paint();
       await block.answer({ status: 'failed', failure_code });
