@@ -117,7 +117,8 @@ describe('PlatformAlertJobWatcherService', () => {
         origin: 'event:product.updated',
         entityType: 'product',
         entityId: 123,
-        aiFeature: 'rag_embeddings',
+        // Indexar no consume cupo de IA: el aviso no debe hablar del plan.
+        aiFeature: null,
       },
     });
     expect(JSON.stringify(capture.mock.calls[0][0])).not.toContain('Kit de freno');

@@ -218,6 +218,38 @@ describe('PlatformAlertService', () => {
     expect(prisma.rows.every((row) => row.status === 'resolved')).toBe(true);
   });
 
+  it('conexión con el proveedor de IA: si Telegram y el ticket fallan al abrir, salen después y una sola vez (QUI-1478)', async () => {
+    const service = build();
+    const minutes = (n: number) => new Date(Date.now() + n * 60_000);
+    send.mockResolvedValueOnce(null);
+    report.mockResolvedValueOnce({ ticketNumber: null, created: false, emailed: 0 });
+    await service.recordNow({
+      source: 'ai_provider',
+      process: 'Conexión de IA con OpenRouter',
+      errorType: 'ai_provider_rejected',
+      severity: 'critical',
+      title: 'La IA de Vendix está caída',
+      groupKey: 'ai_provider|openrouter.ai|rejected',
+      alreadyCounted: true,
+    });
+    expect(prisma.rows[0]).toMatchObject({ telegram_message_id: null, ticket_number: null });
+
+    // Quien la abrió puede estar enviándola todavía.
+    await service.sweepOpenAlerts(minutes(1));
+    expect(send).toHaveBeenCalledTimes(1);
+
+    send.mockResolvedValueOnce(null); // Telegram sigue sin responder.
+    await service.sweepOpenAlerts(minutes(3));
+    await service.sweepOpenAlerts(minutes(4));
+    await service.sweepOpenAlerts(minutes(5));
+    expect(prisma.rows[0]).toMatchObject({
+      telegram_message_id: '555',
+      ticket_number: 'INC-TEST-1',
+    });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(report).toHaveBeenCalledTimes(2);
+  });
+
   it('con la IA caída, las demás fallas de IA se suman a ese aviso (QUI-1478)', async () => {
     const groupKey = 'ai_provider|openrouter.ai|rejected';
     (redis as any).get = jest.fn(async () => groupKey);

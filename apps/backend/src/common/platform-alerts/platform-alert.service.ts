@@ -94,6 +94,8 @@ const PLAN_LIMIT_ERROR_TYPES = Object.keys(PLAN_LIMIT_CODES);
  * ticket. `ai_provider` (QUI-1478) la cierra su propia revisión.
  */
 const PERSISTENT_CONDITION_SOURCES = ['fiscal', 'ai_provider'];
+/** Espera antes de reenviar un aviso del proveedor de IA que no salió. */
+const RESEND_AFTER_MS = 2 * 60_000;
 
 const SEVERITY_RANK: Record<PlatformAlertSeverity, number> = {
   info: 0,
@@ -604,6 +606,52 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
     for (const alert of behind) {
       if (alert.occurrences > alert.notified_occurrences) {
         await this.syncTelegram(alert);
+      }
+    }
+
+    await this.resendProviderAlerts(now);
+  }
+
+  /**
+   * QUI-1478: el aviso del proveedor de IA se abre una sola vez y nada lo
+   * repite. Si Telegram, el ticket y el correo fallaron en ese momento (o el
+   * proceso murió a mitad), aquí se intenta de nuevo hasta que salga.
+   */
+  private async resendProviderAlerts(now: Date): Promise<void> {
+    const unsent = await this.prisma.platform_alerts.findMany({
+      where: {
+        status: 'open',
+        source: 'ai_provider',
+        // Quien la abrió puede estar enviándola todavía.
+        first_seen_at: { lt: new Date(now.getTime() - RESEND_AFTER_MS) },
+      },
+      take: SWEEP_BATCH,
+    });
+    for (const alert of unsent) {
+      const data: Prisma.platform_alertsUpdateInput = {};
+      if (alert.severity === 'critical' && !alert.ticket_number) {
+        // No repite correo ni ticket: `report` recuerda los que ya salieron.
+        const ticketNumber = await this.openIncident(alert);
+        if (ticketNumber) data.ticket_number = ticketNumber;
+      }
+      if (!alert.telegram_message_id && this.telegram.isEnabled()) {
+        const messageId = await this.telegram.send(
+          formatAlertMessage(
+            alert,
+            this.settings.envLabel,
+            await this.contextOf(alert),
+          ),
+        );
+        if (messageId) {
+          data.telegram_message_id = messageId;
+          data.notified_occurrences = alert.occurrences;
+        }
+      }
+      if (Object.keys(data).length > 0) {
+        await this.prisma.platform_alerts.update({
+          where: { id: alert.id },
+          data,
+        });
       }
     }
   }

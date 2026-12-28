@@ -116,7 +116,7 @@ describe('AI provider outage', () => {
       {
         ai_engine_configs: {
           findMany: async () => [
-            { id: 1, ...config, api_key_ref: `env:${key}` },
+            { id: 1, ...config, api_key_ref: SECRETS[key] },
           ],
           findFirst: async () => ({ id: 1 }),
         },
@@ -137,12 +137,17 @@ describe('AI provider outage', () => {
 
   const opened = () => alerts.recordNow.mock.calls.map(([e]) => e.errorType);
 
-  it('an hour refused: everything pending completes after, once, with its tries intact', async () => {
+  /** Three pending jobs, minute by minute, against the real processor. */
+  async function runQueue(
+    minutes: number,
+    refused: () => boolean,
+    onMinute: (minute: number) => void,
+  ) {
     jest.useFakeTimers({ now: START, doNotFake: ['nextTick', 'setImmediate'] });
     const stored: number[] = [];
     const embeddingService = {
       storeEmbedding: jest.fn(async ({ entity_id }: { entity_id: number }) => {
-        if (provider[key] === 'rejected') {
+        if (refused()) {
           const cause = { code: 'credentials_rejected', status: 401 };
           await signals.note(1, 'error', cause);
           throw withFailureCause(new Error('refused'), { status: 401 });
@@ -174,11 +179,10 @@ describe('AI provider outage', () => {
         this.runAt = at;
       }),
     }));
-    provider.OLD_KEY = 'rejected';
 
-    for (let minute = 0; minute <= 65; minute++) {
+    for (let minute = 0; minute <= minutes; minute++) {
       jest.setSystemTime(START + minute * MIN);
-      if (minute === 60) key = 'NEW_KEY';
+      onMinute(minute);
       for (const job of jobs) {
         if (paused || job.done || job.runAt > Date.now()) continue;
         try {
@@ -192,17 +196,52 @@ describe('AI provider outage', () => {
       redis.data.delete('ai:provider-health:lock'); // It expires in 50 s.
     }
     jest.useRealTimers();
+    return { stored, jobs, calls: embeddingService.storeEmbedding };
+  }
+
+  it('an hour refused: everything pending completes after, once, with its tries intact', async () => {
+    provider.OLD_KEY = 'rejected';
+    const { stored, jobs, calls } = await runQueue(
+      65,
+      () => provider[key] === 'rejected',
+      (minute) => {
+        if (minute === 60) key = 'NEW_KEY';
+      },
+    );
 
     expect(stored.sort()).toEqual([101, 102, 103]);
     expect(jobs.every((job) => job.done && job.attemptsMade === 0)).toBe(true);
     // Refused once, then the queue waited: no call was spent on the others.
-    expect(embeddingService.storeEmbedding).toHaveBeenCalledTimes(1 + 3);
+    expect(calls).toHaveBeenCalledTimes(1 + 3);
     expect(opened()).toEqual(['ai_provider_rejected']);
     expect(
       alerts.resolveGroup.mock.calls.filter(([group]) =>
         group.endsWith('|rejected'),
       ),
     ).toEqual([['ai_provider|openrouter.ai|rejected', 'recovered']]);
+    expect(paused).toBe(false);
+  });
+
+  it('refused by the traffic while the free check says the key is good: one try every 5 minutes, one alert', async () => {
+    let refused = true;
+    const { stored, jobs, calls } = await runQueue(
+      80,
+      () => refused,
+      (minute) => {
+        if (minute === 60) refused = false;
+      },
+    );
+
+    expect(stored.sort()).toEqual([101, 102, 103]);
+    expect(jobs.every((job) => job.done && job.attemptsMade === 0)).toBe(true);
+    // Minutes 0 to 5, until the refusal is believed; then one try each time the
+    // queue is let through: 11, 17, 23, 29, 35, 41, 47, 53 and 59.
+    expect(calls).toHaveBeenCalledTimes(6 + 9 + 3);
+    expect(opened()).toEqual(['ai_provider_rejected']);
+    expect(alerts.resolveGroup).toHaveBeenLastCalledWith(
+      'ai_provider|openrouter.ai|rejected',
+      'recovered',
+    );
     expect(paused).toBe(false);
   });
 
