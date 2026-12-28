@@ -10,7 +10,7 @@ export const PRE_DELIVERY_REFUND_STATES: ReadonlyArray<string> = [
 ];
 
 type RefundAvailabilityInput =
-  | Pick<Order, 'state' | 'available_actions' | 'written_off_amount'>
+  | Pick<Order, 'state' | 'available_actions' | 'written_off_amount' | 'lodging_folio'>
   | null
   | undefined;
 
@@ -46,6 +46,9 @@ export function refundUnavailableMessage(order: RefundAvailabilityInput): string
       return 'Este pedido se entregó en parte y su ruta sigue abierta: cuando la ruta se cierre podrás reembolsar el producto.';
     }
     return 'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem.';
+  }
+  if (order?.state === 'draft' && order.lodging_folio) {
+    return 'Esta es la cuenta abierta de un huésped: sus consumos se corrigen desde la reserva en Hotelería.';
   }
   return 'Esta orden no se puede reembolsar en su estado actual.';
 }

@@ -55,6 +55,12 @@ describe('isOrderRefundableNow — QUI-1210 S4.2', () => {
     expect(refundUnavailableMessage({ ...order, written_off_amount: 0 })).toContain('no está pagada por completo');
   });
 
+  it('cuenta abierta de un huésped de hotel: envía a la reserva', () => {
+    const folio = { state: 'draft', lodging_folio: { id: 40 } } as unknown as Order;
+    expect(isOrderRefundableNow(folio)).toBe(false);
+    expect(refundUnavailableMessage(folio)).toContain('Hotelería');
+  });
+
   it('orden con cuentas independientes: lo dice en lugar de pedir el saldo', () => {
     expect(refundUnavailableMessage(blocked('SPLIT_ACCOUNT_LOCKED'))).toContain('cuentas independientes');
   });
