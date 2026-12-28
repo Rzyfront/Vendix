@@ -1,5 +1,4 @@
-import { DestroyRef, signal } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { type DestroyRef, signal } from '@angular/core';
 import type { Observable } from 'rxjs';
 import type { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
@@ -43,7 +42,11 @@ function hasLinesLeft(response: unknown): boolean {
   return Array.isArray(failed) && failed.length > 0;
 }
 
-/** Aviso de unos segundos con «Deshacer», para un producto agregado por error. */
+/**
+ * Aviso de unos segundos con «Deshacer», para un producto agregado por error. El aviso
+ * sigue a la vista al cambiar de pantalla: el pedido no depende de la pantalla y siempre
+ * dice cómo quedó; `onDone` (recargar la cuenta) solo si la pantalla sigue abierta.
+ */
 export function offerUndoAdded(
   toast: ToastService,
   destroyRef: DestroyRef,
@@ -52,6 +55,9 @@ export function offerUndoAdded(
   onDone: () => void,
 ): void {
   let used = false;
+  const refresh = () => {
+    if (!destroyRef.destroyed) onDone();
+  };
   const toastId = toast.show({
     description: message,
     variant: 'success',
@@ -62,24 +68,22 @@ export function offerUndoAdded(
         if (used) return;
         used = true;
         toast.dismiss(toastId);
-        undo()
-          .pipe(takeUntilDestroyed(destroyRef))
-          .subscribe({
-            next: (response) => {
-              if (hasLinesLeft(response)) {
-                toast.warning('No se pudo quitar todo lo que agregaste. Revisa la cuenta.');
-              } else {
-                toast.success('Se quitó lo que agregaste');
-              }
-              onDone();
-            },
-            error: (error: unknown) => {
-              toast.error(
-                typeof error === 'string' ? error : parseApiError(error).userMessage,
-              );
-              onDone();
-            },
-          });
+        undo().subscribe({
+          next: (response) => {
+            if (hasLinesLeft(response)) {
+              toast.warning('No se pudo quitar todo lo que agregaste. Revisa la cuenta.');
+            } else {
+              toast.success('Se quitó lo que agregaste');
+            }
+            refresh();
+          },
+          error: (error: unknown) => {
+            toast.error(
+              typeof error === 'string' ? error : parseApiError(error).userMessage,
+            );
+            refresh();
+          },
+        });
       },
     },
   });
