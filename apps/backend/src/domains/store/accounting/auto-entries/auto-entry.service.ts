@@ -1047,11 +1047,25 @@ const INTERCOMPANY_LEGS = {
 } as const;
 type IntercompanySource = keyof typeof INTERCOMPANY_LEGS;
 
+/** QUI-1452 — lo perdido en un traslado, o lo que apareció después. */
+export interface TransferLossBooking {
+  event_id: number;
+  kind: 'lost' | 'recovered';
+  loss_bearer: 'sender' | 'receiver';
+  amount: number;
+  transfer_id: number;
+  transfer_number: string;
+  organization_id: number;
+  from_store_id?: number;
+  to_store_id?: number;
+  user_id?: number;
+}
+
 /**
  * QUI-1452 — pérdida de un traslado, o su corrección, que quedó pendiente por no
- * tener costo: no guarda líneas, así que al reintentarla se arma de nuevo.
+ * tener costo o por fallar antes de tener líneas: al reintentarla se arma de nuevo.
  */
-export const isTransferLossWithoutCost = (payload: {
+export const isTransferLossToRebuild = (payload: {
   source_type: string;
   lines?: unknown[] | null;
 }): boolean =>
@@ -19123,24 +19137,91 @@ export class AutoEntryService {
    * Con contabilidades separadas, cuando la mercancía es de una tienda y el
    * gasto de la otra, son dos asientos unidos por la cuenta entre tiendas.
    * Idempotente por `event_id`: el mismo registro no se contabiliza dos veces.
-   * Sin costo no hay asiento, pero queda el pendiente para revisarlo.
+   * Sin costo no hay asiento, pero queda el pendiente para revisarlo. También
+   * queda si algo falla antes de guardar el asiento: el reintento lo arma entero.
    */
-  async onStockTransferLossBooked(
-    data: {
-      event_id: number;
-      kind: 'lost' | 'recovered';
-      loss_bearer: 'sender' | 'receiver';
-      amount: number;
-      transfer_id: number;
-      transfer_number: string;
-      organization_id: number;
-      from_store_id?: number;
-      to_store_id?: number;
-      user_id?: number;
-    },
+  async onStockTransferLossBooked(data: TransferLossBooking) {
+    try {
+      return await this.bookTransferLoss(data, (event_data) =>
+        this.createAutoEntry(event_data),
+      );
+    } catch (cause) {
+      const error = cause instanceof Error ? cause : new Error(String(cause));
+      if (
+        !this.errors_in_tray.has(error) &&
+        (await this.transferLossNeedsEntry(data))
+      ) {
+        await this.entry_failure_service.recordFailure(
+          this.transferLossEvent(
+            data,
+            data.loss_bearer === 'sender' ? data.from_store_id : data.to_store_id,
+          ),
+          error,
+        );
+        this.errors_in_tray.add(error);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Falló antes de saber si la pérdida se registra: un pendiente que nunca tendrá
+   * asiento (bodega central, contabilidad apagada) no se podría quitar de la
+   * bandeja. Si tampoco se puede leer ahora, queda el pendiente.
+   */
+  private async transferLossNeedsEntry(data: TransferLossBooking): Promise<boolean> {
+    const { organization_id, from_store_id, to_store_id } = data;
+    try {
+      if (
+        from_store_id == null &&
+        (await this.fiscal_scope_service.getFiscalScope(organization_id)) !== 'ORGANIZATION'
+      ) {
+        return false;
+      }
+      for (const store_id of [from_store_id, to_store_id]) {
+        if (await this.isTransferFlowOn(organization_id, store_id)) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  }
+
+  /** Lanza si el interruptor no se pudo leer: «no se sabe» no es «apagado». */
+  private isTransferFlowOn(organization_id: number, store_id?: number) {
+    return this.fiscal_gate.isSubflowEnabled(
+      organization_id,
+      store_id,
+      'stock_transfers',
+      undefined,
+      'throw',
+    );
+  }
+
+  /** Asiento de una pérdida o de lo que apareció, sin sus líneas. */
+  private transferLossEvent(
+    data: TransferLossBooking,
+    store_id: number | undefined,
+  ): AutoEntryEventData {
+    const lost = data.kind === 'lost';
+    return {
+      source_type: lost ? 'stock_transfer.lost' : 'stock_transfer.recovered',
+      source_id: data.event_id,
+      organization_id: data.organization_id,
+      store_id,
+      description: lost
+        ? `Pérdida en el traslado ${data.transfer_number}`
+        : `Llegó lo que se había perdido en el traslado ${data.transfer_number}`,
+      document_number: data.transfer_number,
+      lines: [],
+      user_id: data.user_id,
+    };
+  }
+
+  private async bookTransferLoss(
+    data: TransferLossBooking,
     /** El reintento ya tiene su fila en la bandeja: no registra otro fallo. */
-    write: (event_data: AutoEntryEventData) => Promise<any> = (event_data) =>
-      this.createAutoEntry(event_data),
+    write: (event_data: AutoEntryEventData) => Promise<any>,
   ) {
     const amount = Math.round(data.amount * 100) / 100;
     const { organization_id, from_store_id, to_store_id, kind } = data;
@@ -19181,13 +19262,7 @@ export class AutoEntryService {
     // Una bodega central no es de ninguna tienda: lo que asume es gasto de la
     // organización, nunca de la tienda del otro lado.
     const bearer = data.loss_bearer === 'sender' ? from_store_id : to_store_id;
-    if (
-      !(await this.fiscal_gate.isSubflowEnabled(
-        organization_id,
-        bearer,
-        'stock_transfers',
-      ))
-    ) {
+    if (!(await this.isTransferFlowOn(organization_id, bearer))) {
       this.logger.debug(
         `Skipping transfer loss #${data.event_id}: stock_transfers accounting flow disabled for store=${bearer ?? 'n/a'}`,
       );
@@ -19201,18 +19276,7 @@ export class AutoEntryService {
     const header_store_id =
       holder == null && shared_books ? undefined : bearer;
 
-    const event_data: AutoEntryEventData = {
-      source_type: lost ? 'stock_transfer.lost' : 'stock_transfer.recovered',
-      source_id: data.event_id,
-      organization_id,
-      store_id: header_store_id,
-      description: lost
-        ? `Pérdida en el traslado ${data.transfer_number}`
-        : `Llegó lo que se había perdido en el traslado ${data.transfer_number}`,
-      document_number: data.transfer_number,
-      lines: [],
-      user_id: data.user_id,
-    };
+    const event_data = this.transferLossEvent(data, header_store_id);
 
     const post = async () => {
       if (amount <= 0) {
@@ -19274,7 +19338,7 @@ export class AutoEntryService {
     );
   }
 
-  /** Reintento de {@link isTransferLossWithoutCost}: vuelve a leer el costo. */
+  /** Reintento de {@link isTransferLossToRebuild}: vuelve a leer el costo. */
   async retryTransferLoss(payload: AutoEntryEventData) {
     const { organization_id, source_id } = payload;
     const db = this.prisma.withoutScope();
@@ -19291,7 +19355,7 @@ export class AutoEntryService {
     });
     if (!event) throw new Error(`Transfer event #${source_id} not found`);
     const transfer = event.stock_transfers;
-    return this.onStockTransferLossBooked(
+    return this.bookTransferLoss(
       {
         event_id: event.id,
         kind: event.event_type === 'recovered' ? 'recovered' : 'lost',
@@ -19418,17 +19482,18 @@ export class AutoEntryService {
   }) {
     const { from_store_id, to_store_id, organization_id, source_id } = data;
 
-    // The event brings no single store, so each store's own switch decides.
-    const shipped_enabled = await this.fiscal_gate.isSubflowEnabled(
-      organization_id,
-      from_store_id,
-      'stock_transfers',
-    );
-    const received_enabled = await this.fiscal_gate.isSubflowEnabled(
-      organization_id,
-      to_store_id,
-      'stock_transfers',
-    );
+    // The event brings no single store, so each store's own switch decides. For a
+    // loss, a switch that could not be read leaves the whole loss pending.
+    const isEnabled = (store_id: number) =>
+      INTERCOMPANY_LEGS[data.shipped_source].of_event
+        ? this.isTransferFlowOn(organization_id, store_id)
+        : this.fiscal_gate.isSubflowEnabled(
+            organization_id,
+            store_id,
+            'stock_transfers',
+          );
+    const shipped_enabled = await isEnabled(from_store_id);
+    const received_enabled = await isEnabled(to_store_id);
     if (!shipped_enabled && !received_enabled) {
       this.logger.debug(
         `Skipping ${data.shipped_source} #${source_id}: neither store posts stock transfers`,
@@ -19476,6 +19541,7 @@ export class AutoEntryService {
         received.event_data,
         link_error as Error,
       );
+      if (link_error instanceof Error) this.errors_in_tray.add(link_error);
       throw link_error;
     }
   }
@@ -19554,6 +19620,7 @@ export class AutoEntryService {
         const error = cause instanceof Error ? cause : new Error(String(cause));
         if (!this.errors_in_tray.has(error)) {
           await this.entry_failure_service.recordFailure(event_data, error);
+          this.errors_in_tray.add(error);
         }
         return { event_data, error };
       }

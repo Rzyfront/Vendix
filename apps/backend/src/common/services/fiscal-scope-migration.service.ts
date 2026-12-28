@@ -45,14 +45,16 @@ const FISCAL_SCOPE_TX_LIMITS = {
   lockTimeout: 5_000,
 };
 
-/** Bloqueos que se resuelven solos o con tiempo: no impiden dejar el cambio listo. */
+/**
+ * Bloqueos que se resuelven solos o con tiempo: no impiden dejar el cambio listo.
+ * Las retenciones pendientes no están: no se quitan solas y el día 1 lo frenarían.
+ */
 const SCHEDULABLE_BLOCKERS: readonly FiscalScopeBlockerCode[] = [
   FiscalScopeBlockerCodes.NOT_PERIOD_START,
   FiscalScopeBlockerCodes.PREVIOUS_PERIODS_OPEN,
   FiscalScopeBlockerCodes.PENDING_ACCOUNTING_ENTRIES,
   FiscalScopeBlockerCodes.PENDING_PAYROLL_RUNS,
   FiscalScopeBlockerCodes.PENDING_PAYROLL_SETTLEMENTS,
-  FiscalScopeBlockerCodes.PENDING_WITHHOLDINGS,
 ];
 
 export interface FiscalScopeChangeOptions extends FiscalScopeTransferOptions {
@@ -556,6 +558,9 @@ export class FiscalScopeMigrationService {
     const month_start = startOfCurrentMonthBogota(new Date());
 
     const going_up = preview.direction === 'UP';
+    const can_wait = !preview.blockers.some(
+      (b) => b.code === FiscalScopeBlockerCodes.PENDING_WITHHOLDINGS,
+    );
     const documentsThisMonth = await client.invoices.count({
       where: {
         organization_id,
@@ -571,7 +576,7 @@ export class FiscalScopeMigrationService {
     if (documentsThisMonth > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.NOT_PERIOD_START,
-        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. ${going_up ? 'Déjalo programado para el primer día del próximo mes, o vuelve a hacerlo ese día antes de emitir.' : 'Vuelve a hacerlo el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.'}`,
+        message: `El modo fiscal solo se cambia al inicio de un periodo y este mes ya se emitieron ${documentsThisMonth} documentos fiscales. ${going_up && can_wait ? 'Déjalo programado para el primer día del próximo mes, o vuelve a hacerlo ese día antes de emitir.' : 'Vuelve a hacerlo el primer día del próximo mes (idealmente el 1 de enero), antes de emitir.'}`,
         details: { count: documentsThisMonth, action: 'schedule' },
       });
     }
@@ -971,7 +976,7 @@ export class FiscalScopeMigrationService {
     if (pendingWithholdings > 0) {
       preview.blockers.push({
         code: FiscalScopeBlockerCodes.PENDING_WITHHOLDINGS,
-        message: `Hay ${pendingWithholdings} retenciones sin registrar en la contabilidad. Regístralas antes de cambiar de modo.`,
+        message: `Hay ${pendingWithholdings} retenciones sin registrar en la contabilidad. ${preview.direction === 'UP' ? 'Mientras sigan así no se puede cambiar de modo, ni hoy ni dejándolo programado.' : 'Regístralas antes de cambiar de modo.'}`,
         details: {
           count: pendingWithholdings,
           remediation_link: '/admin/accounting/withholding-tax',
