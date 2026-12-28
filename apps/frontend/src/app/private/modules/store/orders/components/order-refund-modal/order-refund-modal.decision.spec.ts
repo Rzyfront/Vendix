@@ -971,4 +971,105 @@ describe('OrderRefundModalComponent — ¿Qué hacemos con esta devolución? (QU
     expect(failed).toEqual(['La pasarela no aceptó.']);
     expect(submitted).toEqual([]);
   });
+
+  /** QUI-1398 — intereses de una venta a crédito que se devuelve. */
+  describe('intereses de una venta a crédito', () => {
+    const credit = { payment_form: '2', total_with_interest: 1100, interest_rate: 0.1 };
+    const quoted = (interest: object | null) =>
+      ({
+        items: [], subtotal_refund: 1000, tax_refund: 0, shipping_refund: 0, total_refund: 1000,
+        is_full_refund: true, already_refunded: 0, max_refundable: 1000,
+        ...(interest && {
+          interest: {
+            owed: 0, paid: 0, forgiven: 0, kept_owed: 0, refunded: 0, kept_paid: 0,
+            balance: 60, balance_after: 60, customer_refund: 1000, ...interest,
+          },
+        }),
+      }) as unknown as RefundCalculationResult;
+
+    /** Llega a la decisión de devolver el dinero, con los intereses que dijo el servidor. */
+    const ask = async (interest: object | null, order: object = credit) => {
+      const modal = await reach([line()], { order });
+      await tap('return-choice-refund');
+      await tap('return-whole');
+      await tap('return-product-restock');
+      answers.preview.next(quoted(interest));
+      await settle();
+      return modal;
+    };
+
+    it('hace cada pregunta solo si aplica, sin nada marcado, y no avanza sin respuesta', async () => {
+      const modal = await ask({ owed: 60, paid: 40 });
+      const choices = Array.from(document.querySelectorAll('[data-testid^="return-interest-"][role="radio"]'));
+      expect(choices.map((choice) => choice.textContent!.trim())).toEqual([
+        'Quitarlos', 'Que los siga debiendo', 'Devolverlos', 'Que la tienda los conserve',
+      ]);
+      expect(choices.every((choice) => choice.getAttribute('aria-checked') === 'false')).toBeTrue();
+      expect(modal.canAdvance()).toBeFalse();
+      await tap('return-interest-owed-forgive');
+      expect(modal.canAdvance()).withContext('falta la otra').toBeFalse();
+      await tap('return-interest-paid-refund');
+      expect(modal.canAdvance()).toBeTrue();
+    });
+
+    it('si solo debe, no pregunta por los pagados; y al revés', async () => {
+      await ask({ owed: 60 });
+      expect(find('return-interest-owed')).not.toBeNull();
+      expect(find('return-interest-paid')).toBeNull();
+      answers.preview.next(quoted({ paid: 40 }));
+      await settle();
+      expect(find('return-interest-owed')).toBeNull();
+      expect(find('return-interest-paid')).not.toBeNull();
+    });
+
+    it('antes de confirmar muestra los montos del servidor y envía la respuesta', async () => {
+      const modal = await ask({ owed: 60, paid: 40 });
+      await tap('return-interest-owed-forgive');
+      await tap('return-interest-paid-refund');
+      modal.nextStep();
+      await settle();
+      expect(api['previewRefund'].calls.mostRecent().args[1]).toEqual(
+        jasmine.objectContaining({ interest_owed: 'forgive', interest_paid: 'refund' }),
+      );
+      // Un valor que la pantalla no podría sacar de otra cuenta.
+      answers.preview.next(quoted({
+        owed: 60, paid: 40, forgiven: 60, refunded: 40, balance_after: 7, customer_refund: 1043,
+      }));
+      await settle();
+      expect(summary()).toContain('Se devuelven $1043 en efectivo.');
+      expect(summary()).toContain('Se le quitan: $60.');
+      expect(summary()).toContain('Se le devuelven: $40.');
+      expect(summary()).toContain('El cliente queda debiendo $7.');
+      modal.submitRefund();
+      expect(sent().money).toEqual(jasmine.objectContaining({
+        interest_owed: 'forgive', interest_paid: 'refund', interest_seen: { owed: 60, paid: 40 },
+      }));
+    });
+
+    it('si los intereses cambiaron, vuelve a preguntar', async () => {
+      const modal = await ask({ owed: 60 });
+      await tap('return-interest-owed-keep');
+      modal.nextStep();
+      await settle();
+      answers.preview.next(quoted({ owed: 60, kept_owed: 60 }));
+      await settle();
+      api['decideReturn'].and.returnValue(
+        throwError(() => Object.assign(new Error('Los intereses cambiaron'), {
+          errorCode: 'REFUND_INTEREST_CHANGED_001',
+        })),
+      );
+      modal.submitRefund();
+      await settle();
+      expect(modal.currentStep()).toBe(1);
+      expect(modal.interestOwed()).toBeNull();
+      expect(modal.canAdvance()).toBeFalse();
+    });
+
+    it('sin intereses la ventana queda igual: ni preguntas ni consulta antes de confirmar', async () => {
+      const modal = await ask(null, {});
+      expect(api['previewRefund']).not.toHaveBeenCalled();
+      expect(document.querySelector('app-return-interest-questions')).toBeNull();
+      expect(modal.canAdvance()).toBeTrue();
+    });
+  });
 });

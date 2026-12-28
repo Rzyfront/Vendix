@@ -23,6 +23,8 @@ import {
   AvailableUser,
   PayrollSettlement,
   SettlementStats,
+  SettlementExpenseChoice,
+  SettlementExpenseDateOptions,
   CreateSettlementDto,
   EmployeeAdvance,
   AdvanceStats,
@@ -325,8 +327,13 @@ export class PayrollService {
     return this.http.post<ApiResponse<PayrollSettlement>>(this.getApiUrl(`settlements/${id}/recalculate`), {});
   }
 
-  approveSettlement(id: number, notes?: string): Observable<ApiResponse<PayrollSettlement>> {
-    return this.http.patch<ApiResponse<PayrollSettlement>>(this.getApiUrl(`settlements/${id}/approve`), { notes });
+  /** QUI-1454: fechas del gasto que se pueden elegir al aprobar. */
+  getSettlementExpenseDateOptions(id: number): Observable<ApiResponse<SettlementExpenseDateOptions>> {
+    return this.http.get<ApiResponse<SettlementExpenseDateOptions>>(this.getApiUrl(`settlements/${id}/expense-date-options`));
+  }
+
+  approveSettlement(id: number, expense?: SettlementExpenseChoice): Observable<ApiResponse<PayrollSettlement>> {
+    return this.http.patch<ApiResponse<PayrollSettlement>>(this.getApiUrl(`settlements/${id}/approve`), { ...expense });
   }
 
   paySettlement(id: number): Observable<ApiResponse<PayrollSettlement>> {

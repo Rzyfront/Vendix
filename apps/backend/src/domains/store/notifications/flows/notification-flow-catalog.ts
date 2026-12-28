@@ -562,6 +562,13 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     'Cuando se completa la recepción de un traslado de mercancía entre bodegas o tiendas. Le llega a la tienda que recibe.',
     { keywords: ['traslado', 'transferencia', 'bodega', 'recibido', 'mercancía'], new_notice: true },
   ),
+  admin(
+    'stock_transfer_shortage',
+    'inventory',
+    'Faltante en un traslado',
+    'Cuando otra tienda te pide enviar de nuevo lo que faltó en un traslado, cuando te lo envían, o cuando una pérdida queda a cargo de tu tienda.',
+    { keywords: ['traslado', 'transferencia', 'faltante', 'falta', 'pérdida', 'mercancía'] },
+  ),
 
   // ── Compras y proveedores ─────────────────────────────────────────────────
   admin(

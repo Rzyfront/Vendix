@@ -3265,6 +3265,25 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'No hay existencias para reponer. Elige otra opción o repónlo cuando llegue.',
   },
+  // QUI-1398 — intereses de una venta a crédito devuelta: siempre decide una persona.
+  REFUND_INTEREST_DECISION_001: {
+    code: 'REFUND_INTEREST_DECISION_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito tiene intereses. Elige qué hacemos con ellos antes de devolver los productos.',
+  },
+  REFUND_INTEREST_CHANGED_001: {
+    code: 'REFUND_INTEREST_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Los intereses de esta venta cambiaron mientras la revisabas. Mira los valores nuevos y confirma otra vez.',
+  },
+  REFUND_INTEREST_USE_RETURNS_001: {
+    code: 'REFUND_INTEREST_USE_RETURNS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito tiene intereses y así no se puede elegir qué hacer con ellos. En el detalle de la orden usa «Devolver», elige los productos y devuelve todo su dinero, no una parte.',
+  },
   RET_DECISION_CHANGED_001: {
     code: 'RET_DECISION_CHANGED_001',
     httpStatus: 409,
@@ -6942,6 +6961,25 @@ export const ErrorCodes = {
     code: 'SETTLEMENT_VALIDATE_003',
     httpStatus: 400,
     devMessage: 'Los días de salario pendiente no pueden ser negativos.',
+  },
+  /** QUI-1454: la fecha del gasto se elige entre el retiro y hoy. */
+  SETTLEMENT_VALIDATE_004: {
+    code: 'SETTLEMENT_VALIDATE_004',
+    httpStatus: 400,
+    devMessage:
+      'La fecha del gasto debe estar entre el día del retiro y hoy. Elige otra fecha.',
+  },
+  SETTLEMENT_VALIDATE_005: {
+    code: 'SETTLEMENT_VALIDATE_005',
+    httpStatus: 409,
+    devMessage:
+      'La fecha del gasto cambió o no se eligió. Cierra esta ventana, ábrela de nuevo y revisa la fecha antes de aprobar.',
+  },
+  SETTLEMENT_VALIDATE_006: {
+    code: 'SETTLEMENT_VALIDATE_006',
+    httpStatus: 409,
+    devMessage:
+      'Ese mes está cerrado en Contabilidad. Elige otro mes para el gasto, o pide al dueño o a un administrador que lo reabra.',
   },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {

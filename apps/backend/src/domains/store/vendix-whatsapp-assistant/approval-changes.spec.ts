@@ -106,6 +106,17 @@ describe('de cuánto es el cambio', () => {
     expect(await changeAmount('update_product', {}, preview(), db)).toEqual({ needed: false });
   });
 
+  it('una devolución pide lo que recibe el cliente, con los intereses que se le devuelven (QUI-1398)', async () => {
+    const amount = { field: 'monto', label: 'Monto a devolver', from: null, to: 1000000 };
+    const total = { field: 'total_al_cliente', label: 'Total que recibe el cliente', from: null, to: 1040000 };
+    expect(await changeAmount('refund_order', {}, preview({ changes: [amount] }), db)).toMatchObject({ value: 1000000 });
+    expect(await changeAmount('refund_order', {}, preview({ changes: [amount, total] }), db)).toEqual({
+      needed: true,
+      value: 1040000,
+      label: 'Total que recibe el cliente',
+    });
+  });
+
   it('si es dinero y no se sabe cuánto, lo dice', async () => {
     for (const [action, args] of [
       ['validate_invoice', { invoice_id: 9 }],

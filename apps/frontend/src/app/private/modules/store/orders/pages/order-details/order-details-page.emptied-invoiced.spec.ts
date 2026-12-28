@@ -68,6 +68,7 @@ describe('OrderDetailsPageComponent — orden vaciada con factura emitida (QUI-1
         {
           authFacade: { userPermissions: () => permissions, userRoles: () => ['cashier'] },
           router: jasmine.createSpyObj('Router', ['navigate']),
+          cancelKeptInterest: () => null,
         },
       );
 

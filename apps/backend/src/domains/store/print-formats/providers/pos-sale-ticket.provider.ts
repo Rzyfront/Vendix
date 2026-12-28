@@ -559,6 +559,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         subtotal_refund: true,
         tax_refund: true,
         shipping_refund: true,
+        interest_refund: true,
         order_effect: true,
         order_discount_amount: true,
         order_effect_at: true,
@@ -802,6 +803,9 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // el encabezado por fila y el acumulado salen de la misma atribución.
       const tipByRefund = attributeRefundTipCents(itemizedRefunds, orderTipAmount);
       const tipRefund = sumCents((r) => tipByRefund.get(r) ?? 0) / 100;
+      // QUI-1398 — aparte de «Reembolsado» y «Neto»: el total de la venta no los incluye.
+      const interestRefund =
+        sumCents((r) => Math.round(Number(r.interest_refund ?? 0) * 100)) / 100;
 
       model.custom_variables = {
         ...(model.custom_variables ?? {}),
@@ -814,6 +818,12 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
               : {}),
             ...(refunds.some(asDiscount) ? { discounted_from_total: true } : {}),
             refunded_amount_formatted: this.formatOrderMoney(refundedAmount),
+            ...(interestRefund > 0
+              ? {
+                  interest_refund: interestRefund,
+                  interest_refund_formatted: this.formatOrderMoney(interestRefund),
+                }
+              : {}),
             nc_covered_amount: ncCoveredAmount,
             nc_covered_amount_formatted:
               this.formatOrderMoney(ncCoveredAmount),

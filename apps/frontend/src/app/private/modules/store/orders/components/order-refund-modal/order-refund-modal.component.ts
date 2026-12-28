@@ -32,6 +32,9 @@ import {
   RefundTipMode,
   CreateRefundRequest,
   CreateReturnDecisionRequest,
+  InterestOwedAnswer,
+  InterestPaidAnswer,
+  InterestSeen,
   RefundRecord,
   ReturnDecision,
   ReturnDecisionResult,
@@ -49,6 +52,7 @@ import { AppImageDirective } from '../../../../../../shared/directives/app-image
 import { MoneyRefundFieldsComponent } from '../order-money-refund-modal/money-refund-fields.component';
 import { MoneyRefundForm } from '../order-money-refund-modal/money-refund-form';
 import { ReturnDecisionStepComponent, ReturnItemChange } from './return-decision-step.component';
+import { InterestAnswer, ReturnInterestQuestionsComponent } from './return-interest-questions.component';
 import { returnDecisionLabel } from '../order-return-decisions/order-return-decisions.component';
 import {
   asksReplacementSerials,
@@ -131,7 +135,7 @@ export function parseCustomTipInput(
 
 /** Cómo queda la devolución, en palabras de la persona. */
 interface ReturnSummaryRow {
-  key: 'money' | 'product' | 'cost' | 'order';
+  key: 'money' | 'interest' | 'product' | 'cost' | 'order';
   label: string;
   lines: string[];
 }
@@ -155,6 +159,7 @@ interface ReturnSummaryRow {
     CurrencyPipe,
     MoneyRefundFieldsComponent,
     ReturnDecisionStepComponent,
+    ReturnInterestQuestionsComponent,
   ],
   template: `
     <app-modal
@@ -412,6 +417,16 @@ interface ReturnSummaryRow {
             (perProductChange)="setPerProduct($event)"
             (isPartChange)="setPart($event)"
           />
+          @if (interestQuote() && (previewError() || !hasInterestQuote() || interest())) {
+            <app-return-interest-questions
+              [amounts]="hasInterestQuote() ? interest() : null"
+              [error]="previewError()"
+              [owed]="interestOwed()"
+              [paid]="interestPaid()"
+              (answer)="answerInterest($event)"
+              (retry)="loadPreview()"
+            />
+          }
         }
 
         <!-- ═══ STEP 3: Review & Confirm ═══ -->
@@ -828,10 +843,28 @@ interface ReturnSummaryRow {
                   <span class="min-w-0">Reembolso total — la orden pasará a estado "reembolsada"</span>
                 </div>
               }
+              @if (preview()!.interest; as quoted) {
+                @if (quoted.refunded > 0) {
+                  <div class="flex justify-between gap-3 px-3 text-sm" data-testid="refund-interest">
+                    <span class="text-text-secondary min-w-0">Intereses que se devuelven</span>
+                    <span class="font-semibold text-text-primary tabular-nums whitespace-nowrap">{{ quoted.refunded | currency }}</span>
+                  </div>
+                  <div class="flex items-center justify-between gap-3 px-3 py-2 text-sm" data-testid="refund-with-interest">
+                    <span class="font-bold text-text-primary min-w-0">Se le devuelve al cliente</span>
+                    <span class="font-bold text-text-primary tabular-nums whitespace-nowrap">{{ quoted.customer_refund | currency }}</span>
+                  </div>
+                }
+              }
+              @if (balanceAfter() !== null) {
+                <div class="flex items-center justify-between gap-3 px-3 py-2 text-sm" data-testid="balance-after">
+                  <span class="font-bold text-text-primary min-w-0">El cliente queda debiendo</span>
+                  <span class="font-bold text-text-primary tabular-nums whitespace-nowrap">{{ balanceAfter()! | currency }}</span>
+                </div>
+              }
               @if (creditPreview(); as credit) {
                 <div class="flex items-center justify-between gap-3 px-3 py-2 text-sm">
                   <span class="font-semibold text-text-primary min-w-0">Además, saldo a favor</span>
-                  <span class="font-bold text-text-primary tabular-nums whitespace-nowrap">{{ credit.total_refund | currency }}</span>
+                  <span class="font-bold text-text-primary tabular-nums whitespace-nowrap">{{ credit.interest?.customer_refund ?? credit.total_refund | currency }}</span>
                 </div>
                 @if (credit.shipping_refund > 0) {
                   <div class="flex justify-between gap-3 px-3 text-xs text-text-secondary" data-testid="credit-shipping">
@@ -1219,6 +1252,9 @@ export class OrderRefundModalComponent {
     () =>
       (this.voidedPaymentWarning() === null || this.voidedPaymentConfirmed()) &&
       this.originalPaymentWarning() === null &&
+      this.isInterestAnswered() &&
+      // Lo que se devuelve con intereses lo dice el servidor: espera su cuenta.
+      (!this.preview()?.interest || this.previewMatchesTip()) &&
       !!this.preview() &&
       !this.isLoadingPreview() &&
       // La cotización anterior sigue guardada, pero no es la de lo elegido ahora.
@@ -1306,6 +1342,14 @@ export class OrderRefundModalComponent {
         this.loadAvailableMethods();
       });
     });
+    // QUI-1398 — con la devolución decidida se consultan los intereses para preguntar por ellos.
+    effect(() => {
+      const quote = this.interestQuote();
+      if (quote === null || this.currentStep() !== 1) return;
+      untracked(() => {
+        if (this.quotedReturn() !== quote) this.loadPreview();
+      });
+    });
     this.destroyRef.onDestroy(() => {
       this.clearPreviewDebounce();
       this.partial.cancel();
@@ -1381,6 +1425,97 @@ export class OrderRefundModalComponent {
         !this.selectedItems().some((item) => item.decision === 'refund')),
   );
 
+  // ── QUI-1398 — intereses de una venta a crédito ─────────────
+
+  readonly interestOwed = signal<InterestOwedAnswer | null>(null);
+  readonly interestPaid = signal<InterestPaidAnswer | null>(null);
+  /** Lo que se cotizó: si cambia lo elegido, los intereses que se ven ya no son esos. */
+  private readonly quotedReturn = signal<string | null>(null);
+  /**
+   * Devolución por la que hay que preguntar los intereses; `null` si la venta no los
+   * tiene o no se devuelven productos en dinero o saldo a favor.
+   */
+  readonly interestQuote = computed<string | null>(() => {
+    const order = this.order();
+    if (
+      order?.payment_form !== '2' ||
+      order.total_with_interest == null ||
+      !(Number(order.interest_rate) > 0)
+    ) {
+      return null;
+    }
+    if (this.isTipOnlyRefund() || !this.movesMoney() || !this.areItemsDecided()) return null;
+    return JSON.stringify(
+      [...this.refundLines(), ...this.creditLines()].map((item) => [
+        item.orderItem.id, item.quantity, item.decision, item.inventoryAction, item.locationId,
+      ]),
+    );
+  });
+  readonly hasInterestQuote = computed(
+    () =>
+      this.interestQuote() !== null &&
+      this.quotedReturn() === this.interestQuote() &&
+      !!this.preview() &&
+      !this.isLoadingPreview() &&
+      this.previewError() === null &&
+      (!this.hasBothMoney() || !!this.creditPreview()),
+  );
+  /** Los de toda la devolución: lo que sale en dinero y lo que queda a favor. */
+  readonly interest = computed<InterestSeen | null>(() => {
+    const parts = [this.preview()?.interest, this.creditPreview()?.interest].filter((part) => !!part);
+    if (parts.length === 0) return null;
+    const sum = (key: keyof InterestSeen) =>
+      parts.reduce((cents, part) => cents + Math.round(Number(part[key]) * 100), 0) / 100;
+    return { owed: sum('owed'), paid: sum('paid') };
+  });
+  private readonly isInterestAnswered = computed(() => {
+    if (this.interestQuote() !== null && !this.hasInterestQuote()) return false;
+    const interest = this.interest();
+    return (
+      !interest ||
+      ((interest.owed <= 0 || this.interestOwed() !== null) &&
+        (interest.paid <= 0 || this.interestPaid() !== null))
+    );
+  });
+  /** Lo que el cliente queda debiendo, según el servidor. El saldo a favor se cotiza de último. */
+  readonly balanceAfter = computed<number | null>(
+    () =>
+      this.creditPreview()?.interest?.balance_after ??
+      this.preview()?.interest?.balance_after ??
+      null,
+  );
+
+  answerInterest({ owed, paid }: InterestAnswer): void {
+    this.submitError.set(null);
+    if (owed) this.interestOwed.set(owed);
+    if (paid) this.interestPaid.set(paid);
+  }
+
+  /** Solo viaja la respuesta de una pregunta que se hizo. */
+  private interestAnswers(): Pick<CreateRefundRequest, 'interest_owed' | 'interest_paid'> {
+    const interest = this.interest();
+    const owed = this.interestOwed();
+    const paid = this.interestPaid();
+    return {
+      ...(interest && interest.owed > 0 && owed ? { interest_owed: owed } : {}),
+      ...(interest && interest.paid > 0 && paid ? { interest_paid: paid } : {}),
+    };
+  }
+
+  private interestLines(): string[] {
+    const parts = [this.preview()?.interest, this.creditPreview()?.interest].filter((part) => !!part);
+    const line = (key: 'forgiven' | 'kept_owed' | 'refunded' | 'kept_paid', text: string) => {
+      const value = parts.reduce((cents, part) => cents + Math.round(Number(part[key]) * 100), 0) / 100;
+      return value > 0 ? [`${text}: ${this.currency.format(value)}.`] : [];
+    };
+    return [
+      ...line('forgiven', 'Se le quitan'),
+      ...line('kept_owed', 'Los sigue debiendo'),
+      ...line('refunded', 'Se le devuelven'),
+      ...line('kept_paid', 'Los conserva la tienda'),
+    ];
+  }
+
   readonly submitLabel = computed(() => {
     if (this.isProcessing()) return 'Procesando…';
     if (this.isPartialMoney()) {
@@ -1413,10 +1548,20 @@ export class OrderRefundModalComponent {
     if (part) {
       money.push(this.moneyLine(part.cash, this.partial.method()!));
     } else if (this.movesMoney()) {
-      money.push(this.moneyLine(this.effectiveCashRefund(), this.effectiveMethod()));
+      money.push(
+        this.moneyLine(
+          this.preview()?.interest?.customer_refund ?? this.effectiveCashRefund(),
+          this.effectiveMethod(),
+        ),
+      );
       const credit = this.creditPreview();
       if (this.hasBothMoney() && credit) {
-        money.push(this.moneyLine(Number(credit.cash_refund ?? credit.total_refund), 'store_credit'));
+        money.push(
+          this.moneyLine(
+            Number(credit.interest?.customer_refund ?? credit.cash_refund ?? credit.total_refund),
+            'store_credit',
+          ),
+        );
       }
     } else {
       money.push('No sale dinero.');
@@ -1439,8 +1584,12 @@ export class OrderRefundModalComponent {
     if (assumed.length > 0) cost.push(`El cliente asume: ${namesOf(assumed)}.`);
     if (part && this.partial.orderEffect() === 'owed') cost.push('El cliente lo sigue debiendo.');
 
+    const interest = this.movesMoney() ? this.interestLines() : [];
     return [
       { key: 'money', label: 'Dinero', lines: money },
+      ...(interest.length > 0
+        ? [{ key: 'interest' as const, label: 'Intereses', lines: interest }]
+        : []),
       { key: 'product', label: 'Producto', lines: product },
       { key: 'cost', label: 'Quién lo asume', lines: cost },
       { key: 'order', label: 'El pedido', lines: [this.orderLine()] },
@@ -1463,9 +1612,13 @@ export class OrderRefundModalComponent {
       return `Queda en ${this.currency.format(total)}, con saldo de ${this.currency.format(balance)}.`;
     }
     if (!this.movesMoney()) return 'Queda igual: no cambia lo vendido, lo pagado ni lo que debe.';
-    return this.effectiveIsFullRefund()
-      ? 'Queda reembolsado por completo.'
-      : 'Baja lo devuelto y lo demás sigue igual.';
+    const balance = this.balanceAfter();
+    const owes = balance === null ? '' : ` El cliente queda debiendo ${this.currency.format(balance)}.`;
+    return (
+      (this.effectiveIsFullRefund()
+        ? 'Queda reembolsado por completo.'
+        : 'Baja lo devuelto y lo demás sigue igual.') + owes
+    );
   }
 
   /** QUI-1300 — reembolso sin productos: solo devuelve propina pendiente. */
@@ -1489,7 +1642,7 @@ export class OrderRefundModalComponent {
         !this.reasonIncomplete()
       );
     }
-    if (step === 1) return this.areItemsDecided();
+    if (step === 1) return this.areItemsDecided() && this.isInterestAnswered();
     return true;
   });
 
@@ -1975,6 +2128,7 @@ export class OrderRefundModalComponent {
       ...(this.voidedPaymentWarning() && this.voidedPaymentConfirmed()
         ? { confirm_voided_payment: true }
         : {}),
+      ...this.interestAnswers(),
       notes: this.notes.trim() || undefined,
       bank_account_id: bankAccountId,
     };
@@ -2024,11 +2178,29 @@ export class OrderRefundModalComponent {
               tip_amount: refund.tip_amount,
               confirm_voided_payment: refund.confirm_voided_payment,
               bank_account_id: refund.bank_account_id,
+              ...(this.interest() ? this.interestDecision() : {}),
             },
           }
         : {}),
       ...(part ? { partial: this.partial.value() } : {}),
     };
+  }
+
+  private interestDecision(): Partial<NonNullable<CreateReturnDecisionRequest['money']>> {
+    return {
+      ...this.interestAnswers(),
+      ...(this.isOnlyCredit()
+        ? { credit_interest_seen: this.seenIn(this.preview()) }
+        : {
+            interest_seen: this.seenIn(this.preview()),
+            credit_interest_seen: this.seenIn(this.creditPreview()),
+          }),
+    };
+  }
+
+  /** Montos que vio la persona: si cambian antes de confirmar, el servidor lo dice. */
+  private seenIn(quote: RefundCalculationResult | null): InterestSeen | undefined {
+    return quote?.interest && { owed: quote.interest.owed, paid: quote.interest.paid };
   }
 
   private buildTipFields(): Pick<
@@ -2075,12 +2247,14 @@ export class OrderRefundModalComponent {
     // REFUND OVERHAUL — clear any prior error before retrying so the
     // Reintentar button shows a fresh attempt instead of stale text.
     this.previewError.set(null);
+    this.quotedReturn.set(this.interestQuote());
     this.requestPreview(orderId.toString(), this.buildPreviewDto(), true);
     this.loadCreditPreview(orderId.toString());
   }
 
   /** Lo que queda a favor cuando otros productos se devuelven en dinero. */
   private loadCreditPreview(orderId: string): void {
+    const interestAnswers = this.interestAnswers();
     this.creditRequest?.unsubscribe();
     this.creditPreview.set(null);
     if (!this.hasBothMoney()) return;
@@ -2098,6 +2272,16 @@ export class OrderRefundModalComponent {
         ...(this.hasTip() ? { tip_mode: 'none' as const, include_tip: false } : {}),
         refund_method: 'store_credit',
         reason: this.reason().trim(),
+        ...(this.interestQuote() !== null
+          ? {
+              ...interestAnswers,
+              // El dinero sale primero: esos productos ya se llevan sus intereses.
+              refunded_before: this.refundLines().map((item) => ({
+                order_item_id: item.orderItem.id,
+                quantity: item.quantity,
+              })),
+            }
+          : {}),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -2225,7 +2409,13 @@ export class OrderRefundModalComponent {
     // mostrar la confirmación.
     if (err?.errorCode === 'REFUND_PAYMENT_VOIDED_001') this.loadPreview();
     if (this.isTipOnlyRefund()) return;
-    if (err?.errorCode === 'RET_DECISION_STOCK_001') {
+    if (err?.errorCode?.startsWith('REFUND_INTEREST_')) {
+      // Un abono o una devolución cambió los intereses: se pregunta otra vez.
+      this.interestOwed.set(null);
+      this.interestPaid.set(null);
+      this.quotedReturn.set(null);
+      this.currentStep.set(1);
+    } else if (err?.errorCode === 'RET_DECISION_STOCK_001') {
       const id = (err.details as { order_item_id?: number } | null)?.order_item_id;
       this.refundItems.update((items) =>
         items.map((item) => (item.orderItem.id === id ? { ...item, isOutOfStock: true } : item)),
@@ -2255,6 +2445,9 @@ export class OrderRefundModalComponent {
     this.itemsRequest?.unsubscribe();
     this.creditRequest?.unsubscribe();
     this.creditPreview.set(null);
+    this.interestOwed.set(null);
+    this.interestPaid.set(null);
+    this.quotedReturn.set(null);
     this.loadError.set(null);
     this.returnVersion = undefined;
     this.hasPendingReplacement.set(false);

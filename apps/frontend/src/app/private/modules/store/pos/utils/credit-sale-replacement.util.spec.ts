@@ -33,6 +33,14 @@ describe('toCreditSaleReplacement (QUI-1341)', () => {
     });
   });
 
+  it('QUI-1398: no anuncia que devuelve los intereses que ya se devolvieron', () => {
+    const returned = order({
+      total_paid: 1_040_000,
+      refunds: [{ state: 'completed', amount: 1_000_000, interest_refund: 40_000 }],
+    });
+    expect(toCreditSaleReplacement(returned)!.refund).toBe(0);
+  });
+
   it('reconoce la frecuencia de las cuotas y no la inventa con una sola', () => {
     const frequency = (...dates: string[]) =>
       toCreditSaleReplacement(order({ order_installments: cuotas(...dates) }))!.terms.frequency;
