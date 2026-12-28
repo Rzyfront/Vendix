@@ -375,6 +375,63 @@ export class CrmSegmentMembersService {
     };
   }
 
+  /**
+   * QUI-1411 — manual change of ONE customer in several segments inside the
+   * caller's transaction (bulk edit), with its history. The caller refreshes
+   * the counts once at the end ({@link refreshCounts}).
+   */
+  async changeInTransaction(
+    tx: Prisma.TransactionClient,
+    action: 'added' | 'removed',
+    customerId: number,
+    segments: Array<{ id: number; name: string }>,
+  ): Promise<void> {
+    const viewer = resolveCrmViewer(ErrorCodes.CRM_CUSTOMER_001);
+    for (const segment of segments) {
+      const { count } =
+        action === 'added'
+          ? await tx.crm_segment_members.createMany({
+              data: [
+                {
+                  store_id: viewer.store_id,
+                  segment_id: segment.id,
+                  customer_id: customerId,
+                  created_by_user_id: viewer.user_id,
+                },
+              ],
+              skipDuplicates: true,
+            })
+          : await tx.crm_segment_members.deleteMany({
+              where: {
+                store_id: viewer.store_id,
+                segment_id: segment.id,
+                customer_id: customerId,
+              },
+            });
+      if (!count) continue;
+      await tx.crm_segment_member_events.create({
+        data: {
+          store_id: viewer.store_id,
+          segment_id: segment.id,
+          segment_name: segment.name,
+          customer_id: customerId,
+          action,
+          source: MANUAL_ORIGIN.source,
+          created_by_user_id: viewer.user_id,
+        },
+      });
+    }
+  }
+
+  async refreshCounts(segmentIds: number[]): Promise<void> {
+    if (!segmentIds.length) return;
+    const segments = await this.prisma.crm_segments.findMany({
+      where: { id: { in: segmentIds } },
+      select: { id: true, name: true, filter: true, is_dynamic: true },
+    });
+    for (const segment of segments) await this.refreshCount(segment);
+  }
+
   /** Removes the manual rows of several customers; rules are not touched. */
   async removeMany(segmentId: number, customerIds: number[]) {
     const segment = await this.assertSegment(segmentId);

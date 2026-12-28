@@ -21,7 +21,8 @@
  * ## `warning` no significa «no se aplicará»
  *
  * Significa que se aplicará CON una consecuencia que debe conocer: sobrescribir
- * otra tarifa, o vaciar nombre y apellido al marcar persona jurídica.
+ * otra tarifa, vaciar nombre y apellido al marcar persona jurídica, o desactivar
+ * a quien debe o tiene saldo a favor.
  *
  * ## Por qué el preview vive aquí y no en la página
  *
@@ -46,6 +47,7 @@ import {
   untracked,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import type { Subscription } from 'rxjs';
 
 import {
   AlertBannerComponent,
@@ -57,16 +59,19 @@ import {
 import { getTaxRegimeLabel } from '../../../../../shared/constants/tax-regime.constants';
 import { getFiscalResponsibilityLabel } from '../../../../../shared/constants/fiscal-responsibilities.constants';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
+import { CRM_CONSENT_LABELS, CRM_SOURCE_LABELS } from '../crm/shared/crm.utils';
 import {
+  CUSTOMER_STATE_LABELS,
   findBulkCustomerField,
   PERSON_TYPE_OPTIONS,
 } from './bulk-editable-customer-fields.constant';
-import type {
-  BulkCustomerItemStatus,
-  BulkCustomerPreviewItem,
-  BulkCustomerPreviewResult,
-  BulkCustomerResult,
-  BulkEditableCustomerChanges,
+import {
+  MAX_BULK_EDIT_CUSTOMER_IDS,
+  type BulkCustomerItemStatus,
+  type BulkCustomerPreviewItem,
+  type BulkCustomerPreviewResult,
+  type BulkCustomerResult,
+  type BulkEditableCustomerChanges,
 } from './bulk-edit-customers.interface';
 import {
   CustomersBulkEditService,
@@ -80,6 +85,31 @@ export type BulkCustomerConfirmStage =
   | 'preview-failed'
   | 'applying'
   | 'done';
+
+/** Campos del diff que no se llaman igual que el cambio que los produce. */
+const DIFF_FIELD_LABELS: Record<string, string> = {
+  tags: 'Etiquetas',
+  segments: 'Segmentos',
+  contact_consent: 'Permiso para comunicarnos',
+  smart_ads_consent: 'Publicidad inteligente',
+};
+
+/** Cómo se lee «vacío» en cada campo. */
+const EMPTY_VALUE_LABELS: Record<string, string> = {
+  price_tier_id: 'Sin tarifa',
+  source: 'Sin canal',
+  owner_user_id: 'Sin asignar',
+  person_type: 'Sin definir',
+  tax_regime: 'Sin definir',
+};
+
+/** Etiquetas de los valores con código. */
+const VALUE_LABELS: Record<string, Record<string, string>> = {
+  state: CUSTOMER_STATE_LABELS,
+  source: CRM_SOURCE_LABELS,
+  contact_consent: { ...CRM_CONSENT_LABELS, mixed: 'Distinto por canal' },
+  smart_ads_consent: CRM_CONSENT_LABELS,
+};
 
 @Component({
   selector: 'app-bulk-customer-confirm-modal',
@@ -114,20 +144,53 @@ export class BulkCustomerConfirmModalComponent {
 
   readonly progress = this.bulkEditService.progress;
 
+  /** Con cambios ya enviándose no se cierra, tampoco con la X ni con Escape. */
+  readonly canClose = (): boolean => this.stage() !== 'applying';
+
+  /** Revisión en curso: se cancela al cerrar o al pedir otra. */
+  private previewRequest?: Subscription;
+
   readonly progressPercent = computed<number>(() => {
     const progress = this.progress();
     if (progress.totalIds === 0) return 0;
     return Math.round((progress.doneIds / progress.totalIds) * 100);
   });
 
-  /** Clientes que el backend SÍ va a intentar escribir. */
-  readonly applicableCount = computed<number>(() => {
-    const preview = this.previewResult();
-    return preview ? preview.ok + preview.warnings : 0;
-  });
+  /**
+   * Clientes que de verdad cambian, y los únicos que se envían: a quien la
+   * revisión dijo «No se puede» (o no se alcanzó a revisar) no se le toca nada.
+   */
+  readonly changingIds = computed<number[]>(() =>
+    (this.previewResult()?.items ?? [])
+      .filter((item) => this.changesItem(item))
+      .map((item) => item.id),
+  );
+
+  readonly changingCount = computed<number>(() => this.changingIds().length);
+
+  /** Lotes en los que se va a aplicar. */
+  readonly applyBatches = computed<number>(() =>
+    Math.ceil(this.changingCount() / MAX_BULK_EDIT_CUSTOMER_IDS),
+  );
+
+  /** Ya tenían esos valores: no se tocan. */
+  readonly unchangedCount = computed<number>(
+    () =>
+      this.previewItems().filter(
+        (item) => item.status !== 'error' && !this.changesItem(item),
+      ).length,
+  );
+
+  /** De los que cambian, cuántos llevan aviso. */
+  readonly warnedCount = computed<number>(
+    () =>
+      this.previewItems().filter(
+        (item) => item.status === 'warning' && this.changesItem(item),
+      ).length,
+  );
 
   readonly canConfirm = computed<boolean>(
-    () => this.stage() === 'ready' && this.applicableCount() > 0,
+    () => this.stage() === 'ready' && this.changingCount() > 0,
   );
 
   /** Items ordenados: primero los errores, para que no pasen desapercibidos. */
@@ -171,7 +234,7 @@ export class BulkCustomerConfirmModalComponent {
     this.requestError.set(null);
 
     this.bulkEditService
-      .applyInBatches(this.ids(), this.changes(), this.resolveName())
+      .applyInBatches(this.changingIds(), this.changes(), this.resolveName())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
@@ -198,32 +261,30 @@ export class BulkCustomerConfirmModalComponent {
 
   /** Etiqueta humana de un campo del contrato, tomada del registro. */
   describeField(key: string): string {
-    if (key === 'tags') return 'Etiquetas';
-    return findBulkCustomerField(key)?.label ?? key;
+    return DIFF_FIELD_LABELS[key] ?? findBulkCustomerField(key)?.label ?? key;
   }
 
-  statusLabel(status: BulkCustomerItemStatus): string {
-    switch (status) {
-      case 'ok':
-        return 'Se aplicará';
-      case 'warning':
-        return 'Se aplicará con avisos';
-      default:
-        return 'No se aplicará';
-    }
+  statusLabel(item: BulkCustomerPreviewItem): string {
+    if (item.status === 'error') return 'No se puede';
+    if (!this.changesItem(item)) return 'Sin cambio';
+    return item.status === 'warning' ? 'Cambia, con aviso' : 'Cambia';
+  }
+
+  private changesItem(item: BulkCustomerPreviewItem): boolean {
+    return item.status !== 'error' && item.changes.length > 0;
   }
 
   /** Texto de un valor del diff, según el campo al que pertenece. */
   formatValue(field: string, value: unknown): string {
     if (value === null || value === undefined || value === '') {
-      return field === 'price_tier_id' ? 'Sin tarifa' : '—';
+      return EMPTY_VALUE_LABELS[field] ?? '—';
     }
     if (typeof value === 'boolean') {
       return value ? 'Sí' : 'No';
     }
     if (Array.isArray(value)) {
       if (value.length === 0) {
-        return field === 'tags' ? 'Ninguna' : 'Ninguna';
+        return field === 'segments' ? 'Ninguno' : 'Ninguna';
       }
       return value
         .map((entry) => this.describeArrayEntry(field, entry))
@@ -244,7 +305,7 @@ export class BulkCustomerConfirmModalComponent {
         return tier?.label ?? `Tarifa #${value}`;
       }
       default:
-        return String(value);
+        return VALUE_LABELS[field]?.[String(value)] ?? String(value);
     }
   }
 
@@ -253,12 +314,14 @@ export class BulkCustomerConfirmModalComponent {
   // ───────────────────────────────────────────────────────────────────────────
 
   private runPreview(): void {
+    // Una revisión atrasada traería otra selección, y es la que se aplica.
+    this.previewRequest?.unsubscribe();
     this.stage.set('previewing');
     this.previewResult.set(null);
     this.applyResult.set(null);
     this.requestError.set(null);
 
-    this.bulkEditService
+    this.previewRequest = this.bulkEditService
       .previewInBatches(this.ids(), this.changes(), this.resolveName())
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
@@ -274,6 +337,7 @@ export class BulkCustomerConfirmModalComponent {
   }
 
   private reset(): void {
+    this.previewRequest?.unsubscribe();
     this.stage.set('previewing');
     this.previewResult.set(null);
     this.applyResult.set(null);
