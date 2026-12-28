@@ -37,7 +37,7 @@ export interface ReconcileReport {
   /** Their plan does not include the smart search: not a failure. */
   stores_not_included: number;
   records_checked: number;
-  /** Missing or out of date in the index. */
+  /** Missing or out of date in the index, or there without belonging. */
   pending: number;
   queued: number;
   /** Something was left for the next run because of the daily or store cap. */
@@ -46,7 +46,8 @@ export interface ReconcileReport {
 
 /**
  * QUI-1478: compares every record that should be in the smart search with what
- * is there, by content fingerprint, and queues only the difference. This is
+ * is there, by content fingerprint, and queues only the difference: what is
+ * missing, what changed and what no longer belongs (an archived product). It is
  * what guarantees that nothing stays out for good, whatever failed before.
  */
 @Injectable()
@@ -164,37 +165,40 @@ export class SearchIndexReconcilerService {
           before_id: beforeId,
           take: PAGE,
         });
-        if (records.length === 0) break;
-        beforeId = records[records.length - 1].id;
+        const lastPage = records.length < PAGE;
+        const fromId = lastPage ? 0 : records[records.length - 1].id;
         report.records_checked += records.length;
 
         const stored = await this.storedFingerprints(
           store.store_id,
           type,
-          records.map((record) => record.id),
+          fromId,
+          beforeId,
         );
+        beforeId = fromId;
         const pending = records.filter(
           (record) =>
             record.content.trim() &&
             stored.get(record.id) !== contentFingerprint(record.content),
         );
-        report.pending += pending.length;
+        const belongs = new Set(
+          records.filter((r) => r.content.trim()).map((r) => r.id),
+        );
+        const leftover = [...stored.keys()].filter((id) => !belongs.has(id));
+        report.pending += pending.length + leftover.length;
+        if (!checkOnly && leftover.length > 0) {
+          // The job reads the record again and is the one that removes it. It
+          // does not call the provider, so it does not count for the caps.
+          await this.queueRecords(store.store_id, type, leftover, day);
+          report.queued += leftover.length;
+        }
         const batch = checkOnly ? [] : pending.slice(0, left);
         if (batch.length > 0) {
-          // The day in the id: a record still waiting is not queued twice.
-          const stamp = day.replace(/-/g, '');
-          await this.queue.addBulk(
-            batch.map((record) =>
-              embedJob(
-                {
-                  store_id: store.store_id,
-                  entity_type: type,
-                  entity_id: record.id,
-                },
-                'cron:embedding-sync',
-                `reindex-${stamp}-${store.store_id}-${type}-${record.id}`,
-              ),
-            ),
+          await this.queueRecords(
+            store.store_id,
+            type,
+            batch.map((record) => record.id),
+            day,
           );
           left -= batch.length;
           queued += batch.length;
@@ -205,10 +209,29 @@ export class SearchIndexReconcilerService {
             .expire(`${SPENT_KEY}${day}`, 172_800)
             .exec();
         }
-        if (records.length < PAGE) break;
+        if (lastPage) break;
       }
     }
     return queued;
+  }
+
+  private async queueRecords(
+    storeId: number,
+    type: EmbeddableEntityType,
+    ids: number[],
+    day: string,
+  ): Promise<void> {
+    // The day in the id: a record still waiting is not queued twice.
+    const stamp = day.replace(/-/g, '');
+    await this.queue.addBulk(
+      ids.map((id) =>
+        embedJob(
+          { store_id: storeId, entity_type: type, entity_id: id },
+          'cron:embedding-sync',
+          `reindex-${stamp}-${storeId}-${type}-${id}`,
+        ),
+      ),
+    );
   }
 
   /** Active stores, starting where the last capped run stopped. */
@@ -229,10 +252,12 @@ export class SearchIndexReconcilerService {
     }));
   }
 
+  /** What the index has with `fromId <= id < beforeId`. */
   private async storedFingerprints(
     storeId: number,
     type: EmbeddableEntityType,
-    ids: number[],
+    fromId: number,
+    beforeId: number | undefined,
   ): Promise<Map<number, string>> {
     const rows = await this.prisma.$queryRawUnsafe<
       Array<{ entity_id: number; fingerprint: string }>
@@ -240,10 +265,11 @@ export class SearchIndexReconcilerService {
       `SELECT entity_id, md5(content) AS fingerprint
          FROM ai_embeddings
         WHERE knowledge_scope = 'store' AND store_id = $1 AND entity_type = $2
-          AND entity_id = ANY($3::int[]) AND embedding IS NOT NULL`,
+          AND entity_id >= $3::bigint AND entity_id < $4::bigint AND embedding IS NOT NULL`,
       storeId,
       type,
-      ids,
+      fromId,
+      beforeId ?? 2 ** 31,
     );
     return new Map(rows.map((row) => [row.entity_id, row.fingerprint]));
   }

@@ -1,4 +1,7 @@
-import { EmbeddingEventsListener } from './embedding-events.listener';
+import {
+  EmbeddingEventsListener,
+  ORDER_COMMIT_WAIT_MS,
+} from './embedding-events.listener';
 
 /** QUI-1478: the event only says WHICH record changed; the text is read later. */
 describe('EmbeddingEventsListener', () => {
@@ -45,6 +48,17 @@ describe('EmbeddingEventsListener', () => {
       ['customer', 4],
       ['customer', 4],
     ]);
+  });
+
+  it('una orden espera a que la venta quede guardada; un producto no', async () => {
+    await listener.handleOrderCreated({ store_id: 9, order_id: 5 });
+    await listener.handleProductCreated({ store_id: 9, product_id: 6 });
+    const [order, product] = queued();
+    expect(order.opts).toMatchObject({
+      attempts: 5,
+      delay: ORDER_COMMIT_WAIT_MS,
+    });
+    expect(product.opts.delay).toBeUndefined();
   });
 
   it('no encola con la lista vacía ni sin tienda', async () => {

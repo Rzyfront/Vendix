@@ -11,6 +11,12 @@ import { embedJob } from './embed-job';
 import type { EmbeddableEntityType } from './embedding-source.service';
 
 /**
+ * `order.created` is sent inside the sale's transaction (30 s at most). Reading
+ * it earlier would take the order for a deleted one until the next day.
+ */
+export const ORDER_COMMIT_WAIT_MS = 30_000;
+
+/**
  * Queues the records that changed. It only says WHICH record: its text and
  * whether it belongs in the index are read when the job runs
  * (`EmbeddingSourceService`), so every route writes the same text and a job
@@ -121,6 +127,7 @@ export class EmbeddingEventsListener {
       event.store_id,
       [event.order_id],
       'event:order.created',
+      ORDER_COMMIT_WAIT_MS,
     );
   }
 
@@ -165,17 +172,19 @@ export class EmbeddingEventsListener {
     storeId: number,
     entityIds: number[],
     source: JobOriginSource,
+    delay?: number,
   ): Promise<void> {
     const ids = [...new Set(entityIds)].filter(Boolean);
     if (!storeId || ids.length === 0) return;
     try {
       await this.embeddingQueue.addBulk(
-        ids.map((id) =>
-          embedJob(
+        ids.map((id) => {
+          const job = embedJob(
             { store_id: storeId, entity_type: entityType, entity_id: id },
             source,
-          ),
-        ),
+          );
+          return delay ? { ...job, opts: { ...job.opts, delay } } : job;
+        }),
       );
     } catch (error) {
       this.logger.error(

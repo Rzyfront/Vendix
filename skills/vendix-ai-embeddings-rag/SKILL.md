@@ -67,7 +67,8 @@ filter both tenant dimensions; background writes must validate positive payload 
 The listener covers five entity families, not only products. It queues only ids; the
 processor reads the current text through `EmbeddingSourceService`, scoped by the store.
 Never compose an entity's text elsewhere: the daily comparison (fingerprint = md5 of the
-text, up to 5,000/day and 1,000/store) would find differences forever. Orders include line
+text, up to 5,000/day and 1,000/store; it also takes out what no longer belongs) would
+find differences forever. Orders include line
 items/customer context; expenses are indexed at approval/payment, not draft creation.
 Read the current listener event names rather than inventing a new emitter contract.
 Products also enqueue deletion. Backfill/job paths cover incremental indexing; existing

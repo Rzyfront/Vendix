@@ -56,15 +56,18 @@ describe('SearchIndexReconcilerService', () => {
         $queryRawUnsafe: async (
           _sql: string,
           store: number,
-          _type: string,
-          ids: number[],
+          type: string,
+          from: number,
+          before: number,
         ) =>
-          ids
-            .filter((id) => stored[store]?.[id] !== undefined)
-            .map((id) => ({
-              entity_id: id,
-              fingerprint: contentFingerprint(stored[store][id]),
-            })),
+          type === 'product'
+            ? Object.entries(stored[store] ?? {})
+                .map(([id, content]) => ({
+                  entity_id: Number(id),
+                  fingerprint: contentFingerprint(content),
+                }))
+                .filter((r) => r.entity_id >= from && r.entity_id < before)
+            : [],
       } as any,
       {
         page: async (
@@ -101,6 +104,30 @@ describe('SearchIndexReconcilerService', () => {
       capped: false,
     });
     await expect(service.lastReport()).resolves.toEqual(report);
+  });
+
+  it('what no longer belongs leaves the index, once, wherever it is', async () => {
+    // Two full pages and a bit, with archived products above, between and below.
+    records[1] = many(1_202).filter(({ id }) => ![1_202, 600, 1].includes(id));
+    stored[1] = Object.fromEntries(many(1_202).map((r) => [r.id, r.content]));
+    const report = await service.run({ check_only: false });
+    expect(queued()).toEqual([
+      [1, 1_202],
+      [1, 600],
+      [1, 1],
+    ]);
+    expect(report).toMatchObject({ pending: 3, queued: 3, capped: false });
+    // Removing calls no provider: it does not use up the day.
+    expect([...redis.keys()].some((k) => k.includes(':queued:'))).toBe(false);
+  });
+
+  it('a store left without records empties its index', async () => {
+    records[1] = [];
+    stored[1] = { 4: 'archivado' };
+    expect((await service.run({ check_only: true })).pending).toBe(1);
+    expect(queue.addBulk).not.toHaveBeenCalled();
+    await service.run({ check_only: false });
+    expect(queued()).toEqual([[1, 4]]);
   });
 
   it('check only: counts everything and spends nothing', async () => {

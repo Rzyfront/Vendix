@@ -137,7 +137,7 @@ export class AIConnectionStatusComponent implements OnInit {
           ? `faltaban o estaban desactualizados ${last.pending}`
           : `se mandaron a completar ${last.queued}`;
     const rest = last.capped
-      ? ' Se llegó al tope del día: el resto sigue mañana.'
+      ? ' Se llegó al tope del día o de alguna tienda: el resto sigue mañana.'
       : '';
     const outside = last.stores_not_included
       ? ` ${last.stores_not_included} tiendas no la tienen en su plan.`
