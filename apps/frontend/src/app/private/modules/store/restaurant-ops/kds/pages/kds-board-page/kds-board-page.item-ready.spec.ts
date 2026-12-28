@@ -618,6 +618,28 @@ describe('KdsBoardPageComponent · plato por plato', () => {
       expect(page.statusConfirm()).toBeNull();
     });
 
+    it('la corrección espera la respuesta de lo anterior; si nunca llega, sale igual', () => {
+      const corrected = () => {
+        setItemReady.calls.reset();
+        responses.length = 0;
+        const page = board(cooking());
+        page.markTicketReady(cooking());
+        page.confirmStatusChange({ kind: 'items', changes: [{ itemId: 1, ready: true }] });
+        jasmine.clock().tick(5_000);
+        page.onConfirmEdited();
+        page.confirmStatusChange({ kind: 'items', changes: [{ itemId: 1, ready: false }] });
+        expect(setItemReady.calls.allArgs()).toEqual([[1, true]]);
+      };
+      corrected();
+      responses[0].next(cooking());
+      responses[0].complete();
+      expect(setItemReady.calls.allArgs()).toEqual([[1, true], [1, false]]);
+
+      corrected();
+      jasmine.clock().tick(5_000);
+      expect(setItemReady.calls.allArgs()).toEqual([[1, true], [1, false]]);
+    });
+
     it('con el ticket entero: si llega después de corregir, se aplica y la ventana sigue abierta', () => {
       const page = board(cooking());
       page.markTicketReady(cooking());

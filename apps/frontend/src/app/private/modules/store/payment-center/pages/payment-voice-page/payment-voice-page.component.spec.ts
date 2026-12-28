@@ -86,6 +86,9 @@ describe('PaymentVoicePageComponent (QUI-1465)', () => {
     expect(root.textContent).toContain('Pagos confirmados');
     expect(root.textContent).toContain('Pagos repetidos');
     expect(root.textContent).toContain('Pagos que hay que revisar');
+    for (const reason of ['no coincide con la venta', 'el aviso del banco no llega', 'la foto parece editada']) {
+      expect(root.textContent).toContain(reason);
+    }
     page.toggle('announce_repeated', false);
     expect(save).toHaveBeenCalledOnceWith({ payment_voice: { announce_repeated: false } });
   });

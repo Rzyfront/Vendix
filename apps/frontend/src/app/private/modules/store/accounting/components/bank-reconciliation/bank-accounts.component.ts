@@ -271,7 +271,7 @@ import { StatementImportModalComponent } from './statement-import-modal.componen
                         @if (needsBank(account)) {
                           <button
                             type="button"
-                            class="py-1 text-xs font-semibold text-warning underline"
+                            class="inline-flex min-h-11 items-center text-xs font-semibold text-warning underline"
                             (click)="editAccount(account)"
                           >
                             Elige el banco
