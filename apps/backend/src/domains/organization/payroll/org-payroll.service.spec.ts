@@ -648,7 +648,14 @@ describe('OrgPayrollService (F7b)', () => {
       const breakdown = await inOrg(() => service.storeBreakdown(50));
       expect(orgPrisma.accounting_entries.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { source_type: 'payroll.approved', source_id: 50, status: { not: 'voided' } },
+          where: {
+            status: { not: 'voided' },
+            OR: [
+              { source_type: 'payroll.approved', source_id: 50 },
+              // Causación de una nómina revertida y aprobada de nuevo (QUI-1419).
+              { source_type: 'payroll.reapproved', source_document_type: 'payroll_run', source_document_id: 50 },
+            ],
+          },
         }),
       );
       expect(breakdown.stores).toEqual([

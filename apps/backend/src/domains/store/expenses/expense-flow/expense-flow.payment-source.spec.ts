@@ -76,7 +76,7 @@ describe('ExpenseFlowService · de dónde salió el dinero (QUI-1423)', () => {
     const prisma = Object.assign(db, {
       $transaction: jest.fn((work: any) => work(db)),
     });
-    const emitter = { emit: jest.fn() };
+    const emitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     const service = new ExpenseFlowService(
       prisma as any,
       emitter as any,
@@ -97,7 +97,9 @@ describe('ExpenseFlowService · de dónde salió el dinero (QUI-1423)', () => {
         as(() => service.refund(9, 'Devuelto', session_id)),
       moves: () => db.cash_register_movements.create.mock.calls.map(([c]) => c.data),
       event: (name: string) =>
-        emitter.emit.mock.calls.find(([event]) => event === name)?.[1],
+        [...emitter.emitAsync.mock.calls, ...emitter.emit.mock.calls].find(
+          ([event]) => event === name,
+        )?.[1],
     };
   };
 

@@ -1,4 +1,12 @@
+import type {
+  OrderItemRestockCostEvent,
+  RefundRestockCostEvent,
+} from '../../orders/shared/refund-restock-cost.event';
 import type { ReturnDecisionCostEvent } from '../../orders/shared/return-decision-cost.event';
+import type { CostExit, ExitRef } from '../../orders/shared/cost-exit';
+import { AuditResource } from '@common/audit/audit.service';
+import { PARTIAL_DISPOSITION_ACTION } from '../../kitchen-fire/partial-disposition.util';
+import { findProductionOrderForLine } from '../../production/production-order-pairing.util';
 import {
   REFUND_INTEREST_SELECT,
   decidedInterestOf,
@@ -27,6 +35,8 @@ import {
 } from './origin-entity.util';
 import {
   ADVANCE_DEDUCTION_CARRY,
+  RECARRIED_SOURCE,
+  advanceDeductionDocument,
   bookedAdvanceDeductions,
 } from './advance-deduction-books.util';
 import { vatSharesOfStoreBooks } from './vat-settlement-books.util';
@@ -45,7 +55,12 @@ import {
   WithholdingLine,
   splitWithholdingByRole,
 } from '@common/interfaces/withholding-breakdown.interface';
-import { AccountingEntryFailureService } from './accounting-entry-failure.service';
+import { AccountingEntryFailureService, WAITS_FOR_ENTRY } from './accounting-entry-failure.service';
+import {
+  PAYROLL_REAPPROVED_SOURCE,
+  livePayrollAccrualWhere,
+  payrollRunDocument,
+} from './payroll-accrual.util';
 import {
   MappingOrigin,
   RETEFUENTE_PRACTICED_KEY,
@@ -169,6 +184,32 @@ import {
 const PAYROLL_ACCRUAL_LOCK_KEY = 471207;
 
 /**
+ * QUI-1419 — una nómina en estos estados no lleva causación: se canceló o se revirtió
+ * su aprobación mientras el asiento esperaba.
+ */
+const PAYROLL_WITHOUT_ACCRUAL: readonly string[] = ['draft', 'calculated', 'cancelled'];
+
+/**
+ * QUI-1419 — asientos que «Revertir aprobación» anula y la aprobación siguiente registra
+ * otra vez: con qué origen entra el nuevo y por cuál documento se encuentra.
+ */
+const REPLACING_ENTRY: Record<
+  string,
+  {
+    source_type: string;
+    document: (id: number) => { source_document_type: string; source_document_id: number };
+  }
+> = {
+  'payroll.approved': { source_type: PAYROLL_REAPPROVED_SOURCE, document: payrollRunDocument },
+  ...Object.fromEntries(
+    Object.entries(RECARRIED_SOURCE).map(([carried, source_type]) => [
+      carried,
+      { source_type, document: advanceDeductionDocument },
+    ]),
+  ),
+};
+
+/**
  * QUI-1307: advisory-lock namespace that serializes the uncharged $0 sale
  * entry of one order (two devices may finish the same order at once).
  */
@@ -250,6 +291,8 @@ interface AdvanceDelivery {
   origin?: ExpensePaymentOrigin;
   store_id?: number;
   accounting_entity_id?: number;
+  /** Día de su asiento; sin él, sigue en la bandeja. */
+  entry_date?: Date;
   receivable?: AdvanceDeliveryAccount;
   money?: AdvanceDeliveryAccount;
 }
@@ -742,6 +785,70 @@ interface RepaidReturns {
   current: boolean;
 }
 
+/**
+ * QUI-1419 — asientos del mismo documento que deben entrar antes. Sin la aprobación, el
+ * pago dejaría «por pagar» en contra y el gasto no aparecería.
+ */
+const ENTRY_WAITS_FOR: Record<string, readonly string[]> = {
+  'expense.paid': ['expense.approved'],
+  'expense.refunded': ['expense.approved', 'expense.paid'],
+  'expense.cancelled': ['expense.approved'],
+  'payroll.paid': ['payroll.approved'],
+  'settlement.paid': ['settlement.approved'],
+};
+
+/**
+ * QUI-1419 — asientos que regresan el costo de una venta: entran bajo el candado de
+ * devoluciones del pedido y hasta el costo que de verdad se cargó. `dispatch_note.void`
+ * es anular una devolución de cliente (deshace lo que ella regresó, no más) o una entrega
+ * (regresa el costo que ella cargó).
+ */
+const RETURNED_COST_SOURCES: readonly string[] = [
+  'refund.restocked',
+  'order_item.restocked',
+  'return_decision.returned',
+  'dispatch_note.received',
+  'dispatch_note.void',
+];
+
+/**
+ * QUI-1419 — destino de un plato que se cancela o se devuelve: con una fila por línea, por
+ * unidades canceladas (el id de su auditoría) o por reembolso (el de su `refund_items`).
+ */
+const DISH_SOURCE = {
+  line: 'order_item.prepared_disposition',
+  cancelled_units: PARTIAL_DISPOSITION_ACTION,
+  refund: 'order_item.refund_dish_disposition',
+} as const;
+const DISH_SOURCES: readonly string[] = Object.values(DISH_SOURCE);
+/** Así empieza la descripción de lo que se desechó: va a pérdida, no regresa al inventario. */
+const DISH_WASTE = 'Merma';
+
+/** De qué venta es un costo devuelto: su pedido o, si no tiene, la remisión que la entregó. */
+interface ReturnedCostSale {
+  order_id: number | null;
+  sale_note_id: number | null;
+  /** Se anula una devolución de cliente: deshace lo que cargó su recepción. */
+  voids_return?: boolean;
+}
+
+const AWAITED_ENTRY_NAME: Record<string, string> = {
+  'expense.approved': 'la aprobación del gasto',
+  'expense.paid': 'el pago del gasto',
+  'payroll.approved': 'la causación de la nómina',
+  'settlement.approved': 'la causación de la liquidación',
+};
+
+type ExpenseRefundData = {
+  expense_id: number;
+  organization_id: number;
+  store_id?: number;
+  amount: number;
+  user_id?: number;
+  /** QUI-1419: momento en que devolvieron el dinero. */
+  refunded_at?: Date | null;
+} & ExpensePaymentOrigin;
+
 interface PendingEntry {
   source_type: string;
   source_id: number | null;
@@ -821,6 +928,17 @@ export function suspenseNoticeType(source_type: string, key: string): string {
   const full = own ? `${key}.suspense` : `${source_type}:${key}.suspense`;
   if (full.length <= 50) return full;
   return `${full.slice(0, 41)}~${createHash('sha1').update(full).digest('hex').slice(0, 8)}`;
+}
+
+/**
+ * QUI-1419: día de una fecha guardada sin hora (`expense_date`, `period_end`).
+ * No se convierte a la zona de la tienda: eso la correría al día anterior.
+ */
+export function dateOnlyEntryDate(date?: Date | null): Date | undefined {
+  if (!date) return undefined;
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+  );
 }
 
 /** The two entries of a transfer between stores with separate books. */
@@ -984,6 +1102,10 @@ export interface AutoEntryEventData {
   accounts_validated?: true;
   /** What `source_id` identifies in an `expense.*` entry; kept for retries. */
   expense_kind?: ExpenseEventKind;
+  /** QUI-1419: de qué salidas es el costo que regresa este asiento; se guarda para el reintento. */
+  cost_exits?: CostExit[];
+  /** QUI-1419: al anular una devolución de cliente, el costo con el que entró a la bodega. */
+  received_cost?: number;
   /**
    * QUI-1451 — el mismo documento deja un asiento en el libro de cada tienda:
    * cada uno tiene su propia fila en la bandeja de pendientes.
@@ -2377,6 +2499,296 @@ export class AutoEntryService {
           })),
       };
     });
+  }
+
+  /**
+   * QUI-1419 — motivo por el que este asiento debe esperar: uno anterior del mismo
+   * documento sigue en la bandeja y no está en los libros. `null` si puede entrar.
+   */
+  private async awaitedEntryReason(
+    event: Pick<AutoEntryEventData, 'source_type' | 'source_id' | 'organization_id' | 'expense_kind'>,
+  ): Promise<string | null> {
+    const awaited = ENTRY_WAITS_FOR[event.source_type ?? ''];
+    if (!awaited || !event.source_id || event.expense_kind === 'vendor_support_document') {
+      return null;
+    }
+    const source = { source_type: { in: [...awaited] }, source_id: event.source_id };
+    const pending = await this.pendingEntries(event.organization_id, source);
+    if (pending.length === 0) return null;
+    // La causación de una nómina aprobada de nuevo tiene otro origen.
+    if (
+      event.source_type === 'payroll.paid' &&
+      (await this.findPayrollAccrualEntryId(event.source_id, this.prisma.withoutScope()))
+    ) {
+      return null;
+    }
+    const posted = await this.prisma.withoutScope().accounting_entries.findMany({
+      where: { organization_id: event.organization_id, status: { not: 'voided' }, ...source },
+      select: { source_type: true },
+    });
+    const missing = awaited.find(
+      (type) =>
+        pending.some((entry) => entry.source_type === type) &&
+        !posted.some((entry) => entry.source_type === type),
+    );
+    return missing
+      ? `${WAITS_FOR_ENTRY}: espera a ${AWAITED_ENTRY_NAME[missing]}, que sigue pendiente en Contabilidad. ` +
+          `Reintenta primero ese asiento; este entra después.`
+      : null;
+  }
+
+  /** Contabiliza en orden: si falta el asiento anterior, este queda en la bandeja. */
+  private async createEntryInOrder(event: AutoEntryEventData) {
+    const reason = await this.awaitedEntryReason(event);
+    if (!reason) return this.createAutoEntry(event);
+    const error = new Error(reason);
+    await this.entry_failure_service.recordFailure(event, error);
+    // El que esperaba pudo entrar mientras se guardaba: nadie más avisaría.
+    if (!(await this.awaitedEntryReason(event))) {
+      await this.entry_failure_service.retryWaiting({
+        organization_id: event.organization_id,
+        source_id: event.source_id!,
+        source_types: [event.source_type!],
+      });
+    }
+    throw error;
+  }
+
+  /**
+   * QUI-1419 — lo que se comprobó al contabilizar se comprueba otra vez al reintentar.
+   * Devuelve el motivo por el que todavía no puede entrar, o `null`.
+   */
+  async retryHoldReason(event: AutoEntryEventData): Promise<string | null> {
+    const sale = await this.returnedCostSale(event);
+    if (!sale) return this.awaitedEntryReason(event);
+    return (await this.returnableCost(event, sale)).limit > 0
+      ? null
+      : `SKIPPED_SALE_COST_NOT_BOOKED: ${AutoEntryService.noCostToReturn(event)}`;
+  }
+
+  private static noCostToReturn(event: AutoEntryEventData): string {
+    return event.source_type === 'dispatch_note.void'
+      ? 'Esta remisión no tiene asiento de costo: no hay costo que reversar.'
+      : 'La venta no tiene asiento de costo: no hay costo que devolver.';
+  }
+
+  /** La venta cuyo costo regresa este asiento; `null` si no regresa el costo de una venta. */
+  private async returnedCostSale(event: AutoEntryEventData): Promise<ReturnedCostSale | null> {
+    const { source_type, source_id, organization_id } = event;
+    // Un plato reembolsado o reversado dice de qué salidas es; uno cancelado en cocina, no.
+    const is_dish = DISH_SOURCES.includes(source_type) && !!event.cost_exits;
+    if (!source_id || !(is_dish || RETURNED_COST_SOURCES.includes(source_type ?? ''))) return null;
+    const db = this.prisma.withoutScope();
+    if (source_type === 'dispatch_note.received' || source_type === 'dispatch_note.void') {
+      const note = await db.dispatch_notes.findFirst({
+        where: {
+          id: source_id,
+          store: { organization_id },
+          subtype:
+            source_type === 'dispatch_note.void'
+              ? { in: ['customer_return', 'customer_delivery'] }
+              : 'customer_return',
+        },
+        select: {
+          subtype: true,
+          order_id: true,
+          related_dispatch_id: true,
+          related_dispatch: { select: { order_id: true } },
+        },
+      });
+      if (note?.subtype === 'customer_delivery') {
+        return { order_id: note.order_id, sale_note_id: source_id };
+      }
+      const order_id = note?.order_id ?? note?.related_dispatch?.order_id ?? null;
+      const sale_note_id = note?.related_dispatch_id ?? null;
+      if (note && source_type === 'dispatch_note.void') {
+        return { order_id, sale_note_id, voids_return: true };
+      }
+      // Sin pedido ni remisión de origen no se sabe de qué venta es: sigue como antes.
+      return order_id || sale_note_id ? { order_id, sale_note_id } : null;
+    }
+    if (source_type === DISH_SOURCE.refund) {
+      const row = await db.refund_items.findFirst({
+        where: { id: source_id },
+        select: { refunds: { select: { order_id: true } } },
+      });
+      return { order_id: row?.refunds.order_id ?? null, sale_note_id: null };
+    }
+    const query = { where: { id: source_id }, select: { order_id: true } } as const;
+    const returned =
+      source_type === 'refund.restocked'
+        ? await db.refunds.findFirst(query)
+        : source_type === 'order_item.restocked' || is_dish
+          ? await db.order_items.findFirst(query)
+          : await db.order_return_decisions.findFirst(query);
+    return { order_id: returned?.order_id ?? null, sale_note_id: null };
+  }
+
+  /**
+   * QUI-1419 — calcula cuánto costo puede regresar este asiento y lo contabiliza, una
+   * devolución del pedido a la vez: dos juntas no cuentan con el mismo costo. `post` no
+   * puede tomar otra vez el candado del pedido.
+   */
+  private async withReturnableCost<T>(
+    event: AutoEntryEventData,
+    sale: ReturnedCostSale,
+    post: (event: AutoEntryEventData) => Promise<T>,
+    nothing_to_return: () => Promise<T | null>,
+  ): Promise<T | null> {
+    const run = async () => {
+      const { limit, entity_id } = await this.returnableCost(event, sale);
+      if (limit <= 0) return nothing_to_return();
+      // QUI-1451: el costo vuelve al libro donde se cargó.
+      const own =
+        entity_id != null && event.accounting_entity_id == null
+          ? { ...event, accounting_entity_id: entity_id }
+          : event;
+      return post(limit === Infinity ? own : AutoEntryService.cappedCost(own, limit));
+    };
+    return sale.order_id ? this.withOrderReturnLock(sale.order_id, undefined, run) : run();
+  }
+
+  private static cappedCost(event: AutoEntryEventData, limit: number): AutoEntryEventData {
+    return {
+      ...event,
+      // Ya trae solo lo que cargó la recepción: el reintento no lo reparte otra vez.
+      ...(event.received_cost ? { received_cost: 0 } : {}),
+      lines: event.lines.map(
+        (line) =>
+          line && {
+            ...line,
+            debit_amount: Math.min(Number(line.debit_amount), limit),
+            credit_amount: Math.min(Number(line.credit_amount), limit),
+          },
+      ),
+    };
+  }
+
+  /** Contabiliza un costo devuelto. Sin costo que devolver, deja constancia en la bandeja. */
+  private async createReturnedCostEntry(event: AutoEntryEventData, order_id?: number) {
+    const sale = order_id
+      ? { order_id, sale_note_id: null }
+      : await this.returnedCostSale(event);
+    if (!sale) return this.createAutoEntry(event);
+    return this.withReturnableCost(
+      event,
+      sale,
+      (capped) => this.createAutoEntry(capped),
+      async () => {
+        if (await this.autoAccountingAllowed(event)) {
+          await this.entry_failure_service.recordSkip({
+            organization_id: event.organization_id,
+            store_id: event.store_id,
+            source_type: event.source_type,
+            source_id: event.source_id,
+            cause: 'SKIPPED_SALE_COST_NOT_BOOKED',
+            detail: AutoEntryService.noCostToReturn(event),
+            event_payload: event,
+          });
+        }
+        return null;
+      },
+    );
+  }
+
+  /**
+   * QUI-1419 — reintento de un asiento de la bandeja. Un costo devuelto entra hasta el tope
+   * de ese momento; `null` si ya no queda: la fila sigue abierta y no se cambia.
+   */
+  async postRetriedEntry(event: AutoEntryEventData) {
+    const sale = await this.returnedCostSale(event);
+    if (!sale) return this.postAutoEntry(await this.inAwaitedBook(event));
+    return this.withReturnableCost(
+      event,
+      sale,
+      (capped) => this.postAutoEntry(capped),
+      async () => null,
+    );
+  }
+
+  /**
+   * QUI-1451 — un pago o una anulación que esperó a su causación se armó sin saber en qué
+   * libro quedaría: al reintentarlo va al de ella, aunque ya no sea el vigente.
+   */
+  private async inAwaitedBook(event: AutoEntryEventData): Promise<AutoEntryEventData> {
+    const awaited = ENTRY_WAITS_FOR[event.source_type ?? ''];
+    if (
+      !awaited ||
+      !event.source_id ||
+      event.accounting_entity_id != null ||
+      event.expense_kind === 'vendor_support_document'
+    ) {
+      return event;
+    }
+    const accounting_entity_id = await postedOriginEntityId(
+      this.prisma.withoutScope(),
+      event.organization_id,
+      [{ source_type: [...awaited], ids: [event.source_id] }],
+    );
+    return accounting_entity_id == null ? event : { ...event, accounting_entity_id };
+  }
+
+  /**
+   * QUI-1419 — un gasto o una nómina que esperaba desde antes de guardar su fecha: al
+   * reintentarlo la toma de su documento, con la misma regla que los nuevos. La fila de
+   * la bandeja no se cambia. Un documento de la plataforma no es un gasto: sigue igual.
+   */
+  async withDocumentDate(event: AutoEntryEventData): Promise<AutoEntryEventData> {
+    const { source_type, source_id, organization_id, store_id } = event;
+    if (event.entry_date || !source_id) return event;
+    const db = this.prisma.withoutScope();
+    let entry_date: Date | undefined;
+    if (source_type === 'expense.approved' || source_type === 'expense.paid') {
+      if (event.expense_kind === 'vendor_support_document' || !store_id) return event;
+      const expense = await db.expenses.findFirst({
+        where: { id: source_id, organization_id, store_id },
+        select: { expense_date: true, paid_at: true },
+      });
+      entry_date =
+        source_type === 'expense.approved'
+          ? dateOnlyEntryDate(expense?.expense_date)
+          : await this.instantEntryDate(expense?.paid_at, store_id);
+    } else if (source_type === 'payroll.approved' || source_type === 'payroll.paid') {
+      const run = await db.payroll_runs.findFirst({
+        where: { id: source_id, organization_id },
+        select: { period_end: true, payment_date: true },
+      });
+      entry_date =
+        source_type === 'payroll.approved'
+          ? dateOnlyEntryDate(run?.period_end)
+          : await this.instantEntryDate(run?.payment_date, store_id);
+    }
+    return entry_date ? { ...event, entry_date } : event;
+  }
+
+  /**
+   * QUI-1419 — un asiento de la bandeja acaba de entrar: sigue lo que lo esperaba.
+   * Nunca lanza: lo contabilizado ya quedó y lo demás sigue en la bandeja.
+   */
+  async retryEntriesWaitingFor(
+    event: Pick<AutoEntryEventData, 'source_type' | 'source_id' | 'organization_id' | 'expense_kind'>,
+  ): Promise<void> {
+    const source_types = Object.keys(ENTRY_WAITS_FOR).filter((type) =>
+      ENTRY_WAITS_FOR[type].includes(event.source_type ?? ''),
+    );
+    if (
+      source_types.length === 0 ||
+      !event.source_id ||
+      event.expense_kind === 'vendor_support_document'
+    ) {
+      return;
+    }
+    try {
+      await this.entry_failure_service.retryWaiting({
+        organization_id: event.organization_id,
+        source_id: event.source_id,
+        source_types,
+      });
+    } catch (error) {
+      this.logger.error(
+        `${event.source_type}#${event.source_id}: what waited for it was not retried: ${(error as Error).message}`,
+      );
+    }
   }
 
   /**
@@ -4668,6 +5080,14 @@ export class AutoEntryService {
     }
   }
 
+  /** QUI-1419: día del asiento para un instante (`paid_at`), en hora de la tienda. */
+  private async instantEntryDate(
+    instant: Date | null | undefined,
+    store_id?: number,
+  ): Promise<Date | undefined> {
+    return instant ? this.resolveEntryDate(store_id, instant) : undefined;
+  }
+
   /**
    * Garantiza (crea si falta) el período fiscal MENSUAL abierto que contiene
    * `date` para la entidad contable dada.
@@ -5353,6 +5773,9 @@ export class AutoEntryService {
       'dispatch_note.received': 'auto_inventory',
       'return_decision.delivered': 'auto_inventory',
       'return_decision.returned': 'auto_inventory',
+      'refund.restocked': 'auto_inventory',
+      'order_item.restocked': 'auto_inventory',
+      [DISH_SOURCE.refund]: 'auto_inventory',
       'dispatch_note.void': 'adjustment',
       cash_register_opened: 'adjustment',
       cash_register_closed: 'adjustment',
@@ -5413,12 +5836,28 @@ export class AutoEntryService {
               accounting_entity_id: accounting_entity.id,
             },
           });
-    if (existing_entry) {
+    // QUI-1419: una nómina revertida deja anulados su causación y sus traslados entre
+    // libros; aprobarla de nuevo registra otros, que reemplazan a los últimos anulados.
+    const replacing =
+      existing_entry?.status === 'voided' ? REPLACING_ENTRY[source_type] : undefined;
+    const last_replacement = replacing
+      ? await db.accounting_entries.findFirst({
+          where: {
+            organization_id,
+            accounting_entity_id: accounting_entity.id,
+            source_type: replacing.source_type,
+            ...replacing.document(source_id!),
+          },
+          orderBy: { id: 'desc' },
+        })
+      : null;
+    const posted_entry = last_replacement ?? existing_entry;
+    if (posted_entry && !(replacing && posted_entry.status === 'voided')) {
       this.logger.warn(
         `Skipping duplicate auto-entry for ${source_type}#${source_id} ` +
-          `(entry #${existing_entry.id})`,
+          `(entry #${posted_entry.id})`,
       );
-      return existing_entry;
+      return posted_entry;
     }
 
     // FT1 · RT1.6: documento origen y tercero completo (DV, tipo de documento)
@@ -5455,6 +5894,11 @@ export class AutoEntryService {
           source_type,
           source_id,
           ...source_document,
+          ...(replacing && {
+            source_type: replacing.source_type,
+            source_id: posted_entry!.id,
+            ...replacing.document(source_id!),
+          }),
           total_debit: new Prisma.Decimal(total_debit),
           total_credit: new Prisma.Decimal(total_credit),
           created_by_user_id: user_id || null,
@@ -8525,6 +8969,12 @@ export class AutoEntryService {
             from_account: delivery.receivable,
           },
         ],
+        // El día de la causación (QUI-1419), o el de la entrega si fue después: ese mes
+        // no queda con un anticipo descontado que sigue en el otro libro.
+        entry_date:
+          delivery.entry_date && delivery.entry_date > accrual.entry_date
+            ? delivery.entry_date
+            : accrual.entry_date,
         user_id: data.user_id,
       });
     }
@@ -10669,6 +11119,8 @@ export class AutoEntryService {
     store_id?: number;
     amount: number;
     user_id?: number;
+    /** QUI-1419: fecha del gasto (solo día); sin ella, el asiento queda con la de hoy. */
+    expense_date?: Date | null;
     /** r8 H3: what `expense_id` identifies (default: an `expenses` row). */
     expense_kind?: ExpenseEventKind;
     /**
@@ -10755,6 +11207,7 @@ export class AutoEntryService {
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: dateOnlyEntryDate(data.expense_date),
       description: `Expense approved #${data.expense_id}`,
       lines,
       user_id: data.user_id,
@@ -10853,6 +11306,8 @@ export class AutoEntryService {
     store_id?: number;
     amount: number;
     user_id?: number;
+    /** QUI-1419: momento en que se pagó. */
+    paid_at?: Date | null;
     /** Snapshot del proveedor/acreedor. Ver onExpenseApproved. */
     supplier?: { id: number; name?: string; tax_id?: string };
     expense_kind?: ExpenseEventKind;
@@ -10896,6 +11351,7 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: data.store_id,
       ...(accounting_entity_id != null && { accounting_entity_id }),
+      entry_date: await this.instantEntryDate(data.paid_at, data.store_id),
       description: `Expense paid #${data.expense_id}`,
       lines,
       user_id: data.user_id,
@@ -11421,6 +11877,7 @@ export class AutoEntryService {
         select: {
           store_id: true,
           accounting_entity_id: true,
+          entry_date: true,
           accounting_entry_lines: {
             select: { debit_amount: true, account: { select: { code: true } } },
           },
@@ -11446,6 +11903,7 @@ export class AutoEntryService {
       return {
         store_id: entry.store_id ?? undefined,
         accounting_entity_id: entry.accounting_entity_id ?? undefined,
+        entry_date: entry.entry_date,
         receivable: posted(true),
         money: posted(false),
       };
@@ -11975,8 +12433,16 @@ export class AutoEntryService {
               accounting_entry_id: true,
               accounting_entity_id: true,
               payroll_number: true,
+              period_end: true,
+              status: true,
             },
           });
+          if (run && PAYROLL_WITHOUT_ACCRUAL.includes(run.status)) {
+            this.logger.warn(
+              `Payroll accrual #${data.payroll_run_id}: la nómina está «${run.status}»; skip`,
+            );
+            return null;
+          }
           const existing_id =
             run?.accounting_entry_id ??
             (await this.findPayrollAccrualEntryId(data.payroll_run_id, tx));
@@ -12034,6 +12500,8 @@ export class AutoEntryService {
               data.accounting_entity_id ??
               run?.accounting_entity_id ??
               undefined,
+            // QUI-1419: la causación es del último día del período pagado.
+            entry_date: dateOnlyEntryDate(run?.period_end),
             description: `Nómina - Causación ${run?.payroll_number ?? 'del período'}`,
             lines,
             user_id: data.user_id,
@@ -12063,6 +12531,43 @@ export class AutoEntryService {
   }
 
   /**
+   * QUI-1419 — reintento de una causación guardada en la bandeja. Con el candado de la
+   * corrida: si se canceló o se revirtió mientras tanto, no se contabiliza y la fila se
+   * cierra aquí (`null`).
+   */
+  async postRetriedPayrollAccrual(event: AutoEntryEventData) {
+    const { organization_id, source_type, source_id } = event;
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${source_id}::integer)`;
+        const where = { organization_id, source_type, source_id, resolved_at: null };
+        const waiting = await tx.accounting_entry_failures.findFirst({
+          where,
+          select: { id: true },
+        });
+        if (!waiting) return null;
+        // Sin alcance: una nómina de la organización no se ve desde el contexto del worker.
+        const run = await this.prisma.withoutScope().payroll_runs.findFirst({
+          where: { id: source_id, organization_id },
+          select: { status: true },
+        });
+        if (!run || !PAYROLL_WITHOUT_ACCRUAL.includes(run.status)) {
+          return this.postAutoEntry(event, tx);
+        }
+        await tx.accounting_entry_failures.updateMany({
+          where,
+          data: { resolved_at: new Date() },
+        });
+        this.logger.log(
+          `payroll.approved #${source_id}: retirado de la bandeja, la nómina está «${run.status}»`,
+        );
+        return null;
+      },
+      { timeout: 30000 },
+    );
+  }
+
+  /**
    * Id of the run's accrual entry. `payroll_runs.accounting_entry_id` is the
    * fast path; the entry itself (`source_type` 'payroll.approved' +
    * `source_id`) covers a writeback that did not reach the run.
@@ -12074,11 +12579,7 @@ export class AutoEntryService {
     const entry = await (db as any).accounting_entries.findFirst({
       // FQ3 r2 · P2-2: an accrual voided by «Revertir aprobación» no longer
       // counts — re-approving the run books a fresh one.
-      where: {
-        source_type: 'payroll.approved',
-        source_id: payroll_run_id,
-        status: { not: 'voided' },
-      },
+      where: livePayrollAccrualWhere(payroll_run_id),
       select: { id: true },
     });
     return entry?.id ?? null;
@@ -12132,6 +12633,7 @@ export class AutoEntryService {
           accounting_entity_id: true,
           payroll_number: true,
           accounting_entry_id: true,
+          payment_date: true,
         },
       });
       // Guarda: no drenar pasivos si la causación no quedó posteada. En el
@@ -12140,13 +12642,21 @@ export class AutoEntryService {
       // guarda el pago dejaría 2505/2370/2380 con saldo débito huérfano sin
       // el gasto contrapartida. Si la causación existe, accounting_entry_id
       // está seteado (writeback de createAutoEntry para source 'payroll.approved').
-      const accrual_entry_id =
-        run?.accounting_entry_id ??
-        (await this.findPayrollAccrualEntryId(
-          data.payroll_run_id,
-          this.prisma.withoutScope(),
-        ));
-      if (!accrual_entry_id) {
+      const findAccrual = () =>
+        this.findPayrollAccrualEntryId(data.payroll_run_id, this.prisma.withoutScope());
+      let accrual_entry_id = run?.accounting_entry_id ?? (await findAccrual());
+      // QUI-1419: mientras la causación siga en la bandeja (mes cerrado u otra falla),
+      // el pago se arma igual y la espera ahí, sin contabilizar.
+      const waits_for_accrual =
+        !accrual_entry_id &&
+        !!(await this.awaitedEntryReason({
+          source_type: 'payroll.paid',
+          source_id: data.payroll_run_id,
+          organization_id: data.organization_id,
+        }));
+      // Su reintento pudo entrar entre las dos lecturas.
+      if (!accrual_entry_id && !waits_for_accrual) accrual_entry_id = await findAccrual();
+      if (!accrual_entry_id && !waits_for_accrual) {
         const msg =
           `Payroll paid #${data.payroll_run_id}: causación ausente; ` +
           `se omite el asiento de pago para no drenar pasivos sin causación`;
@@ -12207,16 +12717,20 @@ export class AutoEntryService {
         ),
       );
 
-      await this.createAutoEntry({
+      const event_data: AutoEntryEventData = {
         source_type: 'payroll.paid',
         source_id: data.payroll_run_id,
         organization_id: data.organization_id,
         store_id: data.store_id,
         accounting_entity_id: run?.accounting_entity_id ?? undefined,
+        entry_date: await this.instantEntryDate(run?.payment_date, data.store_id),
         description: `Nómina - Pago ${run?.payroll_number ?? 'del período'}`,
         lines,
         user_id: data.user_id,
-      });
+      };
+      await (waits_for_accrual
+        ? this.createEntryInOrder(event_data)
+        : this.createAutoEntry(event_data));
       result.created++;
     } catch (err) {
       result.failed++;
@@ -12341,15 +12855,340 @@ export class AutoEntryService {
             line('dispatch_note.return.cogs', 0, total),
           ],
     );
-    return this.createAutoEntry({
+    const event_data: AutoEntryEventData = {
       source_type: `return_decision.${data.movement}`,
       source_id: data.decision_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
       description: text,
       lines,
       user_id: data.user_id,
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
+    };
+    return out ? this.createAutoEntry(event_data) : this.createReturnedCostEntry(event_data);
+  }
+
+  /**
+   * QUI-1419 — un reembolso repuso mercancía: DR inventario / CR costo, por el costo con
+   * el que salió. Uno por reembolso. Va aparte de `refund.completed`, que solo mueve la
+   * venta. Los platos no llegan aquí: su costo lo mueve `order_item.refund_dish_disposition`.
+   */
+  async onRefundRestocked(data: RefundRestockCostEvent) {
+    return this.postRestockedCost(data, 'refund.restocked', data.refund_id);
+  }
+
+  /** QUI-1419 — lo mismo al reversar una entrega con reingreso. Uno por línea. */
+  async onOrderItemRestocked(data: OrderItemRestockCostEvent) {
+    return this.postRestockedCost(data, 'order_item.restocked', data.order_item_id);
+  }
+
+  private async postRestockedCost(
+    data: RefundRestockCostEvent | OrderItemRestockCostEvent,
+    source_type: 'refund.restocked' | 'order_item.restocked',
+    source_id: number,
+  ) {
+    const total = Number(data.total_cost || 0);
+    if (total <= 0) return null;
+    const text = `Producto devuelto — pedido ${data.order_number}`;
+    const event_data: AutoEntryEventData = {
+      source_type,
+      source_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      description: text,
+      lines: await Promise.all([
+        this.resolveAccountLine(
+          data.organization_id, 'dispatch_note.return.inventory', text, total, 0, data.store_id,
+        ),
+        this.resolveAccountLine(
+          data.organization_id, 'dispatch_note.return.cogs', text, 0, total, data.store_id,
+        ),
+      ]),
+      entry_date: await this.instantEntryDate(data.restocked_at, data.store_id),
+      user_id: data.user_id,
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
+    };
+    return this.createReturnedCostEntry(event_data, data.order_id);
+  }
+
+  /**
+   * QUI-1419 — hasta cuánto costo puede regresar este asiento. Una sola regla: cada unidad
+   * que vuelve regresa el costo de la salida que la sacó (venta, remisión, cocina o
+   * reposición), y solo si el asiento de esa salida está en los libros o en la bandeja; menos
+   * lo que ya regresaron las demás devoluciones. Hay que llamarla con el candado del pedido
+   * para que ese dato no cambie antes de contabilizar. `limit` en `Infinity`: entra
+   * completo. `entity_id`: el libro donde se cargó ese costo (QUI-1451).
+   */
+  private async returnableCost(
+    event: AutoEntryEventData,
+    sale: ReturnedCostSale,
+  ): Promise<{ limit: number; entity_id?: number }> {
+    const { organization_id, source_type, cost_exits } = event;
+    const source_id = event.source_id!;
+    const total = event.lines.reduce((sum, line) => sum + Number(line?.debit_amount ?? 0), 0);
+    // Hacia abajo: varias partes nunca suman más de lo cargado.
+    const upTo = (limit: number) => {
+      if (limit <= 0) return 0;
+      return limit >= total - 0.01 ? Infinity : Math.floor(limit * 100 + 1e-4) / 100;
+    };
+
+    if (sale.voids_return) {
+      const reception = `dispatch_note.received#${source_id}`;
+      const booked = await this.costEntryAmounts(event, [reception]);
+      const received = booked.get(reception) ?? 0;
+      const entity_id = booked.books.get(reception);
+      // Si solo se cargó una parte de lo que entró, se deshace esa misma parte.
+      const entered = event.received_cost;
+      if (!entered) return { limit: upTo(received), entity_id };
+      const limit = upTo(received >= entered - 0.01 ? Infinity : (total * received) / entered);
+      return { limit, entity_id };
+    }
+
+    const { exitSources, charges, returns, kitchen, cancelled_dishes } =
+      await this.costEntriesOfSale(event, sale);
+    const amounts = await this.costEntryAmounts(event, [
+      ...charges, ...returns, ...cancelled_dishes,
+    ]);
+    // El propio asiento, si ya espera en la bandeja, no gasta su tope.
+    amounts.delete(`${source_type}#${source_id}`);
+    const amountOf = (keys: Iterable<string>) =>
+      [...keys].reduce((sum, key) => sum + (amounts.get(key) ?? 0), 0);
+
+    let covered = Infinity;
+    if (cost_exits) {
+      // Varias líneas pueden salir con el mismo asiento: lo comparten.
+      const by_entry = new Map<string, { cost: number; keys: string[] }>();
+      for (const exit of cost_exits) {
+        const keys = exitSources(exit);
+        const group = by_entry.get(keys.join()) ?? { cost: 0, keys };
+        group.cost += exit.cost;
+        by_entry.set(keys.join(), group);
+      }
+      covered = [...by_entry.values()].reduce(
+        (sum, { cost, keys }) => sum + Math.min(cost, amountOf(keys)),
+        0,
+      );
+    }
+    let returned = 0;
+    for (const key of returns) {
+      const amount = amounts.get(key) ?? 0;
+      // Anular una devolución libera el costo que ella había regresado.
+      if (Number.isFinite(amount)) returned += returns.voided.has(key) ? -amount : amount;
+    }
+    // Un plato cancelado entra sin este tope: descuenta hasta lo que cargó la cocina, nunca
+    // el costo de otro producto del pedido.
+    const from_kitchen = amountOf(cancelled_dishes);
+    if (Number.isFinite(from_kitchen)) returned += Math.min(from_kitchen, amountOf(kitchen));
+    const origin = (cost_exits?.flatMap(exitSources) ?? [...charges]).find((key) =>
+      amounts.books.has(key),
+    );
+    return {
+      limit: upTo(Math.min(covered, amountOf(charges) - returned)),
+      entity_id: origin ? amounts.books.get(origin) : undefined,
+    };
+  }
+
+  /**
+   * Asientos (`origen#id`) que cargaron el costo de una venta y los que ya regresaron parte
+   * de él. `exitSources` dice cuál o cuáles cargaron el de una salida.
+   */
+  private async costEntriesOfSale(event: AutoEntryEventData, sale: ReturnedCostSale) {
+    const { organization_id, source_type, source_id } = event;
+    const { order_id, sale_note_id } = sale;
+    const exits = event.cost_exits ?? [];
+    const db = this.prisma.withoutScope();
+    const store = { organization_id };
+    const charges = new Set<string>();
+    const returns = Object.assign(new Set<string>(), { voided: new Set<string>() });
+
+    const note_ids = [
+      ...new Set([sale_note_id, ...exits.map((exit) => exit.dispatch_note_id)].filter((id) => id != null)),
+    ] as number[];
+    const notes = await db.dispatch_notes.findMany({
+      where: {
+        store,
+        OR: [
+          ...(order_id ? [{ order_id }, { related_dispatch: { order_id } }] : []),
+          { id: { in: note_ids } },
+          { related_dispatch_id: { in: note_ids } },
+        ],
+      },
+      select: { id: true, subtype: true },
     });
+    for (const { id, subtype } of notes) {
+      const undone = `dispatch_note.void#${id}`;
+      returns.add(undone);
+      if (subtype === 'customer_return') {
+        returns.add(`dispatch_note.received#${id}`);
+        returns.voided.add(undone);
+      } else {
+        charges.add(`dispatch_note.delivered#${id}`);
+      }
+    }
+
+    const sale_entry = order_id ? [`order.completed#${order_id}`] : [];
+    // Sin pedido no hay filas: ningún id es 0.
+    const of_order = { order_id: order_id ?? 0 };
+    const [lines, decisions, refunds, productions] = await Promise.all([
+      db.order_items.findMany({
+        where: of_order,
+        select: {
+          id: true, product_id: true, product_variant_id: true, inventory_consumed_at_fire: true,
+          cancelled_at: true,
+        },
+      }),
+      db.order_return_decisions.findMany({ where: of_order, select: { id: true } }),
+      db.refunds.findMany({
+        where: of_order,
+        select: { id: true, refund_items: { select: { id: true } } },
+      }),
+      db.production_orders.findMany({
+        where: { ...of_order, store },
+        select: { id: true, product_id: true, product_variant_id: true },
+      }),
+    ]);
+    const dishes = lines.filter((line) => line.inventory_consumed_at_fire).map((line) => line.id);
+    const kitchen =
+      order_id && dishes.length > 0
+        ? await this.kitchenCostEntries(organization_id, order_id, dishes)
+        : [];
+    for (const key of [
+      ...sale_entry,
+      ...kitchen,
+      ...productions.map((row) => `production.sale_cogs#${row.id}`),
+    ]) {
+      charges.add(key);
+    }
+    for (const { id } of decisions) {
+      // Lo que vuelve en una decisión salió antes que la reposición de esa misma decisión.
+      if (source_type !== 'return_decision.returned' || id !== source_id) {
+        charges.add(`return_decision.delivered#${id}`);
+      }
+      returns.add(`return_decision.returned#${id}`);
+    }
+    for (const { id, refund_items } of refunds) {
+      returns.add(`refund.restocked#${id}`);
+      for (const item of refund_items) returns.add(`${DISH_SOURCE.refund}#${item.id}`);
+    }
+    // Lo que se desechó no cuenta: `costEntryAmounts` lo deja fuera.
+    const cancelled_dishes = new Set<string>();
+    for (const { id, cancelled_at, inventory_consumed_at_fire } of lines) {
+      returns.add(`order_item.restocked#${id}`);
+      (cancelled_at && inventory_consumed_at_fire ? cancelled_dishes : returns).add(`${DISH_SOURCE.line}#${id}`);
+    }
+    if (order_id && dishes.length > 0) {
+      const cancelled_units = await db.audit_logs.findMany({
+        where: {
+          resource: AuditResource.ORDERS,
+          resource_id: order_id,
+          action: PARTIAL_DISPOSITION_ACTION,
+        },
+        select: { id: true },
+      });
+      for (const { id } of cancelled_units) {
+        cancelled_dishes.add(`${DISH_SOURCE.cancelled_units}#${id}`);
+      }
+    }
+
+    const exitSources = (exit: ExitRef): string[] => {
+      if (exit.decision_id != null) return [`return_decision.delivered#${exit.decision_id}`];
+      if (exit.dispatch_note_id != null) return [`dispatch_note.delivered#${exit.dispatch_note_id}`];
+      const line = lines.find((row) => row.id === exit.order_item_id);
+      // Un plato no entra con la venta: entra al enviarlo a cocina o al producir el programado.
+      if (line?.inventory_consumed_at_fire) return kitchen;
+      const production = line && exit.by_production && findProductionOrderForLine(productions, line);
+      return production ? [`production.sale_cogs#${production.id}`] : sale_entry;
+    };
+    return { exitSources, charges, returns, kitchen, cancelled_dishes };
+  }
+
+  /**
+   * Asientos que cargan los platos del pedido. Un envío a varias estaciones deja uno solo, en
+   * la primera comanda. Lo cargado a una habitación cambió de pedido, pero sus comandas siguen
+   * en el de origen.
+   */
+  private async kitchenCostEntries(
+    organization_id: number,
+    order_id: number,
+    dishes: number[],
+  ): Promise<string[]> {
+    const db = this.prisma.withoutScope();
+    const store = { organization_id };
+    const [tickets, schedules] = await Promise.all([
+      db.kitchen_tickets.findMany({
+        where: {
+          store,
+          OR: [
+            { order_id },
+            {
+              order: {
+                kitchen_tickets: { some: { items: { some: { order_item_id: { in: dishes } } } } },
+              },
+            },
+          ],
+        },
+        select: { id: true },
+      }),
+      db.order_fulfillment_schedules.findMany({ where: { order_id, store }, select: { id: true } }),
+    ]);
+    return [
+      ...tickets.map((row) => `kitchen.fired#${row.id}`),
+      ...schedules.map((row) => `scheduled_order.produced#${row.id}`),
+    ];
+  }
+
+  /**
+   * Valor de estos asientos (`origen#id`): los de los libros y los que esperan en la bandeja.
+   * Uno que espera sin líneas guardadas cuenta sin tope: entra al reintentarlo. Un plato que se
+   * desechó no aparece: su costo pasó a pérdida, no regresó. `books`: el libro de los que ya
+   * están registrados, si es de esa tienda o de la organización.
+   */
+  private async costEntryAmounts(
+    { organization_id, store_id }: { organization_id: number; store_id?: number },
+    keys: string[],
+  ): Promise<Map<string, number> & { books: Map<string, number> }> {
+    const amounts = Object.assign(new Map<string, number>(), {
+      books: new Map<string, number>(),
+    });
+    const by_type = new Map<string, number[]>();
+    for (const key of new Set(keys)) {
+      const [source_type, id] = key.split('#');
+      by_type.set(source_type, [...(by_type.get(source_type) ?? []), Number(id)]);
+    }
+    if (by_type.size === 0) return amounts;
+    const sources = [...by_type].map(([source_type, ids]) => ({
+      source_type,
+      source_id: { in: ids },
+    }));
+    const is_waste = (source_type: string | null, description: string | null) =>
+      DISH_SOURCES.includes(source_type ?? '') && !!description?.startsWith(DISH_WASTE);
+    for (const { source_type, source_id, description, lines } of await this.pendingEntries(
+      organization_id, { OR: sources },
+    )) {
+      if (is_waste(source_type, description)) continue;
+      amounts.set(
+        `${source_type}#${source_id}`,
+        lines.length > 0 ? lines.reduce((sum, line) => sum + line.debit_amount, 0) : Infinity,
+      );
+    }
+    const booked = await this.prisma.withoutScope().accounting_entries.findMany({
+      where: { organization_id, status: { not: 'voided' }, OR: sources },
+      select: {
+        source_type: true, source_id: true, total_debit: true, description: true,
+        accounting_entity_id: true, accounting_entity: { select: { store_id: true } },
+      },
+    });
+    for (const entry of booked) {
+      if (is_waste(entry.source_type, entry.description)) continue;
+      const key = `${entry.source_type}#${entry.source_id}`;
+      amounts.set(key, Number(entry.total_debit));
+      const own = entry.accounting_entity?.store_id;
+      if (entry.accounting_entity_id != null && (own == null || own === store_id)) {
+        amounts.books.set(key, entry.accounting_entity_id);
+      }
+    }
+    return amounts;
   }
 
   /**
@@ -12365,8 +13204,12 @@ export class AutoEntryService {
     store_id?: number;
     subtype: string;
     total_cost: number;
+    /** QUI-1419: cuándo se movió la mercancía. */
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    /** QUI-1419: en `customer_return`, de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
   }) {
     const total = Number(data.total_cost || 0);
     if (total <= 0) return null;
@@ -12423,15 +13266,20 @@ export class AutoEntryService {
       ]);
     }
 
-    return this.createAutoEntry({
+    const event_data: AutoEntryEventData = {
       source_type: 'dispatch_note.received',
       source_id: data.dispatch_note_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
       description: `Remisión recibida ${data.dispatch_number} — ${data.subtype}`,
       lines,
       user_id: data.user_id,
-    });
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
+    };
+    return data.subtype === 'customer_return'
+      ? this.createReturnedCostEntry(event_data)
+      : this.createAutoEntry(event_data);
   }
 
   /**
@@ -12448,8 +13296,14 @@ export class AutoEntryService {
     direction: string;
     subtype: string;
     total_cost: number;
+    /** QUI-1419: cuándo se movió la mercancía. */
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    /** QUI-1419: al anular una entrega, de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
+    /** QUI-1419: al anular una devolución, el costo con el que había entrado. */
+    received_cost?: number;
   }) {
     const total = Number(data.total_cost || 0);
     if (total <= 0) return null;
@@ -12532,16 +13386,22 @@ export class AutoEntryService {
       this.prisma.withoutScope(),
       data,
     );
-    return this.createAutoEntry({
+    const event_data: AutoEntryEventData = {
       source_type: 'dispatch_note.void',
       source_id: data.dispatch_note_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       ...(accounting_entity_id != null && { accounting_entity_id }),
+      entry_date: await this.instantEntryDate(data.occurred_at, data.store_id),
       description: `Remisión anulada ${data.dispatch_number} — reversa (${data.direction}/${data.subtype})`,
       lines,
       user_id: data.user_id,
-    });
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
+      ...(data.received_cost ? { received_cost: data.received_cost } : {}),
+    };
+    return data.subtype === 'purchase_receipt'
+      ? this.createAutoEntry(event_data)
+      : this.createReturnedCostEntry(event_data);
   }
 
   /**
@@ -12834,16 +13694,30 @@ export class AutoEntryService {
      * `(source_type, source_id)` y la línea puede reclasificarse varias veces.
      */
     partial_disposition_id?: number;
+    /** QUI-1419: reembolso; cada uno asienta su parte de la línea, con su `refund_items.id`. */
+    refund_item_id?: number;
+    /** QUI-1419: cuándo volvió o se desechó. Sin él, ahora: se avisa apenas ocurre. */
+    disposed_at?: Date;
+    /** QUI-1419: un plato entregado que vuelve (`reuse`), de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
   }) {
     const amount = Number(data.total_cost || 0);
     if (amount <= 0) return null;
+    const is_refund = data.refund_item_id != null;
+    // Antes la línea entera se asentaba al completarse: lo que ya entró así no se repite.
+    if (is_refund && (await this.dishLineBooked(data.organization_id, data.order_item_id))) {
+      return null;
+    }
+    const action = data.disposition === 'waste' ? DISH_WASTE : 'Reuso';
+    // Con `cost_exits` lo decide el costo que regresa (`withReturnableCost`).
+    const accounting_entity_id = data.cost_exits ? undefined : await this.dishCostBook(data);
     const lines = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         data.disposition === 'waste'
           ? 'order_item.prepared_waste.shrinkage'
           : 'order_item.prepared_reuse.inventory',
-        `${data.disposition === 'waste' ? 'Merma' : 'Reuso'} plato cancelado (orden #${data.order_id}, ítem #${data.order_item_id})`,
+        `${action} plato ${is_refund ? 'devuelto' : 'cancelado'} (orden #${data.order_id}, ítem #${data.order_item_id})`,
         amount, 0, data.store_id,
       ),
       this.resolveAccountLine(
@@ -12853,19 +13727,54 @@ export class AutoEntryService {
         0, amount, data.store_id,
       ),
     ]);
-    const entryData = {
-      source_type:
-        data.partial_disposition_id != null
-          ? 'order_item.prepared_disposition_partial'
-          : 'order_item.prepared_disposition',
-      source_id: data.partial_disposition_id ?? data.order_item_id,
+    const entryData: AutoEntryEventData = {
+      source_type: is_refund
+        ? DISH_SOURCE.refund
+        : data.partial_disposition_id != null
+          ? DISH_SOURCE.cancelled_units
+          : DISH_SOURCE.line,
+      source_id: data.refund_item_id ?? data.partial_disposition_id ?? data.order_item_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
-      description: `${data.disposition === 'waste' ? 'Merma' : 'Reuso'} plato preparado — orden #${data.order_id}, ítem #${data.order_item_id}`,
+      entry_date: await this.instantEntryDate(data.disposed_at ?? new Date(), data.store_id),
+      ...(accounting_entity_id != null && { accounting_entity_id }),
+      description: `${action} plato ${is_refund ? 'devuelto' : 'preparado'} — orden #${data.order_id}, ítem #${data.order_item_id}`,
       lines,
       user_id: data.user_id,
+      ...(data.cost_exits ? { cost_exits: data.cost_exits } : {}),
     };
-    return this.createAutoEntry(entryData);
+    return data.cost_exits
+      ? this.createReturnedCostEntry(entryData, data.order_id)
+      : this.createAutoEntry(entryData);
+  }
+
+  /** QUI-1451 — libro donde la cocina cargó el costo de ese plato; `undefined`: el vigente. */
+  private async dishCostBook(data: {
+    order_id: number;
+    order_item_id: number;
+    organization_id: number;
+    store_id?: number;
+  }): Promise<number | undefined> {
+    const { organization_id, order_id, order_item_id } = data;
+    if (!(await hasPreviousBooks(this.prisma.withoutScope(), organization_id))) return undefined;
+    const fired = await this.kitchenCostEntries(organization_id, order_id, [order_item_id]);
+    const { books } = await this.costEntryAmounts(data, fired);
+    return fired.map((key) => books.get(key)).find((book) => book != null);
+  }
+
+  /** ¿La línea ya tiene su asiento completo, en los libros o esperando en la bandeja? */
+  private async dishLineBooked(organization_id: number, order_item_id: number): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    const query = {
+      where: { organization_id, source_type: DISH_SOURCE.line, source_id: order_item_id },
+      select: { id: true },
+    } as const;
+    return !!(
+      (await db.accounting_entries.findFirst(query)) ??
+      (await db.accounting_entry_failures.findFirst({
+        ...query, where: { ...query.where, resolved_at: null },
+      }))
+    );
   }
 
   /** {@link postRefundCompleted}, one return of the order at a time. */
@@ -16753,6 +17662,8 @@ export class AutoEntryService {
     /** QUI-1454: día que eligió quien aprobó. Sin él, el de la aprobación. */
     expense_date?: Date | null;
     user_id?: number;
+    /** QUI-1419: momento en que se aprobó. */
+    approved_at?: Date | null;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
     const desc = (concept: string) =>
@@ -16919,8 +17830,9 @@ export class AutoEntryService {
         reference: data.settlement_number,
         concept: 'Saldo de prestaciones',
         balances: carried,
-        // El mismo mes elegido para el gasto de la liquidación.
-        entry_date: data.expense_date,
+        // El mismo día del gasto de la liquidación: el elegido o el de la aprobación.
+        entry_date:
+          data.expense_date ?? (await this.instantEntryDate(data.approved_at, data.store_id)),
         user_id: data.user_id,
       });
     }
@@ -16931,6 +17843,7 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: data.store_id,
       accounting_entity_id: data.accounting_entity_id,
+      entry_date: await this.instantEntryDate(data.approved_at, data.store_id),
       description: `Liquidación causada ${data.settlement_number} - ${data.employee_name}`,
       // Va en el asiento: si queda en la bandeja, el reintento conserva la fecha.
       ...(data.expense_date && { entry_date: data.expense_date }),
@@ -16974,6 +17887,8 @@ export class AutoEntryService {
     pension_deduction: number;
     net_settlement: number;
     user_id?: number;
+    /** QUI-1419: momento en que se pagó. */
+    paid_at?: Date | null;
   }) {
     const lines: (AutoEntryLine | null)[] = [];
     const desc = (concept: string) =>
@@ -17048,12 +17963,13 @@ export class AutoEntryService {
       data.organization_id,
       [{ source_type: 'settlement.approved', ids: [data.settlement_id] }],
     );
-    return this.createAutoEntry({
+    return this.createEntryInOrder({
       source_type: 'settlement.paid',
       source_id: data.settlement_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       ...(accounting_entity_id != null && { accounting_entity_id }),
+      entry_date: await this.instantEntryDate(data.paid_at, data.store_id),
       description: `Liquidación pagada ${data.settlement_number} - ${data.employee_name}`,
       lines,
       user_id: data.user_id,
@@ -18901,13 +19817,33 @@ export class AutoEntryService {
    * (source_type, source_id, entity), so a second `expense.refunded` entry
    * for the same expense would be silently skipped.
    */
-  async onExpenseRefunded(data: {
-    expense_id: number;
-    organization_id: number;
-    store_id?: number;
-    amount: number;
-    user_id?: number;
-  } & ExpensePaymentOrigin) {
+  async onExpenseRefunded(data: ExpenseRefundData) {
+    return this.createEntryInOrder(await this.expenseRefundEvent(data));
+  }
+
+  /**
+   * QUI-1419 — un reintegro que esperaba se arma de nuevo al reintentarlo: sus cuentas
+   * salen de la aprobación y del pago, que quizá no estaban en los libros antes.
+   */
+  async refreshExpenseRefund(event: AutoEntryEventData): Promise<AutoEntryEventData> {
+    const expense = await this.prisma.withoutScope().expenses.findFirst({
+      where: { id: event.source_id, organization_id: event.organization_id },
+      select: { amount: true, payment_source: true, bank_account_id: true },
+    });
+    if (!expense) return event;
+    const fresh = await this.expenseRefundEvent({
+      expense_id: event.source_id!,
+      organization_id: event.organization_id,
+      store_id: event.store_id,
+      user_id: event.user_id,
+      amount: Number(expense.amount),
+      payment_source: expense.payment_source,
+      bank_account_id: expense.bank_account_id,
+    });
+    return { ...fresh, entry_date: event.entry_date };
+  }
+
+  private async expenseRefundEvent(data: ExpenseRefundData): Promise<AutoEntryEventData> {
     const category_account_code = await this.expenseCategoryAccountCode(data);
     const accounting_entity_id = await this.expenseEntityId(data);
     const money = (amount: number) =>
@@ -18974,16 +19910,17 @@ export class AutoEntryService {
       })),
     );
 
-    return this.createAutoEntry({
+    return {
       source_type: 'expense.refunded',
       source_id: data.expense_id,
       organization_id: data.organization_id,
       store_id: data.store_id,
       ...(accounting_entity_id != null && { accounting_entity_id }),
+      entry_date: await this.instantEntryDate(data.refunded_at, data.store_id),
       description: `Reintegro gasto #${data.expense_id}`,
       lines,
       user_id: data.user_id,
-    });
+    };
   }
 
   /**
@@ -19000,7 +19937,7 @@ export class AutoEntryService {
     event: AutoEntryEventData,
   ) {
     if (data.expense_kind !== 'vendor_support_document') {
-      return this.createAutoEntry(event);
+      return this.createEntryInOrder(event);
     }
     const step = event.source_type === 'expense.paid' ? 'paid' : 'approved';
     const doc = await this.supportDocument(event);
@@ -19295,6 +20232,82 @@ export class AutoEntryService {
     return [];
   }
 
+  /**
+   * QUI-1419: anular deshace la aprobación en el día en que quedó, para que el
+   * gasto no sobre en un mes y falte en otro. Si ese mes ya se cerró, la
+   * anulación va con la fecha de hoy y el mes cerrado no cambia. Sin asiento de
+   * aprobación (quedó en la bandeja), lleva la fecha que aquel tendría.
+   */
+  private async expenseCancellationDate(data: {
+    expense_id: number;
+    organization_id: number;
+    store_id?: number;
+    expense_date?: Date | null;
+  }): Promise<Date | undefined> {
+    const approval = await this.prisma
+      .withoutScope()
+      .accounting_entries.findFirst({
+        where: {
+          organization_id: data.organization_id,
+          source_type: 'expense.approved',
+          source_id: data.expense_id,
+          status: 'posted',
+        },
+        orderBy: { id: 'desc' },
+        select: { entry_date: true, fiscal_period: { select: { status: true } } },
+      });
+    if (!approval) return dateOnlyEntryDate(data.expense_date);
+    return approval.fiscal_period?.status === 'open'
+      ? approval.entry_date
+      : this.resolveEntryDate(data.store_id);
+  }
+
+  /**
+   * QUI-1419: si la aprobación nunca entró a los libros, anular el gasto la retira de la
+   * bandeja y no hay nada que reversar. `true` si se retiró.
+   */
+  private async dropPendingExpenseApproval(data: {
+    expense_id: number;
+    organization_id: number;
+  }): Promise<boolean> {
+    const { expense_id: source_id, organization_id } = data;
+    const waits = await this.awaitedEntryReason({
+      source_type: 'expense.cancelled',
+      source_id,
+      organization_id,
+    });
+    if (!waits) return false;
+    await this.prisma.withoutScope().accounting_entry_failures.updateMany({
+      where: { organization_id, source_type: 'expense.approved', source_id, resolved_at: null },
+      data: { resolved_at: new Date() },
+    });
+    this.logger.log(`expense.approved #${source_id}: retirado de la bandeja, el gasto se anuló`);
+    return true;
+  }
+
+  /**
+   * QUI-1419: el reintento acaba de contabilizar la aprobación de un gasto. Si se anuló
+   * mientras tanto, la anulación no la encontró: se reversa ahora. El gasto se lee después
+   * de contabilizar, así una anulación posterior la encuentra por sí sola.
+   */
+  async cancelRetriedExpense(data: {
+    expense_id: number;
+    organization_id: number;
+    user_id?: number;
+  }) {
+    const expense = await this.prisma.withoutScope().expenses.findFirst({
+      where: { id: data.expense_id, organization_id: data.organization_id, state: 'cancelled' },
+      select: { store_id: true, amount: true, expense_date: true },
+    });
+    if (!expense) return null;
+    return this.onExpenseCancelled({
+      ...data,
+      store_id: expense.store_id,
+      amount: Number(expense.amount),
+      expense_date: expense.expense_date,
+    });
+  }
+
   async onExpenseCancelled(data: {
     expense_id: number;
     organization_id: number;
@@ -19304,10 +20317,13 @@ export class AutoEntryService {
     expense_kind?: ExpenseEventKind;
     /** Documento soporte ya pagado: también se reversa su pago. */
     support_document_paid?: boolean;
+    /** QUI-1419: fecha del gasto (solo día). */
+    expense_date?: Date | null;
   }) {
     if (data.expense_kind === 'vendor_support_document') {
       return this.onSupportDocumentVoided(data);
     }
+    if (await this.dropPendingExpenseApproval(data)) return null;
     const category_account_code = await this.expenseCategoryAccountCode(data);
     const lines: (AutoEntryLine | null)[] = [
       await this.resolveAccountLine(
@@ -19347,6 +20363,7 @@ export class AutoEntryService {
       organization_id: data.organization_id,
       store_id: data.store_id,
       ...(accounting_entity_id != null && { accounting_entity_id }),
+      entry_date: await this.expenseCancellationDate(data),
       description: `Cancelación gasto #${data.expense_id}`,
       lines,
       user_id: data.user_id,

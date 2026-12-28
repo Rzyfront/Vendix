@@ -633,7 +633,8 @@ describe('QUI-1349 · «Devoluciones y cancelaciones»', () => {
         $queryRaw: jest.fn().mockResolvedValue([{ id: 1, state: 'created' }]),
         kitchen_ticket_items: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
         payments: { findFirst: jest.fn().mockResolvedValue(null) },
-        order_items: { update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
+        inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
+        order_items: { findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }), update: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
         orders: { findFirst: jest.fn().mockResolvedValue({ active_financial_split_id: null }), update: jest.fn() },
       };
       const db = {

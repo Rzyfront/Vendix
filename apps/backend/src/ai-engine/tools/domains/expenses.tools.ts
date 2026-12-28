@@ -555,6 +555,7 @@ export function createExpenseTools(deps: ExpenseToolDeps): RegisteredTool[] {
           resumen: `${expenseLabel(row)} aprobado.`,
           expense_id: row.id ?? id,
           estado: row.state ?? 'approved',
+          ...(row.accounting_warnings?.length && { nota: row.accounting_warnings.join(' ') }),
           ...(await readBack(
             () => deps.expensesService.findOne(id),
             (fresh: any) => ({ estado: fresh.state, monto: Number(fresh.amount) }),

@@ -13,6 +13,18 @@ import {
 } from '../../../payments/utils/credit-payment-legs.util';
 import { tracksNonCashPayments } from '../../../cash-registers/movements/cash-movement-policy.util';
 import { costLayerUnits } from '../../../inventory/shared/helpers/cost-layer-units.helper';
+import { restockAtSoldCost } from '../../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import {
+  addReturnedCost,
+  addReturnedCosts,
+  returnedTotal,
+  type CostExit,
+} from '../../shared/cost-exit';
+import { returnedLeafCost, returnedParts, saleExit } from '../../shared/returned-parts.util';
+import {
+  REFUND_RESTOCK_COST_EVENT,
+  type RefundRestockCostEvent,
+} from '../../shared/refund-restock-cost.event';
 import { assertComboRestockSupported } from '../utils/combo-restock.util';
 import {
   Injectable,
@@ -152,6 +164,12 @@ import {
 } from '../../shared/refund-cancelled-lines.util';
 import { refundTipCents } from '../utils/refund-tip.util';
 import { decidedNotRefunded, decidedUnitsBack } from '../utils/return-decision.util';
+import {
+  dishPartCosts,
+  dishPartExits,
+  leafUnits,
+  type DishRefundPart,
+} from '../utils/dish-refund-cost.util';
 import { totalsAfterRefund } from '../../shared/cancellation-refund-split.util';
 import { forgiveCreditInterest, interestRefundCents } from '../../shared/credit-interest-return.util';
 
@@ -201,13 +219,18 @@ export interface DishRefundPostCommit {
   cancelledTicketIds: number[];
   /** Tickets partially cancelled in-tx → `emitTicketUpdatedEvent` each. */
   updatedTicketIds: number[];
-  /** One reclass per fully-covered dish line with known cost > 0. */
+  /** QUI-1419 — one per refunded dish line: the cost of what that refund moved. */
   reclassJobs: Array<{
+    refund_item_id: number;
     order_item_id: number;
     organization_id: number;
     disposition: 'reuse' | 'waste';
     total_cost: number;
+    /** QUI-1419 — en `reuse`, de qué salidas es ese costo. */
+    cost_exits?: CostExit[];
   }>;
+  /** QUI-1419 — costo de lo que volvió a la bodega, por la salida que lo sacó (sin platos). */
+  restockedExits: CostExit[];
 }
 
 /** Fields of a returned line that decide its stock movement. */
@@ -383,11 +406,29 @@ export type CancellationLegRefundResult = Awaited<
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+interface DishLedgerRow {
+  id: number;
+  refund_id: number;
+  quantity: number;
+  inventory_action: string | null;
+}
+
+type DishPartToBook = Pick<DishRefundPart, 'refund_item_id' | 'destination' | 'replaced_exits'> & {
+  cost: number;
+};
+
+/** QUI-1419 — refunds from before each part had its own entry: `costs` goes by position. */
+const unbookedParts = (parts: readonly DishRefundPart[], costs: readonly number[]): DishPartToBook[] =>
+  parts.flatMap((part, index) =>
+    part.booked_cost == null && costs[index] > 0 ? [{ ...part, cost: costs[index] }] : [],
+  );
+
 /** Drops what a rolled back transaction had collected. */
 function clearDishPostCommit(postCommit: DishRefundPostCommit): void {
   postCommit.cancelledTicketIds.length = 0;
   postCommit.updatedTicketIds.length = 0;
   postCommit.reclassJobs.length = 0;
+  postCommit.restockedExits.length = 0;
 }
 
 const CHANNEL_PAYMENT_STATES = ['succeeded', 'partially_refunded'];
@@ -2157,6 +2198,7 @@ export class RefundFlowService {
       cancelledTicketIds: [],
       updatedTicketIds: [],
       reclassJobs: [],
+      restockedExits: [],
     };
 
     // B25 — tramos (pago + método + monto) calculados DENTRO de la tx: si el monto
@@ -2829,7 +2871,13 @@ export class RefundFlowService {
         // operator reconciliation, never thrown. Guarded no-op for refunds
         // without dish lines.
         await this.drainDishPostCommit(dishPostCommit, {
-          orderId, storeId: order.store_id, refundId: completedRefund.id, userId,
+          orderId,
+          orderNumber: order.order_number,
+          organizationId: order.stores?.organization_id,
+          storeId: order.store_id,
+          refundId: completedRefund.id,
+          restockedAt: completedRefund.processed_at,
+          userId,
         });
 
         this.logger.log(
@@ -3062,11 +3110,15 @@ export class RefundFlowService {
     for (const item of items) {
       // QUI-1210 S4 — the cancel core below owns this line's stock.
       if (stockByCancelCore.has(item.order_item_id)) continue;
-      if (item.inventory_action === 'no_return') continue;
-
       const orderItem = orderItems.find(
         (oi) => oi.id === item.order_item_id,
       );
+      if (item.inventory_action === 'no_return') {
+        if (orderItem?.products?.product_type === 'prepared' && orderItem.skip_kds !== true) {
+          await this.queueEarlierDishParts(tx, { line: orderItem, refundId, organizationId, postCommit });
+        }
+        continue;
+      }
       if (!orderItem?.products) continue;
 
       // Paso 6 — dish branch: restock / write_off / no_return for fired
@@ -3087,6 +3139,7 @@ export class RefundFlowService {
           refundId,
           orderReason: reason,
           item,
+          line: orderItem,
           soldQuantity: Number(orderItem.quantity ?? 0),
           fired:
             firedByOrderItem.get(item.order_item_id) ??
@@ -3129,20 +3182,21 @@ export class RefundFlowService {
           : Math.round((refundedStockUnits * units) / item.quantity);
 
       if (item.inventory_action === 'restock' && item.location_id) {
-        if (units > 0) await this.stockLevelManager.updateStock(
-          {
+        const unitsBack = Number(item.quantity) - back.discarded;
+        const parts = await returnedParts(tx, orderItem, units > 0 ? units : unitsBack, refundId);
+        if (units > 0) {
+          const { costs } = await restockAtSoldCost(tx, this.stockLevelManager, parts, {
             product_id: orderItem.products.id,
             variant_id: orderItem.product_variants?.id,
             location_id: item.location_id,
             quantity_change: stockUnits,
-            movement_type: 'return',
             reason: `Refund #${refundId}: ${reason}`,
             user_id: userId,
             order_item_id: orderItem.id,
             create_movement: true,
-          },
-          tx,
-        );
+          });
+          addReturnedCosts(postCommit.restockedExits, parts.map((part) => part.exit), costs);
+        }
 
         // Con el producto vuelven las adiciones que salieron con él. Las
         // unidades devueltas antes son las de reembolsos vigentes que
@@ -3157,11 +3211,12 @@ export class RefundFlowService {
         });
         await restockStockLineAddons(tx, this.stockLevelManager, {
           order_item_id: orderItem.id,
-          units: Number(item.quantity) - back.discarded,
+          units: unitsBack,
           units_before: returnedBefore,
           reason: `reembolso #${refundId}`,
           source_module: 'refund_addons',
           user_id: userId,
+          returned: { parts, exits: postCommit.restockedExits },
         });
 
         // QUI-431 — serialized product returning to sellable stock: move
@@ -3465,12 +3520,41 @@ export class RefundFlowService {
     );
   }
 
-  /** Best-effort KDS events and COGS reclass collected by `moveRefundStock`. */
+  /** Best-effort KDS events and costs collected by `moveRefundStock`. */
   private async drainDishPostCommit(
     postCommit: DishRefundPostCommit,
-    ctx: { orderId: number; storeId: number; refundId: number; userId: number | null | undefined },
+    ctx: {
+      orderId: number;
+      orderNumber: string;
+      organizationId: number | null | undefined;
+      storeId: number;
+      refundId: number;
+      restockedAt: Date | null | undefined;
+      userId: number | null | undefined;
+    },
   ): Promise<void> {
     const { orderId, storeId, refundId, userId } = ctx;
+    const restockedCost = returnedTotal(postCommit.restockedExits);
+    if (restockedCost > 0 && ctx.organizationId) {
+      const event: RefundRestockCostEvent = {
+        refund_id: refundId,
+        order_id: orderId,
+        order_number: ctx.orderNumber,
+        organization_id: ctx.organizationId,
+        store_id: storeId,
+        total_cost: restockedCost,
+        cost_exits: postCommit.restockedExits,
+        restocked_at: ctx.restockedAt ?? new Date(),
+        user_id: userId ?? undefined,
+      };
+      try {
+        this.eventEmitter.emit(REFUND_RESTOCK_COST_EVENT, event);
+      } catch (error) {
+        this.logger.error(
+          `Refund #${refundId}: restocked cost ${event.total_cost} could not be announced: ${errorText(error)}`,
+        );
+      }
+    }
     const kds = this.kitchenFireService;
     for (const ticketId of postCommit.cancelledTicketIds) {
       try {
@@ -3503,11 +3587,14 @@ export class RefundFlowService {
         await this.autoEntryService.onPreparedDishDisposition({
           order_id: orderId,
           order_item_id: job.order_item_id,
+          refund_item_id: job.refund_item_id,
           organization_id: job.organization_id,
           store_id: storeId,
           disposition: job.disposition,
           total_cost: job.total_cost,
+          disposed_at: ctx.restockedAt ?? new Date(),
           user_id: userId ?? undefined,
+          ...(job.cost_exits ? { cost_exits: job.cost_exits } : {}),
         });
       } catch (error) {
         this.logger.error(
@@ -4109,10 +4196,10 @@ export class RefundFlowService {
    *     lines on the same ticket keep cooking); SSE (`ticket.cancelled` /
    *     `ticket.updated`) and the COGS reclass (`onPreparedDishDisposition`,
    *     existing lane, no new mapping keys) run post-commit via `postCommit`.
-   *     The reclass posts only when the line is FULLY covered, because the
-   *     lane's idempotency key is the order_item (a second post would be
-   *     skipped as duplicate): stock converges in-tx per partial, the single
-   *     reclass lands when the line closes.
+   *     QUI-1419 — each refund posts the cost of what IT moved, keyed by its
+   *     own `refund_items.id`; the parts add up exactly to the line's cost.
+   *     Parts refunded before that rule have no entry: they are posted, each
+   *     with its own destination, when the line closes.
    *
    * Never touches the anti-double-discount invariant: no flag is flipped
    * here, so a later payment still skips fired lines (`flag=true`) and
@@ -4127,6 +4214,7 @@ export class RefundFlowService {
       refundId: number;
       orderReason: string;
       item: RefundStockItem;
+      line: RefundStockOrderItem;
       soldQuantity: number;
       fired: boolean;
       userId: number | null | undefined;
@@ -4134,7 +4222,7 @@ export class RefundFlowService {
     },
   ): Promise<void> {
     const {
-      orderId, storeId, organizationId, refundId, item, soldQuantity, fired,
+      orderId, storeId, organizationId, refundId, item, line, soldQuantity, fired,
       userId, postCommit,
     } = input;
     const orderItemId = item.order_item_id;
@@ -4167,36 +4255,7 @@ export class RefundFlowService {
     // 2. Recorded consumption for this line (fire leaves, or the own-stock
     // sale for non-restaurant/legacy paths). Empty for recipe-less fires
     // and never-consumed lines: both correctly reverse to nothing.
-    const consumedRows = await tx.inventory_transactions.findMany({
-      where: { order_item_id: orderItemId, quantity_change: { lt: 0 } },
-      select: {
-        product_id: true,
-        product_variant_id: true,
-        quantity_change: true,
-        unit_cost: true,
-        total_cost: true,
-      },
-    });
-    // QUI-1333 — unidades canceladas antes (cancelación parcial) ya
-    // reutilizaron o mermaron su parte: lo consumido que corresponde a las
-    // unidades que quedan en la línea (`soldQuantity`) es el neto.
-    const partialAudits = consumedRows.length > 0 && tx.audit_logs?.findMany
-      ? await tx.audit_logs.findMany({
-          where: {
-            // r3 MAJOR-2 — `resource` primero: el índice es
-            // `[resource, resource_id, created_at]`.
-            resource: AuditResource.ORDERS,
-            resource_id: orderId,
-            action: PARTIAL_DISPOSITION_ACTION,
-            metadata: { path: ['order_item_id'], equals: orderItemId },
-          },
-          select: { metadata: true },
-        })
-      : [];
-    const consumed = netConsumedOfPartialDispositions(
-      consumedRows,
-      disposedLeavesFromAudits(partialAudits ?? []),
-    );
+    const consumed = await this.dishConsumption(tx, orderId, orderItemId);
     const fullConsumedCost = consumed.reduce(
       (sum, ct) => sum + Math.abs(Number(ct.total_cost ?? 0)),
       0,
@@ -4207,29 +4266,10 @@ export class RefundFlowService {
     // Release-853 (paso 7): filtrado por `REFUND_LEDGER_STATES` — sin el
     // filtro, un refund `failed` previo inflaba `cumAfter` y el prorrateo
     // reponía insumos de más (o encolaba un reclass indebido).
-    let cumAfter = refundQty;
-    let decidedUnits = 0;
-    if (soldQuantity > 0 && refundQty > 0) {
-      const ledger = await tx.refund_items.findMany({
-        where: {
-          order_item_id: orderItemId,
-          refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
-        },
-        select: { quantity: true, inventory_action: true },
-      });
-      cumAfter = ledger.reduce(
-        (sum, row) => sum + Number(row.quantity ?? 0),
-        0,
-      );
-      // QUI-1402 — los insumos de estas unidades ya volvieron por una decisión, a su costo.
-      decidedUnits = Math.min(
-        Math.max(0, soldQuantity - cumAfter),
-        decidedNotRefunded(
-          await restockedDecisionUnits(tx, orderItemId, REFUND_LEDGER_STATES), ledger,
-        ),
-      );
-      cumAfter += decidedUnits;
-    }
+    const { ledger, cumAfter } =
+      soldQuantity > 0 && refundQty > 0
+        ? await this.dishCoverage(tx, orderItemId, soldQuantity, refundId)
+        : { ledger: [] as DishLedgerRow[], cumAfter: refundQty };
     const cumBefore = Math.max(0, cumAfter - refundQty);
     const fullCovered = soldQuantity > 0 && cumAfter >= soldQuantity;
 
@@ -4242,17 +4282,26 @@ export class RefundFlowService {
       quantity: number;
       unit_cost: number;
     }> = [];
-    if (disposition === 'reuse' && soldQuantity > 0 && refundQty > 0) {
+    // QUI-1419 — los insumos de una unidad repuesta vuelven al costo de su reposición.
+    const replacedExits: CostExit[] = [];
+    let replacedSaleCost = 0;
+    if (disposition === 'reuse' && soldQuantity > 0 && refundQty > 0 && consumed.length > 0) {
+      const parts = await returnedParts(tx, line, refundQty, refundId);
+      const replacedShare =
+        parts.reduce((sum, part) => sum + (part.is_sale ? 0 : part.units), 0) / refundQty;
       for (const ct of consumed) {
         const consumedQty = Math.abs(ct.quantity_change);
-        const targetNow = Math.round((consumedQty * cumAfter) / soldQuantity);
-        const targetBefore = Math.round((consumedQty * cumBefore) / soldQuantity);
-        const reverseQty = Math.max(0, targetNow - targetBefore);
+        const reverseQty = leafUnits(consumedQty, cumBefore, cumAfter, soldQuantity);
         if (reverseQty <= 0) continue;
         const historicalTotal = Math.abs(Number(ct.total_cost ?? 0));
-        const unitCost = Number(
+        const saleUnitCost = Number(
           ct.unit_cost ?? (consumedQty > 0 ? historicalTotal / consumedQty : 0),
         );
+        const { unit_cost: unitCost, by_part } = await returnedLeafCost(tx, parts, ct, saleUnitCost);
+        parts.forEach((part, index) => {
+          if (!part.is_sale) addReturnedCost(replacedExits, part.exit, by_part[index] * reverseQty);
+        });
+        replacedSaleCost += saleUnitCost * reverseQty * replacedShare;
         const locationId =
           await this.stockLevelManager.getDefaultLocationForProduct(
             ct.product_id,
@@ -4311,6 +4360,28 @@ export class RefundFlowService {
       }
     }
 
+    // QUI-1419 — the cost of what this refund moved, after what the earlier ones did.
+    const refundItemId = ledger.find((row) => row.refund_id === refundId)?.id;
+    const earlier =
+      consumed.length > 0 && refundItemId != null
+        ? await this.earlierDishParts(tx, line, ledger, refundId)
+        : [];
+    const costs =
+      refundItemId != null
+        ? dishPartCosts(consumed, soldQuantity, [
+            ...earlier,
+            {
+              refund_item_id: refundItemId,
+              destination: disposition,
+              refunded_qty: refundQty,
+              cumulative_refunded_qty: cumAfter,
+              replaced_exits: replacedExits,
+              replaced_sale_cost: replacedSaleCost,
+            },
+          ])
+        : [];
+    const bookedCost = costs.at(-1) ?? 0;
+
     // 6. Audit (same family as cancelOrderItem's prepared_disposition).
     const requestId = RequestContextService.getRequestId();
     await tx.audit_logs.create({
@@ -4333,19 +4404,175 @@ export class RefundFlowService {
           cumulative_refunded_qty: cumAfter,
           consumed_cost: fullConsumedCost,
           reversed_leaves: reversedLeaves,
-        } as Prisma.InputJsonValue,
+          booked_cost: bookedCost,
+          ...(replacedExits.length > 0
+            ? { replaced_exits: replacedExits, replaced_sale_cost: replacedSaleCost }
+            : {}),
+        } as unknown as Prisma.InputJsonValue,
       },
     });
 
-    // 7. COGS reclass on full line coverage (reuse: DR 1435 / CR 6135
-    // symmetric reversal; waste: DR 5295 / CR 6135, COGS a pérdida).
-    if (fullCovered && fullConsumedCost > 0) {
-      postCommit.reclassJobs.push({
+    // 7. COGS reclass of this part (reuse: DR 1435 / CR 6135 symmetric
+    // reversal; waste: DR 5295 / CR 6135, COGS a pérdida) and, when the line
+    // closes, of the earlier parts that never had one.
+    if (refundItemId == null) {
+      this.logger.error(
+        `Refund #${refundId}: no refund line for item #${orderItemId}, its dish cost was not booked`,
+      );
+      return;
+    }
+    const parts = fullCovered ? unbookedParts(earlier, costs) : [];
+    if (bookedCost > 0) {
+      parts.push({
+        refund_item_id: refundItemId, destination: disposition,
+        cost: bookedCost, replaced_exits: replacedExits,
+      });
+    }
+    await this.queueDishParts(tx, { line, organizationId, parts, postCommit });
+  }
+
+  /** What the line consumed, without what partial cancellations already settled. */
+  private async dishConsumption(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    orderItemId: number,
+  ) {
+    const consumedRows = await tx.inventory_transactions.findMany({
+      where: { order_item_id: orderItemId, quantity_change: { lt: 0 } },
+      select: {
+        product_id: true,
+        product_variant_id: true,
+        quantity_change: true,
+        unit_cost: true,
+        total_cost: true,
+      },
+    });
+    // QUI-1333 — unidades canceladas antes (cancelación parcial) ya
+    // reutilizaron o mermaron su parte: lo consumido que corresponde a las
+    // unidades que quedan en la línea es el neto.
+    const partialAudits = consumedRows.length > 0 && tx.audit_logs?.findMany
+      ? await tx.audit_logs.findMany({
+          where: {
+            // r3 MAJOR-2 — `resource` primero: el índice es
+            // `[resource, resource_id, created_at]`.
+            resource: AuditResource.ORDERS,
+            resource_id: orderId,
+            action: PARTIAL_DISPOSITION_ACTION,
+            metadata: { path: ['order_item_id'], equals: orderItemId },
+          },
+          select: { metadata: true },
+        })
+      : [];
+    return netConsumedOfPartialDispositions(
+      consumedRows,
+      disposedLeavesFromAudits(partialAudits ?? []),
+    );
+  }
+
+  /**
+   * Units of the line already returned, this refund included. A refund registered later
+   * (it may still wait for its gateway) takes its place after this one, so two refunds
+   * never count the same units.
+   */
+  private async dishCoverage(
+    tx: Prisma.TransactionClient,
+    orderItemId: number,
+    soldQuantity: number,
+    refundId: number,
+  ): Promise<{ ledger: DishLedgerRow[]; cumAfter: number }> {
+    const ledger = await tx.refund_items.findMany({
+      where: {
         order_item_id: orderItemId,
+        refunds: { state: { in: [...REFUND_LEDGER_STATES] } },
+      },
+      select: { id: true, refund_id: true, quantity: true, inventory_action: true },
+    });
+    const upToThis = ledger.filter((row) => row.refund_id <= refundId);
+    const refunded = upToThis.reduce((sum, row) => sum + Number(row.quantity ?? 0), 0);
+    // QUI-1402 — los insumos de estas unidades ya volvieron por una decisión, a su costo.
+    const decidedUnits = Math.min(
+      Math.max(0, soldQuantity - refunded),
+      decidedNotRefunded(
+        await restockedDecisionUnits(tx, orderItemId, REFUND_LEDGER_STATES), upToThis,
+      ),
+    );
+    return { ledger, cumAfter: refunded + decidedUnits };
+  }
+
+  /** QUI-1419 — what the other valid refunds of the line moved, in the order they did. */
+  private async earlierDishParts(
+    tx: Prisma.TransactionClient,
+    line: Pick<RefundStockOrderItem, 'id' | 'order_id'>,
+    ledger: readonly DishLedgerRow[],
+    refundId: number,
+  ): Promise<DishRefundPart[]> {
+    const audits =
+      (await tx.audit_logs.findMany?.({
+        where: {
+          resource: AuditResource.ORDERS,
+          resource_id: line.order_id,
+          action: 'order_item.refund_dish_disposition',
+          metadata: { path: ['order_item_id'], equals: line.id },
+        },
+        select: { metadata: true },
+        orderBy: { id: 'asc' },
+      })) ?? [];
+    return audits.flatMap(({ metadata }) => {
+      const part = metadata as unknown as
+        | (Omit<DishRefundPart, 'refund_item_id'> & { refund_id: number })
+        | null;
+      const row = ledger.find(({ refund_id }) => refund_id === part?.refund_id);
+      return part && row && row.refund_id !== refundId ? [{ ...part, refund_item_id: row.id }] : [];
+    });
+  }
+
+  /**
+   * QUI-1419 — a refund whose goods do not come back moves no cost, but it may close the
+   * line: the earlier parts without an entry are posted then.
+   */
+  private async queueEarlierDishParts(
+    tx: Prisma.TransactionClient,
+    input: {
+      line: RefundStockOrderItem;
+      refundId: number;
+      organizationId: number | null | undefined;
+      postCommit: DishRefundPostCommit;
+    },
+  ): Promise<void> {
+    const { line, refundId, organizationId, postCommit } = input;
+    const sold = Number(line.quantity ?? 0);
+    if (organizationId == null || !(sold > 0) || !tx.audit_logs?.findMany) return;
+    const { ledger, cumAfter } = await this.dishCoverage(tx, line.id, sold, refundId);
+    if (cumAfter < sold) return;
+    const earlier = await this.earlierDishParts(tx, line, ledger, refundId);
+    if (earlier.every((part) => part.booked_cost != null)) return;
+    const consumed = await this.dishConsumption(tx, line.order_id, line.id);
+    const parts = unbookedParts(earlier, dishPartCosts(consumed, sold, earlier));
+    await this.queueDishParts(tx, { line, organizationId, parts, postCommit });
+  }
+
+  private async queueDishParts(
+    tx: Prisma.TransactionClient,
+    input: {
+      line: RefundStockOrderItem;
+      organizationId: number;
+      parts: readonly DishPartToBook[];
+      postCommit: DishRefundPostCommit;
+    },
+  ): Promise<void> {
+    const { line, organizationId, parts, postCommit } = input;
+    // Lo que vuelve regresa el costo de la salida que lo sacó; lo repuesto, el de su reposición.
+    const sale = parts.some((part) => part.destination === 'reuse') ? await saleExit(tx, line) : null;
+    for (const { refund_item_id, destination, cost, replaced_exits } of parts) {
+      postCommit.reclassJobs.push({
+        refund_item_id,
+        order_item_id: line.id,
         organization_id: organizationId,
-        disposition,
-        total_cost:
-          Math.round(((fullConsumedCost * (soldQuantity - decidedUnits)) / soldQuantity) * 100) / 100,
+        disposition: destination,
+        total_cost: cost,
+        ...(destination === 'reuse'
+          ? { cost_exits: dishPartExits(cost, sale?.exit ?? null, replaced_exits) }
+          : {}),
       });
     }
   }
@@ -5331,6 +5558,7 @@ export class RefundFlowService {
       cancelledTicketIds: [],
       updatedTicketIds: [],
       reclassJobs: [],
+      restockedExits: [],
     };
     if (
       targetState === 'completed' &&
@@ -5680,7 +5908,13 @@ export class RefundFlowService {
       throw error;
     }
     await this.drainDishPostCommit(dishPostCommit, {
-      orderId, storeId: order.store_id, refundId, userId,
+      orderId,
+      orderNumber: order.order_number,
+      organizationId: order.stores.organization_id,
+      storeId: order.store_id,
+      refundId,
+      restockedAt: processedAt,
+      userId,
     });
     if (targetState === 'failed') this.emitRefundFailed(order, refundId);
     // QUI-1361 — al cancelar el crédito, la reversa dejó esta parte para el

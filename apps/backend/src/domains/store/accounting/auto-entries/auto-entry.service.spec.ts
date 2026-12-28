@@ -83,11 +83,19 @@ describe('QUI-995 F1 production sale COGS (sale finished before production)', ()
 });
 
 describe('D.2 prepared dish disposition reclassification', () => {
+  // La fecha del asiento sale en la hora de la tienda.
+  const prisma = {
+    withoutScope: () => ({
+      stores: { findUnique: async () => ({ timezone: 'America/Bogota' }) },
+      fiscal_scope_audit_log: { findFirst: async () => null },
+    }),
+  } as any;
+
   it.each([
     ['waste', 'order_item.prepared_waste.shrinkage', '5295'],
     ['reuse', 'order_item.prepared_reuse.inventory', '1435'],
   ] as const)('%s posts DR %s / CR 6135 by item id', async (disposition, debitKey, debitCode) => {
-    const service = new AutoEntryService({} as any, {} as any, {} as any, {} as any, {} as any);
+    const service = new AutoEntryService(prisma, {} as any, {} as any, {} as any, {} as any);
     const resolve = jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
       async (_org: number, key: string, description: string, debit: number, credit: number) => ({
         account_code: ({
@@ -116,7 +124,7 @@ describe('D.2 prepared dish disposition reclassification', () => {
   });
 
   it('does not create a zero-cost journal', async () => {
-    const service = new AutoEntryService({} as any, {} as any, {} as any, {} as any, {} as any);
+    const service = new AutoEntryService(prisma, {} as any, {} as any, {} as any, {} as any);
     const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
     await service.onPreparedDishDisposition({ order_id: 17, order_item_id: 901,
       organization_id: 2, total_cost: 0, disposition: 'waste' });
@@ -124,7 +132,7 @@ describe('D.2 prepared dish disposition reclassification', () => {
   });
 
   it('QUI-1333: cada disposición parcial es su propio origen (no la deduplica la de la línea entera)', async () => {
-    const service = new AutoEntryService({} as any, {} as any, {} as any, {} as any, {} as any);
+    const service = new AutoEntryService(prisma, {} as any, {} as any, {} as any, {} as any);
     jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
       async (_org: number, key: string, description: string, debit: number, credit: number) => ({
         account_code: key.endsWith('cogs') ? '6135' : '1435', description, debit_amount: debit, credit_amount: credit,
@@ -143,7 +151,7 @@ describe('D.2 prepared dish disposition reclassification', () => {
   it('active posting failure records item-scoped retry payload for repair', async () => {
     const failure = { recordFailure: jest.fn().mockResolvedValue(undefined) };
     const service = new AutoEntryService(
-      {} as any, {} as any, {} as any, {} as any, failure as any,
+      prisma, {} as any, {} as any, {} as any, failure as any,
     );
     jest.spyOn(service as any, 'resolveAccountLine').mockImplementation(
       async (_org: number, key: string, description: string, debit: number, credit: number) => ({
@@ -1423,12 +1431,16 @@ describe('P-FQ3.1 payroll accrual idempotency per run', () => {
         findFirst: jest.fn(async ({ where }: any) =>
           db.entries.find(
             (e) =>
-              e.source_type === where.source_type &&
-              e.source_id === where.source_id &&
+              (where.OR ?? [where]).some(
+                (origin: any) =>
+                  e.source_type === origin.source_type && e.source_id === origin.source_id,
+              ) &&
               (!where.status?.not || e.status !== where.status.not),
           ) ?? null,
         ),
       },
+      accounting_entry_failures: { findMany: jest.fn(async () => []) },
+      fiscal_scope_audit_log: { findFirst: jest.fn(async () => null) },
       payroll_items: {
         findMany: jest.fn(async () => [
           {

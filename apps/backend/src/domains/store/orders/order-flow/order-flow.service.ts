@@ -36,6 +36,11 @@ import {
 } from '../shared/emptied-order.util';
 import { lockOrderLifecycle } from './order-lifecycle-lock.util';
 import { costLayerUnits } from '../../inventory/shared/helpers/cost-layer-units.helper';
+import { restockAtSoldCost } from '../../inventory/shared/helpers/restock-at-sold-cost.helper';
+import {
+  ORDER_ITEM_RESTOCK_COST_EVENT,
+  type OrderItemRestockCostEvent,
+} from '../shared/refund-restock-cost.event';
 import {
   assertCreditSaleTakesPayments,
   assertNotCancelledCreditSale,
@@ -189,7 +194,20 @@ import type { StoreSettings } from '../../settings/interfaces/store-settings.int
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { bookingMarkersOf, stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { OrderEtaService } from '../services/order-eta.service';
-import { restockedDecisionUnits, restockStockLineAddons } from '../../kitchen-fire/addon-return';
+import {
+  ITEM_DELIVERY_NOTE,
+  SPLIT_ACCOUNTS_SALE_NOTE,
+} from '../shared/booked-sale-cost.util';
+import { addReturnedCosts, returnedTotal, type CostExit } from '../shared/cost-exit';
+import {
+  returnedLeafCost,
+  returnedParts,
+  type ReturnedPart,
+} from '../shared/returned-parts.util';
+import {
+  restockedDecisionUnits,
+  restockStockLineAddons,
+} from '../../kitchen-fire/addon-return';
 import { KitchenFireService } from '../../kitchen-fire/kitchen-fire.service';
 import { resolveKitchenMode } from '../../kitchen-fire/kitchen-mode.util';
 import { kitchenTicketStatusTimes } from '../../kitchen-fire/kitchen-ticket-times.util';
@@ -910,6 +928,8 @@ export class OrderFlowService {
     reason: string,
     afterCommit: Array<() => void>,
     ticketId: number | null = null,
+    /** QUI-1419 — de qué salidas es lo que vuelve; en `exits` se suma su costo. */
+    returned?: { parts: readonly ReturnedPart[]; exits: CostExit[] },
   ): Promise<ConsumedLeafDisposition[]> {
     // H2 — idempotency keyed by (order_item_id, ticket_id), NOT
     // order_item_id alone: a second ticket for the same dish (remake/resend)
@@ -963,8 +983,22 @@ export class OrderFlowService {
             ct.product_id, ct.product_variant_id ?? undefined, tx,
           )
         : null;
-      const totalCost = Number(ct.total_cost ?? 0) * (left === 1 ? 1 : quantity / consumedQuantity);
-      const unitCost = Number(ct.unit_cost ?? (quantity > 0 ? totalCost / quantity : 0));
+      let totalCost = Number(ct.total_cost ?? 0) * (left === 1 ? 1 : quantity / consumedQuantity);
+      let unitCost = Number(ct.unit_cost ?? (quantity > 0 ? totalCost / quantity : 0));
+      if (returned) {
+        const { parts, exits } = returned;
+        const back_cost = await returnedLeafCost(tx, parts, ct, unitCost);
+        // De la venta sola: el mismo costo de siempre.
+        if (!parts.every((part) => part.is_sale)) {
+          unitCost = back_cost.unit_cost;
+          totalCost = unitCost * quantity;
+        }
+        addReturnedCosts(
+          exits,
+          parts.map((part) => part.exit),
+          back_cost.by_part.map((cost) => (unitCost > 0 ? (totalCost * cost) / unitCost : 0)),
+        );
+      }
       const leaf: ConsumedLeafDisposition = {
         product_id: ct.product_id,
         product_variant_id: ct.product_variant_id,
@@ -1051,6 +1085,7 @@ export class OrderFlowService {
     leaves: ConsumedLeafDisposition[],
     /** QUI-1333 — audit de la disposición parcial (su propio origen contable). */
     partialDispositionId?: number,
+    costExits?: CostExit[],
   ): Promise<void> {
     const totalCost = leaves.reduce((sum, leaf) => sum + leaf.total_cost, 0);
     if (totalCost <= 0) return; // Zero/unknown cost stays in the audit, not the ledger.
@@ -1070,6 +1105,7 @@ export class OrderFlowService {
         total_cost: totalCost,
         user_id: RequestContextService.getUserId() ?? undefined,
         ...(partialDispositionId != null ? { partial_disposition_id: partialDispositionId } : {}),
+        ...(costExits ? { cost_exits: costExits } : {}),
       });
     } catch (error) {
       this.logger.error(
@@ -4735,7 +4771,7 @@ export class OrderFlowService {
             )
           : undefined,
         consumeSerials: true,
-        reason: 'POS Sale (cuentas financieras cobradas)', userId: actorUserId ?? context?.user_id,
+        reason: SPLIT_ACCOUNTS_SALE_NOTE, userId: actorUserId ?? context?.user_id,
       });
     }
   }
@@ -7086,7 +7122,7 @@ export class OrderFlowService {
             : undefined,
           tx,
           userId: userId ?? undefined,
-          reason: 'Entrega de item de orden',
+          reason: ITEM_DELIVERY_NOTE,
           afterCommit: stockEvents,
         });
 
@@ -9403,6 +9439,7 @@ export class OrderFlowService {
       where: { id: orderItemId, order_id: orderId },
       select: {
         id: true,
+        order_id: true,
         product_id: true,
         product_variant_id: true,
         product_name: true,
@@ -9488,6 +9525,7 @@ export class OrderFlowService {
     const preparedStockAfterCommit: Array<() => void> = [];
     let alreadyCancelledInTx = false;
     let creditReduced = false;
+    const restockedExits: CostExit[] = [];
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
 
     await this.prisma.$transaction(async (tx) => {
@@ -9533,16 +9571,20 @@ export class OrderFlowService {
           'Este producto ya tiene una devolución registrada. Revísala en el pedido.',
         );
       }
-      if (preparedDish) {
-        const freshItem = await tx.order_items.findFirst({
-          where: { id: orderItemId, order_id: orderId },
-          select: { cancelled_at: true },
-        });
-        if (freshItem?.cancelled_at) {
-          alreadyCancelledInTx = true;
-          return;
-        }
+      // Doble clic: el segundo espera el candado y no repone otra vez.
+      const freshItem = await tx.order_items.findFirst({
+        where: { id: orderItemId, order_id: orderId },
+        select: { cancelled_at: true },
+      });
+      if (freshItem?.cancelled_at) {
+        alreadyCancelledInTx = true;
+        return;
       }
+      // QUI-1419 — cada unidad vuelve al costo de la salida que la sacó.
+      const parts =
+        destination === 'restock'
+          ? await returnedParts(tx, orderItem, Number(orderItem.quantity))
+          : [];
       // Destino restock: devolver las unidades al stock. `waste` no toca
       // stock (la merma queda en la auditoría del paso 7).
       if (preparedDish) {
@@ -9550,6 +9592,7 @@ export class OrderFlowService {
           tx, orderId, orderItemId, preparedOrganizationId,
           destination === 'restock' ? 'reuse' : 'waste', trimmedReason,
           preparedStockAfterCommit, ticketId,
+          destination === 'restock' ? { parts, exits: restockedExits } : undefined,
         );
         await this.auditPreparedDispositionInTx(
           tx, orderId, orderItemId, preparedOrganizationId, order.store_id,
@@ -9573,13 +9616,16 @@ export class OrderFlowService {
                 orderItem.product_variant_id ?? undefined,
                 tx,
               );
-            await this.stockLevelManager.updateStock(
+            // QUI-1419 — vuelve al costo con el que salió, con su capa de costo.
+            const { costs } = await restockAtSoldCost(
+              tx,
+              this.stockLevelManager,
+              parts,
               {
                 product_id: orderItem.product_id,
                 variant_id: orderItem.product_variant_id ?? undefined,
                 location_id: locationId,
                 quantity_change: restockQty,
-                movement_type: 'return',
                 reason: `Reversa entrega ítem orden — restock (${trimmedReason})`,
                 source_module: 'order_item_cancel_delivered',
                 // NO order_item_id: la reversa no debe crear un hijo que
@@ -9587,8 +9633,8 @@ export class OrderFlowService {
                 create_movement: true,
                 validate_availability: false,
               },
-              tx,
             );
+            addReturnedCosts(restockedExits, parts.map((part) => part.exit), costs);
           }
           // destination === 'waste': stock was already deducted at commit
           // and stays consumed (merma) — nothing to undo here.
@@ -9632,6 +9678,7 @@ export class OrderFlowService {
           reason: `reversa de entrega: ${trimmedReason}`,
           source_module: 'order_item_cancel_delivered',
           user_id: userId,
+          returned: { parts, exits: restockedExits },
         });
       }
 
@@ -9678,8 +9725,11 @@ export class OrderFlowService {
     if (preparedDish) {
       await this.postPreparedDispositionAfterCommit(
         orderId, orderItemId, preparedOrganizationId, order.store_id,
-        destination === 'restock' ? 'reuse' : 'waste', preparedLeaves,
+        destination === 'restock' ? 'reuse' : 'waste', preparedLeaves, undefined,
+        destination === 'restock' ? restockedExits : undefined,
       );
+    } else {
+      this.announceRestockedCost(order, orderItemId, restockedExits);
     }
     // SSE post-commit del ticket afectado (cancelled si todo el ticket quedó
     // cancelado, updated en otro caso). Best-effort.
@@ -9727,6 +9777,35 @@ export class OrderFlowService {
     this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
 
     return this.getOrder(orderId);
+  }
+
+  /** QUI-1419 — avisa a Contabilidad el costo que volvió a la bodega; nunca tumba la reversa. */
+  private announceRestockedCost(
+    order: { id: number; order_number: string; store_id: number; stores?: { organization_id?: number | null } | null },
+    order_item_id: number,
+    cost_exits: CostExit[],
+  ): void {
+    const total_cost = returnedTotal(cost_exits);
+    const organization_id = order.stores?.organization_id;
+    if (total_cost <= 0 || !organization_id) return;
+    const event: OrderItemRestockCostEvent = {
+      order_item_id,
+      order_id: order.id,
+      order_number: order.order_number,
+      organization_id,
+      store_id: order.store_id,
+      total_cost,
+      cost_exits,
+      restocked_at: new Date(),
+      user_id: RequestContextService.getUserId() ?? undefined,
+    };
+    try {
+      this.eventEmitter.emit(ORDER_ITEM_RESTOCK_COST_EVENT, event);
+    } catch (error) {
+      this.logger.error(
+        `Order item #${order_item_id}: restocked cost ${total_cost} could not be announced: ${(error as Error).message}`,
+      );
+    }
   }
 
   /**

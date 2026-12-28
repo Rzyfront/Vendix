@@ -59,8 +59,8 @@ export class ExpensesAnalyticsController {
       await this.expenses_analytics_service.getExpensesSummaryForExport(query);
 
     const columns: ReportColumn[] = [
-      { key: 'period_start', header: 'Desde', type: 'date' },
-      { key: 'period_end', header: 'Hasta', type: 'date' },
+      { key: 'period_start', header: 'Desde', type: 'date-only' },
+      { key: 'period_end', header: 'Hasta', type: 'date-only' },
       { key: 'total_expenses', header: 'Total Gastos', type: 'currency' },
       { key: 'total_recognized', header: 'Reconocidos', type: 'currency' },
       { key: 'total_pending', header: 'Pendientes', type: 'currency' },
@@ -112,7 +112,7 @@ export class ExpensesAnalyticsController {
 
     const columns: ReportColumn[] = [
       { key: 'id', header: 'ID', type: 'number' },
-      { key: 'expense_date', header: 'Fecha', type: 'date' },
+      { key: 'expense_date', header: 'Fecha', type: 'date-only' },
       { key: 'category_name', header: 'Categoría', type: 'text' },
       { key: 'description', header: 'Descripción', type: 'text' },
       { key: 'amount', header: 'Monto', type: 'currency' },

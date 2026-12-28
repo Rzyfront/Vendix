@@ -213,6 +213,7 @@
 **/expenses/components/expense-payment-source/expense-payment-source.component.spec.ts
 **/expenses/components/expense-receipt/expense-receipt.spec.ts
 **/expenses/expense-register.spec.ts
+**/expenses/state/effects/expenses.effects.spec.ts
 **/fiscal-activation-wizard/components/rut-scanner-modal.component.spec.ts
 **/fiscal-activation-wizard/steps/fiscal-default-taxes-step.component.spec.ts
 **/fiscal-activation-wizard/steps/fiscal-legal-data-step.component.spec.ts
@@ -384,6 +385,7 @@
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
 **/payroll/components/settlements/settlement-expense-month-modal/settlement-expense-month-modal.component.spec.ts
+**/payroll/pages/org-payroll-runs.component.spec.ts
 **/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts
 **/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts

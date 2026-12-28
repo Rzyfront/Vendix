@@ -42,6 +42,7 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
       'getRun',
       'listWithholdingsPending',
       'regularizeWithholdings',
+      'runAction',
     ]);
     api.listRuns.and.returnValue(of({ success: true, data: [], meta: { total: 0, total_pages: 0 } }));
     api.listWithholdingsPending.and.returnValue(
@@ -61,7 +62,7 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
     api.getRun.and.returnValue(of({ success: true, data: {} as OrgPayrollRun }));
     const dialog = jasmine.createSpyObj<DialogService>('DialogService', ['prompt', 'confirm']);
     dialog.prompt.and.resolveTo(promptAnswer.note);
-    const toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+    const toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error', 'warning']);
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
@@ -134,6 +135,34 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
     expect(api.listRuns).toHaveBeenCalled();
     expect(component.regularizingId()).toBeNull();
   });
+
+  /**
+   * QUI-1419 — como administrador de la organización, quiero saber que el asiento de una
+   * nómina quedó pendiente porque su mes está cerrado, para resolverlo a tiempo.
+   */
+  for (const [label, action, done] of [
+    ['Aprobar', 'approve', 'Nómina aprobada'],
+    ['Marcar pagada', 'mark-paid', 'Nómina marcada como pagada'],
+  ] as const) {
+    it(`«${label}» dice qué pasó y muestra los avisos de Contabilidad`, () => {
+      const { component, api, toast } = setup(['organization:payroll:runs:manage']);
+      const press = () =>
+        component.actions().find((a) => a.label === label)!.action({ id: 5 } as OrgPayrollRun);
+      const warning = 'noviembre de 2026 está cerrado en Contabilidad y su asiento quedó pendiente.';
+      api.runAction.and.returnValue(
+        of({ success: true, data: { id: 5, accounting_warnings: [warning] } as OrgPayrollRun }),
+      );
+      press();
+      expect(api.runAction).toHaveBeenCalledOnceWith(5, action);
+      expect(toast.success).toHaveBeenCalledOnceWith(done);
+      expect(toast.warning).toHaveBeenCalledOnceWith(warning, 'Revisa la contabilidad', 12000);
+
+      toast.warning.calls.reset();
+      api.runAction.and.returnValue(of({ success: true, data: { id: 5 } as OrgPayrollRun }));
+      press();
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+  }
 
   it('does nothing when the accountant goes back', async () => {
     const { component, api } = setup(['organization:payroll:runs:manage'], { note: undefined });

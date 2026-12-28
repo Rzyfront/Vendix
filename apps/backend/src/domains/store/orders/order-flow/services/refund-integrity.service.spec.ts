@@ -121,7 +121,9 @@ describe('Refund integrity — real flow + real calculation', () => {
       order_items: ['findMany', 'findFirst'],
       payments: ['update'],
       accounts_receivable: ['findMany'],
+      inventory_transactions: ['findMany'],
     });
+    prisma.inventory_transactions.findMany.mockResolvedValue([]);
     prisma.orders.findFirst.mockImplementation(async () => order);
     // Orden de contado sin cartera: el total pagado sale solo de sus pagos.
     prisma.accounts_receivable.findMany.mockResolvedValue([]);

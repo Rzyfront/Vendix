@@ -816,6 +816,56 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
       await post(() => flow.revertApproval(id));
       expect(await balances(from, [EMPLOYEE_ADVANCE, RECEIVABLE])).toEqual([300_000, 0]);
       expect(await balances(to, [EMPLOYEE_ADVANCE, PAYABLE])).toEqual([0, 0]);
+
+      // QUI-1419: aprobada de nuevo se traslada otra vez, y otra reversión también lo deshace.
+      for (let round = 0; round < 2; round++) {
+        await db.payroll_runs.update({ where: { id }, data: { status: 'approved' } });
+        await approve();
+        await approve();
+        expect(await balances(from, [EMPLOYEE_ADVANCE, RECEIVABLE])).toEqual([0, 300_000]);
+        expect(await balances(to, [EMPLOYEE_ADVANCE, PAYABLE])).toEqual([0, -300_000]);
+        await post(() => flow.revertApproval(id));
+        expect(await balances(from, [EMPLOYEE_ADVANCE, RECEIVABLE])).toEqual([300_000, 0]);
+        expect(await balances(to, [EMPLOYEE_ADVANCE, PAYABLE])).toEqual([0, 0]);
+      }
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it('el traslado queda en el mes de la nómina, como su causación (QUI-1419)', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const { deliver, payroll } = await advances(shop);
+      const from = await old_book();
+      const advance = await deliver(300_000);
+      const { organization_id } = shop;
+      // Entregado antes de que cerrara el período de la nómina.
+      await db.accounting_entries.updateMany({
+        where: { organization_id, source_type: 'employee_advance.delivered', source_id: advance.id },
+        data: { entry_date: new Date('2026-11-10') },
+      });
+      const to = await switchMode();
+      await (await payroll(to, [[advance, 300_000]])).approve();
+
+      const entries = await db.accounting_entries.findMany({
+        where: {
+          organization_id,
+          source_type: {
+            in: ['advance_deduction.carried_out', 'advance_deduction.carried_in', 'payroll.approved'],
+          },
+        },
+        select: { source_type: true, accounting_entity_id: true, entry_date: true },
+      });
+      expect(
+        Object.fromEntries(
+          entries.map((entry) => [
+            entry.source_type,
+            [entry.accounting_entity_id, entry.entry_date.toISOString().slice(0, 10)],
+          ]),
+        ),
+      ).toEqual({
+        'advance_deduction.carried_out': [from, '2026-11-30'],
+        'advance_deduction.carried_in': [to, '2026-11-30'],
+        'payroll.approved': [to, '2026-11-30'],
+      });
       expect(await pending(shop)).toEqual([]);
     });
 
@@ -1264,6 +1314,7 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
         store_id: shop.store_id,
         subtype: 'purchase_receipt',
         total_cost: 60_000,
+        occurred_at: new Date(),
       };
       if (linked) await receive(60_000, `[DN-RCP#${note.id}]`);
       else await as(shop, () => service.onDispatchNoteReceived(event), shop.store_id);
@@ -1278,6 +1329,87 @@ describeDestructiveE2E('Libro anterior de la tienda tras pasar a la organizació
       );
       expect(await balance(from, SUPPLIERS)).toBe(0);
       expect(await balance(to, SUPPLIERS)).toBe(linked ? -10_000 : 0);
+      expect(await pending(shop)).toEqual([]);
+    });
+  });
+
+  describe.each(SENSES)('gastos y costo que vuelve, %s (QUI-1419)', (_name, back) => {
+    const INVENTORY = '143505';
+    const COGS = '613505';
+
+    it('un pago que esperó a su aprobación entra al libro de ella, en su día', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const from = await old_book();
+      const { organization_id, store_id } = shop;
+      const expense = { expense_id: ++sequence, organization_id, store_id, amount: 80_000 };
+      const post = <T>(fn: () => Promise<T>) => as(shop, fn, store_id);
+      failOnce('expense.approved');
+      await expect(
+        post(() => service.onExpenseApproved({ ...expense, expense_date: new Date('2026-11-20') })),
+      ).rejects.toThrow('fallo de prueba');
+      await expect(
+        post(() =>
+          service.onExpensePaid({ ...expense, paid_at: new Date('2026-12-05T15:00:00.000Z') }),
+        ),
+      ).rejects.toThrow('WAITS_FOR_ENTRY');
+      await retry(shop, 'expense.approved');
+      expect(await balance(from, SUPPLIERS)).toBe(-80_000);
+
+      const to = await switchMode();
+      await retry(shop, 'expense.paid');
+      expect(await balance(from, SUPPLIERS)).toBe(0);
+      expect(await balance(to, SUPPLIERS)).toBe(0);
+      const entries = await db.accounting_entries.findMany({
+        where: { organization_id, source_type: { in: ['expense.approved', 'expense.paid'] } },
+        orderBy: { id: 'asc' },
+        select: { accounting_entity_id: true, entry_date: true },
+      });
+      expect(
+        entries.map((entry) => [
+          entry.accounting_entity_id,
+          entry.entry_date.toISOString().slice(0, 10),
+        ]),
+      ).toEqual([[from, '2026-11-20'], [from, '2026-12-05']]);
+      expect(await pending(shop)).toEqual([]);
+    });
+
+    it('lo reabastecido de una venta de antes sale del costo donde se cargó', async () => {
+      const { shop, old_book, switchMode } = await twoBooks(back);
+      const from = await old_book();
+      const { organization_id, store_id } = shop;
+      const order = await createOrder(store_id);
+      const post = <T>(fn: () => Promise<T>) => as(shop, fn, store_id);
+      await post(() =>
+        service.createAutoEntry({
+          source_type: 'order.completed',
+          source_id: order.id,
+          organization_id,
+          store_id,
+          accounting_entity_id: from,
+          description: 'Costo de la venta',
+          lines: [
+            { account_code: COGS, description: 'Costo', debit_amount: 40_000, credit_amount: 0 },
+            { account_code: INVENTORY, description: 'Inventario', debit_amount: 0, credit_amount: 40_000 },
+          ],
+        }),
+      );
+      const to = await switchMode();
+      const refund = await db.refunds.create({
+        data: { order_id: order.id, amount: 100_000, state: 'completed' },
+      });
+      const event = {
+        refund_id: refund.id,
+        order_id: order.id,
+        order_number: order.order_number,
+        organization_id,
+        store_id,
+        total_cost: 40_000,
+        restocked_at: new Date(),
+      };
+      await post(() => service.onRefundRestocked(event));
+      await post(() => service.onRefundRestocked(event));
+      expect(await balances(from, [COGS, INVENTORY])).toEqual([0, 0]);
+      expect(await balances(to, [COGS, INVENTORY])).toEqual([0, 0]);
       expect(await pending(shop)).toEqual([]);
     });
   });

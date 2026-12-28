@@ -2,6 +2,8 @@ import {
   isPresentableApiMessage,
   parseApiError,
 } from '../../../../../core/utils/parse-api-error';
+import type { ToastService } from '../../../../../shared/components/toast/toast.service';
+import type { Expense } from '../interfaces/expense.interface';
 
 export type ExpenseTargetState = 'pending' | 'approved' | 'paid';
 
@@ -32,6 +34,22 @@ export function describeExpenseError(error: unknown): string {
 
   return messages.length ? [...new Set(messages)].join(' ') : userMessage;
 }
+
+/** El asiento del gasto quedó pendiente (mes cerrado). `true` si hubo aviso. */
+export function warnPendingEntry(
+  toast: Pick<ToastService, 'warning'>,
+  expense: Pick<Expense, 'accounting_warnings'> | undefined,
+): boolean {
+  const warnings = expense?.accounting_warnings ?? [];
+  for (const warning of warnings) {
+    toast.warning(warning, 'Revisa la contabilidad', 12000);
+  }
+  return warnings.length > 0;
+}
+
+/** No se paga: ya pagado no se podría cancelar, que es una de las salidas del aviso. */
+export const EXPENSE_NOT_PAID_PENDING_ENTRY =
+  'Gasto registrado y aprobado. No se marcó como pagado porque su mes está cerrado en Contabilidad.';
 
 /** Aviso único cuando el gasto se guardó pero no quedó aprobado. */
 export function expenseNotApprovedMessage(error: unknown): string {
