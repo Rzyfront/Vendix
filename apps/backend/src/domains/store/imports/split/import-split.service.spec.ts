@@ -21,6 +21,7 @@ import { MemoryVersionedS3 } from '../cleanup/testing/import-cleanup-memory.doub
 import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { IMPORT_ALL_OR_NOTHING_TARGETS, IMPORT_MAX_ROWS } from '../contracts/import-decisions';
 import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { manualPageLocator } from '../extract/document/document-check.types';
 import { importSourceS3Key } from '../contracts/imports-contract';
 import { importLoadRowLimit, importRowLimit, importRowLimitOptions } from '../extract/tabular/tabular-limits';
 import { ImportsController } from '../imports.controller';
@@ -332,7 +333,7 @@ function unitHarness(
   opts: {
     run?: any;
     rows?: number;
-    sources?: { id?: number; origin_ref?: string; storage_status?: string; row_count_estimate: number | null; s3_key?: string; sha256?: string; file_name?: string; mime?: string; lane?: string | null; pages_pending?: number[] }[];
+    sources?: { id?: number; origin_ref?: string; storage_status?: string; row_count_estimate: number | null; s3_key?: string; sha256?: string; file_name?: string; mime?: string; lane?: string | null; pages_pending?: number[]; pages_failed_ai?: unknown; ai_batches?: unknown }[];
     previous?: any;
     /** The other part, already created. */
     sibling?: any;
@@ -614,6 +615,38 @@ describe('ImportSplitService · archivo agregado y sin analizar (u5-27)', () => 
     await expect((h.service as any).unreadFiles(h.run, [1, 2])).resolves.toEqual([2]);
     const done = unitHarness({ run: reviewing, sources: [read, { ...waiting, pages_pending: [] }], tables: [table] });
     await expect((done.service as any).unreadFiles(done.run, [1, 2])).resolves.toEqual([]);
+  });
+});
+
+/**
+ * u5-34 · Como dueño de una tienda que quiere dividir su importación, necesito
+ * saber que antes debo resolver las páginas que quedaron a medias, para que
+ * ninguna de las dos partes se quede sin ellas.
+ */
+describe('ImportSplitService · páginas sin resolver (u5-34)', () => {
+  const reviewing = { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null } } };
+  const sheet = { id: 1, row_count_estimate: 49_000 };
+  const photo = { id: 2, row_count_estimate: null, lane: 'ai', pages_pending: [1], ai_batches: [{ pages: [1], mode: 'strip', status: 'saved' }, { pages: [1], mode: 'strip', status: 'failed' }] };
+  const failed = { id: 2, row_count_estimate: null, lane: 'ai', pages_pending: [], pages_failed_ai: [{ page: 1, code: 'timeout' }] };
+
+  it.each([['una foto a medias', photo], ['una página que la IA no pudo leer', failed]])('«Dividir» con %s → 409 con su motivo, sin marcar, cortar ni analizar', async (_what, source) => {
+    for (const run of [reviewing, { status: 'ready', split_group_id: 'c0ffee00-0000-4000-8000-0000000000aa', split_part: 1 }]) {
+      const h = unitHarness({ run, sources: [sheet, source], staged: 51_000 });
+      const error = await rejectsWith(h.service.requestSplit(PUBLIC_ID), 'IMPORT_RUN_STATE_CONFLICT');
+      expect(error.getResponse()).toMatchObject({ message: expect.stringMatching(/páginas sin leer/), details: { reason: 'unsolved_pages' } });
+      expect(h.prisma.import_runs.updateMany).not.toHaveBeenCalled();
+      expect(h.access.edit).not.toHaveBeenCalled();
+      expect(h.lifecycle.analyze).not.toHaveBeenCalled();
+    }
+  });
+
+  it('escrita a mano ya no frena; la de un archivo que otro reemplazó, tampoco', async () => {
+    const byHand = { id: 9n, source_id: 2, table_key: 'm1', locator: manualPageLocator(1), status: 'ready', is_manual: true, row_count: 2 };
+    const h = unitHarness({ run: reviewing, sources: [sheet, failed], tables: [byHand] });
+    await expect((h.service as any).hasUnsolvedPages(10, [1, 2])).resolves.toBe(false);
+    byHand.status = 'skipped';
+    await expect((h.service as any).hasUnsolvedPages(10, [1, 2])).resolves.toBe(true);
+    await expect((h.service as any).hasUnsolvedPages(10, [1])).resolves.toBe(false);
   });
 });
 
@@ -1423,6 +1456,35 @@ describeTwoStores('ImportSplitService · Postgres (u2-10)', () => {
       const part1 = (await h.tx.import_runs.findFirst({ where: { id: a.id, store_id: a.store_id } })) as any;
       expect(part1).toMatchObject({ status: 'ready', needs_input_reason: null, revision: 4, split_part: 1, split_group_id: sibling.split_group_id });
       expect((await h.tx.import_decisions.findFirst({ where: { id: card.id, store_id: a.store_id } }))?.status).toBe('obsolete');
+    });
+  });
+
+  it('con «Dividir» pedido y una foto a medias, el análisis termina sin cortar y con su motivo; resuelta la página, «Dividir» corta (u5-34)', async () => {
+    await withTwoStores(async (h) => {
+      const a = await analyzingRun(h, h.a, { revision: 3 });
+      const other = await analyzingRun(h, h.b, { split_group_id: null, split_part: null });
+      const { service } = pgService(h, a.id);
+      await stage(h, a, a.table_id, 51_000);
+      const photo = (data: Record<string, unknown>) => h.tx.import_sources.updateMany({ where: { id: a.source_id, store_id: a.store_id }, data });
+      await photo({ format_class: 'image', pages_pending: [1], ai_batches: [{ pages: [1], mode: 'strip', status: 'saved' }] });
+      await h.tx.import_sources.updateMany({ where: { id: other.source_id, store_id: other.store_id }, data: { pages_failed_ai: [{ page: 1, code: 'timeout' }] } });
+
+      const outcome = await service.closeStructure({ id: a.id });
+      expect(outcome).toMatchObject({ kind: 'row_limit', row_limit: { rows: 51_000, can_split: null, reason: expect.stringMatching(/páginas sin leer/) } });
+      expect(await h.tx.import_runs.count({ where: { store_id: a.store_id, split_part: 2 } })).toBe(0);
+      const card = await h.tx.import_decisions.findFirstOrThrow({ where: { run_id: a.id, store_id: a.store_id, kind: 'row_limit' } });
+      expect((card.options as any[]).map((o) => o.value)).toContain('split');
+
+      // As the pipeline leaves it.
+      await h.tx.import_runs.updateMany({
+        where: { id: a.id, store_id: a.store_id },
+        data: { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: (outcome as any).row_limit } },
+      });
+      await rejectsWith(service.requestSplit(a.public_id), 'IMPORT_RUN_STATE_CONFLICT');
+      await photo({ pages_pending: [] });
+      await expect(service.requestSplit(a.public_id)).resolves.toEqual({ public_id: a.public_id });
+      expect(await h.tx.import_runs.count({ where: { store_id: a.store_id, split_part: 2 } })).toBe(1);
+      expect(await h.tx.import_runs.count({ where: { store_id: other.store_id, split_part: 2 } })).toBe(0);
     });
   });
 
