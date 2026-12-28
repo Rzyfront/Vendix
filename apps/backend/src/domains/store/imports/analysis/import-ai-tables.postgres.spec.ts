@@ -258,11 +258,6 @@ class OutsideModule {}
 @Module({})
 class NoQueuesModule {}
 
-// A failed `expect` on a row prints its bigint id.
-(BigInt.prototype as any).toJSON ??= function (this: bigint) {
-  return this.toString();
-};
-
 let sequence = 0;
 const TAG = `${process.pid}${Date.now().toString(36)}`;
 
@@ -469,8 +464,8 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       expect(tables.map((t) => t.table_key)).toEqual(Array.from({ length: pages }, (_, i) => `ai-p${i + 1}`));
       expect(new Set(tables.map((t) => t.target_key))).toEqual(new Set(['purchase_orders']));
       for (const t of tables) expect(fieldsOf(t)).toEqual({ Código: 'sku', Descripción: 'name', Cantidad: 'quantity', 'Valor unitario': 'unit_cost' });
-      expect(await cards(run)).toEqual([]);
-      expect(await rowsOf(run)).toHaveLength(pages * 2);
+      expect((await cards(run)).length).toBe(0);
+      expect((await rowsOf(run)).length).toBe(pages * 2);
       await expectValidated(run);
       const view = await review(a, run);
       expect(view.tables.every((t: Row) => t.target === 'purchase_orders')).toBe(true);
@@ -483,13 +478,13 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
 
       expect(await targetsOf(run)).toEqual([null, null, null, null, null]);
       const [card, ...more] = await cards(run);
-      expect(more).toEqual([]);
+      expect(more.length).toBe(0);
       expect(await runOf(run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
 
       await answer(a, run, card, 'purchase_orders');
 
       expect(await targetsOf(run)).toEqual(Array(5).fill('purchase_orders'));
-      expect(await cards(run)).toEqual([]);
+      expect((await cards(run)).length).toBe(0);
       for (const t of await tablesOf(run)) {
         expect(fieldsOf(t)).toMatchObject({ Cant: 'quantity' });
         expect(t.decided_by.target).toMatchObject({ key: 'purchase_orders', decided_by: 'user' });
@@ -506,7 +501,7 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       await edit(a, run, (s, revision) => s.moveTable(run.public_id, third.id, { revision, target_key: 'products' }));
 
       expect(await targetsOf(run)).toEqual(Array(4).fill('products'));
-      expect(await cards(run)).toEqual([]);
+      expect((await cards(run)).length).toBe(0);
     });
 
     it('la respuesta no toca la página que la persona dejó por fuera ni la que corrigió: esa pregunta aparte', async () => {
@@ -517,7 +512,7 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       const [row] = await rowsOf(run, third.id);
       await edit(a, run, (s, revision) => s.editRow(run.public_id, third.id, row.row_ref, { revision, cells: { '1': 'Corregido' } }));
       const [card, ...more] = await cards(run);
-      expect(more).toEqual([]);
+      expect(more.length).toBe(0);
 
       await answer(a, run, card, 'purchase_orders');
 
@@ -525,11 +520,11 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       expect((await table(run, 'ai-p2')).status).toBe('skipped');
       expect((await rowsOf(run, third.id))[0].raw.edits).toEqual({ '1': 'Corregido' });
       const left = await cards(run);
-      expect(left.map((c) => c.table_id)).toEqual([third.id]);
+      expect(left.map((c) => String(c.table_id))).toEqual([String(third.id)]);
 
       await answer(a, run, left[0], 'products');
       expect(await targetsOf(run)).toEqual(['purchase_orders', null, 'products', 'purchase_orders']);
-      expect(await cards(run)).toEqual([]);
+      expect((await cards(run)).length).toBe(0);
     });
 
     it('dejar por fuera la página que tenía la tarjeta: la pregunta pasa a otra, no se pierde', async () => {
@@ -540,8 +535,8 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       await edit(a, run, (s, revision) => s.moveTable(run.public_id, card.table_id, { revision, target_key: null }));
 
       const [next, ...more] = await cards(run);
-      expect(more).toEqual([]);
-      expect(next.table_id).not.toBe(card.table_id);
+      expect(more.length).toBe(0);
+      expect(String(next.table_id)).not.toBe(String(card.table_id));
       expect((await runOf(run)).status).toBe('needs_input');
       await answer(a, run, next, 'purchase_orders');
       expect((await targetsOf(run)).filter(Boolean)).toHaveLength(2);
@@ -555,11 +550,11 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       await edit(a, run, (s, revision) => s.excludePages(run.public_id, source.id, { revision, pages: [1, 2] }));
 
       const [card, ...more] = await cards(run);
-      expect(more).toEqual([]);
-      expect(card.table_id).toBe((await table(run, 'ai-p3')).id);
+      expect(more.length).toBe(0);
+      expect(String(card.table_id)).toBe(String((await table(run, 'ai-p3')).id));
       await answer(a, run, card, 'purchase_orders');
       expect((await targetsOf(run)).slice(2)).toEqual(['purchase_orders', 'purchase_orders']);
-      expect(await cards(run)).toEqual([]);
+      expect((await cards(run)).length).toBe(0);
     });
 
     it('dos facturas distintas en un PDF: cada una pregunta lo suyo y la respuesta de una no llega a la otra', async () => {
@@ -567,14 +562,14 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       const run = await imported(a, { 'facturas.pdf': scanned(4) });
 
       const open = await cards(run);
-      expect(open).toHaveLength(2);
+      expect(open.length).toBe(2);
       const keys = new Map((await tablesOf(run)).map((t) => [t.id, t.table_key]));
       expect(open.map((c) => keys.get(c.table_id))).toEqual(['ai-p1', 'ai-p3']);
 
       await answer(a, run, open[0], 'purchase_orders');
 
       expect(await targetsOf(run)).toEqual(['purchase_orders', 'purchase_orders', null, null]);
-      expect(await cards(run)).toHaveLength(1);
+      expect((await cards(run)).length).toBe(1);
       await answer(a, run, (await cards(run))[0], 'products');
       expect(await targetsOf(run)).toEqual(['purchase_orders', 'purchase_orders', 'products', 'products']);
     });
@@ -584,7 +579,7 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       const run = await imported(a, { 'mixto.pdf': scanned(4) });
 
       expect((await targetsOf(run)).slice(2)).toEqual(['customers', 'customers']);
-      expect(await cards(run)).toHaveLength(1);
+      expect((await cards(run)).length).toBe(1);
     });
 
     it('una foto y un texto libre: igual, con módulo o con su tarjeta', async () => {
@@ -598,7 +593,7 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       const unknown = await imported(b, { 'factura.jpg': photo, 'pedido.txt': text });
       expect(await targetsOf(unknown)).toEqual([null, null]);
       // One per file: the answer of a photo says nothing of a text.
-      expect((await cards(unknown)).map((c) => c.table_id)).toEqual((await tablesOf(unknown)).map((t) => t.id));
+      expect((await cards(unknown)).map((c) => String(c.table_id))).toEqual((await tablesOf(unknown)).map((t) => String(t.id)));
     });
 
     it('la lectura se corta a mitad por el saldo: lo leído ya tiene módulo, y «Continuar con lo leído» no deja nada callado', async () => {
@@ -622,15 +617,15 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       expect(await slow(await accept(a, run))).toEqual({ outcome: 'paused' });
       const [card, ...more] = await cards(run);
       expect(card).toBeDefined();
-      expect(more).toEqual([]);
+      expect(more.length).toBe(0);
 
       poolBatches = Infinity;
       const row = await runOf(run);
       await inStore(a, () => app.get(AiPauseService).resumeNow(row as never, row.revision));
       await finish(lastJob(IMPORT_ANALYZE_AI_QUEUE));
 
-      expect(await tablesOf(run)).toHaveLength(6);
-      expect((await cards(run)).map((c) => c.id)).toEqual([card.id]);
+      expect((await tablesOf(run)).length).toBe(6);
+      expect((await cards(run)).map((c) => String(c.id))).toEqual([String(card.id)]);
       await answer(a, run, card, 'purchase_orders');
       expect(await targetsOf(run)).toEqual(Array(6).fill('purchase_orders'));
     });
@@ -674,23 +669,23 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
 
       expect(cascade).not.toHaveBeenCalled();
       const live = (await tablesOf(run)).filter((t) => t.status !== 'skipped');
-      expect(live).toHaveLength(4);
+      expect(live.length).toBe(4);
       expect(live.map((t) => t.target_key)).toEqual(Array(4).fill('purchase_orders'));
-      expect(await cards(run)).toEqual([]);
+      expect((await cards(run)).length).toBe(0);
     });
 
     it('volver a leer una página mientras el grupo espera respuesta: sigue siendo una sola tarjeta', async () => {
       printed = unclear;
       const run = await imported(a, { 'factura.pdf': scanned(4) });
       const [source] = await db().import_sources.findMany({ where: { run_id: run.id } });
-      expect(await cards(run)).toHaveLength(1);
+      expect((await cards(run)).length).toBe(1);
       for (const n of [1, 3]) {
         const { revision } = await runOf(run);
         await inStore(a, () =>
           app.get(PageRereadService).reread(run.public_id, { revision, confirm_replace: true, pages: [{ source_id: source.id, n }] } as never),
         );
         await finish(lastJob(IMPORT_ANALYZE_AI_QUEUE));
-        expect(await cards(run)).toHaveLength(1);
+        expect((await cards(run)).length).toBe(1);
       }
       await answer(a, run, (await cards(run))[0], 'purchase_orders');
       expect((await tablesOf(run)).filter((t) => t.status !== 'skipped').map((t) => t.target_key)).toEqual(Array(4).fill('purchase_orders'));
@@ -701,12 +696,12 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       const theirs = await imported(b, { 'factura.pdf': scanned(3) });
       const before = await everything(b);
       const mine = await imported(a, { 'factura.pdf': scanned(3) });
-      expect(await cards(mine)).toHaveLength(1);
+      expect((await cards(mine)).length).toBe(1);
       await answer(a, mine, (await cards(mine))[0], 'purchase_orders');
 
       expect(await targetsOf(mine)).toEqual(Array(3).fill('purchase_orders'));
       expect(await everything(b)).toBe(before);
-      expect(await cards(theirs)).toHaveLength(1);
+      expect((await cards(theirs)).length).toBe(1);
     });
   });
 
@@ -724,7 +719,7 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       expect(askPayload).toHaveBeenCalledTimes(1);
       expect(JSON.stringify(askPayload.mock.calls[0])).not.toContain('ana@correo.test');
       expect(charges.filter((id) => id.includes(':k:'))).toHaveLength(1);
-      expect(await cards(run)).toHaveLength(1);
+      expect((await cards(run)).length).toBe(1);
     });
 
     it('cae entre leer y clasificar: al reanudar no hay tarjetas repetidas ni se cobra dos veces', async () => {
@@ -746,8 +741,8 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
 
       expect(asked).toHaveLength(reads);
       expect(new Set(charges.filter((id) => id.includes(':k:'))).size).toBe(1);
-      expect(await tablesOf(run)).toHaveLength(4);
-      expect(await cards(run)).toHaveLength(1);
+      expect((await tablesOf(run)).length).toBe(4);
+      expect((await cards(run)).length).toBe(1);
       await expectValidated(run);
     });
   });
@@ -766,8 +761,8 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
 
       const [statement, ...pages] = await tablesOf(run);
       expect(statement).toMatchObject({ status: 'deferred', deferred_kind: 'bank_statement', target_key: null });
-      expect(await rowsOf(run, statement.id)).toEqual([]);
-      expect(await cards(run)).toEqual([]);
+      expect((await rowsOf(run, statement.id)).length).toBe(0);
+      expect((await cards(run)).length).toBe(0);
       expect(pages.map((t) => t.target_key)).toEqual(['purchase_orders', 'purchase_orders']);
     });
   });
