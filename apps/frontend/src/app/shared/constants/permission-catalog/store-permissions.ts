@@ -59,6 +59,7 @@ export const STORE_PERMISSION_THEMES: readonly PermissionTheme[] = [
     theme: 'Pagos',
     permissions: [
       viewSensitive('store:payments:view', 'Ver pagos y avisos del banco', 'transferencia recaudo cobros comprobante'),
+      act('store:payments:check', 'Preguntar a Vex si un pago entró', 'transferencia comprobante confirmar banco whatsapp'),
       actSensitive('store:payments:validate', 'Aprobar o rechazar pagos', 'validar confirmar transferencia comprobante revertir'),
       viewSensitive('store:payment_requests:read', 'Ver solicitudes de pago y comprobantes', 'transferencia cobro'),
       actSensitive('store:payment_requests:manage', 'Confirmar o rechazar transferencias', 'aprobar solicitud de pago comprobante cancelar'),

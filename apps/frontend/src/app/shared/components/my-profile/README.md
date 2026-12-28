@@ -15,7 +15,7 @@ enlaza a ella.
 | `seguridad` | `app-my-profile-security` (contraseña y `auth/sessions`) | Todos |
 | `notificaciones` | `app-my-notifications` + `app-my-notice-rules` («Avisos a mi manera») + `app-my-whatsapp` | Tienda |
 | `panel` | `app-my-profile-panel` («Mi panel»: ordenar y ocultar su menú) | Tienda y organización |
-| `apariencia` | `app-my-profile-start-menu` («Inicio y menú»), `app-my-profile-reading` («Lectura y listas») y `app-my-profile-appearance` y `-voice` | Todos; inicio y favoritos, solo tienda |
+| `apariencia` | `app-my-profile-start-menu` («Inicio y menú»), `app-my-profile-reading` («Lectura y listas») y `app-my-profile-appearance` y `-voice`, y `app-payment-voice-device` si la tienda anuncia los pagos | Todos; inicio y favoritos, solo tienda |
 | `asistencia` | `app-my-attendance` | Tienda que la lleva |
 
 - **Agregar una sección:** una entrada en `MY_PROFILE_SECTIONS` y su `@case` en

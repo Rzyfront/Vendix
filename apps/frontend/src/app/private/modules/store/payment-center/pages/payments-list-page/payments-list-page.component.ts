@@ -47,6 +47,7 @@ import {
   VALIDATION_LABELS,
   VALIDATOR_LABELS,
 } from '../../interfaces/payment-center.interface';
+import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { EXPORT_MAX_ROWS, PaymentExportService } from '../../services/payment-export.service';
 import {
@@ -158,6 +159,7 @@ const options = (labels: Record<string, string>) =>
     ButtonComponent,
     EmptyStateComponent,
     IconComponent,
+    PaymentDisclaimerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './payments-list-page.component.html',

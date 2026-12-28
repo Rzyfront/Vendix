@@ -389,6 +389,7 @@ export class AuthEffects {
               },
               attendance_enabled: (response.data ?? response)?.attendance_enabled,
               panel_order: (response.data ?? response)?.panel_order,
+              voice_mode: (response.data ?? response)?.voice_mode,
             });
           }),
           catchError((error) =>

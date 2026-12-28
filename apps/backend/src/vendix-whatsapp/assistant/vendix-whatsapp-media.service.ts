@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { SniffedBinaryMime, sniffBinaryMime } from '../../common/utils/file-signature.util';
 import { MessagingService } from '../../messaging/messaging.service';
 import { VendixWhatsappConfigService } from '../config/vendix-whatsapp-config.service';
 
@@ -11,7 +12,14 @@ export type AudioDownload =
   | { status: 'too_large' }
   | { status: 'unavailable' };
 
-/** Audio que envió la persona. Se lee en memoria y nunca se guarda. */
+export type ReceiptDownload =
+  | { status: 'ok'; content: Buffer; mimetype: SniffedBinaryMime }
+  | { status: 'too_large' }
+  /** El contenido no es una foto ni un PDF, diga lo que diga el envío. */
+  | { status: 'unsupported' }
+  | { status: 'unavailable' };
+
+/** Archivos que envió la persona. Aquí solo se leen en memoria: guardarlos lo decide quien llama. */
 @Injectable()
 export class VendixWhatsappMediaService {
   constructor(
@@ -19,7 +27,19 @@ export class VendixWhatsappMediaService {
     private readonly messaging: MessagingService,
   ) {}
 
-  async downloadAudio(media_id: string, max_bytes: number): Promise<AudioDownload> {
+  downloadAudio(media_id: string, max_bytes: number): Promise<AudioDownload> {
+    return this.download(media_id, max_bytes, 'audio/ogg');
+  }
+
+  /** Foto o PDF de un comprobante. El tipo sale de los bytes, no de lo que declare Meta. */
+  async downloadReceipt(media_id: string, max_bytes: number): Promise<ReceiptDownload> {
+    const file = await this.download(media_id, max_bytes, '');
+    if (file.status !== 'ok') return file;
+    const mimetype = sniffBinaryMime(file.content);
+    return mimetype ? { ...file, mimetype } : { status: 'unsupported' };
+  }
+
+  private async download(media_id: string, max_bytes: number, fallback_type: string): Promise<AudioDownload> {
     const { access_token, graph_version } = await this.config.runtime();
     // Fuera de producción no se habla con Meta.
     if (this.messaging.isDryRun() || !access_token || !/^\d{1,40}$/.test(media_id)) {
@@ -42,7 +62,7 @@ export class VendixWhatsappMediaService {
       if (Number(file.headers.get('content-length') ?? 0) > max_bytes) return { status: 'too_large' };
       const content = Buffer.from(await file.arrayBuffer());
       if (content.length > max_bytes) return { status: 'too_large' };
-      const mimetype = (media.mime_type ?? 'audio/ogg').split(';')[0].trim();
+      const mimetype = (media.mime_type ?? fallback_type).split(';')[0].trim();
       return { status: 'ok', content, mimetype };
     } catch {
       return { status: 'unavailable' };

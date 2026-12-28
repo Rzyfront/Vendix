@@ -50,7 +50,6 @@ const cases = [
   ['/pricing', 'tienda-demo.vendix.online', {}, '/index.html'],
   // SEO-TECH-03: en tiendas, /sectores/restaurantes ya no es ruta conocida: 404 real, no la comercial.
   ['/sectores/restaurantes', 'mesura.beauty', {}, '/sectores/restaurantes'],
-  ['/pricing/', 'vendix.online', {}, '/marketing/shell.html'],
   // SEO-TECH-02: la portada comercial se sirve prerenderizada, también con UTM (la query no cambia la URI).
   ['/', 'vendix.online', {}, '/marketing/index.html'],
   ['/', 'vendix.online', { utm_source: { value: 'ig' } }, '/marketing/index.html'],
@@ -61,12 +60,20 @@ const cases = [
   ['/pqr/gracias/T-123', 'vendix.online', {}, '/marketing/shell-noindex.html'],
   ['/legal/cookies', 'vendix.online', {}, '/marketing/shell.html'],
   // SEO-TECH-04 (resto): las guías publicadas y la comparativa salen prerenderizadas; una guía
-  // inexistente apunta a un objeto que no existe (S3 da 404). /guias, la barra final y las tiendas no cambian.
+  // inexistente apunta a un objeto que no existe (S3 da 404). /guias y las tiendas no cambian; con barra
+  // final, una página con HTML propio redirige (301) a su URL sin barra, y la guía inexistente acaba en 404.
   ['/guias/cierre-de-caja', 'vendix.online', {}, '/marketing/guias/cierre-de-caja/index.html'],
   ['/guias/no-existe', 'vendix.online', {}, '/marketing/guias/no-existe/index.html'],
   ['/comparativas/software-pos-colombia', 'vendix.online', {}, '/marketing/comparativas/software-pos-colombia/index.html'],
   ['/guias', 'vendix.online', {}, '/marketing/shell.html'],
-  ['/guias/cierre-de-caja/', 'vendix.online', {}, '/marketing/shell.html'],
+  ['/guias/cierre-de-caja/', 'vendix.online', {}, '301 https://vendix.online/guias/cierre-de-caja'],
+  ['/guias/no-existe/', 'vendix.online', {}, '301 https://vendix.online/guias/no-existe'],
+  ['/guias/cierre-de-caja/', 'vendix.online', { utm_source: { value: 'gbp' } }, '301 https://vendix.online/guias/cierre-de-caja?utm_source=gbp'],
+  ['/comparativas/software-pos-colombia/', 'vendix.online', {}, '301 https://vendix.online/comparativas/software-pos-colombia'],
+  ['/pricing/', 'vendix.online', {}, '301 https://vendix.online/pricing'],
+  ['/guias/', 'vendix.online', {}, '/marketing/shell.html'],
+  ['/guias/a/b/', 'vendix.online', {}, '/marketing/shell.html'],
+  ['/guias/cierre-de-caja/', 'tienda-demo.vendix.online', {}, '/guias/cierre-de-caja/'],
   ['/guias/a/b', 'vendix.online', {}, '/marketing/shell.html'],
   ['/guias/Cierre_De_Caja', 'vendix.online', {}, '/marketing/shell.html'],
   ['/guias/cierre-de-caja', 'tienda-demo.vendix.online', {}, '/guias/cierre-de-caja'],
@@ -136,7 +143,7 @@ for (const host of [...STORE_HOSTS, 'www.tienda.vendix.online', 'vendix.online.e
   for (const uri of [...storeNoindex, ...storeIndexable, '/legal/terminos', '/pricing', '/guias/cierre-de-caja', '/ayuda'])
     assert.doesNotMatch(result(handler(event(uri, host))), /^\/marketing\//, `${host}${uri} sin marca Vendix`);
 for (const uri of ['/legal/terminos', '/legal/privacidad', '/legal/cookies', '/ayuda', '/ayuda/', '/pqr', '/pqr/consultar', '/auth/login', '/auth/register',
-  '/onboarding', '/admin/dashboard', '/repartos/pool', '/guias/cierre-de-caja/', '/comparativas/software-pos-colombia/'])
+  '/onboarding', '/admin/dashboard', '/repartos/pool', '/guias/', '/guias/a/b/'])
   for (const method of ['GET', 'HEAD'])
     assert.match(result(handler(event(uri, 'vendix.online', {}, method))), /^\/marketing\/shell(-noindex)?\.html$/, `vendix.online${uri} con marca`);
 console.log('ok marca Vendix en las páginas de vendix.online sin HTML propio');

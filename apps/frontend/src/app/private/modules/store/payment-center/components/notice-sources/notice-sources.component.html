@@ -1,0 +1,142 @@
+<app-card [responsive]="true">
+  <div class="flex flex-wrap items-start justify-between gap-3">
+    <div class="min-w-0 flex-1">
+      <h3 class="text-sm font-semibold text-text-primary">Correos que avisan</h3>
+      <p class="mt-1 text-xs text-text-secondary">
+        Si tus bancos te escriben a correos distintos, agrégalos todos: sus avisos se revisan juntos.
+      </p>
+    </div>
+    @if (canEdit() && !unavailable() && list()) {
+      <app-button variant="outline" size="sm" [loading]="working()" (clicked)="add()" data-testid="add-source">
+        <app-icon slot="icon" name="plus" [size]="14" />
+        {{ sources().length ? 'Agregar otro correo' : 'Conectar un correo' }}
+      </app-button>
+    }
+  </div>
+
+  @if (unavailable()) {
+    <p class="mt-3 text-sm text-text-secondary">La recepción de correos no está disponible por ahora, así que no pueden llegar avisos.</p>
+  } @else if (!receiving() && sources().length) {
+    <p class="mt-3 text-sm text-text-secondary">Los avisos están apagados: enciende el asistente y el correo de avisos para recibirlos.</p>
+  }
+
+  @if (error(); as message) {
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
+      <p class="text-sm text-text-secondary">{{ message }}</p>
+      <app-button variant="ghost" size="sm" (clicked)="load()">
+        <app-icon slot="icon" name="refresh-cw" [size]="14" />
+        Reintentar
+      </app-button>
+    </div>
+  } @else if (!list()) {
+    <div class="flex justify-center py-6"><app-spinner size="md" /></div>
+  } @else {
+    @for (mail of list()?.unlisted ?? []; track mail.email) {
+      <app-alert-banner class="mt-3 block" variant="warning" icon="mail" data-testid="unlisted-source">
+        @if (mail.verified) {
+          Llegó un aviso del banco desde <strong class="break-all">{{ mail.email }}</strong>, que no está en tu lista. No se usó.
+        } @else {
+          Llegó un aviso que dice ser de tu banco desde <strong class="break-all">{{ mail.email }}</strong>, que no está en tu lista. No se usó. Agrégalo solo si conoces ese correo.
+        }
+        @if (canEdit()) {
+          <app-button bannerActions variant="outline" size="sm" [disabled]="working()" (clicked)="add(mail.email)">Agregarlo</app-button>
+        }
+      </app-alert-banner>
+    }
+
+    <ul class="mt-3 space-y-3">
+      @for (source of sources(); track source.id) {
+        <li class="rounded-xl border border-border p-3" data-testid="notice-source">
+          <div class="flex flex-wrap items-center gap-2">
+            <p class="min-w-0 break-words text-sm font-semibold text-text-primary">{{ source.name }}</p>
+            <app-badge [variant]="STATE[source.state].variant" size="sm">{{ STATE[source.state].label }}</app-badge>
+          </div>
+          <p class="mt-1 break-all text-sm text-text-secondary">{{ source.email || 'Falta escribir el correo' }}</p>
+          <p class="mt-1 break-words text-xs text-text-secondary">Cuentas: {{ accountsText(source) }}</p>
+          @if (source.stores.length) {
+            <p class="mt-1 break-words text-xs text-text-secondary">Tiendas: {{ storesText(source) }}</p>
+          }
+          <p class="mt-1 text-xs text-text-secondary">{{ lastNoticeText(source) }}</p>
+
+          @if (canChange(source)) {
+            <div class="mt-3 flex flex-wrap gap-2">
+              @if (source.state === 'unfinished' || source.state === 'unconfirmed') {
+                <app-button variant="primary" size="sm" [disabled]="unavailable()" (clicked)="connect(source)">Seguir conectando</app-button>
+              } @else if (source.state !== 'paused') {
+                <app-button variant="outline" size="sm" [disabled]="unavailable() || !receiving()" (clicked)="test(source)">
+                  <app-icon slot="icon" name="send" [size]="14" />
+                  Probar
+                </app-button>
+              }
+              <app-button variant="ghost" size="sm" (clicked)="edit(source)">
+                <app-icon slot="icon" name="edit" [size]="14" />
+                Editar
+              </app-button>
+              <app-button variant="ghost" size="sm" [disabled]="working()" (clicked)="togglePause(source)">
+                <app-icon slot="icon" [name]="source.state === 'paused' ? 'play' : 'pause'" [size]="14" />
+                {{ source.state === 'paused' ? 'Reanudar' : 'Pausar' }}
+              </app-button>
+              <app-button variant="ghost" size="sm" [disabled]="working()" (clicked)="remove(source)">
+                <app-icon slot="icon" name="trash-2" [size]="14" />
+                Quitar
+              </app-button>
+            </div>
+          } @else if (canEdit()) {
+            <p class="mt-2 text-xs text-text-secondary">Sirve a varias tiendas: solo lo cambia quien las maneja todas.</p>
+          }
+        </li>
+      } @empty {
+        <li class="rounded-xl border border-dashed border-border p-4 text-center text-sm text-text-secondary">
+          Todavía no hay correos conectados.
+        </li>
+      }
+    </ul>
+  }
+</app-card>
+
+<app-modal [(isOpen)]="showEdit" title="Editar correo" [subtitle]="editing()?.email ?? ''" size="md" [fullScreenOnMobile]="true">
+  @if (editing(); as source) {
+    <form [formGroup]="form" (ngSubmit)="save()" class="space-y-4">
+      <app-input label="Nombre fácil" placeholder="Correo del local" formControlName="name" [control]="form.controls.name" />
+      <app-multi-selector
+        label="Cuentas que avisan a este correo"
+        placeholder="Elige las cuentas"
+        helpText="Elige las cuentas cuyos avisos del banco llegan a este correo."
+        [options]="accountOptions()"
+        formControlName="bank_account_ids"
+      />
+      @if (storeOptions().length) {
+        <app-multi-selector
+          label="Tiendas que atiende"
+          placeholder="Elige las tiendas"
+          helpText="Con varias tiendas, cada aviso va a la que tiene la venta. Si hay duda, te preguntamos."
+          [options]="storeOptions()"
+          formControlName="store_ids"
+        />
+      }
+      <div class="rounded-xl border border-border p-3">
+        <p class="text-sm font-semibold text-text-primary">Correo donde llegan los avisos</p>
+        <p class="mt-1 break-all text-sm text-text-secondary">{{ source.email || 'Falta escribirlo' }}</p>
+        <app-button class="mt-2" variant="ghost" size="sm" (clicked)="changeEmail(source)">Cambiar correo</app-button>
+      </div>
+      @if (source.mailbox_address) {
+        <div class="rounded-xl border border-border p-3">
+          <p class="text-sm font-semibold text-text-primary">Dirección de Vendix para reenviarlos</p>
+          <code class="mt-1 block break-all font-mono text-xs text-text-secondary">{{ source.mailbox_address }}</code>
+          <div class="mt-2 flex flex-wrap gap-2">
+            <app-button variant="outline" size="sm" (clicked)="copyAddress(source)">
+              <app-icon slot="icon" name="copy" [size]="14" />
+              Copiar
+            </app-button>
+            <app-button variant="ghost" size="sm" [disabled]="working()" (clicked)="rotate(source)">Cambiar dirección</app-button>
+          </div>
+          <p class="mt-2 text-xs text-text-secondary">Si crees que alguien más la tiene, cámbiala: la anterior deja de recibir avisos.</p>
+        </div>
+      }
+    </form>
+  }
+  <div slot="footer" class="flex flex-wrap items-center justify-end gap-2">
+    <app-button variant="secondary" (clicked)="showEdit.set(false)">Cancelar</app-button>
+    <app-button variant="primary" [loading]="working()" (clicked)="save()">Guardar</app-button>
+  </div>
+</app-modal>

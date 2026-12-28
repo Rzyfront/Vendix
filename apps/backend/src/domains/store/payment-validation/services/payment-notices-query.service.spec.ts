@@ -91,12 +91,15 @@ describe('PaymentNoticesQueryService', () => {
       occurred_at: '2027-03-01T09:30:00.000Z',
       destination_account_last4: '1234',
       payer_name: 'ANA PEREZ',
+      payer_bank: null,
       reference: 'REF1',
       parse_status: 'template',
       suggestion_only: false,
       review: { needed: false, label: null, reason: null },
       trust: { signature_method: 'dkim', signature_verified: true, forwarder_authorized: true, reason: null },
       received_at: '2027-03-01T09:31:00.000Z',
+      source: null,
+      duplicate_of_notice_id: null,
       raw: { available: true, expires_at: future.toISOString() },
       used_by: null,
     });
@@ -164,6 +167,16 @@ describe('PaymentNoticesQueryService', () => {
     );
     const out = await run(() => service.detail(1));
     expect(out).toEqual({ id: 1, status: 'discarded', reason: 'not_bank_sender', received_at: '2027-03-01T09:31:00.000Z' });
+  });
+
+  it('dice por qué correo entró; la copia que llegó por otro correo se ve completa (QUI-1467)', async () => {
+    const source = { id: 2, name: 'Correo del local', email: 'local@example.com' };
+    notices.findFirst.mockResolvedValue(
+      row({ status: 'discarded', status_reason: 'duplicate_source', duplicate_of_notice_id: 5, source }),
+    );
+    expect(await run(() => service.detail(1))).toMatchObject({
+      status: 'discarded', payer_name: 'ANA PEREZ', source, duplicate_of_notice_id: 5, trust: { reason: 'duplicate_source' },
+    });
   });
 
   it('404 si el aviso no es de la tienda', async () => {

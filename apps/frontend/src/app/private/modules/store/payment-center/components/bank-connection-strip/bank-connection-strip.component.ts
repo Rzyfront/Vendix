@@ -33,16 +33,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
       <div class="flex min-h-[44px] items-center gap-2 rounded-xl border border-border bg-surface px-3 py-1 text-sm">
         <app-icon name="landmark" [size]="16" class="hidden shrink-0 text-text-secondary sm:block" />
         <span class="hidden shrink-0 font-medium text-text-primary sm:inline">Avisos del banco</span>
-        <app-badge [variant]="o.variant" size="sm">{{ o.label }}</app-badge>
+        <app-badge [variant]="several()?.variant ?? o.variant" size="sm">{{ several()?.label ?? o.label }}</app-badge>
         <span class="min-w-0 flex-1 truncate text-xs text-text-secondary">{{ detail() }}</span>
         @if (canEdit()) {
           <a
-            [routerLink]="route"
-            [queryParams]="params()"
+            [routerLink]="several() ? assistantRoute : route"
+            [queryParams]="several() ? null : params()"
             data-testid="bank-connect-link"
             class="inline-flex min-h-[44px] shrink-0 items-center gap-1 font-semibold text-primary hover:underline"
           >
-            {{ problem() ? 'Ver cómo arreglarlo' : o.action }}
+            {{ several() ? 'Ver correos' : problem() ? 'Ver cómo arreglarlo' : o.action }}
             <app-icon name="chevron-right" [size]="14" />
           </a>
         }
@@ -58,6 +58,7 @@ export class BankConnectionStripComponent {
   readonly reloadKey = input<unknown>(null);
 
   readonly route = BANK_GUIDE_ROUTE;
+  readonly assistantRoute = '/admin/payments/assistant';
   private readonly settings = signal<AssistantSettings | null>(null);
   private readonly guide = signal<BankGuideProgress | null>(null);
   private readonly latest = signal<AssistantTestResult | null>(null);
@@ -68,11 +69,21 @@ export class BankConnectionStripComponent {
     const s = this.settings();
     return s ? connectionOverview(s, this.guide(), this.latest()) : null;
   });
+  /** With several mails, how many work: each one is explained in its own list (QUI-1467). */
+  readonly several = computed(() => {
+    const mails = this.settings()?.sources;
+    const state = this.overview()?.state;
+    if (!mails || mails.total < 2 || state === 'not_started' || state === 'unavailable') return null;
+    return {
+      label: `${mails.connected} de ${mails.total} correos conectados`,
+      variant: mails.connected === mails.total ? ('success' as const) : ('warning' as const),
+    };
+  });
   /** Stray mails do not worry a store that is already receiving its notices, nor old ones a store that turned them off. */
   readonly problem = computed(() => {
     const latest = this.latest();
     const state = this.overview()?.state;
-    if (state === 'not_started' || state === 'unavailable') return null;
+    if (state === 'not_started' || state === 'unavailable' || this.several()) return null;
     if (state === 'connected' && latest?.state === 'discarded') return null;
     return currentProblem(this.guide(), latest);
   });

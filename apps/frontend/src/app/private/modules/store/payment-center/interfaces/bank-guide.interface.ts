@@ -6,6 +6,8 @@ import { AssistantSettings, AssistantTestResult, DISCARD_REASON_TEXT } from './p
 export const BANK_GUIDE_ROUTE = '/admin/payments/connect-bank';
 /** Query param with the step to open. */
 export const BANK_GUIDE_STEP_PARAM = 'paso';
+/** Query param with the mail being connected; without it, the first one. */
+export const BANK_GUIDE_SOURCE_PARAM = 'correo';
 
 export type MailProvider = 'gmail' | 'outlook' | 'other';
 
@@ -202,8 +204,22 @@ function refusedText(reason: string | null | undefined): NoticeProblem {
   if (reason === 'forwarder_not_authorized') {
     return {
       title: 'Llegó un aviso del banco, pero desde otro correo',
-      fix: 'El reenvío salió de un correo distinto al que autorizaste. Corrige el correo autorizado o haz el reenvío desde el correo correcto.',
+      fix: 'El reenvío salió de un correo que no es este. Corrige el correo o haz el reenvío desde el correcto. Si quieres usar los dos, agrega el otro en el Asistente de validación.',
       step: GUIDE_STEP.mail,
+    };
+  }
+  if (reason === 'other_mailbox') {
+    return {
+      title: 'Llegó un aviso de otro correo de tu lista',
+      fix: 'Ese otro correo está reenviando a la dirección de este. Abre su guía en el Asistente de validación, copia su dirección de Vendix y cámbiala en su reenvío.',
+      step: null,
+    };
+  }
+  if (reason === 'source_paused') {
+    return {
+      title: 'Este correo está en pausa',
+      fix: 'Sus avisos llegan, pero no se usan. Reanúdalo en el Asistente de validación.',
+      step: null,
     };
   }
   return {

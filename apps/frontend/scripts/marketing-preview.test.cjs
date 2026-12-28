@@ -58,7 +58,7 @@ test('SEO-TECH-04: las guías publicadas (y cualquier slug válido) eligen su ob
     assert.equal(marketingObjectKey('vendix.online', uri), null, uri);
   // La función de CloudFront usa la misma expresión.
   const fn = fs.readFileSync(path.join(root, '../../infra/cloudfront/spa-rewrite.js'), 'utf8');
-  assert.ok(fn.includes(String(GUIDE_RE) + '.test(uri)'), 'spa-rewrite.js usa la misma regla de guías');
+  assert.ok(fn.includes('var GUIDE_RE = ' + String(GUIDE_RE) + ';') && fn.includes('GUIDE_RE.test(uri)'), 'spa-rewrite.js usa la misma regla de guías');
 });
 test('tenants, custom domains, ports and misleading suffixes fail closed', () => {
   for (const host of ['', null, 'tienda.vendix.online', 'vendix.online.evil.test', 'evilvendix.online', 'roma.example', 'vendix.online:443', 'vendix.online.', ' vendix.online'])

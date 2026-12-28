@@ -4,7 +4,6 @@ import { platform_whatsapp_links } from '@prisma/client';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { RequestContext, RequestContextService } from '../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../common/errors';
-import { OutboundInteractive } from '../../../messaging/interfaces/messaging.interface';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import {
   AssistantStore,
@@ -31,33 +30,25 @@ import {
   readCommand,
   soundsLikeApproval,
 } from './assistant-commands';
+import {
+  LIST_ROWS,
+  MENU_BUTTON,
+  ROW_DESCRIPTION,
+  ROW_TITLE,
+  Reply,
+  SUPPORT_BUTTON,
+  buttons,
+  cut,
+} from './assistant-reply';
 import { CHANNEL_RULES, CHANNEL_RULES_WITH_CHANGES, consultTools } from './consult-tools';
 import { FIXED_QUERIES, FixedQueriesService } from './fixed-queries.service';
+import { PaymentCheckReplies } from './payment-check-replies.service';
 import { safeReply } from './safe-reply';
 
 /** Sin preguntas en este tiempo, Vex empieza una conversación nueva. */
 const THREAD_IDLE_MS = 6 * 3_600_000;
 const MAX_ITERATIONS = 10;
 const TIMEOUT_SECONDS = 90;
-/** Meta: 10 filas por lista, 24 letras por título y 72 por descripción. */
-const LIST_ROWS = 10;
-const ROW_TITLE = 24;
-const ROW_DESCRIPTION = 72;
-
-const MENU_BUTTON = { id: CHOICE.menu, title: 'Ver menú' };
-const SUPPORT_BUTTON = { id: CHOICE.support, title: 'Hablar con soporte' };
-
-interface Reply {
-  kind: string;
-  body: string;
-  interactive?: OutboundInteractive;
-  store_id?: number;
-}
-
-const buttons = (...list: { id: string; title: string }[]): OutboundInteractive => ({
-  type: 'buttons',
-  buttons: list,
-});
 
 /**
  * QUI-1380, entrega 2: dueños y administradores preguntan por su negocio desde
@@ -81,6 +72,7 @@ export class VendixWhatsappAssistantService {
     private readonly subscriptions: SubscriptionAccessService,
     private readonly approvals: VendixWhatsappApprovalsService,
     @Optional() private readonly mcp_changes?: McpChangesService,
+    @Optional() private readonly payments?: PaymentCheckReplies,
   ) {}
 
   async handle(job: VendixWhatsappAssistantJob): Promise<void> {
@@ -150,6 +142,9 @@ export class VendixWhatsappAssistantService {
         ? stores[0]
         : undefined;
     if (command?.kind === 'help') return help(stores, store);
+    if (!store && input.type === 'image') {
+      return pickStore(stores, 1, '¿De qué tienda es ese pago? Elígela y envíame la foto otra vez.');
+    }
     if (!store) {
       return pickStore(
         stores,
@@ -160,9 +155,11 @@ export class VendixWhatsappAssistantService {
     const context = await this.access.context(user_id, store.id);
     if (!context) return pickStore(stores, 1);
     return RequestContextService.runIsolated({ ...context, request_id: randomUUID() }, () =>
-      input.type === 'audio'
-        ? this.answerAudio(input.media_id, who, store, stores, context)
-        : this.answer(command ?? { kind: 'menu' }, who, store, stores, context),
+      input.type === 'image'
+        ? this.answerPhoto(input.media_id, store)
+        : input.type === 'audio'
+          ? this.answerAudio(input.media_id, who, store, stores, context)
+          : this.answer(command ?? { kind: 'menu' }, who, store, stores, context),
     );
   }
 
@@ -242,6 +239,12 @@ export class VendixWhatsappAssistantService {
         return this.askVex(command.question, who, store);
       case 'transfer':
         return approval(await this.approvals.proposeTransfer(who, store, command.id));
+      case 'payment':
+        return this.payments ? this.payments.byAmount(store, command.amount) : menu(store, stores, context);
+      case 'payment_pick':
+        return this.payments ? this.payments.byPick(store, command.check_id, command.notice_id) : menu(store, stores, context);
+      case 'payment_apply':
+        return approval(await this.approvals.proposePaymentCheck(who, store, command.check_id, command.payment_ref));
       case 'help':
         return help(stores, store);
       default:
@@ -315,6 +318,12 @@ export class VendixWhatsappAssistantService {
       if (refused) return refused;
       throw error;
     }
+  }
+
+  /** La foto de un comprobante se consulta directo, sin conversar con Vex. */
+  private async answerPhoto(media_id: string, store: AssistantStore): Promise<Reply> {
+    if (!this.payments) return { kind: 'ask_photo', body: 'No puedo ver fotos ahora. Escríbeme el valor.', store_id: store.id };
+    return this.payments.byPhoto(store, media_id);
   }
 
   /** El audio se convierte en texto con la voz de Vex y sigue como una pregunta. */
@@ -433,10 +442,6 @@ function pickStore(stores: AssistantStore[], page: number, notice?: string): Rep
     body: notice ?? '¿Qué tienda quieres consultar?',
     interactive: { type: 'list', button: 'Elegir tienda', rows },
   };
-}
-
-function cut(text: string, max: number): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 /** Motivos que la persona puede entender y resolver. El resto es un error. */

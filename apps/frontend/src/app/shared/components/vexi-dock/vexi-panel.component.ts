@@ -30,10 +30,10 @@ import {
 } from '../../../core/services/vexi-api.service';
 import { markdownToHtml } from '../../utils/markdown.util';
 import { IconComponent } from '../icon/icon.component';
-import { VoiceModeSelectorComponent } from '../voice-mode-selector/voice-mode-selector.component';
+import { PanelVoiceSelectorComponent } from '../panel-voice-selector/panel-voice-selector.component';
 import { PanelVoicePreferencesService } from '../../../core/services/panel-voice-preferences.service';
-import { PanelVoiceTestService } from '../../../core/services/panel-voice-test.service';
-import { activeVoiceSourceLabel } from '../../../core/services/voice-readout.types';
+import { VoiceMoveNoticeService } from '../../../core/services/voice-move-notice.service';
+import { voiceInUseLabel } from '../../../core/services/voice-readout.types';
 import { VexiVoicePipelineService } from '../../../core/services/vexi-voice-pipeline.service';
 import {
   VexiAvatarComponent,
@@ -96,7 +96,7 @@ const SUGGESTIONS: readonly string[] = [
   standalone: true,
   imports: [
     IconComponent,
-    VoiceModeSelectorComponent,
+    PanelVoiceSelectorComponent,
     VexiAvatarComponent,
     VexiConfirmationCardComponent,
     VexiToolTraceComponent,
@@ -207,21 +207,7 @@ const SUGGESTIONS: readonly string[] = [
            Sigue fuera de #scroller, así que tampoco se va con el scroll. -->
       @if (voiceSettingsOpen()) {
         <div class="vexi-voice__settings" data-testid="vexi-panel-voice-settings">
-          <app-voice-mode-selector
-            ariaLabel="Modo de voz de lectura en Vexi"
-            [mode]="panelVoice.mode()"
-            [voiceURI]="panelVoice.voiceURI()"
-            [rate]="panelVoice.rate()"
-            [volume]="panelVoice.volume()"
-            [testing]="panelVoiceTest.testing()"
-            [activeSource]="panelVoice.activeSource()"
-            [notice]="panelVoiceTest.notice() ?? panelVoice.fallbackNotice()"
-            (modeChange)="panelVoice.setMode($event)"
-            (voiceURIChange)="panelVoice.setVoiceURI($event)"
-            (rateChange)="panelVoice.setRate($event)"
-            (volumeChange)="panelVoice.setVolume($event)"
-            (testRequested)="panelVoiceTest.test('vexi')"
-          />
+          <app-panel-voice-selector ariaLabel="Modo de voz de lectura en Vexi" agent="vexi" />
         </div>
       }
 
@@ -1494,12 +1480,11 @@ export class VexiPanelComponent {
 
   private readonly voice = inject(VexiVoicePipelineService);
   protected readonly panelVoice = inject(PanelVoicePreferencesService);
-  protected readonly panelVoiceTest = inject(PanelVoiceTestService);
   protected readonly voiceSettingsOpen = signal(false);
-  protected readonly activeVoiceChip = computed(() => {
-    const label = activeVoiceSourceLabel(this.panelVoice.activeSource());
-    return this.panelVoice.mode() === 'auto' ? `Automática · ${label}` : label;
-  });
+  private readonly voiceMoveNotice = inject(VoiceMoveNoticeService);
+  protected readonly activeVoiceChip = computed(() =>
+    voiceInUseLabel(this.panelVoice.mode(), this.panelVoice.activeSource()),
+  );
 
   /**
    * Which of the two views of this panel is showing.
@@ -1954,7 +1939,8 @@ export class VexiPanelComponent {
     this.micPromptPending.set(false);
 
     if (next) {
-      // «Voz de este equipo» never plays Vendix audio: warming would only spend minutes.
+      void this.voiceMoveNotice.tellOnce();
+      // The device voice never plays Vendix audio: warming would only spend minutes.
       if (this.panelVoice.mode() !== 'device') void this.voice.warm();
     } else {
       this.voice.interrupt();

@@ -37,6 +37,8 @@ const SKILL = 'skills/vendix-permissions/SKILL.md, paso g';
  * ejemplo o anotan un dato técnico. Ninguna cambia algo del negocio.
  */
 const REVIEWED_ROUTES = new Set([
+  // QUI-1465: anota en Redis, por cinco minutos, qué equipo ya dijo el pago.
+  'POST /store/payment-voice/claim',
   'POST /store/orders/:orderId/flow/refund/money/preview',
   'POST /store/orders/:orderId/flow/refund/preview',
   'POST /store/orders/bulk/export',

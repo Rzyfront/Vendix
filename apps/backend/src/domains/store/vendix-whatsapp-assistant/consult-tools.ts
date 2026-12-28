@@ -25,6 +25,8 @@ export const CONSULT_TOOL_NAMES: readonly string[] = [
   'list_cash_sessions',
   'get_cash_session_status',
   'get_cash_session_close_report',
+  // Solo dice si un pago que la persona nombra ya entró.
+  'check_payment',
 ];
 
 /** La lista, otra vez comprobada contra el registro: jamás una que cambie algo. */

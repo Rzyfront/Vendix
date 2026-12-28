@@ -83,6 +83,11 @@ describe('Conectar mi banco · estado de la conexión (QUI-1447)', () => {
     );
   });
 
+  it('a mail of the list that forwards to this address is named as such', () => {
+    const g = guide({ refused: { reason: 'other_mailbox', received_at: '2026-12-27T14:00:00Z' } });
+    expect(currentProblem(g, null)).toEqual(jasmine.objectContaining({ title: 'Llegó un aviso de otro correo de tu lista', step: null }));
+  });
+
   it('a refused notice still counts after a discarded mail, until the connection is corrected', () => {
     const at = '2026-12-27T14:00:00Z';
     const g = guide({ accepted_at: '2026-12-27T10:00:00Z', refused: { reason: 'forwarder_not_authorized', received_at: at } });

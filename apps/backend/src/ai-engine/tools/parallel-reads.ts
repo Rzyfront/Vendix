@@ -53,6 +53,7 @@ export async function* readInOrder<I, O>(
  */
 export const PARALLEL_READS: ReadonlySet<string> = new Set([
   // Ventas, caja y clientes
+  'get_protected_payments',
   'get_customer_crm_profile',
   'list_customer_notes',
   'propose_crm_segments',
@@ -377,6 +378,10 @@ export const SERIAL_READS: ReadonlyArray<{
       'vex_print_template_list_images',
       'vex_wa_template_read',
     ],
+  },
+  {
+    reason: 'Lee una foto con cargo a la IA y guarda la consulta que hizo la persona.',
+    tools: ['check_payment'],
   },
   {
     reason: 'Sin auditar o sin ganancia: sigue de a una.',

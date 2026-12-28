@@ -442,7 +442,8 @@ export class VexiContextService {
     return [
       'Documentos que la persona adjuntó en este mensaje:',
       ...lines,
-      'Para leerlos usa `ai_extract_document` con su `attachment_id` y el tipo de documento que corresponda; nunca describas el contenido sin haberlo extraído. Después cruza lo extraído con `validate_extraction` antes de proponerle nada. Si vas a registrarlo en el sistema, pásale el mismo `attachment_id` a la operación de escritura para que el documento quede guardado junto al registro.',
+      'Si es el comprobante de una transferencia que hizo un cliente (Nequi, Daviplata, Bre-B, un banco) o la persona pregunta si un pago entró, usa SOLO `check_payment` con su `attachment_id`, una llamada por cada foto: no uses además `ai_extract_document`.',
+      'Para leer los demás usa `ai_extract_document` con su `attachment_id` y el tipo de documento que corresponda; nunca describas el contenido sin haberlo extraído. Después cruza lo extraído con `validate_extraction` antes de proponerle nada. Si vas a registrarlo en el sistema, pásale el mismo `attachment_id` a la operación de escritura para que el documento quede guardado junto al registro.',
     ].join('\n');
   }
 

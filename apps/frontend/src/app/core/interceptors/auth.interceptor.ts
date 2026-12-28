@@ -11,6 +11,7 @@ import { catchError, finalize, shareReplay, switchMap, timeout } from 'rxjs/oper
 import { environment } from '../../../environments/environment';
 import { AuthService } from '../services/auth.service';
 import { SessionService } from '../services/session.service';
+import { StoreVoiceModeService } from '../services/store-voice-mode.service';
 import {
   IN_BUILDER_PREVIEW_FRAME,
   mayAttachAuthToken,
@@ -154,6 +155,7 @@ export const authInterceptorFn: HttpInterceptorFn = (
 ): Observable<HttpEvent<unknown>> => {
   const authService = inject(AuthService);
   const sessionService = inject(SessionService);
+  const storeVoice = inject(StoreVoiceModeService);
   const inPreviewFrame = inject(IN_BUILDER_PREVIEW_FRAME)();
 
   // Si la sesión se está terminando, cancelar requests pendientes
@@ -198,7 +200,7 @@ export const authInterceptorFn: HttpInterceptorFn = (
           return throwError(() => error);
         }
 
-        return handle401Error(req, next, authService, sessionService, error);
+        return handle401Error(req, next, authService, sessionService, storeVoice, error);
       }
       return throwError(() => error);
     }),
@@ -221,6 +223,7 @@ function handle401Error(
   next: HttpHandlerFn,
   authService: AuthService,
   sessionService: SessionService,
+  storeVoice: StoreVoiceModeService,
   originalError: HttpErrorResponse,
 ): Observable<HttpEvent<unknown>> {
   // Si la sesión ya se está terminando, no procesar más
@@ -274,6 +277,10 @@ function handle401Error(
 
       if (newToken) {
         refreshBlockedUntilMs = 0;
+        // QUI-1466: si falló una renovación automática, las siguientes pasan por
+        // aquí; sin esto el equipo seguiría gastando con la voz anterior. Va antes
+        // de guardar los tokens: el estado que persiste todavía lleva los viejos.
+        storeVoice.sync(response.data?.voice_mode);
         updateTokensInAuthState(newToken, newRefreshToken);
         // Un 401 en el reintento, con el token recién emitido, significa que
         // el backend rechaza la sesión renovada: se cierra como antes. El

@@ -113,6 +113,28 @@ describe('PlanillaDetailPageComponent ruta no encontrada (QUI-1058)', () => {
     expect(fixture.nativeElement.textContent).toContain('Por cobrar con datáfono');
   });
 
+  it('«Imprimir ruta» muestra que trabaja, no se repite y abre el PDF si no hay impresora', async () => {
+    service.getOne.and.returnValue(of({ id: 1, status: 'draft', stops: [] } as any));
+    await render();
+    const page = fixture.componentInstance;
+    let answer!: (sent: boolean) => void;
+    const printRouteDirect = jasmine
+      .createSpy()
+      .and.returnValue(new Promise<boolean>((resolve) => (answer = resolve)));
+    Object.assign(TestBed.inject(DispatchNotePrintService), { printRouteDirect });
+
+    const printing = page.print();
+    void page.print();
+    expect(printRouteDirect).toHaveBeenCalledOnceWith(1);
+    expect(page.documentalActions()[0]).toEqual(
+      jasmine.objectContaining({ label: 'Imprimiendo ruta…', disabled: true }),
+    );
+    answer(false);
+    await printing;
+    expect(page.documentalActions()[0].disabled).toBeFalse();
+    expect(page.showPdfViewer()).toBeTrue();
+  });
+
   it('404 (inexistente o de otra tienda) muestra «Ruta no encontrada» y vuelve a Rutas con sus filtros', async () => {
     service.getOne.and.returnValue(httpError(404, 'Ruta no encontrada'));
     await render();

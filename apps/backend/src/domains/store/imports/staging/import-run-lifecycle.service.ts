@@ -154,6 +154,8 @@ export class ImportRunLifecycleService {
         confirmed_revision: run.revision,
         confirmed_at: new Date(),
         confirmed_by: ctx.user_id,
+        // A stop asked to a load that died before its first page (back to `ready`).
+        cancel_requested_at: null,
         context: {
           ...context,
           confirm: {
@@ -227,6 +229,10 @@ export class ImportRunLifecycleService {
       where: { id: run.id, status: 'partial' },
       data: {
         status: 'queued',
+        // «Detener» was answered by the load that ended in `partial`: kept, the
+        // resumed load would stop before its first page (and «Detener» again
+        // would not be recorded).
+        cancel_requested_at: null,
         ...(snapshot
           ? { context: { ...context, confirm: { ...record(context.confirm), stock_entry: snapshot } } as unknown as Prisma.InputJsonValue }
           : {}),

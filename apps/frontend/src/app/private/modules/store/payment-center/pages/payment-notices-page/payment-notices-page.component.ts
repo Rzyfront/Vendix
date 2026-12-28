@@ -39,12 +39,15 @@ import {
   bankLabel,
   NEEDS_REVIEW_LABEL,
   isNoticeLinkable,
+  isSourceCopy,
+  WAITING_STORE_TEXT,
   noticeDisplayStatus,
   noticeNeedsReview,
   noticeReasonLabel,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
+import { HeldNoticesComponent } from '../../components/held-notices/held-notices.component';
 import { NoticeLinkModalComponent } from '../../components/notice-link-modal/notice-link-modal.component';
 import { VARIANT_COLOR } from '../../utils/payment-center-view.util';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -64,6 +67,9 @@ const LIST_URL: ListUrlConfig = {
     date_to: urlDate(),
   },
 };
+
+/** The copy that came through another mail is a real notice; the rest of the discarded ones are not. */
+const isNotBankNotice = (n: BankNotice): boolean => n.status === 'discarded' && !isSourceCopy(n);
 
 /** Filter values → API filters: «Sin leer / revisar» travels as `needs_review`. */
 export function noticeFiltersFromValues(values: FilterValues): Pick<NoticeFilters, 'status' | 'needs_review' | 'date_from' | 'date_to'> {
@@ -93,6 +99,7 @@ export function noticeFiltersFromValues(values: FilterValues): Pick<NoticeFilter
     OptionsDropdownComponent,
     ListSearchBarComponent,
     EmptyStateComponent,
+    HeldNoticesComponent,
     NoticeLinkModalComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -154,10 +161,11 @@ export class PaymentNoticesPageComponent implements OnInit {
 
   readonly columns: TableColumn[] = [
     { key: 'received_at', label: 'Recibido', transform: (v) => this.date(v) },
-    { key: 'bank', label: 'Banco', transform: (v, n: BankNotice) => (n.status === 'discarded' ? 'No es un aviso bancario' : bankLabel(v)) },
+    { key: 'bank', label: 'Banco', transform: (v, n: BankNotice) => (isNotBankNotice(n) ? 'No es un aviso bancario' : bankLabel(v)) },
     { key: 'amount', label: 'Valor', align: 'right', transform: (v) => (v == null ? '—' : this.money(v)) },
     { key: 'occurred_at', label: 'Fecha del movimiento', priority: 2, transform: (v) => this.date(v) },
     { key: 'destination_account_last4', label: 'Cuenta destino', priority: 3, transform: (v) => (v ? `···${v}` : '—') },
+    { key: 'source', label: 'Llegó por', priority: 3, transform: (_v, n: BankNotice) => n.source?.name ?? '—' },
     { key: 'payer_name', label: 'Pagador', priority: 2, transform: (v) => v || '—' },
     {
       key: 'display_status',
@@ -170,7 +178,7 @@ export class PaymentNoticesPageComponent implements OnInit {
 
   readonly cardConfig: ItemListCardConfig = {
     titleKey: 'bank',
-    titleTransform: (n: BankNotice) => (n.status === 'discarded' ? 'No es un aviso bancario' : bankLabel(n.bank)),
+    titleTransform: (n: BankNotice) => (isNotBankNotice(n) ? 'No es un aviso bancario' : bankLabel(n.bank)),
     subtitleTransform: (n: BankNotice) => `Recibido ${this.date(n.received_at)}`,
     noteTransform: (n: BankNotice) => this.usageText(n) || null,
     badgeKey: 'display_status',
@@ -178,6 +186,7 @@ export class PaymentNoticesPageComponent implements OnInit {
     detailKeys: [
       { key: 'payer_name', label: 'Pagador', icon: 'user', transform: (v) => v || '—' },
       { key: 'destination_account_last4', label: 'Cuenta', icon: 'landmark', transform: (v) => (v ? `···${v}` : '—') },
+      { key: 'source', label: 'Llegó por', icon: 'mail', transform: (_v, n: BankNotice) => n.source?.name ?? '—' },
       { key: 'occurred_at', label: 'Movimiento', icon: 'clock', transform: (v) => this.date(v) },
     ],
     footerKey: 'amount',
@@ -303,7 +312,8 @@ export class PaymentNoticesPageComponent implements OnInit {
   usageText(n: BankNotice): string {
     if (n.used_by) return `Usado en el pago ${refLabel(n.used_by.payment_ref)} · ${this.date(n.used_by.used_at)}`;
     if (n.status === 'untrusted') return noticeReasonLabel(n.trust?.reason) || 'Sin firma del banco o remitente no autorizado';
-    if (n.status === 'discarded') return noticeReasonLabel(n.reason) || 'Descartado';
+    if (isSourceCopy(n) && n.duplicate_of_notice_id === null) return WAITING_STORE_TEXT;
+    if (n.status === 'discarded') return noticeReasonLabel(n.reason ?? n.trust?.reason) || 'Descartado';
     if (noticeNeedsReview(n)) return `${n.review?.reason || 'Formato no reconocido'}: revisa el aviso y enlázalo a mano`;
     return '';
   }

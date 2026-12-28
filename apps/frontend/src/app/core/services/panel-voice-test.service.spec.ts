@@ -166,7 +166,7 @@ describe('PanelVoiceTestService (QUI-1298 M3)', () => {
     expect(prefs.activeSource()).toBe('device');
     expect(browserSpeech.speak).toHaveBeenCalledTimes(1);
     expect(service.notice()).toBe(
-      'Se acabó la lectura en voz de este mes. Leyendo con la voz de este equipo.',
+      'Se acabó la lectura en voz de este mes. Leyendo con la voz del dispositivo.',
     );
   });
 });
