@@ -400,6 +400,18 @@ function staleExpectedNow(err: unknown): number | null {
                 }
               }
 
+              @if (summary()?.transfers; as transfers) {
+                <p class="sc-box-subtitle">Transferencias</p>
+                <div class="sc-row" data-testid="transfers-confirmed">
+                  <span class="sc-in">Confirmadas ({{ transfers.confirmed.count }})</span>
+                  <span class="sc-row-value sc-in">{{ transfers.confirmed.total | currency: 0 }}</span>
+                </div>
+                <div class="sc-row" data-testid="transfers-missing">
+                  <span class="sc-warn">Faltan por confirmar ({{ transfers.missing.count }})</span>
+                  <span class="sc-row-value sc-warn">{{ transfers.missing.total | currency: 0 }}</span>
+                </div>
+              }
+
               @if ((summary()?.cash_in ?? 0) > 0) {
                 <div class="sc-row">
                   <span class="sc-in">+ Entradas de efectivo</span>

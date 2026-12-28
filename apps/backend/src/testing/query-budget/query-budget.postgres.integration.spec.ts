@@ -55,7 +55,8 @@ const BUDGET = {
   'Horario de la tienda': 4,
   'Tablero de la tienda': 11,
   'Estado fiscal de una venta': 7,
-  'Reporte de cierre de caja': 31,
+  // 32: las transferencias confirmadas y por confirmar del turno (QUI-1463).
+  'Reporte de cierre de caja': 32,
   'Métodos de pago de la orden': 6,
   'Marcas': 7,
   'Ventas por canal': 6,
