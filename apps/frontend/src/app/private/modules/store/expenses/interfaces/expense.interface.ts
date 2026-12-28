@@ -30,6 +30,8 @@ export interface Expense {
   bank_account?: { id: number; name: string; bank_name?: string | null } | null;
   created_at: Date;
   updated_at: Date;
+  /** Al aprobar o pagar: su asiento quedó pendiente y qué puede hacer la persona. */
+  accounting_warnings?: string[];
 
   // Relations
   expense_categories?: ExpenseCategory;
@@ -59,6 +61,16 @@ export interface PayExpenseDto {
   cash_session_id?: number;
   bank_account_id?: number;
 }
+
+/** Caja abierta que la persona puede usar, para elegirla en una lista. */
+export const cashSessionOption = (
+  session: ExpensePaymentSources['cash']['sessions'][number],
+): { value: number; label: string } => ({
+  value: session.id,
+  label: session.is_own
+    ? `${session.name} (tu caja)`
+    : `${session.name} (abierta por ${session.opened_by_name || 'otra persona'})`,
+});
 
 /** `GET store/expenses/payment-sources`. */
 export interface ExpensePaymentSources {

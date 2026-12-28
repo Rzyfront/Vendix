@@ -349,22 +349,22 @@
 
   &.customer-badge {
     background: rgba(59, 130, 246, 0.1);
-    color: #3b82f6;
+    color: var(--dark-ink-info, #3b82f6);
   }
 
   &.notes-badge {
     background: rgba(245, 158, 11, 0.1);
-    color: #f59e0b;
+    color: var(--dark-ink-warning, #f59e0b);
   }
 
   &.schedule-badge {
     background: rgba(16, 185, 129, 0.1);
-    color: #10b981;
+    color: var(--dark-ink-success, #10b981);
   }
 
   &.channel-badge-icon {
     background: rgba(168, 85, 247, 0.1);
-    color: #a855f7;
+    color: color-mix(in srgb, #a855f7 var(--dark-ink-share, 100%), var(--color-text-primary));
   }
 }
 
@@ -381,7 +381,7 @@
 }
 
 .title-required {
-  color: #ef4444;
+  color: var(--dark-ink-error, #ef4444);
   font-weight: 600;
 }
 
@@ -528,7 +528,7 @@
   align-items: center;
   justify-content: center;
   background: rgba(59, 130, 246, 0.1);
-  color: #3b82f6;
+  color: var(--dark-ink-info, #3b82f6);
   font-size: var(--fs-xs, 0.6875rem);
   font-weight: 600;
   text-transform: uppercase;

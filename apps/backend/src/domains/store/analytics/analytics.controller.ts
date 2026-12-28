@@ -2217,7 +2217,7 @@ export class AnalyticsController {
       { key: 'expense_count', header: 'Nº Gastos', type: 'number' },
       { key: 'total_amount', header: 'Total', type: 'currency' },
       { key: 'avg_expense', header: 'Promedio', type: 'currency' },
-      { key: 'last_expense_date', header: 'Último Gasto', type: 'date' },
+      { key: 'last_expense_date', header: 'Último Gasto', type: 'date-only' },
     ];
 
     await this.emitReport(res, 'resumen_gastos', await this.context('Resumen de gastos', tz, query, { dayOnly: true }), [
@@ -2968,6 +2968,9 @@ export class AnalyticsController {
           ['Subtotal', summary.subtotal_refunds],
           ['Impuestos', summary.tax_refunds],
           ['Envíos', summary.shipping_refunds],
+          ...(summary.interest_refunds > 0
+            ? [['Intereses', summary.interest_refunds] as [string, number]]
+            : []),
           ['Costo de reposiciones asumido por la tienda', summary.without_refund.store_cost],
         ], tz, { informative: true }),
       ],

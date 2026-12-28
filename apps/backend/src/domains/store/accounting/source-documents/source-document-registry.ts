@@ -181,6 +181,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'credit_sale.voided_rest': doc('Venta a crédito cancelada (reembolso fallido)', null),
   // Su source_id es el evento del historial; la orden va en source_document.
   'credit_sale.reduced': doc('Producto cancelado de una venta a crédito', null),
+  'credit_sale.interest': doc('Intereses de venta a crédito', 'order'),
+  // Su source_id es el asiento de intereses que ajusta; la orden va en source_document.
+  'credit_sale.interest_adjusted': doc('Ajuste de intereses de venta a crédito', null),
   'credit_sale.reinstated': doc('Venta a crédito reactivada', null),
   // Solo en la bandeja de fallos: el aviso falló antes de tener un asiento.
   'credit_sale.lifecycle': doc('Cancelación o reactivación de venta a crédito', 'order'),
@@ -200,6 +203,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones
   'refund.completed': doc('Devolución', 'refund'),
+  'refund.restocked': doc('Costo de lo devuelto', 'refund'),
+  'refund.interest': doc('Intereses devueltos', 'refund'),
   'refund.reclassification': doc('Devolución', 'refund'),
   'refund.discounted': doc('Devolución que quedó como descuento', 'refund'),
   'refund.self_withholding_reversal': doc('Reversa de autorretención (reembolso)', 'refund'),
@@ -218,7 +223,13 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'purchase_order.advance_payment': doc('Anticipo de compra', 'purchase_order', 'purchase_order_payment'),
   // Nómina
   'payroll.approved': doc('Nómina', 'payroll_run'),
+  // Su source_id es la causación anulada que reemplaza; la nómina va en source_document.
+  'payroll.reapproved': doc('Nómina', null),
   'payroll.paid': doc('Pago de nómina', 'payroll_run'),
+  // Sin documento navegable; `source_id` del pago = employee_advance_payments.id.
+  'employee_advance.delivered': doc('Anticipo a empleado', null),
+  'employee_advance.payment': doc('Pago de anticipo de empleado', null),
+  'employee_advance.cancelled': doc('Anticipo a empleado cancelado', null),
   // En el mapa de tipos de asiento; sin documento navegable propio.
   payroll_item: doc('Nómina', null),
   'settlement.approved': doc('Liquidación', 'payroll_settlement'),
@@ -232,6 +243,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Operaciones sin documento navegable (se muestran con su etiqueta).
   'financial_account.payment_revenue': doc('Cuenta financiera', null),
   'financial_account.payment_receivable': doc('Cuenta financiera', null),
+  'order_item.restocked': doc('Costo de lo devuelto', null),
   'order_item.prepared_disposition': doc('Disposición de preparado', null),
   'order_item.prepared_disposition_partial': doc('Disposición parcial de preparado', null),
   'production.completed': doc('Producción', null),
@@ -261,6 +273,13 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   stock_transfer: doc('Traslado de inventario', null),
   'intercompany_transfer.shipped': doc('Traslado entre empresas', null),
   'intercompany_transfer.received': doc('Traslado entre empresas', null),
+  // QUI-1452 — `source_id` = stock_transfer_events.id.
+  'stock_transfer.lost': doc('Pérdida en traslado', null),
+  'stock_transfer.loss_charged': doc('Pérdida en traslado', null),
+  'stock_transfer.loss_assumed': doc('Pérdida en traslado', null),
+  'stock_transfer.recovered': doc('Mercancía recuperada de un traslado', null),
+  'stock_transfer.recovery_charged': doc('Mercancía recuperada de un traslado', null),
+  'stock_transfer.recovery_received': doc('Mercancía recuperada de un traslado', null),
   'dispatch_note.delivered': doc('Remisión', null),
   'dispatch_note.received': doc('Remisión', null),
   'return_decision.delivered': doc('Reposición sin cobro', null),

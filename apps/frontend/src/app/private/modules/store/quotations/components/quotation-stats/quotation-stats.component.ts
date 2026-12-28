@@ -43,7 +43,7 @@ import { QuotationStats } from '../../interfaces/quotation.interface';
       min-width: 600px;
     }
     .stat-card {
-      background: var(--surface, #fff);
+      background: var(--dark-paper, #fff);
       border: 1px solid var(--border, #e2e8f0);
       border-radius: 0.5rem;
       padding: 1rem;

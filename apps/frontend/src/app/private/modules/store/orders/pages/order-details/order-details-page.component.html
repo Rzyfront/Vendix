@@ -2924,6 +2924,9 @@
                         {{ refundStateLabel(refund.state) }}
                       </span>
                     </div>
+                    @if (refundInterest(refund); as interest) {
+                      <p class="text-xs text-text-secondary mb-1 tabular-nums" data-testid="refund-interest">{{ interest }}</p>
+                    }
                     @if (refund.order_effect && refund.state === 'completed') {
                       <app-badge
                         [variant]="refund.order_effect === 'discount' ? 'info' : refundedOwedSettled() ? 'success' : 'warning'"
@@ -3441,6 +3444,12 @@
                     <span class="font-semibold text-orange-600">-{{ totalRefunded() | currency }}</span>
                   </div>
                 }
+                @if (interestRefunded() > 0) {
+                  <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
+                    <span class="text-text-secondary">Intereses devueltos</span>
+                    <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
+                  </div>
+                }
                 <div class="pt-3 mt-1 border-t border-border flex justify-between items-center">
                   <span class="text-base font-bold text-gray-900">Saldo a cobrar</span>
                   <span class="text-xl sm:text-2xl font-black text-gray-900 font-mono tracking-tighter">{{ 0 | currency }}</span>
@@ -3489,15 +3498,15 @@
                         </span>
                       </div>
                       <span class="font-semibold text-green-600 whitespace-nowrap"
-                        >-{{ promo.discount_amount | currency }}</span
+                        >-{{ discountRows().promotions[$index] | currency }}</span
                       >
                     </div>
                   }
                 </div>
               }
 
-              <!-- Applied coupons (persisted snapshot; editable orders use the interactive block below) -->
-              @if (appliedCoupons().length > 0 && !canEditCoupon()) {
+              <!-- Applied coupons (persisted snapshot) -->
+              @if (appliedCoupons().length > 0) {
                 <div class="pt-1 space-y-1.5">
                   @for (cp of appliedCoupons(); track cp.id) {
                     <div
@@ -3527,7 +3536,7 @@
                         </span>
                       </div>
                       <span class="font-semibold text-green-600 whitespace-nowrap"
-                        >-{{ cp.discount_applied | currency }}</span
+                        >-{{ discountRows().coupons[$index] | currency }}</span
                       >
                     </div>
                   }
@@ -3542,18 +3551,19 @@
                     [disabled]="isProcessingAction()"
                     [isLoading]="isApplyingCoupon()"
                     [errorMessage]="couponError()"
+                    [showAmount]="false"
                     (applyCoupon)="onApplyOrderCoupon($event)"
                     (removeCoupon)="onRemoveOrderCoupon()"
                   />
                 </div>
               }
 
-              <!-- Total discount (always shown when > 0; aggregates snapshot or legacy discount_amount) -->
-              @if (orderData.discount_amount && orderData.discount_amount > 0) {
+              <!-- Descuento que no es de promociones ni cupones (o el único dato en órdenes antiguas) -->
+              @if (discountRows().other > 0) {
                 <div class="flex justify-between items-center text-sm">
-                  <span class="text-text-secondary">Descuento</span>
+                  <span class="text-text-secondary">{{ hasDiscountSnapshot() ? 'Otro descuento' : 'Descuento' }}</span>
                   <span class="font-semibold text-green-600"
-                    >-{{ orderData.discount_amount || 0 | currency }}</span
+                    >-{{ discountRows().other | currency }}</span
                   >
                 </div>
               }
@@ -3690,6 +3700,12 @@
                   >
                     {{ netTotal() | currency }}
                   </span>
+                </div>
+              }
+              @if (interestRefunded() > 0) {
+                <div class="flex justify-between items-center text-sm" data-testid="interest-refunded">
+                  <span class="text-text-secondary">Intereses devueltos</span>
+                  <span class="font-semibold text-orange-600">-{{ interestRefunded() | currency }}</span>
                 </div>
               }
             </div>
@@ -4958,6 +4974,11 @@
                 Quedan {{ cancelRetainedMoney() | currency }} cobrados sin devolver. Al cancelar
                 se registra su devolución al cliente. Si el pago en línea no se puede devolver
                 automáticamente, queda pendiente y te avisamos para devolverlo a mano.
+              </p>
+            }
+            @if (cancelKeptInterest(); as notice) {
+              <p class="text-xs font-semibold text-red-700 mt-1" data-testid="cancel-kept-interest">
+                {{ notice }}
               </p>
             }
             @if (cancelCustomerCredit() > 0) {

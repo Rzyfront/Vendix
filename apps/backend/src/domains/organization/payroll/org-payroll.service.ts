@@ -15,6 +15,7 @@ import {
 } from '../../store/payroll/payroll-runs/payroll-flow.service';
 import { NoveltiesService } from '../../store/payroll/novelties/novelties.service';
 import { SettlementsService } from '../../store/payroll/settlements/settlements.service';
+import { livePayrollAccrualWhere } from '../../store/accounting/auto-entries/payroll-accrual.util';
 import { SettlementFlowService } from '../../store/payroll/settlements/settlement-flow.service';
 import { PlanEmissionGateService } from '../../store/subscriptions/services/plan-emission-gate.service';
 import { OrgAccountingScopeService } from '../accounting/org-accounting-scope.service';
@@ -791,11 +792,7 @@ export class OrgPayrollService {
     run_id: number,
   ): Promise<Map<number, { id: number; name: string } | null> | null> {
     const entry = (await this.orgPrisma.accounting_entries.findFirst({
-      where: {
-        source_type: 'payroll.approved',
-        source_id: run_id,
-        status: { not: 'voided' as const },
-      },
+      where: livePayrollAccrualWhere(run_id),
       select: { id: true, store: { select: { id: true, name: true } } },
     })) as { id: number; store: { id: number; name: string } | null } | null;
     if (!entry) return null;

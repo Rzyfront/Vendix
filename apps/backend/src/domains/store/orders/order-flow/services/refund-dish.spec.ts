@@ -67,6 +67,7 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
     refundId: 999,
     orderReason: 'gate plato',
     item: dishItem(),
+    line: { id: 11, order_id: 1, quantity: 2, product_id: 333, product_variant_id: null, addons_consumed_at: null },
     soldQuantity: 2,
     fired: false,
     userId: 7,
@@ -215,6 +216,47 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
     );
     expect(i.postCommit.reclassJobs).toEqual([
       expect.objectContaining({ order_item_id: 11, disposition: 'reuse', total_cost: 5000 }),
+    ]);
+  });
+
+  it('QUI-1419 — un plato repuesto vuelve al costo de su reposición, no al de la venta', async () => {
+    // La venta gastó $10.000 en 2 platos; reponer uno costó $8.000.
+    const replaced_at = new Date('2026-12-02');
+    const t = tx({
+      inventory_transactions: {
+        findMany: jest.fn(async ({ where }: any) =>
+          where.order_item_id === null
+            ? [{ quantity_change: -100, total_cost: 8000 }]
+            : [consumedLeaf()],
+        ),
+      },
+      refund_items: {
+        findMany: jest.fn().mockResolvedValue([
+          { quantity: 2, refund_id: 999, created_at: new Date('2026-12-03') },
+        ]),
+      },
+      orders: { findFirst: jest.fn().mockResolvedValue({ order_number: 'V-1' }) },
+      dispatch_notes: { findMany: jest.fn().mockResolvedValue([]) },
+      order_return_decisions: {
+        findMany: jest.fn().mockResolvedValue([{
+          id: 5, order_item_id: 11, decision: 'replace', quantity: 1, inventory_action: 'write_off',
+          replacement_status: 'delivered', created_at: replaced_at, replacement_at: replaced_at,
+        }]),
+      },
+    });
+    const i = input({ fired: true });
+
+    await run(t, i);
+
+    // Uno de $8.000 y uno de $5.000: $65 el gramo.
+    expect(stockLevelManager.updateStock).toHaveBeenCalledWith(
+      expect.objectContaining({ product_id: 7, quantity_change: 200, movement_unit_cost: 65 }), t,
+    );
+    expect(i.postCommit.reclassJobs).toEqual([
+      expect.objectContaining({
+        disposition: 'reuse', total_cost: 13000,
+        cost_exits: [{ order_item_id: 11, cost: 5000 }, { decision_id: 5, cost: 8000 }],
+      }),
     ]);
   });
 
@@ -414,7 +456,10 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
       await run(t, i);
 
       expect(i.postCommit.reclassJobs).toEqual([
-        { order_item_id: 11, organization_id: 1, disposition: 'reuse', total_cost: 10000 },
+        {
+          order_item_id: 11, organization_id: 1, disposition: 'reuse', total_cost: 10000,
+          cost_exits: [{ order_item_id: 11, cost: 10000 }],
+        },
       ]);
     });
 
@@ -486,7 +531,10 @@ describe('RefundFlowService — gate de platos (paso 6, CP-REFUND-FLOW-REDESIGN)
         t,
       );
       expect(i.postCommit.reclassJobs).toEqual([
-        { order_item_id: 11, organization_id: 1, disposition: 'reuse', total_cost: 10000 },
+        {
+          order_item_id: 11, organization_id: 1, disposition: 'reuse', total_cost: 10000,
+          cost_exits: [{ order_item_id: 11, cost: 10000 }],
+        },
       ]);
     });
   });

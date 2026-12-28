@@ -52,6 +52,7 @@ import { AuditService } from '@common/audit/audit.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { mockRequestContext } from 'src/testing/prisma-mock';
 import { buildOrder } from 'src/testing/money-fixtures';
+import { PROMOTION_LINE_CASES } from '@common/money-kernel/promotion-line-cases.fixture';
 import * as tipUtil from '../../../common/utils/tip.util';
 // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
@@ -1188,6 +1189,14 @@ describe('PaymentsService', () => {
       const result = await service.findOne(paymentId, mockUser);
 
       expect(result.data).toEqual(mockPayment);
+      // The keys of the gateway never leave with the payment (QUI-1405).
+      expect(prisma.payments.findFirst).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          include: expect.objectContaining({
+            store_payment_method: { omit: { custom_config: true } },
+          }),
+        }),
+      );
     });
 
     it('should throw error if payment not found', async () => {
@@ -1357,6 +1366,60 @@ describe('PaymentsService', () => {
     });
   });
 
+  describe('QUI-1435: cobrar una orden guardada con código de promoción', () => {
+    const line = { product_id: 10, quantity: 1, unit_price: 100, final_unit_price: 100 };
+    const saved = [
+      { promotion_id: 7, promotions: { code: 'MARTES10', is_auto_apply: false } },
+      { promotion_id: 8, promotions: { code: null, is_auto_apply: false } },
+    ];
+    let findCategories: jest.Mock;
+    beforeEach(() => {
+      findCategories = jest.fn().mockResolvedValue([{ product_id: 10, category_id: 9 }]);
+      Object.assign((service as any).prisma, {
+        order_promotions: { findMany: jest.fn().mockResolvedValue(saved) },
+        product_categories: { findMany: findCategories },
+      });
+      (promotionEngine.quoteDiscounts as jest.Mock).mockResolvedValue({ total_discount: 0 });
+    });
+    /** Lo que recibe el motor al cobrar la orden 41. */
+    const quoted = async (request: Record<string, unknown>) => {
+      await (service as any).calculatePosPromotionQuote({ items: [line], ...request }, 41);
+      return (promotionEngine.quoteDiscounts as jest.Mock).mock.calls.at(-1)[0];
+    };
+
+    it.each([
+      ['código quitado', { order_id: 41, coupon_code: null }, [8]],
+      ['código cambiado por un cupón', { order_id: 41, coupon_code: 'DIEZ' }, [8]],
+      ['código sin mencionar', { order_id: 41 }, [7, 8]],
+      ['cuenta de mesa', { coupon_code: null }, [7, 8]],
+    ])('%s: conserva las promociones que corresponden', async (_name, request, expected) => {
+      expect((await quoted(request)).manual_promotion_ids).toEqual(expected);
+    });
+
+    it('completa las categorías que la caja no envía, y respeta las que sí', async () => {
+      const asSent = await quoted({ order_id: 41, items: [{ ...line, category_ids: [5] }] });
+      expect(asSent.items[0].category_ids).toEqual([5]);
+      expect(findCategories).not.toHaveBeenCalled();
+      expect((await quoted({ order_id: 41 })).items[0].category_ids).toEqual([9]);
+    });
+
+    it('en una venta nueva no gasta la consulta de categorías', async () => {
+      await (service as any).calculatePosPromotionQuote({ items: [line] });
+      expect(findCategories).not.toHaveBeenCalled();
+    });
+
+    it('un código de categoría llega al motor con la categoría de cada producto', async () => {
+      (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 7 });
+      (promotionEngine.quoteWithPromotionCode as jest.Mock).mockResolvedValue({ quote: { total_discount: 10 } });
+      await (service as any).calculatePosPromotionQuote(
+        { items: [line], order_id: 41, coupon_code: 'MARTES10' }, 41,
+      );
+      const [input, promotionId] = (promotionEngine.quoteWithPromotionCode as jest.Mock).mock.calls.at(-1);
+      expect(promotionId).toBe(7);
+      expect(input.items[0].category_ids).toEqual([9]);
+    });
+  });
+
   /**
    * Server-side recalculation of the coupon discount.
    *
@@ -1502,6 +1565,24 @@ describe('PaymentsService', () => {
         }),
       );
       expect(res.discount_amount).toBe(9);
+    });
+
+    // QUI-1435: un cupón de un producto descuenta sobre lo que vale su línea.
+    it.each([
+      ['500 g de $20.000/kg', { quantity: 500, weight: 0.5, final_unit_price: 20000 }, [], 10000],
+      ['3.000 mm de $5.000/m', { quantity: 3000, price_unit_quantity: 1000, final_unit_price: 5000 }, [], 15000],
+      ['caja ya resuelta por el servidor', { quantity: 2, final_unit_price: 6000 }, [60000], 60000],
+    ])('cupón de producto: %s', async (_name, line, resolved, expected) => {
+      (couponsService.validate as jest.Mock).mockResolvedValue({ coupon_id: 42, code: 'P', discount_amount: 1 });
+      await (service as any).calculatePosCouponDiscount(
+        { coupon_code: 'P', items: [{ product_id: 10, ...line }] },
+        expected,
+        0,
+        null,
+        resolved,
+      );
+      const sent = (couponsService.validate as jest.Mock).mock.calls.at(-1)[0];
+      expect(sent.items[0].line_total).toBe(expected);
     });
 
     it('rethrows the coupon validation error (no silent swallow — QUI-783)', async () => {
@@ -2371,6 +2452,12 @@ describe('PaymentsService', () => {
         }),
       }));
       expect(client.orders.update.mock.calls[0][0].data.order_items).toBeUndefined();
+      // Sin mencionar el código, la orden conserva el suyo.
+      expect(client.orders.update.mock.calls[0][0].data.coupon_code).toBeUndefined();
+
+      // QUI-1435 — cobrada sin código, tampoco lo deja escrito.
+      await (service as any).createOrUpdateOrderFromPos(client, dto({ coupon_code: null }), user);
+      expect(client.orders.update.mock.calls.at(-1)[0].data).toMatchObject({ coupon_id: null, coupon_code: null });
     });
 
     it('QUI-650 regla 1: el cobro de la orden POS adoptada cotiza el cupón como cupón YA aplicado a esa orden', async () => {
@@ -2392,7 +2479,7 @@ describe('PaymentsService', () => {
 
       // 4.º argumento = id de la orden existente: habilita conservar su cupón
       // aunque se haya desactivado después de aplicarse.
-      expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41);
+      expect(coupon).toHaveBeenCalledWith(expect.anything(), 1000, 0, 41, expect.any(Array));
     });
 
     it('assigns a fresh POS order to the locked active session of its cashier', async () => {
@@ -2428,6 +2515,342 @@ describe('PaymentsService', () => {
       expect(lockSql).toContain('FOR UPDATE');
       expect(client.$queryRaw.mock.calls[0].slice(1)).toEqual([1, user.id]);
       expect(client.orders.create.mock.calls[0][0].data.origin_cash_session_id).toBe(73);
+    });
+
+    describe('QUI-1435: la promoción se calcula sobre el precio con IVA que ve el cajero', () => {
+      // $10.000 + IVA 19 %. La caja manda la base y omite el precio final.
+      const sold = {
+        product_id: 10, product_name: 'Jabón', quantity: 1,
+        unit_price: 10000, total_price: 11900, tax_amount_item: 1900,
+      };
+      const row = () => ({
+        product_id: 10, product_name: 'Jabón', quantity: 1, unit_price: 10000,
+        final_unit_price: 11900, total_price: 10000, tax_amount_item: 1900,
+      });
+      const tax = { tax_rate: 0.19, tax_amount: 1900, tax_type: 'iva', tax_rate_id: 1, tax_name: 'IVA' };
+      /** Motor: 10 % de lo que RECIBE, como el real. */
+      const tenPercentOff = () =>
+        (promotionEngine.quoteDiscounts as jest.Mock).mockImplementation(async ({ items }: any) => {
+          const amount = Math.round(items[0].unit_price * items[0].quantity * 10) / 100;
+          return {
+            total_discount: amount,
+            applied_promotions: [{ promotion_id: 5, scope: 'product', discount_amount: amount }],
+            items: [{ line_id: items[0].line_id, product_id: 10, promotion_discount: amount }],
+            order_promotions_snapshot: [{ promotion_id: 5, discount_amount: amount }],
+          };
+        });
+
+      it('venta nueva con IVA sumado, promoción del 10 % y cupón del 10 %: cobra $9.639', async () => {
+        const client: any = tx(null);
+        client.orders.create.mockResolvedValue({
+          ...order, id: 42, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+        });
+        jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-42');
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+          ...row(), order_item_taxes: { create: [{ ...tax }] },
+        });
+        tenPercentOff();
+        (couponsService.validate as jest.Mock).mockImplementation(async ({ code, cart_subtotal }: any) => ({
+          coupon_id: 9, code, discount_amount: Math.round(cart_subtotal * 10) / 100,
+        }));
+
+        await (service as any).createOrUpdateOrderFromPos(
+          client,
+          dto({
+            order_id: undefined, is_draft: true, requires_payment: false,
+            items: [sold], coupon_code: 'DIEZ',
+          }),
+          user,
+        );
+
+        expect((couponsService.validate as jest.Mock).mock.calls.at(-1)[0].cart_subtotal).toBe(10710);
+        expect(client.orders.create.mock.calls[0][0].data).toEqual(expect.objectContaining({
+          subtotal_amount: 10000, discount_amount: 1900, tax_amount: 1539, grand_total: 9639,
+        }));
+      });
+
+      /** Guarda una venta nueva y devuelve los datos con los que se crea la orden. */
+      const createdOrder = async (built: any, sale: any) => {
+        const client: any = tx(null);
+        client.orders.create.mockResolvedValue({
+          ...order, id: 42, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+        });
+        jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-42');
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue(built);
+        await (service as any).createOrUpdateOrderFromPos(
+          client, dto({ order_id: undefined, is_draft: true, requires_payment: false, ...sale }), user,
+        );
+        return client.orders.create.mock.calls[0][0].data;
+      };
+
+      it.each([
+        [0.5, 9000, 8100],
+        [2, 36000, 32400],
+      ])('%s kg a $20.000/kg con promoción del 10 %%: $%s, y con cupón del 10 %% encima $%s', async (weight, promoTotal, couponTotal) => {
+        const price = 20000 * weight;
+        const built = () => ({
+          product_id: 10, product_name: 'Queso', quantity: 1, weight, unit_price: 20000,
+          final_unit_price: 20000, total_price: price, tax_amount_item: 0,
+        });
+        // Motor: 10 % de precio × peso, como el real (ver su propia prueba).
+        (promotionEngine.quoteDiscounts as jest.Mock).mockImplementation(async ({ items }: any) => {
+          const amount = Math.round(items[0].unit_price * items[0].weight * 10) / 100;
+          return {
+            total_discount: amount, applied_promotions: [],
+            items: [{ line_id: items[0].line_id, product_id: 10, promotion_discount: amount }],
+            order_promotions_snapshot: [{ promotion_id: 5, discount_amount: amount }],
+          };
+        });
+        (couponsService.validate as jest.Mock).mockImplementation(async ({ code, cart_subtotal }: any) => ({
+          coupon_id: 9, code, discount_amount: Math.round(cart_subtotal * 10) / 100,
+        }));
+        const items = [{
+          product_id: 10, product_name: 'Queso', quantity: 1, weight, weight_unit: 'kg',
+          unit_price: 20000, total_price: price, stock_units_consumed: weight * 1000,
+        }];
+
+        expect((await createdOrder(built(), { items })).grand_total).toBe(promoTotal);
+        const quoted = (promotionEngine.quoteDiscounts as jest.Mock).mock.calls.at(-1)[0].items[0];
+        expect(quoted).toMatchObject({ unit_price: 20000, quantity: 1, weight, stock_units_consumed: null });
+        expect(await createdOrder(built(), { items, coupon_code: 'DIEZ' })).toMatchObject({
+          grand_total: couponTotal, coupon_id: 9, coupon_code: 'DIEZ',
+        });
+      });
+
+      describe.each(PROMOTION_LINE_CASES)('una sola regla de unidades (mismos casos que el motor y la caja): $name', (line) => {
+        const flat = {
+          id: 5, store_id: 1, name: 'Diez', code: 'DIEZ', type: 'percentage', value: 10, scope: 'order',
+          rule_type: 'flat', usage_count: 0, start_date: new Date('2020-01-01T00:00:00Z'),
+          end_date: null, state: 'active', is_auto_apply: true, priority: 0,
+          promotion_products: [], promotion_categories: [], promotion_quantity_tiers: [],
+        };
+        const tiered = (min_quantity: number) => ({
+          ...flat, rule_type: 'quantity_tiered', quantity_grouping: 'cart_total',
+          promotion_quantity_tiers: [{
+            id: 1, promotion_id: 5, min_quantity, max_quantity: null, value: 10, type: 'percentage', sort_order: 0,
+          }],
+        });
+
+        /** Cobra una venta nueva con el motor REAL y devuelve el total guardado. */
+        const charge = async (promotion: any, sale: Record<string, unknown> = {}) => {
+          const engine = new PromotionEngineService({
+            promotions: {
+              findMany: jest.fn(async ({ where }: any) =>
+                promotion && (promotion.is_auto_apply || JSON.stringify(where).includes('"in":[5]')) ? [promotion] : []),
+              findFirst: jest.fn().mockResolvedValue(promotion),
+            },
+            products: { findMany: jest.fn().mockResolvedValue([{ id: 10, price_unit_quantity: line.scale }]) },
+            product_categories: { findMany: jest.fn().mockResolvedValue([]) },
+            order_promotions: {
+              count: jest.fn().mockResolvedValue(0),
+              findMany: jest.fn().mockResolvedValue([]),
+              groupBy: jest.fn().mockResolvedValue([]),
+            },
+          } as any);
+          (promotionEngine.quoteDiscounts as jest.Mock).mockImplementation((input) => engine.quoteDiscounts(input));
+          (promotionEngine.quoteWithPromotionCode as jest.Mock).mockImplementation((input, id) =>
+            engine.quoteWithPromotionCode(input, id));
+          (couponsService.validate as jest.Mock).mockImplementation(async ({ code, cart_subtotal }: any) => ({
+            coupon_id: 9, code, discount_amount: Math.round(cart_subtotal * 10) / 100,
+          }));
+          jest.spyOn(RequestContextService, 'getContext').mockReturnValue({ store_id: 1, user_id: 1, is_owner: true } as any);
+
+          const client: any = tx(null);
+          client.price_tiers = {
+            findMany: jest.fn().mockResolvedValue([{
+              id: line.tier_id, name: 'Lista', is_active: true, is_package_unit: !!line.pack,
+              units_per_package: line.pack, discount_percentage: 0, adjustment_type: 'percent_discount',
+              adjustment_value: null, amount_scope: 'per_unit',
+            }]),
+          };
+          client.product_price_tier_assignments = {
+            findMany: jest.fn().mockResolvedValue([{ product_id: 10, price_tier_id: line.tier_id, barcode: null }]),
+          };
+          client.product_price_tier_overrides = { findMany: jest.fn().mockResolvedValue([]) };
+          client.orders.create.mockResolvedValue({
+            ...order, id: 42, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+          });
+          jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-42');
+          jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+          // La línea como la arma el servidor: el empaque sale de la lista, no de la pantalla.
+          jest.spyOn(service as any, 'buildPosOrderItem').mockImplementation(async (...args: any[]) => ({
+            product_id: 10, product_name: 'Producto', quantity: line.quantity, unit_price: line.unit_price,
+            final_unit_price: line.unit_price, total_price: line.line_total, tax_amount_item: 0,
+            applied_price_tier_id: line.tier_id,
+            price_unit_quantity: line.scale > 1 && !line.pack ? line.scale : null,
+            stock_units_consumed: args[4]?.stock_units_consumed ?? null,
+            ...(line.weight ? { weight: line.weight } : {}),
+          }));
+
+          await (service as any).createOrUpdateOrderFromPos(client, dto({
+            order_id: undefined, is_draft: true, requires_payment: false,
+            // Sin `stock_units_consumed`, como la app móvil.
+            items: [{
+              product_id: 10, product_name: 'Producto', quantity: line.quantity, unit_price: line.unit_price,
+              total_price: line.line_total,
+              ...(line.tier_id ? { applied_price_tier_id: line.tier_id } : {}),
+              ...(line.weight ? { weight: line.weight, weight_unit: 'kg' } : {}),
+            }],
+            ...sale,
+          }), user);
+          return client.orders.create.mock.calls[0][0].data.grand_total;
+        };
+
+        it('promoción automática', async () => {
+          expect(await charge(flat)).toBe(line.discounted_total);
+        });
+
+        it('código de promoción', async () => {
+          (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 5 });
+          expect(await charge({ ...flat, is_auto_apply: false }, { coupon_code: 'DIEZ' })).toBe(line.discounted_total);
+        });
+
+        it('cupón', async () => {
+          expect(await charge(null, { coupon_code: 'CUPON' })).toBe(line.discounted_total);
+        });
+
+        it('promoción por tramos', async () => {
+          expect(await charge(tiered(line.tier_quantity))).toBe(line.discounted_total);
+          expect(await charge(tiered(line.tier_quantity + 1))).toBe(line.line_total);
+        });
+      });
+
+      it('al cobrar una orden guardada, un código de promoción reemplaza al cupón que tenía', async () => {
+        const client: any = tx({ ...order, coupon_id: 9, coupon_code: 'DIEZ' });
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+          product_name: 'Artículo', quantity: 1, total_price: 1000, tax_amount_item: 0,
+        });
+        jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+          total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+        });
+        (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 800 });
+
+        await (service as any).createOrUpdateOrderFromPos(client, dto({ coupon_code: 'MARTES10' }), user);
+
+        expect(client.orders.update.mock.calls[0][0].data).toMatchObject({ coupon_id: null, coupon_code: 'MARTES10' });
+      });
+
+      describe('una venta nueva no se cobra por un total distinto al de la pantalla', () => {
+        const sale = (expected_total?: number) => {
+          tenPercentOff();
+          jest.spyOn(service as any, 'assertPosTipPolicy').mockResolvedValue(undefined);
+          return createdOrder(
+            { ...row(), order_item_taxes: { create: [{ ...tax }] } },
+            { is_draft: false, requires_payment: true, items: [sold], tip_amount: 1000, expected_total },
+          );
+        };
+
+        it('la pantalla mostraba $11.900 y vale $10.710: no la crea y responde el total', async () => {
+          const error: any = await sale(11900).catch((e) => e);
+          expect(error).toMatchObject({ errorCode: 'POS_SALE_TOTAL_CHANGED_001' });
+          expect(error.getStatus()).toBe(409);
+          expect(error.getResponse().details.sale).toMatchObject({
+            total: 10710, subtotal: 10000, tax_amount: 1710, discount_amount: 1000,
+          });
+        });
+
+        it.each([['con el total correcto', 10710], ['sin decir qué mostraba (app móvil)', undefined]])(
+          '%s la registra, con la propina aparte',
+          async (_name, expected) => {
+            expect((await sale(expected)).grand_total).toBe(11710);
+          },
+        );
+      });
+
+      describe('una orden guardada tampoco se cobra por un total distinto al de la pantalla', () => {
+        const noPromotion = () =>
+          (promotionEngine.quoteDiscounts as jest.Mock).mockResolvedValue({
+            total_discount: 0, applied_promotions: [], items: [], order_promotions_snapshot: [],
+          });
+        /** Orden de $10.000 + IVA; con la promoción del 10 % la pantalla muestra $10.710. */
+        const saved = () => {
+          const client: any = tx({ ...order, subtotal_amount: 10000, tax_amount: 1900 });
+          client.order_items.findMany.mockResolvedValue([
+            { ...row(), id: 7, order_item_taxes: [{ ...tax, id: 70 }] },
+          ]);
+          jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+          jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue(row());
+          jest.spyOn(service as any, 'assertPosTipPolicy').mockResolvedValue(undefined);
+          return client;
+        };
+        const charge = (client: any, sale: Record<string, unknown>) =>
+          (service as any).createOrUpdateOrderFromPos(client, dto({ items: [sold], ...sale }), user);
+        const credit = { requires_payment: false, payment_form: '2' };
+        const delivery = { delivery_type: 'home_delivery', shipping_cost: 5000 };
+
+        it.each([
+          ['a crédito', credit],
+          ['con domicilio', delivery],
+          ['de contado', {}],
+        ])('la promoción venció o se pausó, %s: no guarda nada y pide «Actualizar»', async (_name, sale) => {
+          noPromotion();
+          const client = saved();
+          const error: any = await charge(client, { ...sale, expected_total: 10710 }).catch((e) => e);
+          expect(error).toMatchObject({ errorCode: 'POS_SALE_TOTAL_CHANGED_001' });
+          expect(error.getStatus()).toBe(409);
+          expect(error.message).toContain('Actualizar');
+          expect(error.getResponse().details.sale).toMatchObject({
+            total: 11900, subtotal: 10000, tax_amount: 1900, discount_amount: 0, applied_promotion_ids: [],
+          });
+          expect(client.orders.update).not.toHaveBeenCalled();
+          expect(client.orders.create).not.toHaveBeenCalled();
+        });
+
+        it.each([
+          ['a crédito', credit, 10710],
+          ['con domicilio y propina', { ...delivery, tip_amount: 1000 }, 16710],
+          ['de contado', {}, 10710],
+        ])('sin cambios, %s: se cobra', async (_name, sale, grand_total) => {
+          tenPercentOff();
+          const client = saved();
+          await charge(client, { ...sale, expected_total: 10710 });
+          expect(client.orders.update.mock.calls[0][0].data).toMatchObject({ discount_amount: 1000, grand_total });
+        });
+
+        it('sin decir qué mostraba (app móvil) se registra como siempre', async () => {
+          noPromotion();
+          const client = saved();
+          await charge(client, credit);
+          expect(client.orders.update.mock.calls[0][0].data.grand_total).toBe(11900);
+        });
+      });
+
+      it('un código de promoción guarda la orden sin cupón, aunque la caja mande el id 0', async () => {
+        (promotionEngine.resolveDiscountCode as jest.Mock).mockResolvedValue({ kind: 'promotion', promotion_id: 800 });
+        (promotionEngine.quoteWithPromotionCode as jest.Mock).mockResolvedValue({
+          code_discount: 1190,
+          quote: {
+            total_discount: 1190, applied_promotions: [],
+            items: [{ line_id: 0, product_id: 10, promotion_discount: 1190 }],
+            order_promotions_snapshot: [{ promotion_id: 800, discount_amount: 1190 }],
+          },
+        });
+        const data = await createdOrder(
+          { ...row(), order_item_taxes: { create: [{ ...tax }] } },
+          { items: [sold], coupon_id: 0, coupon_code: 'MARTES10' },
+        );
+        expect(data.coupon_id).toBeUndefined();
+        expect(data).toMatchObject({ coupon_code: 'MARTES10', grand_total: 10710 });
+      });
+
+      it('orden guardada: al cobrarla usa el precio de su línea y queda en $10.710', async () => {
+        const client: any = tx({ ...order, subtotal_amount: 10000, tax_amount: 1900 });
+        client.order_items.findMany.mockResolvedValue([
+          { ...row(), id: 7, order_item_taxes: [{ ...tax, id: 70 }] },
+        ]);
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue(row());
+        tenPercentOff();
+
+        await (service as any).createOrUpdateOrderFromPos(client, dto({ items: [sold] }), user);
+
+        expect(client.orders.update.mock.calls[0][0].data).toEqual(expect.objectContaining({
+          discount_amount: 1000, tax_amount: 1710, grand_total: 10710,
+        }));
+      });
     });
 
     it('preserves the existing origin when adopting an order from the editor', async () => {

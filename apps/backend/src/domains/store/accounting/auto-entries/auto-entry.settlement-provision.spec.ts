@@ -193,6 +193,30 @@ describe('AutoEntryService · saldo de provisión en la familia de 4 dígitos (r
     ]);
   });
 
+  it('QUI-1454: la fecha elegida solo mueve el asiento; lo provisionado se descuenta igual', async () => {
+    const post = async (expense_date?: Date) => {
+      const { service, create } = build({ 2: 300000, 4: 60000 });
+      await service.onSettlementApproved({ ...settlement, expense_date });
+      return create.mock.calls[0][0] as any;
+    };
+    const today = await post();
+    expect(today).not.toHaveProperty('entry_date');
+    expect(
+      today.lines.map((l: any) => [l.account_code, l.debit_amount, l.credit_amount]),
+    ).toEqual([
+      ['251005', 300000, 0],
+      [shortfallCode, 200000, 0],
+      ['251505', 60000, 0],
+      ['250505', 0, 560000],
+    ]);
+    for (const day of ['2026-11-28', '2026-12-01', '2026-12-05']) {
+      const chosen = await post(new Date(day));
+      // La fecha viaja en el asiento: es lo que guarda la bandeja para el reintento.
+      expect(chosen.entry_date).toEqual(new Date(day));
+      expect(chosen.lines).toEqual(today.lines);
+    }
+  });
+
   it('drains the provision on the account the payroll accrual credited when the merchant remapped it', async () => {
     // Payroll accrued severance on 251095 (merchant row on
     // `payroll.approved.severance_payable`); the settlement must drain that

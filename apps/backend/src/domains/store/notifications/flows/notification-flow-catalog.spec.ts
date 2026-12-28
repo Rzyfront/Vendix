@@ -287,7 +287,8 @@ describe('notification flow catalog', () => {
       // QUI-1220: + crm_opportunity_assigned.
       // QUI-1380: + vendix_whatsapp_limit_reached.
       // QUI-1385: + mcp_change_approval.
-      expect(enumTypes.length).toBe(119);
+      // QUI-1452: + stock_transfer_shortage.
+      expect(enumTypes.length).toBe(120);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -485,7 +486,7 @@ describe('notification flow catalog', () => {
       expect(namesType('this.notify(OTHER_TYPE)', 'lodging_rnt_renewal')).toBe(false);
     });
 
-    it('keeps the inventory size of the plan: 128 staff flows and 59 customer flows', () => {
+    it('keeps the inventory size of the plan: 129 staff flows and 59 customer flows', () => {
       // 87 of the plan plus the suspension of the subscription, the 18
       // notices of the ticket minimum (S8.1), the 3 live signals (S8.3), the
       // suspicious payment receipt QUI-1197 F4 already sends, the cancelled
@@ -501,7 +502,9 @@ describe('notification flow catalog', () => {
       // plus the monthly cap of the Vendix WhatsApp (QUI-1380).
       // plus «Enviar cada cierre» of the cash registers (QUI-1379).
       // plus the change proposed by an external AI (QUI-1385).
-      expect(adminFlows).toHaveLength(128);
+      // plus the depreciation left pending by a closed month (QUI-1401).
+      // plus the shortage of a transfer (QUI-1452).
+      expect(adminFlows).toHaveLength(130);
       expect(customerFlows).toHaveLength(59);
     });
   });
@@ -725,6 +728,10 @@ describe('notification flow catalog', () => {
       // QUI-1297 rule 6: the 80 % voice-minutes warning reaches the owner
       // without the store switching anything on.
       'ai_voice_quota_low',
+      // QUI-1401: the skipped depreciation of a closed month is always told.
+      'depreciation_pending_closed_month',
+      // QUI-1452: the sending store is always told that units are asked again.
+      'stock_transfer_shortage',
     ];
 
     /**

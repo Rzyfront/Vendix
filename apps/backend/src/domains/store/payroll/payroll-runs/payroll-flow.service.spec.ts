@@ -101,6 +101,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         // The run is free to be sent (`withSendClaim`).
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      accounting_entry_failures: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
       payroll_items: {
         update: jest.fn().mockResolvedValue({}),
         // FQ3 r2 · P2-5: no other run of the period holds these employees.
@@ -674,8 +675,9 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       const paid = await RequestContextService.run(ctx, () => service.pay(run.id));
 
       expect(paid.status).toBe('paid');
-      const names = eventEmitter.emit.mock.calls.map(([n]: [string]) => n);
+      const names = eventEmitter.emitAsync.mock.calls.map(([n]: [string]) => n);
       expect(names).toEqual(['payroll.paid']);
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
 
     it('a later DIAN acceptance of an already accrued run creates no second accrual or withholding', async () => {
@@ -772,6 +774,43 @@ describe('PayrollFlowService fiscal accounting gate', () => {
 
       expect(cancelled.status).toBe('cancelled');
       expect((service as any).calculation_service.revertAdvanceDeductions).toHaveBeenCalledWith(50);
+    });
+
+    it('QUI-1419: cancelling a run whose accrual waits for a closed month takes it out of the tray', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: null });
+      const { service, prisma } = createService(run, null, blockedGate());
+      Object.assign(service, {
+        calculation_service: { revertAdvanceDeductions: jest.fn().mockResolvedValue(undefined) },
+      });
+
+      const cancelled = await RequestContextService.run(ctx, () => service.cancel(run.id));
+
+      expect(cancelled.status).toBe('cancelled');
+      // Same lock as the accrual, taken before anything is written.
+      expect(prisma.$executeRaw.mock.calls[0].slice(1)).toEqual([471207, 50]);
+      expect(prisma.accounting_entry_failures.updateMany).toHaveBeenCalledWith({
+        where: {
+          organization_id: 1,
+          source_type: 'payroll.approved',
+          source_id: 50,
+          resolved_at: null,
+        },
+        data: { resolved_at: expect.any(Date) },
+      });
+    });
+
+    it('QUI-1419: a run booked while it was being cancelled is not cancelled', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: null });
+      const { service, prisma } = createService(run, null, blockedGate());
+      prisma.payroll_runs.findFirst
+        .mockResolvedValueOnce(run)
+        .mockResolvedValueOnce({ accounting_entry_id: 321, applied_rules: null });
+
+      await expect(
+        RequestContextService.run(ctx, () => service.cancel(run.id)),
+      ).rejects.toThrow(/no se puede cancelar/);
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.accounting_entry_failures.updateMany).not.toHaveBeenCalled();
     });
 
     it('a transmitting store without prior accrual still emits dian_accepted once with its withholding', async () => {
@@ -1093,6 +1132,61 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         );
         expect(paid.accounting_warnings[0]).not.toMatch(/RTE_SALARIOS|#\d/);
       });
+    });
+
+    it('QUI-1417 y QUI-1419: sin el concepto y con el mes cerrado, aprobar y pagar dan los dos avisos', async () => {
+      for (const [status, method, withholding, entry] of [
+        ['calculated', 'approve', 'no llegó a la declaración', 'quedó aprobada, pero noviembre de 2026 está cerrado'],
+        ['approved', 'pay', 'sigue sin llegar a la declaración', 'quedó pagada, pero noviembre de 2026 está cerrado'],
+      ] as const) {
+        const { service, prisma } = createService(withRetention({ status }), null, blockedPlan());
+        prisma.withholding_concepts.findFirst.mockResolvedValue(null);
+        const unscoped = prisma.withoutScope();
+        prisma.withoutScope = () => ({
+          ...unscoped,
+          accounting_entry_failures: {
+            findFirst: jest.fn().mockResolvedValue({
+              error_message: "Fiscal period '2026-11' (id 4) covering 2026-11-30 is closed; auto-entry rejected.",
+              event_payload: { entry_date: '2026-11-30T00:00:00.000Z' },
+            }),
+          },
+        });
+
+        const done: any = await RequestContextService.run(ctx, () => service[method](50));
+
+        expect(done.accounting_warnings).toEqual([
+          expect.stringContaining(withholding),
+          expect.stringContaining(entry),
+        ]);
+        expect(done.withholdings_pending).toBe(true);
+      }
+    });
+
+    it('QUI-1419: al pagar con el mes cerrado, el aviso da también la salida del contador', async () => {
+      const run = withRetention({
+        status: 'approved',
+        accounting_entry_id: null,
+        applied_rules: { withholdings_booked: true },
+      });
+      const { service, prisma } = createService(run, null, blockedPlan());
+      const unscoped = prisma.withoutScope();
+      prisma.withoutScope = () => ({
+        ...unscoped,
+        accounting_entry_failures: {
+          findFirst: jest.fn().mockResolvedValue({
+            error_message: "Fiscal period '2026-11' (id 4) covering 2026-11-30 is closed; auto-entry rejected.",
+            event_payload: { entry_date: '2026-11-30T00:00:00.000Z' },
+          }),
+        },
+      });
+
+      const paid: any = await RequestContextService.run(ctx, () => service.pay(run.id));
+
+      expect(paid.accounting_warnings).toEqual([
+        expect.stringMatching(
+          /quedó pagada, pero noviembre de 2026 está cerrado.*o pide a tu contador que lo registre en un mes abierto.*quedaría dos veces/,
+        ),
+      ]);
     });
 
     it('una tienda que transmite no reintenta retenciones al pagar (las registra la aceptación DIAN)', async () => {
@@ -1497,6 +1591,8 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       store_id: 2,
       accounting_entity_id: 77,
       fiscal_period_id: 4,
+      entry_date: new Date('2026-11-30T00:00:00.000Z'),
+      fiscal_period: { status: 'open' },
       total_debit: 1200,
       total_credit: 1200,
       accounting_entry_lines: [
@@ -1573,6 +1669,41 @@ describe('PayrollFlowService fiscal accounting gate', () => {
         }),
         50,
       );
+    });
+
+    it('QUI-1419: the reversal goes on the day of the accrual, and an accrual waiting in the tray is dropped', async () => {
+      const run = bookedRun();
+      const { service, prisma } = createService(run, null, undefined, null);
+      prisma.accounting_entries.findFirst.mockResolvedValue(accrualEntry);
+      await RequestContextService.run(ctx, () => service.revertApproval(run.id));
+      expect(prisma.accounting_entries.create.mock.calls[0][0].data).toMatchObject({
+        fiscal_period_id: 4,
+        entry_date: accrualEntry.entry_date,
+      });
+      expect(prisma.accounting_entry_failures.updateMany).toHaveBeenCalledWith({
+        where: { organization_id: 1, source_type: 'payroll.approved', source_id: 50, resolved_at: null },
+        data: { resolved_at: expect.any(Date) },
+      });
+    });
+
+    it('QUI-1419: with that month closed, the reversal goes today in the open month', async () => {
+      const run = bookedRun();
+      const { service, prisma } = createService(run, null, undefined, null);
+      prisma.accounting_entries.findFirst.mockResolvedValue({
+        ...accrualEntry,
+        organization_id: 1,
+        fiscal_period: { status: 'closed' },
+      });
+      prisma.fiscal_periods = { findFirst: jest.fn().mockResolvedValue({ id: 5, status: 'open' }) };
+      await RequestContextService.run(ctx, () => service.revertApproval(run.id));
+      const { data } = prisma.accounting_entries.create.mock.calls[0][0];
+      expect(data.fiscal_period_id).toBe(5);
+      expect(data.entry_date.getTime()).toBeGreaterThan(accrualEntry.entry_date.getTime());
+
+      prisma.fiscal_periods.findFirst.mockResolvedValue({ id: 5, status: 'closed' });
+      await expect(
+        RequestContextService.run(ctx, () => service.revertApproval(run.id)),
+      ).rejects.toMatchObject({ errorCode: 'PAYROLL_REVERT_001' });
     });
 
     it('after reverting, approving again books the expense and the withholding once more (no stale marker)', async () => {
@@ -2250,6 +2381,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
       expect(prisma.withholding_calculations.create).not.toHaveBeenCalled();
       expect(eventEmitter.emit).not.toHaveBeenCalled();
+      expect(eventEmitter.emitAsync).not.toHaveBeenCalled();
     });
 
     it('a run approved after the cutoff is paid without a block', async () => {
@@ -2258,7 +2390,7 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       const paid = await RequestContextService.run(ctx, () => service.pay(50));
 
       expect(paid.status).toBe('paid');
-      expect(eventEmitter.emit).toHaveBeenCalledWith('payroll.paid', expect.anything());
+      expect(eventEmitter.emitAsync).toHaveBeenCalledWith('payroll.paid', expect.anything());
     });
 
     it('old runs that need nothing are not blocked: no retention, already booked, or DIAN accepted', async () => {

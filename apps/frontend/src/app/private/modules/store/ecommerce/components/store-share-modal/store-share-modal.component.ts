@@ -248,10 +248,12 @@ import { IconComponent } from '../../../../../../shared/components/icon/icon.com
 
         &.whatsapp {
           background: linear-gradient(135deg, #25d366, #128c7e);
+          color: var(--dark-on-fill, white);
         }
 
         &.email {
           background: linear-gradient(135deg, #f59e0b, #d97706);
+          color: var(--dark-on-fill, white);
         }
       }
 
@@ -304,11 +306,17 @@ export class StoreShareModalComponent {
   showCopied = signal(false);
 
   gradientBackground(): string {
-    return `linear-gradient(135deg, ${this.primaryColor()}, ${this.secondaryColor()})`;
+    return this.gradient(this.primaryColor(), this.secondaryColor());
   }
 
   copyGradient(): string {
-    return `linear-gradient(135deg, ${this.primaryColor()}, ${this.accentColor()})`;
+    return this.gradient(this.primaryColor(), this.accentColor());
+  }
+
+  /** En oscuro se apaga para que se lea el blanco; en claro la mezcla es el 100 %. */
+  private gradient(from: string, to: string): string {
+    const stop = (color: string) => `color-mix(in srgb, ${color} var(--dark-fill-share, 100%), #0f172a)`;
+    return `linear-gradient(135deg, ${stop(from)}, ${stop(to)})`;
   }
 
   displayUrl(): string {

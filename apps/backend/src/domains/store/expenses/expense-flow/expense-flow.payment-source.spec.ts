@@ -76,7 +76,7 @@ describe('ExpenseFlowService · de dónde salió el dinero (QUI-1423)', () => {
     const prisma = Object.assign(db, {
       $transaction: jest.fn((work: any) => work(db)),
     });
-    const emitter = { emit: jest.fn() };
+    const emitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     const service = new ExpenseFlowService(
       prisma as any,
       emitter as any,
@@ -92,10 +92,14 @@ describe('ExpenseFlowService · de dónde salió el dinero (QUI-1423)', () => {
       emitter,
       pay: (payment?: PayExpenseDto, roles?: string[]) =>
         as(() => service.pay(9, payment), roles),
-      refund: () => as(() => service.refund(9, 'Devuelto')),
+      cancel: () => as(() => service.cancel(9)),
+      refund: (session_id?: number) =>
+        as(() => service.refund(9, 'Devuelto', session_id)),
       moves: () => db.cash_register_movements.create.mock.calls.map(([c]) => c.data),
       event: (name: string) =>
-        emitter.emit.mock.calls.find(([event]) => event === name)?.[1],
+        [...emitter.emitAsync.mock.calls, ...emitter.emit.mock.calls].find(
+          ([event]) => event === name,
+        )?.[1],
     };
   };
 
@@ -174,11 +178,31 @@ describe('ExpenseFlowService · de dónde salió el dinero (QUI-1423)', () => {
     ).rejects.toMatchObject({ errorCode: 'EXPENSE_PAY_BANK_ACCOUNT_INVALID' });
   });
 
-  it('un flujo automático, sin a quién preguntar, sigue como antes', async () => {
+  it('un flujo automático en una tienda con cajas: no descuenta Caja, queda por legalizar', async () => {
     const kit = build({ sessions: [session(20, ADMIN)] });
     await kit.pay();
     expect(kit.moves()).toEqual([]);
+    expect(kit.db.expenses.update.mock.calls[0][0].data).toMatchObject({
+      payment_source: 'other',
+      bank_account_id: null,
+    });
+    expect(kit.event('expense.paid')).toMatchObject({ payment_source: 'other' });
+  });
+
+  it('un flujo automático en una tienda sin cajas sigue como antes', async () => {
+    const kit = build({ enabled: false });
+    await kit.pay();
     expect(kit.event('expense.paid')).not.toHaveProperty('payment_source');
+  });
+
+  it('cancelar mientras otra persona paga: gana el pago y no se cancela', async () => {
+    const kit = build({ lost_race: true });
+    await expect(kit.cancel()).rejects.toMatchObject({ status: 409 });
+    expect(kit.db.expenses.update.mock.calls[0][0].where).toEqual({
+      id: 9,
+      state: 'approved',
+    });
+    expect(kit.event('expense.cancelled')).toBeUndefined();
   });
 
   it('dos pagos a la vez: el segundo no saca dinero otra vez', async () => {
@@ -201,6 +225,22 @@ describe('ExpenseFlowService · de dónde salió el dinero (QUI-1423)', () => {
       expect.objectContaining({ session_id: 21, type: 'cash_in', amount: 350000 }),
     ]);
     expect(kit.event('expense.refunded')).toMatchObject({ payment_source: 'cash' });
+  });
+
+  it('reembolso: si la caja original cerró y hay varias ajenas, entra a la elegida', async () => {
+    const kit = build({
+      state: 'paid',
+      payment_source: 'cash',
+      sessions: [session(21, 1), session(22, 2)],
+      paid_from_session: 20,
+    });
+    await expect(kit.refund()).rejects.toMatchObject({
+      errorCode: 'EXPENSE_CASH_SESSION_CHOICE_REQUIRED',
+    });
+    await kit.refund(22);
+    expect(kit.moves()).toEqual([
+      expect.objectContaining({ session_id: 22, type: 'cash_in' }),
+    ]);
   });
 
   it('reembolso de un gasto pagado antes de preguntar: como siempre', async () => {

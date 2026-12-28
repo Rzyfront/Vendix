@@ -38,13 +38,27 @@ Account nature by class, common PUC codes used by Vendix and standard entries (i
 
 ## Payroll Rules
 
-- **Accrual** is a single entry per run, posted on `payroll.dian_accepted` (no `payroll.approved` event is ever emitted; `'payroll.approved'` survives only as persisted `source_type` and mapping-key prefix). Idempotent by `payroll_runs.accounting_entry_id`, never by `source_type`: debit salary expense `5105`, employer-contribution `5105` subaccounts, and provision `5105` subaccounts; credit net salaries payable `2505`, employee deductions/employer contributions payable `2370`/`2380`, labor withholding `236505`, and labor provision liabilities `2510`/`2515`/`2520`/`2525`.
-- **Payment** is cash execution: debit `2505` + `2370` + `2380`, credit bank `1110`. Guard: never post the payment if the accrual did not post (no `accounting_entry_id`) — otherwise you drain liabilities with no expense counterpart.
+- **Accrual** is a single entry per run, posted on `payroll.approved` (emitted by `approve()` only for stores that do not transmit payroll to DIAN) or on `payroll.dian_accepted` (stores that do). Both persist `source_type = 'payroll.approved'` + `source_id` = run id. Idempotent per run (`payroll_runs.accounting_entry_id`, then that source), under the run's advisory lock: debit salary expense `5105`, employer-contribution `5105` subaccounts, and provision `5105` subaccounts; credit net salaries payable `2505`, employee deductions/employer contributions payable `2370`/`2380`, labor withholding `236505`, and labor provision liabilities `2510`/`2515`/`2520`/`2525`.
+- **Payment** is cash execution: debit `2505` + `2370` + `2380`, credit bank `1110`. Guard: never post the payment if the accrual did not post (no `accounting_entry_id`) — otherwise you drain liabilities with no expense counterpart. While the accrual is in the tray, for any cause, the payment waits there too.
+- **Reverted and approved again:** the voided accrual keeps its place in the unique index `accounting_entries_source_entity_uq`, so the new one is `payroll.reapproved` with `source_id` = the voided entry it replaces and the run in `source_document_*`. Look up a run's live accrual with `livePayrollAccrualWhere(run_id)`, never by `source_type` alone.
 - Cost centers choose the expense class: `administrative` -> `5105`, `sales` -> `5205`, `operational` -> `7205`.
 - **Labor provisions post to class 25xx, NOT 26xx**: cesantías `2510`, intereses `2515`, prima `2520`, vacaciones `2525`. The `26xx` accounts are **obsolete for payroll** (and mislabeled historically — `2610`="Para Obligaciones Laborales", `2615`="Para Obligaciones Fiscales", `2620`="Pensiones de Jubilación", `2625`="Prima de Servicios por Pagar"); the module posts to none of them.
 - Employer contributions (health/pension/ARL/SENA/ICBF/CCF) are expensed to `5105` subaccounts (`510568`…`510578`), never to `5110` (Honorarios).
 - Incapacity/leave reimbursable-from-EPS (`payroll.approved.reimbursable_receivable`) defaults to `138005` «Deudores Varios» (a receivable, not 1355 «Anticipos de Impuestos y Contribuciones»). In a Decreto 2650 plan `138005` means «Depositarios»: the engine resolves it by meaning.
 - Advance deductions (`payroll.approved.advance_deduction`) credit `133015` «A Trabajadores» (the default; not `1450`). See `vendix-payroll` for the full state machine and `vendix-pila-flatfile` for social-security reporting.
+
+## Entry Date (QUI-1419)
+
+- The accrual goes in the month of its document: expense approval on `expense_date`, payroll accrual on the run's `period_end`. The final settlement still goes on the day it is approved. The payment goes on the day it was paid.
+- Every entry that can wait in the tray carries its own `entry_date`, fixed when the fact happens (`approved_at`, `paid_at`, …). Without it, `postAutoEntry` uses the day of the retry. Goods movements carry `occurred_at`/`restocked_at` in their event. Expense and payroll rows stored before this rule take the date from their document on retry (`withDocumentDate`); the stored row is not changed.
+- Closed month: nothing is written in it and the entry is not moved to another month. It waits in the tray (`accounting_entry_failures`) with its own date and the person is warned. The payment waits for its accrual (`ENTRY_WAITS_FOR`).
+- A closed year is never reopened: the way out is a manual entry in an open month.
+
+## Cost That Comes Back (QUI-1419)
+
+- One rule for refunds, no-money decisions, delivery reversals, customer returns and voided deliveries: each returned unit gives back the cost of the exit that took it out (sale, dispatch note, kitchen/production or replacement), only if the entry of THAT exit is in the books or the tray, minus what other returns already gave back.
+- The movement says the exit (`orders/shared/returned-parts.util.ts`) and the event carries it in `cost_exits`; `AutoEntryService.returnableCost` checks it under the order lock, also on retry.
+- Voiding a customer return undoes only what its own `dispatch_note.received` entry booked; without it there is nothing to reverse.
 
 ## Mapping Ownership
 

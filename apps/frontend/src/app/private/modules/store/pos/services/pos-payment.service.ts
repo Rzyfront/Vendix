@@ -30,7 +30,7 @@ import {
   resolveStockUnitsConsumed,
 } from '../utils/line-units.util';
 import { returnedMoneyBlocker } from '../utils/returned-money.util';
-import { savedSaleTotals } from '../utils/saved-sale-totals.util';
+import { savedSaleTotals, unsavedTotalDiffers } from '../utils/saved-sale-totals.util';
 import {
   PaymentMethod,
   PaymentRequest,
@@ -42,7 +42,7 @@ import {
   PosShippingSaleData,
   posShippingRateIdForPayload,
 } from '../models/shipping.model';
-import { PosApiService } from './pos-api.service';
+import { PosApiService, ServerSaleTotals } from './pos-api.service';
 import { PosScheduledOrderService } from './pos-scheduled-order.service';
 import { PosSellerCodeService } from './pos-seller-code.service';
 import { PosSaleReplacementService, REPLACED_SALE_UNREAD_MESSAGE } from './pos-sale-replacement.service';
@@ -52,6 +52,7 @@ import type { TableStatus } from '../../restaurant-ops/tables/interfaces';
 // reabierto (`editingOrderId`). Servicio compartido, solo se CONSUME aquí
 // (no se edita `order-flow.service.ts` ni el controlador backend).
 import { StoreOrdersService } from '../../orders/services/store-orders.service';
+import type { Order } from '../../orders/interfaces/order.interface';
 
 export interface PosSalePaymentResponse {
   /** flow/pay reuses the checkout step but has no success flag. */
@@ -197,6 +198,9 @@ function rethrowApiError<T = never>(error: unknown): Observable<T> {
  */
 const CASH_SESSION_REQUIRED_CODE = 'CASH_SESSION_REQUIRED_001';
 
+/** 409: una venta nueva no vale en el servidor lo que mostraba la pantalla. */
+const SALE_TOTAL_CHANGED_CODE = 'POS_SALE_TOTAL_CHANGED_001';
+
 @Injectable({
   providedIn: 'root',
 })
@@ -209,6 +213,20 @@ export class PosPaymentService {
    */
   private readonly _sessionRequired = new Subject<void>();
   readonly sessionRequired$ = this._sessionRequired.asObservable();
+
+  /**
+   * QUI-1435 — la orden guardada no vale lo que muestra la pantalla, aunque nadie
+   * la haya marcado «sin guardar». La caja la vuelve a poner al día.
+   */
+  private readonly _savedTotalDiffers = new Subject<Order>();
+  readonly savedTotalDiffers$ = this._savedTotalDiffers.asObservable();
+
+  /**
+   * QUI-1435 — el servidor no registró la venta porque para él vale otra cosa.
+   * La caja muestra estos montos; una orden guardada se actualiza antes de cobrarla.
+   */
+  private readonly _saleTotalChanged = new Subject<ServerSaleTotals>();
+  readonly saleTotalChanged$ = this._saleTotalChanged.asObservable();
 
   /** Whether require_session_for_sales is active (set from store settings) */
   private _requireSessionForSales = false;
@@ -267,6 +285,34 @@ export class PosPaymentService {
   private transactions: Transaction[] = [];
 
   /**
+   * QUI-1435 — única puerta para cobrar una orden guardada desde la caja: con
+   * cambios sin guardar, o con un total guardado distinto al de la pantalla, no
+   * se cobra; primero se actualiza. El servidor cobra lo que tiene guardado, no
+   * lo que se ve. Una venta nueva (`orderId` vacío) pasa directo.
+   */
+  whenOrderSaved<T>(
+    cartState: CartState,
+    orderId: number | null | undefined,
+    charge: (order?: Order) => Observable<T>,
+  ): Observable<T> {
+    if (orderId == null) return charge();
+    if (cartState.hasUnsavedChanges) {
+      return throwError(() => new Error(
+        'La orden tiene cambios sin guardar. Toca «Actualizar» antes de cobrarla; si no lo ves, cierra el cobro y toca «Cobrar» de nuevo.',
+      ));
+    }
+    return this.ordersService.getOrderById(String(orderId)).pipe(switchMap((order) => {
+      if (!unsavedTotalDiffers(cartState, order)) return charge(order);
+      const blocker = returnedMoneyBlocker(order);
+      if (blocker) return throwError(() => new Error(blocker));
+      this._savedTotalDiffers.next(order);
+      return throwError(() => new Error(
+        'No se cobró: el total de la pantalla no es el de la orden guardada. Revisa el total y actualízala si te lo pide.',
+      ));
+    }));
+  }
+
+  /**
    * Pedido programado: agrega `schedule` solo cuando el cajero lo eligió y el
    * ajuste está activo en la tienda actual. Una reserva de servicio (venta sin
    * nada que entregar) nunca es un pedido programado: no lo lleva aunque haya
@@ -290,14 +336,31 @@ export class PosPaymentService {
     if (this.saleReplacement?.isUnread(cartState)) {
       return throwError(() => new Error(REPLACED_SALE_UNREAD_MESSAGE));
     }
-    return this.http
-      .post<any>(this.apiUrl, { ...body, ...this.saleReplacement?.payload(cartState) })
+    // Con `order_id` cobra o fía una orden que ya existe.
+    const { order_id } = body as { order_id?: number | null };
+    // Siempre dice cuánto valen los productos en la pantalla: si el servidor va a
+    // registrar otro total, no registra nada. `whenOrderSaved` no lo reemplaza:
+    // mira lo guardado, y este cobro se vuelve a calcular con las promociones de hoy.
+    const shown = Number(Number(cartState.summary.total).toFixed(2));
+    return this.whenOrderSaved(cartState, order_id, () => this.http
+      .post<any>(this.apiUrl, {
+        ...body,
+        expected_total: shown,
+        ...this.saleReplacement?.payload(cartState),
+      })
       .pipe(
+        catchError((error) => {
+          const { errorCode, details } = parseApiError(error);
+          if (errorCode === SALE_TOTAL_CHANGED_CODE && details?.sale) {
+            this._saleTotalChanged.next({ ...details.sale, ...(order_id != null ? { order_id } : {}) });
+          }
+          return throwError(() => error);
+        }),
         tap((response) => {
           const data = response?.data || response;
           if (data?.success) this.saleReplacement?.finish(data.replaced_order);
         }),
-      );
+      ));
   }
 
   constructor(
@@ -780,8 +843,7 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      coupon_id: cartState.appliedCoupon?.id,
-      coupon_code: cartState.appliedCoupon?.code,
+      ...this.codePayload(cartState, usePosOrderTransaction ? cartState.linkedOrderId : null),
       booking_ids: this.savedBookingIds(cartState),
       // Bug 1 / Obj 4 (Fase K): when the cashier opened/selected a
       // table from the inline picker in `pos-payment-interface`, the
@@ -851,6 +913,21 @@ export class PosPaymentService {
       tap(() => this.scheduledOrders?.reset()),
       catchError((error) => this.rethrowChargeError(error)),
     );
+  }
+
+  /**
+   * El código puesto en la casilla. Un código de promoción no tiene cupón: viaja
+   * solo el código. Al cobrar una orden guardada, `null` le dice al servidor que
+   * ya no tiene ninguno; si se omite, conserva la promoción que tenía.
+   */
+  private codePayload(
+    cartState: CartState,
+    orderId: number | null | undefined,
+  ): { coupon_id?: number; coupon_code?: string | null } {
+    return {
+      coupon_id: cartState.appliedCoupon?.id || undefined,
+      coupon_code: cartState.appliedCoupon?.code ?? (orderId != null ? null : undefined),
+    };
   }
 
   /**
@@ -979,8 +1056,7 @@ export class PosPaymentService {
       // B7 — canal que SÍ sobrevive al ticket de despacho (`order.notes`).
       notes: buildShippingNotes(cartState.notes, shippingData.deliveryNotes) || undefined,
       update_inventory: true,
-      coupon_id: cartState.appliedCoupon?.id,
-      coupon_code: cartState.appliedCoupon?.code,
+      ...this.codePayload(cartState, editingOrderId ?? cartState.linkedOrderId),
       booking_ids: this.savedBookingIds(cartState),
     };
 
@@ -1142,8 +1218,7 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      coupon_id: cartState.appliedCoupon?.id,
-      coupon_code: cartState.appliedCoupon?.code,
+      ...this.codePayload(cartState, cartState.linkedOrderId),
       booking_ids: this.savedBookingIds(cartState),
     };
 
@@ -1238,8 +1313,7 @@ export class PosPaymentService {
       ...this.sellerCode?.payload(),
       internal_notes: cartState.notes || '',
       update_inventory: true,
-      coupon_id: cartState.appliedCoupon?.id,
-      coupon_code: cartState.appliedCoupon?.code,
+      ...this.codePayload(cartState, cartState.linkedOrderId),
       booking_ids: this.savedBookingIds(cartState),
       installment_terms: {
         num_installments: creditConfig.num_installments,
@@ -1311,7 +1385,7 @@ export class PosPaymentService {
       // QUI-audit-round-1: el backend recalcula el descuento a partir de
       // `promotion_ids` + `coupon_code` y es la fuente de verdad; sin esto, el cupn
       // se perdía al guardar el borrador y reaparecía como `coupon_code = null`.
-      coupon_id: cartState.appliedCoupon?.id ?? null,
+      coupon_id: cartState.appliedCoupon?.id || null,
       coupon_code: cartState.appliedCoupon?.code ?? null,
       total_amount: Number(
         (cartState.summary.total + (shipping?.shippingCost ?? 0)).toFixed(2),
@@ -1536,10 +1610,10 @@ export class PosPaymentService {
     // contract and could collect an invisible residual balance).
     if (previousTipOnOrder === undefined) {
       const hasNewTip = paymentRequest.tip_amount != null && paymentRequest.tip_amount > 0;
-      return this.ordersService.getOrderById(String(orderId)).pipe(switchMap((order) => {
+      return this.whenOrderSaved(cartState, orderId, (order) => {
         const blocker = returnedMoneyBlocker(order);
         if (blocker) return throwError(() => new Error(blocker));
-        const pendingDigital = !hasNewTip && order.payments?.find((payment) =>
+        const pendingDigital = !hasNewTip && order?.payments?.find((payment) =>
           payment.state === 'pending' &&
           ['wallet', 'wompi'].includes(
             payment.store_payment_method?.system_payment_method?.type ?? '',
@@ -1550,8 +1624,8 @@ export class PosPaymentService {
           ));
         }
         return this.chargeAdoptedOrder(cartState, paymentRequest, user_id,
-          register_id, tableSessionId, tableId, Number(order.tip_amount ?? 0) > 0);
-      }));
+          register_id, tableSessionId, tableId, Number(order?.tip_amount ?? 0) > 0);
+      });
     }
 
     const multiPayments = (
@@ -1861,8 +1935,12 @@ export class PosPaymentService {
               : result?.message,
           } satisfies PosSalePaymentResponse;
         }), catchError((error: unknown) => {
+          const { errorCode, userMessage } = parseApiError(error);
           const wrapped = new Error(
-            `La orden tiene el cobro digital #${paymentId} reservado, pero no pudimos confirmar su resultado. Puedes reintentar Cobrar: se retomará ese mismo pago, sin crear otro. Si persiste, consulta el detalle de la orden antes de cobrar por otro medio.`,
+            // It may still be paid: retrying right away is not the way out (QUI-1405).
+            errorCode === 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001'
+              ? userMessage
+              : `La orden tiene el cobro digital #${paymentId} reservado, pero no pudimos confirmar su resultado. Puedes reintentar Cobrar: se retomará ese mismo pago, sin crear otro. Si persiste, consulta el detalle de la orden antes de cobrar por otro medio.`,
           ) as Error & { cause: unknown };
           wrapped.cause = error;
           return throwError(() => wrapped);

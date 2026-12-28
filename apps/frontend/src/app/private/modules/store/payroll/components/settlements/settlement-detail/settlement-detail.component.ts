@@ -10,9 +10,11 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { PayrollService } from '../../../services/payroll.service';
+import { warnPendingSettlementEntry } from '../../../utils/settlement-feedback.util';
 import {
   PayrollSettlement,
   SettlementCalculationStep,
+  SettlementExpenseChoice,
 } from '../../../interfaces/payroll.interface';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
@@ -25,6 +27,7 @@ import {
   parseApiError,
 } from '../../../../../../../core/utils/parse-api-error';
 import { formatDateOnlyUTC } from '../../../../../../../shared/utils/date.util';
+import { SettlementExpenseMonthModalComponent } from '../settlement-expense-month-modal/settlement-expense-month-modal.component';
 import {
   AlertBannerComponent,
   BadgeComponent,
@@ -34,11 +37,13 @@ import {
 } from '../../../../../../../shared/components';
 import type { StepsLineItem, BadgeVariant } from '../../../../../../../shared/components';
 import {
+  SETTLEMENT_EXPENSE_MONTH_LABELS,
   getSettlementConceptLabel,
   getSettlementContractLabel,
   getSettlementReasonLabel,
   getSettlementStatusBadgeVariant,
   getSettlementStatusLabel,
+  longDay,
   usesPreviousSettlementFormula,
 } from '../settlement-labels';
 import { AccountingEntriesPanelComponent } from '../../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
@@ -60,6 +65,7 @@ interface BreakdownRow {
     StepsLineComponent,
     BadgeComponent,
     ResponsiveDataViewComponent,
+    SettlementExpenseMonthModalComponent,
   ],
   template: `
     <app-modal
@@ -224,6 +230,16 @@ interface BreakdownRow {
               <span class="text-xl font-bold text-[var(--color-success)]">{{ formatNumber(s.net_settlement) }}</span>
             </div>
           </div>
+          <!-- QUI-1454: elección del mes del gasto, con la persona -->
+          @if (expenseChoice(); as choice) {
+            <div class="p-3 bg-[var(--color-surface-secondary)] rounded-lg" data-testid="expense-choice">
+              <span class="text-xs text-text-secondary block">Mes del gasto</span>
+              <span class="text-sm font-medium text-text-primary">{{ choice.option }}: {{ choice.day }}</span>
+              @if (choice.person) {
+                <span class="text-xs text-text-secondary block">Lo eligió {{ choice.person }} al aprobar.</span>
+              }
+            </div>
+          }
           <!-- 8. NOTES -->
           @if (s.notes) {
             <div class="p-3 bg-[var(--color-warning-light)] rounded-lg">
@@ -305,7 +321,7 @@ interface BreakdownRow {
             }
 
             @if (settlement()?.status === 'calculated' && !usesPreviousFormula()) {
-              <app-button variant="success" size="sm" (clicked)="onApprove()" [loading]="actionLoading()">
+              <app-button variant="success" size="sm" (clicked)="choosingExpense.set(true)" [loading]="actionLoading()">
                 Aprobar
               </app-button>
             }
@@ -319,6 +335,14 @@ interface BreakdownRow {
         </div>
       </div>
     </app-modal>
+
+    <app-settlement-expense-month-modal
+      [isOpen]="choosingExpense()"
+      (isOpenChange)="choosingExpense.set($event)"
+      [settlement]="settlement()"
+      [loading]="actionLoading()"
+      (confirmed)="onApprove($event)"
+    ></app-settlement-expense-month-modal>
     ` })
 export class SettlementDetailComponent {
   readonly isOpen = input(false);
@@ -332,6 +356,7 @@ export class SettlementDetailComponent {
   private destroyRef = inject(DestroyRef);
   actionLoading = signal(false);
   downloadLoading = signal(false);
+  readonly choosingExpense = signal(false);
   cancelConfirmStep: 0 | 1 | 2 = 0;
 
   readonly reviewNote =
@@ -408,6 +433,18 @@ export class SettlementDetailComponent {
     () => this.settlement()?.calculation_detail?.warnings ?? [],
   );
 
+  /** Vacío si no se eligió: el gasto quedó el día de la aprobación. */
+  readonly expenseChoice = computed(() => {
+    const settlement = this.settlement();
+    if (!settlement?.expense_month || !settlement.expense_date) return null;
+    const person = settlement.approved_by_user;
+    return {
+      option: SETTLEMENT_EXPENSE_MONTH_LABELS[settlement.expense_month],
+      day: longDay(settlement.expense_date),
+      person: person ? `${person.first_name} ${person.last_name}`.trim() : '',
+    };
+  });
+
   readonly canRecalculate = computed(() => {
     const status = this.settlement()?.status;
     return status === 'calculated' || status === 'draft';
@@ -449,15 +486,17 @@ export class SettlementDetailComponent {
         } });
   }
 
-  onApprove(): void {
+  onApprove(expense?: SettlementExpenseChoice): void {
     if (!this.settlement()) return;
     this.actionLoading.set(true);
-    this.payrollService.approveSettlement(this.settlement()!.id)
+    this.payrollService.approveSettlement(this.settlement()!.id, expense)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.actionLoading.set(false);
           this.toastService.show({ variant: 'success', description: 'Liquidación aprobada' });
+          warnPendingSettlementEntry(this.toastService, res.data);
+          this.choosingExpense.set(false);
           this.updated.emit();
         },
         error: (error: unknown) => {
@@ -475,9 +514,10 @@ export class SettlementDetailComponent {
     this.payrollService.paySettlement(this.settlement()!.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (res) => {
           this.actionLoading.set(false);
           this.toastService.show({ variant: 'success', description: 'Liquidación pagada y contrato terminado' });
+          warnPendingSettlementEntry(this.toastService, res.data);
           this.updated.emit();
         },
         error: () => {

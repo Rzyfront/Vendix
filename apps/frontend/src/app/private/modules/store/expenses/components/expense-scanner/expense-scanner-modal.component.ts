@@ -13,9 +13,11 @@ import {ExpenseScannerService} from '../../services/expense-scanner.service';
 import {
   EXPENSE_SAVED_TOAST_MS,
   ExpenseTargetState,
+  EXPENSE_NOT_PAID_PENDING_ENTRY,
   describeExpenseError,
   expenseNotApprovedMessage,
   expenseSavedMessage,
+  warnPendingEntry,
 } from '../../utils/expense-feedback.util';
 import {
   ModalComponent,
@@ -1124,13 +1126,19 @@ export class ExpenseScannerModalComponent {
               .approveExpense(expenseId, { ownGateNotice: true })
               .pipe(takeUntilDestroyed(this.destroyRef))
               .subscribe({
-                next: () => {
-                  if (targetState === 'paid' && payment) {
+                next: approved => {
+                  const entryPending = warnPendingEntry(this.toastService, approved.data);
+                  if (targetState === 'paid' && entryPending) {
+                    this.finishSubmit(expense, 'approved', EXPENSE_NOT_PAID_PENDING_ENTRY);
+                  } else if (targetState === 'paid' && payment) {
                     this.expensesService
                       .payExpense(expenseId, payment)
                       .pipe(takeUntilDestroyed(this.destroyRef))
                       .subscribe({
-                        next: () => this.finishSubmit(expense, 'paid'),
+                        next: paid => {
+                          warnPendingEntry(this.toastService, paid.data);
+                          this.finishSubmit(expense, 'paid');
+                        },
                         error: err =>
                           this.finishSubmit(
                             expense,

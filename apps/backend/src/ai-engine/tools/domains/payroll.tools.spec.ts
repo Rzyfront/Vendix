@@ -995,6 +995,24 @@ describe('payroll.tools · contrato canónico T4', () => {
       }
     });
 
+    it.each([
+      ['approve_payroll', 'approve', 'calculated'],
+      ['pay_payroll', 'pay', 'approved'],
+    ])('QUI-1419: %s con el mes cerrado no culpa a la retención', async (name, method, status) => {
+      const saved = { ...calculatedRun, status };
+      const closed = 'La nómina quedó lista, pero mayo de 2026 está cerrado en Contabilidad y su asiento quedó pendiente.';
+      for (const warnings of [[closed], [...accounting_warnings, closed]]) {
+        const { deps, tools } = buildTools();
+        deps.payrollRunsService.findOne.mockResolvedValue(saved);
+        deps.payrollFlowService[method].mockResolvedValue({ ...saved, accounting_warnings: warnings });
+        const out = await run(tools, name, { payroll_run_id: 12 });
+        expect(out.accounting_warnings).toEqual(warnings);
+        expect(out.summary).toContain('su mes está cerrado en Contabilidad');
+        expect(out.summary).not.toContain('…');
+        expect(out.summary.includes('retención')).toBe(warnings.length > 1);
+      }
+    });
+
     it('pay_payroll avisa antes de pagar que es el último intento', async () => {
       const { deps, tools } = buildTools();
       const saved = { ...calculatedRun, status: 'approved' };
@@ -1545,6 +1563,7 @@ describe('payroll.tools · contrato canónico T4', () => {
         advance_id: 9,
         action: 'approve',
         amount_approved: 400000,
+        payment_source: 'cash',
       });
 
       expect(card.status).toBe('ok');
@@ -1561,7 +1580,59 @@ describe('payroll.tools · contrato canónico T4', () => {
         from: null,
         to: 400000,
       });
+      expect(card.changes).toContainEqual({
+        field: 'sale_de',
+        label: 'El dinero sale de',
+        from: null,
+        to: 'Caja',
+      });
       expect(card.message).toMatch(/anticipo admite/);
+    });
+
+    it('QUI-1399: sin saber de dónde sale el dinero no propone aprobar', async () => {
+      const { deps, tools } = buildTools();
+      deps.advancesService.findOne.mockResolvedValue(pendingAdvance);
+
+      const card = await preview(tools, 'approve_advance', {
+        advance_id: 9,
+        action: 'approve',
+      });
+
+      expect(card.status).toBe('error');
+      expect(card.message).toMatch(/de dónde sale el dinero/);
+    });
+
+    it('QUI-1399: anular uno entregado muestra cuánto vuelve y a dónde', async () => {
+      const { deps, tools } = buildTools();
+      deps.advancesService.findOne.mockResolvedValue({
+        ...pendingAdvance,
+        status: 'repaying',
+        amount_pending: '200000.00',
+        delivered_from_cash: true,
+      });
+      const input = { advance_id: 9, action: 'cancel' };
+
+      const card = await preview(tools, 'approve_advance', input);
+      expect(card.changes).toContainEqual({
+        field: 'pendiente',
+        label: 'Pendiente del empleado',
+        from: 200000,
+        to: 0,
+      });
+      expect(card.message).toMatch(/vuelve a la caja/);
+
+      deps.advancesService.findOne.mockResolvedValue({
+        ...pendingAdvance,
+        status: 'repaying',
+        amount_pending: '200000.00',
+        delivered_from_cash: false,
+      });
+      const fromBank = await preview(tools, 'approve_advance', input);
+      expect(fromBank.message).toMatch(/No entra dinero a ninguna caja/);
+
+      deps.advancesService.findOne.mockResolvedValue(pendingAdvance);
+      const pending = await preview(tools, 'approve_advance', input);
+      expect(pending.changes).toHaveLength(1);
     });
 
     it('(b) happy: aprueba y delega al service dueño', async () => {
@@ -1577,11 +1648,12 @@ describe('payroll.tools · contrato canónico T4', () => {
         advance_id: 9,
         action: 'approve',
         amount_approved: 400000,
+        payment_source: 'cash',
       });
 
       expect(deps.advancesService.approve).toHaveBeenCalledWith(
         9,
-        expect.objectContaining({ amount_approved: 400000 }),
+        expect.objectContaining({ amount_approved: 400000, payment_source: 'cash' }),
       );
       expect(out.status).toBe('approved');
       expect(out.amount_approved).toBe(400000);
@@ -1635,11 +1707,26 @@ describe('payroll.tools · contrato canónico T4', () => {
       const out = await run(tools, 'approve_advance', {
         advance_id: 9,
         action: 'approve',
+        payment_source: 'cash',
       });
 
       expect(deps.advancesService.approve).not.toHaveBeenCalled();
       expect(out.error).toMatch(/paid/);
       expect(out.next_step).toMatch(/list_employee_advances/);
+    });
+
+    it('(a) QUI-1399: al ejecutar tampoco aprueba sin decir de dónde sale el dinero', async () => {
+      const { deps, tools } = buildTools();
+      deps.advancesService.findOne.mockResolvedValue(pendingAdvance);
+
+      const out = await run(tools, 'approve_advance', {
+        advance_id: 9,
+        action: 'approve',
+      });
+
+      expect(deps.advancesService.approve).not.toHaveBeenCalled();
+      expect(out.error).toMatch(/de dónde sale el dinero/);
+      expect(out.next_step).toMatch(/payment_source/);
     });
   });
 

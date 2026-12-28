@@ -79,7 +79,7 @@ import { PanelHistoryService } from '../../../../../../../shared/services/panel-
                   <span class="text-sm font-bold text-neutral-900 dark:text-neutral-100">
                     Vendix Academy
                   </span>
-                  <span class="text-xs text-neutral-500 dark:text-neutral-400">
+                  <span class="text-xs text-neutral-500 dark:text-neutral-300">
                     {{ video()!.category.name }}
                   </span>
                 </div>
@@ -139,7 +139,7 @@ import { PanelHistoryService } from '../../../../../../../shared/services/panel-
               <!-- Timestamps / Bookmarks (if detected) -->
               @if (timestamps().length > 0) {
                 <div class="border-t border-neutral-200 dark:border-neutral-700/60 pt-3 mt-2">
-                  <h4 class="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 mb-2 flex items-center gap-1.5">
+                  <h4 class="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-300 mb-2 flex items-center gap-1.5">
                     <app-icon name="clock" [size]="13"></app-icon>
                     Capítulos y Marcas de Tiempo
                   </h4>

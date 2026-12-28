@@ -1,3 +1,4 @@
+import type { PayExpenseDto } from '../../expenses/interfaces/expense.interface';
 import { OrganizationOwnership } from '../../../../../shared/utils/organization-owned.util';
 export interface Employee {
   id: number;
@@ -387,6 +388,25 @@ export interface SettlementCalculationDetail {
   warnings?: string[];
 }
 
+/** QUI-1454: en qué mes queda el gasto de la liquidación. */
+export type SettlementExpenseMonth = 'termination' | 'approval' | 'custom';
+
+export interface SettlementExpenseChoice {
+  expense_month: SettlementExpenseMonth;
+  /** Fecha exacta que se mostró (YYYY-MM-DD). */
+  expense_date: string;
+}
+
+/** Fechas YYYY-MM-DD, en el día de la tienda. */
+export interface SettlementExpenseDateOptions {
+  termination_date: string;
+  /** `false`: el retiro es posterior a hoy. */
+  termination_available: boolean;
+  today: string;
+  closed_months: { id: number; name: string; start_date: string; end_date: string }[];
+  locked_years: number[];
+}
+
 export interface PayrollSettlement {
   id: number;
   organization_id: number;
@@ -417,6 +437,12 @@ export interface PayrollSettlement {
   notes: string | null;
   employee?: any;
   approved_by_user?: any;
+  /** Al aprobar o pagar: el asiento quedó pendiente por un mes cerrado. */
+  accounting_warnings?: string[];
+  approved_at?: string | null;
+  /** Sin elección, el gasto quedó el día de la aprobación. */
+  expense_month?: SettlementExpenseMonth | null;
+  expense_date?: string | null;
   created_at: string;
 }
 
@@ -459,6 +485,8 @@ export interface EmployeeAdvance {
   employee?: any;
   advance_payments?: AdvancePayment[];
   advance_installments?: AdvanceInstallment[];
+  /** Solo en el detalle de uno ya entregado: el dinero salió de una caja. */
+  delivered_from_cash?: boolean;
   approved_by_user?: any;
   approved_at: string | null;
   completed_at: string | null;
@@ -503,14 +531,19 @@ export interface CreateAdvanceDto {
   reason?: string;
 }
 
-export interface AdvanceApproveDto {
+/** De dónde sale (o a dónde entra) el dinero de un anticipo. */
+export type AdvanceMoneyOrigin = Partial<PayExpenseDto>;
+
+export interface AdvanceApproveDto extends AdvanceMoneyOrigin {
   amount_approved?: number;
   installments?: number;
   notes?: string;
 }
 
-export interface AdvanceManualPaymentDto {
+export interface AdvanceManualPaymentDto extends AdvanceMoneyOrigin {
   amount: number;
+  /** Lo pendiente en pantalla: evita cobrar dos veces al repetir. */
+  expected_pending: number;
   payment_date: string;
   notes?: string;
   installment_id?: number;

@@ -34,6 +34,13 @@ import {
 import { PaymentEncryptionService } from '../../store/payments/services/payment-encryption.service';
 import { WompiClientFactory } from '../../store/payments/processors/wompi/wompi.factory';
 import { WompiClient } from '../../store/payments/processors/wompi/wompi.client';
+import {
+  type WompiLookup,
+  startedInPreviousAccount,
+  wompiAccounts,
+  wompiLookup,
+} from '../../store/payments/processors/wompi/wompi-accounts';
+import { refusedByGateway } from '../../store/payments/connectors/payment-gateways';
 import { WompiEnvironment } from '../../store/payments/processors/wompi/wompi.types';
 import { ORDER_PAYMENTS_CHANGED_EVENT } from '../../store/orders/services/order-sse.service';
 import { PaymentReceiptUploadService } from '../../store/payment-validation/services/payment-receipt-upload.service';
@@ -1734,14 +1741,21 @@ export class EcommerceTablesService {
           gateway_reference: { not: null },
           store_payment_method: { system_payment_method: { type: 'wompi' } },
         },
-        select: { id: true, amount: true, gateway_reference: true },
+        select: { id: true, amount: true, gateway_reference: true, created_at: true },
         orderBy: { created_at: 'desc' },
       });
+      const accounts = wompiAccounts(wompiMethod.custom_config, this.paymentEncryptionService);
+      // The new account does not know a reference of the previous one: the diner
+      // could pay it in both (QUI-1405).
       const reusable = pendingOnline.find(
-        (p) => Math.round(Number(p.amount) * 100) === Math.round(amount * 100),
+        (p) =>
+          Math.round(Number(p.amount) * 100) === Math.round(amount * 100) &&
+          !startedInPreviousAccount(accounts, p.created_at),
       );
       await this.assertNoOverlappingWompiCharge(
-        client,
+        // The earlier attempt may be in the account the store had before.
+        (startedAt) =>
+          wompiLookup(this.wompiClientFactory, `store-${store_id}`, accounts, startedAt),
         pendingOnline.filter((p) => p.id !== reusable?.id),
         amount,
         balanceDue,
@@ -1752,6 +1766,11 @@ export class EcommerceTablesService {
       if (reusable?.gateway_reference) {
         reference = reusable.gateway_reference;
         paymentId = reusable.id;
+        // Conectores keeps the keys by the last attempt (QUI-1405).
+        await this.prisma.payments.updateMany({
+          where: { id: reusable.id, state: 'pending' },
+          data: { updated_at: new Date() },
+        });
       } else {
         reference = `vendix_${store_id}_${session.order_id}_${Date.now()}`;
         const created = await this.prisma.payments.create({
@@ -1911,17 +1930,25 @@ export class EcommerceTablesService {
    * would pay twice. An attempt that never reached Wompi blocks nothing.
    */
   private async assertNoOverlappingWompiCharge(
-    client: WompiClient,
-    others: Array<{ id: number; amount: unknown; gateway_reference: string | null }>,
+    lookupFor: (startedAt: Date | null) => WompiLookup,
+    others: Array<{
+      id: number;
+      amount: unknown;
+      gateway_reference: string | null;
+      created_at: Date | null;
+    }>,
     amount: number,
     balanceDue: number,
     currency: string,
   ): Promise<void> {
     let inProgress = 0;
     let unverified = false;
+    let refused = false;
     for (const other of others) {
       try {
-        const found = await client.getTransactionsByReference(other.gateway_reference!);
+        const found = await lookupFor(other.created_at).getTransactionsByReference(
+          other.gateway_reference!,
+        );
         const live = (found?.data ?? []).find((t) =>
           ['PENDING', 'APPROVED'].includes(String(t.status)),
         );
@@ -1930,6 +1957,7 @@ export class EcommerceTablesService {
         // Unknown is not «free»: counting it avoids charging the diner twice.
         inProgress += Number(other.amount);
         unverified = true;
+        refused ||= refusedByGateway(err);
         this.logger.warn(
           `payTable: could not check Wompi payment ${other.id}: ${(err as Error).message}`,
         );
@@ -1938,9 +1966,11 @@ export class EcommerceTablesService {
     if (inProgress > 0 && amount + inProgress > balanceDue + 0.01) {
       throw new VendixHttpException(
         ErrorCodes.POS_TABLE_CHARGE_IN_PROGRESS_001,
-        unverified
-          ? 'No pudimos verificar si tu pago en línea anterior ya se hizo. Vuelve a intentar en un momento o pídele al mesero que cobre.'
-          : `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
+        refused
+          ? 'No pudimos verificar tu pago en línea anterior: Wompi ya no acepta las llaves de la cuenta donde empezó. Pídele al mesero que confirme en Wompi que ese pago no se hizo antes de cobrar.'
+          : unverified
+            ? 'No pudimos verificar si tu pago en línea anterior ya se hizo. Vuelve a intentar en un momento o pídele al mesero que cobre.'
+            : `Ya hay un pago en línea de ${this.formatMoney(inProgress, currency)} en proceso. Espera a que se confirme y vuelve a intentar.`,
       );
     }
   }
@@ -2039,35 +2069,20 @@ export class EcommerceTablesService {
       };
     }
 
-    // Resolve Wompi client (same shape as `payTable`).
-    const wompiMethod = await this.prisma.store_payment_methods.findFirst({
-      where: {
-        state: 'enabled',
-        system_payment_method: { type: 'wompi' },
-      },
-      include: { system_payment_method: true },
-    });
-    if (!wompiMethod?.custom_config) {
+    // The keys of the payment's own method, even if it was turned off or
+    // disconnected meanwhile: the diner already paid (QUI-1405).
+    const customConfig = payment.store_payment_method?.custom_config;
+    if (!customConfig) {
       throw new VendixHttpException(
         ErrorCodes.PAY_METHOD_DISABLED_001,
         'Wompi no está configurado para esta tienda',
       );
     }
-    const cfg = this.paymentEncryptionService.decryptConfig(
-      wompiMethod.custom_config as Record<string, any>,
-      'wompi',
-    );
-    const wompiConfig = {
-      public_key: cfg.public_key,
-      private_key: cfg.private_key,
-      events_secret: cfg.events_secret || '',
-      integrity_secret: cfg.integrity_secret || '',
-      environment:
-        (cfg.environment as WompiEnvironment) || WompiEnvironment.SANDBOX,
-    };
-    const client: WompiClient = this.wompiClientFactory.getClient(
+    const client = wompiLookup(
+      this.wompiClientFactory,
       `store-${store_id}`,
-      wompiConfig,
+      wompiAccounts(customConfig, this.paymentEncryptionService),
+      payment.created_at,
     );
 
     // Lookup priority: real Wompi id first, then Vendix reference.

@@ -11,12 +11,7 @@
  */
 import { resolveLineTotals } from '@money-kernel/tax-inclusive-math';
 import type { CartDiscount, CartItem, CartSummary, PromotionLineScope } from '../models/cart.model';
-import {
-  isLegacyWeightLine,
-  resolveLineUnits,
-  resolvePriceUnitQuantity,
-  resolveStockUnitsConsumed,
-} from './line-units.util';
+import { isLegacyWeightLine, resolveLineUnits } from './line-units.util';
 
 interface DiscountLine {
   /** Base sin impuesto antes del descuento (`order_items.total_price`). */
@@ -85,10 +80,14 @@ function clearUnit(finalPrice: number, rates: ReadonlyArray<number>): { base: nu
   return { base, taxes: taxes.map((tax) => tax.amount) };
 }
 
+/** Unidades que cobra la línea. El servidor guarda el peso con 3 decimales y multiplica por ese. */
+function chargedUnits(item: CartItem): number {
+  const units = resolveLineUnits(item);
+  return isLegacyWeightLine(item) ? Math.round(units * 1000) / 1000 : units;
+}
+
 function toDiscountLine(item: CartItem): DiscountLine {
-  // El servidor guarda el peso con 3 decimales y multiplica por ese.
-  const rawUnits = resolveLineUnits(item);
-  const units = isLegacyWeightLine(item) ? Math.round(rawUnits * 1000) / 1000 : rawUnits;
+  const units = chargedUnits(item);
   const rates = lineRates(item);
   if (rates.length > 0) {
     const unit = clearUnit(item.finalPrice, rates);
@@ -103,20 +102,13 @@ function toDiscountLine(item: CartItem): DiscountLine {
 }
 
 /**
- * Peso de la línea en el reparto de una promoción: el total con el que la cotiza
- * el servidor, que usa el precio que le manda la caja (`mapCartItemsForPos`).
+ * Total de la línea para las promociones, con impuesto y adiciones: el mismo con
+ * el que la cotiza el servidor. 0 en un ítem libre, que no entra.
  */
-function promotionLineWeight(item: CartItem): number {
-  const price =
-    item.isPriceOverridden === true || item.itemType === 'custom'
-      ? item.finalPrice
-      : item.unitPrice - (item.option_delta ?? 0);
-  const quantity = Number(item.quantity) || 0;
-  const byPresentation =
-    item.applied_price_tier_id != null ||
-    (!isLegacyWeightLine(item) && resolveStockUnitsConsumed(item) != null);
-  const scale = byPresentation ? 1 : resolvePriceUnitQuantity(item.price_unit_quantity);
-  return Math.max(0, round2(price) * (quantity / scale));
+export function promotionLineTotal(item: CartItem): number {
+  return item.itemType === 'custom'
+    ? 0
+    : Math.max(0, promotionUnitPrice(item) * chargedUnits(item));
 }
 
 function itemCategoryIds(item: CartItem): number[] {
@@ -132,12 +124,11 @@ function scopeWeights(
   rules: PromotionRules,
 ): number[] {
   return items.map((item) => {
-    if (item.itemType === 'custom') return 0;
     if (rules.excludeTierPricedLines && Number(item.applied_price_tier_id) > 0) return 0;
     const inScope =
       (!scope.product_ids || scope.product_ids.includes(Number(item.product?.id))) &&
       (!scope.category_ids || itemCategoryIds(item).some((id) => scope.category_ids?.includes(id)));
-    return inScope ? promotionLineWeight(item) : 0;
+    return inScope ? promotionLineTotal(item) : 0;
   });
 }
 
@@ -234,7 +225,7 @@ function stackedPromotionsByLine(
 
   const applied = scoped.map((entry) => entry.shares);
   const scopedTotal = round2(sum(applied.map(sum)));
-  const weights = items.map((item) => (item.itemType === 'custom' ? 0 : promotionLineWeight(item)));
+  const weights = items.map(promotionLineTotal);
   const orderTotal = round2(
     sum(orderWide.map((promotion) => orderAmountOverBalance(promotion, scopedTotal, sum(weights)))),
   );
@@ -337,29 +328,40 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
   const target = Math.round((sum(lines.map((l) => l.gross)) - discountTotal) * 100);
   const actual = Math.round(sum(lines.map((l, i) => bases[i] + taxOf(l, bases[i]))) * 100);
   const residual = target - actual;
-  // El centavo suelto lo absorbe la base de la línea mayor, nunca el impuesto.
-  const largest = lines.reduce((best, l, i) => (l.base > (lines[best]?.base ?? 0) ? i : best), -1);
-  if (residual !== 0 && largest >= 0) {
-    const line = lines[largest];
-    const current = bases[largest];
+  // El centavo suelto lo absorbe la base de la línea mayor; si esa no cierra
+  // (p. ej. quedó gratis), la de la siguiente con descuento. Una sola línea.
+  const candidates = lines
+    .map((line, i) => ({ i, base: line.base }))
+    .filter(({ base }) => base > 0)
+    .sort((a, b) => b.base - a.base)
+    .filter(({ i }, k) => k === 0 || discounts[i] > 0);
+  let best = { i: -1, base: 0, left: Math.abs(residual) };
+  const span = Math.abs(residual) * 2 + 3;
+  for (const { i } of candidates) {
+    const line = lines[i];
+    const current = bases[i];
     const currentTax = taxOf(line, current);
-    let best = { base: current, left: Math.abs(residual) };
-    const span = Math.abs(residual) * 2 + 3;
     for (let step = 1; step <= span && best.left > 0; step++) {
       for (const cents of [step, -step]) {
         const base = round2(current + cents / 100);
         if (base < 0 || base > line.base) continue;
         const delta = Math.round((base + taxOf(line, base) - current - currentTax) * 100);
         const left = Math.abs(residual - delta);
-        if (left < best.left) best = { base, left };
+        if (left < best.left) best = { i, base, left };
         if (left === 0) break;
       }
     }
-    bases[largest] = best.base;
   }
+  if (best.i >= 0) bases[best.i] = best.base;
+  const tax = round2(sum(lines.map((line, i) => taxOf(line, bases[i]))));
+  // Si ninguna base lo cierra, sale del impuesto: 1 ¢ por tarifa como máximo.
+  const left = target - Math.round((sum(bases) + tax) * 100);
+  const taxRows = lines.flatMap((line, i) =>
+    line.rates.filter((rate) => bases[i] > 0 && round2(bases[i] * rate) > 0),
+  ).length;
   return {
     discount: round2(sum(lines.map((line, i) => round2(line.base - bases[i])))),
-    tax: round2(sum(lines.map((line, i) => taxOf(line, bases[i])))),
+    tax: round2(tax + (Math.sign(left) * Math.min(Math.abs(left), taxRows)) / 100),
   };
 }
 
@@ -370,6 +372,19 @@ function retax(lines: ReadonlyArray<DiscountLine>, discounts: ReadonlyArray<numb
  */
 export function cartGrossTotal(items: ReadonlyArray<CartItem>): number {
   return round2(sum(items.map((item) => toDiscountLine(item).gross)));
+}
+
+/** Lo que vale una línea con impuesto antes del descuento, como la guarda el servidor. */
+export function cartLineGross(item: CartItem): number {
+  return toDiscountLine(item).gross;
+}
+
+/**
+ * Precio unitario con el que el servidor cotiza las promociones: con impuesto y
+ * adiciones, el que ve el cajero (`posLineUnitGross` en `payments.service.ts`).
+ */
+export function promotionUnitPrice(item: CartItem): number {
+  return round2(item.finalPrice);
 }
 
 /**
@@ -442,6 +457,27 @@ export function savedOrderTipBase(
   if (order?.subtotal_amount == null || order.tax_amount == null) return undefined;
   const base = round2(Number(order.subtotal_amount) + Number(order.tax_amount));
   return Number.isFinite(base) ? base : undefined;
+}
+
+/**
+ * Lo que el cupón descuenta en una orden guardada: lo que falta para que sus
+ * productos y promociones den el total que tiene guardado. `undefined` si la
+ * orden no trae los montos.
+ */
+export function savedCouponAmount(
+  order: { subtotal_amount?: unknown; discount_amount?: unknown; tax_amount?: unknown } | null | undefined,
+  items: ReadonlyArray<CartItem>,
+  otherDiscounts: ReadonlyArray<CartDiscount>,
+): number | undefined {
+  if (order?.subtotal_amount == null || order.tax_amount == null || order.discount_amount == null) {
+    return undefined;
+  }
+  const saved =
+    Number(order.subtotal_amount) - Number(order.discount_amount) + Number(order.tax_amount);
+  const amount = round2(
+    sum(items.map((item) => item.totalPrice)) - sum(otherDiscounts.map((d) => d.amount)) - saved,
+  );
+  return Number.isFinite(amount) ? Math.max(0, amount) : undefined;
 }
 
 /**

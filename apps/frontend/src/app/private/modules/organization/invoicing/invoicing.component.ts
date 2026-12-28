@@ -18,13 +18,14 @@ export type OrgInvoicingSection =
   | 'support-documents'
   | 'received-documents'
   | 'resolutions'
+  | 'establishments'
   | 'dian-config';
 
 /**
  * Shell of the organization invoicing module (F6-R4, F6-R6, F6-R11).
  *
- * Tabs: Facturas, Notas, Documentos soporte, Buzón de facturas, Resoluciones
- * and DIAN. Switching tabs keeps ONLY `store_id` in the query string (no
+ * Tabs: Facturas, Notas, Documentos soporte, Buzón de facturas, Resoluciones,
+ * Establecimientos (organization NIT only) and DIAN. Switching tabs keeps ONLY `store_id` in the query string (no
  * foreign params dragged along). The plan notice under the header is evaluated
  * with the store read from `store_id` (null = «Todos (consolidado)»); child
  * pages write `store_id` to the URL when their selector changes.
@@ -97,6 +98,7 @@ export class OrgInvoicingComponent {
     if (url.includes('/notes')) return 'notes';
     if (url.includes('/received-documents')) return 'received-documents';
     if (url.includes('/resolutions')) return 'resolutions';
+    if (url.includes('/establishments')) return 'establishments';
     if (url.includes('/dian-config')) return 'dian-config';
     return 'invoices';
   });
@@ -134,6 +136,10 @@ export class OrgInvoicingComponent {
       tab('support-documents', 'Documentos soporte', 'file-text'),
       tab('received-documents', 'Buzón de facturas', 'inbox'),
       tab('resolutions', 'Resoluciones', 'hash'),
+      // QUI-1451: solo con un NIT para toda la organización.
+      ...(this.auth.fiscalScope() === 'ORGANIZATION'
+        ? [tab('establishments', 'Establecimientos', 'store')]
+        : []),
       tab('dian-config', 'DIAN', 'settings'),
     ];
   });

@@ -15,6 +15,10 @@ import {
   peekApproval,
 } from '../../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from '../expense-approval-gate';
+import {
+  MANUAL_ENTRY_NO_RETRY,
+  closedMonthOfPendingEntry,
+} from '../../accounting/auto-entries/closed-month-warning.util';
 import type { ExpenseWriteOptions } from '../expenses.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { bankAccountAvailableInStoreWhere } from '../../../../common/helpers/bank-account-availability.helper';
@@ -157,14 +161,22 @@ export class ExpenseFlowService {
 
     this.logger.log(`Expense #${id} approved by user #${context.user_id}`);
 
-    // Emit event for Accounting AutoEntryService to create automatic journal entries
-    this.event_emitter.emit('expense.approved', {
-      expense_id: updated.id,
-      organization_id: context.organization_id,
-      store_id: context.store_id,
-      amount: updated.amount,
-      category_id: updated.category_id,
-    });
+    // Emit event for Accounting AutoEntryService to create automatic journal entries.
+    // QUI-1419: se espera el asiento para poder avisar si su mes está cerrado.
+    try {
+      await this.event_emitter.emitAsync('expense.approved', {
+        expense_id: updated.id,
+        organization_id: context.organization_id,
+        store_id: context.store_id,
+        amount: updated.amount,
+        category_id: updated.category_id,
+        expense_date: updated.expense_date,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Expense #${id}: a listener of its approval failed: ${(error as Error).message}`,
+      );
+    }
     // Bug 5 — evento cross-domain adicional para invalidación de cache del
     // dashboard. NO reemplaza a expense.approved; ambos coexisten (listener
     // contable y listener de analytics escuchan eventos distintos).
@@ -175,7 +187,22 @@ export class ExpenseFlowService {
       new_state: updated.state,
     });
 
-    return updated;
+    const closed_month = context.organization_id
+      ? await closedMonthOfPendingEntry(this.prisma, {
+          organization_id: context.organization_id,
+          source_type: 'expense.approved',
+          source_id: updated.id,
+        })
+      : null;
+    return {
+      ...updated,
+      ...(closed_month && {
+        accounting_warnings: [
+          `El gasto quedó aprobado, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+            `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente el asiento, o cancela el gasto y regístralo con una fecha de un mes abierto.`,
+        ],
+      }),
+    };
   }
 
   async reject(id: number, reason?: string) {
@@ -232,7 +259,7 @@ export class ExpenseFlowService {
   }
 
   /** La cuenta de la que salió el pago; obligatoria si la tienda tiene cuentas. */
-  private async resolveBankAccount(
+  async resolveBankAccount(
     bank_account_id: number | undefined,
   ): Promise<number | null> {
     const { store_id, organization_id } = this.getContext();
@@ -266,7 +293,7 @@ export class ExpenseFlowService {
    * la única que la persona puede operar. Con varias ajenas hay que elegir.
    * `null` = la tienda no usa cajas: no hay movimiento que registrar.
    */
-  private async resolveCashSession(
+  async resolveCashSession(
     chosen?: number,
     preferred?: number,
   ): Promise<number | null> {
@@ -317,8 +344,9 @@ export class ExpenseFlowService {
 
   /**
    * `payment` dice de dónde salió el dinero (QUI-1423). Sin él (un flujo
-   * automático, donde no hay a quién preguntar) el gasto queda sin medio y se
-   * contabiliza con la cuenta configurada, como siempre.
+   * automático, donde no hay a quién preguntar), en la tienda que usa cajas
+   * queda como «otro medio»: va a la cuenta por legalizar y no a Caja, porque
+   * ninguna caja tuvo la salida. Sin cajas se contabiliza como siempre.
    */
   async pay(id: number, payment?: PayExpenseDto) {
     const expense = await this.getExpense(id);
@@ -326,7 +354,15 @@ export class ExpenseFlowService {
 
     this.validateTransition(expense.state, 'paid');
 
-    const source = payment?.payment_source ?? null;
+    const source =
+      payment?.payment_source ??
+      (context.store_id &&
+      (await this.movements.isCashRegisterEnabled(
+        this.prisma,
+        context.store_id,
+      ))
+        ? 'other'
+        : null);
     const bank_account_id =
       source === 'bank'
         ? await this.resolveBankAccount(payment?.bank_account_id)
@@ -364,14 +400,22 @@ export class ExpenseFlowService {
       `Expense #${id} marked as paid by user #${context.user_id}`,
     );
 
-    // Emit event for Accounting AutoEntryService to create automatic journal entries
-    this.event_emitter.emit('expense.paid', {
-      expense_id: updated.id,
-      organization_id: context.organization_id,
-      store_id: context.store_id,
-      amount: updated.amount,
-      ...(source && { payment_source: source, bank_account_id }),
-    });
+    // Emit event for Accounting AutoEntryService to create automatic journal entries.
+    // QUI-1419: se espera el asiento para avisar si quedó pendiente por un mes cerrado.
+    try {
+      await this.event_emitter.emitAsync('expense.paid', {
+        expense_id: updated.id,
+        organization_id: context.organization_id,
+        store_id: context.store_id,
+        amount: updated.amount,
+        paid_at: updated.paid_at,
+        ...(source && { payment_source: source, bank_account_id }),
+      });
+    } catch (error) {
+      this.logger.error(
+        `Expense #${id}: a listener of its payment failed: ${(error as Error).message}`,
+      );
+    }
     // Bug 5 — invalidación de cache del dashboard.
     this.event_emitter.emit('expense.state_changed', {
       expense_id: updated.id,
@@ -380,7 +424,26 @@ export class ExpenseFlowService {
       new_state: updated.state,
     });
 
-    return updated;
+    const closed_month = context.organization_id
+      ? await closedMonthOfPendingEntry(
+          this.prisma,
+          {
+            organization_id: context.organization_id,
+            source_type: 'expense.paid',
+            source_id: updated.id,
+          },
+          'expense.approved',
+        )
+      : null;
+    return {
+      ...updated,
+      ...(closed_month && {
+        accounting_warnings: [
+          `El gasto quedó pagado, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+            `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de este gasto, o pide a tu contador que lo registre en un mes abierto. ${MANUAL_ENTRY_NO_RETRY}`,
+        ],
+      }),
+    };
   }
 
   /**
@@ -402,13 +465,12 @@ export class ExpenseFlowService {
 
     this.validateTransition(expense.state, 'cancelled');
 
-    const updated = await this.prisma.expenses.update({
-      where: { id },
-      data: {
+    // Si alguien lo pagó mientras tanto, gana el pago: su salida ya está en la caja.
+    const updated = await this.prisma.$transaction((tx) =>
+      this.transition(tx, id, expense.state as ExpenseState, {
         state: 'cancelled',
-      },
-      include: EXPENSE_INCLUDE,
-    });
+      }),
+    );
 
     this.logger.log(`Expense #${id} cancelled by user #${context.user_id}`);
 
@@ -418,6 +480,7 @@ export class ExpenseFlowService {
         organization_id: context.organization_id,
         store_id: context.store_id,
         amount: updated.amount,
+        expense_date: updated.expense_date,
       });
     }
     // Bug 5 — invalidación de cache del dashboard (cubre refund también).
@@ -474,14 +537,14 @@ export class ExpenseFlowService {
     });
   }
 
-  async refund(id: number, reason: string) {
+  async refund(id: number, reason: string, chosen_session_id?: number) {
     const expense = await this.getExpense(id);
     const context = this.getContext();
 
     this.validateTransition(expense.state, 'refunded');
 
     // QUI-1423: el dinero vuelve a donde salió. Si fue de una caja, entra a la
-    // misma si sigue abierta, o a la que la persona tenga abierta.
+    // misma si sigue abierta, o a la que la persona elija o tenga abierta.
     const cash_out =
       expense.payment_source === 'cash'
         ? await this.prisma.cash_register_movements.findFirst({
@@ -495,7 +558,7 @@ export class ExpenseFlowService {
         : null;
     // Sin salida de caja (la tienda no usaba cajas) no hay nada que devolverle.
     const cash_session_id = cash_out
-      ? await this.resolveCashSession(undefined, cash_out.session_id)
+      ? await this.resolveCashSession(chosen_session_id, cash_out.session_id)
       : null;
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -520,6 +583,7 @@ export class ExpenseFlowService {
       organization_id: context.organization_id,
       store_id: context.store_id,
       amount: updated.amount,
+      refunded_at: updated.refunded_at,
       ...(updated.payment_source && {
         payment_source: updated.payment_source,
         bank_account_id: updated.bank_account_id,

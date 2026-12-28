@@ -169,10 +169,10 @@ import { IMAGE_DISPLAY, productImageSizes } from '../../../../../shared/utils/im
 
                 @if (hasActiveDiscount()) {
                   <div class="flex flex-col items-end">
-                    <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                    <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-600">
                       🎉 ¡Ahorro!
                     </span>
-                    <span class="text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+                    <span class="text-xs font-extrabold text-emerald-600">
                       -{{ totalSavingsAmount() | currency }}
                     </span>
                   </div>
@@ -425,7 +425,7 @@ import { IMAGE_DISPLAY, productImageSizes } from '../../../../../shared/utils/im
         top: 0.75rem;
         left: 0.75rem;
         background: var(--color-error);
-        color: white;
+        color: var(--dark-on-fill, white);
         padding: 0.25rem 0.75rem;
         border-radius: var(--radius-pill);
         font-size: var(--fs-xs);
@@ -560,6 +560,10 @@ import { IMAGE_DISPLAY, productImageSizes } from '../../../../../shared/utils/im
         border-color: var(--color-primary);
         background: var(--color-primary);
         color: var(--color-text-on-primary);
+
+        &:hover:not(:disabled) {
+          color: var(--dark-on-primary, var(--vx-primary-text, var(--color-primary)));
+        }
       }
 
       &.out-of-stock {
@@ -608,7 +612,7 @@ import { IMAGE_DISPLAY, productImageSizes } from '../../../../../shared/utils/im
       }
 
       .on-demand {
-        color: #0ea5e9;
+        color: var(--dark-ink-info, #0ea5e9);
       }
     }
 

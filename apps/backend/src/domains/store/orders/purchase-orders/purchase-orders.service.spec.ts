@@ -3926,6 +3926,7 @@ describe('PurchaseOrdersService.create() — nacimiento de la orden', () => {
         findUnique: jest.fn().mockResolvedValue({ store_id: STORE_ID }),
       },
       suppliers: { findFirst: jest.fn().mockResolvedValue({ id: SUPPLIER_ID }) },
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       purchase_orders: {
         create: jest.fn().mockImplementation(({ data }: any) =>
           Promise.resolve({
@@ -6000,6 +6001,7 @@ describe('PurchaseOrdersService.findNewItemConflicts()', () => {
     expect(res.conflicts[0]).toMatchObject({
       product_id: 5,
       requires_serial_numbers: true,
+      purchase_factor: 1,
     });
   });
 

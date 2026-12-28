@@ -58,6 +58,7 @@ import {
   validationColor,
   VARIANT_COLOR,
 } from '../../utils/payment-center-view.util';
+import { BankConnectionStripComponent } from '../../components/bank-connection-strip/bank-connection-strip.component';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
 const PAGE_SIZE = 20;
@@ -143,6 +144,7 @@ const options = (labels: Record<string, string>) =>
   selector: 'app-payments-list-page',
   standalone: true,
   imports: [
+    BankConnectionStripComponent,
     StatsComponent,
     CardComponent,
     ResponsiveDataViewComponent,

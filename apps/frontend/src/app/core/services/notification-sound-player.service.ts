@@ -84,6 +84,13 @@ export class NotificationSoundPlayerService {
     }
   }
 
+  /** Un aviso (o su prueba) está sonando ahora mismo. */
+  isPlaying(): boolean {
+    return [...this.cache.values(), this.previewAudio].some(
+      (audio) => !!audio && !audio.paused && !audio.ended,
+    );
+  }
+
   /** Clear all cached audio elements (e.g., on logout). */
   clearCache(): void {
     this.cache.forEach((audio) => {

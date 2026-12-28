@@ -936,7 +936,7 @@ const CASES: Case[] = [
   },
   {
     name: 'approve_advance',
-    args: { advance_id: 5, action: 'approve' },
+    args: { advance_id: 5, action: 'approve', payment_source: 'cash' },
     build: (read) =>
       createPayrollTools({
         advancesService: { findOne: read, approve: jest.fn().mockResolvedValue({ id: 5 }) },

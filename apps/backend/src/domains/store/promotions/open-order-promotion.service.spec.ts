@@ -1,4 +1,4 @@
-import { retaxOpenOrderLines } from './open-order-promotion.util';
+import { persistedLineToPromotionQuoteItem, retaxOpenOrderLines } from './open-order-promotion.util';
 import { OpenOrderPromotionService } from './open-order-promotion.service';
 
 describe('OpenOrderPromotionService.registerAppliedInTx — traza de la promo al dividir', () => {
@@ -62,6 +62,29 @@ describe('OpenOrderPromotionService.registerAppliedInTx — traza de la promo al
   });
 });
 
+describe('persistedLineToPromotionQuoteItem — línea de balanza (QUI-1435)', () => {
+  const weighed = { product_id: 5, quantity: 1, weight: '0.500', total_price: '10000', stock_units_consumed: 500 };
+
+  it('lleva el peso y el precio del kilo, y no cuenta los gramos como paquetes', () => {
+    expect(persistedLineToPromotionQuoteItem({ ...weighed, final_unit_price: '20000' }, 0)).toMatchObject({
+      unit_price: 20000, quantity: 1, weight: 0.5, stock_units_consumed: null,
+    });
+  });
+
+  it('una caja lleva sus unidades; una lista de cliente no lleva ninguna', () => {
+    const saved = { product_id: 5, applied_price_tier_id: 6, final_unit_price: '4500' };
+    expect(persistedLineToPromotionQuoteItem({ ...saved, quantity: 2, stock_units_consumed: 24 }, 0))
+      .toMatchObject({ stock_units_consumed: 24 });
+    expect(persistedLineToPromotionQuoteItem(
+      { ...saved, quantity: 2000, price_unit_quantity: 1000, total_price: '9000', stock_units_consumed: null }, 0,
+    )).toMatchObject({ stock_units_consumed: null });
+  });
+
+  it('sin precio final guardado, el del kilo sale del total entre el peso', () => {
+    expect(persistedLineToPromotionQuoteItem(weighed, 0)).toMatchObject({ unit_price: 20000, weight: 0.5 });
+  });
+});
+
 describe('retaxOpenOrderLines — solo escribe lo que cambia (QUI-1396)', () => {
   const line = (id: number, over: Record<string, unknown> = {}) => ({
     id,
@@ -121,5 +144,28 @@ describe('retaxOpenOrderLines — solo escribe lo que cambia (QUI-1396)', () => 
     expect(second.order_items.update).not.toHaveBeenCalled();
     expect(second.order_item_taxes.update).not.toHaveBeenCalled();
     expect(b).toEqual(a);
+  });
+
+  // Cuenta de mesa u orden reabierta: 3 × $1.000 con IVA incluido.
+  const inclusive = (over: Record<string, unknown> = {}) =>
+    line(1, {
+      quantity: 3, unit_price: '840.34', final_unit_price: '1000', total_price: '2521.02',
+      tax_amount_item: '159.66', order_item_taxes: [{ id: 10, tax_rate: '0.19', tax_amount: '478.98' }],
+      ...over,
+    });
+
+  it('QUI-1404: 3 × $1.000 con IVA incluido y 10 % queda en $2.700, no en $2.700,01', async () => {
+    const res = await retaxOpenOrderLines(client(), [inclusive()], [], 300);
+    expect(Math.round((2521.02 - res.discount_amount_base + res.tax_amount) * 100)).toBe(270000);
+  });
+
+  it('QUI-1404: al quitar la promoción vuelve a $3.000, no a $3.000,01', async () => {
+    const tx = client();
+    const discounted = inclusive({
+      discount_amount: '252.1', order_item_taxes: [{ id: 10, tax_rate: '0.19', tax_amount: '431.08' }],
+    });
+    const res = await retaxOpenOrderLines(tx, [discounted], [], 0);
+    expect(res).toEqual({ tax_amount: 478.98, discount_amount_base: 0 });
+    expect(tx.order_item_taxes.update).toHaveBeenCalledWith({ where: { id: 10 }, data: { tax_amount: 478.98 } });
   });
 });

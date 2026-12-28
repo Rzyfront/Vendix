@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 /**
  * Clave S3 del certificado `.p12` de una configuración DIAN.
  *
@@ -20,6 +22,11 @@
  * la misma transacción; un fallo a mitad dejaría configuraciones apuntando a un
  * objeto inexistente, es decir emisión electrónica caída, a cambio de una
  * mejora puramente organizativa.
+ *
+ * RUTA NUEVA EN CADA CARGA (QUI-1451). El archivo se sube antes de guardar su
+ * contraseña: con una ruta fija, si el guardado fallaba al renovar, el archivo
+ * vigente quedaba reemplazado y con la contraseña vieja, ahora en los tres
+ * documentos que lo comparten. Con ruta propia el anterior sigue sirviendo.
  */
 export function buildDianCertificateS3Key(params: {
   organization_id: number;
@@ -28,7 +35,7 @@ export function buildDianCertificateS3Key(params: {
   dian_configuration_id: number;
 }): string {
   const owner = params.store_id ?? 'org';
-  return `dian/certificates/org-${params.organization_id}/${owner}/${params.dian_configuration_id}/certificate.p12`;
+  return `dian/certificates/org-${params.organization_id}/${owner}/${params.dian_configuration_id}/${randomUUID()}/certificate.p12`;
 }
 
 /**

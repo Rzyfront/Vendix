@@ -666,6 +666,29 @@ describe('PaymentsService credit_sale.created emission (QUI-540)', () => {
       });
     });
 
+    // QUI-1398
+    it('lleva los intereses de la deuda aparte del total; sin tasa no los manda', async () => {
+      arrange(jest.fn(async (cb: any) => cb(makeTx())));
+      const interest = jest.spyOn(service as any, 'creditSaleInterest');
+      await service.processPosPayment(buildDto(freeWithAbono), posUser);
+      expect(interest).not.toHaveBeenCalled();
+      expect(creditSaleCalls()[0].call[1]).not.toHaveProperty('interest_amount');
+
+      const db = {
+        orders: { findFirst: jest.fn().mockResolvedValue({ grand_total: 1000000, total_with_interest: 1100000 }) },
+      };
+      expect(await (service as any).creditSaleInterest(db, 10)).toBe(100000);
+      interest.mockResolvedValue(100000);
+      await service.processPosPayment(
+        buildDto({
+          ...freeWithAbono,
+          installment_terms: { ...freeWithAbono.installment_terms, interest_rate: 0.1 },
+        }),
+        posUser,
+      );
+      expect(creditSaleCalls()[1].call[1]).toMatchObject({ interest_amount: 100000 });
+    });
+
     it('sin abono no emite el evento', async () => {
       arrange(jest.fn(async (cb: any) => cb(makeTx())));
 

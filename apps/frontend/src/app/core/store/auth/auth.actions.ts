@@ -1,6 +1,7 @@
 import type { StartMenuPreference } from '../../utils/start-menu.util';
 import { createAction, props } from '@ngrx/store';
 import type { ReadingPreferences } from '../../../shared/utils/panel-reading.util';
+import type { VexPreferences } from '../../services/vex-preferences.service';
 import { NormalizedApiPayload } from '../../utils/api-error-handler';
 import type { HideablePanel, PanelOrder } from '../../../shared/constants/panel-order';
 
@@ -370,6 +371,12 @@ export const bannerDismissalsSynced = createAction(
 export const readingPreferencesSynced = createAction(
   '[Auth] Reading Preferences Synced',
   props<{ reading: ReadingPreferences }>(),
+);
+
+/** QUI-1446 · Cómo ve y oye a Vex, ya guardado en la cuenta (`user_settings.config.vex`). */
+export const vexPreferencesSynced = createAction(
+  '[Auth] Vex Preferences Synced',
+  props<{ vex: VexPreferences }>(),
 );
 
 /** QUI-1395 · Cambió la cantidad por página: las listas con estado propio vuelven a la 1. */

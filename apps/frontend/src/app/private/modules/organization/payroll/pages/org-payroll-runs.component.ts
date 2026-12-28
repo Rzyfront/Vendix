@@ -50,6 +50,11 @@ const STATUS_LABELS: Record<string, string> = {
 
 type RunAction = 'calculate' | 'approve' | 'mark-paid' | 'cancel' | 'send';
 
+const DONE_MESSAGES: Partial<Record<RunAction, string>> = {
+  approve: 'Nómina aprobada',
+  'mark-paid': 'Nómina marcada como pagada',
+};
+
 /**
  * F7b · F7-R12..R15, R17: payroll runs of the organization. One run per period
  * in ORGANIZATION mode, with its costs by the primary store of each employee.
@@ -658,9 +663,10 @@ export class OrgPayrollRunsComponent {
         if (kind === 'send') {
           this.lastSend.set(res.data as OrgDianSendResult);
           this.toast.success('Nómina enviada a la DIAN.');
-        } else if (!warnings.length) {
-          this.toast.success('Listo.');
+        } else {
+          this.toast.success(DONE_MESSAGES[kind] ?? 'Listo.');
         }
+        // Retención pendiente o mes cerrado, igual que en la tienda.
         for (const warning of warnings) {
           this.toast.warning(warning, 'Revisa la contabilidad', 12000);
         }

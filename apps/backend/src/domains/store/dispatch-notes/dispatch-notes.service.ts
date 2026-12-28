@@ -95,6 +95,7 @@ import { StockValidatorService } from '../inventory/shared/services/stock-valida
 import { resolvePosStockScope } from '../inventory/shared/helpers/pos-stock-scope.helper';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
 import { PurchaseOrdersService } from '../orders/purchase-orders/purchase-orders.service';
+import { receiptStockUnits } from '../orders/purchase-orders/purchase-uom-factor.util';
 import {
   VALID_SUBTYPES_BY_DIRECTION,
   VALID_REASONS_BY_SUBTYPE,
@@ -1496,8 +1497,9 @@ export class DispatchNotesService {
     order_id: number,
     order_item_ids: number[],
     except_note_id?: number,
+    client: Pick<Prisma.TransactionClient, 'dispatch_notes'> = this.prisma,
   ): Promise<Map<number, SentLineValue>> {
-    const notes = await this.prisma.dispatch_notes.findMany({
+    const notes = await client.dispatch_notes.findMany({
       where: {
         order_id,
         status: { not: 'voided' },
@@ -2053,6 +2055,14 @@ export class DispatchNotesService {
       throw new VendixHttpException(ErrorCodes.DSP_ROUTE_ASSIGN_001);
     }
 
+    // QUI-1460 — última remisión ANTES de leer la orden: dentro de la
+    // transacción, otra más nueva significa que alguien despachó a la vez.
+    const last_note = await this.prisma.dispatch_notes.findFirst({
+      where: { order_id },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    });
+
     // Fetch the order with items (store-scoped via StorePrismaService).
     // Includes the shipping address (snapshot JSON + populated relation) so we
     // can validate it exists and snapshot it on the remisión.
@@ -2407,6 +2417,12 @@ export class DispatchNotesService {
     // its carrier only AFTER the commit (a rolled-back tx emits nothing).
     let attached_route = null as CarrierRouteNoticeRow | null;
     const dispatch_note = await this.prisma.$transaction(async (tx) => {
+      await this.assertNotDispatchedMeanwhile(tx, {
+        order_id,
+        store_id,
+        last_note_id: last_note?.id ?? 0,
+      });
+      await this.assertWithinPending(tx, order, effective_items);
       const dispatch_number =
         await this.dispatchNumberGenerator.generateNextNumber(store_id);
 
@@ -2529,6 +2545,74 @@ export class DispatchNotesService {
     }
 
     return dispatch_note;
+  }
+
+  /**
+   * QUI-1460 — doble toque o dos personas a la vez: una sola remisión. Las
+   * validaciones de `createFromOrder` leen fuera de la transacción; aquí se
+   * bloquea la orden y se comprueba que nadie la despachó mientras tanto. Un
+   * segundo despacho hecho DESPUÉS (entrega parcial) no se toca.
+   */
+  private async assertNotDispatchedMeanwhile(
+    tx: Prisma.TransactionClient,
+    scope: { order_id: number; store_id: number; last_note_id: number },
+  ): Promise<void> {
+    const { order_id, store_id, last_note_id } = scope;
+    const [order] = await tx.$queryRaw<Array<{ state: string }>>`
+      SELECT state::text AS state FROM orders
+      WHERE id = ${order_id} AND store_id = ${store_id}
+      FOR UPDATE
+    `;
+    const newer = await tx.dispatch_notes.findFirst({
+      where: { order_id, id: { gt: last_note_id }, status: { not: 'voided' } },
+      select: { id: true },
+    });
+    if (newer || (order?.state !== 'processing' && order?.state !== 'pending_payment')) {
+      throw new VendixHttpException(ErrorCodes.DSP_ORDER_CONCURRENT_001);
+    }
+  }
+
+  /**
+   * QUI-1460 — con la orden ya bloqueada, ninguna línea sale por más de lo que
+   * le falta: una ventana abierta antes de que otra persona despachara todavía
+   * trae las cantidades viejas y haría cobrar dos veces el mismo pedido.
+   */
+  private async assertWithinPending(
+    tx: Prisma.TransactionClient,
+    order: {
+      id: number;
+      order_items: ReadonlyArray<{ id: number; quantity: unknown; product_name: string }>;
+    },
+    items: ReadonlyArray<CreateFromOrderItemDto>,
+  ): Promise<void> {
+    // La misma línea puede venir repartida en varios lotes o bodegas.
+    const requested = new Map<number, number>();
+    for (const item of items) {
+      requested.set(
+        item.order_item_id,
+        (requested.get(item.order_item_id) ?? 0) + Number(item.dispatched_quantity),
+      );
+    }
+    const sent = await this.loadSentLineValues(
+      order.id,
+      [...requested.keys()],
+      undefined,
+      tx,
+    );
+    for (const line of order.order_items) {
+      const units = requested.get(line.id);
+      const ordered = Number(line.quantity);
+      if (units === undefined || !(ordered > 0)) continue;
+      const pending = Math.max(0, ordered - (sent.get(line.id)?.units ?? 0));
+      if (units <= pending) continue;
+      throw new VendixHttpException(
+        ErrorCodes.DSP_VALIDATE_005,
+        pending === 0
+          ? `«${line.product_name}» ya está completo en otra remisión de esta orden. Revísala antes de crear otra.`
+          : `De «${line.product_name}» solo quedan ${pending} por despachar y se pidieron ${units}. Ajusta la cantidad.`,
+        { order_item_id: line.id, pending_quantity: pending, requested_quantity: units },
+      );
+    }
   }
 
   /**
@@ -3170,6 +3254,7 @@ export class DispatchNotesService {
     const card_due = await this.loadCardTerminalDue([dispatch_note]);
     return {
       ...dispatch_note,
+      dispatch_note_items: await this.withSerialUnits(dispatch_note),
       card_due_amount: card_due.get(dispatch_note.id) ?? 0,
       customer_name: resolveCustomerSnapshotName(
         dispatch_note.customer_name,
@@ -3177,6 +3262,45 @@ export class DispatchNotesService {
       ),
       pending_collection_amount: resolveCodPendingCollection(dispatch_note),
     };
+  }
+
+  /**
+   * QUI-1424 — una compra sin confirmar dice cuántos números de serie lleva cada
+   * línea (`serial_units`): 1 docena recibida son 12. Las demás no cambian.
+   */
+  private async withSerialUnits<
+    T extends {
+      id: number;
+      product_id: number;
+      dispatched_quantity: number;
+      product?: { requires_serial_numbers?: boolean | null } | null;
+    },
+  >(dispatch_note: {
+    status: string;
+    subtype: string;
+    purchase_order_id: number | null;
+    dispatch_note_items: T[];
+  }): Promise<Array<T & { serial_units?: number }>> {
+    const items = dispatch_note.dispatch_note_items;
+    if (
+      dispatch_note.status !== dispatch_note_status_enum.draft ||
+      dispatch_note.subtype !== dispatch_note_subtype_enum.purchase_receipt ||
+      dispatch_note.purchase_order_id == null
+    ) {
+      return items;
+    }
+    const serialized = items.filter(
+      (item) => item.product?.requires_serial_numbers,
+    );
+    if (serialized.length === 0) return items;
+    const units = await receiptStockUnits(
+      this.prisma,
+      dispatch_note.purchase_order_id,
+      serialized,
+    );
+    return items.map((item) =>
+      units.has(item.id) ? { ...item, serial_units: units.get(item.id) } : item,
+    );
   }
 
   /**

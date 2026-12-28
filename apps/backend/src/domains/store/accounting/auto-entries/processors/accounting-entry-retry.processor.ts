@@ -3,7 +3,14 @@ import { Logger } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { Job } from 'bullmq';
 import { RequestContextService } from '../../../../../common/context/request-context.service';
-import { AutoEntryService, AutoEntryEventData, CREDIT_SALE_LIFECYCLE_SOURCE } from '../auto-entry.service';
+import {
+  AutoEntryService,
+  AutoEntryEventData,
+  CREDIT_SALE_INTEREST_SOURCE,
+  CREDIT_SALE_LIFECYCLE_SOURCE,
+  isIntercompanySource,
+  isTransferLossWithoutCost,
+} from '../auto-entry.service';
 import { ManualRefundDeliveryService, MANUAL_REFUND_DELIVERY_KEY } from '../manual-refund-delivery.service';
 import {
   ACCOUNTING_ENTRY_RETRY_QUEUE,
@@ -88,7 +95,7 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       return;
     }
 
-    const payload = this.keepLegacyAccounts(
+    let payload = this.keepLegacyAccounts(
       this.revive(failure.event_payload as unknown as AutoEntryEventData),
     );
 
@@ -173,12 +180,56 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         return;
       }
 
+      // QUI-1399: igual con el paso de un anticipo que falló antes de su asiento.
+      if (payload.employee_advance) {
+        const { step, event } = payload.employee_advance;
+        const done = await RequestContextService.run(context, () =>
+          this.auto_entry_service.retryEmployeeAdvance(step, event),
+        );
+        if (done) await this.failure_service.markResolved(failure_id);
+        this.logger.log(
+          `Retry of auto-entry failure #${failure_id} (${payload.source_type}#${payload.source_id}): ` +
+            (done ? 'resolved' : 'no entry, left open'),
+        );
+        return;
+      }
+
+      // QUI-1419: en orden y con las mismas comprobaciones de la primera vez. No se
+      // relanza: entra cuando entre el asiento que espera, o al reintentarlo a mano.
+      const hold = await this.auto_entry_service.retryHoldReason(payload);
+      if (hold) {
+        await this.failure_service.recordAttempt(failure_id, new Error(hold));
+        if (!(await this.auto_entry_service.retryHoldReason(payload))) {
+          await this.failure_service.enqueueRetry(failure_id);
+        }
+        this.logger.warn(`Retry of auto-entry failure #${failure_id} held: ${hold}`);
+        return;
+      }
+
+      payload = await this.auto_entry_service.withDocumentDate(payload);
       const entry = await RequestContextService.run(
         context,
         async () => {
-          const posted = await this.auto_entry_service.postAutoEntry(payload);
+          // QUI-1400: also completes the balance between the two stores.
+          if (isIntercompanySource(payload.source_type)) {
+            return this.auto_entry_service.retryIntercompanyTransfer(payload);
+          }
+          if (isTransferLossWithoutCost(payload)) {
+            return this.auto_entry_service.retryTransferLoss(payload);
+          }
+          if (payload.source_type === 'expense.refunded') {
+            payload = await this.auto_entry_service.refreshExpenseRefund(payload);
+          }
+          const posted =
+            payload.source_type === 'payroll.approved' && payload.source_id
+              ? await this.auto_entry_service.postRetriedPayrollAccrual(payload)
+              : await this.auto_entry_service.postRetriedEntry(payload);
           // Before closing the failure, so an error here is retried too.
-          if (posted && payload.source_type === 'credit_sale.created' && payload.source_id) {
+          if (
+            posted &&
+            ['credit_sale.created', CREDIT_SALE_INTEREST_SOURCE].includes(payload.source_type) &&
+            payload.source_id
+          ) {
             await this.auto_entry_service.voidRetriedCreditSale({
               order_id: payload.source_id,
               organization_id: payload.organization_id,
@@ -187,6 +238,12 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
           }
           if (posted && payload.expense_kind === 'vendor_support_document') {
             await this.auto_entry_service.settleSupportDocumentEntry(payload);
+          } else if (posted && payload.source_type === 'expense.approved' && payload.source_id) {
+            await this.auto_entry_service.cancelRetriedExpense({
+              expense_id: payload.source_id,
+              organization_id: payload.organization_id,
+              user_id: payload.user_id,
+            });
           }
           return posted;
         },
@@ -196,15 +253,17 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       // ese retorno nulo marcaba el fallo como RESUELTO: la bandeja se vaciaba
       // sola sin que ningún asiento existiera. La causa del salto ya quedó
       // escrita en la misma fila por `recordSkip`, así que aquí basta con no
-      // mentir: sin asiento, el fallo sigue abierto.
+      // mentir: sin asiento, el fallo sigue abierto. Una causación de nómina que
+      // ya no aplica la cierra el propio servicio (QUI-1419).
       if (!entry) {
         this.logger.warn(
           `Retry of auto-entry failure #${failure_id} produced NO entry ` +
-            `(${payload.source_type}#${payload.source_id ?? '?'}); leaving it unresolved.`,
+            `(${payload.source_type}#${payload.source_id ?? '?'}); not resolved by this retry.`,
         );
         return;
       }
       await this.failure_service.markResolved(failure_id);
+      await this.auto_entry_service.retryEntriesWaitingFor(payload);
       this.logger.log(
         `Auto-entry failure #${failure_id} resolved on retry ` +
           `(${payload.source_type}#${payload.source_id ?? '?'})`,

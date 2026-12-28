@@ -131,6 +131,7 @@ model users {
   stock_transfers_cancelled  stock_transfers[]            @relation("stock_transfers_cancelled_by")
   stock_transfers_driver     stock_transfers[]            @relation("stock_transfers_driver")
   stock_transfers_loss_closed stock_transfers[]           @relation("stock_transfers_loss_closed")
+  stock_transfer_events_created stock_transfer_events[]   @relation("stock_transfer_events_created_by")
   store_users                store_users[]                @relation("store_users_user")
   user_roles                 user_roles[]
   user_sessions              user_sessions[]
@@ -739,6 +740,7 @@ model order_events {
 
   @@index([order_id, created_at])
   @@index([store_id, created_at])
+  @@index([payment_id])
 }
 
 model organizations {
@@ -2398,6 +2400,7 @@ model orders {
   // QUI-995: production orders created for this sale's `production` lines.
   production_orders production_orders[]
   @@index([store_id, created_at])
+  // Además, solo en SQL: orders_store_pos_sequence_idx, el último número POS (QUI-1439).
 }
 
 model order_installments {
@@ -2916,6 +2919,7 @@ model products {
   /// `store_id_sku` / `store_id_slug` / `store_id_barcode` / `store_id_scale_code` como where-unique;
   /// usa findFirst con `state: { not: 'archived' }`.
   service_station_services_product_fkey service_station_services[] @relation("service_station_services_product_fkey")
+  service_stations_booking_product_fkey service_stations[] @relation("service_stations_booking_product_fkey")
   service_sessions_product_fkey service_sessions[] @relation("service_sessions_product_fkey")
   booking_series_product_fkey booking_series[] @relation("booking_series_product_fkey")
   service_plan_departures_product_fkey service_plan_departures[] @relation("service_plan_departures_product_fkey")
@@ -4546,6 +4550,15 @@ model refunds {
   order_effect_reason     String?
   order_effect_by_user_id Int?
   order_effect_at         DateTime? @db.Timestamp(6)
+  /// QUI-1398 — intereses de una venta a crédito, según lo que se eligió en esta
+  /// devolución. NO van en `amount`: `interest_refund` es dinero que salió aparte.
+  interest_refund         Decimal   @default(0) @db.Decimal(12, 2)
+  /// Dejaron de deberse.
+  interest_forgiven       Decimal   @default(0) @db.Decimal(12, 2)
+  /// El cliente los sigue debiendo.
+  interest_kept_owed      Decimal   @default(0) @db.Decimal(12, 2)
+  /// Ya estaban pagados y la tienda los conserva.
+  interest_kept_paid      Decimal   @default(0) @db.Decimal(12, 2)
   refund_items          refund_items[]
   /// CP-REFUND-FLOW-REDESIGN paso 7 — NCs vinculadas a este refund
   /// (`invoices.refund_id`). Back-relation, sin columna propia.
@@ -5201,6 +5214,14 @@ model purchase_orders {
   /// NULL en órdenes anteriores al ticket, que se comportan como el checkbox
   /// binario `ackPay` que existía antes.
   payment_plan            String?                            @db.VarChar(20)
+  /// QUI-1453 — cuándo vence si se paga a cuotas: `next_installment` |
+  /// `last_installment` | `days`. NULL = la de siempre, 30 días. Se guarda al
+  /// crear la compra; una fecha escogida (`payment_due_date`) manda sobre ella.
+  payment_due_rule        String?                            @db.VarChar(20)
+  /// Días desde que nace la deuda; solo con la regla `days`.
+  payment_due_days        Int?
+  /// La regla se cambió solo para esta compra: la configuración no la toca.
+  payment_due_rule_custom Boolean                            @default(false)
   /// Monto abonado en el acto cuando `payment_plan = 'partial'`.
   down_payment_amount     Decimal?                           @default(0.00) @db.Decimal(12, 2)
   /// F1 IVA lifecycle: dominant tax mode for the whole invoice. When true,
@@ -5617,6 +5638,7 @@ model stock_transfers {
   created_at            DateTime?              @default(now()) @db.Timestamp(6)
   updated_at            DateTime?              @default(now()) @db.Timestamp(6)
   stock_transfer_items  stock_transfer_items[]
+  stock_transfer_events stock_transfer_events[]
   users                 users?                 @relation("stock_transfers_approved_by", fields: [approved_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   users1                users?                 @relation("stock_transfers_created_by", fields: [created_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   dispatcher            users?                 @relation("stock_transfers_dispatched_by", fields: [dispatched_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
@@ -5656,16 +5678,58 @@ model stock_transfer_items {
   quantity_dispatched Int?
   /// Unidades del saldo pendiente dadas de baja en un cierre con pérdida (D4).
   quantity_lost      Int               @default(0)
+  /// QUI-1452 — unidades que nunca salieron y volvieron al inventario del origen.
+  quantity_returned  Int               @default(0)
+  /// Parte de lo pendiente que el destino pidió de nuevo y el origen no ha reenviado.
+  quantity_resend_requested Int        @default(0)
+  /// Unidades enviadas otra vez dentro del mismo traslado.
+  quantity_resent    Int               @default(0)
+  /// Unidades perdidas que el origen repuso con otras; también suman en
+  /// `quantity_dispatched`, por eso no dejan el traslado incompleto.
+  quantity_replaced  Int               @default(0)
+  /// Unidades dadas por perdidas que llegaron después: ya están en
+  /// `quantity_received` y tienen su propio asiento.
+  quantity_recovered Int               @default(0)
   notes              String?
   created_at         DateTime?         @default(now()) @db.Timestamp(6)
   products           products          @relation(fields: [product_id], references: [id], onDelete: Cascade)
   product_variants   product_variants? @relation(fields: [product_variant_id], references: [id], onDelete: Cascade)
   stock_transfers    stock_transfers   @relation(fields: [stock_transfer_id], references: [id], onDelete: Cascade)
   inventory_batches  inventory_batches? @relation(fields: [batch_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  stock_transfer_events stock_transfer_events[]
 
   @@index([stock_transfer_id])
   @@index([product_id, stock_transfer_id])
   @@index([batch_id])
+}
+
+/// QUI-1452 — historia de un traslado: qué llegó, qué se pidió de nuevo, qué se
+/// reenvió, qué volvió al origen y qué se perdió, con fecha, persona y costo.
+model stock_transfer_events {
+  id                     Int                       @id @default(autoincrement())
+  stock_transfer_id      Int
+  stock_transfer_item_id Int?
+  event_type             transfer_event_type_enum
+  quantity               Int
+  unit_cost              Decimal                   @default(0) @db.Decimal(18, 6)
+  loss_bearer            transfer_loss_bearer_enum?
+  reason                 String?
+  serial_numbers         String[]                  @default([])
+  /// Solo en `lost`: unidades de esta pérdida que llegaron después.
+  quantity_recovered     Int                       @default(0)
+  recovers_event_id      Int?
+  dispatch_note_id       Int?
+  created_by_user_id     Int?
+  created_at             DateTime                  @default(now()) @db.Timestamp(6)
+  stock_transfers        stock_transfers           @relation(fields: [stock_transfer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  stock_transfer_items   stock_transfer_items?     @relation(fields: [stock_transfer_item_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  recovers_event         stock_transfer_events?    @relation("stock_transfer_events_recovery", fields: [recovers_event_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  recoveries             stock_transfer_events[]   @relation("stock_transfer_events_recovery")
+  dispatch_note          dispatch_notes?           @relation("stock_transfer_events_dispatch_note", fields: [dispatch_note_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  created_by             users?                    @relation("stock_transfer_events_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([stock_transfer_id, created_at])
+  @@index([stock_transfer_item_id])
 }
 
 model return_orders {
@@ -6359,6 +6423,7 @@ enum notification_type_enum {
   out_of_stock
   batch_expiring
   stock_transfer_received
+  stock_transfer_shortage
   purchase_order_created
   purchase_order_received
   invoice_dian_rejected
@@ -6406,6 +6471,9 @@ model notifications {
   @@index([store_id])
   @@index([store_id, is_read])
   @@index([store_id, created_at(sort: Desc)])
+  @@index([store_id, type, created_at(sort: Desc)])
+  // Además, solo en SQL (Prisma no los expresa): notifications_store_broadcast_idx
+  // y notifications_store_target_user_idx, que cuentan los avisos (QUI-1439).
   @@index([store_id, severity, is_read])
   @@index([created_at(sort: Desc)])
   @@index([scope, is_read])
@@ -7820,6 +7888,21 @@ enum sales_order_status_enum {
   shipped
   invoiced
   cancelled
+}
+
+enum transfer_event_type_enum {
+  received
+  resend_requested
+  resent
+  returned
+  lost
+  recovered
+}
+
+/// Quién asume lo que se perdió en un traslado.
+enum transfer_loss_bearer_enum {
+  sender
+  receiver
 }
 
 enum transfer_status_enum {
@@ -12194,6 +12277,7 @@ model cash_register_movements {
   @@index([session_id, type])
   @@index([store_id])
   @@index([order_id])
+  @@index([payment_id])
 }
 
 // ===== KDS (ESTACIONES DE PREPARACIÓN) =====
@@ -13114,6 +13198,11 @@ model payroll_settlements {
   created_at          DateTime? @default(now()) @db.Timestamp(6)
   updated_at          DateTime? @default(now()) @db.Timestamp(6)
 
+  /// QUI-1454: mes del gasto que eligió quien aprobó (termination | approval | custom).
+  /// NULL = sin elección: el gasto queda el día de la aprobación.
+  expense_month String?   @db.VarChar(20)
+  expense_date  DateTime? @db.Date
+
   organization      organizations        @relation(fields: [organization_id], references: [id], onDelete: Cascade)
   store             stores?              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   employee          employees            @relation(fields: [employee_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -13691,6 +13780,7 @@ model bookings {
   @@unique([store_id, id])
   @@index([store_id, date])
   @@index([store_id, status])
+  @@index([date, status])
   @@index([store_id, product_id, product_variant_id, date])
   @@index([customer_id])
   @@index([provider_id])
@@ -13913,6 +14003,7 @@ model dispatch_notes {
   return_manual_notes  dispatch_return_manual_notes[]
   stock_transfers_dispatch stock_transfers[]  @relation("stock_transfers_dispatch_note")
   stock_transfers_receipt  stock_transfers[]  @relation("stock_transfers_receipt_note")
+  stock_transfer_events stock_transfer_events[] @relation("stock_transfer_events_dispatch_note")
 
   @@unique([store_id, dispatch_number])
   @@index([store_id, status])
@@ -16570,6 +16661,7 @@ model kitchen_tickets {
   @@unique([store_id, kds_id, business_date, daily_number])
   @@index([store_id, status])
   @@index([store_id, order_id])
+  @@index([order_id])
   @@index([store_id, fired_at])
   @@index([store_id, business_date])
   @@index([kds_id, status])
@@ -17932,11 +18024,17 @@ model service_stations {
   provider_optional Boolean @default(false)
   intake_template_id Int?
   intake_template data_collection_templates? @relation("station_intake_template", fields: [intake_template_id], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  /// QUI-1413: true = la estación se reserva con su servicio automático (`booking_product_id`). false = estaciones anteriores y las que no se reservan.
+  is_bookable Boolean @default(false)
+  /// QUI-1413: servicio automático que vende la reserva. Lo mantiene la estación y está bloqueado en Productos. Las estaciones iguales comparten el mismo.
+  booking_product_id Int?
   public_id  String   @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   created_at DateTime @default(now()) @db.Timestamptz(6)
   updated_at DateTime @default(now()) @updatedAt @db.Timestamptz(6)
 
   store stores @relation("service_stations_store_fkey", fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "service_stations_store_fkey")
+
+  booking_product products? @relation("service_stations_booking_product_fkey", fields: [store_id, booking_product_id], references: [store_id, id], onDelete: Restrict, onUpdate: NoAction, map: "service_stations_booking_product_fkey")
 
   service_station_services_station_fkey service_station_services[] @relation("service_station_services_station_fkey")
   service_station_providers_station_fkey service_station_providers[] @relation("service_station_providers_station_fkey")
@@ -17952,6 +18050,7 @@ model service_stations {
   @@unique([store_id, name], map: "service_stations_store_name_key")
   @@unique([store_id, id])
   @@index([store_id, status], map: "service_stations_store_status_idx")
+  @@index([store_id, booking_product_id], map: "service_stations_store_booking_product_idx")
   @@index([intake_template_id])
   @@index([rental_tax_category_id])
   @@index([reservation_fee_tax_category_id])
@@ -18042,6 +18141,8 @@ model service_allocations {
   state       String   @default("held") @db.VarChar(24)
   /// QUI-1168: the provider attends simultaneous services; excluded from the SQL provider no-overlap constraint.
   provider_concurrent Boolean @default(false)
+  /// QUI-1413: condiciones de la estación al reservar su servicio automático (anticipo, cancelación, tarifa). La reserva las conserva aunque la estación cambie. NULL = se leen de la estación.
+  station_terms Json?
   /// SQL-only CHECK: exactly one allocation owner (booking XOR session).
   created_at  DateTime @default(now()) @db.Timestamptz(6)
   updated_at  DateTime @default(now()) @updatedAt @db.Timestamptz(6)
@@ -21729,6 +21830,8 @@ model payment_assistant_settings {
   gmail_code_encrypted         String?                     @db.Text
   gmail_code_received_at       DateTime?                   @db.Timestamptz(6)
   gmail_code_expires_at        DateTime?                   @db.Timestamptz(6)
+  /// Avance del paso a paso «Conectar mi banco» (QUI-1447). Solo guía la pantalla.
+  connection_guide             Json?                       @db.JsonB
   updated_by_user_id           Int?
   created_at                   DateTime                    @default(now()) @db.Timestamptz(6)
   updated_at                   DateTime                    @default(now()) @updatedAt @db.Timestamptz(6)

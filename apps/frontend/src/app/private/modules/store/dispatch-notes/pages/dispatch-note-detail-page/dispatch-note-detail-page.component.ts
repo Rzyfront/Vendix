@@ -5,6 +5,7 @@ import { ToastService } from '../../../../../../shared/components/toast/toast.se
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { extractApiError } from '../../../../../../shared/utils/http-error.util';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
+import { DispatchNotePrintService } from '../../services/dispatch-note-print.service';
 import { ROUTE_DRIVER_PREVAILS_HINT } from '../../utils/dispatch-shipping.util';
 import {
   canCloseWithoutCollection,
@@ -145,6 +146,7 @@ import { isActiveRouteStop } from '../../utils/active-route-stop.util';
       <app-dispatch-note-serials-modal
         [(isOpen)]="showSerialsModal"
         [items]="serialLines()"
+        [hint]="serialsHint()"
         (confirmed)="onSerialsConfirmed($event)"
       ></app-dispatch-note-serials-modal>
 
@@ -164,6 +166,7 @@ export class DispatchNoteDetailPageComponent {
   private dispatchNotesService = inject(DispatchNotesService);
   private toastService = inject(ToastService);
   private dialogService = inject(DialogService);
+  private notePrint = inject(DispatchNotePrintService);
   private destroyRef = inject(DestroyRef);
 
   dispatch_note = signal<DispatchNote | null>(null);
@@ -188,6 +191,11 @@ export class DispatchNoteDetailPageComponent {
   // QUI-431 — serial-selection modal state for confirming serialized notes.
   showSerialsModal = signal(false);
   serialLines = signal<DispatchNoteSerialLine[]>([]);
+  readonly serialsHint = computed(() =>
+    this.serialLines().some((line) => line.incoming)
+      ? 'Esta compra incluye productos con número de serie. Escribe uno por cada unidad que recibes antes de confirmar.'
+      : 'Esta remisión incluye productos serializados. Asigna a cada línea exactamente la cantidad de seriales despachados antes de confirmar.',
+  );
 
   /** QUI-1127 fase 2: destination picker of «Enviar reposición». */
   showReplacementModal = signal(false);
@@ -329,8 +337,10 @@ export class DispatchNoteDetailPageComponent {
         product_id: item.product_id,
         product_variant_id: item.product_variant_id ?? undefined,
         location_id: item.location_id ?? dn.dispatch_location_id ?? undefined,
-        dispatched_quantity: item.dispatched_quantity,
+        dispatched_quantity: item.serial_units ?? item.dispatched_quantity,
         product_name: item.product?.name ?? `Producto #${item.product_id}`,
+        // Compra: los que están en bodega son de otras unidades.
+        incoming: dn.subtype === 'purchase_receipt',
       }));
   }
 
@@ -449,7 +459,9 @@ export class DispatchNoteDetailPageComponent {
       });
   }
 
-  handlePrint(dn: DispatchNote): void {
+  /** Sale directo si puede; si no salió (sin impresora, plantilla en A4), el PDF de siempre. */
+  async handlePrint(dn: DispatchNote): Promise<void> {
+    if (await this.notePrint.printDirect(dn)) return;
     this.pdfNoteId.set(dn.id);
     this.showPdfViewer.set(true);
   }

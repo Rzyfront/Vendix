@@ -1,5 +1,6 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
+import { AccountingEntryFailureService } from '../auto-entries/accounting-entry-failure.service';
 import { AutoEntryService } from '../auto-entries/auto-entry.service';
 import { DepreciationCalculatorService } from './depreciation-calculator.service';
 import { FixedAssetsService } from './fixed-assets.service';
@@ -33,6 +34,7 @@ describe('FixedAssetsService — activos de la organización', () => {
       },
       depreciation_entries: { findMany: jest.fn().mockResolvedValue([]) },
       fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+      withoutScope: () => prisma,
     };
     const emitter = { emit: jest.fn() };
     return {
@@ -43,6 +45,7 @@ describe('FixedAssetsService — activos de la organización', () => {
         {} as any,
         emitter as any,
         { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+        { retryFailedSources: jest.fn().mockResolvedValue(0) } as any,
       ),
     };
   };
@@ -147,6 +150,9 @@ describe('FixedAssetsService — activos de la organización', () => {
       const visible = (r: any) => r.store_id === null || r.store_id === 2;
       // F1 r4 P1-1: the depreciation only advances rows still `active`.
       const tx = {
+        $executeRaw: jest.fn().mockResolvedValue(1),
+        fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+        fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
         depreciation_entries: {
           create: jest.fn(({ data }: any) => Promise.resolve({ id: 500, ...data })),
         },
@@ -202,6 +208,10 @@ describe('FixedAssetsService — activos de la organización', () => {
           findMany: jest.fn().mockResolvedValue([]),
         },
         $transaction: jest.fn((fn: any) => fn(tx)),
+        withoutScope: () => ({
+          stores: { findMany: jest.fn().mockResolvedValue([{ id: 2 }, { id: 3 }]) },
+          depreciation_entries: { findMany: jest.fn().mockResolvedValue([]) },
+        }),
       };
       const calculator = { calculateMonthlyAmount: jest.fn(() => 100) };
       const emitter = { emit: jest.fn() };
@@ -213,7 +223,11 @@ describe('FixedAssetsService — activos de la organización', () => {
           prisma,
           calculator as any,
           emitter as any,
-          { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+          {
+            getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+            findFiscalAccountingEntityId: jest.fn(async ({ store_id }: any) => store_id * 10),
+          } as any,
+          { retryFailedSources: jest.fn().mockResolvedValue(0) } as any,
         ),
       };
     };
@@ -264,6 +278,7 @@ describe('FixedAssetsService — activos de la organización', () => {
       expect(tx.fixed_assets.updateMany.mock.calls[0][0].where).toEqual({
         id: 10,
         status: 'active',
+        accumulated_depreciation: 0,
       });
       expect(emitter.emit).toHaveBeenCalledWith(
         'depreciation.posted',
@@ -321,7 +336,7 @@ describe('FixedAssetsService — activos de la organización', () => {
           service.runMonthlyDepreciation({ year: 2026, month: 5 } as any),
         );
         expect(tx.fixed_assets.updateMany.mock.calls.map((c: any) => c[0].where)).toEqual([
-          { id: 20, status: 'active' },
+          { id: 20, status: 'active', accumulated_depreciation: 0 },
         ]);
       });
 
@@ -363,7 +378,7 @@ describe('FixedAssetsService — activos de la organización', () => {
         );
         expect(
           fromOrg.tx.fixed_assets.updateMany.mock.calls.map((c: any) => c[0].where),
-        ).toContainEqual({ id: 21, status: 'active' });
+        ).toContainEqual({ id: 21, status: 'active', accumulated_depreciation: 0 });
         expect(fromOrg.emitter.emit).toHaveBeenCalledWith(
           'depreciation.posted',
           expect.objectContaining({ asset_id: 21, store_id: null }),
@@ -427,7 +442,7 @@ describe('FixedAssetsService — activos de la organización', () => {
           service.runMonthlyDepreciation({ year: 2026, month: 7 } as any),
         );
         expect(tx.fixed_assets.updateMany).toHaveBeenCalledWith(
-          expect.objectContaining({ where: { id: 21, status: 'active' } }),
+          expect.objectContaining({ where: { id: 21, status: 'active', accumulated_depreciation: 0 } }),
         );
         expect(tx.depreciation_entries.create).not.toHaveBeenCalled();
         expect(emitter.emit).not.toHaveBeenCalled();
@@ -468,6 +483,9 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     };
     const rows: any[] = [];
     const tx: any = {
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       depreciation_entries: {
         create: jest.fn(async ({ data }: any) => {
           const row = { id: 100 + rows.length, ...data };
@@ -476,15 +494,28 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
         }),
       },
       fixed_assets: {
-        updateMany: jest.fn(async ({ data }: any) => {
+        updateMany: jest.fn(async ({ where, data }: any) => {
+          if (
+            asset.status !== where.status ||
+            asset.accumulated_depreciation !== where.accumulated_depreciation
+          ) {
+            return { count: 0 };
+          }
           asset.accumulated_depreciation = Number(data.accumulated_depreciation);
+          if (data.status) asset.status = data.status;
           return { count: 1 };
         }),
       },
     };
+    const saved = jest.fn(async (_query: any) => rows.map(({ id }) => ({ id })));
     const prisma: any = {
       fiscal_periods: { findFirst: jest.fn().mockResolvedValue(closed_period) },
-      fixed_assets: { findMany: jest.fn(async () => [{ ...asset }]) },
+      fixed_assets: {
+        findMany: jest.fn(async () =>
+          asset.status === 'active' ? [{ ...asset }] : [],
+        ),
+        findFirst: jest.fn(async () => ({ ...asset })),
+      },
       depreciation_entries: {
         findFirst: jest.fn(async ({ where }: any) =>
           rows.find(
@@ -495,19 +526,28 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
         ),
       },
       $transaction: jest.fn(async (cb: (t: unknown) => unknown) => cb(tx)),
+      withoutScope: () => ({
+        stores: { findMany: jest.fn() },
+        depreciation_entries: { findMany: saved },
+      }),
     };
+    const failures = { retryFailedSources: jest.fn().mockResolvedValue(0) };
     const events = { emit: jest.fn() };
     const service = new FixedAssetsService(
       prisma,
       new DepreciationCalculatorService(),
       events as any,
-      { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+      {
+        getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+        findFiscalAccountingEntityId: jest.fn().mockResolvedValue(20),
+      } as any,
+      failures as any,
     );
     const run = (month: number) =>
       RequestContextService.run(ctx, () =>
         service.runMonthlyDepreciation({ year: 2027, month } as any),
       );
-    return { service, prisma, events, rows, tx, run };
+    return { service, prisma, asset, events, failures, saved, rows, tx, run };
   };
 
   it('three months → three depreciation rows and three events, each with its own key', async () => {
@@ -523,6 +563,73 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     expect(emitted.map(([, payload]) => payload.amount)).toEqual([1000, 1000, 1000]);
   });
 
+  /** QUI-1401: the cents left by the rounding are not a whole installment. */
+  it('the last installment is only what is left, and the asset ends at its salvage value', async () => {
+    const { asset, events, rows, run } = build();
+    Object.assign(asset, { acquisition_cost: 1000, useful_life_months: 3 });
+
+    for (const month of [1, 2, 3, 4, 5]) await run(month);
+
+    const emitted = events.emit.mock.calls.filter(([name]) => name === 'depreciation.posted');
+    expect(emitted.map(([, payload]) => payload.amount)).toEqual([333.33, 333.33, 333.33, 0.01]);
+    expect(Number(rows[3].book_value)).toBe(0);
+    expect(asset).toMatchObject({ accumulated_depreciation: 1000, status: 'fully_depreciated' });
+  });
+
+  it('another run that registers a different month meanwhile is not overwritten', async () => {
+    const { prisma, asset, events, rows, run } = build();
+    prisma.depreciation_entries.findFirst.mockImplementationOnce(async () => {
+      asset.accumulated_depreciation = 1000;
+      return null;
+    });
+
+    const result = await run(2);
+
+    expect(result.assets_processed).toBe(1);
+    expect(rows).toHaveLength(1);
+    expect(Number(rows[0].accumulated_total)).toBe(2000);
+    expect(asset.accumulated_depreciation).toBe(2000);
+    expect(events.emit).toHaveBeenCalledTimes(1);
+  });
+
+  /** QUI-1401: the close may land after the check at the start of the run. */
+  it('a month closed while waiting for the lock of the year moves nothing and says so', async () => {
+    const { tx, asset, rows, events, run } = build();
+    tx.$executeRaw.mockImplementationOnce(async () => {
+      tx.fiscal_periods.findFirst.mockResolvedValue({ id: 1 });
+      return 1;
+    });
+
+    await expect(run(1)).rejects.toMatchObject({
+      message: expect.stringMatching(/El mes 01\/2027 está cerrado o en cierre\. No se depreció ningún activo/),
+    });
+    expect(rows).toHaveLength(0);
+    expect(asset.accumulated_depreciation).toBe(0);
+    expect(events.emit).not.toHaveBeenCalled();
+  });
+
+  it('a close in the middle of the run keeps what was done, with its entry, and stops the rest', async () => {
+    const { prisma, tx, asset, rows, events, run } = build();
+    prisma.fixed_assets.findMany.mockResolvedValueOnce([{ ...asset }, { ...asset, id: 6 }]);
+    tx.fiscal_periods.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 1 });
+
+    await expect(run(1)).rejects.toMatchObject({
+      message: expect.stringContaining('Se depreció 1 activo antes del cierre; los demás no cambiaron.'),
+    });
+    expect(rows.map((r) => r.fixed_asset_id)).toEqual([5]);
+    expect(events.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('a year with its annual close moves nothing and does not invite to reopen', async () => {
+    const { tx, rows, run } = build();
+    tx.fiscal_close_sessions.findFirst.mockResolvedValue({ id: 1, period_year: 2027 });
+
+    const error: any = await run(1).catch((e) => e);
+    expect(error.message).toContain('El año 2027 ya tiene cierre anual');
+    expect(error.message).not.toContain('Reabre');
+    expect(rows).toHaveLength(0);
+  });
+
   it('repeating a month does not duplicate the row nor the entry event', async () => {
     const { events, rows, run } = build();
 
@@ -532,6 +639,95 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
     expect(rows).toHaveLength(1);
     expect(second.assets_processed).toBe(0);
     expect(events.emit.mock.calls.filter(([name]) => name === 'depreciation.posted')).toHaveLength(1);
+  });
+
+  /** QUI-1401: a close right after the save rejects the entry; the row exists. */
+  it('repeating a month sends its rejected entries back, also when the asset is fully depreciated', async () => {
+    const { asset, events, failures, saved, rows, run } = build();
+    asset.useful_life_months = 1;
+    await run(1);
+    expect(asset.status).toBe('fully_depreciated');
+    failures.retryFailedSources.mockResolvedValue(1);
+
+    const second = await run(1);
+
+    expect(second).toMatchObject({ assets_processed: 0, entries_retried: 1 });
+    expect(failures.retryFailedSources).toHaveBeenLastCalledWith(
+      1, 'depreciation.period', [100], 'http:contabilidad/depreciar',
+    );
+    // Only this store, whatever the status of the asset.
+    expect(saved.mock.calls[1][0].where).toEqual({
+      period_date: new Date(2027, 0, 1),
+      fixed_asset: { organization_id: 1, store_id: 2 },
+    });
+    expect(rows).toHaveLength(1);
+    expect(events.emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('a disposed asset gets back the entry a close rejected, once: its disposal debits that month too', async () => {
+    const { service, prisma, asset, events, failures, saved, rows, run } = build();
+    await run(1);
+    await run(2);
+
+    // January was posted; the close rejected February (row 101).
+    const failure = { id: 7, source_id: 101, resolved_at: null as Date | null };
+    const add = jest.fn();
+    const queue = new AccountingEntryFailureService(
+      {
+        withoutScope: () => ({
+          accounting_entry_failures: {
+            findMany: async ({ where }: any) =>
+              where.source_id.in.includes(failure.source_id) && !failure.resolved_at
+                ? [{ id: failure.id }]
+                : [],
+          },
+        }),
+      } as any,
+      { add } as any,
+    );
+    failures.retryFailedSources.mockImplementation((...args: any[]) =>
+      (queue.retryFailedSources as any)(...args),
+    );
+    saved.mockImplementation(async ({ where }: any) =>
+      rows
+        .filter(
+          (r) =>
+            r.period_date.getTime() === where.period_date.getTime() &&
+            where.fixed_asset.status?.not !== asset.status,
+        )
+        .map(({ id }) => ({ id })),
+    );
+
+    prisma.fixed_assets.update = jest.fn(async ({ data }: any) => Object.assign(asset, data));
+    await RequestContextService.run(ctx, () =>
+      service.dispose(5, { disposal_date: '2027-03-10' } as any),
+    );
+    expect(events.emit).toHaveBeenLastCalledWith(
+      'disposal.fixed_asset',
+      expect.objectContaining({ accumulated_depreciation: 2000, disposal_amount: 0 }),
+    );
+
+    // Still closed: nothing goes back.
+    prisma.fiscal_periods.findFirst.mockResolvedValueOnce({ name: 'Febrero 2027', status: 'closed' });
+    await expect(run(2)).rejects.toBeInstanceOf(VendixHttpException);
+    expect(add).not.toHaveBeenCalled();
+
+    // Reopened: only the rejected month returns, and the asset does not move.
+    await expect(run(1)).resolves.toMatchObject({ entries_retried: 0 });
+    await expect(run(2)).resolves.toMatchObject({ assets_processed: 0, entries_retried: 1 });
+    failure.resolved_at = new Date();
+    await expect(run(2)).resolves.toMatchObject({ entries_retried: 0 });
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(add.mock.calls[0][1]).toMatchObject({ failure_id: 7 });
+    expect(rows).toHaveLength(2);
+    expect(asset.accumulated_depreciation).toBe(2000);
+  });
+
+  it('if the queue is down, the depreciation still runs', async () => {
+    const { failures, rows, run } = build();
+    failures.retryFailedSources.mockRejectedValue(new Error('redis'));
+    await expect(run(1)).resolves.toMatchObject({ assets_processed: 1, entries_retried: 0 });
+    expect(rows).toHaveLength(1);
   });
 
   it('a period being closed is rejected too, before any write', async () => {

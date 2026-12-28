@@ -26,7 +26,10 @@ import {
 import { matchBulkPurchaseLines } from './purchase-order-bulk-lines.util';
 import { loadBulkPurchaseContext } from './purchase-order-bulk-context';
 import { PurchaseOrderQueryDto } from './dto/purchase-order-query.dto';
-import { ReceivePurchaseOrderDto } from './dto/receive-purchase-order.dto';
+import {
+  ReceiptNoteItem,
+  ReceivePurchaseOrderDto,
+} from './dto/receive-purchase-order.dto';
 import { RegisterPaymentDto } from './dto/register-payment.dto';
 import {
   lockPurchaseOrderReceipt,
@@ -109,6 +112,10 @@ import {
   orderPaymentStatus,
   writtenOffForOrder,
 } from '../../accounts-payable/utils/ap-order-payable.util';
+import {
+  newPurchaseDueColumns,
+  refreshInstallmentDueDate,
+} from '../../accounts-payable/utils/ap-due-date.util';
 // F-222 — comparación de dinero en centavos enteros (no `Math.abs` en floats).
 import {
   differsByAtLeastCents,
@@ -165,9 +172,16 @@ import {
 } from '@common/helpers/vat-responsibility.helper';
 import { PurchaseVatContributionService } from './purchase-vat-contribution.service';
 import {
+  PURCHASE_FACTOR_SELECT,
   PURCHASE_UOM_RELATIONS_SELECT,
+  PurchaseFactorProduct,
   PurchaseUomLite,
+  UomReader,
+  loadLineUoms,
+  purchaseFactor,
   resolvePurchaseUomFactor,
+  toStockUnits,
+  withLineUoms,
 } from './purchase-uom-factor.util';
 import { redactAuditRows } from '@common/audit/audit-redaction.util';
 
@@ -1053,36 +1067,6 @@ export class PurchaseOrdersService {
   }
 
   /**
-   * QUI-978 — El producto con las unidades capturadas en la línea encima de las
-   * guardadas, igual que `receiptUomBlockMessages` y que la recepción (que las
-   * sella antes de convertir). Sin unidades en la línea devuelve el mismo
-   * producto: el resto del catálogo no cambia.
-   */
-  private static withLineUoms<T extends object>(
-    product: T | null | undefined,
-    line: { purchase_uom_id?: number | null; stock_uom_id?: number | null },
-    uoms: ReadonlyMap<number, PurchaseUomLite>,
-  ): T | null | undefined {
-    if (!product) return product;
-    const purchase =
-      line.purchase_uom_id != null
-        ? uoms.get(Number(line.purchase_uom_id))
-        : undefined;
-    const stock =
-      line.stock_uom_id != null ? uoms.get(Number(line.stock_uom_id)) : undefined;
-    if (!purchase && !stock) return product;
-    return {
-      ...product,
-      ...(purchase
-        ? { purchase_uom_id: Number(line.purchase_uom_id), purchase_uom: purchase }
-        : {}),
-      ...(stock
-        ? { stock_uom_id: Number(line.stock_uom_id), stock_uom: stock }
-        : {}),
-    };
-  }
-
-  /**
    * A.12 — la ARITMÉTICA de `resolveUoMConversion`, sin su lectura.
    *
    * `getCostPreview` resolvía la conversión línea por línea, y cada resolución
@@ -1115,48 +1099,18 @@ export class PurchaseOrdersService {
     stockUnitCost: number;
     purchaseFactor: number;
   } {
-    // QUI-1017 — stock en masa/volumen con las dos unidades resueltas: el
-    // factor sale del catálogo (o del contenido por envase), sea o no insumo.
-    // Un `purchase_to_stock_factor` vacío ya no cae a 1 (kg recibido como g).
-    // Solo aplica cuando la fila trae las relaciones de unidad; el resto del
-    // catálogo sigue exactamente igual que antes.
-    if (product && ('stock_uom' in product || 'purchase_uom' in product)) {
-      const resolution = resolvePurchaseUomFactor(product);
-      if (resolution.kind === 'ok') {
-        return PurchaseOrdersService.convertByFactor(
-          resolution.factor,
+    const factor = purchaseFactor(product);
+    return factor == null
+      ? {
+          stockQuantity: purchaseQuantity,
+          stockUnitCost: purchaseUnitCost,
+          purchaseFactor: 1,
+        }
+      : PurchaseOrdersService.convertByFactor(
+          factor,
           purchaseQuantity,
           purchaseUnitCost,
         );
-      }
-    }
-
-    const factor = Number(product?.purchase_to_stock_factor ?? 1);
-    // QUI-648 — la conversión al recibir deja de ser exclusiva del insumo:
-    // comprar 5 rollos y almacenar 100.000 mm es el mismo mecanismo que
-    // comprar un saco y almacenar gramos. Lo que decide es tener las dos
-    // unidades declaradas y un factor real; un producto sin factor sigue
-    // recibiendo uno a uno, exactamente como hoy.
-    const declaresBothUoms =
-      product?.stock_uom_id != null && product?.purchase_uom_id != null;
-    const hasUoM =
-      (!!product?.is_ingredient || declaresBothUoms) &&
-      factor > 0 &&
-      Number.isFinite(factor);
-
-    if (!hasUoM) {
-      return {
-        stockQuantity: purchaseQuantity,
-        stockUnitCost: purchaseUnitCost,
-        purchaseFactor: 1,
-      };
-    }
-
-    return PurchaseOrdersService.convertByFactor(
-      factor,
-      purchaseQuantity,
-      purchaseUnitCost,
-    );
   }
 
   /** Aritmética de la conversión compra → stock con un factor ya resuelto. */
@@ -1171,7 +1125,7 @@ export class PurchaseOrdersService {
   } {
     // 10 L × 1000 ml/L = 10000 ml in stock.
     // unit_cost was 5000 COP per L → 5 COP per ml.
-    const stockQuantity = Math.round(purchaseQuantity * factor);
+    const stockQuantity = toStockUnits(purchaseQuantity, factor);
     const stockUnitCost = Number((purchaseUnitCost / factor).toFixed(6));
 
     return {
@@ -3105,6 +3059,12 @@ export class PurchaseOrdersService {
         // 400 to keep legacy clients working. The receive() flow is the
         // authoritative validator when the order is actually received.
         const isIngredient = orderType === 'ingredient';
+        // QUI-1453 — la compra nace con la regla de vencimiento que la tienda
+        // tiene hoy: cambiarla después no mueve esta compra sin preguntar.
+        const dueColumns = await newPurchaseDueColumns(
+          tx,
+          createPurchaseOrderDto.location_id,
+        );
         const purchaseOrder = await tx.purchase_orders.create({
           data: {
             ...orderDataRest,
@@ -3120,6 +3080,7 @@ export class PurchaseOrdersService {
             // input HTML; Prisma exige `Date`. Conversión defensiva antes de
             // persistir para no reventar contra la columna DateTime.
             payment_due_date: toDate(rawPaymentDueDate),
+            ...dueColumns,
             created_by_user_id: user_id,
             organization_id,
             order_number,
@@ -5489,7 +5450,7 @@ export class PurchaseOrdersService {
           location: true,
           purchase_order_items: {
             include: {
-              products: true,
+              products: { include: PURCHASE_UOM_RELATIONS_SELECT },
               product_variants: true,
             },
           },
@@ -5503,7 +5464,14 @@ export class PurchaseOrdersService {
         supplier_id: approved.supplier_id,
         total_amount: approved.total_amount,
       });
-      return approved;
+      // «Crear + Recibir» sigue con esta respuesta: trae lo mismo que el detalle.
+      return {
+        ...approved,
+        purchase_order_items: await this.withReceiptUomBlocks(
+          approved.purchase_order_items ?? [],
+          tx,
+        ),
+      };
     }, PO_TX_OPTIONS);
 
     // Audit log
@@ -6518,26 +6486,11 @@ export class PurchaseOrdersService {
    * el cliente de tienda (su `units_of_measure` no tiene scope).
    */
   async receiptUomBlockMessages(
-    uomReader: { units_of_measure: { findMany: (args: any) => Promise<any[]> } },
+    uomReader: UomReader,
     lines: ReadonlyArray<ReceiptUomLine | null | undefined>,
+    uoms?: ReadonlyMap<number, PurchaseUomLite>,
   ): Promise<Array<string | null>> {
-    const capturedIds = Array.from(
-      new Set(
-        lines
-          .flatMap((l) => [l?.purchase_uom_id, l?.stock_uom_id])
-          .filter((v): v is number => v != null)
-          .map(Number),
-      ),
-    );
-    const capturedById = new Map<number, PurchaseUomLite>();
-    if (capturedIds.length > 0) {
-      const rows: Array<PurchaseUomLite & { id: number }> =
-        await uomReader.units_of_measure.findMany({
-          where: { id: { in: capturedIds } },
-          select: { id: true, code: true, dimension: true, factor_to_base: true },
-        });
-      for (const row of rows) capturedById.set(Number(row.id), row);
-    }
+    const capturedById = uoms ?? (await loadLineUoms(uomReader, lines));
 
     return lines.map((line) => {
       const product = line?.products;
@@ -6560,22 +6513,36 @@ export class PurchaseOrdersService {
 
   /**
    * Detalle de la OC: cada línea lleva `receipt_uom_block` (mensaje o `null`).
-   * Solo líneas con pendiente por recibir pueden bloquear.
+   * Solo líneas con pendiente por recibir pueden bloquear. `purchase_factor`
+   * dice cuántas unidades de existencias entran por cada una comprada: la
+   * pantalla pide un número de serie por cada una de ellas (QUI-1424).
    */
   async withReceiptUomBlocks<T extends ReceiptUomLine & {
     quantity_ordered?: number | null;
     quantity_received?: number | null;
-  }>(items: T[]): Promise<Array<T & { receipt_uom_block: string | null }>> {
+  }>(
+    items: T[],
+    uomReader: UomReader = this.prisma,
+  ): Promise<
+    Array<T & { receipt_uom_block: string | null; purchase_factor?: number }>
+  > {
+    const uoms = await loadLineUoms(uomReader, items);
     const pending = items.map((item) =>
       Number(item.quantity_ordered ?? 0) - Number(item.quantity_received ?? 0) >
       0
         ? item
         : null,
     );
-    const messages = await this.receiptUomBlockMessages(this.prisma, pending);
+    const messages = await this.receiptUomBlockMessages(uomReader, pending, uoms);
     return items.map((item, index) => ({
       ...item,
       receipt_uom_block: messages[index],
+      ...(item.products && {
+        purchase_factor:
+          purchaseFactor(
+            withLineUoms(item.products as PurchaseFactorProduct, item, uoms),
+          ) ?? 1,
+      }),
     }));
   }
 
@@ -7150,7 +7117,8 @@ export class PurchaseOrdersService {
             // For serialized products, every received unit must exist as a real
             // `in_stock` pool row at this location. We populate exactly
             // `stockQtyReceived` rows (the minimum-stock-unit count that
-            // updateStock added to quantity_on_hand) using the provided serials,
+            // updateStock added to quantity_on_hand) using the serials typed on
+            // the remisión (`receipt_serial_ids`) or provided here,
             // auto-generating unique placeholders for any shortfall so the pool
             // stays in strict parity with stock-on-hand. No-op for products that
             // do not require serial numbers.
@@ -7179,6 +7147,7 @@ export class PurchaseOrdersService {
                 receiptUnitCost,
                 stockQtyReceived,
                 tx,
+                (item as ReceiptNoteItem).receipt_serial_ids,
               );
 
               // Validate parity at item close (count in_stock serials vs on-hand).
@@ -8801,7 +8770,7 @@ export class PurchaseOrdersService {
         // pagos simultáneos (o un pago y la recepción que materializa el plan)
         // se esperan uno al otro, y el segundo suma ya el pago del primero.
         // Sin el bloqueo ambos leían la misma suma y ambos confirmaban.
-        await lockPurchaseOrderRow(tx, purchaseOrderId);
+        const dueTerms = await lockPurchaseOrderRow(tx, purchaseOrderId);
         // Overpay guard — runs INSIDE the tx and after the row lock, so a
         // concurrent registerPayment can't slip past the check.
         // El total también se lee con el bloqueo tomado: una edición simultánea
@@ -8891,6 +8860,8 @@ export class PurchaseOrdersService {
             notes: dto.notes,
             user_id: userId ?? undefined,
           });
+          // QUI-1453 — pagada la cuota, la cuenta vence con la que sigue.
+          await refreshInstallmentDueDate(tx, ap.id, dueTerms);
         }
 
         const status = await this.recalculatePaymentStatus(purchaseOrderId, tx);
@@ -9052,6 +9023,7 @@ export class PurchaseOrdersService {
             barcode: true,
             state: true,
             requires_serial_numbers: true,
+            ...PURCHASE_FACTOR_SELECT,
           },
         })
       : [];
@@ -9085,6 +9057,7 @@ export class PurchaseOrdersService {
                 sku: true,
                 state: true,
                 requires_serial_numbers: true,
+                ...PURCHASE_FACTOR_SELECT,
               },
             },
           },
@@ -9117,7 +9090,10 @@ export class PurchaseOrdersService {
           product_name: match.name,
           product_sku: match.sku,
           product_state: match.state,
-          ...(match.requires_serial_numbers && { requires_serial_numbers: true }),
+          ...(match.requires_serial_numbers && {
+            requires_serial_numbers: true,
+            purchase_factor: purchaseFactor(match) ?? 1,
+          }),
         });
         continue;
       }
@@ -9140,6 +9116,7 @@ export class PurchaseOrdersService {
           product_state: variantMatch.products.state,
           ...(variantMatch.products.requires_serial_numbers && {
             requires_serial_numbers: true,
+            purchase_factor: purchaseFactor(variantMatch.products) ?? 1,
           }),
           is_variant: true,
           product_variant_id: variantMatch.id,
@@ -9459,6 +9436,8 @@ export class PurchaseOrdersService {
       new_stock: number;
       new_cost_per_unit: number;
       incoming_quantity: number;
+      /** Unidades de existencias por cada una comprada (QUI-1424). */
+      purchase_factor: number;
       incoming_cost: number;
       // F1 IVA lifecycle preview parity (frontend mirrors the purchase-line-taxes kernel):
       incoming_gross_cost: number;
@@ -9585,8 +9564,9 @@ export class PurchaseOrdersService {
       const {
         stockQuantity: incomingStockQty,
         stockUnitCost: incomingStockUnitCost,
+        purchaseFactor: factor,
       } = PurchaseOrdersService.applyUoMConversion(
-        PurchaseOrdersService.withLineUoms(product, item, lineUomById),
+        withLineUoms(product, item, lineUomById),
         quantity,
         costUnit,
       );
@@ -9692,6 +9672,7 @@ export class PurchaseOrdersService {
         new_stock: newStock + Math.min(0, currentStock),
         new_cost_per_unit: newCostPerUnit,
         incoming_quantity: quantity,
+        purchase_factor: factor,
         // incoming_cost is the NET cost basis that actually enters inventory
         // (equals the entered value when no tax applies — legacy-compatible).
         incoming_cost: Math.round(netUnitCost * 100) / 100,
@@ -9990,7 +9971,10 @@ export class PurchaseOrdersService {
       await consumeApproval(tx, gate);
       // Se vuelve a revisar con la orden bloqueada: otra persona o pestaña pudo
       // configurar el plan, pagar o editar el total después de la primera lectura.
-      await lockPurchaseOrderRow(tx as unknown as Prisma.TransactionClient, orderId);
+      const dueTerms = await lockPurchaseOrderRow(
+        tx as unknown as Prisma.TransactionClient,
+        orderId,
+      );
       const locked = await tx.purchase_orders.findUniqueOrThrow({
         where: { id: orderId },
         select: { status: true, total_amount: true, payment_due_date: true },
@@ -10096,6 +10080,7 @@ export class PurchaseOrdersService {
             purchase_order_id: orderId,
             due_date: newDueDate ? new Date(newDueDate) : null,
             had_due_date: locked.payment_due_date != null,
+            due_terms: dueTerms,
             today: new Date(todayLocal),
           },
           tx,

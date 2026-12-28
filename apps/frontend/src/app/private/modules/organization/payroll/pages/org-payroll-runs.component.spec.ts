@@ -137,6 +137,38 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
     expect(component.regularizingId()).toBeNull();
   });
 
+  /**
+   * QUI-1419 — como administrador de la organización, quiero saber que el asiento de una
+   * nómina quedó pendiente porque su mes está cerrado, para resolverlo a tiempo.
+   */
+  for (const [label, action, done] of [
+    ['Aprobar', 'approve', 'Nómina aprobada'],
+    ['Marcar pagada', 'mark-paid', 'Nómina marcada como pagada'],
+  ] as const) {
+    it(`«${label}» dice qué pasó y muestra los avisos de Contabilidad`, async () => {
+      const { component, api, toast, fixture } = setup(['organization:payroll:runs:manage']);
+      const press = async () => {
+        component.actions().find((a) => a.label === label)!.action!({ id: 5 } as OrgPayrollRun);
+        // «Marcar pagada» reads the run before paying it.
+        await new Promise((resolve) => setTimeout(resolve));
+        await fixture.whenStable();
+      };
+      const warning = 'noviembre de 2026 está cerrado en Contabilidad y su asiento quedó pendiente.';
+      api.runAction.and.returnValue(
+        of({ success: true, data: { id: 5, accounting_warnings: [warning] } as OrgPayrollRun }),
+      );
+      await press();
+      expect(api.runAction).toHaveBeenCalledOnceWith(5, action);
+      expect(toast.success).toHaveBeenCalledOnceWith(done);
+      expect(toast.warning).toHaveBeenCalledOnceWith(warning, 'Revisa la contabilidad', 12000);
+
+      toast.warning.calls.reset();
+      api.runAction.and.returnValue(of({ success: true, data: { id: 5 } as OrgPayrollRun }));
+      await press();
+      expect(toast.warning).not.toHaveBeenCalled();
+    });
+  }
+
   it('does nothing when the accountant goes back', async () => {
     const { component, api } = setup(['organization:payroll:runs:manage'], { note: undefined });
     await component.regularize({ id: 1, payroll_number: 'NOM-1' });
@@ -158,7 +190,7 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
       await fixture.whenStable();
     };
 
-    it('approving shows what is missing instead of «Listo.»', async () => {
+    it('approving shows what is missing, next to what was done', async () => {
       const page = manage();
       page.api.runAction.and.returnValue(
         of({ success: true, data: row({ accounting_warnings: ['Falta el concepto'] }) }),
@@ -169,7 +201,7 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
         'Revisa la contabilidad',
         12000,
       );
-      expect(page.toast.success).not.toHaveBeenCalled();
+      expect(page.toast.success).toHaveBeenCalledOnceWith('Nómina aprobada');
     });
 
     it('asks before paying while it is pending, and going back does not pay', async () => {
@@ -210,7 +242,7 @@ describe('OrgPayrollRunsComponent (QUI-1144)', () => {
       await click(page, 'Marcar pagada', row());
       expect(page.dialog.confirm).not.toHaveBeenCalled();
       expect(page.api.runAction).toHaveBeenCalledTimes(1);
-      expect(page.toast.success).toHaveBeenCalledWith('Listo.');
+      expect(page.toast.success).toHaveBeenCalledWith('Nómina marcada como pagada');
 
       page.api.getRun.and.returnValue(throwError(() => new Error('offline')));
       await click(page, 'Marcar pagada', row());

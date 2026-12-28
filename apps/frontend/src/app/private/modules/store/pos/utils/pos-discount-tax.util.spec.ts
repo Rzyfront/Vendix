@@ -52,7 +52,7 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
     ['promoción de un producto con IVA incluido',
       [soap(), cookie(), bread()], [promo(3333, { product_ids: [1] })], [55000, 2800.84, 6767.84]],
     ['promoción de una categoría',
-      [soap(), cookie(), bread()], [promo(2500, { category_ids: [1] })], [55000, 2186.43, 6986.44]],
+      [soap(), cookie(), bread()], [promo(2500, { category_ids: [1] })], [55000, 2181.5, 6981.5]],
     ['promoción de toda la orden',
       [soap(), cookie(), bread()], [promo(5000)], [55000, 4414.13, 6714.13]],
     ['cupón', [soap(), cookie(), bread()], [coupon(5000)], [55000, 4414.13, 6714.13]],
@@ -62,6 +62,9 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
     ['producto por peso',
       [line(4, 20000, 19047.62, [0.05], 1.235, { quantity: 1, weight: 1.235, is_weight_product: true }), soap()],
       [promo(1500, { product_ids: [4] })], [53523.81, 1428.57, 6804.76]],
+    ['medio kilo y un producto con IVA: cada uno baja su 10 %',
+      [line(4, 20000, 20000, [], 0.5, { quantity: 1, weight: 0.5, is_weight_product: true }), line(1, 11900, 10000, [0.19])],
+      [promo(2190, { product_ids: [1, 4] })], [20000, 2000, 1710]],
     ['por metro, con adiciones y con precio editado',
       [
         line(5, 5950, 5000, [0.19], 2.5, { quantity: 2500, price_unit_quantity: 1000 }),
@@ -71,7 +74,9 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
       [promo(4001, { product_ids: [5, 6] })], [41306.72, 3362.19, 7209.45]],
     ['escala por cantidad en porcentaje',
       [bread(), soap(), cookie()], [promo(3500, { product_ids: [1, 3], tier_percentage: 7 })],
-      [55000, 3061.01, 6861.01]],
+      [55000, 3054.1, 6854.1]],
+    ['IVA incluido, $1.000 con 15 %: $850 exactos',
+      [line(8, 1000, 840.34, [0.19])], [promo(150, { product_ids: [8] })], [840.34, 126.05, 135.71]],
     ['producto que queda gratis', [cookie(), soap()], [promo(5000, { product_ids: [2] })], [35000, 5000, 5700]],
   ];
 
@@ -80,10 +85,9 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
       expect(discountedCartTotals(items, discounts)).toEqual(
         jasmine.objectContaining({ subtotal, discountAmount, taxAmount }),
       );
-      // Cuadra con lo que se cobra (bruto − descuento). El servidor también deja
-      // suelto un centavo cuando ninguna base de la línea mayor lo cierra.
+      // Cuadra al centavo con lo que se cobra (bruto − descuento).
       const charged = items.reduce((s, i) => s + i.totalPrice, 0) - discounts.reduce((s, d) => s + d.amount, 0);
-      expect(Math.abs(subtotal - discountAmount + taxAmount - charged)).toBeLessThan(0.011);
+      expect(Math.round((subtotal - discountAmount + taxAmount) * 100)).toBe(Math.round(charged * 100));
     });
   }
 
@@ -108,6 +112,14 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
 });
 
 describe('contra las funciones del servidor', () => {
+  it('QUI-1404: con el producto mayor gratis y cupón, cierra igual que el servidor', () => {
+    const items = [[41400, 2], [3500, 4], [2700, 5]].map(([price, units], i) =>
+      line(i + 1, price, resolveLineTotals(price, [{ rate: 0.19, is_inclusive: true }]).base, [0.19], units),
+    );
+    const totals = discountedCartTotals(items, [promo(82800, { product_ids: [1] }), coupon(2750)]);
+    expect(Math.round((totals.subtotal - totals.discountAmount + totals.taxAmount) * 100)).toBe(2475000);
+  });
+
   it('reparte y recalcula igual en 400 carritos variados', () => {
     let seed = 2211;
     const next = (max: number) => {

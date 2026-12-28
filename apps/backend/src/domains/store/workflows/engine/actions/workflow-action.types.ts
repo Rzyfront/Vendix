@@ -49,6 +49,11 @@ export interface WorkflowActionResult {
    * node ignores it (it uses `fields`).
    */
   data?: unknown;
+  /**
+   * QUI-1419: warnings of a done action a person must act on (an entry that
+   * waits for a closed month). They stay in the timeline.
+   */
+  warnings?: string[];
 }
 
 export type WorkflowActionHandler = (

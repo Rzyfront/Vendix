@@ -14,6 +14,8 @@ import * as InvoicingActions from '../../state/actions/invoicing.actions';
 import { InvoicingService, type RecycledNumber } from '../../services/invoicing.service';
 import { RecycledNumbersListComponent } from './recycled-numbers-list.component';
 import { ResolutionCreateComponent } from './resolution-create/resolution-create.component';
+import { ManagedInvoicingComponent } from '../managed-invoicing/managed-invoicing.component';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
 
 import { EMBEDDED_FRAME } from '../../../../../../shared/components/sticky-header/embedded-frame.token';
@@ -87,6 +89,7 @@ type ResolutionStatus =
     ResolutionCreateComponent,
     ResolutionsInUseCardComponent,
     RecycledNumbersListComponent,
+    ManagedInvoicingComponent,
   ],
   template: `
     <div class="w-full">
@@ -141,12 +144,16 @@ type ResolutionStatus =
         </app-alert-banner>
       }
 
+      @if (managedByOrganization()) {
+        <div class="mb-3"><app-managed-invoicing /></div>
+      }
+
       <!-- Numeración vigente: qué serie toma hoy el generador por documento -->
       <div class="mb-3">
         <app-resolutions-in-use-card
           [data]="in_use()"
           [loading]="in_use_loading()"
-          [canCreateSeries]="true"
+          [canCreateSeries]="!managedByOrganization()"
           (createSeries)="onCreateSeries($event)"
         ></app-resolutions-in-use-card>
       </div>
@@ -158,7 +165,7 @@ type ResolutionStatus =
           label="Resoluciones"
           placeholder="Buscar por prefijo, número o documento..."
           (searchChange)="onSearch($event)"
-          [actions]="dropdown_actions"
+          [actions]="dropdown_actions()"
           (actionClick)="onActionClick($event)"
         >
           <app-toggle
@@ -236,6 +243,11 @@ export class ResolutionsPageComponent {
   private destroyRef = inject(DestroyRef);
   private dianApi = inject(DianConfigApiService);
   private invoicingService = inject(InvoicingService);
+  private readonly auth = inject(AuthFacade);
+  /** QUI-1451 · Con el NIT de la organización, la tienda solo consulta. */
+  readonly managedByOrganization = computed(
+    () => this.auth.fiscalScope() === 'ORGANIZATION',
+  );
   protected readonly embedded = inject(EMBEDDED_FRAME, { optional: true }) === true;
 
   // State via toSignal (con initialValue obligatorio)
@@ -404,14 +416,18 @@ export class ResolutionsPageComponent {
       });
   }
 
-  dropdown_actions: DropdownAction[] = [
-    {
-      label: 'Nueva resolución',
-      icon: 'plus',
-      action: 'create',
-      variant: 'primary',
-    },
-  ];
+  readonly dropdown_actions = computed<DropdownAction[]>(() =>
+    this.managedByOrganization()
+      ? []
+      : [
+          {
+            label: 'Nueva resolución',
+            icon: 'plus',
+            action: 'create',
+            variant: 'primary',
+          },
+        ],
+  );
 
   columns: TableColumn[] = [
     {
@@ -502,7 +518,8 @@ export class ResolutionsPageComponent {
       label: 'Editar',
       icon: 'edit',
       variant: 'primary',
-      show: (row: InvoiceResolution) => !row.archived_at,
+      show: (row: InvoiceResolution) =>
+        !this.managedByOrganization() && !row.archived_at,
       action: (row: InvoiceResolution) => this.editResolution(row),
     },
     {
@@ -513,7 +530,8 @@ export class ResolutionsPageComponent {
       icon: (row: InvoiceResolution) =>
         row.is_active ? 'toggle-left' : 'toggle-right',
       variant: (row: InvoiceResolution) => (row.is_active ? 'warning' : 'success'),
-      show: (row: InvoiceResolution) => !row.archived_at && !row.is_test_numbering,
+      show: (row: InvoiceResolution) =>
+        !this.managedByOrganization() && !row.archived_at && !row.is_test_numbering,
       action: (row: InvoiceResolution) => this.askToggle(row),
     },
     {
@@ -521,7 +539,8 @@ export class ResolutionsPageComponent {
       label: 'Archivar',
       icon: 'archive',
       variant: 'danger',
-      show: (row: InvoiceResolution) => !row.archived_at,
+      show: (row: InvoiceResolution) =>
+        !this.managedByOrganization() && !row.archived_at,
       action: (row: InvoiceResolution) => this.askArchive(row),
     },
   ];

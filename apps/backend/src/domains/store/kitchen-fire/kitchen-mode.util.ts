@@ -25,6 +25,16 @@ export function usesKdsBoard(mode: KitchenMode): boolean {
 }
 
 /**
+ * QUI-1457 — ¿el tablero pide confirmar «Iniciar» y «Listo»? Encendido salvo que
+ * la tienda lo haya apagado: ausente o dañado también es encendido.
+ */
+export function confirmsKdsStatusChange(settings: unknown): boolean {
+  const restaurant = (settings as { restaurant?: { kds_confirm_status_change?: unknown } } | null)
+    ?.restaurant;
+  return restaurant?.kds_confirm_status_change !== false;
+}
+
+/**
  * Lee `store_settings.settings.restaurant.kitchen_mode` de la tienda.
  * `client` puede ser un `tx` o un servicio prisma con scope. Usa `findFirst`
  * (no `findUnique`) por la regla de scoped unique operations.

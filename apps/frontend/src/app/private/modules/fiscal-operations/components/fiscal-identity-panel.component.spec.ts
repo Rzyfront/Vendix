@@ -11,6 +11,7 @@ import {
   LegalDataFormComponent,
   LegalDataValue,
 } from '../../../../shared/components/forms/legal-data-form/legal-data-form.component';
+import { StoreRntCardComponent } from './store-rnt-card.component';
 import { FiscalOperationsService } from '../services/fiscal-operations.service';
 import { FiscalOperationsHeaderActionsService } from '../services/fiscal-operations-header-actions.service';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
@@ -73,6 +74,7 @@ describe('FiscalIdentityPanelComponent — periodicidad de IVA y calendario', ()
             vat_periodicity: fiscalPeriodicity,
           },
         }),
+      getStoreRnt: () => of({ success: true, data: { rnt_number: '', is_tourism: false } }),
       getFiscalCalendarChangePreview: previewSpy,
       patchFiscalDataSettings: patchSpy,
     };
@@ -283,11 +285,15 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
   };
 
   let getSpy: jasmine.Spy;
+  let rntSpy: jasmine.Spy;
   let patchSpy: jasmine.Spy;
   let toastWarningSpy: jasmine.Spy;
 
   function configure(scope: 'store' | 'organization', getImpl: () => unknown) {
     toastWarningSpy = jasmine.createSpy('warning');
+    rntSpy = jasmine
+      .createSpy('saveRnt')
+      .and.callFake((rnt_number: string) => of({ success: true, data: { rnt_number } }));
     getSpy = jasmine.createSpy('get').and.callFake(getImpl);
     patchSpy = jasmine.createSpy('patch').and.returnValue(of({ fiscal_data: {} }));
     TestBed.configureTestingModule({
@@ -305,7 +311,9 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
           useValue: {
             getResponsibilitiesCatalog: () =>
               of({ success: true, data: { version: 1, responsibilities: [] } }),
+            getStoreRnt: () => of({ success: true, data: { rnt_number: '', is_tourism: false } }),
             getFiscalDataSettings: getSpy,
+            saveStoreRnt: rntSpy,
             getFiscalCalendarChangePreview: () => of({ data: null }),
             patchFiscalDataSettings: patchSpy,
           },
@@ -394,6 +402,31 @@ describe('FiscalIdentityPanelComponent — abrir, guardar y recargar', () => {
     expect(el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent).toContain(
       'Todo está guardado',
     );
+  });
+
+  it('QUI-1441 · un RNT sin guardar cuenta en la barra: se guarda o se descarta desde ahí', async () => {
+    configure('store', () => of({ success: true, data: { fiscal_data: SAVED } }));
+    const { fixture, panel, el } = await mount();
+    const rnt = fixture.debugElement.query(By.directive(StoreRntCardComponent))
+      .componentInstance as StoreRntCardComponent;
+    const state = () => el.querySelector('[data-testid="fiscal-identity-save-state"]')!.textContent;
+    expect(state()).toContain('Todo está guardado');
+
+    rnt.control.setValue('555');
+    await fixture.whenStable();
+    expect(state()).toContain('Tienes cambios sin guardar');
+    panel.discardAll();
+    await fixture.whenStable();
+    expect(rnt.control.value).toBe('');
+    expect(state()).toContain('Todo está guardado');
+
+    rnt.control.setValue('67890');
+    await panel.saveAll();
+    await fixture.whenStable();
+    expect(rntSpy).toHaveBeenCalledOnceWith('67890');
+    // Los datos legales no cambiaron: no se vuelven a enviar.
+    expect(patchSpy).not.toHaveBeenCalled();
+    expect(state()).toContain('Todo está guardado');
   });
 
   it('guardar → se vuelve a leer del servidor y la pantalla muestra lo guardado', async () => {

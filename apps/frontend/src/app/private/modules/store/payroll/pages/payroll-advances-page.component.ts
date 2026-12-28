@@ -100,7 +100,7 @@ import { initialPageSize } from '../../../../../shared/utils/panel-reading.util'
       <!-- Detail Modal -->
       <app-advance-detail
         [(isOpen)]="isDetailModalOpen"
-        [advanceInput]="selectedAdvance"
+        [advanceInput]="selectedAdvance()"
         (updated)="onAdvanceUpdated()"
       ></app-advance-detail>
     </div>
@@ -127,8 +127,8 @@ export class PayrollAdvancesPageComponent {
 
   // Modal state
   isCreateModalOpen = false;
-  isDetailModalOpen = false;
-  selectedAdvance: EmployeeAdvance | null = null;
+  readonly isDetailModalOpen = signal(false);
+  readonly selectedAdvance = signal<EmployeeAdvance | null>(null);
 
   constructor() {
     this.currencyService.loadCurrency();
@@ -191,12 +191,12 @@ export class PayrollAdvancesPageComponent {
   }
 
   viewAdvance(advance: EmployeeAdvance): void {
-    this.selectedAdvance = advance;
-    this.isDetailModalOpen = true;
+    this.selectedAdvance.set(advance);
+    this.isDetailModalOpen.set(true);
     this.payrollService.getAdvance(advance.id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => this.selectedAdvance = res.data });
+        next: (res) => this.selectedAdvance.set(res.data) });
   }
 
   onAdvanceCreated(): void {
@@ -209,15 +209,9 @@ export class PayrollAdvancesPageComponent {
     this.loadStats();
   }
 
+  /** Aprobar entrega el dinero: el detalle pregunta de dónde sale. */
   onQuickApprove(advance: EmployeeAdvance): void {
-    this.payrollService.approveAdvance(advance.id)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.toastService.show({ variant: 'success', description: 'Adelanto aprobado' });
-          this.onAdvanceUpdated();
-        },
-        error: () => this.toastService.show({ variant: 'error', description: 'Error al aprobar' }) });
+    this.viewAdvance(advance);
   }
 
   onQuickReject(advance: EmployeeAdvance): void {

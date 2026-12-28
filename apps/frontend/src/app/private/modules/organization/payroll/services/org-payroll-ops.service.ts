@@ -69,7 +69,7 @@ export interface OrgPayrollRun {
   withholdings_cutoff_unverifiable?: boolean;
   /** QUI-1417: the withholding should already be recorded and it is not. */
   withholdings_pending?: boolean;
-  /** QUI-1417: what approving or paying could not record, for the person. */
+  /** What approving or paying could not record (withholding, or the entry of a closed month). */
   accounting_warnings?: string[];
 }
 

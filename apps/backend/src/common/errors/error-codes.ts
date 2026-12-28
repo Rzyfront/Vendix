@@ -778,6 +778,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esa impresión ya cambió de estado. Actualiza y vuelve a intentar.',
   },
+  VENDIX_PRINT_SHEET_INVALID_001: {
+    code: 'VENDIX_PRINT_SHEET_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',
@@ -815,6 +820,32 @@ export const ErrorCodes = {
     code: 'PAY_METHOD_DISABLED_001',
     httpStatus: 400,
     devMessage: 'Payment method disabled',
+  },
+  // QUI-1405: gateways of Conectores › Pagos.
+  PAY_GATEWAY_NOT_FOUND_001: {
+    code: 'PAY_GATEWAY_NOT_FOUND_001',
+    httpStatus: 404,
+    devMessage: 'Esta pasarela de pago no está disponible.',
+  },
+  PAY_GATEWAY_NOT_CONNECTED_001: {
+    code: 'PAY_GATEWAY_NOT_CONNECTED_001',
+    httpStatus: 400,
+    devMessage: 'Conecta la pasarela en Conectores antes de activarla.',
+  },
+  PAY_GATEWAY_KEYS_001: {
+    code: 'PAY_GATEWAY_KEYS_001',
+    httpStatus: 400,
+    devMessage: 'Revisa las llaves de la pasarela.',
+  },
+  PAY_GATEWAY_UNREACHABLE_001: {
+    code: 'PAY_GATEWAY_UNREACHABLE_001',
+    httpStatus: 503,
+    devMessage: 'No pudimos comunicarnos con la pasarela. Intenta de nuevo en unos minutos.',
+  },
+  PAY_GATEWAY_CHARGE_IN_PROGRESS_001: {
+    code: 'PAY_GATEWAY_CHARGE_IN_PROGRESS_001',
+    httpStatus: 409,
+    devMessage: 'Ya hay un pago en línea en proceso. Espera a que se confirme antes de volver a pagar.',
   },
   PAY_PROCESSOR_001: {
     code: 'PAY_PROCESSOR_001',
@@ -3233,6 +3264,25 @@ export const ErrorCodes = {
     code: 'RET_DECISION_STOCK_001',
     httpStatus: 409,
     devMessage: 'No hay existencias para reponer. Elige otra opción o repónlo cuando llegue.',
+  },
+  // QUI-1398 — intereses de una venta a crédito devuelta: siempre decide una persona.
+  REFUND_INTEREST_DECISION_001: {
+    code: 'REFUND_INTEREST_DECISION_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito tiene intereses. Elige qué hacemos con ellos antes de devolver los productos.',
+  },
+  REFUND_INTEREST_CHANGED_001: {
+    code: 'REFUND_INTEREST_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Los intereses de esta venta cambiaron mientras la revisabas. Mira los valores nuevos y confirma otra vez.',
+  },
+  REFUND_INTEREST_USE_RETURNS_001: {
+    code: 'REFUND_INTEREST_USE_RETURNS_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta venta a crédito tiene intereses y así no se puede elegir qué hacer con ellos. En el detalle de la orden usa «Devolver», elige los productos y devuelve todo su dinero, no una parte.',
   },
   RET_DECISION_CHANGED_001: {
     code: 'RET_DECISION_CHANGED_001',
@@ -6464,6 +6514,36 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid advance status transition',
   },
+  ADV_CHANGED_001: {
+    code: 'ADV_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  },
+  ADV_CANCEL_OTHER_STORE_001: {
+    code: 'ADV_CANCEL_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
+  },
+  ADV_PAYMENT_OTHER_STORE_001: {
+    code: 'ADV_PAYMENT_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto se entregó en otra tienda con su propia contabilidad. Recibe este efectivo desde esa tienda para que entre a su caja.',
+  },
+  PAYROLL_ADVANCE_CHANGED_001: {
+    code: 'PAYROLL_ADVANCE_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Un adelanto cambió mientras se calculaba la nómina. Vuelve a calcularla.',
+  },
+  ADV_ALREADY_CANCELLED_001: {
+    code: 'ADV_ALREADY_CANCELLED_001',
+    httpStatus: 409,
+    devMessage:
+      'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
+  },
   ADV_VALIDATE_001: {
     code: 'ADV_VALIDATE_001',
     httpStatus: 400,
@@ -6483,6 +6563,12 @@ export const ErrorCodes = {
     code: 'ADV_INSTALLMENT_002',
     httpStatus: 400,
     devMessage: 'Installment already paid',
+  },
+  ADV_INSTALLMENT_003: {
+    code: 'ADV_INSTALLMENT_003',
+    httpStatus: 400,
+    devMessage:
+      'Esta cuota está cancelada. Registra el dinero como un pago del adelanto.',
   },
 
   // ===== BANK RECONCILIATION =====
@@ -6875,6 +6961,25 @@ export const ErrorCodes = {
     code: 'SETTLEMENT_VALIDATE_003',
     httpStatus: 400,
     devMessage: 'Los días de salario pendiente no pueden ser negativos.',
+  },
+  /** QUI-1454: la fecha del gasto se elige entre el retiro y hoy. */
+  SETTLEMENT_VALIDATE_004: {
+    code: 'SETTLEMENT_VALIDATE_004',
+    httpStatus: 400,
+    devMessage:
+      'La fecha del gasto debe estar entre el día del retiro y hoy. Elige otra fecha.',
+  },
+  SETTLEMENT_VALIDATE_005: {
+    code: 'SETTLEMENT_VALIDATE_005',
+    httpStatus: 409,
+    devMessage:
+      'La fecha del gasto cambió o no se eligió. Cierra esta ventana, ábrela de nuevo y revisa la fecha antes de aprobar.',
+  },
+  SETTLEMENT_VALIDATE_006: {
+    code: 'SETTLEMENT_VALIDATE_006',
+    httpStatus: 409,
+    devMessage:
+      'Ese mes está cerrado en Contabilidad. Elige otro mes para el gasto, o pide al dueño o a un administrador que lo reabra.',
   },
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: {
@@ -7301,6 +7406,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'Order is not in a state that allows generating a dispatch note',
+  },
+  DSP_ORDER_CONCURRENT_001: {
+    code: 'DSP_ORDER_CONCURRENT_001',
+    httpStatus: 409,
+    devMessage:
+      'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
   },
   DSP_ORDER_DELIVERY_001: {
     code: 'DSP_ORDER_DELIVERY_001',
@@ -8340,6 +8451,12 @@ export const ErrorCodes = {
     code: 'STATION_017',
     httpStatus: 400,
     devMessage: 'The service duration must be a multiple of the station booking block',
+  },
+  // QUI-1413 — the service a station keeps for its bookings is edited only from the station.
+  STATION_PRODUCT_LOCKED_001: {
+    code: 'STATION_PRODUCT_LOCKED_001',
+    httpStatus: 409,
+    devMessage: 'The service belongs to a station and is managed from it',
   },
   STATION_018: {
     code: 'STATION_018',
@@ -10867,6 +10984,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar',
   },
+  // QUI-1435 — lo que mostraba la caja no es lo que vale la venta nueva.
+  POS_SALE_TOTAL_CHANGED_001: {
+    code: 'POS_SALE_TOTAL_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El total de la venta cambió. Revísalo y vuelve a cobrar',
+  },
   POS_TABLE_CHARGE_IN_PROGRESS_001: {
     code: 'POS_TABLE_CHARGE_IN_PROGRESS_001',
     httpStatus: 409,
@@ -11196,7 +11319,7 @@ export const ErrorCodes = {
   EXPENSE_PAY_BANK_ACCOUNT_REQUIRED: {
     code: 'EXPENSE_PAY_BANK_ACCOUNT_REQUIRED',
     httpStatus: 400,
-    devMessage: 'Elige la cuenta bancaria de la que salió el dinero.',
+    devMessage: 'Elige la cuenta bancaria del pago.',
   },
   EXPENSE_PAY_BANK_ACCOUNT_INVALID: {
     code: 'EXPENSE_PAY_BANK_ACCOUNT_INVALID',

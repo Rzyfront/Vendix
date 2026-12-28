@@ -6,14 +6,18 @@ import {
   pickerRowToLine,
   transferLineKey,
 } from '../quick-move/transfer-draft';
+import {
+  TransferShortageCounts,
+  TransferShortageView,
+  itemPending,
+} from './transfer-shortage';
 
 /**
  * Lógica pura de la orden avanzada de transferencias (P3), común a tienda y
  * organización. Sin Angular: se prueba sola y la usan la vista dedicada y el
  * panel de despacho/recepción del detalle.
  *
- * Decisiones (plan §4): D3 modo con o sin remisiones, D4 cierre con pérdida
- * solo tras la fecha límite, D5 lote por fila (por defecto el más antiguo),
+ * Decisiones (plan §4): D3 modo con o sin remisiones, D5 lote por fila (por defecto el más antiguo),
  * D6 transporte con costo opcional en 0, D8 destino externo con alerta si sale
  * sin documento ni motivo.
  */
@@ -707,11 +711,11 @@ export function parseAdvancedDraft(
 }
 
 // ---------------------------------------------------------------------------
-// Reglas del detalle: despacho, recepción, cierre con pérdida (D3/D4/D8)
+// Reglas del detalle: despacho y recepción (D3/D4/D8)
 // ---------------------------------------------------------------------------
 
 /** Subconjunto común de la transferencia de tienda y de organización. */
-export interface TransferFlowItem {
+export interface TransferFlowItem extends TransferShortageCounts {
   id: number;
   quantity: number;
   quantity_received?: number | null;
@@ -739,7 +743,11 @@ export interface TransferFlowNote {
   store?: { id: number; name: string } | null;
 }
 
-export interface TransferFlowView {
+export interface TransferFlowView
+  extends Pick<
+    TransferShortageView,
+    'from_location' | 'to_location' | 'dispatcher' | 'stock_transfer_events'
+  > {
   id: number;
   status: string;
   movement_mode?: string | null;
@@ -762,25 +770,6 @@ export interface TransferFlowView {
   dispatch_note?: TransferFlowNote | null;
   receipt_note?: TransferFlowNote | null;
   stock_transfer_items: TransferFlowItem[];
-}
-
-/** Lo que salió del origen. NULL = fila histórica: salió lo pedido. */
-export function itemDispatched(item: TransferFlowItem): number {
-  return item.quantity_dispatched ?? item.quantity;
-}
-
-/** Saldo por recibir: lo que salió menos lo recibido y lo perdido. */
-export function itemPending(item: TransferFlowItem): number {
-  return Math.max(
-    0,
-    itemDispatched(item) -
-      Number(item.quantity_received ?? 0) -
-      Number(item.quantity_lost ?? 0),
-  );
-}
-
-export function totalPending(t: TransferFlowView): number {
-  return (t.stock_transfer_items ?? []).reduce((s, i) => s + itemPending(i), 0);
 }
 
 export function isNeverDispatched(t: TransferFlowView): boolean {
@@ -811,46 +800,6 @@ export function canDispatch(t: TransferFlowView | null | undefined): boolean {
   if (!t || !isAdvancedTransfer(t)) return false;
   if (t.status !== 'approved' && t.status !== 'in_transit') return false;
   return isNeverDispatched(t);
-}
-
-/**
- * D4 — misma regla que el backend (`hasDeliveryDeadlinePassed`): vence al
- * FIN del día UTC de la fecha límite; "vence hoy" todavía no deja cerrar.
- */
-export function deliveryDeadlinePassed(
-  expectedDate: string | null | undefined,
-  now: Date = new Date(),
-): boolean {
-  if (!expectedDate) return false;
-  const d = new Date(expectedDate);
-  if (Number.isNaN(d.getTime())) return false;
-  const deadline = Date.UTC(
-    d.getUTCFullYear(),
-    d.getUTCMonth(),
-    d.getUTCDate(),
-    23,
-    59,
-    59,
-    999,
-  );
-  return now.getTime() > deadline;
-}
-
-/**
- * Cerrar el saldo como pérdida: solo con saldo pendiente, ya despachada (si
- * tiene modo), no externa y con la fecha límite vencida.
- */
-export function canCloseWithLoss(
-  t: TransferFlowView | null | undefined,
-  now: Date = new Date(),
-): boolean {
-  if (!t) return false;
-  if (t.status !== 'in_transit' && t.status !== 'partially_received')
-    return false;
-  if (t.is_external_destination) return false;
-  if (t.movement_mode && isNeverDispatched(t)) return false;
-  if (totalPending(t) <= 0) return false;
-  return deliveryDeadlinePassed(t.expected_date, now);
 }
 
 /** D8 — alerta de salida sin documento ni motivo. */

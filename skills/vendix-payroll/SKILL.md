@@ -88,7 +88,7 @@ Service: `novelties/novelties.service.ts` (`findPendingForPeriod`, `attachToRun`
 
 ## Final Settlement (summary)
 
-`settlements/settlement-calculation.service.ts` + `settlement-flow.service.ts` (paying terminates the employee in the same tx). Indemnification (Art. 64 CST) only for `termination_reason === 'without_just_cause'`, by `contract_type`; all day math 30/360. Detail, key models and endpoints: `references/settlement-models-endpoints.md` (read on demand). Advances model is `employee_advances` (not `payroll_advances`).
+`settlements/settlement-calculation.service.ts` + `settlement-flow.service.ts` (paying terminates the employee in the same tx). Indemnification (Art. 64 CST) only for `termination_reason === 'without_just_cause'`, by `contract_type`; all day math 30/360. Approving chooses where the expense falls (QUI-1454): `expense_month` (`termination|approval|custom`) + `expense_date`, validated in `settlements/settlement-expense-date.ts` (between termination and today, open month) and used as the accrual `entry_date`; without a choice it stays on the approval day, and the payment never takes it. Detail, key models and endpoints: `references/settlement-models-endpoints.md` (read on demand). Advances model is `employee_advances` (not `payroll_advances`). Approving an advance delivers the money (QUI-1399): `employee_advance.delivered|payment|cancelled` book it on `payroll.approved.advance_deduction`, the same key the payroll deduction credits; a payment or cancellation is booked only if its delivery was (older advances stay out of the books).
 
 ## DIAN Electronic Payroll (DSPNE)
 

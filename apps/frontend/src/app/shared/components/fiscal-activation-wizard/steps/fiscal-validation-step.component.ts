@@ -166,7 +166,7 @@ interface ValidationRow {
         background: color-mix(
           in srgb,
           var(--color-primary) 8%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
       }
       .validation-row__cta:focus-visible {
@@ -183,7 +183,7 @@ interface ValidationRow {
         background: color-mix(
           in srgb,
           var(--color-success) 14%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
         color: var(--color-success);
       }
@@ -191,7 +191,7 @@ interface ValidationRow {
         background: color-mix(
           in srgb,
           var(--color-warning) 14%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
         color: var(--color-warning);
       }
@@ -200,7 +200,7 @@ interface ValidationRow {
         background: color-mix(
           in srgb,
           var(--color-destructive) 5%,
-          #ffffff
+          var(--dark-paper, #ffffff)
         );
       }
       .validation-row strong {
@@ -238,7 +238,7 @@ interface ValidationRow {
         display: block;
         font-size: 0.8rem;
         line-height: 1.35;
-        color: #78350f;
+        color: var(--dark-ink-warning, #78350f);
       }
       .step-warning app-icon {
         flex: 0 0 auto;

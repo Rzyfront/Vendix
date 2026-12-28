@@ -14,6 +14,8 @@ const MAX_BACKOFF_MS = 30_000;
 const SUMMARY_TIMEOUT_MS = 8_000;
 const FIRST_SUMMARY_WAIT_MS = 3_000;
 const RECHECK_MS = 5 * 60_000;
+/** Una impresión de varias hojas rechazadas se explica una sola vez. */
+const REJECTED_AGAIN_MS = 10_000;
 
 /**
  * Estado vivo de Vendix Print en el panel: qué impresoras hay, qué no salió y qué
@@ -46,6 +48,9 @@ export class VendixPrintLiveService {
   private started = false;
   private firstLoad: Promise<void> = Promise.resolve();
   private lastCheck = 0;
+  private missingPrinterAt = 0;
+  private missingRegisterAt = 0;
+  private rejectedAt = 0;
   private watchers = 0;
   /** Cambia al parar o reconectar: lo que llegue de antes se ignora. */
   private generation = 0;
@@ -111,8 +116,9 @@ export class VendixPrintLiveService {
   async printsDirect(format: DirectPrintFormat): Promise<boolean> {
     if (!this.started) return false;
     if (!this._summary()) {
+      // Si la primera consulta falló se repite aquí: no saber no es «sin impresora».
       await Promise.race([
-        this.firstLoad,
+        this.firstLoad.then(() => (this._summary() ? undefined : this.refresh())),
         new Promise((resolve) => setTimeout(resolve, FIRST_SUMMARY_WAIT_MS)),
       ]);
     }
@@ -148,7 +154,11 @@ export class VendixPrintLiveService {
         offline.size === 1
           ? `${names} está desconectado. Saldrá solo si vuelve a conectarse en los próximos 30 minutos.`
           : `${names} están desconectados. Saldrá solo si vuelven a conectarse en los próximos 30 minutos.`,
-        'Equipo desconectado',
+        {
+          title: 'Equipo desconectado',
+          duration: 8000,
+          action: { label: 'Ver opciones', onClick: () => this.issuesOpen.set(true) },
+        },
       );
       return true;
     }
@@ -156,11 +166,45 @@ export class VendixPrintLiveService {
     return message !== null;
   }
 
+  /** Explica por qué se abrió el cuadro del navegador en una tienda que imprime directo. */
+  announceMissingPrinter(): void {
+    if (Date.now() - this.missingPrinterAt < RECHECK_MS) return;
+    this.missingPrinterAt = Date.now();
+    this.toast.warning(
+      'Hay un área sin impresora: su comanda se imprime desde el navegador. Asígnale una en Configuración → Plantillas → Impresoras.',
+      'Área sin impresora',
+      6000,
+    );
+  }
+
+  /** Lo mismo para una hoja de caja: no se sabe a qué caja va o esa no tiene impresora. */
+  announceMissingRegister(): void {
+    if (Date.now() - this.missingRegisterAt < RECHECK_MS) return;
+    this.missingRegisterAt = Date.now();
+    this.toast.warning(
+      'Esta hoja se imprime desde el navegador. Para que salga directo, asigna una impresora a «Todas las cajas» en Configuración → Plantillas → Impresoras.',
+      'Caja sin impresora',
+      6000,
+    );
+  }
+
+  /** Explica por qué se abrió el navegador aunque el documento tiene impresora. */
+  announceRejected(): void {
+    const again = Date.now() - this.rejectedAt < REJECTED_AGAIN_MS;
+    this.rejectedAt = Date.now();
+    if (again) return;
+    this.toast.warning(
+      'Vendix Print no pudo recibir el documento. Imprímelo desde el navegador.',
+      'No salió por la impresora',
+      6000,
+    );
+  }
+
   private announceIssues(): void {
     this.toast.show({
       variant: 'warning',
       title: 'Una impresión no salió',
-      description: 'Puedes reintentar o usar otra impresora.',
+      description: 'Puedes reintentar, usar otra impresora o imprimir desde el navegador.',
       duration: 8000,
       action: { label: 'Resolver', onClick: () => this.issuesOpen.set(true) },
     });

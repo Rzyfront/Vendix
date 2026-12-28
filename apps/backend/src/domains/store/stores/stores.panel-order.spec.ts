@@ -65,5 +65,14 @@ describe('Store StoresService — orden del panel guardado', () => {
       await save(service, { general: { name: 'Nueva' }, panel_order: received });
       expect(saved()).toEqual({ general: { name: 'Nueva' } });
     });
+
+    it('QUI-1453: conserva la regla de vencimiento de compras e ignora la que recibe', async () => {
+      const purchases = { due_rule: 'next_installment', due_days: 30 };
+      const { service, saved } = build({ purchases });
+      await save(service, { general: { name: 'Nueva' } });
+      expect(saved()).toEqual({ general: { name: 'Nueva' }, purchases });
+      await save(service, { purchases: { due_rule: 'days', due_days: 5 } });
+      expect(saved()).toEqual({ purchases });
+    });
   });
 });

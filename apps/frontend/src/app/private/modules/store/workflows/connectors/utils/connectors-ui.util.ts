@@ -32,14 +32,16 @@ export const CONNECTOR_STATE_VARIANT: Record<ConnectorState, BadgeVariant> = {
 };
 
 /** Where the admin fixes what a connector is missing (only screens that exist). */
-export const CONNECTOR_FIX_LINK: Partial<Record<ConnectorKey, { route: string; label: string }>> = {
+export const CONNECTOR_FIX_LINK: Partial<
+  Record<ConnectorKey, { route: string; label: string; query?: Record<string, string> }>
+> = {
   http: { route: '/admin/workflows/integrations', label: 'Ir a Integraciones' },
   outbound_webhook: { route: '/admin/workflows/integrations', label: 'Ir a Integraciones' },
   inbound_webhook: { route: '/admin/workflows', label: 'Abrir mis flujos' },
   email_in: { route: '/admin/workflows', label: 'Abrir mis flujos' },
   whatsapp: { route: '/admin/integrations/connectors', label: 'Conectar WhatsApp' },
   dian: { route: '/admin/invoicing/dian-config', label: 'Configurar facturación' },
-  wompi: { route: '/admin/settings/payments', label: 'Configurar pagos' },
+  wompi: { route: '/admin/integrations/connectors', query: { tipo: 'pagos' }, label: 'Conectar Wompi' },
   telegram: { route: '/admin/workflows/integrations', label: 'Crear la API key' },
   google_sheets: { route: '/admin/workflows/integrations', label: 'Crear la API key' },
   email_api: { route: '/admin/workflows/integrations', label: 'Crear la API key' },

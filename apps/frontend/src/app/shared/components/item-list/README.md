@@ -44,6 +44,7 @@ interface ItemListCardConfig {
   badgeConfig?: BadgeConfig;
   footerKey?: string; // Ruta al valor del footer
   footerTransform?: (value: any, item: any) => string;
+  footerSecondary?: { key: string; label: string; valueStyle?: (item: any) => Record<string, string> }; // Segundo valor junto al footer (opt-in)
 }
 ```
 

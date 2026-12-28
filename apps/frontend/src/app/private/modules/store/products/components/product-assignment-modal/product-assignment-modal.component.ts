@@ -29,7 +29,17 @@ import { runChunked } from '../../../../../../shared/utils/run-chunked';
 import { extractApiErrorMessage } from '../../../../../../core/utils';
 import { BrandsService } from '../../services/brands.service';
 import { CategoriesService } from '../../services/categories.service';
-import { ProductsBulkEditService } from '../../bulk-edit/products-bulk-edit.service';
+import {
+  ProductsBulkEditService,
+  buildBulkSelectionQuery,
+  type BulkEditProductQuery,
+} from '../../bulk-edit/products-bulk-edit.service';
+import { BulkCatalogFiltersLoaderComponent } from '../../bulk-edit/bulk-catalog-filters-loader.component';
+import {
+  EMPTY_BULK_SELECTION_FILTERS,
+  hasActiveBulkFilters,
+  type BulkSelectionFilters,
+} from '../../bulk-edit/bulk-catalog-filters.util';
 import type { Product } from '../../interfaces';
 import {
   BrandMoveGroup,
@@ -61,6 +71,7 @@ function escapeHtml(value: string): string {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     AppImageDirective,
+    BulkCatalogFiltersLoaderComponent,
     FormsModule,
     ModalComponent,
     ButtonComponent,
@@ -94,6 +105,12 @@ function escapeHtml(value: string): string {
           [label]="mode() === 'brand' ? 'Sin marca' : 'Sin categoría'"
           (toggled)="setOnlyUnassigned($event)"
         ></app-toggle>
+
+        <app-bulk-catalog-filters-loader
+          [filters]="filters()"
+          [disabled]="isBusy()"
+          (filtersChange)="onFiltersChange($event)"
+        />
 
         <div class="flex flex-wrap items-center gap-2">
           <app-button
@@ -134,6 +151,8 @@ function escapeHtml(value: string): string {
               {{
                 searchTerm()
                   ? 'Ningún producto coincide con la búsqueda'
+                  : hasOtherFilters()
+                    ? 'Ningún producto coincide con los filtros'
                   : onlyUnassigned()
                     ? mode() === 'brand'
                       ? 'No hay productos sin marca'
@@ -269,8 +288,13 @@ export class ProductAssignmentModalComponent {
   readonly total = signal(0);
   readonly page = signal(1);
   readonly searchTerm = signal('');
+  /** QUI-1410 — los mismos filtros de la Edición masiva. */
+  readonly filters = signal<BulkSelectionFilters>(EMPTY_BULK_SELECTION_FILTERS);
   /** Filtro "Sin categoría" / "Sin marca" según el modo. */
-  readonly onlyUnassigned = signal(false);
+  readonly onlyUnassigned = computed(() => this.filters()[this.unassignedKey()]);
+  readonly hasOtherFilters = computed(() =>
+    hasActiveBulkFilters({ ...this.filters(), [this.unassignedKey()]: false }),
+  );
   readonly isLoading = signal(false);
   readonly isSelectingAll = signal(false);
   readonly isSaving = signal(false);
@@ -343,7 +367,11 @@ export class ProductAssignmentModalComponent {
   }
 
   setOnlyUnassigned(value: boolean): void {
-    this.onlyUnassigned.set(value);
+    this.onFiltersChange({ ...this.filters(), [this.unassignedKey()]: value });
+  }
+
+  onFiltersChange(filters: BulkSelectionFilters): void {
+    this.filters.set(filters);
     this.page.set(1);
     this.loadPage();
   }
@@ -356,12 +384,8 @@ export class ProductAssignmentModalComponent {
   async selectAllResults(): Promise<void> {
     this.isSelectingAll.set(true);
     try {
-      const search = this.searchTerm().trim() || undefined;
       const result = await firstValueFrom(
-        this.productsApi.getProductIds({
-          search,
-          ...this.unassignedFilter(),
-        }),
+        this.productsApi.getProductIds(this.currentQuery()),
       );
       this.selected.update((current) => {
         const next = new Set(current);
@@ -518,7 +542,7 @@ export class ProductAssignmentModalComponent {
 
   private initialize(id: number): void {
     this.searchTerm.set('');
-    this.onlyUnassigned.set(false);
+    this.filters.set(EMPTY_BULK_SELECTION_FILTERS);
     this.page.set(1);
     this.products.set([]);
     this.total.set(0);
@@ -545,11 +569,16 @@ export class ProductAssignmentModalComponent {
     }
   }
 
-  private unassignedFilter(): { without_category?: true; without_brand?: true } {
-    if (!this.onlyUnassigned()) return {};
-    return this.mode() === 'brand'
-      ? { without_brand: true }
-      : { without_category: true };
+  private unassignedKey(): 'without_brand' | 'without_category' {
+    return this.mode() === 'brand' ? 'without_brand' : 'without_category';
+  }
+
+  /** La lista y «Seleccionar todos» piden siempre lo mismo. */
+  private currentQuery(): BulkEditProductQuery {
+    return buildBulkSelectionQuery({
+      ...this.filters(),
+      search: this.searchTerm().trim(),
+    });
   }
 
   private loadPage(): void {
@@ -557,10 +586,9 @@ export class ProductAssignmentModalComponent {
     this.isLoading.set(true);
     this.productsApi
       .getProductsPage({
+        ...this.currentQuery(),
         page: this.page(),
         limit: PAGE_SIZE,
-        search: this.searchTerm().trim() || undefined,
-        ...this.unassignedFilter(),
       })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({

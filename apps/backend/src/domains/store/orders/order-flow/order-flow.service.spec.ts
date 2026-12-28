@@ -3854,6 +3854,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
 
   const deliveredItem = (overrides: Record<string, unknown> = {}) => ({
     id: ITEM_ID,
+    order_id: ORDER_ID,
     product_id: 11,
     product_variant_id: null,
     product_name: 'Pollo asado',
@@ -3889,6 +3890,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
         findFirst: jest.fn().mockResolvedValue(null),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
         // Línea sin adiciones descontadas, salvo que la prueba diga otra cosa.
         findFirst: jest.fn().mockResolvedValue(null),
@@ -3921,9 +3923,10 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
       releaseReservationQuantity: jest.fn().mockResolvedValue(0),
     };
     const auditService = { logCustom: jest.fn().mockResolvedValue(undefined) };
+    const eventEmitter = { emit: jest.fn() };
     const service = new OrderFlowService(
       prismaMock as unknown as StorePrismaService,
-      {} as any,
+      eventEmitter as any,
       {} as any,
       {} as any,
       {} as any,
@@ -3939,7 +3942,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
       ...(opts.order ?? {}),
     };
     jest.spyOn(service as any, 'getOrder').mockResolvedValue(orderView);
-    return { service, prismaMock, txMock, stockLevelManager, auditService };
+    return { service, prismaMock, txMock, stockLevelManager, auditService, eventEmitter };
   };
 
   it.each(['succeeded', 'captured', 'partially_refunded', 'refunded'])(
@@ -4187,6 +4190,61 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
       }),
     );
     expect((result as any).id).toBe(ORDER_ID);
+  });
+
+  describe('QUI-1419 — el costo de lo que vuelve a la bodega', () => {
+    // La venta sacó 2 unidades a $3.000; hoy el producto cuesta $5.000.
+    const sold = [{ quantity_change: -2, total_cost: 6000 }];
+    const build = () => {
+      const ctx = buildService({ order: { order_number: 'V-8', stores: { organization_id: 9 } } });
+      ctx.txMock.inventory_transactions.findMany.mockResolvedValue(sold);
+      ctx.stockLevelManager.updateStock.mockResolvedValue({ cost_snapshot: { unit_cost: 5000, total_cost: 10000 } });
+      const announced = () =>
+        ctx.eventEmitter.emit.mock.calls.filter(([name]) => name === 'order_item.accounting.restocked');
+      const reverse = (destination: 'restock' | 'waste' = 'restock') =>
+        ctx.service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'lo devolvió', destination);
+      return { ...ctx, announced, reverse };
+    };
+
+    it('vuelve al costo con el que salió, repone su capa y avisa a Contabilidad', async () => {
+      const { stockLevelManager, announced, reverse } = build();
+      await reverse();
+      expect(stockLevelManager.updateStock.mock.calls[0][0]).toMatchObject({
+        restores_cost: true, movement_unit_cost: 3000, quantity_change: 2,
+      });
+      expect(announced()).toEqual([[
+        'order_item.accounting.restocked',
+        expect.objectContaining({
+          order_item_id: ITEM_ID, order_id: ORDER_ID, order_number: 'V-8', organization_id: 9,
+          store_id: 4, total_cost: 6000, restocked_at: expect.any(Date),
+          cost_exits: [{ order_item_id: ITEM_ID, cost: 6000 }],
+        }),
+      ]]);
+    });
+
+    it('como merma no mueve el costo', async () => {
+      const { announced, reverse } = build();
+      await reverse('waste');
+      expect(announced()).toEqual([]);
+    });
+
+    it('entregado ítem por ítem salió sin asiento de costo: vuelve a la bodega sin restar uno', async () => {
+      const { txMock, stockLevelManager, announced, reverse } = build();
+      txMock.inventory_transactions.findMany.mockResolvedValue([
+        { ...sold[0], notes: 'Entrega de item de orden' },
+      ]);
+      await reverse();
+      expect(stockLevelManager.updateStock).toHaveBeenCalledTimes(1);
+      expect(announced()).toEqual([]);
+    });
+
+    it('doble clic: el segundo no repone ni contabiliza otra vez', async () => {
+      const { txMock, stockLevelManager, announced, reverse } = build();
+      txMock.order_items.findFirst.mockResolvedValue({ cancelled_at: new Date() });
+      await reverse();
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(announced()).toEqual([]);
+    });
   });
 
   describe('QUI-1277 — adiciones de una línea de mostrador', () => {
@@ -4610,6 +4668,7 @@ describe('D.4 — recálculo de propina al cancelar (F-001)', () => {
       },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue([
           { total_price: 20000, order_item_taxes: [{ tax_amount: 3800 }] },

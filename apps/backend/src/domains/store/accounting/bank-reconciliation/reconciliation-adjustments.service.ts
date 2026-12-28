@@ -880,9 +880,9 @@ export class ReconciliationAdjustmentsService {
   }
 
   /**
-   * Gastos registrados, y costos bancarios escritos a mano contra la caja. Un
-   * gasto no guarda de qué banco salió: su pago se acredita a la cuenta
-   * asignada, que de fábrica es Caja.
+   * Gastos registrados, y costos bancarios escritos a mano contra la caja. El
+   * gasto que no dice de dónde salió se acredita a la cuenta asignada, que de
+   * fábrica es Caja; si dice que no fue de este banco, solo se avisa.
    */
   private async costsPaidElsewhere(
     reconciliation: ReconciliationRow,
@@ -1000,6 +1000,8 @@ export class ReconciliationAdjustmentsService {
           id: true,
           description: true,
           expense_date: true,
+          payment_source: true,
+          bank_account_id: true,
           expense_categories: { select: { name: true, account_code: true } },
         },
       }),
@@ -1032,6 +1034,7 @@ export class ReconciliationAdjustmentsService {
         date: Date;
         bank_cost: boolean;
       },
+      declared?: 'other_bank' | 'other_source',
     ): RecordedCost[] => {
       const left = cents - (spent.get(entry.id) ?? 0);
       const accounts = credited(entry);
@@ -1057,9 +1060,10 @@ export class ReconciliationAdjustmentsService {
             ? 'organization'
             : !paid
               ? 'unpaid'
-              : accounts.some((id) => bank_ids.has(id))
-                ? 'other_bank'
-                : 'paid',
+              : (declared ??
+                (accounts.some((id) => bank_ids.has(id))
+                  ? 'other_bank'
+                  : 'paid')),
           account_id: own && paid && accounts.length === 1 ? accounts[0] : null,
           store_id: entryLineStoreId(source?.store_id, entry.store_id),
         }),
@@ -1081,6 +1085,13 @@ export class ReconciliationAdjustmentsService {
             date: expense?.expense_date ?? entry.entry_date,
             bank_cost: isBankExpense(expense),
           },
+          expense?.payment_source === 'cash' ||
+            expense?.payment_source === 'other'
+            ? 'other_source'
+            : expense?.bank_account_id &&
+                expense.bank_account_id !== reconciliation.bank_account.id
+              ? 'other_bank'
+              : undefined,
         );
       }),
       ...manual

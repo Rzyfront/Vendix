@@ -24,6 +24,11 @@ export interface InvoicePdfData {
   // Emisor
   company_name: string;
   company_nit: string;
+  /**
+   * QUI-1441 — Registro Nacional de Turismo de la tienda, bajo el NIT. Solo en
+   * el papel: el XML no lo lleva. Ausente = no se imprime nada.
+   */
+  company_rnt?: string;
   company_address?: string;
   company_phone?: string;
   company_email?: string;
@@ -34,6 +39,8 @@ export interface InvoicePdfData {
    * (rollo 48 pt, hoja 60×60) para que los PDF de siempre no cambien.
    */
   company_logo_width_mm?: number;
+  /** QUI-1442 — alto máximo del logo en mm (`logo.sizing: 'fit'`). */
+  company_logo_max_height_mm?: number;
   /**
    * QUI-1200 (r2 H4) — `logo.position` of an exact logo, as the HTML preview
    * places it. Only read with `company_logo_width_mm`.
@@ -810,7 +817,7 @@ export class InvoicePdfBuilder {
     // horizontal room for a logo-beside-text arrangement.
     if (L.roll) {
       const exact_roll_logo = data.company_logo_buffer
-        ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, L.content)
+        ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, L.content, data.company_logo_max_height_mm)
         : null;
       if (data.company_logo_buffer && exact_roll_logo) {
         try {
@@ -861,6 +868,10 @@ export class InvoicePdfBuilder {
         .fontSize(this.fs(L, 8))
         .text(`NIT: ${data.company_nit}`, L.margin, doc.y + 2, center);
 
+      if (data.company_rnt) {
+        doc.text(`RNT ${data.company_rnt}`, L.margin, doc.y + 1, center);
+      }
+
       this.drawIssuerFiscalLines(doc, L, data, L.margin, center);
 
       if (data.company_address) {
@@ -877,7 +888,7 @@ export class InvoicePdfBuilder {
     }
 
     const exact_logo = data.company_logo_buffer
-      ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, L.content)
+      ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, L.content, data.company_logo_max_height_mm)
       : null;
     // A wide exact logo leaves no room beside it, and a centred one has none
     // at its sides: the issuer text goes below. A right logo leaves the text
@@ -941,6 +952,12 @@ export class InvoicePdfBuilder {
       .text(`NIT: ${data.company_nit}`, text_x, doc.y + 2, {
         width: text_width,
       });
+
+    if (data.company_rnt) {
+      doc.text(`RNT ${data.company_rnt}`, text_x, doc.y + 1, {
+        width: text_width,
+      });
+    }
 
     this.drawIssuerFiscalLines(doc, L, data, text_x, { width: text_width });
 
