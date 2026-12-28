@@ -115,7 +115,7 @@ function build(
   run: jest.Mock,
   redis = fakeRedis(),
   http?: jest.Mock,
-  aiPool?: { consume: jest.Mock },
+  aiPool?: { consumeUse: jest.Mock },
 ) {
   const prisma = {
     ai_engine_applications: { findMany: jest.fn().mockResolvedValue(rows) },
