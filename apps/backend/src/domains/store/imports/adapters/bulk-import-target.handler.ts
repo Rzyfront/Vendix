@@ -806,9 +806,11 @@ export class MenuItemsImportTarget extends BulkImportTarget<MenuItemsImportTarge
   private async hideUnplaced(ready: readonly ReadyUnit[], ctx: ApplyCtx, results: RowResults): Promise<void> {
     const now = this.visibility.get(ctx)?.now;
     if (!now) return;
-    const statusOf = (unit: ReadyUnit) => results.get(unit.rows[0].id)?.[0]?.status;
-    const placed = new Set(ready.flatMap((unit) => (statusOf(unit) === 'created' ? (dishOf(unit) ?? []) : [])));
-    const failed = new Set(ready.flatMap((unit) => (statusOf(unit) === 'error' ? (dishOf(unit) ?? []) : [])));
+    const resultOf = (unit: ReadyUnit) => results.get(unit.rows[0].id)?.[0];
+    // A row there was no time for never reached the writer.
+    const tried = (unit: ReadyUnit) => resultOf(unit)?.status === 'error' && resultOf(unit)?.error?.code !== BULK_PAGE_TIME_CODE;
+    const placed = new Set(ready.flatMap((unit) => (resultOf(unit)?.status === 'created' ? (dishOf(unit) ?? []) : [])));
+    const failed = new Set(ready.flatMap((unit) => (tried(unit) ? (dishOf(unit) ?? []) : [])));
     for (const product of failed) {
       const off = VISIBILITY_FLAGS.filter((flag) => now[product]?.[flag] === false);
       if (off.length > 0 && !placed.has(product)) await this.adapter.hideAgain(product, off, ctx);
