@@ -47,7 +47,7 @@ import type { CrmSegmentMembersImportTarget } from '../adapters/crm-segments/crm
 import type { InventoryAdjustmentsImportTarget } from '../adapters/inventory-adjustments.import-target';
 import { stockColumnMovement } from '../apply/import-apply.types';
 import { formatOptionLabels } from '../classify/cascade/format-ops';
-import { IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
+import { IMPORT_CASCADE_NOTICES, IMPORT_STOCK_FIELDS } from '../classify/cascade/target-labels';
 import { IMPORT_OUTCOME_CODES } from '../outcomes/import-row-outcomes.types';
 import {
   documentTablePage,
@@ -717,31 +717,61 @@ export class ImportStagingValidationService {
    * «¿Cómo vienen los decimales?» by the field each column goes to: the
    * analysis only asks about the columns it took for figures, and one with many
    * words («Agotado») is text for it. A column that goes to a text, a code or a
-   * SKU is not asked. One question at a time: an open one about the same column
+   * SKU is not asked, and an open question about one that is not imported goes
+   * away. The impact follows the field: in stock it stops the load. What was
+   * answered stays. One question at a time: an open one about the same column
    * (split it, its unit) goes first.
    */
   private async syncDecimalCards(ctx: TableValidationContext, decimals: ReadonlyMap<string, ColumnDecimals>): Promise<void> {
     const { run, table, handler, columns, figures } = ctx;
     if (!handler) return;
     const cards = (await this.decisions.list(run.id, table.id)).filter((card) => card.kind === 'format');
+    const asksDecimals = (card: (typeof cards)[number]) => Array.isArray(card.options) && card.options.some((o) => dataOf(o).value === 'comma');
+    const high = !!handler.movements?.length && handler.movements.every((m) => (handler.impact ? handler.impact(m) === 'high' : IMPORT_MOVEMENT_CATALOG[m]?.vex_handoff));
+    const impactOf = (field: string) => (high || IMPORT_STOCK_FIELDS.has(field) ? 'high' : 'low');
+    const update = (id: bigint, data: { status?: string; impact?: string }) =>
+      this.prisma.import_decisions.updateMany({ where: { id, run_id: run.id, status: 'open' }, data });
+
+    const retired = new Set<bigint>();
+    for (const card of cards) {
+      if (card.status !== 'open' || !asksDecimals(card)) continue;
+      const ref = decisionColumn(card.suggested);
+      const field = columns.find((c) => c.ref === ref)?.field;
+      // Nobody asks again about a table read by the AI: its question waits for the field.
+      if (!field && isDocumentTable(table)) continue;
+      if (!field || !figures.has(ref!)) {
+        await update(card.id, { status: 'obsolete' });
+        retired.add(card.id);
+      } else if (card.impact !== impactOf(field)) await update(card.id, { impact: impactOf(field) });
+    }
+    if (retired.size > 0 && !cards.some((card) => card.status === 'open' && !retired.has(card.id))) await this.dropDoubtfulNotice(ctx);
+
     for (const { ref, field } of columns) {
-      const card = cards.find((c) => decisionColumn(c.suggested) === ref);
-      const asked = !!card && Array.isArray(card.options) && card.options.some((o) => dataOf(o).value === 'comma');
-      if (!figures.has(ref)) {
-        if (asked && card.status === 'open') await this.decisions.obsolete(run.id, table.id, 'format', ref);
-        continue;
-      }
-      if (!decimals.get(ref)?.doubt || asked || card?.status === 'open') continue;
-      const high = handler.movements?.length && handler.movements.every((m) => (handler.impact ? handler.impact(m) === 'high' : IMPORT_MOVEMENT_CATALOG[m]?.vex_handoff));
+      if (!figures.has(ref) || !decimals.get(ref)?.doubt) continue;
+      const mine = cards.filter((card) => !retired.has(card.id) && decisionColumn(card.suggested) === ref);
+      if (mine.some((card) => card.status === 'open' || asksDecimals(card))) continue;
       await this.decisions.ensure(run, {
         kind: 'format',
         table_id: table.id,
         column: ref,
-        impact: high || IMPORT_STOCK_FIELDS.has(field) ? 'high' : 'low',
+        impact: impactOf(field),
         options: formatOptionLabels({ index: Number(ref), header: '', kind: 'decimal_separator' }),
         details: { format_kind: 'decimal_separator' },
       });
     }
+  }
+
+  /** «Hay columnas con un formato dudoso» goes with the last open question about it. */
+  private async dropDoubtfulNotice({ run, table }: TableValidationContext): Promise<void> {
+    const decided = dataOf(table.decided_by);
+    const before = Array.isArray(decided.notices) ? (decided.notices as unknown[]) : [];
+    const notices = before.filter((n) => dataOf(n).key !== IMPORT_CASCADE_NOTICES.doubtfulFormat);
+    if (notices.length === before.length) return;
+    table.decided_by = { ...decided, notices } as unknown as StagingTableRecord['decided_by'];
+    await this.prisma.import_tables.updateMany({
+      where: { id: table.id, run_id: run.id },
+      data: { decided_by: table.decided_by as unknown as Prisma.InputJsonValue },
+    });
   }
 
   /**

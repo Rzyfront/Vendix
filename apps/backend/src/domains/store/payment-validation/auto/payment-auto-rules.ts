@@ -12,6 +12,7 @@ export type AutoReasonCode =
   | 'not_pending'
   | 'before_activation'
   | 'partial_payment'
+  | 'over_balance'
   | 'split_order'
   | 'on_delivery_pending'
   | 'digital_pending'
@@ -58,6 +59,8 @@ export interface AutoFacts {
   /** Pendiente en una orden pendiente de pago, sin rechazo vigente ni aviso ya reservado. */
   still_pending: boolean;
   covers_order: boolean;
+  /** La transferencia es mayor que lo que hoy se debe de la orden. */
+  exceeds_balance: boolean;
   /** Bloqueo propio de la orden que el confirmador no deja pasar. */
   order_block: 'split' | 'on_delivery' | 'digital' | 'coupon' | null;
   /** La tienda descuenta inventario de la bodega de la caja: hace falta la caja de una persona. */
@@ -101,6 +104,9 @@ export function decideAutoValidation(facts: AutoFacts): AutoDecision {
   }
   if (!facts.covers_order) {
     add('partial_payment', 'La transferencia no cubre el saldo de la orden o hay otro pago por confirmar.');
+  }
+  if (facts.exceeds_balance) {
+    add('over_balance', 'La transferencia supera el saldo de la orden: valídala a mano y revisa qué hacer con lo que sobra.');
   }
   if (facts.order_block === 'split') {
     add('split_order', 'La cuenta de esta orden está dividida: cobra cada parte desde la orden.');

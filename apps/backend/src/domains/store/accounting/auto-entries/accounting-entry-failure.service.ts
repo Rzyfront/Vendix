@@ -125,6 +125,14 @@ export type AutoEntrySkipCause =
   | 'DETECTED_DEFAULT_EQUIVALENT'
   | 'DETECTED_ACCOUNT_SUSPENSE';
 
+/** QUI-1440 — un documento con un asiento por libro tiene una fila por libro. */
+function sameBook(event: unknown): Prisma.accounting_entry_failuresWhereInput {
+  const { one_per_book, accounting_entity_id } = (event ?? {}) as Partial<AutoEntryEventData>;
+  return one_per_book && accounting_entity_id
+    ? { event_payload: { path: ['accounting_entity_id'], equals: accounting_entity_id } }
+    : {};
+}
+
 /** Contexto mínimo para dejar rastro de una omisión sin asiento. */
 export interface AutoEntrySkipRecord {
   organization_id: number;
@@ -218,6 +226,7 @@ export class AccountingEntryFailureService {
               ...(event_data.one_per_store && {
                 store_id: event_data.store_id ?? null,
               }),
+              ...sameBook(event_data),
               resolved_at: null,
             },
             select: { id: true, event_payload: true },
@@ -405,6 +414,7 @@ export class AccountingEntryFailureService {
                 source_id: skip.source_id,
                 ...((skip.event_payload as { one_per_store?: true } | null)
                   ?.one_per_store && { store_id: skip.store_id ?? null }),
+                ...sameBook(skip.event_payload),
                 resolved_at: null,
               },
               select: { id: true },

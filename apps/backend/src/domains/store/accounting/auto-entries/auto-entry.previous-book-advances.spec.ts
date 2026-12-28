@@ -203,3 +203,88 @@ describe('AutoEntryService · anticipos de antes del cambio de modo (QUI-1451)',
     ]);
   });
 });
+
+/** QUI-1440 — un producto cancelado con abonos se corrige en el libro de cada abono. */
+describe('AutoEntryService · corrección de una venta con abonos en dos libros', () => {
+  const PREFIX = (AutoEntryService as any).POS_SALE_ENTRY_DESCRIPTION_PREFIX as string;
+  const sold = (source_id: number, accounting_entity_id: number | null) => ({
+    entry_id: accounting_entity_id ? source_id : null,
+    source_type: 'payment.received',
+    source_id,
+    accounting_entity_id,
+    description: `${PREFIX} 1`,
+    lines: [],
+  });
+  const event = {
+    event_id: 40,
+    order_id: 500,
+    order_number: 'V-1',
+    organization_id: 1,
+    store_id: 3,
+    payments: [
+      { payment_id: 11, change: { subtotal: -300_000 } },
+      { payment_id: 12, change: { subtotal: -200_000 } },
+    ],
+  };
+  const correct = (entries: ReturnType<typeof sold>[]) => {
+    const built = build();
+    jest.spyOn(built.service as any, 'documentEntries').mockResolvedValue(entries);
+    const posted = () =>
+      built.create.mock.calls.map(([entry]) => [
+        entry.accounting_entity_id,
+        entry.source_id,
+        entry.one_per_book ?? false,
+        entry.lines.reduce((sum, line) => sum + Number(line?.debit_amount ?? 0), 0),
+      ]);
+    return { ...built, posted };
+  };
+
+  it('con un solo libro, un solo asiento por el total', async () => {
+    const { service, posted } = correct([sold(11, STORE_BOOK), sold(12, STORE_BOOK)]);
+    await service.onBookedSaleCorrected(event);
+    expect(posted()).toEqual([[STORE_BOOK, 40, false, 5_000]]);
+  });
+
+  it('con dos libros, un asiento en cada uno por lo de sus abonos', async () => {
+    const { service, posted } = correct([sold(11, STORE_BOOK), sold(12, ORGANIZATION_BOOK)]);
+    await service.onBookedSaleCorrected(event);
+    expect(posted()).toEqual([
+      [STORE_BOOK, 40, true, 3_000],
+      [ORGANIZATION_BOOK, 40, true, 2_000],
+    ]);
+  });
+
+  it('un abono que espera en la bandeja va al libro vigente', async () => {
+    const { service, posted } = correct([sold(11, STORE_BOOK), sold(12, null)]);
+    await service.onBookedSaleCorrected(event);
+    expect(posted().map(([book]) => book)).toEqual([STORE_BOOK, ORGANIZATION_BOOK]);
+  });
+
+  it('si un libro falla, el otro recibe su asiento y el fallo se avisa', async () => {
+    const { service, create, posted } = correct([sold(11, STORE_BOOK), sold(12, ORGANIZATION_BOOK)]);
+    create.mockRejectedValueOnce(new Error('mes cerrado'));
+    await expect(service.onBookedSaleCorrected(event)).rejects.toThrow('mes cerrado');
+    expect(posted()).toHaveLength(2);
+  });
+
+  it('al anular un pago solo se deshace lo corregido en su libro', async () => {
+    const { service } = build({
+      payments: {
+        findFirst: async () => ({
+          gateway_response: {
+            sale_corrections: [
+              { event_id: 40, change: { subtotal: -300_000 } },
+              { event_id: 41, change: { subtotal: -100_000 } },
+            ],
+          },
+        }),
+      },
+    });
+    jest.spyOn(service as any, 'documentEntries').mockResolvedValue([
+      { source_id: 40, accounting_entity_id: STORE_BOOK },
+      { source_id: 41, accounting_entity_id: ORGANIZATION_BOOK },
+    ]);
+    const undone = await (service as any).bookedCorrectionsOf(11, 1, STORE_BOOK);
+    expect(undone).toMatchObject({ subtotal: -300_000 });
+  });
+});

@@ -29,6 +29,7 @@ import {
   type SelectorOption,
 } from '../../../../../../../../shared/components/selector/selector.component';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
+import { VexFabClearDirective } from '../../../../../../../../shared/components/vex-floating-avatar/vex-fab-clear.directive';
 import { importMovementEnabled } from '../../../../../../../../shared/constants/import-decisions';
 import {
   IMPORT_TARGET_KEYS,
@@ -138,6 +139,7 @@ interface ActionCard {
     RouterLink,
     ScrollableTabsComponent,
     SelectorComponent,
+    VexFabClearDirective,
   ],
   providers: [ReviewStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -594,6 +596,7 @@ interface ActionCard {
       <!-- Fixed bar -->
       @if (!review.readOnly() && !allOut()) {
         <div
+          appVexFabClear
           class="sticky bottom-0 z-10 flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface py-3"
           role="group"
           [attr.aria-label]="copy.barLabel"

@@ -228,6 +228,21 @@ describe('AccountingEntryFailureService — fila apartada (QUI-1399)', () => {
     expect(queue.add).toHaveBeenCalledTimes(1);
   });
 
+  it('un documento con un asiento por libro busca la fila de su libro', async () => {
+    const { service, table } = build();
+    const by_book = { ...event, accounting_entity_id: 70, one_per_book: true as const };
+    await service.recordFailure(by_book, new Error('sin cuenta'));
+    expect(table.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          event_payload: { path: ['accounting_entity_id'], equals: 70 },
+        }),
+      }),
+    );
+    await service.recordFailure({ ...event, accounting_entity_id: 70 }, new Error('sin cuenta'));
+    expect((table.findFirst.mock.lastCall as any[])[0].where).not.toHaveProperty('event_payload');
+  });
+
   it('al asentar solo cierra la fila apartada, no otros avisos', async () => {
     const { service, table } = build();
     await service.releaseReserved(event);

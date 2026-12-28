@@ -347,6 +347,7 @@
         [saving]="confirmSaving()"
         [problem]="confirmProblem()"
         (confirmed)="confirmStatusChange($event)"
+        (edited)="onConfirmEdited()"
         (dismissed)="closeStatusConfirm()"
       />
     }

@@ -265,13 +265,19 @@ export async function returnedParts(
       .reduce((sum, item) => sum + Number(item.dispatched_quantity), 0);
     steps.push({ at: (note.delivered_at ?? note.created_at)?.getTime() ?? 0, back });
   }
+  // Unidades entregadas que se cancelaron antes y volvieron: la línea ya no las cuenta.
+  let cancelled = 0;
+  for (const { at, back } of await cancelledUnits(tx, line)) {
+    cancelled += back;
+    steps.push({ at, back });
+  }
   if (!steps.some((step) => step.is_current)) {
     steps.push({ at: Number.MAX_SAFE_INTEGER, back: units, is_current: true });
   }
   // En una misma decisión, lo que vuelve entra antes de que salga su reposición.
   steps.sort((a, b) => a.at - b.at || Number(!!a.out) - Number(!!b.out));
 
-  const with_customer: ReturnedPart[] = [{ ...sale, units: Number(line.quantity) }];
+  const with_customer: ReturnedPart[] = [{ ...sale, units: Number(line.quantity) + cancelled }];
   for (const { back = 0, out, is_current } of steps) {
     if (out) {
       with_customer.push(out);
@@ -290,6 +296,27 @@ export async function returnedParts(
     if (is_current) return left > 0 ? [...parts, { ...sale, units: left }] : parts;
   }
   return [{ ...sale, units }];
+}
+
+/** QUI-1440 — cancelaciones por partes de lo entregado que volvieron al inventario. */
+async function cancelledUnits(tx: Tx, line: ReturnedLine): Promise<{ at: number; back: number }[]> {
+  const events =
+    (await tx.order_events?.findMany({
+      where: { order_id: line.order_id, order_item_id: line.id, event_type: 'item_cancelled' },
+      select: { created_at: true, payload: true },
+    })) ?? [];
+  return events.flatMap(({ created_at, payload }) => {
+    const { partial, delivered, destination, quantity_cancelled } = (payload ?? {}) as {
+      partial?: boolean;
+      delivered?: boolean;
+      destination?: string;
+      quantity_cancelled?: number;
+    };
+    const back = Number(quantity_cancelled ?? 0);
+    return partial && delivered && destination === 'restock' && back > 0
+      ? [{ at: created_at.getTime(), back }]
+      : [];
+  });
 }
 
 type Decision = Prisma.order_return_decisionsGetPayload<{

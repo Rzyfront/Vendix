@@ -176,6 +176,36 @@ describe('KdsStatusConfirmModalComponent', () => {
     expect(sent).toEqual([]);
   });
 
+  for (const status of ['ready', 'delivered'] as const) {
+    it(`corregir tras «Sin confirmar» no se pierde si el ticket llega en «${status}»`, async () => {
+      await open('ready', ticket('in_preparation', [dish(1), dish(2)]));
+      let edited = 0;
+      fixture.componentInstance.edited.subscribe(() => (edited += 1));
+      await tap(one('kds-confirm-all'));
+      expect(edited).toBe(0);
+      await update('problem', 'Sin confirmar');
+      await tap(all('kds-confirm-check')[0]);
+      expect(edited).toBe(1);
+
+      await update('ticket', ticket(status, [dish(1, { status }), dish(2, { status })]));
+      expect(one('kds-confirm-moved')).toBeUndefined();
+      expect(all('kds-confirm-check')[0].getAttribute('aria-checked')).toBe('false');
+      await tap(one('kds-confirm-go'));
+      expect(sent).toEqual([{ kind: 'items', changes: [{ itemId: 1, ready: false }] }]);
+    });
+  }
+
+  it('la corrección se envía aunque el envío anterior todavía no haya llegado', async () => {
+    await open('ready', ticket('in_preparation', [dish(1), dish(2)]));
+    await tap(one('kds-confirm-all'));
+    await update('problem', 'Sin confirmar');
+    await tap(all('kds-confirm-check')[0]);
+    await tap(one('kds-confirm-go'));
+    expect(sent).toEqual([
+      { kind: 'items', changes: [{ itemId: 1, ready: false }, { itemId: 2, ready: true }] },
+    ]);
+  });
+
   it('si no carga lo que le quitaron a un plato, lo dice y deja reintentar', async () => {
     answer = throwError(() => 'sin red');
     await open(

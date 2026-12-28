@@ -81,16 +81,29 @@ export function isUnanswered(error: unknown): boolean {
   return typeof status !== 'number' || status === 0 || status === 502 || status === 504;
 }
 
-/** Corta si nadie contesta y repite una vez; un rechazo del servidor no se repite. */
-export const patient = <T>(): MonoTypeOperatorFunction<T> =>
+/**
+ * Corta si nadie contesta y repite una vez; un rechazo del servidor no se repite.
+ * `retryError`: con qué error queda si también falla el segundo intento.
+ */
+export const patient = <T>(
+  retryError: (error: unknown) => unknown = (error) => error,
+): MonoTypeOperatorFunction<T> =>
   pipe(
     timeout<T>(SEND_TIMEOUT_MS),
     retry<T>({
-      count: 1,
-      delay: (error: unknown) =>
-        isUnanswered(error) ? timer(SEND_RETRY_DELAY_MS) : throwError(() => error),
+      delay: (error: unknown, attempt: number) => {
+        if (attempt > 1) return throwError(() => retryError(error));
+        return isUnanswered(error) ? timer(SEND_RETRY_DELAY_MS) : throwError(() => error);
+      },
     }),
   );
+
+/**
+ * Para mandar una hoja: el primer envío quedó sin respuesta y pudo entrar a la cola,
+ * así que un rechazo del segundo no prueba que no vaya a salir.
+ */
+const patientSend = <T>(): MonoTypeOperatorFunction<T> =>
+  patient<T>(() => new PrintUnansweredError());
 
 /** Manda un documento a Vendix Print, si la tienda le puso impresora. */
 @Injectable({ providedIn: 'root' })
@@ -130,7 +143,7 @@ export class DirectPrintService {
             ...(request_id && { request_id }),
             ...(notices.length && { notices }),
           })
-          .pipe(patient()),
+          .pipe(patientSend()),
       ),
     );
     if (!sent) {
@@ -177,7 +190,7 @@ export class DirectPrintService {
             request_id,
             ...(request.orderId && { order_id: request.orderId }),
           })
-          .pipe(patient()),
+          .pipe(patientSend()),
       ),
     );
     if (job === undefined) return null;

@@ -1332,6 +1332,16 @@ export class KdsBoardPageComponent implements OnInit, OnDestroy {
   }
 
   /**
+   * Cambió una marca después de «Sin confirmar»: lo que faltaba del envío anterior ya
+   * no sale y su respuesta no cierra la ventana. El ticket que traiga sí se aplica.
+   */
+  onConfirmEdited(): void {
+    if (this.confirmSaving()) return;
+    this.confirmAttempt += 1;
+    this.confirmSentTarget.set(null);
+  }
+
+  /**
    * Usa las mismas rutas que un toque: el ticket entero con `start` / `markReady`,
    * o cada plato con `setItemReady`. La ventana sigue abierta hasta que el servidor
    * responde, para no perder lo marcado si no se guardó.

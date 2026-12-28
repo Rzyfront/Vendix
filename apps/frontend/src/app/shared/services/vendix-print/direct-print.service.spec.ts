@@ -224,6 +224,29 @@ describe('DirectPrintService', () => {
     expect(api.send).toHaveBeenCalledTimes(1);
   });
 
+  for (const status of [403, 429, 500, 503]) {
+    it(`sin respuesta y luego un ${status}: no sabemos si salió, no se abre el navegador`, async () => {
+      let calls = 0;
+      api.send.and.returnValue(defer(() => http(++calls === 1 ? 0 : status)));
+      let failure: unknown;
+      direct.send(TICKET).catch((error: unknown) => (failure = error));
+      await settle();
+      jasmine.clock().tick(1_000);
+      await settle();
+      expect(calls).toBe(2);
+      expect(failure).toBeInstanceOf(PrintUnansweredError);
+      expect(live.announceRejected).not.toHaveBeenCalled();
+    });
+  }
+
+  it('un rechazo en el primer intento no se repite y sigue con el navegador', async () => {
+    let calls = 0;
+    api.send.and.returnValue(defer(() => (calls++, http(500))));
+    expect(await direct.send(TICKET)).toBeNull();
+    expect(calls).toBe(1);
+    expect(live.announceRejected).toHaveBeenCalledTimes(1);
+  });
+
   it('si nadie contesta lo dice, no pasa al navegador, y volver a tocar repite el mismo envío', async () => {
     api.send.and.returnValue(NEVER);
     const sent = direct.send(TICKET);

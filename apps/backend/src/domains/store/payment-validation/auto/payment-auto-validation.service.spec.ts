@@ -521,6 +521,14 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
     expect(await t.sweep()).toBe(1);
   });
 
+  it('si la orden bajó y la transferencia la supera, no se valida sola y dice por qué', async () => {
+    const t = build();
+    t.state.order = { active_financial_split_id: null, grand_total: 120_000, remaining_balance: 120_000 };
+    expect(await t.sweep()).toBe(0);
+    expectUntouched(t);
+    expect(await t.run(() => t.service.explain(REF))).toMatchObject({ status: 'blocked', reasons: [{ code: 'over_balance' }] });
+  });
+
   it('con el cupón agotado explica el motivo en vez de prometer que lo valida', async () => {
     const t = build();
     Object.assign(t.state, { order: { coupon_id: 4 }, coupon: { current_uses: 5, max_uses: 5 } });
@@ -539,6 +547,7 @@ describe('PaymentAutoValidationService (QUI-1449)', () => {
       s.twins = [{ id: 11, order_id: 911, state: 'pending', created_at: REGISTERED, bank_account_id: null, orders: { channel: 'pos' } }];
     }],
     ['el cupón se agota', (s) => { s.order = { coupon_id: 4 }; s.coupon = { current_uses: 5, max_uses: 5 }; }],
+    ['cancelan un producto', (s) => { s.order = { grand_total: 120_000, remaining_balance: 120_000 }; }],
     ['la orden se cancela', (s) => { s.payment.orders.state = 'cancelled'; }],
     ['alguien ya lo validó', (s) => { s.payment.state = 'succeeded'; }],
   ])('dentro de la transacción vuelve a comprobar: %s', async (_name, change) => {

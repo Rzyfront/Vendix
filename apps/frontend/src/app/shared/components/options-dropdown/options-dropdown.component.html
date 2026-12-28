@@ -213,13 +213,24 @@
                 [disabled]="filter.disabled || false"
                 />
             }
-            <!-- Texto o número libre -->
-            @if (filter.type === 'text' || filter.type === 'amount') {
+            <!-- Valor en dinero: se escribe con los separadores de la tienda
+                 («50.000») y entrega el número («50000»). -->
+            @if (filter.type === 'amount') {
               <input
-                [type]="filter.type === 'amount' ? 'number' : 'text'"
-                [attr.inputmode]="filter.type === 'amount' ? 'decimal' : null"
-                [attr.min]="filter.type === 'amount' ? 0 : null"
-                [attr.maxlength]="filter.type === 'text' ? 120 : null"
+                appCurrencyInput
+                [id]="filterControlId(filter.key)"
+                [ngModel]="getFilterValue(filter.key) ? +getFilterValue(filter.key) : null"
+                (ngModelChange)="onFilterChange(filter.key, $event)"
+                class="date-filter-input"
+                [placeholder]="filter.placeholder || ''"
+                [disabled]="filter.disabled || false"
+                />
+            }
+            <!-- Texto libre -->
+            @if (filter.type === 'text') {
+              <input
+                type="text"
+                maxlength="120"
                 [id]="filterControlId(filter.key)"
                 [ngModel]="getFilterValue(filter.key)"
                 (ngModelChange)="onFilterChange(filter.key, $event)"
