@@ -1,6 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ServiceSessionsService } from './service-sessions.service';
+import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { rentalBlocksConsumed } from './utils/session-order-lines.util';
 import { BusinessHoursService } from '../reservations/business-hours/business-hours.service';
@@ -2638,6 +2639,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
         const effects = { alreadyCancelled: false };
         const seam = {
+          assertMayCancelReopenedDelivery: jest.fn().mockResolvedValue(undefined),
           cancelOrderItemInTx: jest.fn().mockResolvedValue(effects),
           runOrderItemCancelEffectsAfterCommit: jest.fn().mockResolvedValue(undefined),
         };
@@ -2648,6 +2650,10 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       it('se quita como en la mesa: cancela su fila de barra y no borra la línea', async () => {
         const { tx, effects, seam } = setup([{ id: 3, status: 'pending', is_delivery_only: true }]);
         await expect(service.removeItem(30, 1)).resolves.toEqual({ deleted: true, itemId: 1, grand_total: 0 });
+        expect(seam.assertMayCancelReopenedDelivery).toHaveBeenCalledWith(tx, 200, [1]);
+        expect(seam.assertMayCancelReopenedDelivery.mock.invocationCallOrder[0]).toBeLessThan(
+          seam.cancelOrderItemInTx.mock.invocationCallOrder[0],
+        );
         expect(seam.cancelOrderItemInTx).toHaveBeenCalledWith(tx, expect.objectContaining({ orderItemId: 1, skipTotalsRecalc: true }));
         expect(seam.runOrderItemCancelEffectsAfterCommit).toHaveBeenCalledWith(200, 1, 1, effects);
         expect(tx.order_items.delete).not.toHaveBeenCalled();
@@ -2664,6 +2670,109 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
         const { seam } = setup([{ id: 3, status, is_delivery_only: false }]);
         await expect(service.removeItem(30, 1)).rejects.toMatchObject({ message: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden' });
         expect(seam.cancelOrderItemInTx).not.toHaveBeenCalled();
+      });
+
+      describe('con las reglas reales de la orden', () => {
+        const CANCEL_DELIVERED = 'store:orders:order_flow:cancel_delivered';
+
+        /** `reopened`: la barra la entregó con «Listo» y luego lo deshizo; la unidad ya había salido. */
+        const real = (o: { reopened: boolean; permissions?: string[]; autoDelivery?: boolean }) => {
+          const { tx } = setup([], o.autoDelivery ?? true);
+          jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+            store_id: 1, user_id: 9, roles: ['supervisor'], is_super_admin: false,
+            permissions: ['store:reservations:update', ...(o.permissions ?? [])],
+          } as any);
+          const row: any = { id: 3, status: 'pending', is_delivery_only: true, kitchen_ticket_id: 8, kitchen_ticket: { id: 8, status: 'pending' } };
+          const line: any = {
+            id: 1, product_id: 5, product_variant_id: null, product_name: 'Cerveza', quantity: 1, stock_units_consumed: null,
+            products: { product_type: 'physical', track_inventory: true, is_combo: false }, product_variants: null, service_line_kind: null,
+            fulfillment_destination: 'stock', addons_consumed_at: null, inventory_consumed_at_fire: false,
+            inventory_committed: o.reopened, delivered_at: null, cancelled_at: null, kitchen_ticket_items: [row],
+          };
+          tx.order_items.findFirst.mockImplementation(async () => ({ ...line }));
+          tx.order_items.update.mockImplementation(async ({ data }: any) => Object.assign(line, data));
+          const delivered = o.reopened ? [{ id: 1, event_type: 'item_delivered', payload: { stock_cost: 600 } }] : [];
+          tx.orders.findFirst.mockResolvedValue({ id: 200, store_id: 1, stores: { organization_id: 1 }, order_events: delivered });
+          tx.order_events = { findMany: jest.fn().mockResolvedValue(delivered) };
+          tx.audit_logs = { findFirst: jest.fn().mockResolvedValue(o.reopened ? { id: 70 } : null) };
+          tx.inventory_transactions = {
+            findMany: jest.fn().mockResolvedValue(
+              o.reopened ? [{ id: 1, notes: 'Entrega de item de orden', quantity_change: -1, total_cost: 600 }] : [],
+            ),
+          };
+          tx.kitchen_ticket_items = {
+            findFirst: jest.fn(async () => ({ ...row })),
+            findMany: jest.fn(async () => [{ status: row.status }]),
+            update: jest.fn(async ({ data }: any) => Object.assign(row, data)),
+          };
+          tx.kitchen_tickets = { update: jest.fn().mockResolvedValue({}) };
+          const stock = {
+            getDefaultLocationForProduct: jest.fn().mockResolvedValue(7),
+            updateStock: jest.fn().mockResolvedValue({ cost_snapshot: { unit_cost: 600, total_cost: 600 } }),
+            releaseReservationQuantity: jest.fn().mockResolvedValue(0),
+          };
+          const kds = { emitTicketCancelledEvent: jest.fn(), emitTicketUpdatedEvent: jest.fn() };
+          (service as any).orderFlow = new OrderFlowService(
+            {} as any, { emit: jest.fn() } as any, {} as any, {} as any, {} as any, stock as any,
+            {} as any, {} as any, {} as any, kds as any,
+          );
+          return { tx, line, row, stock };
+        };
+
+        const expectUntouched = ({ tx, line, row, stock }: ReturnType<typeof real>) => {
+          expect(line.cancelled_at).toBeNull();
+          expect(row.status).toBe('pending');
+          expect(tx.order_items.update).not.toHaveBeenCalled();
+          expect(tx.order_items.delete).not.toHaveBeenCalled();
+          expect(tx.kitchen_tickets.update).not.toHaveBeenCalled();
+          expect(stock.updateStock).not.toHaveBeenCalled();
+          expect(stock.releaseReservationQuantity).not.toHaveBeenCalled();
+          expect((service as any).recalcOrderTotals).not.toHaveBeenCalled();
+          expect((service as any).writeProgress).not.toHaveBeenCalled();
+        };
+
+        it('entrega deshecha, sin el permiso de cancelar lo entregado: se rechaza y no cambia nada', async () => {
+          const ctx = real({ reopened: true });
+          await expect(service.removeItem(30, 1)).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_DELIVERED_PERM_001' });
+          // Pregunta por esta línea de esta orden, dentro de la misma transacción.
+          expect(ctx.tx.audit_logs.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({
+              resource_id: 200,
+              OR: [{ metadata: { path: ['order_item_ids'], array_contains: [1] } }],
+            }),
+          }));
+          expectUntouched(ctx);
+        });
+
+        it('entrega deshecha, con el permiso: se quita y las existencias vuelven una sola vez', async () => {
+          const { tx, line, row, stock } = real({ reopened: true, permissions: [CANCEL_DELIVERED] });
+          await expect(service.removeItem(30, 1)).resolves.toEqual({ deleted: true, itemId: 1, grand_total: 0 });
+          expect(line.cancelled_at).toBeInstanceOf(Date);
+          expect(row.status).toBe('cancelled');
+          expect(stock.updateStock).toHaveBeenCalledWith(
+            expect.objectContaining({ product_id: 5, location_id: 7, quantity_change: 1, movement_type: 'return' }), tx,
+          );
+          // Un segundo toque encuentra la línea cancelada: no devuelve otra vez.
+          await expect(service.removeItem(30, 1)).rejects.toMatchObject({ message: 'Cerveza se canceló: no se cobra y queda como registro.' });
+          expect(stock.updateStock).toHaveBeenCalledTimes(1);
+          expect(stock.releaseReservationQuantity).not.toHaveBeenCalled();
+        });
+
+        it('una línea que nunca se entregó se quita sin el permiso y solo suelta su reserva', async () => {
+          const { tx, line, stock } = real({ reopened: false });
+          await expect(service.removeItem(30, 1)).resolves.toEqual({ deleted: true, itemId: 1, grand_total: 0 });
+          expect(line.cancelled_at).toBeInstanceOf(Date);
+          expect(stock.releaseReservationQuantity).toHaveBeenCalledTimes(1);
+          expect(stock.releaseReservationQuantity).toHaveBeenCalledWith('order', 200, 5, undefined, 1, 'cancelled', tx);
+          expect(stock.updateStock).not.toHaveBeenCalled();
+        });
+
+        it.each([[[]], [[CANCEL_DELIVERED]]])('con la opción apagada sigue bloqueada, con permisos %j', async (permissions: string[]) => {
+          const ctx = real({ reopened: true, permissions, autoDelivery: false });
+          await expect(service.removeItem(30, 1)).rejects.toMatchObject({ message: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden' });
+          expect(ctx.tx.audit_logs.findFirst).not.toHaveBeenCalled();
+          expectUntouched(ctx);
+        });
       });
     });
 

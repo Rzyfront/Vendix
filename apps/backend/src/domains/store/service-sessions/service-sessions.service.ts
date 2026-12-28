@@ -3283,6 +3283,8 @@ export class ServiceSessionsService {
           where: { id: session.order_id!, store_id: storeId },
           select: { id: true, store_id: true, stores: { select: { organization_id: true } } },
         });
+        // Same rule as the order, the table and the item changes (QUI-1440).
+        await this.orderFlow.assertMayCancelReopenedDelivery(tx, session.order_id!, [itemId]);
         const cancelEffects = await this.orderFlow.cancelOrderItemInTx(tx, {
           order: account,
           orderItemId: itemId,
