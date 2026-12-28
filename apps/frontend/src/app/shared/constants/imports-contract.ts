@@ -1280,6 +1280,7 @@ export const IMPORT_REVERT_SOFT_DEPENDENCIES: Readonly<
 > = {
   opening_balances: [
     'inventory_adjustments',
+    'org_inventory_adjustments',
     'receivables_opening',
     'payables_opening',
     'wallets_opening',
@@ -2144,6 +2145,32 @@ export interface ImportStockEntryView {
    * initial stock above. Absent when the import counts nothing.
    */
   counts?: { surplus: ImportStockCountEntries; shrinkage: ImportStockCountEntries; without_cost: number };
+  /**
+   * Stock of an organization (u5-25): the same figures of each store, in its
+   * own accounts; the ones above are their sum, with an account only when all
+   * use the same. Absent when the stock is of one store, the one of the run.
+   */
+  by_store?: ImportStockEntryStoreView[];
+}
+
+/** Entries of the stock one store holds; `store_id: null` = the central warehouse. */
+export interface ImportStockEntryStoreView
+  extends Pick<
+    ImportStockEntryView,
+    | 'applies'
+    | 'entries_count'
+    | 'total'
+    | 'debit_account'
+    | 'credit_account'
+    | 'without_cost'
+    | 'counts'
+    | 'created'
+    | 'in_process'
+    | 'missing'
+    | 'unclassified'
+  > {
+  store_id: number | null;
+  store_name: string;
 }
 
 /**
@@ -2543,6 +2570,8 @@ export const IMPORT_REVERT_BLOCK_REASONS = [
   'key_taken',
   /** It would give back a tax, and who undoes may not approve it (T37.5). */
   'tax_not_approved',
+  /** Its warehouse is of a store this undo did not lock (organization stock). */
+  'location_store_changed',
 ] as const;
 
 /** Typed reason of a blocked (or already reverted) item (§9.3). */
