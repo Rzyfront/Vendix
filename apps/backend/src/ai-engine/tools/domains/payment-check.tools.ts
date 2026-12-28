@@ -61,7 +61,7 @@ export function createPaymentCheckTools({ checks, blocks, channelOf }: PaymentCh
           around: {
             type: 'string',
             description:
-              'Hora aproximada del pago, en ISO con zona (2027-01-05T15:40:00-05:00). Solo con amount y si la persona la dijo; sin ella se miran los últimos 30 minutos. Si eligió entre varios pagos, el occurred_at exacto de ese.',
+              'Hora aproximada del pago, en ISO y UTC (2027-01-05T20:40:00Z). Solo con amount y si la persona la dijo; sin ella se miran los últimos 30 minutos. Si eligió entre varios pagos, el occurred_at exacto de ese.',
           },
           payment_ref: {
             type: 'string',
