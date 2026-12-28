@@ -4,6 +4,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { closeTwoStoreHarness, describeTwoStores, withTwoStores } from '../../../../../test/imports/two-store.harness';
 import { JOB, makeEnv, setupRun, skus, widgetHandler, type Env } from '../runs/import-run.pg-fixtures-spec';
 import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
+import { IMPORT_ARCHIVE_MAX_UNREADABLE } from '../archive/import-archive.repository';
 import { ImportApplyProcessor } from './import-apply.processor';
 import { ImportApplyReconciler, importArchiveBackoffSeconds } from './import-apply.reconciler';
 import { ImportApplyRepository } from './import-apply.repository';
@@ -16,6 +17,7 @@ import {
   importArchiveGuardKey,
   importArchiveJobId,
   importArchiveTriesKey,
+  readArchiveTries,
 } from './import-archive-job';
 
 /**
@@ -232,7 +234,7 @@ describeTwoStores('Pedir el archivo histórico · Postgres (u6-02)', () => {
       queue.live = true;
       await reconciler.reconcile(new Date());
       // Its job lives: nothing died, nothing is counted nor waits.
-      expect(await env.redis.get(importArchiveTriesKey(public_id))).toBe('1');
+      expect(await env.redis.get(importArchiveTriesKey(public_id))).toBe('1:1');
       expect(await env.redis.get(importArchiveGuardKey(public_id))).toBeNull();
       queue.live = false;
       await reconciler.reconcile(new Date());
@@ -240,6 +242,49 @@ describeTwoStores('Pedir el archivo histórico · Postgres (u6-02)', () => {
       expect(queue.deaths.get(writing)).toBe(2);
       queue.live = true;
       expect((await reconciler.reconcile(new Date())).archives).toBe(0);
+    });
+  });
+
+  it('las fallas normales no cuentan como cortes: «se cortó N veces seguidas» solo cuenta los seguidos (u6-36)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { queue, reconciler } = withQueue(env);
+      const { id, public_id } = await h.createRun(h.a, { archive_status: 'failed' });
+      const deaths: unknown[] = [];
+      for (const archive_status of ['failed', 'failed', 'failed', 'writing', 'writing', 'failed', 'writing']) {
+        await h.tx.import_runs.updateMany({ where: { id, store_id: h.a.store_id }, data: { archive_status } });
+        await env.redis.del(importArchiveGuardKey(public_id));
+        await reconciler.reconcile(new Date());
+        deaths.push(queue.deaths.get(id));
+      }
+      expect(deaths).toEqual([0, 0, 0, 1, 2, 0, 1]);
+      // They all make the next one wait longer.
+      expect(readArchiveTries(await env.redis.get(importArchiveTriesKey(public_id)))).toEqual({ tries: 7, cuts: 1 });
+    });
+  });
+
+  it('un original ilegible deja de pedirse en el tope, también sin su cuenta en Redis, y se pide de nuevo si la importación cambia (u6-36)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { queue, reconciler } = withQueue(env);
+      const run = await h.createRun(h.a, { archive_status: 'failed' });
+      const mine = { store_id: h.a.store_id, run_id: run.id };
+      const { id: source_id } = await h.tx.import_sources.findFirstOrThrow({ where: mine });
+      const { id } = await h.tx.import_archives.create({
+        data: { ...mine, organization_id: h.a.organization_id, source_id, table_key: 'original', kind: 'document', name: 'x', status: 'failed', row_count: IMPORT_ARCHIVE_MAX_UNREADABLE - 1 },
+      });
+      const asks = async () => {
+        await env.redis.del(importArchiveGuardKey(run.public_id));
+        await env.redis.del(importArchiveTriesKey(run.public_id));
+        queue.asked.length = 0;
+        await reconciler.reconcile(new Date());
+        return queue.asked.includes(run.id);
+      };
+      expect(await asks()).toBe(true);
+      await h.tx.import_archives.updateMany({ where: { id, store_id: h.a.store_id }, data: { row_count: IMPORT_ARCHIVE_MAX_UNREADABLE } });
+      expect(await asks()).toBe(false);
+      await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: h.a.store_id }, data: { archive_status: 'pending' } });
+      expect(await asks()).toBe(true);
     });
   });
 });
