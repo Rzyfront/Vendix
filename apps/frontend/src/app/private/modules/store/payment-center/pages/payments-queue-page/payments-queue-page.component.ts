@@ -33,6 +33,7 @@ import {
   rowNoticeId,
 } from '../../interfaces/payment-center.interface';
 import { PaymentActionsService } from '../../services/payment-actions.service';
+import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { bankAccountLabel, methodLabel, originLabel, VARIANT_COLOR } from '../../utils/payment-center-view.util';
 import { ListUrlConfig, ListUrlStateService, lastPageIfEmptied } from '../../../../../../shared/services/list-url-state.service';
@@ -66,6 +67,7 @@ export function isBatchValidatable(item: PaymentCenterItem): boolean {
     ButtonComponent,
     EmptyStateComponent,
     IconComponent,
+    PaymentDisclaimerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './payments-queue-page.component.html',

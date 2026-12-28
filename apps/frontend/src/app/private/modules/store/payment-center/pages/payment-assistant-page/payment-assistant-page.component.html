@@ -24,6 +24,18 @@
     <!-- QUI-1447 · Connection status and way in to «Conectar mi banco» -->
     <app-bank-connection-strip [reloadKey]="s" />
 
+    <!-- QUI-1464 · The disclaimer changed: the automatic validation waits until someone accepts it -->
+    @if (disclaimerPending()) {
+      <app-alert-banner variant="warning" icon="alert-triangle">
+        La validación automática está en pausa: hay un aviso de responsabilidad nuevo. Mientras no se acepte, el asistente solo sugiere y una persona valida.
+        @if (canEdit()) {
+          <app-button bannerActions variant="outline" size="sm" [loading]="accepting()" (clicked)="acceptDisclaimer()">
+            Leer y aceptar
+          </app-button>
+        }
+      </app-alert-banner>
+    }
+
     <!-- 1 · General switch and privacy (S1, ticket 30) -->
     <app-card [responsive]="true">
       <div class="flex items-start gap-3">
@@ -54,6 +66,8 @@
         [formControl]="emailCtrl"
         (changed)="onToggle('notices_email_enabled', $event)"
       />
+
+      <app-payment-disclaimer class="mt-4" />
 
       <details class="mt-4 rounded-xl border border-border bg-background p-3 text-sm">
         <summary class="cursor-pointer font-semibold text-text-primary">Privacidad: qué leemos y qué guardamos</summary>
@@ -329,6 +343,9 @@
             </div>
             @if (autoActiveText(); as text) {
               <p class="mt-2 text-xs text-text-secondary">{{ text }}</p>
+              @if (disclaimerAcceptedText(); as accepted) {
+                <p class="mt-1 text-xs text-text-secondary">{{ accepted }}</p>
+              }
             } @else if (!s.enabled) {
               <p class="mt-2 text-xs text-text-secondary">Para elegir la validación automática, enciende primero el asistente.</p>
             }

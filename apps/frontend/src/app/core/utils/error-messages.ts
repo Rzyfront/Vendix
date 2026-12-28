@@ -1749,6 +1749,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:
     'Activa el asistente de validación antes de elegir la validación automática.',
+  PAYVAL_DISCLAIMER_REQUIRED:
+    'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:

@@ -52,6 +52,8 @@ import { PaymentAiService } from '../../services/payment-ai.service';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { BankConnectionStripComponent } from '../../components/bank-connection-strip/bank-connection-strip.component';
+import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
+import { PaymentDisclaimer, PaymentDisclaimerService } from '../../services/payment-disclaimer.service';
 import { AssistantGuideComponent } from '../../components/assistant-guide/assistant-guide.component';
 
 /** One «Probar» run: its own server `since`, failures and in-flight flag. */
@@ -135,6 +137,7 @@ export function connectionText(
     IconComponent,
     InputComponent,
     MultiSelectorComponent,
+    PaymentDisclaimerComponent,
     SettingToggleComponent,
     SpinnerComponent,
   ],
@@ -145,6 +148,7 @@ export class PaymentAssistantPageComponent {
   private readonly api = inject(PaymentAssistantService);
   private readonly center = inject(PaymentCenterService);
   private readonly aiApi = inject(PaymentAiService);
+  private readonly disclaimer = inject(PaymentDisclaimerService);
   private readonly router = inject(Router);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
@@ -162,6 +166,7 @@ export class PaymentAssistantPageComponent {
   readonly savingToggle = signal(false);
   readonly saving = signal(false);
   readonly rotating = signal(false);
+  readonly accepting = signal(false);
   readonly loadingCode = signal(false);
   readonly test = signal<AssistantTestView>({ phase: 'idle' });
   readonly aiUsage = signal<AssistantAiUsage | null>(null);
@@ -174,10 +179,22 @@ export class PaymentAssistantPageComponent {
   readonly emailOn = computed(() => !!this.settings()?.enabled && !!this.settings()?.notices_email_enabled);
   /** Notices on but no address: the environment receives no email, so nothing can arrive or be tested. */
   readonly emailUnavailable = computed(() => !!this.settings()?.notices_email_enabled && !this.mailboxAddress());
+  /** On, but the store has not accepted the current disclaimer: it only suggests (QUI-1464). */
+  readonly disclaimerPending = computed(() => {
+    const s = this.settings();
+    return !!s?.enabled && s.mode === 'auto' && !!this.disclaimer.current()?.pending;
+  });
+  readonly disclaimerAcceptedText = computed(() => {
+    const acceptance = this.disclaimer.current()?.acceptance;
+    if (!acceptance) return '';
+    const by = acceptance.accepted_by ? ` por ${acceptance.accepted_by}` : '';
+    return `Aviso de responsabilidad aceptado${by} el ${formatPanelDateTime(acceptance.accepted_at, this.timezone())}.`;
+  });
   /** «Activa desde … por …», only while the automatic validation is on. */
   readonly autoActiveText = computed(() => {
     const s = this.settings();
     if (s?.mode !== 'auto' || !s.auto?.enabled_at) return '';
+    if (this.disclaimerPending()) return 'En pausa: falta aceptar el aviso de responsabilidad.';
     const by = s.auto.enabled_by ? ` por ${s.auto.enabled_by}` : '';
     return `Activa desde ${formatPanelDateTime(s.auto.enabled_at, this.timezone())}${by}. Solo valida pagos registrados desde ese momento.`;
   });
@@ -265,6 +282,7 @@ export class PaymentAssistantPageComponent {
     try {
       const settings = await firstValueFrom(this.api.settings());
       this.apply(settings);
+      void this.disclaimer.load();
       void this.refreshStatus();
       void this.loadAiUsage();
       // Read-only users see the configured accounts too (the lookup only needs the view permission).
@@ -355,6 +373,7 @@ export class PaymentAssistantPageComponent {
     const { auto_threshold: threshold, auto_max_amount: cap } = this.form.controls;
     // The figures on screen are the ones the person accepts, so they are saved with the mode.
     const figures = { auto_threshold: toInt(threshold.value), auto_max_amount: toNumber(cap.value) };
+    let version: number | undefined;
     if (auto) {
       if (threshold.invalid || cap.invalid) {
         threshold.markAsTouched();
@@ -362,12 +381,19 @@ export class PaymentAssistantPageComponent {
         this.toast.error('Revisa el umbral y el tope antes de activarla.');
         return;
       }
+      const disclaimer = await this.disclaimer.ensure();
+      if (!disclaimer) {
+        this.toast.error('No pudimos cargar el aviso de responsabilidad. Inténtalo de nuevo.');
+        return;
+      }
+      version = disclaimer.version;
       const ok = await this.dialog.confirm({
         title: 'Activar la validación automática (en pruebas)',
         message:
           this.autoRiskText(s, figures) +
-          'Al activarla aceptas ese riesgo y la responsabilidad de revisar cada pago que valide. Aplica a los pagos que se registren desde ahora.',
-        confirmText: 'Activar y asumir el riesgo',
+          'Aplica a los pagos que se registren desde ahora.<br><br>Al activarla aceptas ese riesgo y este aviso de responsabilidad:<br><br>' +
+          disclaimerHtml(disclaimer),
+        confirmText: 'Aceptar y activar',
         cancelText: 'Cancelar',
         confirmVariant: 'danger',
       });
@@ -375,17 +401,48 @@ export class PaymentAssistantPageComponent {
     }
     this.savingToggle.set(true);
     try {
-      const saved = await firstValueFrom(this.api.update(auto ? { mode, acknowledge_auto_risk: true, ...figures } : { mode }));
+      const saved = await firstValueFrom(
+        this.api.update(auto ? { mode, acknowledge_auto_risk: true, disclaimer_version: version, ...figures } : { mode }),
+      );
       if (auto) {
         threshold.reset(saved.auto_threshold);
         cap.reset(saved.auto_max_amount);
       }
       this.apply(saved, { keepForm: true });
+      if (auto) void this.disclaimer.load();
       this.toast.success(auto ? 'Validación automática activada' : 'Validación automática apagada');
     } catch (error) {
+      // The text may have changed while the page was open: read it again before the next try.
+      if (auto) void this.disclaimer.load();
       this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar el cambio.');
     } finally {
       this.savingToggle.set(false);
+    }
+  }
+
+  /** The text changed with the automatic validation on: accepting it lifts the pause (QUI-1464). */
+  async acceptDisclaimer(): Promise<void> {
+    const disclaimer = this.disclaimer.current();
+    if (!disclaimer || !this.canEdit() || this.accepting()) return;
+    const ok = await this.dialog.confirm({
+      title: 'Aviso de responsabilidad',
+      message:
+        disclaimerHtml(disclaimer) +
+        '<br><br>Al aceptarlo, la validación automática sigue con los pagos que se registren desde ahora. Los que ya están por validar los decide una persona.',
+      confirmText: 'Aceptar',
+      cancelText: 'Cancelar',
+    });
+    if (!ok || this.accepting()) return;
+    this.accepting.set(true);
+    try {
+      await this.disclaimer.accept(disclaimer.version);
+      this.apply(await firstValueFrom(this.api.settings()), { keepForm: true });
+      this.toast.success('Aviso aceptado: la validación automática sigue activa');
+    } catch (error) {
+      void this.disclaimer.load();
+      this.toast.error(extractApiErrorMessage(error) || 'No se pudo guardar la aceptación.');
+    } finally {
+      this.accepting.set(false);
     }
   }
 
@@ -652,6 +709,11 @@ export class PaymentAssistantPageComponent {
     if (this.canEdit()) this.form.enable({ emitEvent: false });
     else this.form.disable({ emitEvent: false });
   }
+}
+
+/** The full text with its link, for the confirmation dialog (which renders sanitized HTML). */
+function disclaimerHtml(d: PaymentDisclaimer): string {
+  return `<strong>${d.title}</strong> ${d.body} <a href="${d.terms_path}" target="_blank" rel="noopener"><u>Ver términos del servicio</u></a>`;
 }
 
 function rangeValidators(min: number, max: number) {

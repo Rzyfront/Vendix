@@ -78,6 +78,9 @@
           (retry)="retry()"
         />
       } @else {
+        @if (assistantOn() && rows().length) {
+          <app-payment-disclaimer variant="short" class="mb-2 px-2 md:px-0" />
+        }
         <app-responsive-data-view
           [data]="rows()"
           [columns]="columns()"

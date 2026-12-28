@@ -39,6 +39,7 @@ import { PaymentActionsService } from '../../services/payment-actions.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
 import { ReceiptViewerComponent } from '../../components/receipt-viewer/receipt-viewer.component';
 import { PaymentReceiptUploadComponent } from '../../components/payment-receipt-upload/payment-receipt-upload.component';
+import { PaymentDisclaimerComponent } from '../../components/payment-disclaimer/payment-disclaimer.component';
 import { ReceiptAiReadingComponent } from '../../components/receipt-ai-reading/receipt-ai-reading.component';
 import { bankAccountLabel, channelLabel, methodLabel, stateLabel, stateVariant, validationLabel } from '../../utils/payment-center-view.util';
 import { PanelHistoryService } from '../../../../../../shared/services/panel-history.service';
@@ -96,6 +97,7 @@ export function isRevertible(paymentState: string, orderState: string | null | u
     ReceiptViewerComponent,
     ReceiptAiReadingComponent,
     PaymentReceiptUploadComponent,
+    PaymentDisclaimerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   templateUrl: './payment-detail-page.component.html',
