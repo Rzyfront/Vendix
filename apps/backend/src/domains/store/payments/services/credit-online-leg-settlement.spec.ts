@@ -49,7 +49,7 @@ describe('Webhook de Wompi sobre un abono a crédito', () => {
     ['VOIDED', 'cancelled'],
   ])('%s usa el cierre del abono y nunca confirma ni cancela la venta', async (wompi, status) => {
     const h = make();
-    await h.handler.applyWompiTransaction({ id: 'w-1', reference: 'vendix_4_1_502', status: wompi });
+    await h.handler.applyWompiTransaction({ id: 'w-1', reference: 'vendix_4_1_502', status: wompi }, 4);
     expect(h.runner.runInStoreContext).toHaveBeenCalledWith(4, expect.any(Function));
     expect(h.orderFlow.settleOnlineCreditPayment).toHaveBeenCalledWith(
       expect.objectContaining({ paymentId: 502, orderId: 1, storeId: 4, status }),

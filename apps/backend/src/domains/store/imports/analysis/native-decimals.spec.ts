@@ -128,6 +128,15 @@ describe('cifras con decimales de Excel', () => {
     }
   });
 
+  it('textos «1.5» y «5.000» en la misma columna de Excel: se pregunta', async () => {
+    const typed = rows.map((r) => [...r]);
+    typed[0][3] = '1.5';
+    typed[1][3] = '5.000';
+    const table = await read(book(typed));
+    expect(columnOf(table, 'Costo').decimal_ambiguous).toBe(true);
+    expect([0, 1].map((at) => Number(dataOf(table, at, '.').cost))).toEqual([1.5, 5]);
+  });
+
   it('en un CSV la primera cifra dudosa después de la muestra también se pregunta', () => {
     const text = rows.map((r) => r.map((c) => String(c ?? '')));
     text[LATE][2] = '12.375';

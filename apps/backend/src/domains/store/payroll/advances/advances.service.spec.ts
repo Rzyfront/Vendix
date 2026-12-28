@@ -1,7 +1,11 @@
+import { ValidationPipe } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { ApiCatalogService } from '../../../../ai-engine/tools/bridge/api-catalog.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
+import { AdvancesController } from './advances.controller';
 import { AdvancesService } from './advances.service';
+import { ApproveAdvanceDto } from './dto/approve-advance.dto';
 
 /** El servicio con caja, banco y avisos simulados (QUI-1399). */
 const buildService = (prisma: any) => {
@@ -303,13 +307,13 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
       'pagar',
       'approved',
       (s: AdvancesService) =>
-        s.registerManualPayment(3, { amount: 1, payment_date: '2026-12-20' }),
+        s.registerManualPayment(3, { amount: 1, payment_source: 'cash', payment_date: '2026-12-20' }),
     ],
     [
       'pagar cuota',
       'approved',
       (s: AdvancesService) =>
-        s.payInstallment(3, 8, { amount: 1, payment_date: '2026-12-20' }),
+        s.payInstallment(3, 8, { amount: 1, payment_source: 'cash', payment_date: '2026-12-20' }),
     ],
     ['cancelar', 'approved', (s: AdvancesService) => s.cancel(3)],
     ['rechazar lo que otro aprobó', 'pending', (s: AdvancesService) => s.reject(3)],
@@ -438,12 +442,12 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
     [
       'pago manual',
       (s: AdvancesService) =>
-        s.registerManualPayment(3, { amount: 1, payment_date: '2026-10-20' }),
+        s.registerManualPayment(3, { amount: 1, payment_source: 'cash', payment_date: '2026-10-20' }),
     ],
     [
       'pago de cuota',
       (s: AdvancesService) =>
-        s.payInstallment(3, 8, { amount: 1, payment_date: '2026-10-20' }),
+        s.payInstallment(3, 8, { amount: 1, payment_source: 'cash', payment_date: '2026-10-20' }),
     ],
   ])('%s con fecha de un mes cerrado: avisa y no recibe el dinero', async (_n, pay) => {
     const { service, accounting, updateMany } = build();
@@ -505,13 +509,13 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
       'payment',
       71,
       (s: AdvancesService) =>
-        s.registerManualPayment(3, { amount: 1, payment_date: '2026-12-20' }),
+        s.registerManualPayment(3, { amount: 1, payment_source: 'cash', payment_date: '2026-12-20' }),
     ],
     [
       'payment',
       71,
       (s: AdvancesService) =>
-        s.payInstallment(3, 8, { amount: 1, payment_date: '2026-12-20' }),
+        s.payInstallment(3, 8, { amount: 1, payment_source: 'cash', payment_date: '2026-12-20' }),
     ],
     ['cancelled', undefined, (s: AdvancesService) => s.cancel(3)],
   ])('%s aparta su asiento antes de confirmar y avisa lo mismo', async (step, payment_id, act) => {
@@ -547,7 +551,7 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
       amount_paid: new Prisma.Decimal(100_000),
       amount_pending: new Prisma.Decimal(200_000),
     });
-    const dto = { amount: 100_000, payment_date: '2026-12-20', expected_pending: 300_000 };
+    const dto = { amount: 100_000, payment_source: 'cash', payment_date: '2026-12-20', expected_pending: 300_000 };
     await expect(run(() => pay(service, dto) as any)).rejects.toMatchObject({
       errorCode: 'ADV_CHANGED_001',
     });
@@ -575,7 +579,7 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
       amount: 150_000,
     });
     await expect(
-      run(() => service.payInstallment(3, 8, { amount: 1, payment_date: '2026-12-20' })),
+      run(() => service.payInstallment(3, 8, { amount: 1, payment_source: 'cash', payment_date: '2026-12-20' })),
     ).rejects.toMatchObject({ errorCode: 'ADV_INSTALLMENT_003' });
     expect(updateMany).not.toHaveBeenCalled();
     expect(emitter.emitAsync).not.toHaveBeenCalled();
@@ -585,7 +589,7 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
     const { service, accounting, emitter } = build();
     accounting.employeeAdvanceBlock.mockRejectedValue(new Error('x'));
     await run(() =>
-      service.registerManualPayment(3, { amount: 1, payment_date: '2026-12-20' }),
+      service.registerManualPayment(3, { amount: 1, payment_source: 'cash', payment_date: '2026-12-20' }),
     );
     expect(emitter.emitAsync).toHaveBeenCalled();
   });
@@ -625,5 +629,68 @@ describe('AdvancesService · el dinero de un anticipo (QUI-1399)', () => {
     await expect(
       run(() => service.approve(3, { payment_source: 'other' })),
     ).resolves.toMatchObject({ id: 3 });
+  });
+});
+
+describe('AdvancesController · a dónde entró el dinero de un abono', () => {
+  // Igual que en main.ts: el cuerpo pasa por aquí antes de llegar al servicio.
+  const pipe = new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    forbidNonWhitelisted: true,
+    transformOptions: { enableImplicitConversion: true },
+  });
+  const receive = async (metatype: any, body: object) =>
+    pipe.transform(body, { type: 'body', metatype });
+  const service = { registerManualPayment: jest.fn(), payInstallment: jest.fn() };
+  const controller = new AdvancesController(
+    service as any,
+    { success: jest.fn() } as any,
+  );
+  const body = { amount: 50_000, payment_date: '2026-12-20' };
+  const routes = [
+    ['por monto', 'registerManualPayment', (dto: any) => controller.registerManualPayment('3', dto)],
+    ['por cuota', 'payInstallment', (dto: any) => controller.payInstallment('3', '8', dto)],
+  ] as const;
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it.each(routes)('%s: sin decirlo se rechaza, con las opciones, y no se registra nada', async (_n, method, pay) => {
+    const [dto] = Reflect.getMetadata('design:paramtypes', AdvancesController.prototype, method).slice(-1);
+    const error = await receive(dto, body).then(pay, (e) => e);
+    expect(error.getResponse().message).toEqual([
+      'Elige a dónde entró el dinero del abono: caja (cash), banco (bank) u otro medio (other).',
+    ]);
+    expect(service[method]).not.toHaveBeenCalled();
+  });
+
+  it.each(routes)('%s: con el origen entra, con su caja o su banco', async (_n, method, pay) => {
+    const [dto] = Reflect.getMetadata('design:paramtypes', AdvancesController.prototype, method).slice(-1);
+    await pay(await receive(dto, { ...body, payment_source: 'cash', cash_session_id: '6' }));
+    await pay(await receive(dto, { ...body, payment_source: 'bank', bank_account_id: 5 }));
+    expect(service[method].mock.calls.map((call) => call.at(-1))).toEqual([
+      expect.objectContaining({ payment_source: 'cash', cash_session_id: 6 }),
+      expect.objectContaining({ payment_source: 'bank', bank_account_id: 5 }),
+    ]);
+  });
+
+  it('aprobar sigue sin exigirlo', async () => {
+    await expect(receive(ApproveAdvanceDto, {})).resolves.toEqual({});
+  });
+
+  it.each(routes)('%s: el esquema que lee Vex lo trae obligatorio y explicado', (_n, method) => {
+    const fields = (ApiCatalogService.prototype as any).bodySchemaOf.call(
+      ApiCatalogService.prototype,
+      AdvancesController.prototype,
+      method,
+      AdvancesController,
+    );
+    expect(fields.find((f: any) => f.name === 'payment_source')).toEqual({
+      name: 'payment_source',
+      type: 'enum',
+      required: true,
+      enumValues: ['cash', 'bank', 'other'],
+      description: expect.stringContaining('A dónde entró el dinero'),
+    });
   });
 });

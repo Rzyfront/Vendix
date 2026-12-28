@@ -584,7 +584,7 @@ export class PaymentsService {
       if (methodType === 'wompi') {
         const transaction = result.gatewayResponse as Record<string, unknown> | undefined;
         if (transaction?.id && transaction?.reference) {
-          await this.webhookHandler.applyWompiTransaction(transaction);
+          await this.webhookHandler.applyWompiTransaction(transaction, storeId);
         }
       } else if (result.status === 'succeeded' && result.transactionId) {
         await this.webhookHandler.settleReservedWalletPayment(paymentId, result.transactionId);
@@ -1333,7 +1333,10 @@ export class PaymentsService {
     // Apply via shared atomic state machine. Same path used by webhook
     // arrivals and the reconciliation cron — guarantees identical idempotency
     // semantics and side effects.
-    const mappedState = await this.webhookHandler.applyWompiTransaction(txn);
+    const mappedState = await this.webhookHandler.applyWompiTransaction(
+      txn,
+      payment.orders.store_id,
+    );
 
     const updated = await this.prisma.payments.findUnique({
       where: { id: payment.id },

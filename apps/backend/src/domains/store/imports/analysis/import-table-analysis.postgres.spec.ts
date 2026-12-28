@@ -873,7 +873,7 @@ describeDestructiveE2E('u6-24 · análisis de Excel y CSV con el módulo real (P
       ['Zeta', ...headers.slice(0, 4)],
       ['z', 'Azafrán', 'AZ-1', 1000, '1.250'],
       ['z', 'Canela', 'CA-1', 2000, '2.500'],
-      ['z', 'Clavos', 'CL-1', 3000, '1.5'],
+      ['z', 'Clavos', 'CL-1', 3000, '0.125'],
     ];
     await addFile(a, run, 'pesos v2.xlsx', xlsx({ Hoja1: v2 }), source.id);
     expect((await rowsOf(run)).map((r) => [r.data.name, r.data.sku, r.excluded])).toEqual([

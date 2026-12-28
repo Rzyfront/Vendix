@@ -2147,7 +2147,7 @@ export class EcommerceTablesService {
 
     // Same path as the webhook (QUI-1343): one place moves the payment, books the
     // sale and updates the order balance, whoever arrives first.
-    await this.webhookHandler.applyWompiTransaction(txn);
+    await this.webhookHandler.applyWompiTransaction(txn, store_id);
     const finalPayment = await this.prisma.payments.findUnique({
       where: { id: payment.id },
       select: { state: true, transaction_id: true, amount: true },
