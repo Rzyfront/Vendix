@@ -2332,14 +2332,14 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect(await entriesOf(store)).toHaveLength(loaded);
     });
 
-    it('abonada en Vendix y con otro saldo en el archivo: solo aviso, y entra', async () => {
+    it('abonada en Vendix: con otro saldo en el archivo, solo aviso; con el que le queda o el que tenía, pregunta (PERLA-U532 C)', async () => {
       const { store, customer } = await ready();
       await db().accounts_receivable.create({
         data: { store_id: store.store_id, organization_id: store.organization_id, customer_id: customer.id, source_type: 'credit_sale', source_id: 1, document_number: 'FV-3', original_amount: 100, balance: 40, issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30') },
       });
-      const sheet = [receivables([doc('FV-3', customer.document_number, 100)])];
-      expect(await portfolioCards(store, await createRun(store, sheet))).toMatchObject({ cards: [], issues: [['document_repeated']] });
-      expect((await portfolioCards(store, await createRun(store, [receivables([doc('FV-3', customer.document_number, 40)])]))).cards.map((c) => c.kind)).toEqual([DOUBLE]);
+      const seen = async (balance: number) => portfolioCards(store, await createRun(store, [receivables([doc('FV-3', customer.document_number, balance)])]));
+      expect(await seen(70)).toMatchObject({ cards: [], issues: [['document_repeated']] });
+      for (const balance of [40, 100]) expect((await seen(balance)).cards.map((c) => c.kind)).toEqual([DOUBLE]);
     });
 
     it('con el repetido sin responder no queda un periodo abierto y vacío; al responder, se crea', async () => {
