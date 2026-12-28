@@ -141,7 +141,7 @@ import { PopFiscalExplanation } from '../../interfaces';
         font-size: 12px;
         line-height: 1.5;
         font-weight: 600;
-        color: #b45309;
+        color: var(--dark-ink-warning, #b45309);
       }
 
       .fx-legal-title {

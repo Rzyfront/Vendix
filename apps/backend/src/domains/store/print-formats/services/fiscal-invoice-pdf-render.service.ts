@@ -20,11 +20,16 @@ import {
 import { PaperDefinition } from '../print-templates/paper-definitions';
 import { resolvePaperDefinition } from '../print-templates/paper-defaults';
 import { PdfPrintDesign, withPdfPrintDesign } from '../lib/pdf-print-design';
+import { rntFromSettings } from '../lib/print-rnt';
 import {
   DEFAULT_STORE_TIMEZONE,
   formatStoreDate,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
+import {
+  PRINTED_STORE_ADDRESS_WHERE,
+  declaresSellingStore,
+} from '../../invoicing/utils/establishment-address.util';
 
 /**
  * Ensamblador del PDF fiscal — ESPEJO DEL CONTRATO `INVOICE_PDF_INCLUDE`
@@ -67,7 +72,11 @@ const FISCAL_INVOICE_PDF_RENDER_INCLUDE = {
       legal_name: true,
       tax_id: true,
       logo_url: true,
-      addresses: { orderBy: [{ is_primary: 'desc' }, { id: 'asc' }], take: 1 },
+      // Sin `take`: con NIT de la organización se elige la del local que vende.
+      addresses: {
+        where: PRINTED_STORE_ADDRESS_WHERE,
+        orderBy: [{ is_primary: 'desc' }, { id: 'asc' }],
+      },
       store_settings: { select: { settings: true } },
     },
   },
@@ -171,6 +180,7 @@ export function buildFiscalInvoicePdfData(
     // Emisor
     company_name: issuer.legal_name,
     company_nit: issuer.nit_display,
+    company_rnt: rntFromSettings(store.store_settings?.settings) ?? undefined,
     company_address: issuer.address_line,
     company_phone: issuer.phone,
     company_email: issuer.email,
@@ -347,6 +357,8 @@ export class FiscalInvoicePdfRenderService {
       invoice.organization,
       invoice.store,
       strict,
+      declaresSellingStore(invoice.invoice_type),
+      invoice.xml_document,
     );
 
     // Logo best-effort — igual que generatePdf: un logo ausente no invalida

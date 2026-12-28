@@ -12,6 +12,7 @@
  * tributaria que no tiene.
  */
 import { firstValueFrom, of } from 'rxjs';
+import { PrintUnansweredError } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {
   PosTicketService,
   TicketBatchPrintCancelledError,
@@ -158,6 +159,7 @@ describe('PosTicketService — gateway batch copies', () => {
     width_mm?: number;
     is_roll?: boolean;
     format_type?: string;
+    reason?: string;
     fail?: boolean;
   }>) => {
     const documentPrint = {
@@ -168,11 +170,15 @@ describe('PosTicketService — gateway batch copies', () => {
       printGatewayHtml: jasmine.createSpy('printGatewayHtml').and.returnValue(Promise.resolve()),
       print: jasmine.createSpy('print').and.returnValue(Promise.resolve({ copies: 1 })),
       resolveAndPrint: jasmine.createSpy('resolveAndPrint'),
+      // Una tienda sin Vendix Print: todo va al diálogo.
+      sendOneOfBatch: jasmine.createSpy('sendOneOfBatch').and.resolveTo(null),
+      announceDirect: jasmine.createSpy('announceDirect').and.resolveTo(false),
     };
     const gatewayClient = {
       resolveDocument: jasmine.createSpy('resolveDocument').and.callFake(
         (_type: string, id: number) => of({
           format_type: configs[id]?.format_type ?? 'pos_sale_ticket', document_id: id, engine: 'html',
+          reason: configs[id]?.reason,
         }),
       ),
       renderDocument: jasmine.createSpy('renderDocument').and.callFake(
@@ -221,6 +227,122 @@ describe('PosTicketService — gateway batch copies', () => {
       .toEqual(['A', 'A', 'B', 'B', 'B']);
     expect(documentPrint.print).not.toHaveBeenCalled();
   });
+
+  it('con Vendix Print cada orden va directo y solo el resto abre el diálogo', async () => {
+    const { service, documentPrint, gatewayClient } = createBatchService({
+      11: {}, 22: { format_type: 'pos_electronic_invoice' }, 33: {},
+    });
+    documentPrint.sendOneOfBatch.and.callFake((format: string, id: number) =>
+      Promise.resolve(
+        format === 'pos_sale_ticket'
+          ? { jobs: [{ id, copies: 2 }], browserDocuments: [], announced: false }
+          : null,
+      ),
+    );
+    const result = await service.printTicketsBatch(
+      [11, 22, 33].map((id) => ({ id: `${id}`, orderId: id }) as TicketData),
+    );
+    expect(result).toEqual(jasmine.objectContaining({
+      rendered: 3, direct: 2, pages: 5, groups: 1, failedOrderIds: [],
+    }));
+    expect(gatewayClient.renderDocument).toHaveBeenCalledTimes(1);
+    expect(documentPrint.printGatewayHtml).toHaveBeenCalledTimes(1);
+    expect(documentPrint.announceDirect).toHaveBeenCalledTimes(1);
+  });
+
+  it('el tiquete directo lleva «factura en proceso» igual que al imprimirlo solo', async () => {
+    const { service, documentPrint } = createBatchService({ 11: { reason: 'fe_pending_emission' }, 22: {} });
+    documentPrint.sendOneOfBatch.and.callFake((_format: string, id: number) =>
+      Promise.resolve({ jobs: [{ id, copies: 1 }], browserDocuments: [], announced: false }),
+    );
+    await service.printTicketsBatch([11, 22].map((id) => ({ id: `${id}`, orderId: id }) as TicketData));
+    expect(documentPrint.sendOneOfBatch.calls.allArgs()).toEqual([
+      ['pos_sale_ticket', 11, ['fe_pending']],
+      ['pos_sale_ticket', 22, []],
+    ]);
+  });
+
+  describe('Vendix Print sin respuesta', () => {
+    const tickets = (...ids: number[]) =>
+      ids.map((id) => ({ id: `POS-${id}`, orderId: id }) as TicketData);
+    const direct = (id: number) => ({ jobs: [{ id, copies: 1 }], browserDocuments: [], announced: false });
+
+    it('nombra la orden dudosa, no la cuenta como fallida y sigue con las demás', async () => {
+      const { service, documentPrint } = createBatchService({});
+      documentPrint.sendOneOfBatch.and.callFake((_format: string, id: number) =>
+        id === 22 ? Promise.reject(new PrintUnansweredError()) : Promise.resolve(direct(id)),
+      );
+      const result = await service.printTicketsBatch(tickets(11, 22, 33));
+      expect(result).toEqual(jasmine.objectContaining({ rendered: 2, direct: 2, failedOrderIds: [] }));
+      expect(result.unansweredMessage).toContain('la orden POS-22. Mira la impresora');
+      expect(result.failureMessage).toBeUndefined();
+      expect(documentPrint.printGatewayHtml).not.toHaveBeenCalled();
+    });
+
+    it('tras dos seguidas deja de insistir y nunca dice que no se envió nada', async () => {
+      const { service, documentPrint } = createBatchService({});
+      documentPrint.sendOneOfBatch.and.callFake(() => Promise.reject(new PrintUnansweredError()));
+      const error = await service.printTicketsBatch(tickets(11, 22, 33, 44)).catch((e: Error) => e);
+      expect(error).toBeInstanceOf(TicketBatchPrintError);
+      const { message } = error as Error;
+      expect(message).toContain('las órdenes POS-11, POS-22. Mira la impresora');
+      expect(message).toContain('2 órdenes no se enviaron porque Vendix Print dejó de responder.');
+      expect(message).not.toContain('no se envió nada');
+      expect(documentPrint.sendOneOfBatch).toHaveBeenCalledTimes(2);
+    });
+
+    it('con una sola orden también pide mirar la impresora', async () => {
+      const { service, documentPrint } = createBatchService({});
+      documentPrint.resolveAndPrint.and.callFake(() => Promise.reject(new PrintUnansweredError()));
+      await expectAsync(service.printTicketsBatch(tickets(11))).toBeRejectedWithError(
+        TicketBatchPrintError,
+        /la orden POS-11\. Mira la impresora/,
+      );
+    });
+
+    it('con una sola orden directa no habla del diálogo', async () => {
+      const { service, documentPrint } = createBatchService({});
+      documentPrint.resolveAndPrint.and.resolveTo({ pages: 1, direct: true });
+      expect((await service.printTicketsBatch(tickets(11))).direct).toBe(1);
+    });
+
+    it('al salir de la pantalla dice cuántas ya se enviaron y revisa el equipo', async () => {
+      const { service, documentPrint } = createBatchService({});
+      const controller = new AbortController();
+      documentPrint.sendOneOfBatch.and.callFake((_format: string, id: number) => {
+        controller.abort();
+        return Promise.resolve(direct(id));
+      });
+      const error = await service
+        .printTicketsBatch(tickets(11, 22, 33), { signal: controller.signal })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(TicketBatchPrintCancelledError);
+      expect((error as TicketBatchPrintCancelledError).notice).toContain('1 de 3 órdenes ya se enviaron');
+      expect(documentPrint.announceDirect).toHaveBeenCalledTimes(1);
+      expect(documentPrint.sendOneOfBatch).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  for (const [caso, otra] of [['una tanda', undefined], ['dos tandas', '<style>.otro{}</style>']] as const) {
+    it(`si sale de la pantalla con el cuadro del resto abierto (${caso}), dice cuántas ya se enviaron`, async () => {
+      const { service, documentPrint } = createBatchService({
+        22: {}, 33: otra ? { html: html(otra, '<p>otra</p>') } : {},
+      });
+      const controller = new AbortController();
+      documentPrint.sendOneOfBatch.and.callFake((_format: string, id: number) =>
+        Promise.resolve(id === 11 ? { jobs: [{ id, copies: 1 }], browserDocuments: [], announced: false } : null),
+      );
+      documentPrint.printGatewayHtml.and.callFake(async () => controller.abort());
+      const error = await service
+        .printTicketsBatch([11, 22, 33].map((id) => ({ id: `${id}`, orderId: id }) as TicketData), {
+          signal: controller.signal,
+        })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(TicketBatchPrintCancelledError);
+      expect((error as TicketBatchPrintCancelledError).notice).toContain('1 de 3 órdenes ya se enviaron');
+      expect(documentPrint.printGatewayHtml).toHaveBeenCalledTimes(1);
+    });
+  }
 
   it('normalizes missing/zero copy metadata to one copy', async () => {
     const { service, documentPrint } = createBatchService({
@@ -373,6 +495,7 @@ describe('PosTicketService — gateway batch copies', () => {
     expect(documentPrint.resolveAndPrint).toHaveBeenCalledOnceWith({
       documentType: 'pos_order',
       documentId: 11,
+      quiet: true,
     });
     expect(gatewayClient.renderDocument).not.toHaveBeenCalled();
   });
@@ -582,6 +705,19 @@ describe('PosTicketService — sección Crédito legacy (QUI-979)', () => {
     expect(html).not.toContain('<b>10/09/2026');
     expect(html).not.toContain('<i>27/08/2026');
     expect(html).not.toContain('<u>15/10/2026');
+  });
+
+  it('QUI-1441: el RNT sale debajo del NIT, escapado; sin RNT el ticket es el de siempre', async () => {
+    const service = createRenderService();
+    (service as any).authFacade.fiscalData = () => ({ nit: '900123456', nit_dv: '8' });
+    (service as any).defaultPrinterConfig = { printHeader: true };
+
+    const html = await service.generateTicketHTML(baseTicket({ rnt: '12345' }));
+    expect(html).toMatch(/NIT 900123456-8<\/p><p[^>]*>RNT 12345<\/p>/);
+    expect(await service.generateTicketHTML(baseTicket({ rnt: '<b>1' }))).toContain('RNT &lt;b&gt;1');
+    const without = await service.generateTicketHTML(baseTicket());
+    expect(without).not.toContain('RNT');
+    expect(await service.generateTicketHTML(baseTicket({ rnt: null }))).toBe(without);
   });
 
   it('payload malformado: sin sección en vez de romper el papel', async () => {

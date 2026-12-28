@@ -733,7 +733,7 @@ import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
       padding: 0.15rem 0.5rem;
       border-radius: var(--radius-sm);
       background: rgba(59, 130, 246, 0.08);
-      color: rgb(37, 99, 235);
+      color: var(--dark-ink-info, rgb(37, 99, 235));
       font-size: 11px;
       font-weight: 500;
     }
@@ -772,7 +772,7 @@ import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
       padding: 0.15rem 0.5rem;
       border-radius: var(--radius-sm);
       background: rgba(139, 92, 246, 0.08);
-      color: rgb(109, 40, 217);
+      color: color-mix(in srgb, rgb(109, 40, 217) var(--dark-ink-share, 100%), var(--color-text-primary));
       font-size: 11px;
       font-weight: 500;
     }

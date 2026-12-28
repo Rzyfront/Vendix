@@ -308,7 +308,7 @@
           <div class="section-header">
             <div
               class="section-icon-badge"
-              style="background: rgba(99, 102, 241, 0.1); color: #6366f1"
+              style="background: rgba(99, 102, 241, 0.1); color: color-mix(in srgb, #6366f1 var(--dark-ink-share, 100%), var(--color-text-primary))"
             >
               <app-icon name="users" [size]="14"></app-icon>
             </div>
@@ -336,7 +336,7 @@
                 <app-icon name="user" [size]="14"></app-icon>
                 {{ p | providerName }}
                 @if (isBusyProvider(p)) {
-                  <span class="text-[var(--color-warning)] font-semibold" data-test="busy-provider">· Ocupado</span>
+                  <span class="provider-chip__busy text-[var(--color-warning)] font-semibold" data-test="busy-provider">· Ocupado</span>
                 }
               </button>
             }

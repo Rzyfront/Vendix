@@ -105,6 +105,8 @@ const AI_AGENTS = '/admin/settings/ai-agents';
 const TEMPLATES = '/admin/settings/templates';
 const TAX_SETUP = '/admin/invoicing/resolutions';
 
+/** Same id and name as the group «Datos de la tienda», which leads the tab. */
+const STORE_DATA_TAB: SettingsTabDef = { id: 'datos', label: 'Datos de la tienda' };
 const TAXES_TAB: SettingsTabDef = { id: 'impuestos-numeracion', label: 'Impuestos y numeración' };
 const RESTAURANT_TAB: SettingsTabDef = { id: 'restaurante', label: 'Restaurante' };
 const HOSPITALITY_TAB: SettingsTabDef = { id: 'hoteleria', label: 'Hotelería' };
@@ -155,6 +157,20 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Departamento / Provincia', 'Código Postal',
             ],
           },
+        ],
+      },
+      {
+        // QUI-1441: the RNT is of the store even when its fiscal identity is of the
+        // organization, and then «Datos fiscales» is not in its menu.
+        id: 'rnt',
+        label: 'RNT',
+        tab: STORE_DATA_TAB,
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/negocio/datos`,
+        permissionAnyOf: ['store:settings:fiscal_data:read'],
+        settings: [
+          { id: 'rnt', name: 'RNT (Registro Nacional de Turismo)', hint: 'Sale debajo del NIT en tickets y facturas', keywords: 'turístico agencia' },
         ],
       },
       {
@@ -694,7 +710,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
         permissionAnyOf: ['store:settings:fiscal_data:read'],
         former: ['Operación fiscal › Identidad fiscal', 'Asistente fiscal'],
         settings: [
-          { id: 'datos-fiscales', name: 'Datos fiscales', hint: 'NIT, régimen y responsabilidades', keywords: 'rut razón social iva municipio ciiu' },
+          { id: 'datos-fiscales', name: 'Datos fiscales', hint: 'NIT, régimen, responsabilidades y RNT', keywords: 'rut razón social iva municipio ciiu turismo' },
         ],
       },
       {
@@ -863,6 +879,19 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
           {
             id: 'costeo-inventario', name: 'Costeo del inventario', hint: 'Cómo se valora lo que tienes', keywords: 'método promedio fifo peps costo',
             labels: ['Método de costeo', 'Valoración de inventario'],
+          },
+        ],
+      },
+      {
+        id: 'compras',
+        label: 'Compras',
+        hosted: true,
+        menu: GENERAL,
+        route: `${SETTINGS_CENTER_ROUTE}/inventario/compras`,
+        settings: [
+          {
+            id: 'vencimiento-compras', name: '¿Cuándo vence una compra a cuotas?', hint: 'Próxima cuota, última o a los días que digas',
+            keywords: 'vencimiento cuentas por pagar proveedor plazo fecha 30 días crédito',
           },
         ],
       },
@@ -1135,6 +1164,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionDef[] = [
               'Configuración de KDS', 'Vista del tablero', 'Tamaño de los tickets', 'Voz del tablero',
               'Qué anunciar', 'Enviar al KDS productos que no se preparan', 'Estaciones que imprimen',
               'Usar voz en el KDS de esta tienda', 'Esta pantalla',
+              'Pedir confirmación al cambiar el estado de un ticket',
             ],
           },
         ],

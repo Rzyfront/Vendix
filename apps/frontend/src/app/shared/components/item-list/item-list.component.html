@@ -41,6 +41,7 @@
     <div class="item-list-cards">
       @for (item of data(); track getRowTrackKey(item, $index); let i = $index) {
         <div class="item-card" (click)="onItemClick(item)"
+          [attr.tabindex]="rowFocusable() ? 0 : null" (keydown.enter)="onItemEnter(item, $event)"
           [ngClass]="rowClass() ? rowClass()!(item, i) : ''">
           <!-- Combined Header & Details Wrap -->
           <div class="card-body">
@@ -239,6 +240,16 @@
                   <span class="footer-value">{{ getFooterValue(item) }}</span>
                 </div>
               }
+              @if (cardConfig().footerSecondary; as secondary) {
+                <div class="footer-content footer-content--secondary">
+                  <span class="footer-label">{{ secondary.label }}</span>
+                  <span
+                    class="footer-secondary-value"
+                    [ngStyle]="secondary.valueStyle ? secondary.valueStyle(item) : null"
+                    >{{ getDetailValue(item, secondary) }}</span
+                  >
+                </div>
+              }
               @if (!cardConfig().footerKey) {
                 <div class="footer-content-spacer"></div>
               }
@@ -263,6 +274,7 @@
                             [ngClass]="[
                               getActionVariant(action, item),
                               isActionDisabled(action, item) ? 'action-disabled' : '',
+                              action.showLabel ? 'action-labeled' : '',
                             ]"
                             [disabled]="isActionDisabled(action, item)"
                             [attr.aria-label]="getActionAccessibleName(action, item)"
@@ -272,6 +284,9 @@
                               [name]="getActionIcon(action, item) || 'circle'"
                               [size]="18"
                             ></app-icon>
+                            @if (action.showLabel) {
+                              <span>{{ getActionLabel(action, item) }}</span>
+                            }
                           </button>
                         </app-tooltip>
                       } @else {
@@ -280,6 +295,7 @@
                           [ngClass]="[
                             getActionVariant(action, item),
                             isActionDisabled(action, item) ? 'action-disabled' : '',
+                            action.showLabel ? 'action-labeled' : '',
                           ]"
                           [disabled]="isActionDisabled(action, item)"
                           [title]="getActionTooltip(action, item)"
@@ -290,6 +306,9 @@
                             [name]="getActionIcon(action, item) || 'circle'"
                             [size]="18"
                           ></app-icon>
+                          @if (action.showLabel) {
+                            <span>{{ getActionLabel(action, item) }}</span>
+                          }
                         </button>
                       }
                     }

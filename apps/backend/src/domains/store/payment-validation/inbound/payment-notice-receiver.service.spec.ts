@@ -127,6 +127,17 @@ describe('PaymentNoticeReceiverService', () => {
     expect(JSON.stringify(h.created[0])).not.toMatch(/tienda-ejemplo|Oferta|transferencia|JUAN/i);
   });
 
+  it.each([
+    ['forwarded by hand by the authorized person', 'Dueña <Owner@gmail.com>', 'manual_forward'],
+    ['sent by a bank that is not supported yet', 'Avisos <avisos@davivienda.example>', 'bank_not_supported'],
+  ])('explains the refusal of a mail %s, without reading it', async (_n, from_header, reason) => {
+    const h = build();
+    const d = delivery(bankMail(), { from_header });
+    expect(await h.service.receive(d)).toEqual({ status: 'discarded' });
+    expect(d.openRaw).not.toHaveBeenCalled();
+    expect(h.created[0]).toMatchObject({ status: 'discarded', status_reason: reason, bank: null, raw_key: null });
+  });
+
   it('does not treat a lookalike domain as a bank', async () => {
     const h = build();
     const d = delivery(bankMail(), { from_header: 'X <a@notificacionesbancolombia.com.evil.example>' });

@@ -1628,6 +1628,7 @@ export class SessionsService {
             shipping_tax_amount: true,
             tip_amount: true,
             grand_total: true,
+            coupon_id: true,
             coupon_code: true,
             order_number: true,
             state: true,
@@ -1711,7 +1712,7 @@ export class SessionsService {
             select: {
               order_id: true,
               discount_amount: true,
-              promotions: { select: { name: true } },
+              promotions: { select: { name: true, code: true } },
             },
           }),
           this.prisma.coupon_uses.findMany({
@@ -1727,6 +1728,10 @@ export class SessionsService {
 
     const promo_map = new Map<string, { count: number; total: number }>();
     const explained = new Set<number>();
+    // QUI-1435 — la orden guarda en `coupon_code` también un código de promoción.
+    const code_key = (order_id: number, code?: string | null) =>
+      `${order_id}:${(code ?? '').trim().toUpperCase()}`;
+    const promo_codes = new Set<string>();
     let promos_total = 0;
     for (const p of order_promos as any[]) {
       const name = p.promotions?.name ?? 'Promoción';
@@ -1736,10 +1741,12 @@ export class SessionsService {
       promo_map.set(name, b);
       promos_total += Number(p.discount_amount);
       explained.add(p.order_id);
+      promo_codes.add(code_key(p.order_id, p.promotions?.code));
     }
 
     // Cupones: monto real desde coupon_uses. Si la orden trae `coupon_code` sin
-    // coupon_use, se cuenta con monto 0 (no se inventa un monto).
+    // coupon_use, se cuenta con monto 0 (no se inventa un monto), salvo que el
+    // código sea el de una de sus promociones: esa ya se contó arriba.
     const coupon_map = new Map<string, { count: number; total: number }>();
     const with_use = new Set<number>();
     let coupons_total = 0;
@@ -1754,7 +1761,9 @@ export class SessionsService {
       explained.add(c.order_id);
     }
     for (const o of discounted) {
-      if (o.coupon_code && !with_use.has(o.id)) {
+      const is_promo_code =
+        o.coupon_id == null && promo_codes.has(code_key(o.id, o.coupon_code));
+      if (o.coupon_code && !with_use.has(o.id) && !is_promo_code) {
         const b = coupon_map.get(o.coupon_code) ?? { count: 0, total: 0 };
         b.count++;
         coupon_map.set(o.coupon_code, b);

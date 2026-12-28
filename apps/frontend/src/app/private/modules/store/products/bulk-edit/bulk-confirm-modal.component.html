@@ -59,7 +59,10 @@
   @if (stage() === 'ready' && previewResult()) {
     <div class="flex flex-col gap-3">
       <!-- Conteo y desglose -->
-      <div class="grid grid-cols-2 gap-2 md:grid-cols-4">
+      <div
+        class="grid grid-cols-2 gap-2"
+        [class]="unchangedCount() > 0 ? 'md:grid-cols-5' : 'md:grid-cols-4'"
+      >
         <div class="rounded-xl border border-border bg-surface px-3 py-2">
           <p class="text-[10px] font-semibold uppercase text-text-secondary">
             Productos
@@ -72,8 +75,20 @@
           <p class="text-[10px] font-semibold uppercase text-green-700">
             Se aplicarán
           </p>
-          <p class="text-lg font-bold text-green-700">{{ previewResult()!.ok }}</p>
+          <p class="text-lg font-bold text-green-700">
+            {{ previewResult()!.ok - unchangedCount() }}
+          </p>
         </div>
+        @if (unchangedCount() > 0) {
+          <div class="rounded-xl border border-border bg-surface px-3 py-2">
+            <p class="text-[10px] font-semibold uppercase text-text-secondary">
+              Ya estaban así
+            </p>
+            <p class="text-lg font-bold text-text-primary">
+              {{ unchangedCount() }}
+            </p>
+          </div>
+        }
         <div class="rounded-xl border border-border bg-amber-50 px-3 py-2">
           <p class="text-[10px] font-semibold uppercase text-amber-700">
             Con ajustes
@@ -99,9 +114,8 @@
       } @else if (previewResult()!.errors > 0) {
         <app-alert-banner variant="warning" icon="alert-triangle">
           {{ previewResult()!.errors }} de {{ previewResult()!.total }} productos
-          no se van a poder editar. Al confirmar, los otros
-          {{ applicableCount() }} sí se editan: la operación es parcial a
-          propósito.
+          no se van a poder editar. Al confirmar, los demás
+          siguen adelante: la operación es parcial a propósito.
         </app-alert-banner>
       }
 
@@ -145,7 +159,7 @@
                     "
                     [size]="11"
                   />
-                  {{ statusLabel(item.status) }}
+                  {{ statusLabel(item) }}
                 </span>
               </div>
 
@@ -159,11 +173,11 @@
                         {{ describeField(diff.field) }}:
                       </span>
                       <span class="text-text-secondary line-through">
-                        {{ formatValue()(diff.field, diff.current) }}
+                        {{ formatDiff()(diff, 'current') }}
                       </span>
                       <app-icon name="chevron-right" [size]="11" class="text-muted" />
                       <span class="font-semibold text-text-primary">
-                        {{ formatValue()(diff.field, diff.next) }}
+                        {{ formatDiff()(diff, 'next') }}
                       </span>
                     </li>
                   }

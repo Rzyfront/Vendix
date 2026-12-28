@@ -184,3 +184,94 @@ describe('AccountingEntryFailureService.recordSkip con transaction', () => {
     await expect(build(aborted).recordSkip(skip)).resolves.toBeUndefined();
   });
 });
+
+describe('AccountingEntryFailureService — fila apartada (QUI-1399)', () => {
+  const event = {
+    organization_id: 10,
+    store_id: 1,
+    source_type: 'employee_advance.delivered',
+    source_id: 3,
+    description: 'Entrega de anticipo ADV-1',
+    lines: [],
+  };
+  const build = () => {
+    const rows: any[] = [];
+    const table = {
+      findFirst: jest.fn(async () => rows.find((r) => !r.resolved_at) ?? null),
+      create: jest.fn(async ({ data }: any) => {
+        rows.push({ id: rows.length + 1, ...data });
+        return rows.at(-1);
+      }),
+      update: jest.fn(async ({ where, data }: any) =>
+        Object.assign(rows.find((r) => r.id === where.id), data),
+      ),
+      updateMany: jest.fn(),
+    };
+    const db = { accounting_entry_failures: table };
+    const queue = { add: jest.fn() };
+    const service = new AccountingEntryFailureService(
+      { withoutScope: () => db } as any,
+      queue as any,
+    );
+    return { service, db, table, queue, rows };
+  };
+
+  it('si el asiento falla, la misma fila pasa a ser el fallo y se reintenta una vez', async () => {
+    const { service, db, queue, rows } = build();
+    await service.reserve(event, db as any);
+    expect(queue.add).not.toHaveBeenCalled();
+    await service.recordFailure(event, new Error('sin cuenta'));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].error_message).toBe('sin cuenta');
+    expect(rows[0].event_payload).not.toHaveProperty('reserved');
+    await service.recordFailure(event, new Error('otra vez'));
+    expect(queue.add).toHaveBeenCalledTimes(1);
+  });
+
+  it('al asentar solo cierra la fila apartada, no otros avisos', async () => {
+    const { service, table } = build();
+    await service.releaseReserved(event);
+    expect(table.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({
+        source_id: 3,
+        resolved_at: null,
+        event_payload: { path: ['reserved'], equals: true },
+      }),
+      data: { resolved_at: expect.any(Date) },
+    });
+  });
+});
+
+describe('AccountingEntryFailureService.retryFailedSources (QUI-1401)', () => {
+  it('encola solo los fallos abiertos de esos documentos, no las omisiones', async () => {
+    const findMany = jest.fn().mockResolvedValue([{ id: 7 }, { id: 8 }]);
+    const add = jest.fn();
+    const service = new AccountingEntryFailureService(
+      { withoutScope: () => ({ accounting_entry_failures: { findMany } }) } as any,
+      { add } as any,
+    );
+
+    await expect(
+      service.retryFailedSources(1, 'depreciation.period', [100, 101], 'http:contabilidad/depreciar'),
+    ).resolves.toBe(2);
+
+    expect(findMany.mock.calls[0][0].where).toEqual({
+      organization_id: 1,
+      source_type: 'depreciation.period',
+      source_id: { in: [100, 101] },
+      resolved_at: null,
+      NOT: [
+        { error_message: { startsWith: 'SKIPPED_' } },
+        { error_message: { startsWith: 'DETECTED_' } },
+      ],
+    });
+    expect(add.mock.calls.map(([, data]) => data.failure_id)).toEqual([7, 8]);
+  });
+
+  it('sin documentos no consulta ni encola', async () => {
+    const service = new AccountingEntryFailureService({} as any, {} as any);
+    await expect(
+      service.retryFailedSources(1, 'depreciation.period', [], 'http:contabilidad/depreciar'),
+    ).resolves.toBe(0);
+  });
+});

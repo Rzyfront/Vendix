@@ -78,7 +78,7 @@ describe('PosPaymentStepComponent — montaje con el collector real (hotfix NG09
         { provide: StoreSettingsFacade, useValue: settingsMock },
         { provide: PosPaymentService, useValue: { getPaymentMethods: () => of([cash]) } },
         { provide: PosWalletService, useValue: {} },
-        { provide: PosCartService, useValue: {} },
+        { provide: PosCartService, useValue: { couponChecking: () => false, couponBlocksCharge: () => false } },
         { provide: PosRestaurantIntegrationService, useValue: {} },
         { provide: PosCashRegisterService, useValue: { getActiveSessionSnapshot: () => null } },
         { provide: StoreOrdersService, useValue: {} },

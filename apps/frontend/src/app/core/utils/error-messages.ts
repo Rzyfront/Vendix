@@ -732,8 +732,20 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Los usuarios con rol Cliente no pueden ser vinculados como empleados.',
 
   // Employee Advances - Installments
+  ADV_CHANGED_001:
+    'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  ADV_CANCEL_OTHER_STORE_001:
+    'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
+  ADV_PAYMENT_OTHER_STORE_001:
+    'El adelanto se entregó en otra tienda con su propia contabilidad. Recibe este efectivo desde esa tienda para que entre a su caja.',
+  PAYROLL_ADVANCE_CHANGED_001:
+    'Un adelanto cambió mientras se calculaba la nómina. Vuelve a calcularla.',
+  ADV_ALREADY_CANCELLED_001:
+    'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
   ADV_INSTALLMENT_001: 'Cuota no encontrada',
   ADV_INSTALLMENT_002: 'Esta cuota ya fue pagada',
+  ADV_INSTALLMENT_003:
+    'Esta cuota está cancelada. Registra el dinero como un pago del adelanto.',
 
   // AI Engine
   AI_CONFIG_001: 'Configuración de IA no encontrada.',
@@ -865,6 +877,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   DSP_ORDER_DELIVERY_001: 'Las entregas en el acto no generan remisión.',
   DSP_ORDER_STATE_001:
     'Esta orden no admite remisión en su estado actual. Revísala antes de despacharla.',
+  DSP_ORDER_CONCURRENT_001:
+    'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
 
   // ICA Municipal Tax
   ICA_RATE_NOT_FOUND: 'No se encontró tarifa ICA para el municipio.',
@@ -1699,6 +1713,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // El backend manda el texto con el monto que falta; este es el respaldo.
   POS_TABLE_BALANCE_CHANGED_001:
     'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar.',
+  // El backend manda el texto con los montos; este es el respaldo.
+  POS_SALE_TOTAL_CHANGED_001:
+    'No se cobró: el total de la venta cambió. Revísalo con el cliente y vuelve a cobrar.',
   POS_TABLE_CHARGE_IN_PROGRESS_001:
     'Esta cuenta se está cobrando en otro equipo. Espera un momento y vuelve a intentar.',
   // QUI-1351 — pagos de mesa: confirma quien maneja caja; comprobante del comensal.

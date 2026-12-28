@@ -1,6 +1,6 @@
 import { NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideMockStore } from '@ngrx/store/testing';
+import { MockStore, provideMockStore } from '@ngrx/store/testing';
 import { Subject, of, throwError } from 'rxjs';
 
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -8,6 +8,7 @@ import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { WorkflowEntityLinkComponent } from '../../../workflows/components/workflow-entity-link/workflow-entity-link.component';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
 import { ExpensesService } from '../../services/expenses.service';
+import { refundExpense } from '../../state/actions/expenses.actions';
 import { initialExpensesState } from '../../state/expenses.state';
 import { ExpenseEditComponent } from '../expense-edit/expense-edit.component';
 import { ExpensesListComponent } from '../expenses-list/expenses-list.component';
@@ -53,6 +54,7 @@ describe('Comprobante del gasto (QUI-1369)', () => {
       'getReceipt',
       'getReceiptPage',
       'uploadReceipt',
+      'getPaymentSources',
     ]);
     service.getReceipt.and.returnValue(of({ success: true, data: image } as any));
     service.getReceiptPage.and.callFake((_id: number, page: number) =>
@@ -217,6 +219,39 @@ describe('Comprobante del gasto (QUI-1369)', () => {
       await fixture.whenStable();
       return fixture;
     }
+
+    it('reembolso con varias cajas ajenas: deja elegir y envía la elegida', async () => {
+      const box = (id: number, is_own = false) => ({
+        id,
+        name: `Caja ${id}`,
+        opened_by_name: 'Luis',
+        is_own,
+      });
+      const sources = (sessions: unknown[]) =>
+        service.getPaymentSources.and.returnValue(
+          of({ data: { cash: { register_enabled: true, sessions }, bank_accounts: [] } } as any),
+        );
+      const fixture = await detail({ state: 'paid', payment_source: 'cash' });
+      const edit = fixture.componentInstance;
+
+      sources([box(5, true), box(6)]);
+      edit.openRefund();
+      await fixture.whenStable();
+      expect(root(fixture).textContent).not.toContain('Caja que recibe el dinero');
+
+      sources([box(5), box(6)]);
+      edit.openRefund();
+      await fixture.whenStable();
+      expect(root(fixture).textContent).toContain('Caja que recibe el dinero');
+
+      const dispatch = spyOn(TestBed.inject(MockStore), 'dispatch');
+      edit.refundSessionId.set(6);
+      edit.refundReason.set('Devuelto');
+      edit.onRefund();
+      expect(dispatch).toHaveBeenCalledOnceWith(
+        refundExpense({ id: 7, reason: 'Devuelto', cash_session_id: 6 }),
+      );
+    });
 
     // Causa: la llave guardada se usaba como enlace → «ruta no encontrada».
     it('no deja ningún enlace con la llave del archivo', async () => {

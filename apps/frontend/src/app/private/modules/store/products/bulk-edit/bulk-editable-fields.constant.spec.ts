@@ -967,13 +967,17 @@ describe('T37.5 — impuestos en la edición masiva', () => {
       .flatMap((group) => group.fields)
       .find((field) => field.key === 'tax_category_action')!;
 
-  it('sin permiso solo se bloquea Impuestos; con permiso todo sigue igual', () => {
+  it('sin permiso solo se bloquea lo que cambia impuestos; con permiso todo sigue igual', () => {
     expect(
       lockTaxField(groups(), false)
         .flatMap((group) => group.fields)
         .filter((field) => field.lockedReason)
         .map((field) => field.key),
-    ).toEqual(['tax_category_action']);
+    ).toEqual([
+      'tax_category_action',
+      'iva_excluded',
+      'fiscal_category_code',
+    ]);
     expect(lockTaxField(groups(), true)).toEqual(groups());
   });
 

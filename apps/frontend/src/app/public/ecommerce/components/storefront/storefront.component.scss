@@ -115,7 +115,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #1a1a1a; /* Forzar contraste alto */
+    color: var(--dark-ink, #1a1a1a); /* Forzar contraste alto */
     stroke-width: 2.5; /* Iconos más gruesos */
   }
 
@@ -203,16 +203,16 @@
 }
 
 .hero-banner {
-  background: linear-gradient(
+  background: var(--dark-hero, linear-gradient(
     135deg,
     var(--color-primary) 0%,
     var(--color-secondary) 100%
-  );
+  ));
   border-radius: var(--radius-lg);
   margin: 2rem 0;
   padding: 4rem 2rem;
   text-align: center;
-  color: var(--color-text-on-primary);
+  color: var(--dark-on-strong, var(--color-text-on-primary));
   position: relative;
   overflow: hidden;
 
@@ -375,7 +375,7 @@
   top: 0.5rem;
   right: 0.5rem;
   background: #ef4444;
-  color: white;
+  color: var(--dark-on-fill, white);
   padding: 0.25rem 0.5rem;
   border-radius: 0.25rem;
   font-size: 0.75rem;
@@ -610,7 +610,7 @@
   p {
     margin: 0;
     line-height: 1.6;
-    color: var(--color-text-secondary);
+    color: var(--dark-on-fill, var(--color-text-secondary));
   }
 }
 

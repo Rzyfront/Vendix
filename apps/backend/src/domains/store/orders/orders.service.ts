@@ -171,6 +171,7 @@ import {
   canEditOrder,
   pushEmptiedOrderExits,
   canDispatchOrder,
+  canSendFromList,
   canManualShip,
   canReadyForPickupBeforePayment,
   canDirectDeliver,
@@ -241,7 +242,11 @@ import {
   matchLineBookingsToOrderItems,
   pairLinesToOrderItems,
 } from '../reservations/order-line-bookings.service';
-import { syncOrderPromotionUsage } from '../promotions/promotion-usage.util';
+import {
+  ORDER_PROMOTION_CODE_SELECT,
+  keptOrderPromotionIds,
+  syncOrderPromotionUsage,
+} from '../promotions/promotion-usage.util';
 import {
   type DepositRow,
   type DepositSummary,
@@ -1558,11 +1563,19 @@ export class OrdersService {
         // the users-relation predicates can only match orders of this store.
         OR: [
           { order_number: { contains: search, mode: 'insensitive' } },
-          { users: { first_name: { contains: search, mode: 'insensitive' } } },
-          { users: { last_name: { contains: search, mode: 'insensitive' } } },
-          { users: { email: { contains: search, mode: 'insensitive' } } },
-          { users: { legal_name: { contains: search, mode: 'insensitive' } } },
-          { users: { phone: { contains: search, mode: 'insensitive' } } },
+          // QUI-1439: un solo `users`. Con uno por campo la base unía la tabla
+          // de clientes cinco veces, y otra vez para contar.
+          {
+            users: {
+              OR: [
+                { first_name: { contains: search, mode: 'insensitive' } },
+                { last_name: { contains: search, mode: 'insensitive' } },
+                { email: { contains: search, mode: 'insensitive' } },
+                { legal_name: { contains: search, mode: 'insensitive' } },
+                { phone: { contains: search, mode: 'insensitive' } },
+              ],
+            },
+          },
           { customer_alias: { contains: search, mode: 'insensitive' } },
         ],
       }),
@@ -1793,7 +1806,7 @@ export class OrdersService {
         take: limit,
         orderBy,
         include: {
-          stores: { select: { id: true, name: true, store_code: true } },
+          stores: { select: { id: true, name: true, store_code: true, industries: true } },
           order_items: {
             select: {
               id: true,
@@ -1918,6 +1931,7 @@ export class OrdersService {
         return {
           ...listOrder,
           cancellation_policy,
+          can_send: this.canSendOrder(order),
           // Lo que «Cancelar» le pedirá devolver a Wompi.
           ...(wompiMoney.gt(0) ? { wompi_money: wompiMoney.toNumber() } : {}),
           // QUI-1311 — lo que «Cancelar» le devolverá al cliente.
@@ -1995,6 +2009,21 @@ export class OrdersService {
     const policy = getOrderCancellationPolicy(snapshot);
     const blocker = getEmptiedCancelBlocker(snapshot);
     return blocker ? { ...policy, can_cancel: false, reason_code: blocker } : policy;
+  }
+
+  /** QUI-1460 — ¿la orden ofrece «Enviar»? Una sin productos activos, no. */
+  private canSendOrder(
+    order: Parameters<typeof canSendFromList>[0] &
+      Parameters<typeof isEmptiedOrder>[0] & { stores?: { industries?: unknown } | null },
+  ): boolean {
+    return (
+      !isEmptiedOrder(order) &&
+      canSendFromList(order, {
+        isRestaurant: storeIsRestaurant(
+          order.stores?.industries as Parameters<typeof storeIsRestaurant>[0],
+        ),
+      })
+    );
   }
 
   /** Store-scoped labels for the sales-list payment-method filter. */
@@ -2473,6 +2502,7 @@ export class OrdersService {
                 type: true,
                 scope: true,
                 value: true,
+                is_auto_apply: true,
               },
             },
           },
@@ -6355,19 +6385,22 @@ export class OrdersService {
             unit_price: Number(item.final_unit_price ?? item.unit_price ?? 0),
             quantity: Number(item.quantity || 0),
             applied_price_tier_id: item.applied_price_tier_id ?? null,
-            stock_units_consumed: null,
+            // Con empaque lo escribe el servidor; una lista de cliente va en `null`.
+            stock_units_consumed:
+              tierSnapshots[index]?.stock_units_consumed ?? null,
+            weight: item.weight ?? null,
           })),
       };
-      // Las promociones que la orden ya tenía (p. ej. una aplicada por código
-      // antes) se conservan como manuales al re-cotizar.
+      // Las promociones que la orden ya tenía se conservan como manuales al
+      // re-cotizar, menos la de un código que el cajero quitó o cambió.
       const ownPromotionRows = await this.prisma.order_promotions.findMany({
         where: { order_id: orderId, discount_amount: { gt: 0 } },
-        select: { promotion_id: true },
+        select: ORDER_PROMOTION_CODE_SELECT,
       });
       promotionInput.manual_promotion_ids = Array.from(
         new Set([
           ...promotionInput.manual_promotion_ids,
-          ...ownPromotionRows.map((r) => Number(r.promotion_id)),
+          ...keptOrderPromotionIds(ownPromotionRows, dto),
         ]),
       );
       const promotionQuote =
@@ -6531,16 +6564,15 @@ export class OrdersService {
           this.grossOfPlannedLines(plannedEditorLines) - promotionDiscount,
         );
         const cartItems = dto.items
-          .filter((item) => item.product_id)
-          .map((item) => ({
+          .map((item, index) => ({ item, line: plannedEditorLines[index] }))
+          .filter(({ item }) => item.product_id)
+          .map(({ item, line }) => ({
             product_id: item.product_id as number,
             category_id: null,
             category_ids:
               editorCategoryMap.get(Number(item.product_id)) ?? null,
-            line_total: roundMoney(
-              Number(item.final_unit_price ?? item.unit_price ?? 0) *
-                Number(item.quantity || 0),
-            ),
+            // Lo que vale la línea (peso, docena, caja), no precio × cantidad.
+            line_total: this.grossOfPlannedLines([line]),
           }));
         const validation = await this.couponsService.validate(
           {
@@ -7871,6 +7903,7 @@ export class OrdersService {
                   type: true,
                   scope: true,
                   value: true,
+                  is_auto_apply: true,
                 },
               },
             },
@@ -8576,70 +8609,40 @@ export class OrdersService {
   }
 
   async getStats(): Promise<OrderStatsDto> {
-    // Auto-scoped
-    const where: Prisma.ordersWhereInput = {};
+    // Auto-scoped. QUI-1439: una sola lectura por estado; antes eran cinco
+    // conteos y una suma que recorrían las mismas órdenes de la tienda.
+    const [byState, ordersGrowthRate] = await Promise.all([
+      this.prisma.orders.groupBy({
+        by: ['state'],
+        _count: { _all: true },
+        _sum: { grand_total: true },
+      }),
+      this.ordersMonthGrowth(),
+    ]);
+    const rowsOf = (...states: order_state_enum[]) =>
+      byState.filter((row) => states.includes(row.state));
+    const countOf = (...states: order_state_enum[]) =>
+      rowsOf(...states).reduce((total, row) => total + row._count._all, 0);
 
-    const [
-      totalOrders,
-      totalRevenue,
-      pendingOrders,
-      completedOrders,
-      cancelledOrders,
-      refundedOrders,
-      ordersGrowthRate,
-    ] =
-      await Promise.all([
-        this.prisma.orders.count({ where }),
-        this.prisma.orders.aggregate({
-          where: {
-            ...where,
-            state: {
-              in: ['shipped', 'delivered', 'finished'] as order_state_enum[],
-            },
-          },
-          _sum: { grand_total: true },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: {
-              in: [
-                'created',
-                'pending_payment',
-                'processing',
-              ] as order_state_enum[],
-            },
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: {
-              in: ['delivered', 'finished'] as order_state_enum[],
-            },
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: 'cancelled' as order_state_enum,
-          },
-        }),
-        this.prisma.orders.count({
-          where: {
-            ...where,
-            state: 'refunded' as order_state_enum,
-          },
-        }),
-        this.ordersMonthGrowth(),
-      ]);
-
+    const totalOrders = byState.reduce((total, row) => total + row._count._all, 0);
+    const pendingOrders = countOf('created', 'pending_payment', 'processing');
+    const completedOrders = countOf('delivered', 'finished');
+    const cancelledOrders = countOf('cancelled');
+    const refundedOrders = countOf('refunded');
+    const revenueRows = rowsOf('shipped', 'delivered', 'finished');
+    // Sin órdenes vendidas responde 0 (número), como antes.
+    const totalRevenue: any = revenueRows.length
+      ? revenueRows.reduce(
+          (total, row) => total.plus(row._sum.grand_total ?? 0),
+          new Prisma.Decimal(0),
+        )
+      : 0;
     const averageOrderValue =
-      totalOrders > 0 ? (totalRevenue._sum.grand_total || 0) / totalOrders : 0;
+      totalOrders > 0 ? totalRevenue / totalOrders : 0;
 
     return {
       total_orders: totalOrders,
-      total_revenue: totalRevenue._sum.grand_total || 0,
+      total_revenue: totalRevenue,
       pending_orders: pendingOrders,
       completed_orders: completedOrders,
       cancelled_orders: cancelledOrders,

@@ -176,7 +176,7 @@ import { IMAGE_DISPLAY } from '../../../../../shared/utils/image-sizes.util';
         top: 0.5rem;
         left: 0.5rem;
         background: var(--color-error);
-        color: white;
+        color: var(--dark-on-fill, white);
         padding: 0.125rem 0.5rem;
         border-radius: var(--radius-pill);
         font-size: 0.65rem;

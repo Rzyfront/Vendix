@@ -68,6 +68,7 @@ import {
   BULK_RELATIVE_VALUE_REQUIRED_MESSAGE,
   BULK_ROUND_TO_INVALID_MESSAGE,
   describeBulkEditIndustryRequirement,
+  findBulkEditableField,
   isMissingBulkBrand,
   isMissingBulkCategories,
   isValidOptionalRoundTo,
@@ -76,6 +77,14 @@ import {
 import type { BulkEditableField } from './bulk-edit.interface';
 import type { TaxCategory } from '../interfaces';
 import { AccountCodeSelectComponent } from '../components/account-code-select.component';
+import { SaleUnitSectionComponent } from '../components/sale-unit-section/sale-unit-section.component';
+import {
+  emptySaleUnitState,
+  fromProduct,
+  type SaleUnitFormState,
+  type SaleUnitPayload,
+} from '../utils/sale-unit-form.util';
+import type { UnitOfMeasure } from '../../inventory/services/uom.service';
 import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../shared/utils/account-prefixes';
 
 @Component({
@@ -94,12 +103,16 @@ import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../shared/utils/account-pr
     SettingToggleComponent,
     InputButtonsComponent,
     AccountCodeSelectComponent,
+    SaleUnitSectionComponent,
   ],
   templateUrl: './bulk-edit-field-control.component.html',
 })
 export class BulkEditFieldControlComponent {
   /** Prefijos PUC de ingreso (41/42 sin 4175): fuente única en `shared/utils/account-prefixes`. */
   readonly revenueAccountPrefixes = REVENUE_ACCOUNT_PREFIXES;
+
+  readonly conversionHelp =
+    'Si un producto ya tiene inventario en otra unidad del mismo tipo (gramos y kilos), sus existencias, lotes y recetas se convierten. Sin marcar, no se cambian. Los que tienen inventario por pieza no pasan a peso, volumen ni medida. La vista previa dice cuáles y por qué.';
 
   /** Metadatos declarativos del campo. */
   readonly field = input.required<BulkEditableField>();
@@ -109,6 +122,10 @@ export class BulkEditFieldControlComponent {
   readonly active = input<boolean>(false);
   /** Opciones del catálogo dinámico que corresponda (`optionsRef`). */
   readonly dynamicOptions = input<readonly SelectorOption[]>([]);
+  /** Catálogo completo de unidades, para «Unidad de venta». */
+  readonly uomCatalog = input<readonly UnitOfMeasure[]>([]);
+  /** Por qué unidad se escribe el costo; solo lo pinta «Precio de Costo». */
+  readonly costUnitHelp = input<string>('');
   /** Catálogo completo de categorías de impuestos para chips interactivos. */
   readonly taxCategories = input<readonly TaxCategory[]>([]);
   /** `true` cuando el catálogo de tarifas ya respondió (estado vacío). */
@@ -198,6 +215,22 @@ export class BulkEditFieldControlComponent {
         roundToSub?.unsubscribe();
         brandIdSub?.unsubscribe();
         categoryIdsSub?.unsubscribe();
+      });
+    });
+
+    // «Unidad de venta»: se pinta desde el formulario, así sobrevive a que el
+    // buscador la esconda y se vacía al desactivarla.
+    effect(() => {
+      const field = this.field();
+      if (field.control !== 'sale-units') return;
+      const active = this.active();
+      const catalog = this.uomCatalog();
+      const value = this.form().get(field.key)?.value as SaleUnitPayload | null;
+      untracked(() => {
+        this.saleUnitUnset.set(!active || !value);
+        this.saleUnitState.set(
+          active ? fromProduct(value, catalog) : emptySaleUnitState(),
+        );
       });
     });
 
@@ -481,7 +514,20 @@ export class BulkEditFieldControlComponent {
   );
 
   /** Nombre del campo del que depende, ya humanizado para el aviso. */
-  readonly dependsOnKey = computed<string>(() => this.field().dependsOn ?? '');
+  readonly dependsOnLabel = computed<string>(() => {
+    const key = this.field().dependsOn;
+    return key ? (findBulkEditableField(key)?.label ?? key) : '';
+  });
+
+  /** Estado de «Unidad de venta»; el valor que viaja vive en el formulario. */
+  readonly saleUnitState = signal<SaleUnitFormState>(emptySaleUnitState());
+  /** `true` hasta que la persona elige una unidad: activar no elige «Pieza». */
+  readonly saleUnitUnset = signal(true);
+
+  onSaleUnitCommitted(payload: SaleUnitPayload): void {
+    this.form().get(this.field().key)?.setValue(payload);
+    this.saleUnitUnset.set(false);
+  }
 
   onToggleActive(event: Event): void {
     const target = event.target as HTMLInputElement | null;

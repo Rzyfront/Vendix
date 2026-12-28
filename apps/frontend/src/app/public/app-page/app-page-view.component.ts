@@ -47,6 +47,7 @@ import { hasTheme, onColor, themeMarkers, themeStyle } from './app-page-theme';
 import { AppPageFacts, blockConditionsMet } from './app-page-conditions';
 import { AppStayFacts, StayDetailPart, stayDetailParts } from './app-page-stay';
 import { BackgroundImageDirective } from '../../shared/directives/background-image.directive';
+import { ColorUtils } from '../../core/utils/color.utils';
 import { AppImageDirective } from '../../shared/directives/app-image.directive';
 import { IMAGE_DISPLAY } from '../../shared/utils/image-sizes.util';
 
@@ -96,6 +97,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
     '[class.ap-outline]': 'outlineButtons()',
     '[style]': 'themeVars()',
     '[style.--ap-primary]': 'primary()',
+    '[style.--ap-on-brand]': 'onBrand()',
     '[style.--ap-secondary]': 'secondary()',
     '[style.font-family]': 'font()',
     '[attr.data-ap-type]': 'markers().type',
@@ -111,10 +113,16 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
       }
       .ap-accent-bg {
         background-color: var(--ap-primary, var(--color-primary));
-        color: var(--ap-on-primary, #fff);
+        /* --ap-primary se pinta sin aclarar: en oscuro su letra sale de ese mismo color. */
+        color: var(--ap-on-primary, color-mix(in srgb, #fff var(--dark-label-share, 100%), var(--ap-on-brand, var(--dark-on-primary, #fff))));
       }
+      /* En oscuro el acento se acerca a la letra de su sección para leerse. */
       .ap-accent-text {
-        color: var(--ap-accent, var(--ap-primary, var(--color-primary)));
+        color: color-mix(
+          in srgb,
+          var(--ap-accent, var(--ap-primary, var(--color-primary))) var(--dark-ink-share, 100%),
+          var(--ap-on-fill, var(--ap-text, var(--color-text-primary)))
+        );
       }
       .ap-accent-soft {
         background-color: color-mix(
@@ -122,7 +130,11 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
           var(--ap-accent, var(--ap-primary, var(--color-primary))) 10%,
           transparent
         );
-        color: var(--ap-accent, var(--ap-primary, var(--color-primary)));
+        color: color-mix(
+          in srgb,
+          var(--ap-accent, var(--ap-primary, var(--color-primary))) var(--dark-ink-share, 100%),
+          var(--ap-on-fill, var(--ap-text, var(--color-text-primary)))
+        );
       }
       /* ---- Apps F3: style tokens, only under a theme ---- */
       :host(.ap-themed) {
@@ -302,11 +314,16 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
         }
       }
       :host(.ap-themed) .ap-hero-fallback .ap-on-fill {
-        color: var(--ap-on-primary, #fff);
+        /* En oscuro la portada se apaga (--dark-fill-share) y su letra se queda blanca. */
+        color: var(--dark-on-strong, var(--ap-on-primary, #fff));
       }
       :host(.ap-outline) .ap-btn-primary {
         background-color: transparent;
-        color: var(--ap-primary, var(--color-primary));
+        color: color-mix(
+          in srgb,
+          var(--ap-primary, var(--color-primary)) var(--dark-ink-share, 100%),
+          var(--ap-on-fill, var(--ap-text, var(--color-text-primary)))
+        );
         box-shadow: inset 0 0 0 2px currentColor;
       }
       :host(.ap-outline) .ap-btn-light {
@@ -315,10 +332,11 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
         box-shadow: inset 0 0 0 2px currentColor;
       }
       .ap-hero-fallback {
+        /* En oscuro se apaga para que se lea el blanco; en claro la mezcla es el 100 %. */
         background: linear-gradient(
           135deg,
-          var(--ap-primary, var(--color-primary)),
-          var(--ap-secondary, var(--ap-primary, var(--color-primary)))
+          color-mix(in srgb, var(--ap-primary, var(--color-primary)) var(--dark-fill-share, 100%), #0f172a),
+          color-mix(in srgb, var(--ap-secondary, var(--ap-primary, var(--color-primary))) var(--dark-fill-share, 100%), #0f172a)
         );
       }
       /* ---- Apps sections: espaciado y acentos opcionales por bloque ---- */
@@ -385,7 +403,7 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
       /* El recuadro CTA conserva su propio relleno primario y contraste --ap-on-primary. */
       .ap-section--on-dark .ap-cta-box,
       .ap-section--on-light .ap-cta-box {
-        color: var(--ap-on-primary, #ffffff);
+        color: var(--ap-on-primary, color-mix(in srgb, #fff var(--dark-label-share, 100%), var(--ap-on-brand, var(--dark-on-primary, #fff))));
       }
       .ap-section--on-dark .ap-cta-box :is(h2, p),
       .ap-section--on-light .ap-cta-box :is(h2, p) {
@@ -397,7 +415,11 @@ const HIGHLIGHTS_ICON_SET = new Set<string>(APP_HIGHLIGHTS_ICON_OPTIONS.map((o) 
           var(--ap-block-accent, var(--ap-accent, var(--ap-primary, var(--color-primary)))) 14%,
           transparent
         );
-        color: var(--ap-block-accent, var(--ap-accent, var(--ap-primary, var(--color-primary))));
+        color: color-mix(
+          in srgb,
+          var(--ap-block-accent, var(--ap-accent, var(--ap-primary, var(--color-primary)))) var(--dark-ink-share, 100%),
+          var(--ap-on-fill, var(--ap-text, var(--color-text-primary)))
+        );
       }
       .ap-highlight-accent-top {
         border-top: 3px solid var(--ap-block-accent);
@@ -1067,6 +1089,11 @@ export class AppPageViewComponent {
   readonly primary = computed(
     () => safeColor(this.page()?.theme?.primary_color) ?? safeColor(this.page()?.brand?.primary_color),
   );
+  /** Letra que se lee sobre `primary()`; solo se usa en oscuro (`--dark-label-share`). */
+  readonly onBrand = computed(() => {
+    const primary = this.primary();
+    return primary ? ColorUtils.labelOn(primary) : null;
+  });
   readonly secondary = computed(
     () => safeColor(this.page()?.theme?.secondary_color) ?? safeColor(this.page()?.brand?.secondary_color),
   );

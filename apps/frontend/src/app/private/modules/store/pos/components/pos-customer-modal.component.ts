@@ -158,7 +158,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
               >
               Cola
               @if (queueEntries().length > 0) {
-                <span class="ml-1 inline-flex items-center justify-center w-5 h-5 text-xs font-bold text-white bg-[var(--color-success-700)] rounded-full">
+                <span class="ml-1 inline-flex items-center justify-center w-5 h-5 text-xs font-bold text-[color:var(--vx-on-success,#fff)] bg-[var(--color-success-700)] rounded-full">
                   {{ queueEntries().length }}
                 </span>
               }
@@ -668,7 +668,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                             {{ entry.document_type }}: {{ entry.document_number }}
                           </p>
                           @if (entry.status === 'selected') {
-                            <span class="inline-flex items-center px-2 py-0.5 text-xs font-bold text-white bg-[var(--color-success-700)] rounded-full">
+                            <span class="inline-flex items-center px-2 py-0.5 text-xs font-bold text-[color:var(--vx-on-success,#fff)] bg-[var(--color-success-700)] rounded-full">
                               Seleccionado
                             </span>
                           }

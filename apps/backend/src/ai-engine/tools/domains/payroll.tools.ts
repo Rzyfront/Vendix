@@ -329,6 +329,26 @@ function projectNovelty(novelty: NoveltyRow) {
 
 type AdvanceRow = Awaited<ReturnType<AdvancesService['findOne']>>;
 
+/** QUI-1399: de dónde sale el dinero de un anticipo, en palabras. */
+const ADVANCE_MONEY_LABELS = {
+  cash: 'Caja',
+  bank: 'Banco',
+  other: 'Otro medio',
+} as const;
+
+const ADVANCE_MONEY_MISSING = 'Falta de dónde sale el dinero.';
+const ADVANCE_MONEY_HINT =
+  'Pregunta si sale de la caja (cash), del banco (bank) o de otro medio (other) y envíalo en payment_source.';
+
+const advanceMoneyArgs = (args: Record<string, any>) => ({
+  ...(args.payment_source !== undefined && {
+    payment_source: args.payment_source,
+  }),
+  ...(args.bank_account_id !== undefined && {
+    bank_account_id: args.bank_account_id,
+  }),
+});
+
 function projectAdvance(advance: AdvanceRow) {
   return {
     id: advance.id,
@@ -1746,7 +1766,7 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'payroll',
       description:
-        'Aprueba, rechaza o anula un anticipo de sueldo; al aprobar arma las cuotas que se descuentan en nómina. Úsala para «apruébale el anticipo a Juan en 3 cuotas». No la uses para ver los anticipos (list_employee_advances) ni para registrar una deducción suelta (create_payroll_novelty). Requiere que esté pendiente para aprobar o rechazar; anular sirve si está pendiente, aprobado o en cobro. Las notas solo se guardan al aprobar. Devuelve el anticipo actualizado.',
+        'Aprueba, rechaza o anula un anticipo de sueldo; al aprobar arma las cuotas que se descuentan en nómina. Úsala para «apruébale el anticipo a Juan en 3 cuotas». No la uses para ver los anticipos (list_employee_advances) ni para registrar una deducción suelta (create_payroll_novelty). Requiere que esté pendiente para aprobar o rechazar; anular sirve si está pendiente, aprobado o en cobro. Las notas solo se guardan al aprobar. Para aprobar pregunta antes de dónde sale el dinero: caja, banco u otro medio. Devuelve el anticipo actualizado.',
       parameters: {
         type: 'object',
         properties: {
@@ -1767,6 +1787,16 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
           notes: {
             type: 'string',
             description: 'Notas (opcional; solo se guardan al aprobar).',
+          },
+          payment_source: {
+            type: 'string',
+            description:
+              'De dónde sale el dinero, obligatorio al aprobar: cash (caja), bank (banco) u other (otro medio). Pregúntalo, no lo supongas.',
+          },
+          bank_account_id: {
+            type: 'number',
+            description:
+              'ID de la cuenta bancaria de la que sale (solo con bank y si la tienda tiene cuentas).',
           },
         },
         required: ['advance_id', 'action'],
@@ -1802,13 +1832,22 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             installments: args.installments,
           }),
           ...(args.notes !== undefined && { notes: args.notes }),
+          ...advanceMoneyArgs(args),
         });
         if (!validated.ok) {
           return {
             status: 'error',
             target: 'Decidir anticipo',
             changes: [],
-            message: `${validated.message} Revisa amount_approved, installments y notes.`,
+            message: `${validated.message} Revisa amount_approved, installments, notes, payment_source y bank_account_id.`,
+          };
+        }
+        if (args.action === 'approve' && !validated.dto.payment_source) {
+          return {
+            status: 'error',
+            target: 'Decidir anticipo',
+            changes: [],
+            message: `${ADVANCE_MONEY_MISSING} ${ADVANCE_MONEY_HINT}`,
           };
         }
         let advance: AdvanceRow;
@@ -1839,6 +1878,13 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
               ' Revisa el estado con list_employee_advances.',
           };
         }
+        // QUI-1399: anular uno ya entregado mueve dinero; se dice antes de confirmar.
+        const returned =
+          args.action === 'cancel' && advance.status !== 'pending'
+            ? toNumberOrNull(advance.amount_pending)
+            : null;
+        const returnsToCash =
+          'delivered_from_cash' in advance && advance.delivered_from_cash === true;
         const actionLabel =
           args.action === 'approve'
             ? 'Aprobar'
@@ -1878,11 +1924,41 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
                       validated.dto.installments ??
                       (advance as any).installments,
                   },
+                  {
+                    field: 'sale_de',
+                    label: 'El dinero sale de',
+                    from: null,
+                    to: ADVANCE_MONEY_LABELS[validated.dto.payment_source!],
+                  },
+                ]
+              : []),
+            ...(returned !== null
+              ? [
+                  {
+                    field: 'pendiente',
+                    label: 'Pendiente del empleado',
+                    from: returned,
+                    to: 0,
+                  },
+                  {
+                    field: 'vuelve_a',
+                    label: 'Ese dinero vuelve a',
+                    from: null,
+                    to: returnsToCash
+                      ? 'La caja de donde salió o, si ya cerró, la que tengas abierta'
+                      : 'Ninguna caja: no salió de una',
+                  },
                 ]
               : []),
           ],
           message:
-            'El anticipo admite esta decisión. Aprobar arma las cuotas que se descuentan por nómina.',
+            returned !== null
+              ? `El anticipo admite esta decisión. Anular da por devuelto todo lo pendiente y no se puede deshacer. ${
+                  returnsToCash
+                    ? 'El dinero vuelve a la caja.'
+                    : 'No entra dinero a ninguna caja; si lo recibiste en la caja, regístralo como pago.'
+                } Confirma solo si el empleado ya lo devolvió.`
+              : 'El anticipo admite esta decisión. Aprobar arma las cuotas que se descuentan por nómina.',
           domain: 'payroll',
         };
       },
@@ -1908,12 +1984,16 @@ export function createPayrollTools(deps: PayrollToolDeps): RegisteredTool[] {
             installments: args.installments,
           }),
           ...(args.notes !== undefined && { notes: args.notes }),
+          ...advanceMoneyArgs(args),
         });
         if (!validated.ok) {
           return writeToolError(
             validated.message,
-            'Revisa amount_approved, installments y notes.',
+            'Revisa amount_approved, installments, notes, payment_source y bank_account_id.',
           );
+        }
+        if (args.action === 'approve' && !validated.dto.payment_source) {
+          return writeToolError(ADVANCE_MONEY_MISSING, ADVANCE_MONEY_HINT);
         }
         try {
           const advance = await advancesService.findOne(advanceId);

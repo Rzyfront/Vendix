@@ -153,6 +153,38 @@ export interface WithholdingPreviewResult {
   missing_purchase_concept?: boolean;
 }
 
+/** Cuentas por pagar que llevan aviso: la de la compra y la de su documento soporte. */
+export type PurchaseNoticeSource = 'purchase_order' | 'support_document';
+
+/** QUI-1422 — aviso de retención al pagar una compra (`GET purchase-notice/:id`). */
+export interface PurchaseWithholdingNotice {
+  /** `unknown`: no se pudo saber; no es lo mismo que «no hay retención». */
+  status:
+    | 'none'
+    | 'estimated'
+    | 'practiced'
+    | 'late'
+    | 'paid_on_order'
+    | 'paid_on_document'
+    | 'unknown';
+  /** En `late`, 0 = aún no se puede calcular. En `paid_on_*`, lo pagado. */
+  amount: number;
+  paid_on_document: number;
+  /** `late` en la cuenta del documento soporte: ya pagado en la orden. */
+  paid_on_order: number;
+  /** Lo que falta de toda la compra; la cuenta puede traer solo lo recibido. */
+  purchase_balance: number;
+  has_adjustments: boolean;
+  /** `estimated`: lo que queda de la compra es solo la retención. */
+  only_withholding_left: boolean;
+  /**
+   * Retenciones tardías que el pago de la orden descuenta solo, en orden y cada
+   * una entera o nada: la de esta compra (`own`) y las aplazadas de otras
+   * compras del mismo proveedor.
+   */
+  payment_deductions: Array<{ amount: number; own: boolean }>;
+}
+
 // ── Calculations audit (`GET /store/withholding-tax/calculations`) ──
 
 /** One persisted withholding calculation row from the audit endpoint. */

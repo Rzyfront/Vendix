@@ -1,4 +1,5 @@
 import { mockRequestContext } from 'src/testing/prisma-mock';
+import { signerPending, supportedBank } from '../payment-validation.types';
 import { PaymentAssistantTestService } from './payment-assistant-test.service';
 
 describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
@@ -112,6 +113,27 @@ describe('PaymentAssistantTestService.result (QUI-1197 F3 «Probar»)', () => {
       trusted: false,
       untrusted_reason: 'forwarder_not_authorized',
     });
+  });
+
+  // Nequi today: its signature cannot be checked, the mail that forwarded it can.
+  const itPendingSigner = signerPending(supportedBank('nequi')) ? it : it.skip;
+  itPendingSigner.each([
+    [true, 'signer_pending'],
+    [false, 'forwarder_not_authorized'],
+  ])('a Nequi notice with authorized forwarder %s reads as %s', async (forwarder_authorized, untrusted_reason) => {
+    const { service } = build({
+      notice: {
+        id: 11,
+        status: 'untrusted',
+        bank: 'nequi',
+        parse_status: 'template',
+        status_reason: 'unsigned',
+        forwarder_authorized,
+        received_at: new Date('2026-12-08T14:58:00.000Z'),
+      },
+    });
+
+    await expect(service.result(SINCE)).resolves.toMatchObject({ state: 'notice', trusted: false, untrusted_reason });
   });
 
   it('reports a discarded mail with its reason only (no content)', async () => {

@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../../../shared/services/vendix-print/direct-print.service';
 import { NgClass } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
 import { Component, computed, DestroyRef, inject, signal, viewChild } from '@angular/core';
@@ -1437,15 +1438,17 @@ export class ServiceSessionPageComponent {
       this.toast.info('La atención aún no tiene consumos para la precuenta.');
       return;
     }
-    void this.preCuentaPrint.printPreCuentaDoc(
-      buildSessionPreBill({
-        order,
-        rental: current.rental,
-        charge: current.charge,
-        customerName: this.customerName(),
-        fallbackDue: this.accountDue(),
-      }),
-    );
+    this.preCuentaPrint
+      .printPreCuentaDoc(
+        buildSessionPreBill({
+          order,
+          rental: current.rental,
+          charge: current.charge,
+          customerName: this.customerName(),
+          fallbackDue: this.accountDue(),
+        }),
+      )
+      .catch((error: unknown) => this.toast.error(printFailureMessage(error, 'No se pudo imprimir la precuenta.')));
   }
 
   onPaymentSubmitted(submit: PaymentSubmit): void {

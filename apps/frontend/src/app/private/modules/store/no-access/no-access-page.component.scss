@@ -15,8 +15,8 @@
 }
 
 .no-access-card {
-  background-color: var(--surface, #ffffff);
-  border: 1px solid var(--border, #e4e4e7);
+  background-color: var(--dark-paper, #ffffff);
+  border: 1px solid var(--dark-line, #e4e4e7);
   border-radius: 16px;
   padding: clamp(24px, 4vw, 40px);
   max-width: 480px;
@@ -32,28 +32,28 @@
   width: 64px;
   height: 64px;
   margin: 0 auto 16px;
-  background-color: var(--surface-muted, #f4f4f5);
-  color: var(--text-secondary, #71717a);
+  background-color: var(--dark-paper-soft, #f4f4f5);
+  color: var(--dark-ink-soft, #71717a);
   border-radius: 50%;
 }
 
 .no-access-title {
   font-size: 22px;
   font-weight: 600;
-  color: var(--text-primary, #18181b);
+  color: var(--dark-ink, #18181b);
   margin: 0 0 8px;
 }
 
 .no-access-subtitle {
   font-size: 14px;
-  color: var(--text-secondary, #52525b);
+  color: var(--dark-ink-soft, #52525b);
   margin: 0 0 20px;
   line-height: 1.5;
 }
 
 .no-access-detail {
   font-size: 13px;
-  color: var(--text-secondary, #71717a);
+  color: var(--dark-ink-soft, #71717a);
   margin: 0 0 28px;
   line-height: 1.6;
 }
@@ -61,10 +61,10 @@
 .no-access-path {
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 12px;
-  background-color: var(--surface-muted, #f4f4f5);
+  background-color: var(--dark-chip, #f4f4f5);
   padding: 1px 6px;
   border-radius: 4px;
-  color: var(--text-primary, #18181b);
+  color: var(--dark-ink, #18181b);
 }
 
 .no-access-actions {

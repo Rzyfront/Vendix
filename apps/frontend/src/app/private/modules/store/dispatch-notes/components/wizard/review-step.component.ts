@@ -272,7 +272,7 @@ import { customerContactLabel, customerDisplayName } from '../../../../../../sha
             class="w-14 h-14 rounded-full bg-[var(--color-success)] flex items-center justify-center shadow-lg"
             style="animation: successScale 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) 0.1s both"
           >
-            <app-icon name="check" [size]="28" color="#fff"></app-icon>
+            <app-icon name="check" [size]="28" color="var(--dark-on-fill, #fff)"></app-icon>
           </div>
         </div>
 

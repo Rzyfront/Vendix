@@ -49,7 +49,7 @@ describe('OrgInvoicingComponent shell (F6-R4, F6-R6, F6-R11)', () => {
   beforeEach(() => stores.set([]));
 
   for (const scope of ['ORGANIZATION', 'STORE'] as const) {
-    it(`${scope}: offers the six tabs including Notas and Documentos soporte`, () => {
+    it(`${scope}: offers its tabs; Establecimientos only with the organization NIT`, () => {
       const fixture = configure(scope, '/admin/invoicing/invoices', { store_id: '7' });
       const labels = fixture.componentInstance.headerActions().map((a) => a.label);
       expect(labels).toEqual([
@@ -58,6 +58,7 @@ describe('OrgInvoicingComponent shell (F6-R4, F6-R6, F6-R11)', () => {
         'Documentos soporte',
         'Buzón de facturas',
         'Resoluciones',
+        ...(scope === 'ORGANIZATION' ? ['Establecimientos'] : []),
         'DIAN',
       ]);
     });

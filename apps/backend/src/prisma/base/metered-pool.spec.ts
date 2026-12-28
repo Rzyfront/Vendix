@@ -118,6 +118,25 @@ describe('MeteredPool (QUI-1396)', () => {
     expect(FakeClient.queries).toEqual(['BEGIN', 'COMMIT', 'fuera de petición', 'también fuera']);
   });
 
+  it('recuerda la consulta que más tardó, sin su espera por conexión ni sus valores', async () => {
+    const pool = make({ max: 2 });
+    const timing = new RequestTiming();
+    await runWithRequestTiming(timing, async () => {
+      await pool.query(
+        `SELECT "public"."orders"."id", "public"."orders"."state" FROM "public"."orders"
+          WHERE "public"."orders"."store_id" = $1 AND name = 'Ana Pérez' AND total > 987 LIMIT $2`,
+      );
+    });
+    expect(timing.slowestQuery).toEqual({
+      ms: expect.any(Number),
+      shape: 'SELECT … FROM orders WHERE orders.store_id = $1 AND name = ? AND total > ? LIMIT $2',
+    });
+    expect(timing.slowestQuery!.ms).toBeLessThan(60);
+    timing.noteQuery('UPDATE "orders" SET "note" = $1 WHERE id IN ($2,$3)', 5_000);
+    timing.noteQuery('SELECT 1', 2);
+    expect(timing.slowestQuery).toEqual({ ms: 5000, shape: 'UPDATE orders SET … WHERE id IN (…)' });
+  });
+
   it('un error llega igual y cierra la medición', async () => {
     const pool = make({ max: 1 });
     const timing = new RequestTiming();

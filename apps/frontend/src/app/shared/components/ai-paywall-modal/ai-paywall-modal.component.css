@@ -135,7 +135,7 @@
   height: 1.35rem;
   border-radius: 999px;
   background: var(--paywall-check-bg, rgba(16, 185, 129, 0.15));
-  color: var(--paywall-check-color, #059669);
+  color: color-mix(in srgb, var(--paywall-check-color, #059669) var(--dark-ink-share, 100%), var(--color-text-primary));
 }
 
 .paywall-hint {
@@ -148,7 +148,7 @@
 }
 
 .paywall-hint-icon {
-  color: var(--paywall-check-color, #059669);
+  color: color-mix(in srgb, var(--paywall-check-color, #059669) var(--dark-ink-share, 100%), var(--color-text-primary));
 }
 
 /* ===== Footer ===== */

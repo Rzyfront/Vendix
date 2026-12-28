@@ -6,7 +6,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
 import { AutoEntryService, AutoEntryLine, ExpenseEventKind, SupportDocumentAmounts } from './auto-entry.service';
-import type { CreditSaleLifecycleEvent } from './auto-entry.service';
+import type { CreditSaleLifecycleEvent, EmployeeAdvanceMoneyEvent, EmployeeAdvanceStep } from './auto-entry.service';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
 import { FiscalGateService } from '../../../../common/services/fiscal-gate.service';
 import { PlatformOrgService } from '../../../../common/services/platform-org.service';
@@ -807,6 +807,53 @@ export class AccountingEventsListener {
         `Failed to create auto-entry for expense.paid #${event.expense_id}: ${error.message}`,
         error.stack,
       );
+    }
+  }
+
+  // QUI-1399: el dinero de un anticipo a un empleado (mismo interruptor que la
+  // nómina que lo descuenta).
+  @OnEvent('employee_advance.delivered')
+  async handleEmployeeAdvanceDelivered(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('delivered', event);
+  }
+
+  @OnEvent('employee_advance.payment')
+  async handleEmployeeAdvancePayment(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('payment', event);
+  }
+
+  @OnEvent('employee_advance.cancelled')
+  async handleEmployeeAdvanceCancelled(event: EmployeeAdvanceMoneyEvent) {
+    await this.bookEmployeeAdvance('cancelled', event);
+  }
+
+  private async bookEmployeeAdvance(
+    step: EmployeeAdvanceStep,
+    event: EmployeeAdvanceMoneyEvent,
+  ) {
+    try {
+      // El pago y la cancelación siguen a la entrega: si ya está en los libros y
+      // el interruptor está apagado, esperan en la bandeja en vez de perderse.
+      if (
+        step === 'delivered' &&
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'payroll',
+          event.organization_id,
+        ))
+      )
+        return;
+      if (await this.auto_entry_service.bookEmployeeAdvance(step, event)) {
+        this.logger.log(
+          `Auto-entry created for employee_advance.${step} #${event.advance_id}`,
+        );
+      }
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for employee_advance.${step} #${event.advance_id}: ${error.message}`,
+        error.stack,
+      );
+      await this.auto_entry_service.recordEmployeeAdvanceFailure(step, event, error);
     }
   }
 
@@ -2524,7 +2571,9 @@ export class AccountingEventsListener {
 
   // ===== STOCK TRANSFERS =====
 
+  /** `ended_partially`: closed with loss or cancelled after receiving a part. */
   @OnEvent('stock_transfer.completed')
+  @OnEvent('stock_transfer.ended_partially')
   async handleStockTransferCompleted(event: {
     transfer_id: number;
     transfer_number: string;
@@ -2538,7 +2587,11 @@ export class AccountingEventsListener {
     user_id?: number;
   }) {
     try {
+      // QUI-1400: between two stores with separate books the event has no single
+      // store; the service asks each store's switch instead of this one, which
+      // without a store always answered «off» and dropped the transfer.
       if (
+        !(await this.auto_entry_service.isIntercompanyStockTransfer(event)) &&
         !(await this.isFlowEnabled(
           event.store_id,
           'stock_transfers',
@@ -2550,7 +2603,7 @@ export class AccountingEventsListener {
         );
         return;
       }
-      await this.auto_entry_service.onStockTransferCompleted({
+      const posted = await this.auto_entry_service.onStockTransferCompleted({
         transfer_id: event.transfer_id,
         transfer_number: event.transfer_number,
         organization_id: event.organization_id,
@@ -2563,7 +2616,9 @@ export class AccountingEventsListener {
         user_id: event.user_id,
       });
       this.logger.log(
-        `Auto-entry created for stock_transfer.completed #${event.transfer_id}`,
+        posted
+          ? `Auto-entry created for stock_transfer.completed #${event.transfer_id}`
+          : `stock_transfer.completed #${event.transfer_id} finished without a complete auto-entry`,
       );
     } catch (error) {
       this.logger.error(

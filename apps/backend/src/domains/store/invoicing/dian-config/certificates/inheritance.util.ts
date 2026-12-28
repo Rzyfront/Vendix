@@ -137,6 +137,13 @@ export async function findInheritableCertificate(params: {
   nit_dv?: string | null;
   /** Override for `now()` in tests; default `new Date()`. */
   now?: Date;
+  /**
+   * QUI-1451 · La organización sube el certificado UNA vez para factura,
+   * documento soporte y nómina, y puede preparar los tres antes de enviar
+   * pruebas. Con `true` también vale el de una fila sin empezar
+   * (`not_started`). El carril de tienda no lo pide y conserva su regla.
+   */
+  include_not_started?: boolean;
 }): Promise<InheritableCertificate | null> {
   const {
     prisma,
@@ -145,6 +152,7 @@ export async function findInheritableCertificate(params: {
     nit: dto_nit,
     nit_dv: dto_nit_dv,
     now = new Date(),
+    include_not_started = false,
   } = params;
 
   const candidates = await prisma.dian_configurations.findMany({
@@ -155,7 +163,11 @@ export async function findInheritableCertificate(params: {
       // antes de traerlas al cliente — Fix #2.
       certificate_s3_key: { not: null },
       certificate_password_encrypted: { not: null },
-      enablement_status: { in: SOURCE_ENABLEMENT_STATUSES as unknown as string[] },
+      enablement_status: {
+        in: include_not_started
+          ? [...SOURCE_ENABLEMENT_STATUSES, 'not_started']
+          : [...SOURCE_ENABLEMENT_STATUSES],
+      },
       // Cert vigente o sin fecha de expiración declarada. Fix #4.
       OR: [
         { certificate_expiry: null },

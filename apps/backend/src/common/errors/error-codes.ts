@@ -778,6 +778,11 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esa impresión ya cambió de estado. Actualiza y vuelve a intentar.',
   },
+  VENDIX_PRINT_SHEET_INVALID_001: {
+    code: 'VENDIX_PRINT_SHEET_INVALID_001',
+    httpStatus: 422,
+    devMessage: 'Vendix Print no puede recibir esta hoja. Imprímela desde el navegador.',
+  },
   // QUI-1200 (S4) — print image library (store gallery used by print formats).
   PRINT_IMAGE_NOT_FOUND_001: {
     code: 'PRINT_IMAGE_NOT_FOUND_001',
@@ -6490,6 +6495,36 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Invalid advance status transition',
   },
+  ADV_CHANGED_001: {
+    code: 'ADV_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto cambió mientras lo mirabas. Actualiza la lista e intenta de nuevo.',
+  },
+  ADV_CANCEL_OTHER_STORE_001: {
+    code: 'ADV_CANCEL_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El dinero de este adelanto salió de la caja de otra tienda. Cancélalo desde esa tienda para que vuelva a su caja.',
+  },
+  ADV_PAYMENT_OTHER_STORE_001: {
+    code: 'ADV_PAYMENT_OTHER_STORE_001',
+    httpStatus: 409,
+    devMessage:
+      'El adelanto se entregó en otra tienda con su propia contabilidad. Recibe este efectivo desde esa tienda para que entre a su caja.',
+  },
+  PAYROLL_ADVANCE_CHANGED_001: {
+    code: 'PAYROLL_ADVANCE_CHANGED_001',
+    httpStatus: 409,
+    devMessage:
+      'Un adelanto cambió mientras se calculaba la nómina. Vuelve a calcularla.',
+  },
+  ADV_ALREADY_CANCELLED_001: {
+    code: 'ADV_ALREADY_CANCELLED_001',
+    httpStatus: 409,
+    devMessage:
+      'Este adelanto ya se había cancelado. Si el empleado devuelve lo que quedó pendiente, regístralo como un pago.',
+  },
   ADV_VALIDATE_001: {
     code: 'ADV_VALIDATE_001',
     httpStatus: 400,
@@ -6509,6 +6544,12 @@ export const ErrorCodes = {
     code: 'ADV_INSTALLMENT_002',
     httpStatus: 400,
     devMessage: 'Installment already paid',
+  },
+  ADV_INSTALLMENT_003: {
+    code: 'ADV_INSTALLMENT_003',
+    httpStatus: 400,
+    devMessage:
+      'Esta cuota está cancelada. Registra el dinero como un pago del adelanto.',
   },
 
   // ===== BANK RECONCILIATION =====
@@ -7327,6 +7368,12 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'Order is not in a state that allows generating a dispatch note',
+  },
+  DSP_ORDER_CONCURRENT_001: {
+    code: 'DSP_ORDER_CONCURRENT_001',
+    httpStatus: 409,
+    devMessage:
+      'Otra persona acaba de despachar esta orden. Revisa su remisión antes de volver a enviarla.',
   },
   DSP_ORDER_DELIVERY_001: {
     code: 'DSP_ORDER_DELIVERY_001',
@@ -10922,6 +10969,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'El saldo de la cuenta cambió. Revisa cuánto falta por cobrar',
   },
+  // QUI-1435 — lo que mostraba la caja no es lo que vale la venta nueva.
+  POS_SALE_TOTAL_CHANGED_001: {
+    code: 'POS_SALE_TOTAL_CHANGED_001',
+    httpStatus: 409,
+    devMessage: 'El total de la venta cambió. Revísalo y vuelve a cobrar',
+  },
   POS_TABLE_CHARGE_IN_PROGRESS_001: {
     code: 'POS_TABLE_CHARGE_IN_PROGRESS_001',
     httpStatus: 409,
@@ -11251,7 +11304,7 @@ export const ErrorCodes = {
   EXPENSE_PAY_BANK_ACCOUNT_REQUIRED: {
     code: 'EXPENSE_PAY_BANK_ACCOUNT_REQUIRED',
     httpStatus: 400,
-    devMessage: 'Elige la cuenta bancaria de la que salió el dinero.',
+    devMessage: 'Elige la cuenta bancaria del pago.',
   },
   EXPENSE_PAY_BANK_ACCOUNT_INVALID: {
     code: 'EXPENSE_PAY_BANK_ACCOUNT_INVALID',

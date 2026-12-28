@@ -68,7 +68,7 @@ const ROWS: readonly HotelRow[] = [
   { key: 'check_out_time', entry: 'horas-hotel', type: 'time', name: 'Hora de salida (check-out)', hint: 'Hasta cuándo entrega la habitación' },
   { key: 'no_show_time', entry: 'horas-hotel', type: 'time', name: 'Hora para marcar «No se presentó»', hint: 'Al día siguiente; libera sus noches' },
   { key: 'night_audit_time', entry: 'horas-hotel', type: 'time', name: 'Hora del cierre del día', hint: 'Suma la noche a la cuenta del huésped' },
-  { key: 'rnt_number', entry: 'reportes-huespedes', type: 'text', name: 'Registro Nacional de Turismo (RNT)', hint: 'Sale en la reserva y en la factura' },
+  { key: 'rnt_number', entry: 'reportes-huespedes', type: 'text', name: 'Registro Nacional de Turismo (RNT)', hint: 'Sale en la reserva, los tickets y las facturas' },
   { key: 'rnt_renewal_reminder', entry: 'reportes-huespedes', type: 'toggle', name: 'Recordarme renovar el RNT en marzo', hint: 'Aviso en la campana' },
   { key: 'tra_enabled', entry: 'reportes-huespedes', type: 'toggle', name: 'Reportar huéspedes a la TRA del MinCIT', hint: 'Solo, en cada llegada y salida' },
   { key: 'sire_enabled', entry: 'reportes-huespedes', type: 'toggle', name: 'Listar huéspedes extranjeros para el SIRE', hint: 'Quedan en Hotelería › Cumplimiento' },

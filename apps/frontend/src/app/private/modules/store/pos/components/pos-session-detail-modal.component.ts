@@ -1,3 +1,4 @@
+import { printFailureMessage } from '../../../../../shared/services/vendix-print/direct-print.service';
 import {Component, input, output, effect, untracked, inject, signal, computed, DestroyRef, afterNextRender} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { finalize } from 'rxjs';
@@ -773,7 +774,7 @@ export function takeCashSessionReturnParam(): number | null {
       gap: 8px;
       padding: 10px 16px;
       background: rgba(var(--color-primary-rgb), 0.06);
-      color: rgb(var(--color-primary-rgb));
+      color: color-mix(in srgb, rgb(var(--color-primary-rgb)) var(--dark-ink-share, 100%), var(--color-text-primary));
       font-size: 13px;
     }
     .ai-saved-summary-content {
@@ -972,8 +973,8 @@ export class PosSessionDetailModalComponent {
     this.printing.set(true);
     try {
       await this.reportPrint.print(report);
-    } catch {
-      this.toastService.error('No se pudo imprimir el resumen de la sesión');
+    } catch (error) {
+      this.toastService.error(printFailureMessage(error, 'No se pudo imprimir el resumen de la sesión'));
     } finally {
       this.printing.set(false);
     }

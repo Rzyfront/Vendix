@@ -54,7 +54,15 @@ export class MembershipAforoJob {
       // lives in the store_settings JSON, so filter in JS after merging with
       // defaults (store count is bounded — same approach as other settings-
       // driven jobs).
+      // QUI-1439: sin fila de aforo no hay nada que reiniciar ni nivelar
+      // (`processStore`), así que solo se leen los ajustes de esas tiendas.
+      const counted =
+        await this.globalPrisma
+          .withoutScope()
+          .membership_access_occupancy.findMany({ select: { store_id: true } });
+      if (counted.length === 0) return;
       const settingsRows = await this.globalPrisma.store_settings.findMany({
+        where: { store_id: { in: counted.map((row) => row.store_id) } },
         select: { store_id: true, settings: true },
       });
 

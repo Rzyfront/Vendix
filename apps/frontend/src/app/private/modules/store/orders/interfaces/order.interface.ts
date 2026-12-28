@@ -205,6 +205,10 @@ export interface Order {
    * (respuesta vieja) = no pintar botones, nunca un fallback local.
    */
   available_actions?: OrderAvailableAction[];
+  /** QUI-1460 — fila del listado: el servidor dice si admite «Enviar». */
+  can_send?: boolean;
+  /** Cuánto de la orden ya salió en remisiones. */
+  dispatch_fulfillment?: 'none' | 'partial' | 'full';
   /**
    * QUI-1278 — líneas con entrega por KDS (productos que no se preparan) que
    * aún no llegan a su estación. «Enviar a cocina» también las envía.
@@ -1748,6 +1752,12 @@ export interface RefundTicketResponse {
   html: string;
   copies: number;
   paper_format: string;
+  geometry?: {
+    paper_width_mm: number;
+    printable_width_mm: number;
+    content_width_mm: number;
+    is_roll: boolean;
+  };
 }
 
 export interface RefundRecord {
