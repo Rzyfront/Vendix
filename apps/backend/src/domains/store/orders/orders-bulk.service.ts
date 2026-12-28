@@ -10,10 +10,15 @@ import { PRINTABLE_ORDER_INVOICE_WHERE } from '../print-formats/lib/printable-or
 import { DispatchNotesService } from '../dispatch-notes/dispatch-notes.service';
 import {
   EVERY_LINE_CANCELLED_MESSAGE,
-  dispatchedUnitsByLine,
+  NOTE_EXCESS_CODE,
+  NOTE_LOAD_SELECT,
+  compareNotesWithOrder,
   isEveryLineCancelled,
-  pendingOrderLines,
+  openRouteStopWhere,
   pendingUnits,
+  type ComparableOrderLine,
+  type OrderNoteLoad,
+  type OrderNotesComparison,
 } from '../dispatch-notes/utils/pending-order-lines.util';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
 import {
@@ -693,8 +698,9 @@ export class OrdersBulkService {
    *
    * 1. estado debe ser `processing` o `pending_payment`
    * 2. `direct_delivery` no pasa por el ciclo de remisión
-   * 3. si todo está cancelado o ya se remitió, no hay nada que crear
-   *    (`pendingOrderLines`, la misma regla)
+   * 3. ninguna remisión sin ruta lleva algo que la orden ya no tiene; si todo
+   *    está cancelado o ya se remitió, no hay nada que crear
+   *    (`compareNotesWithOrder`, la misma regla)
    * 4. la cocina ya entregó todos los platos
    * 5. un envío «otro» ya tiene método de envío asignado
    * 6. sin dirección de envío no hay dónde entregar (salvo `pickup`)
@@ -746,17 +752,8 @@ export class OrdersBulkService {
     // sale de `.get()` pierde la forma de la orden.
     const byId = new Map(orders.map((o) => [o.id, o] as const));
 
-    // Cantidades ya remitidas por ítem, en UNA consulta para todo el lote.
-    const notes = await this.prisma.dispatch_notes.findMany({
-      where: { order_id: { in: dto.ids }, status: { not: 'voided' } },
-      select: {
-        order_id: true,
-        dispatch_note_items: {
-          select: { sales_order_item_id: true, dispatched_quantity: true },
-        },
-      },
-    });
-    const dispatchedByItem = dispatchedUnitsByLine(notes);
+    // Lo que falta y lo que sobra en sus remisiones, en UNA consulta por lote.
+    const loads = await this.compareNotes(orders);
 
     /** Líneas con existencias por descontar de las que pasan lo demás. */
     const toCheck: Parameters<DispatchNotesService['findStockBlockers']>[0][number][] =
@@ -799,6 +796,17 @@ export class OrdersBulkService {
         };
       }
 
+      const load = loads.get(id)!;
+      if (load.looseExcess) {
+        return {
+          ...base,
+          status: 'error' as const,
+          code: NOTE_EXCESS_CODE,
+          message: load.looseExcess,
+        };
+      }
+      const notice = load.routedExcess ? `. ${load.routedExcess}` : '';
+
       if (isEveryLineCancelled(order.order_items)) {
         return {
           ...base,
@@ -808,17 +816,14 @@ export class OrdersBulkService {
         };
       }
 
-      const pendingLines = pendingOrderLines(
-        order.order_items,
-        dispatchedByItem,
-      );
+      const pendingLines = load.pending;
       const pending = pendingUnits(pendingLines);
       if (pending <= 0) {
         return {
           ...base,
           status: 'skipped' as const,
           code: 'ORD_BULK_ALREADY_DISPATCHED',
-          message: 'Ya tiene remisión por todas sus unidades',
+          message: `Ya tiene remisión por todas sus unidades${notice}`,
         };
       }
 
@@ -886,7 +891,7 @@ export class OrdersBulkService {
       return {
         ...base,
         status: 'ok' as const,
-        message: `Se creará la remisión (${pending} ${pending === 1 ? 'unidad' : 'unidades'} pendientes) y se asignará a la ruta`,
+        message: `Se creará la remisión (${pending} ${pending === 1 ? 'unidad' : 'unidades'} pendientes) y se asignará a la ruta${notice}`,
       };
     });
 
@@ -904,6 +909,78 @@ export class OrdersBulkService {
           : item;
       }),
     );
+  }
+
+  /** Remisiones vigentes de cada orden frente a sus líneas vivas. */
+  private async compareNotes<T extends ComparableOrderLine>(
+    orders: ReadonlyArray<{ id: number; order_items: T[] }>,
+  ): Promise<Map<number, OrderNotesComparison<T>>> {
+    const notes = (await this.prisma.dispatch_notes.findMany({
+      where: {
+        order_id: { in: orders.map((order) => order.id) },
+        status: { not: 'voided' },
+      },
+      select: {
+        ...NOTE_LOAD_SELECT,
+        order_id: true,
+        dispatch_route_stops: {
+          where: openRouteStopWhere(),
+          select: { id: true },
+        },
+      },
+      orderBy: { id: 'asc' },
+    })) as Array<OrderNoteLoad & { order_id: number | null }>;
+    const byOrder = new Map<number | null, OrderNoteLoad[]>();
+    for (const note of notes) {
+      const rows = byOrder.get(note.order_id);
+      if (rows) rows.push(note);
+      else byOrder.set(note.order_id, [note]);
+    }
+    return new Map(
+      orders.map(
+        (order) =>
+          [
+            order.id,
+            compareNotesWithOrder(
+              order.order_items,
+              byOrder.get(order.id) ?? [],
+            ),
+          ] as const,
+      ),
+    );
+  }
+
+  /** `compareNotes` con lo que hay AHORA en la base, para guardar. */
+  private async loadNoteComparisons(ids: number[]) {
+    const orders = (await this.prisma.orders.findMany({
+      where: { id: { in: ids } },
+      select: {
+        id: true,
+        order_items: {
+          select: {
+            id: true,
+            quantity: true,
+            cancelled_at: true,
+            product_id: true,
+            product_variant_id: true,
+          },
+        },
+      },
+    })) as Array<{ id: number; order_items: ComparableOrderLine[] }>;
+    return this.compareNotes(orders);
+  }
+
+  /**
+   * Órdenes cuya remisión sin ruta lleva algo que la orden ya no tiene, con el
+   * motivo y qué hacer. La misma regla de la vista previa, releída al guardar.
+   */
+  async findLooseNoteExcess(ids: number[]): Promise<Map<number, string>> {
+    const excess = new Map<number, string>();
+    if (!ids.length) return excess;
+    for (const [id, load] of await this.loadNoteComparisons(ids)) {
+      if (load.looseExcess) excess.set(id, load.looseExcess);
+    }
+    return excess;
   }
 
   /**
@@ -986,12 +1063,30 @@ export class OrdersBulkService {
 
   private async assignRouteLocked(
     dto: BulkAssignRouteDto,
-    ids: number[],
+    leased_ids: number[],
   ): Promise<BulkOrdersResultDto> {
     const results: BulkOrderResultItemDto[] = [];
     let successful = 0;
     let failed = 0;
-    if (ids.length === 0) return { total: 0, successful, failed, results };
+    if (leased_ids.length === 0) {
+      return { total: 0, successful, failed, results };
+    }
+
+    // 0. La remisión que sobra frena su orden, aunque se haya cancelado algo
+    //    después de la vista previa. Las demás siguen.
+    const loads = await this.loadNoteComparisons(leased_ids);
+    const ids = leased_ids.filter((id) => {
+      const excess = loads.get(id)?.looseExcess;
+      if (!excess) return true;
+      failed++;
+      results.push({
+        id,
+        status: 'error',
+        code: NOTE_EXCESS_CODE,
+        message: excess,
+      });
+      return false;
+    });
 
     // 1. Crear remisiones en lote reutilizando el seam existente. Admite 100
     //    órdenes por llamada y la selección hasta 300: se parte. Un grupo que
@@ -1021,20 +1116,36 @@ export class OrdersBulkService {
       }
     }
 
+    // Crear el lote toma tiempo: lo cancelado mientras tanto no sale a la ruta.
+    const late = await this.findLooseNoteExcess(
+      rows.flatMap((row) => (row.status === 'created' ? [row.order_id] : [])),
+    );
+
     // 2. Mapear el resultado del batch a nuestro contrato por orden.
     const createdNotes: Array<{ order_id: number; dispatch_note_id: number }> =
       [];
     for (const row of rows) {
-      if (row.status === 'created') {
+      const excess = late.get(row.order_id);
+      if (excess) {
+        failed++;
+        results.push({
+          id: row.order_id,
+          status: 'error',
+          code: NOTE_EXCESS_CODE,
+          message: excess,
+        });
+      } else if (row.status === 'created') {
         createdNotes.push({
           order_id: row.order_id,
           dispatch_note_id: row.dispatch_note_id,
         });
         successful++;
+        const notice = loads.get(row.order_id)?.routedExcess;
         results.push({
           id: row.order_id,
           status: 'ok',
           message: `Remisión ${row.dispatch_number} creada y asignada a ruta ${dto.route_id}`,
+          ...(notice && { warnings: [notice] }),
         });
       } else if (row.status === 'skipped') {
         // Idempotente: ya estaba aplicado (batch_key). Lo contamos como ok.
@@ -1085,7 +1196,7 @@ export class OrdersBulkService {
       }
     }
 
-    return { total: ids.length, successful, failed, results };
+    return { total: leased_ids.length, successful, failed, results };
   }
 
   // ─── Print ─────────────────────────────────────────────────────────

@@ -821,6 +821,24 @@ describe('OrdersService', () => {
         ]);
       });
 
+      it('una zona guardada con espacios sobrantes trae las órdenes de sus mesas', async () => {
+        (mockPrismaService as any).tables = {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 1, zone: 'Terraza ' },
+            { id: 2, zone: 'Terraza' },
+            { id: 3, zone: 'Salón' },
+          ]),
+        };
+        try {
+          await service.findAll({ table_zones: ['Terraza'] } as any);
+          expect(lastWhere().AND).toEqual([
+            { table_sessions: { some: { table_id: { in: [1, 2] } } } },
+          ]);
+        } finally {
+          delete (mockPrismaService as any).tables;
+        }
+      });
+
       it('has_customer=true exige customer_id; false exige NULL', async () => {
         await service.findAll({ has_customer: true } as any);
         expect(lastWhere().customer_id).toEqual({ not: null });

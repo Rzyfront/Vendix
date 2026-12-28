@@ -72,11 +72,14 @@ function invoiceStatusWhere(
  *
  * `segmentCustomerIds` son los clientes de los segmentos pedidos, ya resueltos
  * con el motor de reglas del CRM; vacío = nadie cumple, no «sin filtro».
+ * `zoneTableIds` son las mesas de las zonas pedidas, ya resueltas sin los
+ * espacios sobrantes del nombre; vacío = ninguna mesa.
  */
 export function bulkOrderFilterConditions(
   query: OrderQueryDto,
   storeId: number | undefined,
   segmentCustomerIds?: number[],
+  zoneTableIds?: number[],
 ): Prisma.ordersWhereInput[] {
   const and: Prisma.ordersWhereInput[] = [];
 
@@ -119,17 +122,13 @@ export function bulkOrderFilterConditions(
     });
   }
 
-  if (query.table_ids?.length || query.table_zones?.length) {
-    and.push({
-      table_sessions: {
-        some: {
-          ...(query.table_ids?.length && { table_id: { in: query.table_ids } }),
-          ...(query.table_zones?.length && {
-            table: { zone: { in: query.table_zones } },
-          }),
-        },
-      },
-    });
+  if (query.table_ids?.length || zoneTableIds) {
+    // La misma visita debe cumplir los dos filtros cuando se piden juntos.
+    const zoneTables = zoneTableIds && new Set(zoneTableIds);
+    const tableIds = query.table_ids?.length
+      ? query.table_ids.filter((id) => !zoneTables || zoneTables.has(id))
+      : zoneTableIds;
+    and.push({ table_sessions: { some: { table_id: { in: tableIds } } } });
   }
 
   const product = query.product?.trim();

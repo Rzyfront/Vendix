@@ -8,6 +8,10 @@ import {
   BulkEditOrdersPreviewDto,
 } from './dto/bulk-edit-orders.dto';
 import { OrderQueryDto } from './dto/order-query.dto';
+import {
+  compareNotesWithOrder,
+  type OrderNoteLoad,
+} from '../dispatch-notes/utils/pending-order-lines.util';
 import { OrdersBulkEditController } from './orders-bulk-edit.controller';
 import { OrdersBulkEditService } from './orders-bulk-edit.service';
 import {
@@ -31,6 +35,7 @@ const order = (id: number, extra: object = {}) => ({
 /** Remisión suelta que lleva `units` de la línea 1. */
 const looseNote = (id: number, units = 0) => ({
   id,
+  dispatch_number: `D-${id}`,
   status: 'confirmed',
   dispatch_note_items: [{ sales_order_item_id: 1, dispatched_quantity: units }],
   dispatch_route_stops: [],
@@ -82,6 +87,9 @@ describe('OrdersBulkEditService', () => {
         previewAssignRoute: jest.fn(async ({ ids }: { ids: number[] }) => ({
           items: ids.map((id) => ({ id, status: 'ok' })),
         })),
+        findLooseNoteExcess: jest
+          .fn()
+          .mockResolvedValue(new Map<number, string>()),
       },
       notes: {
         createFromOrdersBatch: jest.fn(
@@ -278,6 +286,95 @@ describe('OrdersBulkEditService', () => {
       expect(result.results.find((row) => row.id === 2)?.warnings).toBeUndefined();
     });
 
+    describe('remisión con algo que la orden ya no tiene', () => {
+      const live = (quantity: number) => ({
+        id: 1,
+        quantity,
+        cancelled_at: null,
+      });
+      const cancelled = { id: 1, quantity: 5, cancelled_at: new Date() };
+      const twoLines = [cancelled, { id: 2, quantity: 1, cancelled_at: null }];
+
+      it('la suelta no se despacha, dice qué hacer y no frena a las demás', async () => {
+        const t = build([
+          order(1, { order_items: twoLines, dispatch_notes: [looseNote(20, 5)] }),
+          order(2, { order_items: [live(3)], dispatch_notes: [looseNote(21, 5)] }),
+          order(3, {
+            order_items: [live(5)],
+            dispatch_notes: [looseNote(22, 3), looseNote(23, 3)],
+          }),
+          order(4, { order_items: [live(5)], dispatch_notes: [looseNote(24, 5)] }),
+        ]);
+        const preview = await t.service.preview(dto([1, 2, 3, 4]));
+        expect(preview.items.map((item) => item.status)).toEqual([
+          'error',
+          'error',
+          'error',
+          'ok',
+        ]);
+        expect(preview.items[0]).toMatchObject({
+          code: 'ORD_BULK_NOTE_EXCESS',
+          message:
+            'Su remisión D-20 lleva «un producto», que se canceló en la orden. Anula D-20 y repite la acción: la nueva sale solo con lo que sigue en la orden',
+        });
+
+        const result = await t.service.apply(dto([1, 2, 3, 4]));
+        expect(result).toMatchObject({ successful: 1, failed: 3 });
+        expect(t.notes.createFromOrdersBatch).not.toHaveBeenCalled();
+        const [route] = t.routes.create.mock.calls[0];
+        expect(route.stops.map((stop: any) => stop.dispatch_note_id)).toEqual([
+          24,
+        ]);
+      });
+
+      it('la que ya va en ruta solo se avisa', async () => {
+        const t = build([
+          order(1, { order_items: twoLines, dispatch_notes: [onRoute(30, 9, 5)] }),
+          order(2, { order_items: twoLines, dispatch_notes: [onRoute(31, 8, 5)] }),
+        ]);
+        const preview = await t.service.preview(dto([1, 2]));
+        expect(preview.items[0].status).toBe('skipped');
+        expect(preview.items[1].code).toBe('ORD_BULK_ON_OTHER_ROUTE');
+        for (const item of preview.items) {
+          expect(item.message).toContain('que se canceló en la orden');
+          expect(item.message).toContain('Ya va en ruta');
+        }
+      });
+
+      it('si se cancela después de la vista previa, tampoco sale', async () => {
+        const t = build([
+          order(1, { order_items: [live(5)], dispatch_notes: [looseNote(20, 5)] }),
+        ]);
+        expect((await t.service.preview(dto([1]))).ok).toBe(1);
+        t.prisma.orders.findMany.mockResolvedValue([
+          order(1, { order_items: twoLines, dispatch_notes: [looseNote(20, 5)] }),
+        ]);
+        const result = await t.service.apply(dto([1]));
+        expect(result.results).toEqual([
+          expect.objectContaining({ id: 1, code: 'ORD_BULK_NOTE_EXCESS' }),
+        ]);
+        expect(t.routes.create).not.toHaveBeenCalled();
+      });
+
+      it('si se cancela mientras se crean las remisiones, esa orden no entra a la ruta', async () => {
+        const t = build([order(1), order(2)]);
+        t.bulk.findLooseNoteExcess.mockResolvedValue(
+          new Map([[1, 'Lleva un producto cancelado']]),
+        );
+        const result = await t.service.apply(dto([1, 2]));
+        expect(t.bulk.findLooseNoteExcess).toHaveBeenCalledWith([1, 2]);
+        expect(result).toMatchObject({ successful: 1, failed: 1 });
+        expect(result.results.find((row) => row.id === 1)).toMatchObject({
+          status: 'error',
+          message: 'Lleva un producto cancelado',
+        });
+        const [route] = t.routes.create.mock.calls[0];
+        expect(route.stops).toEqual([
+          { dispatch_note_id: 1002, stop_sequence: 1 },
+        ]);
+      });
+    });
+
     it('sin permiso de crear remisiones solo entran las que ya la tienen', async () => {
       mockRequestContext({
         store_id: 1,
@@ -455,6 +552,153 @@ describe('OrdersBulkEditService', () => {
   });
 });
 
+describe('compareNotesWithOrder: lo que falta y lo que sobra', () => {
+  const line = (id: number, quantity: number, extra: object = {}) => ({
+    id,
+    quantity,
+    cancelled_at: null,
+    product_id: 100 + id,
+    product_variant_id: null,
+    ...extra,
+  });
+  const item = (
+    lineId: number | null,
+    quantity: number,
+    product_id = 100 + (lineId ?? 0),
+  ) => ({
+    sales_order_item_id: lineId,
+    product_id,
+    product_variant_id: null,
+    dispatched_quantity: quantity,
+    product: { name: `P${product_id}` },
+  });
+  const note = (
+    id: number,
+    items: ReturnType<typeof item>[],
+    extra: Partial<OrderNoteLoad> = {},
+  ): OrderNoteLoad => ({
+    id,
+    dispatch_number: `D-${id}`,
+    status: 'confirmed',
+    direction: 'outbound',
+    subtype: 'customer_delivery',
+    reason: null,
+    related_dispatch_id: null,
+    dispatch_note_items: items,
+    dispatch_route_stops: [],
+    ...extra,
+  });
+  const cancelled = { cancelled_at: new Date() };
+  const onRouteNow = { dispatch_route_stops: [{}] };
+
+  it('una remisión sana no sobra, y dice lo que falta', () => {
+    const result = compareNotesWithOrder(
+      [line(1, 5), line(2, 3, cancelled)],
+      [note(1, [item(1, 3)]), note(2, [item(1, 1)], { status: 'delivered' })],
+    );
+    expect(result).toMatchObject({ looseExcess: null, routedExcess: null });
+    expect(result.pending.map((row) => [row.id, row.pending])).toEqual([[1, 1]]);
+  });
+
+  it('unidades reducidas después de la remisión', () => {
+    const { looseExcess } = compareNotesWithOrder(
+      [line(1, 3)],
+      [note(1, [item(1, 5)])],
+    );
+    expect(looseExcess).toContain(
+      'Su remisión D-1 lleva 5 de «P101» y la orden solo necesita 3',
+    );
+  });
+
+  it('dos remisiones correctas por separado que juntas se pasan', () => {
+    const { looseExcess } = compareNotesWithOrder(
+      [line(1, 5)],
+      [note(1, [item(1, 3)]), note(2, [item(1, 3)])],
+    );
+    expect(looseExcess).toBe(
+      'Sus remisiones D-1 y D-2 suman 6 de «P101» y la orden solo necesita 5. Anula la que sobra y repite la acción',
+    );
+  });
+
+  it('lo entregado y lo que va en ruta ocupa cupo: sobra la suelta', () => {
+    for (const first of [{ status: 'delivered' }, onRouteNow]) {
+      const result = compareNotesWithOrder(
+        [line(1, 5)],
+        [note(1, [item(1, 5)], first), note(2, [item(1, 5)])],
+      );
+      expect(result.looseExcess).toContain(
+        'Su remisión D-2 lleva «P101», que ya va completo en otra remisión',
+      );
+      expect(result.looseExcess).toContain('no necesita otra remisión');
+      expect(result.routedExcess).toBeNull();
+    }
+  });
+
+  it('lo cancelado en una remisión entregada no frena la suelta sana', () => {
+    const { looseExcess } = compareNotesWithOrder(
+      [line(1, 5, cancelled), line(2, 2)],
+      [note(1, [item(1, 5)], { status: 'delivered' }), note(2, [item(2, 2)])],
+    );
+    expect(looseExcess).toBeNull();
+  });
+
+  it('no cuentan las anuladas, las devoluciones ni las reposiciones sin cobro', () => {
+    const { looseExcess, routedExcess } = compareNotesWithOrder(
+      [line(1, 5)],
+      [
+        note(1, [item(1, 5)]),
+        note(2, [item(1, 5)], { status: 'voided' }),
+        note(3, [item(1, 2)], {
+          direction: 'inbound',
+          subtype: 'customer_return',
+        }),
+        note(4, [item(null, 2, 101)], {
+          reason: 'replacement_shipment',
+          related_dispatch_id: 3,
+        }),
+      ],
+    );
+    expect({ looseExcess, routedExcess }).toEqual({
+      looseExcess: null,
+      routedExcess: null,
+    });
+  });
+
+  it('suma decimales sin inventar un sobrante', () => {
+    const lines = [line(1, 0.3)];
+    const parts = [note(1, [item(1, 0.1)]), note(2, [item(1, 0.2)])];
+    expect(compareNotesWithOrder(lines, parts).looseExcess).toBeNull();
+  });
+
+  it('un kit y la misma línea repartida en lotes cuentan por la línea de la orden', () => {
+    const lines = [line(1, 2), line(2, 4)];
+    const { looseExcess } = compareNotesWithOrder(lines, [
+      note(1, [item(1, 2), item(2, 1), item(2, 3)]),
+    ]);
+    expect(looseExcess).toBeNull();
+  });
+
+  it('las líneas que no son del catálogo no se confunden con otras', () => {
+    const { looseExcess } = compareNotesWithOrder(
+      [line(1, 1, { product_id: null, ...cancelled }), line(2, 2)],
+      [note(1, [item(2, 2)])],
+    );
+    expect(looseExcess).toBeNull();
+  });
+
+  it('lo agregado a mano: pasa si cabe o es de otro producto, sobra si se canceló', () => {
+    const lines = [line(1, 2), line(2, 1, cancelled)];
+    const byHand = (items: ReturnType<typeof item>[]) =>
+      compareNotesWithOrder(lines, [note(1, items)]).looseExcess;
+    expect(byHand([item(null, 2, 101)])).toBeNull();
+    expect(byHand([item(1, 2), item(null, 1, 999)])).toBeNull();
+    expect(byHand([item(null, 1, 102)])).toContain('que se canceló');
+    expect(byHand([item(1, 2), item(null, 1, 101)])).toContain(
+      'lleva 3 de «P101» y la orden solo necesita 2',
+    );
+  });
+});
+
 describe('nota interna dentro del sobre del flujo', () => {
   it('conserva la metadata y sobrevive al siguiente cambio de estado', () => {
     const raw = JSON.stringify({
@@ -525,6 +769,18 @@ describe('filtros de la edición masiva', () => {
     expect(and[0].OR).toHaveLength(2);
     expect(and[2]).toEqual({ grand_total: { gte: 10, lte: 20 } });
     expect(and[3]).toEqual({ payment_form: '2' });
+  });
+
+  it('mesas y zonas juntas: solo las mesas pedidas de esas zonas', () => {
+    const tables = (raw: object, zoneTables?: number[]) =>
+      bulkOrderFilterConditions(parse(raw), 1, undefined, zoneTables);
+    const some = (ids: number[]) => [
+      { table_sessions: { some: { table_id: { in: ids } } } },
+    ];
+    expect(tables({ table_ids: '1,2' })).toEqual(some([1, 2]));
+    expect(tables({ table_zones: 'Terraza' }, [2, 3])).toEqual(some([2, 3]));
+    expect(tables({ table_ids: '1,2' }, [2, 3])).toEqual(some([2]));
+    expect(tables({ table_zones: 'Otra' }, [])).toEqual(some([]));
   });
 
   it('un segmento sin clientes no trae todas las órdenes', () => {

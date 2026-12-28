@@ -13,12 +13,13 @@ import {
 } from '@common/utils/store-timezone.util';
 import { DispatchNotesService } from '../dispatch-notes/dispatch-notes.service';
 import {
-  dispatchedUnitsByLine,
-  pendingOrderLines,
+  NOTE_EXCESS_CODE,
+  NOTE_LOAD_SELECT,
+  compareNotesWithOrder,
+  openRouteStopWhere,
   pendingUnits,
 } from '../dispatch-notes/utils/pending-order-lines.util';
 import { DispatchRoutesService } from '../dispatch-routes/dispatch-routes.service';
-import { activeStopWhere } from '../dispatch-routes/utils/active-stop';
 import { effectiveDriverUserId } from '../dispatch-routes/utils/carrier-route-guard';
 import { FulfillmentAvailabilityService } from '../scheduled-orders/fulfillment-availability.service';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
@@ -115,20 +116,21 @@ const carrierSelect = (store_id: number) =>
     order_number: true,
     state: true,
     delivery_type: true,
-    order_items: { select: { id: true, quantity: true, cancelled_at: true } },
+    order_items: {
+      select: {
+        id: true,
+        quantity: true,
+        cancelled_at: true,
+        product_id: true,
+        product_variant_id: true,
+      },
+    },
     dispatch_notes: {
       where: { store_id, status: { not: 'voided' } },
       select: {
-        id: true,
-        status: true,
-        dispatch_note_items: {
-          select: { sales_order_item_id: true, dispatched_quantity: true },
-        },
+        ...NOTE_LOAD_SELECT,
         dispatch_route_stops: {
-          where: {
-            ...activeStopWhere(),
-            route: { status: { notIn: ['closed', 'voided'] } },
-          },
+          where: openRouteStopWhere(),
           select: {
             route: {
               select: {
@@ -162,8 +164,8 @@ interface CarrierPlan {
   items: BulkOrderPreviewItemDto[];
   /** Remisiones sin ruta que la orden ya tiene, por orden. */
   freeNotes: Map<number, number[]>;
-  /** Aviso de unidades que siguen sin remisión, por orden. */
-  leftovers: Map<number, string>;
+  /** Avisos por orden: unidades sin remisión o de más en una que ya va en ruta. */
+  notices: Map<number, string[]>;
 }
 
 /**
@@ -615,7 +617,8 @@ export class OrdersBulkEditService {
   /**
    * Una orden que ya va en una ruta con otro mensajero no se mueve desde aquí:
    * cambiarlo afectaría a las demás órdenes de esa ruta. La que ya tiene
-   * remisión por una parte viaja con esa, y se avisa lo que falta.
+   * remisión por una parte viaja con esa, y se avisa lo que falta. Si su
+   * remisión suelta lleva algo que la orden ya no tiene, no se despacha.
    */
   private async planCarrier(
     dto: Pick<BulkEditOrdersDto, 'ids' | 'carrier_user_id' | 'planned_date'>,
@@ -641,7 +644,11 @@ export class OrdersBulkEditService {
     const tz = await resolveStoreTimezone(this.prisma, store_id);
     const plannedDay = formatStoreDate(new Date(dto.planned_date!), tz);
     const freeNotes = new Map<number, number[]>();
-    const leftovers = new Map<number, string>();
+    const notices = new Map<number, string[]>();
+    const loads = new Map<
+      number,
+      { looseExcess: string | null; routedExcess: string | null }
+    >();
     /** Órdenes con una remisión por entregar: no se les crea otra. */
     const withNote = new Set<number>();
     for (const order of orders) {
@@ -654,18 +661,21 @@ export class OrdersBulkEditService {
         .filter((note) => note.dispatch_route_stops.length === 0)
         .map((note) => note.id);
       if (free.length) freeNotes.set(order.id, free);
-      const units = pendingUnits(
-        pendingOrderLines(
-          order.order_items,
-          dispatchedUnitsByLine(order.dispatch_notes),
-        ),
+      const load = compareNotesWithOrder(
+        order.order_items,
+        order.dispatch_notes,
       );
-      if (units > 0) {
-        leftovers.set(
-          order.id,
-          `${units === 1 ? 'Queda 1 unidad' : `Quedan ${units} unidades`} sin remisión: créala desde la orden para enviar lo que falta`,
-        );
-      }
+      loads.set(order.id, load);
+      const units = pendingUnits(load.pending);
+      const notice = [
+        ...(load.routedExcess ? [load.routedExcess] : []),
+        ...(units > 0
+          ? [
+              `${units === 1 ? 'Queda 1 unidad' : `Quedan ${units} unidades`} sin remisión: créala desde la orden para enviar lo que falta`,
+            ]
+          : []),
+      ];
+      if (notice.length) notices.set(order.id, notice);
     }
 
     // Las que aún no tienen remisión pasan por las mismas compuertas que
@@ -707,6 +717,7 @@ export class OrdersBulkEditService {
       const other = routes.find(
         (route) => effectiveDriverUserId(route) !== carrierId,
       );
+      const load = loads.get(order.id);
       if (other) {
         const assigned =
           effectiveDriverUserId(other) !== null || other.external_driver_name;
@@ -715,16 +726,19 @@ export class OrdersBulkEditService {
           code: 'ORD_BULK_ON_OTHER_ROUTE',
           message: `Ya va en la ruta ${other.route_number} ${
             assigned ? 'con otro mensajero' : 'sin mensajero'
-          }: cámbialo desde esa ruta`,
+          }: cámbialo desde esa ruta${load?.routedExcess ? `. ${load.routedExcess}` : ''}`,
         };
       }
-      const leftover = leftovers.get(order.id);
-      const withLeftover = (message: string) =>
-        leftover ? `${message}. ${leftover}` : message;
+      const excess = load?.looseExcess;
+      if (excess) {
+        return { status: 'error', code: NOTE_EXCESS_CODE, message: excess };
+      }
+      const notice = notices.get(order.id) ?? [];
+      const withNotice = (message: string) => [message, ...notice].join('. ');
       if (freeNotes.has(order.id)) {
         return {
-          status: leftover ? 'warning' : 'ok',
-          message: withLeftover(
+          status: notice.length ? 'warning' : 'ok',
+          message: withNotice(
             `Su remisión entra a una ruta nueva de ${name}`,
           ),
         };
@@ -735,7 +749,7 @@ export class OrdersBulkEditService {
         );
         return {
           status: 'skipped',
-          message: withLeftover(
+          message: withNotice(
             otherDay
               ? `Ya la lleva ${name} en la ruta ${otherDay.route_number} del ${formatStoreDate(otherDay.planned_date, tz)}: el día se cambia desde esa ruta`
               : `Ya la lleva ${name}`,
@@ -759,7 +773,7 @@ export class OrdersBulkEditService {
         message: `Se crea su remisión y entra a una ruta nueva de ${name}`,
       };
     });
-    return { items, freeNotes, leftovers };
+    return { items, freeNotes, notices };
   }
 
   // ─── Guardado ───────────────────────────────────────────────────────
@@ -881,7 +895,7 @@ export class OrdersBulkEditService {
       }
       if (!ids.length) return results;
 
-      const { items, freeNotes, leftovers } = await this.planCarrier({
+      const { items, freeNotes, notices } = await this.planCarrier({
         ...dto,
         ids,
       });
@@ -932,24 +946,35 @@ export class OrdersBulkEditService {
       }
       if (!notes.length) return results;
 
-      const orderIds = [...new Set(notes.map((note) => note.order_id))];
+      // Crear las remisiones del lote toma tiempo: un producto cancelado
+      // mientras tanto tampoco sale a la ruta.
+      const excess = await this.ordersBulkService.findLooseNoteExcess([
+        ...new Set(notes.map((note) => note.order_id)),
+      ]);
+      for (const [id, message] of excess) {
+        results.push({ id, status: 'error', code: NOTE_EXCESS_CODE, message });
+      }
+      const ready = notes.filter((note) => !excess.has(note.order_id));
+      if (!ready.length) return results;
+
+      const orderIds = [...new Set(ready.map((note) => note.order_id))];
       try {
         const route = await this.dispatchRoutesService.create({
           driver_user_id: dto.carrier_user_id,
           planned_date: dto.planned_date!,
-          stops: notes.map((note, index) => ({
+          stops: ready.map((note, index) => ({
             dispatch_note_id: note.note_id,
             stop_sequence: index + 1,
           })),
         });
         results.push(
           ...orderIds.map((id) => {
-            const leftover = leftovers.get(id);
+            const warnings = notices.get(id);
             return {
               id,
               status: 'ok' as const,
               message: `Va en la ruta ${route.route_number}`,
-              ...(leftover && { warnings: [leftover] }),
+              ...(warnings && { warnings }),
             };
           }),
         );

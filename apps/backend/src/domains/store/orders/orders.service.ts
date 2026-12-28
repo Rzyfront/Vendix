@@ -29,6 +29,7 @@ import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { CrmSegmentQueryService } from '../customers/crm/segments/crm-segment-query.service';
 import { bulkOrderFilterConditions } from './utils/orders-list-filters.util';
+import { tableZoneKey } from '../tables/utils/table-order.util';
 import type { OrderSelectionRow } from './dto/bulk-edit-orders.dto';
 import {
   assertOrderNotInvoiceLocked,
@@ -1686,6 +1687,7 @@ export class OrdersService {
       query,
       RequestContextService.getContext()?.store_id,
       await this.segmentCustomerIds(query.customer_segment_ids),
+      await this.zoneTableIds(query.table_zones),
     );
     if (extra.length) {
       const current = where.AND;
@@ -1734,6 +1736,22 @@ export class OrdersService {
       for (const id of await segments.memberIds(resolved)) ids.add(id);
     }
     return [...ids];
+  }
+
+  /** Mesas de estas zonas: «Terraza » y «Terraza» son la misma zona. */
+  private async zoneTableIds(
+    zones: string[] | undefined,
+  ): Promise<number[] | undefined> {
+    if (!zones?.length) return undefined;
+    const wanted = new Set(zones.map((zone) => tableZoneKey(zone)));
+    const tables: Array<{ id: number; zone: string | null }> =
+      await this.prisma.tables.findMany({
+        where: { zone: { not: null } },
+        select: { id: true, zone: true },
+      });
+    return tables
+      .filter((table) => wanted.has(tableZoneKey(table.zone)))
+      .map((table) => table.id);
   }
 
   /**
