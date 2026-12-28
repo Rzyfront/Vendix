@@ -17,6 +17,7 @@ import { AnalyticsRefreshService } from '../../../shared/services/analytics-refr
 import * as ExpensesActions from '../actions/expenses.actions';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { warnPendingEntry } from '../../utils/expense-feedback.util';
 import { selectExpensesState } from '../selectors/expenses.selectors';
 import { initialPageSize } from '../../../../../../shared/utils/panel-reading.util';
 
@@ -435,6 +436,12 @@ export class ExpensesEffects {
             [ExpensesActions.deleteExpenseCategorySuccess.type]: 'Categoría eliminada',
           };
           this.toastService.success(messages[action.type] || 'Operación exitosa');
+          if (
+            action.type === ExpensesActions.approveExpenseSuccess.type ||
+            action.type === ExpensesActions.payExpenseSuccess.type
+          ) {
+            warnPendingEntry(this.toastService, action.expense);
+          }
         }),
       ),
     { dispatch: false },

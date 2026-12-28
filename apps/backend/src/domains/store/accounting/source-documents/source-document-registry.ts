@@ -205,6 +205,7 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   commission: doc('Comisión de pago', 'payment'),
   // Devoluciones
   'refund.completed': doc('Devolución', 'refund'),
+  'refund.restocked': doc('Costo de lo devuelto', 'refund'),
   'refund.interest': doc('Intereses devueltos', 'refund'),
   'refund.reclassification': doc('Devolución', 'refund'),
   'refund.discounted': doc('Devolución que quedó como descuento', 'refund'),
@@ -224,6 +225,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'purchase_order.advance_payment': doc('Anticipo de compra', 'purchase_order', 'purchase_order_payment'),
   // Nómina
   'payroll.approved': doc('Nómina', 'payroll_run'),
+  // Su source_id es la causación anulada que reemplaza; la nómina va en source_document.
+  'payroll.reapproved': doc('Nómina', null),
   'payroll.paid': doc('Pago de nómina', 'payroll_run'),
   // Sin documento navegable; `source_id` del pago = employee_advance_payments.id.
   'employee_advance.delivered': doc('Anticipo a empleado', null),
@@ -242,8 +245,13 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Operaciones sin documento navegable (se muestran con su etiqueta).
   'financial_account.payment_revenue': doc('Cuenta financiera', null),
   'financial_account.payment_receivable': doc('Cuenta financiera', null),
+  'order_item.restocked': doc('Costo de lo devuelto', null),
+  // Su source_id es el evento del historial de la cancelación por unidades.
+  'order_item.restocked_units': doc('Costo de lo devuelto', null),
   'order_item.prepared_disposition': doc('Disposición de preparado', null),
   'order_item.prepared_disposition_partial': doc('Disposición parcial de preparado', null),
+  // Su source_id es el renglón del reembolso (`refund_items.id`).
+  'order_item.refund_dish_disposition': doc('Costo de plato devuelto', null),
   'production.completed': doc('Producción', null),
   'production.sale_cogs': doc('Costo de producción vendida', null),
   'production.sale_waste': doc('Merma de producción', null),
@@ -298,6 +306,9 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // `source_id` = employee_advance_payments.id del descuento en nómina.
   'advance_deduction.carried_out': doc('Anticipo a empleado trasladado entre libros', null),
   'advance_deduction.carried_in': doc('Anticipo a empleado trasladado entre libros', null),
+  // El de una nómina aprobada de nuevo: `source_id` = el traslado anulado que reemplaza.
+  'advance_deduction.recarried_out': doc('Anticipo a empleado trasladado entre libros', null),
+  'advance_deduction.recarried_in': doc('Anticipo a empleado trasladado entre libros', null),
   'supplier_advance.carried_out': doc('Anticipo de compra trasladado entre libros', 'purchase_order', 'purchase_order_reception'),
   'supplier_advance.carried_in': doc('Anticipo de compra trasladado entre libros', 'purchase_order', 'purchase_order_reception'),
   'purchase_payment.carried_out': doc('Deuda con proveedor trasladada entre libros', 'purchase_order', 'purchase_order_payment'),

@@ -34,6 +34,16 @@ import {
 import { AuditResource, AuditService } from '../../../../common/audit/audit.service';
 import { voidEntryWithReversal } from '../../accounting/journal-entries/journal-entry-flow.service';
 import { voidAdvanceDeductionCarries } from '../../accounting/auto-entries/advance-deduction-books.util';
+import { livePayrollAccrualWhere } from '../../accounting/auto-entries/payroll-accrual.util';
+import {
+  MANUAL_ENTRY_NO_RETRY,
+  closedMonthOfPendingEntry,
+} from '../../accounting/auto-entries/closed-month-warning.util';
+import { ensureFiscalMonthPeriodInTx } from '../../accounting/fiscal-periods/fiscal-period-lifecycle.service';
+import {
+  localDateString,
+  resolveStoreTimezoneOrDefault,
+} from '../../../../common/utils/store-timezone.util';
 
 type PayrollStatus =
   | 'draft'
@@ -1239,12 +1249,25 @@ export class PayrollFlowService {
     );
 
     const booked = await this.getPayrollRun(id);
+    // QUI-1419: la causación va en el mes del período; si ya se cerró, se avisa.
+    const closed_month = await closedMonthOfPendingEntry(this.prisma, {
+      organization_id: updated.organization_id,
+      source_type: 'payroll.approved',
+      source_id: id,
+    });
+    const accounting_warnings = [
+      ...(withholdings_booked ? [] : [PAYROLL_WITHHOLDINGS_PENDING_WARNING]),
+      ...(closed_month
+        ? [
+            `La nómina quedó aprobada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+              `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente el asiento, o pide a tu contador que registre el gasto en un mes abierto. ${MANUAL_ENTRY_NO_RETRY}`,
+          ]
+        : []),
+    ];
     return {
       ...booked,
       can_transmit,
-      ...(!withholdings_booked && {
-        accounting_warnings: [PAYROLL_WITHHOLDINGS_PENDING_WARNING],
-      }),
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
 
@@ -1337,7 +1360,8 @@ export class PayrollFlowService {
       return paid;
     });
 
-    this.event_emitter.emit('payroll.paid', {
+    // QUI-1419: se espera el asiento para avisar si quedó pendiente por un mes cerrado.
+    const payment_event = {
       payroll_run_id: id,
       organization_id: run.organization_id,
       store_id: run.store_id ?? undefined,
@@ -1358,16 +1382,40 @@ export class PayrollFlowService {
         provisions: item.provisions,
         net_pay: Number(item.net_pay ?? 0),
       })),
-    });
+    };
+    try {
+      await this.event_emitter.emitAsync('payroll.paid', payment_event);
+    } catch (error) {
+      this.logger.error(
+        `Payroll run #${id}: a listener of its payment failed: ${(error as Error).message}`,
+      );
+    }
 
     this.logger.log(`Payroll run #${id} marked as paid`);
+
+    const closed_month = await closedMonthOfPendingEntry(
+      this.prisma,
+      {
+        organization_id: run.organization_id,
+        source_type: 'payroll.paid',
+        source_id: id,
+      },
+      'payroll.approved',
+    );
+    const accounting_warnings = [
+      ...(withholdings_booked ? [] : [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING]),
+      ...(closed_month
+        ? [
+            `La nómina quedó pagada, pero ${closed_month} está cerrado en Contabilidad y su asiento quedó pendiente. ` +
+              `Si se puede, reabre ese mes y pídele a Vex, o a Soporte (en Ayuda) si no tienes Vex, que reintente los asientos pendientes de esta nómina, o pide a tu contador que lo registre en un mes abierto. ${MANUAL_ENTRY_NO_RETRY}`,
+          ]
+        : []),
+    ];
 
     return {
       ...updated,
       can_transmit,
-      ...(!withholdings_booked && {
-        accounting_warnings: [PAYROLL_WITHHOLDINGS_FAILED_ON_PAY_WARNING],
-      }),
+      ...(accounting_warnings.length > 0 && { accounting_warnings }),
     };
   }
 
@@ -1496,6 +1544,38 @@ export class PayrollFlowService {
   }
 
   /**
+   * An approved run of a store that does not transmit already booked its
+   * expense and withholdings; cancelling it would leave them orphaned.
+   */
+  private assertNotBooked(run: {
+    accounting_entry_id: number | null;
+    applied_rules: unknown;
+  }): void {
+    const rules = run.applied_rules as Record<string, unknown> | null | undefined;
+    if (!run.accounting_entry_id && !rules?.[WITHHOLDINGS_BOOKED_KEY]) return;
+    throw new VendixHttpException(
+      ErrorCodes.PAYROLL_STATUS_001,
+      'Esta nómina ya tiene registros en contabilidad (su gasto, sus retenciones o ambos), por eso no se puede cancelar. Usa «Revertir aprobación», márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
+    );
+  }
+
+  /** QUI-1419: una causación que esperaba en la bandeja ya no corresponde. */
+  private async dropPendingAccrual(
+    tx: Pick<Prisma.TransactionClient, 'accounting_entry_failures'>,
+    run: { id: number; organization_id: number },
+  ): Promise<void> {
+    await tx.accounting_entry_failures.updateMany({
+      where: {
+        organization_id: run.organization_id,
+        source_type: 'payroll.approved',
+        source_id: run.id,
+        resolved_at: null,
+      },
+      data: { resolved_at: new Date() },
+    });
+  }
+
+  /**
    * Cancel a payroll run.
    * Transitions: draft/calculated/approved -> cancelled
    */
@@ -1505,17 +1585,7 @@ export class PayrollFlowService {
     this.validateTransition(run.status, 'cancelled');
     this.assertNotSending(run);
 
-    // An approved run of a store that does not transmit already booked its
-    // expense and withholdings; cancelling it would leave them orphaned.
-    if (
-      run.accounting_entry_id ||
-      (run.applied_rules as any)?.[WITHHOLDINGS_BOOKED_KEY]
-    ) {
-      throw new VendixHttpException(
-        ErrorCodes.PAYROLL_STATUS_001,
-        'Esta nómina ya está registrada en contabilidad (gasto y retenciones), por eso no se puede cancelar. Márcala como pagada o pide a tu contador que la anule con un ajuste contable.',
-      );
-    }
+    this.assertNotBooked(run);
 
     // A cancelled run takes no adjustment notes, and the payroll made instead
     // would declare the same month twice.
@@ -1526,8 +1596,19 @@ export class PayrollFlowService {
       );
     }
 
-    const updated = await this.updateUnchangedRun(this.prisma, run, {
-      status: 'cancelled',
+    // QUI-1419: same lock as the accrual and its retry. Either the entry is already
+    // booked (and the run is not cancelled), or it leaves the tray with the run.
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${PAYROLL_ACCRUAL_LOCK_KEY}::integer, ${run.id}::integer)`;
+      const current = await tx.payroll_runs.findFirst({
+        where: { id: run.id },
+        select: { accounting_entry_id: true, applied_rules: true },
+      });
+      if (current) this.assertNotBooked(current);
+
+      const cancelled = await this.updateUnchangedRun(tx, run, { status: 'cancelled' });
+      await this.dropPendingAccrual(tx, run);
+      return cancelled;
     });
 
     // Release any novelties attached to this run back to pending so they
@@ -1597,6 +1678,42 @@ export class PayrollFlowService {
       `No se puede aprobar: ${detail} ya ${clashes.length === 1 ? 'está' : 'están'} en otra nómina del mismo periodo (aprobada, enviada o pagada). ` +
         'Su gasto y su retención se registrarían dos veces. Quita a esos empleados de esta nómina o, si la otra se aprobó por error y no se ha pagado, revierte su aprobación.',
     );
+  }
+
+  /**
+   * QUI-1419: la causación queda en el mes del período, así que su reversa va el
+   * mismo día para que ese mes quede en cero. Si ya se cerró, va hoy y el mes
+   * cerrado no cambia (misma regla de «Anular» un asiento, P-FQ6.2 B).
+   */
+  private async accrualReversalPlacement(
+    tx: Prisma.TransactionClient,
+    entry: {
+      organization_id: number;
+      accounting_entity_id: number;
+      fiscal_period_id: number;
+      entry_date: Date;
+      fiscal_period: { status: string };
+    },
+    store_id: number | null,
+  ): Promise<{ fiscal_period_id: number; entry_date: Date }> {
+    const { organization_id, accounting_entity_id, fiscal_period_id, entry_date } = entry;
+    if (entry.fiscal_period.status === 'open') return { fiscal_period_id, entry_date };
+
+    const timezone = await resolveStoreTimezoneOrDefault(this.prisma, store_id);
+    const today = new Date(localDateString(new Date(), timezone));
+    const period = await ensureFiscalMonthPeriodInTx(tx, {
+      organization_id,
+      accounting_entity_id,
+      year: today.getUTCFullYear(),
+      month: today.getUTCMonth() + 1,
+    });
+    if (period.status !== 'open') {
+      throw new VendixHttpException(
+        ErrorCodes.PAYROLL_REVERT_001,
+        'El mes de esta nómina y el mes actual están cerrados en Contabilidad. Reabre uno de los dos y vuelve a revertir.',
+      );
+    }
+    return { fiscal_period_id: period.id, entry_date: today };
   }
 
   /**
@@ -1674,30 +1791,38 @@ export class PayrollFlowService {
       const entry = await tx.accounting_entries.findFirst({
         where: current.accounting_entry_id
           ? { id: current.accounting_entry_id }
-          : {
-              source_type: 'payroll.approved',
-              source_id: run.id,
-              status: { not: 'voided' },
-            },
-        include: { accounting_entry_lines: true },
+          : livePayrollAccrualWhere(run.id),
+        include: {
+          accounting_entry_lines: true,
+          fiscal_period: { select: { status: true } },
+        },
       });
       let reversal: { id: number; entry_number: string } | null = null;
       if (entry && entry.status === 'posted') {
-        const voided = await voidEntryWithReversal(tx, entry, {
-          organization_id: run.organization_id,
-          user_id: context.user_id,
-        });
+        const voided = await voidEntryWithReversal(
+          tx,
+          entry,
+          { organization_id: run.organization_id, user_id: context.user_id },
+          await this.accrualReversalPlacement(tx, entry, run.store_id),
+        );
         reversal = {
           id: voided.reversal_entry.id,
           entry_number: voided.reversal_entry.entry_number,
         };
       }
       // QUI-1451: y los anticipos que esta nómina pasó de un libro a otro.
-      await voidAdvanceDeductionCarries(tx, this.prisma.withoutScope(), {
-        organization_id: run.organization_id,
-        payroll_run_id: run.id,
-        user_id: context.user_id,
-      });
+      await voidAdvanceDeductionCarries(
+        tx,
+        this.prisma.withoutScope(),
+        {
+          organization_id: run.organization_id,
+          payroll_run_id: run.id,
+          user_id: context.user_id,
+        },
+        (carry) => this.accrualReversalPlacement(tx, carry, run.store_id),
+      );
+
+      await this.dropPendingAccrual(tx, run);
 
       const deleted =
         withholding_ids.length > 0

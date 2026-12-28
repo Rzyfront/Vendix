@@ -115,10 +115,16 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
           Object.assign((o.kitchen ?? []).find((row) => row.id === where.id)!, { quantity: data.quantity });
         }),
       },
+      // Con qué costo salió la línea.
+      inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
+      inventory_cost_layers: { create: jest.fn().mockResolvedValue({}) },
       $executeRaw: jest.fn().mockResolvedValue(1),
       table_sessions: { findFirst: jest.fn(async () => (o.tables ? { id: 5 } : null)) },
       service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
-      audit_logs: { findFirst: jest.fn().mockResolvedValue(null) },
+      audit_logs: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 5501 }),
+      },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     const prisma: any = {
@@ -164,8 +170,9 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
         });
       }),
     };
+    const events = { emit: jest.fn() };
     const service = new OrderFlowService(
-      prisma, { emit: jest.fn() } as any, {} as any, {} as any, {} as any, stock as any,
+      prisma, events as any, {} as any, {} as any, {} as any, stock as any,
       {} as any, {} as any, { logCustom: jest.fn() } as any, {} as any, undefined,
       { get: (token: any) => (token?.name === 'ReturnedMoneyService' ? money : (o.tables ?? null)) } as any,
       undefined, undefined, undefined, history as any,
@@ -178,7 +185,18 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
         { user_id: 7, store_id: 4, is_super_admin: false, is_owner: true },
         () => service.cancelDeliveredOrderItem(ORDER, ITEM, 'No le gustó', destination, options),
       ) as Promise<any>;
-    return { service, cancel, line, header, payments, tx, stock, history, money, kds };
+    /** La línea salió con la venta a 3.000 la unidad: lo que se avisa a Contabilidad al volver. */
+    const soldAtCost = () => {
+      tx.inventory_transactions.findMany.mockResolvedValue([
+        { id: 1, notes: 'Order delivered', quantity_change: -quantity, total_cost: 3000 * quantity },
+      ]);
+      stock.updateStock.mockResolvedValue({ cost_snapshot: { unit_cost: 5000, total_cost: 5000 } });
+      return () =>
+        events.emit.mock.calls
+          .filter(([name]) => name === 'order_item.accounting.restocked')
+          .map(([, event]) => event);
+    };
+    return { service, cancel, line, header, payments, tx, stock, history, money, kds, soldAtCost };
   };
 
   const advance = { id: 1, state: 'succeeded', amount: 50000, transaction_id: 'SVC-9-ADVANCE-1' };
@@ -279,6 +297,16 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       expect(view.returned_surplus).toEqual({ amount: 10000, method: 'cash', refunds: [{ amount: 10000 }] });
     });
 
+    it('la cancelación corre otra vez al devolver el sobrante, pero su costo se avisa una sola vez', async () => {
+      const ctx = over();
+      const announced = ctx.soldAtCost();
+      await ctx.cancel({ surplus: { method: 'cash', amount: 10000 } });
+      expect(announced()).toMatchObject([
+        { order_item_id: ITEM, total_cost: 3000, cost_exits: [{ order_item_id: ITEM, cost: 3000 }] },
+      ]);
+      expect(announced()[0]).not.toHaveProperty('cancel_event_id');
+    });
+
     it('si el sobrante cambió, no mueve dinero y vuelve a preguntar', async () => {
       const ctx = over();
       await expect(ctx.cancel({ surplus: { method: 'cash', amount: 5000 } })).rejects.toMatchObject({
@@ -369,6 +397,42 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
             partial: true, delivered: true, destination: 'restock', reason: 'No le gustó',
             quantity_cancelled: 1, quantity_after: 2, total_price_cancelled: 10000,
           }),
+        }),
+      );
+    });
+
+    it('cada cancelación avisa el costo de sus unidades con su propia llave', async () => {
+      const ctx = build({ line: 30000, quantity: 3 });
+      const announced = ctx.soldAtCost();
+      ctx.history.record.mockResolvedValueOnce({ id: 701 }).mockResolvedValueOnce({ id: 702 });
+      await ctx.cancel({ quantity: 1, expectedQuantity: 3 });
+      await ctx.cancel({ quantity: 1, expectedQuantity: 2 });
+      const unit = { order_item_id: ITEM, total_cost: 3000, cost_exits: [{ order_item_id: ITEM, cost: 3000 }] };
+      expect(announced()).toMatchObject([
+        { ...unit, cancel_event_id: 701 }, { ...unit, cancel_event_id: 702 },
+      ]);
+      expect(ctx.stock.updateStock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ quantity_change: 1, movement_unit_cost: 3000, restores_cost: true }),
+        expect.anything(),
+      );
+    });
+
+    it('1 de 3 de un plato enviado a cocina: regresa el costo de esa unidad, hasta lo que cargó la cocina', async () => {
+      const ctx = build({
+        line: 30000, quantity: 3, prepared: { consumed: true },
+        kitchen: [{ id: 31, status: 'delivered', quantity: 3, kitchen_ticket_id: 9 }],
+      });
+      (ctx.kds as any).findTicketConsumedLeaves = jest.fn().mockResolvedValue([
+        { product_id: 50, product_variant_id: null, quantity_change: -3, unit_cost: 1000, total_cost: 3000 },
+      ]);
+      const onPreparedDishDisposition = jest.fn().mockResolvedValue(null);
+      (ctx.service as any).autoEntryService = { onPreparedDishDisposition };
+      await ctx.cancel({ quantity: 1, expectedQuantity: 3 });
+      expect(onPreparedDishDisposition).toHaveBeenCalledTimes(1);
+      expect(onPreparedDishDisposition).toHaveBeenCalledWith(
+        expect.objectContaining({
+          disposition: 'reuse', total_cost: 1000, partial_disposition_id: 5501,
+          cost_exits: [{ order_item_id: ITEM, cost: 1000 }],
         }),
       );
     });

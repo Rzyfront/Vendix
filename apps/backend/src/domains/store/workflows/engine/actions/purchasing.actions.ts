@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { localDateString, resolveStoreTimezone } from '../../../../../common/utils/store-timezone.util';
 import { ExpensesService } from '../../../expenses/expenses.service';
 import { ExpenseFlowService } from '../../../expenses/expense-flow/expense-flow.service';
 import { CreateExpenseDto } from '../../../expenses/dto/create-expense.dto';
@@ -23,9 +25,10 @@ import {
 const PAYMENT_MIN_AMOUNT = 0.01;
 const PO_PAYMENT_MAX_AMOUNT = 9999999999.99;
 
-/** Calendar day (YYYY-MM-DD) used when the flow gives no date. */
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
+/** QUI-1419: what the service says about an entry that waits for a closed month. */
+function accountingWarnings(updated: unknown): Pick<WorkflowActionResult, 'warnings'> {
+  const warnings = (updated as { accounting_warnings?: string[] } | null)?.accounting_warnings;
+  return warnings?.length ? { warnings } : {};
 }
 
 function paymentAmount(amount: number | undefined, max?: number): number {
@@ -46,6 +49,7 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
     private readonly expenseFlow: ExpenseFlowService,
     private readonly purchaseOrders: PurchaseOrdersService,
     private readonly accountsPayable: AccountsPayableService,
+    private readonly prisma: StorePrismaService,
   ) {}
 
   readonly handlers: WorkflowActionHandlerMap = {
@@ -61,13 +65,21 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
     'vendix.payable.register_payment': (ctx) => this.registerPayablePayment(ctx),
   };
 
+  /** Today (YYYY-MM-DD) on the store's calendar, used when the flow gives no date. */
+  private async today(ctx: WorkflowActionContext): Promise<string> {
+    const tz = await ctx.asPublisher(() =>
+      resolveStoreTimezone(this.prisma, ctx.instance.store_id),
+    );
+    return localDateString(new Date(), tz);
+  }
+
   private async createExpense(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const input = actionInputs('vendix.expense.create', ctx.map);
     const categoryId = input.id('category_id');
     const dto: CreateExpenseDto = {
       amount: must(input.money('amount'), 'amount'),
       description: must(input.text('description', 500), 'description'),
-      expense_date: input.date('expense_date') ?? today(),
+      expense_date: input.date('expense_date') ?? (await this.today(ctx)),
       ...(categoryId !== undefined && { category_id: categoryId }),
     };
     const created = await ctx.asPublisher(() => this.expenses.create(dto));
@@ -77,13 +89,13 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
   private async approveExpense(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const id = must(actionInputs('vendix.expense.approve', ctx.map).id('expense_id'), 'expense_id');
     const updated = await ctx.asPublisher(() => this.expenseFlow.approve(id));
-    return { record_id: returnedId(updated, 'Expense approval') };
+    return { record_id: returnedId(updated, 'Expense approval'), ...accountingWarnings(updated) };
   }
 
   private async payExpense(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const id = must(actionInputs('vendix.expense.pay', ctx.map).id('expense_id'), 'expense_id');
     const updated = await ctx.asPublisher(() => this.expenseFlow.pay(id));
-    return { record_id: returnedId(updated, 'Expense payment') };
+    return { record_id: returnedId(updated, 'Expense payment'), ...accountingWarnings(updated) };
   }
 
   /** One-line draft; the service decides the status (it is born as draft). */
@@ -194,7 +206,7 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
     const reference = input.text('reference');
     const dto: RegisterPaymentDto = {
       amount: paymentAmount(input.money('amount'), PO_PAYMENT_MAX_AMOUNT),
-      payment_date: today(),
+      payment_date: await this.today(ctx),
       payment_method: must(input.text('payment_method', 100), 'payment_method'),
       ...(reference && { reference }),
       notes: `Registrado por el flujo ${ctx.instance.reference}`,
