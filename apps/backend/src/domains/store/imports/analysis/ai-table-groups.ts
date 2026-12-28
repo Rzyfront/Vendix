@@ -12,10 +12,12 @@ import { isEmptiedTable } from './import-half-read';
  * quiero decir una sola vez a qué módulo va, para no repetirlo por página.
  *
  * One group = the tables of ONE document of ONE file with the same columns in
- * the same order. Two invoices of a PDF are two groups, and so are the pages
- * that do not repeat the names of the first one: by their position alone
- * nobody knows they are the same columns (§7.6). Nothing is stored: the
- * group is worked out from the tables each time.
+ * the same order. Two invoices of a PDF are two groups. A page without names
+ * is never put with one that has them: by their position alone nobody knows
+ * they are the same columns (§7.6). Among themselves, the pages of a document
+ * without names are one group when they have the same number of columns
+ * (u5-46): one answer gives them their module, never their columns. Nothing
+ * is stored: the group is worked out from the tables each time.
  */
 export type AiGroupTable = Pick<
   StagingTableRecord,
@@ -64,11 +66,12 @@ const nameOf = (header: string, at: number): string => {
   return name === normalizeHeader(positionalHeader(at)) || /^columna \d+$/.test(name) ? '' : name;
 };
 
-/** The file named none of its columns: only their position is known. */
+/** The file named some of its columns; otherwise only their position is known. */
 export const hasNamedColumns = (table: Pick<AiGroupTable, 'column_map'>): boolean => aiTableHeaders(table).some((h, at) => nameOf(h, at) !== '');
 
-const columnsKey = (table: AiGroupTable): string =>
-  hasNamedColumns(table) ? JSON.stringify(aiTableHeaders(table).map(nameOf)) : '';
+/** `width`: for a table that does not even say how many columns it has. */
+const columnsKey = (table: AiGroupTable, width: number): string =>
+  hasNamedColumns(table) ? JSON.stringify(aiTableHeaders(table).map(nameOf)) : `#${aiTableHeaders(table).length || width}`;
 
 /** `tables`: every table of the run (or of the file), as the staging has them. In order of page. */
 export function aiTableGroups<T extends AiGroupTable>(tables: readonly T[]): T[][] {
@@ -79,9 +82,10 @@ export function aiTableGroups<T extends AiGroupTable>(tables: readonly T[]): T[]
       .map((table) => ({ table, header: table.document_header, page: documentTablePage(table) ?? 0 }))
       .sort((a, b) => a.page - b.page || (a.table.id < b.table.id ? -1 : 1));
     groupDocuments(pages).forEach((document, at) => {
+      const width = document.map(({ table }) => (isAiTable(table) && !hasNamedColumns(table) ? aiTableHeaders(table).length : 0)).find((n) => n > 0) ?? 0;
       for (const { table } of document) {
         if (!isAiTable(table)) continue;
-        const key = `${source}|${at}|${columnsKey(table)}`;
+        const key = `${source}|${at}|${columnsKey(table, width)}`;
         groups.set(key, [...(groups.get(key) ?? []), table]);
       }
     });
