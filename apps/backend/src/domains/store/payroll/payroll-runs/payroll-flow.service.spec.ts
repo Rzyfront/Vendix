@@ -1,4 +1,5 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
+import { livePayrollAccrualWhere } from '../../accounting/auto-entries/payroll-accrual.util';
 import { PayrollFlowService } from './payroll-flow.service';
 import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
 
@@ -763,6 +764,24 @@ describe('PayrollFlowService fiscal accounting gate', () => {
       expect(prisma.$executeRaw.mock.invocationCallOrder[1]).toBeLessThan(
         prisma.payroll_runs.findFirst.mock.invocationCallOrder[1],
       );
+    });
+
+    it('QUI-1417: an expense whose link did not reach the run also stops the cancellation', async () => {
+      const run = withRetention({ status: 'approved', accounting_entry_id: null, applied_rules: {} });
+      const { service, prisma } = createService(run);
+      prisma.accounting_entries.findFirst.mockResolvedValue({ id: 321 });
+
+      await expect(
+        RequestContextService.run(ctx, () => service.cancel(run.id)),
+      ).rejects.toThrow(/no se puede cancelar/);
+
+      // Same search as «Revertir aprobación»: a voided entry does not count.
+      expect(prisma.accounting_entries.findFirst).toHaveBeenCalledWith({
+        where: livePayrollAccrualWhere(50),
+        select: { id: true },
+      });
+      expect(prisma.payroll_runs.update).not.toHaveBeenCalled();
+      expect(prisma.accounting_entry_failures.updateMany).not.toHaveBeenCalled();
     });
 
     it('QUI-1417: an approved run with nothing booked is still cancelled', async () => {

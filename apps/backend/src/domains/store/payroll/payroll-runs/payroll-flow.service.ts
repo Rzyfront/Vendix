@@ -1797,7 +1797,20 @@ export class PayrollFlowService {
         where: { id: run.id },
         select: { accounting_entry_id: true, applied_rules: true },
       });
-      if (current) this.assertNotBooked(current);
+      if (current) {
+        // Like `revertApproval`: also by origin, for an entry whose link did not
+        // reach the run.
+        const accrual = current.accounting_entry_id
+          ? null
+          : await tx.accounting_entries.findFirst({
+              where: livePayrollAccrualWhere(run.id),
+              select: { id: true },
+            });
+        this.assertNotBooked({
+          ...current,
+          accounting_entry_id: current.accounting_entry_id ?? accrual?.id ?? null,
+        });
+      }
 
       const cancelled = await this.updateUnchangedRun(tx, run, { status: 'cancelled' });
       await this.dropPendingAccrual(tx, run);
