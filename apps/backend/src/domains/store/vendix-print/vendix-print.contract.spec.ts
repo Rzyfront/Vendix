@@ -94,8 +94,8 @@ describe('Vendix Print — contrato v1 con la app instalada', () => {
     await expect(accept(CreateLocalPrintJobDto, { ...local, width_mm: 216 })).rejects.toThrow();
     const { width_mm: _, printable_width_mm: __, content_width_mm: ___, ...sheet } = local;
     await expect(accept(CreateLocalPrintJobDto, sheet)).rejects.toThrow();
-    const certificate = { ...sheet, document: 'withholding_practiced' };
-    expect(await accept(CreateLocalPrintJobDto, certificate)).toMatchObject(certificate);
+    const localCertificate = { ...sheet, document: 'withholding_practiced' };
+    expect(await accept(CreateLocalPrintJobDto, localCertificate)).toMatchObject(localCertificate);
   });
 
   it('responde todo lo que la app lee, en el recorrido completo', async () => {

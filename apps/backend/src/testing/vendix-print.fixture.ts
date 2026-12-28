@@ -27,7 +27,7 @@ const DEFAULTS: Record<string, () => Row> = {
   print_printers: () => ({ is_active: true, is_available: true, status_message: null }),
   print_routes: () => ({ copies: null }),
   print_jobs: () => ({
-    status: 'pending', copies: 1, attempts: 0, claim_id: null, lease_expires_at: null,
+    format_type: null, status: 'pending', copies: 1, attempts: 0, claim_id: null, lease_expires_at: null,
     printing_started_at: null, printed_at: null, error_code: null, error_message: null,
   }),
 };
