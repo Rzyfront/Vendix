@@ -206,10 +206,18 @@ export function buildVendixPrint(client?: any) {
     is_roll: true,
     items_key: 'platos',
   }));
-  const routes = new PrintRoutesService(prisma);
+  /** Papel de la plantilla de cada documento. Sin decir nada, rollo. */
+  const papers: Record<string, 'roll' | 'sheet'> = {};
+  const gateway = {
+    renderDocument: render,
+    resolveEffectiveConfig: async (_store: number, format: string) => ({
+      definition: { paper: { is_roll: papers[format] !== 'sheet' } },
+    }),
+  } as any;
+  const routes = new PrintRoutesService(prisma, gateway);
   const destinations = new PrintDestinationsService(prisma, routes);
   const jobs = new PrintJobsService(
-    prisma, { renderDocument: render } as any, destinations, hub,
+    prisma, gateway, destinations, hub,
   );
   const agentJobs = new PrintAgentJobsService(prisma, jobs);
   const redis = new FakeRedis();
@@ -218,6 +226,7 @@ export function buildVendixPrint(client?: any) {
     { runInStoreContext: inStore } as any,
     hub,
     jobs,
+    routes,
     redis as any,
   );
 
@@ -241,5 +250,5 @@ export function buildVendixPrint(client?: any) {
       store_id: storeId, format_type, printer_id: printer.id, kds_id: null, cash_register_id: null, ...scope,
     });
 
-  return { db, redis, hub, notify, push, render, routes, destinations, jobs, agentJobs, agents, linkAgent, route };
+  return { db, redis, hub, notify, push, render, papers, routes, destinations, jobs, agentJobs, agents, linkAgent, route };
 }

@@ -2,8 +2,17 @@ import { Injectable } from '@nestjs/common';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { CASH_REGISTER_FORMATS, DirectPrintFormat, KITCHEN_FORMAT } from '../vendix-print.constants';
+import { PrintGatewayService } from '../../print-formats/services/print-gateway.service';
+import {
+  CASH_REGISTER_FORMATS,
+  DirectPrintFormat,
+  KITCHEN_FORMAT,
+  ROUTE_FORMATS,
+  TEMPLATE_PAPER_FORMATS,
+  isCertificate,
+} from '../vendix-print.constants';
 import { SavePrintRouteDto } from '../dto/vendix-print.dto';
+import { PaperKind, paperKindOf } from '../utils/print-paper.util';
 import { PrintRouteScope } from '../utils/print-routing.util';
 
 /** Impresora a la que se le puede mandar algo. */
@@ -28,7 +37,34 @@ const ROUTE_VIEW = {
 /** Reglas: qué documento va a qué impresora. */
 @Injectable()
 export class PrintRoutesService {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly gateway: PrintGatewayService,
+  ) {}
+
+  /** Papel del documento: el de su plantilla, salvo los que siempre usan el mismo. */
+  private async paperOf(format: DirectPrintFormat): Promise<PaperKind> {
+    if (isCertificate(format)) return 'sheet';
+    if (!(TEMPLATE_PAPER_FORMATS as readonly string[]).includes(format)) return 'roll';
+    const { definition } = await this.gateway.resolveEffectiveConfig(
+      this.requireStoreId(),
+      format,
+      undefined,
+      { seed: false },
+    );
+    return definition.paper.is_roll ? 'roll' : 'sheet';
+  }
+
+  /** ¿La impresora tiene asignado algo que no sale en ese papel? */
+  async hasOtherPaper(printerId: number, kind: PaperKind): Promise<boolean> {
+    const routes = await this.prisma.print_routes.findMany({
+      where: { printer_id: printerId },
+      select: { format_type: true },
+    });
+    const formats = [...new Set(routes.map((r) => r.format_type as DirectPrintFormat))];
+    const papers = await Promise.all(formats.map((format) => this.paperOf(format)));
+    return papers.some((paper) => paper !== kind);
+  }
 
   /** Reglas que hoy aplican: impresora activa y equipo vinculado. */
   async activeRoutes(format: DirectPrintFormat): Promise<ActivePrintRoute[]> {
@@ -70,7 +106,7 @@ export class PrintRoutesService {
    * apagada que todavía tiene productos: sigue recibiendo platos.
    */
   async scopes() {
-    const [stations, cash_registers] = await Promise.all([
+    const [stations, cash_registers, papers] = await Promise.all([
       this.prisma.kds.findMany({
         where: { OR: [{ is_active: true }, { products: { some: {} } }] },
         orderBy: { id: 'asc' },
@@ -81,8 +117,14 @@ export class PrintRoutesService {
         orderBy: { id: 'asc' },
         select: { id: true, name: true },
       }),
+      Promise.all(ROUTE_FORMATS.map(async (format) => [format, await this.paperOf(format)])),
     ]);
-    return { stations, cash_registers };
+    return {
+      stations,
+      cash_registers,
+      /** Rollo u hoja, para ofrecer solo las impresoras que sirven. */
+      papers: Object.fromEntries(papers) as Record<DirectPrintFormat, PaperKind>,
+    };
   }
 
   /** Agrega el nombre de la estación o caja y descarta las reglas de una que se borró. */
@@ -107,14 +149,16 @@ export class PrintRoutesService {
   }
 
   async save(dto: SavePrintRouteDto) {
-    const storeId = RequestContextService.getStoreId();
-    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    const storeId = this.requireStoreId();
     await this.assertScope(dto);
     const printer = await this.prisma.print_printers.findFirst({
       where: { id: dto.printer_id, ...USABLE_PRINTER },
-      select: { id: true },
+      select: { id: true, paper_width_mm: true },
     });
     if (!printer) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PRINTER_NOT_FOUND_001);
+    if ((await this.paperOf(dto.format_type)) !== paperKindOf(printer.paper_width_mm)) {
+      throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_PAPER_MISMATCH_001);
+    }
 
     const where = {
       format_type: dto.format_type,
@@ -136,6 +180,12 @@ export class PrintRoutesService {
     const { count } = await this.prisma.print_routes.deleteMany({ where: { id } });
     if (count === 0) throw new VendixHttpException(ErrorCodes.VENDIX_PRINT_ROUTE_NOT_FOUND_001);
     return { id };
+  }
+
+  private requireStoreId(): number {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    return storeId;
   }
 
   /** Estación solo en comandas, caja solo en lo que sale de una caja, y de esta tienda. */

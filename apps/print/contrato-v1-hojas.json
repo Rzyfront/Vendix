@@ -1,0 +1,33 @@
+{
+  "nota": "Agregado a contrato-v1.json: hojas carta y media carta (app 1.1). `page` es el tamaño ya orientado y los márgenes de la plantilla, en milímetros; en un rollo es null y puede faltar. Una impresora con papel de más de 120 mm es de hojas. La app solo lo lee: no envía nada nuevo, así que sirve con un servidor anterior. Lo comprueban crates/core/src/api.rs y vendix-print.contract.spec.ts.",
+  "respuestas": {
+    "claim": [
+      {
+        "id": 41,
+        "claim_id": "a4b7c1d2-0e35-4f68-8a9b-1c2d3e4f5a6b",
+        "printer_key": "HP LaserJet",
+        "paper_width_mm": 216,
+        "copies": 1,
+        "title": "Cotización COT-0001",
+        "html": "<p>1 Café</p>",
+        "dpi": null,
+        "page": {
+          "width_mm": 215.9,
+          "height_mm": 279.4,
+          "margins": { "top": 18, "right": 18, "bottom": 18, "left": 18 }
+        }
+      },
+      {
+        "id": 42,
+        "claim_id": "b5c8d2e3-1f46-4a79-9bac-2d3e4f5a6b7c",
+        "printer_key": "POS-80",
+        "paper_width_mm": 80,
+        "copies": 1,
+        "title": "Ticket",
+        "html": "<p>1 Café</p>",
+        "dpi": null,
+        "page": null
+      }
+    ]
+  }
+}

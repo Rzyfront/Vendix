@@ -13,23 +13,42 @@ export const POS_FORMATS = [
   'pos_electronic_invoice',
 ] as const satisfies readonly print_format_type_enum[];
 /**
- * Despacho y cierre de caja. Salen directo solo si la plantilla es de rollo: en
- * hoja carta se imprimen desde el navegador.
+ * Su papel lo decide la plantilla: rollo u hoja. Salen directo solo por una
+ * impresora de ese mismo papel; si no, desde el navegador.
  */
-export const ROLL_ONLY_FORMATS = [
+export const TEMPLATE_PAPER_FORMATS = [
   'dispatch_ticket',
   'dispatch_note',
   'cash_session_close',
+  'quotation',
+  'purchase_order',
+  'fiscal_electronic_invoice',
+  'dispatch_route',
 ] as const satisfies readonly print_format_type_enum[];
-export const DIRECT_PRINT_FORMATS = [KITCHEN_FORMAT, ...POS_FORMATS, ...ROLL_ONLY_FORMATS] as const;
+/** Los que arma el servidor. */
+export const DIRECT_PRINT_FORMATS = [
+  KITCHEN_FORMAT,
+  ...POS_FORMATS,
+  ...TEMPLATE_PAPER_FORMATS,
+] as const;
+/** Certificados de retención: siempre en hoja, y los arma la pantalla. */
+export const CERTIFICATE_FORMATS = [
+  'withholding_practiced',
+  'withholding_suffered',
+  'withholding_employee_certificate',
+] as const satisfies readonly print_format_type_enum[];
+export type CertificateFormat = (typeof CERTIFICATE_FORMATS)[number];
+/** Todo lo que se le puede asignar a una impresora. */
+export const ROUTE_FORMATS = [...DIRECT_PRINT_FORMATS, ...CERTIFICATE_FORMATS] as const;
 /** Los que se asignan por caja. */
 export const CASH_REGISTER_FORMATS: readonly DirectPrintFormat[] = [
   ...POS_FORMATS,
   'cash_session_close',
 ];
 /**
- * Hojas que arma la pantalla y no el servidor. Salen por la impresora de tickets
- * de la caja y se guardan como `LOCAL_DOCUMENT_FORMAT`.
+ * Documentos que arma la pantalla y no el servidor. Los de rollo salen por la
+ * impresora de tickets de la caja y se guardan como `LOCAL_DOCUMENT_FORMAT`; los
+ * certificados, por la suya y con su propio formato.
  */
 export const LOCAL_PRINT_DOCUMENTS = [
   'pre_bill',
@@ -37,6 +56,7 @@ export const LOCAL_PRINT_DOCUMENTS = [
   'layaway',
   'reservation',
   'refund_ticket',
+  ...CERTIFICATE_FORMATS,
 ] as const;
 export type LocalPrintDocument = (typeof LOCAL_PRINT_DOCUMENTS)[number];
 export const LOCAL_DOCUMENT_FORMAT = 'pos_sale_ticket' satisfies print_format_type_enum;
@@ -48,7 +68,12 @@ export const POS_DOCUMENT_PERMISSIONS = [
   'store:settings:read',
   'invoicing:read',
 ] as const;
-export type DirectPrintFormat = (typeof DIRECT_PRINT_FORMATS)[number];
+/** El mismo que pide `GET withholding-tax/certificates/*`. */
+export const CERTIFICATE_PERMISSION = 'withholding:read';
+export type DirectPrintFormat = (typeof ROUTE_FORMATS)[number];
+
+export const isCertificate = (document: string | null): document is CertificateFormat =>
+  (CERTIFICATE_FORMATS as readonly (string | null)[]).includes(document);
 
 /** Rótulos del tiquete: cuenta sin pagar y factura electrónica que aún no sale. */
 export const PRINT_NOTICES = ['pre_bill', 'fe_pending'] as const;
@@ -68,6 +93,8 @@ export const AGENT_SEEN_THROTTLE_MS = 20 * SECOND;
 export const CLAIM_LEASE_MS = 60 * SECOND;
 /** Reserva mientras imprime. Vencida sin respuesta: «por verificar». */
 export const PRINTING_LEASE_MS = 3 * MINUTE;
+/** Una impresora de hojas saca el documento página por página. */
+export const SHEET_PRINTING_LEASE_MS = 10 * MINUTE;
 /** Un trabajo más viejo que esto no sale solo: pide confirmación. */
 export const JOB_TTL_MS = 30 * MINUTE;
 export const CLAIM_MAX_JOBS = 10;
@@ -89,6 +116,7 @@ export const PRINT_JOB_REASONS = {
   STALE: 'stale',
   AGENT_REVOKED: 'agent_revoked',
   PRINTER_DISABLED: 'printer_disabled',
+  PAPER_CHANGED: 'paper_changed',
   PRINTER_ERROR: 'printer_error',
   ABANDONED: 'abandoned',
 } as const;
