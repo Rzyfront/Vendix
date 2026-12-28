@@ -746,6 +746,8 @@ model order_events {
 }
 
 model organizations {
+  payment_notice_sources payment_notice_sources[]
+  payment_notice_holds payment_notice_holds[]
   import_runs          import_runs[]
   cost_centers         cost_centers[]
   platform_crm_links   platform_crm_links[]
@@ -1603,6 +1605,8 @@ model stores {
   payment_assistant_destination_accounts payment_assistant_destination_accounts[]
   bank_payment_notices                   bank_payment_notices[]
   bank_payment_notice_uses               bank_payment_notice_uses[]
+  payment_notice_sources                 payment_notice_sources[]
+  payment_notice_source_stores           payment_notice_source_stores[]
   payment_validation_records             payment_validation_records[]
   payment_validation_events              payment_validation_events[]
   payment_assistant_ai_usage             payment_assistant_ai_usage[]
@@ -12740,6 +12744,8 @@ model bank_accounts {
   expenses             expenses[]
   // QUI-1197 — cuentas de destino del asistente de validación de pagos
   payment_assistant_destination_accounts payment_assistant_destination_accounts[]
+  // QUI-1467 — correos que avisan de esta cuenta
+  payment_notice_source_accounts         payment_notice_source_accounts[]
 
   // QUI-1061 — unicidad según el scope fiscal de la organización:
   // - cuentas de tienda: única por (organización, tienda, número);
@@ -21948,16 +21954,27 @@ model bank_payment_notices {
   received_at               DateTime                        @db.Timestamptz(6)
   discarded_by_user_id      Int?
   discarded_at              DateTime?                       @db.Timestamptz(6)
+  /// QUI-1467: correo por el que entró. NULL = llegó antes de tener varios correos.
+  source_id                 Int?
+  /// El mismo pago ya había llegado por otro correo (`status_reason = duplicate_source`).
+  duplicate_of_notice_id    Int?
+  /// Correo que reenvió un aviso auténtico sin estar en la lista: se ofrece agregarlo.
+  unlisted_forwarder_email  String?                         @db.VarChar(255)
   created_at                DateTime                        @default(now()) @db.Timestamptz(6)
   updated_at                DateTime                        @default(now()) @updatedAt @db.Timestamptz(6)
 
   store stores                     @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   use   bank_payment_notice_uses?
+  source       payment_notice_sources? @relation(fields: [source_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  duplicate_of bank_payment_notices?   @relation("bank_payment_notice_copies", fields: [duplicate_of_notice_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  copies       bank_payment_notices[]  @relation("bank_payment_notice_copies")
 
   @@unique([store_id, ses_message_id])
   @@unique([store_id, content_hash])
   @@index([store_id, status, received_at])
   @@index([store_id, amount, occurred_at])
+  @@index([source_id, received_at])
+  @@index([duplicate_of_notice_id])
   @@map("bank_payment_notices")
 }
 
@@ -21980,6 +21997,115 @@ model bank_payment_notice_uses {
 
   @@unique([store_id, source_type, source_id])
   @@map("bank_payment_notice_uses")
+}
+
+/// QUI-1467 — un correo que avisa. Cada uno tiene su propia dirección de Vendix:
+/// la confianza sale de esa dirección más ese correo en el sobre. Se quita con
+/// `status`, nunca se borra: los pagos ya validados siguen diciendo por dónde entraron.
+model payment_notice_sources {
+  id                     Int       @id @default(autoincrement())
+  organization_id        Int
+  /// `store` | `organization`
+  scope                  String    @default("store") @db.VarChar(20)
+  /// Tienda dueña; NULL si es de la organización.
+  store_id               Int?
+  name                   String    @db.VarChar(80)
+  /// Correo autorizado. NULL mientras no se termina de conectar.
+  email                  String?   @db.VarChar(255)
+  /// `pending` | `active` | `paused` | `removed`
+  status                 String    @default("pending") @db.VarChar(20)
+  /// El primero de la tienda: los avisos sin `source_id` llegaron por él.
+  is_primary             Boolean   @default(false)
+  mailbox_local_part     String    @unique @db.VarChar(64)
+  mailbox_domain         String    @db.VarChar(255)
+  mailbox_rotated_at     DateTime? @db.Timestamptz(6)
+  /// Cuándo llegó su primer aviso auténtico: confirma el correo.
+  confirmed_at           DateTime? @db.Timestamptz(6)
+  last_notice_at         DateTime? @db.Timestamptz(6)
+  gmail_code_encrypted   String?   @db.Text
+  gmail_code_received_at DateTime? @db.Timestamptz(6)
+  gmail_code_expires_at  DateTime? @db.Timestamptz(6)
+  connection_guide       Json?     @db.JsonB
+  created_by_user_id     Int?
+  updated_by_user_id     Int?
+  removed_at             DateTime? @db.Timestamptz(6)
+  created_at             DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at             DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization organizations                    @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store        stores?                          @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  stores       payment_notice_source_stores[]
+  accounts     payment_notice_source_accounts[]
+  notices      bank_payment_notices[]
+  holds        payment_notice_holds[]
+
+  @@index([organization_id, status])
+  @@index([store_id])
+  @@map("payment_notice_sources")
+}
+
+/// Tiendas a las que sirve un correo. Un correo de tienda también tiene su fila.
+model payment_notice_source_stores {
+  id         Int      @id @default(autoincrement())
+  source_id  Int
+  store_id   Int
+  created_at DateTime @default(now()) @db.Timestamptz(6)
+
+  source payment_notice_sources @relation(fields: [source_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  store  stores                 @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([source_id, store_id])
+  @@index([store_id])
+  @@map("payment_notice_source_stores")
+}
+
+/// Cuentas que avisan a un correo. La misma cuenta puede avisar a varios.
+model payment_notice_source_accounts {
+  id              Int      @id @default(autoincrement())
+  source_id       Int
+  bank_account_id Int
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  source       payment_notice_sources @relation(fields: [source_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  bank_account bank_accounts          @relation(fields: [bank_account_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([source_id, bank_account_id])
+  @@index([bank_account_id])
+  @@map("payment_notice_source_accounts")
+}
+
+/// Aviso de un correo de la organización que no se sabe de qué tienda es:
+/// ninguna tienda lo usa hasta que una persona elige.
+model payment_notice_holds {
+  id                  Int       @id @default(autoincrement())
+  organization_id     Int
+  source_id           Int
+  /// `pending` | `assigned` | `discarded`
+  status              String    @default("pending") @db.VarChar(20)
+  /// `no_sale` | `several_stores` | `unreadable`
+  reason              String    @db.VarChar(30)
+  candidate_store_ids Int[]
+  occurred_at         DateTime? @db.Timestamptz(6)
+  received_at         DateTime  @db.Timestamptz(6)
+  /// Lo leído del aviso, listo para guardarlo en la tienda elegida.
+  notice              Json      @db.JsonB
+  ses_message_id      String    @db.VarChar(255)
+  content_hash        String    @db.VarChar(64)
+  resolved_store_id   Int?
+  resolved_notice_id  Int?
+  resolved_by_user_id Int?
+  resolved_at         DateTime? @db.Timestamptz(6)
+  created_at          DateTime  @default(now()) @db.Timestamptz(6)
+  updated_at          DateTime  @default(now()) @updatedAt @db.Timestamptz(6)
+
+  organization organizations          @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  source       payment_notice_sources @relation(fields: [source_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([source_id, ses_message_id])
+  @@unique([source_id, content_hash])
+  @@index([organization_id, status])
+  @@index([status, reason, occurred_at])
+  @@map("payment_notice_holds")
 }
 
 /// Estado de validación de un pago recibido, por origen. Sin fila = pendiente

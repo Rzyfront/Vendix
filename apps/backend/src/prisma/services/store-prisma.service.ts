@@ -389,6 +389,8 @@ export class StorePrismaService extends BasePrismaService {
     'payment_assistant_destination_accounts',
     'bank_payment_notices',
     'bank_payment_notice_uses',
+    // QUI-1467 — un correo se lee siempre por sus tiendas: esta fila trae `store_id`.
+    'payment_notice_source_stores',
     'payment_validation_records',
     'payment_validation_events',
     'payment_assistant_ai_usage',
@@ -2745,6 +2747,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get bank_payment_notice_uses() {
     return this.scoped_client.bank_payment_notice_uses;
+  }
+
+  get payment_notice_source_stores() {
+    return this.scoped_client.payment_notice_source_stores;
   }
 
   get payment_validation_records() {
