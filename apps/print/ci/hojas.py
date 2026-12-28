@@ -50,7 +50,7 @@ def quote(sample, width, height, margin, rows):
 
 def whole(pdf, rows):
     """Cada renglón entero en una sola página, en orden, y el encabezado en todas."""
-    texts = [page.get_textpage().get_text_range() for page in pypdfium2.PdfDocument(pdf)]
+    texts = [page.get_textpage().get_text_bounded().replace("\x02", "-") for page in pypdfium2.PdfDocument(pdf)]
     where = []
     for i in range(1, rows + 1):
         at = [[n for n, text in enumerate(texts) if f"{word}-{i}." in text] for word in ("Artículo", "Detalle")]
