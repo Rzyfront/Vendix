@@ -17,6 +17,7 @@ import {
 import type { ImportApplyJobData } from '../apply/import-apply.types';
 import { importSourceArchiveKey } from '../cleanup/import-archive-key';
 import { importCancelKey } from '../contracts/imports-contract';
+import { buildDocx, buildHandZip } from '../extract/tabular/tabular.fixtures-spec';
 import { TabularExtractorRegistry } from '../extract/tabular/tabular-extractors';
 import { rowLedgerOf } from '../normalize/row-ledger';
 import { TableNormalizer } from '../normalize/table-normalizer';
@@ -56,6 +57,7 @@ import { importRowsArchiveKey } from './import-rows-archive';
  */
 
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 type RunRef = { id: number; public_id: string; store_id: number; organization_id: number };
 type Outcome = { outcome: string; failure_code?: string; entity?: string; entity_id?: number };
 
@@ -63,7 +65,7 @@ function bookOf(sheets: Record<string, unknown[][]>, hidden: string[] = []): Buf
   const book = XLSX.utils.book_new();
   for (const [name, rows] of Object.entries(sheets)) XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows), name);
   book.Workbook = { Sheets: Object.keys(sheets).map((name) => ({ name, Hidden: hidden.includes(name) ? 1 : 0 })) } as any;
-  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx', compression: true }) as Buffer;
 }
 
 async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
@@ -81,7 +83,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
     (service as any).logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
     return service;
   };
-  const write = (run: RunRef, stop?: () => boolean) => writer().execute({ id: run.id, store_id: run.store_id }, stop);
+  const write = (run: RunRef, stop?: () => boolean, deaths?: number) => writer().execute({ id: run.id, store_id: run.store_id }, stop, deaths);
 
   /** The original of the run in `imports-archive/`, as «Importar» leaves it. */
   async function keep(run: RunRef, source: number, file_name: string, body: Buffer, mime = XLSX_MIME): Promise<string> {
@@ -201,10 +203,17 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
       const w = await world(h);
       const headers = [...Array.from({ length: 29 }, (_, c) => `Campo ${c + 1}`), 'U_Zona', 'U_Ruta', 'U_Lote', 'U_Talla', 'U_Marca', 'U_Nota'];
       const lines = [headers, ...Array.from({ length: 20_000 }, (_, r) => headers.map((_h, c) => `v${r + 1}-${c + 1}`))];
-      const body = Buffer.from(lines.map((l) => l.join(';')).join('\n'));
+      const body = bookOf({ Productos: lines });
       const result = (_k: string, n: number): Outcome =>
         n % 100 === 0 ? { outcome: 'error', failure_code: 'price_invalid' } : n % 7 === 0 ? { outcome: 'excluded' } : { outcome: 'created', entity: 'product', entity_id: n };
-      const { run, source } = await w.loaded(h.a, 'productos.csv', body, result, 'text/csv');
+      const { run, source } = await w.loaded(h.a, 'productos.xlsx', body, result);
+      const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
+      // What a real load leaves of each record: its state is read there too.
+      await h.tx.$executeRawUnsafe(
+        `INSERT INTO import_run_items (run_id, store_id, organization_id, table_id, entity, entity_id, action)
+         SELECT run_id, store_id, organization_id, $2::bigint, entity, entity_id, 'created' FROM import_row_outcomes WHERE run_id = $1 AND outcome = 'created'`,
+        run.id, table_id,
+      );
 
       expect(await w.write(run)).toBe('complete');
 
@@ -375,6 +384,64 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
     });
   });
 
+  it('«Documento» al lado de otras personas y empresas: ninguno queda en claro, tampoco en los nombres de hojas y columnas', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sheets: Record<string, string[][]> = {
+        'Corte 12051998': [['NIT', 'Razón social', 'Documento representante legal'], ['900123456', 'Acme', '52123456']],
+        Alumnos: [['Cédula', 'Nombre', 'Documento acudiente'], ['10203040', 'Ana', '52123456']],
+        Nómina: [['Documento', 'Nombre', 'NIT empresa'], ['52123456', 'Ana', '900123456']],
+        Empleados: [['Número de documento', 'Nombre', 'NIT empleador'], ['52123456', 'Ana', '900123456']],
+        Terceros: [['Tipo documento', 'Documento', 'NIT', 'Nombre'], ['CC', '52123456', '900123456', 'Ana']],
+        Viajes: [['Documento', 'NIT empresa', 'Pasajero'], ['AB1234567', '900123456', 'Ana']],
+        Ventas: [['Factura', 'Cliente', 'Total'], ['FV-1 NIT 900123456', 'Acme', '100']],
+      };
+      const { run } = await w.loaded(h.a, 'libro.xlsx', bookOf(sheets));
+      expect(await w.write(run)).toBe('complete');
+      const archives = await w.archives(run);
+      expect(archives).toHaveLength(7);
+      const entries = (await Promise.all(archives.map((a) => w.entries(a.id)))).flat();
+      expect(entries).toHaveLength(7);
+      const text = JSON.stringify([archives, entries], (_k, v) => (typeof v === 'bigint' ? String(v) : v));
+      for (const document of ['900123456', '52123456', '10203040', 'AB1234567', '12051998']) expect(text).not.toContain(document);
+      expect(entries.map((e) => e.document_number)).toEqual(Array(7).fill(null));
+      // The name of the sheet is whole in S3.
+      const first = gunzipSync(w.bucket.versionsOf(importArchiveChunkKey(run, archives[0].source_id, 's1', 0)).at(-1)!.body!).toString('utf8').split('\n')[0];
+      expect(JSON.parse(first).name).toContain('Corte 12051998');
+    });
+  });
+
+  it('lo que nadie leyó deja su original a la vista: una nota, un PDF dentro de un ZIP, la prosa de un Word y una foto', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const csv = Buffer.from('sku;nombre\nA-1;Café\n');
+      const note = Buffer.from('Buenas tardes, por favor enviar dos cajas de cafe para el lunes');
+      const original = ['original', 'document', 1, 'complete'];
+      const table = ['products', 1, 'complete'];
+      const cases: [string, Buffer, string, boolean, unknown[][]][] = [
+        ['pedido.txt', note, 'text/plain', false, [original]],
+        ['foto.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 74, 70, 73, 70, 0, 1]), 'image/jpeg', false, [original]],
+        ['todo.zip', buildHandZip([{ name: 'lista.csv', data: csv }, { name: 'factura.pdf', data: Buffer.from('%PDF-1.4') }]), 'application/zip', true, [['z1-s1', ...table], original]],
+        ['lista.docx', buildDocx({ tables: [[['sku', 'nombre'], ['A-1', 'Café']]], paragraphs: ['Precios del mes'] }), DOCX_MIME, true, [['t1', ...table], original]],
+        ['lista.csv', csv, 'text/csv', true, [['s1', ...table]]],
+      ];
+      for (const [name, body, mime, analyzed, expected] of cases) {
+        const { run, source } = await w.loaded(h.a, analyzed ? name : 'x.csv', analyzed ? body : csv, undefined, analyzed ? mime : 'text/csv');
+        if (!analyzed) {
+          // The document lane read nothing of it.
+          await h.tx.import_row_outcomes.deleteMany({ where: { run_id: run.id, store_id: run.store_id } });
+          await h.tx.import_tables.deleteMany({ where: { run_id: run.id, store_id: run.store_id } });
+          await w.keep(run, source, name, body, mime);
+        }
+        expect([name, await w.write(run)]).toEqual([name, 'complete']);
+        const kept = await w.archives(run);
+        expect([name, kept.map((a) => [a.table_key, a.kind, a.row_count, a.status])]).toEqual([name, expected]);
+        const last = (await w.entries(kept.at(-1)!.id)).at(-1)!;
+        expect(last.reason).toBe(name === 'lista.csv' ? null : 'not_fully_read');
+      }
+    });
+  });
+
   it('S3 falla al archivar: la carga sigue completada, se avisa, y el reintento la termina', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);
@@ -538,6 +605,81 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
       expect(parts.map(({ run, source }) => w.stored(run, source, 's1').rows.map((r) => r.n))).toEqual([[2, 3, 4, 5, 6, 7], [8, 9, 10, 11]]);
       expect(await Promise.all(parts.map(({ run }) => w.states(run)))).toEqual([{ loaded: 6 }, { loaded: 4 }]);
       for (const { run, source } of parts) expect(w.stored(run, source, 's1').columns).toEqual(['sku', 'nombre']);
+    });
+  });
+
+  it('dividida en 2 por tablas: la fila que sobra debajo de la última la guarda la parte que tiene esa tabla', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const far = [...Array.from({ length: 204 }, () => ''), 'nota al margen'];
+      const lines = [['sku', 'nombre'], ['A-1', 'Uno'], ['A-2', 'Dos'], [], ['código', 'costo'], ['A-1', '10'], ['A-2', '20'], far];
+      const body = Buffer.from(lines.map((l) => l.join(';')).join('\n'));
+      const split_group_id = '00000000-0000-4000-8000-000000000603';
+      const parts: { run: RunRef; source: number }[] = [];
+      for (const [i, [table_key, first_row]] of ([['s1', 2], ['s1-t2', 6]] as const).entries()) {
+        const part = await w.loaded(h.a, 'x.csv', Buffer.from('x\n1\n'), undefined, 'text/csv');
+        const own = { run_id: part.run.id, store_id: h.a.store_id };
+        await w.keep(part.run, part.source, 'productos.csv', body, 'text/csv');
+        await h.tx.import_runs.updateMany({ where: { id: part.run.id, store_id: h.a.store_id }, data: { split_group_id, split_part: i + 1 } });
+        await h.tx.import_tables.updateMany({ where: own, data: { table_key, row_ledger: { received: 2, first_row, last_row: first_row + 1, discarded: [] } } });
+        await h.tx.import_row_outcomes.deleteMany({ where: own });
+        parts.push(part);
+      }
+      for (const { run } of parts) expect(await w.write(run)).toBe('complete');
+      const [one, two] = parts;
+      expect(w.stored(one.run, one.source, 's1').rows.map((r) => r.n)).toEqual([2, 3]);
+      const last = w.stored(two.run, two.source, 's1-t2').rows;
+      expect(last.map((r) => r.n)).toEqual([6, 7, 8]);
+      expect(last[2].c[204]).toBe('nota al margen');
+    });
+  });
+
+  it('el dueño elimina el original mientras se archiva: lo que quedó a medias no dice «escribiendo» ni se alerta', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const body = Buffer.from(['sku', ...Array.from({ length: 1_200 }, (_, i) => `A-${i + 1}`)].join('\n'));
+      const { run, source } = await w.loaded(h.a, 'productos.csv', body, undefined, 'text/csv');
+      let puts = 0;
+      w.hooks.before = async (name) => {
+        if (name !== 'PutObjectCommand' || ++puts < 2) return;
+        await h.tx.import_sources.updateMany({ where: { id: source, store_id: h.a.store_id }, data: { archive_deleted_at: new Date() } });
+        throw new Error('NoSuchKey');
+      };
+      expect(await w.write(run)).toBe('complete');
+      expect((await w.archives(run)).map((a) => a.status)).toEqual(['failed']);
+      expect(w.alerts.capture).not.toHaveBeenCalled();
+    });
+  });
+
+  it('varios registros de una fila, y los que ya no estaban al deshacer', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const { run } = await w.loaded(h.a, 'productos.csv', Buffer.from('sku\nA\nB\nC\nD\n'), (_k, n) => ({
+        outcome: n === 5 ? 'unchanged' : 'created', entity: 'product', entity_id: n,
+      }), 'text/csv');
+      const { id: table_id } = await h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
+      const items: [number, string][] = [[2, 'reverted'], [2, 'blocked'], [3, 'reverted'], [3, 'not_applicable'], [4, 'not_applicable'], [5, 'not_applicable']];
+      await h.tx.import_run_items.createMany({
+        data: items.map(([entity_id, revert_status], i) => ({
+          run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, table_id, entity: 'product', entity_id, action: i % 2 ? 'stock_set' : 'created', revert_status,
+        })),
+      });
+      expect(await w.write(run)).toBe('complete');
+      const [archive] = await w.archives(run);
+      // Something of the row stays → loaded; nothing does → undone; one that already was there → it still is.
+      expect((await w.entries(archive.id)).map((e) => [e.row_number, e.state])).toEqual([[2, 'loaded'], [3, 'reverted'], [4, 'reverted'], [5, 'loaded']]);
+    });
+  });
+
+  it('si el worker muere 3 veces seguidas con el mismo archivo, se avisa y se sigue intentando', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const { run } = await w.loaded(h.a, 'productos.csv', Buffer.from('sku\nA-1\n'), undefined, 'text/csv');
+      expect(await w.write(run, undefined, 3)).toBe('complete');
+      expect(w.alerts.capture.mock.calls.map(([a]) => [a.errorType, a.storeId])).toEqual([['IMPORT_ARCHIVE_INTERRUPTED', h.a.store_id]]);
+      await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { archive_status: 'pending' } });
+      expect(await w.write(run, undefined, 2)).toBe('complete');
+      expect(w.alerts.capture).toHaveBeenCalledTimes(1);
     });
   });
 
