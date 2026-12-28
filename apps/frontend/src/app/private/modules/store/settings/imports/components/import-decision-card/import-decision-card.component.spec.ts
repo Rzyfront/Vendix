@@ -362,6 +362,138 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     expect(ask('location', 'products')).toBe('¿A qué bodega entra este inventario?');
   });
 
+  describe('asientos automáticos e inventario inicial (u5-31, §6.5)', () => {
+    const MARK = '~a1b2c3d4e5f6';
+    const cases: [string, boolean][] = [
+      ['import_anyway', true],
+      ['keep', true],
+      ['import_anyway;keep', true],
+      ['exclude;keep', true],
+      [`revert=r1s1!${MARK}`, true],
+      ['exclude', false],
+      [`revert=r1s1${MARK}`, false],
+      ['revert=r1s1', false],
+    ];
+    for (const [value, typed] of cases) {
+      it(`${value} ${typed ? 'pide CARGAR y se puede confirmar' : 'no pide CARGAR'}`, () => {
+        const el = show({ kind: 'auto_entries_overlap', impact: 'high', requires_typed_confirmation: true, options: [{ value, label: 'Esta' }] });
+        el.querySelector<HTMLInputElement>('input[type="radio"]')!.click();
+        fixture.detectChanges();
+        button(el, 'Guardar decisión').click();
+        fixture.detectChanges();
+        expect(!!el.querySelector('app-input')).toBe(typed);
+        expect(answers).toEqual(typed ? [] : [{ value }]);
+        if (!typed) return;
+        expect(el.querySelector('[data-testid="consequence"]')!.textContent).toMatch(/dos veces|diferencia/);
+        const field = el.querySelector<HTMLInputElement>('app-input input')!;
+        field.value = 'CARGAR';
+        field.dispatchEvent(new Event('input'));
+        fixture.detectChanges();
+        button(el, 'Guardar decisión').click();
+        expect(answers).toEqual([{ value, typed: 'CARGAR' }]);
+      });
+    }
+
+    const load = (key: string, patch: object = {}) => ({
+      key, label: `Carga ${key}`, store: 'Norte', from: '2026-01-05', to: '2026-01-09', count: 2, amount: '1500000.50', selected: true, blocked: [], ...patch,
+    });
+    const overlap = (groups: object[]): HTMLElement =>
+      show({
+        kind: 'auto_entries_overlap',
+        impact: 'high',
+        requires_typed_confirmation: true,
+        options: [
+          { value: 'exclude', label: 'Excluir esos periodos' },
+          { value: `import_anyway;revert=r1s1${MARK}`, label: 'Importar igual y revertir' },
+          { value: 'import_anyway;keep', label: 'Importar igual y cargar todo' },
+        ],
+        details: { groups },
+      });
+
+    it('se eligen otras cargas y se envían sin CARGAR; la que no se puede revertir dice por qué', () => {
+      const el = overlap([
+        load('r1s1'),
+        load('d9s2', { selected: false, other_store: true }),
+        load('r3s1', { blocked: [{ entry_number: 'AE-1', message: 'AE-1 está en un periodo cerrado' }] }),
+      ]);
+      const box = (key: string): HTMLInputElement => el.querySelector(`[data-load="${key}"] input`)!;
+      expect([box('r1s1').checked, box('d9s2').checked, box('r3s1').checked]).toEqual([true, false, false]);
+      expect(box('r3s1').disabled).toBeTrue();
+      expect(el.textContent).toContain('AE-1 está en un periodo cerrado');
+      expect(el.textContent).toContain('Es de otra tienda: Norte');
+      expect(el.querySelector('[data-load="r1s1"]')!.textContent).toContain('05/01/2026 a 09/01/2026 · 2 asientos · 1.500.000,5 db');
+      box('d9s2').click();
+      fixture.detectChanges();
+      button(el, 'Ver cómo quedaría').click();
+      expect(answers).toEqual([{ value: 'import_anyway;revert=d9s2+r1s1' }]);
+    });
+
+    it('sin ninguna carga elegida lo dice; las que ya compara una opción solo la marcan', () => {
+      const el = overlap([load('r1s1'), load('d9s2', { selected: false })]);
+      const box = el.querySelector<HTMLInputElement>('[data-load="r1s1"] input')!;
+      box.click();
+      fixture.detectChanges();
+      button(el, 'Ver cómo quedaría').click();
+      fixture.detectChanges();
+      expect(el.querySelector('[role="alert"]')!.textContent).toContain('Elige al menos una carga');
+      box.click();
+      fixture.detectChanges();
+      button(el, 'Ver cómo quedaría').click();
+      fixture.detectChanges();
+      expect(answers).toEqual([]);
+      expect(el.querySelector<HTMLInputElement>('input[type="radio"]:checked')!.value).toBe(`import_anyway;revert=r1s1${MARK}`);
+    });
+  });
+
+  describe('saldos ya registrados (u5-31, §6.5 · §14.5)', () => {
+    it('la tabla por cuenta: en el archivo, ya registrado y lo que se carga', () => {
+      const el = show({
+        kind: 'opening_double_count',
+        impact: 'high',
+        options: [{ value: 'discount', label: 'Descontar' }, { value: 'load_anyway', label: 'Cargar igual' }],
+        details: {
+          leaves: [
+            { code: 'H-05', file: '120000000.00', recorded: '120000000.00', loads: '0.00', from: ['H'] },
+            { code: 'P-05', file: '-100000000.00', recorded: '-120000000.00', loads: '20000000.00', from: ['P-05'] },
+          ],
+        },
+      });
+      const cells = (code: string): string[] =>
+        Array.from(el.querySelectorAll(`[data-leaf="${code}"] > *`)).map((cell) => cell.textContent!.replace(/\s+/g, ' ').trim());
+      expect(Array.from(el.querySelectorAll('thead th')).map((head) => head.textContent)).toEqual(['Cuenta', 'En el archivo', 'Ya registrado', 'Se carga']);
+      expect(cells('H-05').filter((_, i) => i !== 2)).toEqual(['H-05', '120.000.000 db', '0']);
+      expect(Array.from(el.querySelectorAll('[data-leaf="H-05"] td:nth-child(3) span')).map((line) => line.textContent)).toEqual(['120.000.000 db', 'registrado en H']);
+      expect(cells('P-05')).toEqual(['P-05', '100.000.000 cr', '120.000.000 cr', '20.000.000 db']);
+    });
+
+    it('la subcuenta se elige en un selector, también con pocas', () => {
+      const options = [{ value: 'H-05', label: 'H-05 Mercancías' }, { value: 'not_in_file', label: 'No está en el archivo' }];
+      const el = show({
+        kind: 'opening_double_count', impact: 'high', column: 'account:H', options,
+        details: { account_code: 'H', subtree_options: options.map(({ value, label }) => ({ key: value, label })) },
+      });
+      expect(el.querySelector('[role="radiogroup"]')).toBeNull();
+      expect(el.querySelector('app-selector')!.textContent).toContain('Subcuenta del archivo');
+      el.querySelector<HTMLButtonElement>('app-selector button')!.click();
+      fixture.detectChanges();
+      button(el, 'H-05 Mercancías').click();
+      fixture.detectChanges();
+      button(el, 'Guardar decisión').click();
+      expect(answers).toEqual([{ value: 'H-05' }]);
+    });
+
+    it('dos cuentas respondidas se distinguen por su título y por su nombre', () => {
+      const text = (account_code: string) =>
+        importDecisionText({ kind: 'opening_double_count', options: [], details: { account_code } }, { sheet: '', column: '' });
+      expect(text('H-1').name).toBe('Ya registrado en H-1');
+      expect(text('H-1').title).toContain('H-1');
+      expect(text('H-2').name).not.toBe(text('H-1').name);
+      expect(text('H-2').title).not.toBe(text('H-1').title);
+      const general = (column: string | null) => importDecisionText({ kind: 'opening_double_count', options: [], column }, { sheet: '', column: '' }).name;
+      expect(general('sides')).not.toBe(general(null));
+    });
+  });
+
   it('contabilidad sin configurar y archivo que no se pudo dividir: dicen qué falta y por qué', () => {
     const where = { sheet: '', column: '' };
     const fiscal = importDecisionFixture({ kind: 'fiscal_not_ready', details: { missing: ['Plan de cuentas', 'Periodo abierto'] } });

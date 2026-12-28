@@ -109,7 +109,8 @@ export class AnalyzeManualEntryComponent {
     // A row just added is written at once, when its page arrives.
     effect(() => {
       const row = this.wantedRow();
-      if (!row || !this.review.rows()?.rows.some((entry) => entry.row_ref === row)) return;
+      // Without the columns there is no table to write in yet: whichever arrives last opens the row.
+      if (!row || !this.review.columns() || !this.review.rows()?.rows.some((entry) => entry.row_ref === row)) return;
       afterNextRender(() => this.editor()?.writeRow(row) && untracked(() => this.wantedRow.set(null)), {
         injector: this.injector,
       });

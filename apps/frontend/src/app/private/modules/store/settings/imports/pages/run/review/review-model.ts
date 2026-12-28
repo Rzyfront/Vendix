@@ -18,6 +18,7 @@ export type ImportRowFilter =
   | 'all'
   | 'error'
   | 'warning'
+  | 'repeated'
   | 'create'
   | 'update'
   | 'existing'
@@ -36,6 +37,7 @@ const FILTER_QUERIES: Readonly<Record<ImportRowFilter, ImportRowsQuery>> = {
   error: { action: 'error' },
   // A repeated row also arrives as a warning: it has its own filters.
   warning: { status: 'warning', match: 'none' },
+  repeated: { repeated: true },
   create: { action: 'create' },
   update: { action: 'update' },
   existing: { match: 'existing' },
@@ -105,8 +107,20 @@ const repeatedBy = ({ existing }: ImportReviewTable, choice: keyof ImportExistin
 /** Rows of a table whose record is replaced; `counts.update` includes them. */
 export const importReplacedRows = (table: ImportReviewTable): number => repeatedBy(table, 'replace');
 
-/** The filters worth showing: some of the rows, never none nor all of them. */
-export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
+/** Rows repeated inside the file, once the person asked to look at them («Revisar»). */
+export function importRepeatedToReview(table: ImportReviewTable, decisions: readonly ImportDecisionView[]): number {
+  const asked = decisions.find(
+    (decision) => decision.kind === 'duplicate' && decision.table_id === table.table_id && decision.status === 'resolved' && decision.chosen === 'review',
+  );
+  return Number(asked?.details?.['rows'] ?? 0);
+}
+
+/**
+ * The filters worth showing: some of the rows, never none nor all of them.
+ * `inFile`: rows repeated inside the file the person wants to look at; those
+ * always have theirs, which puts each one beside the ones it repeats.
+ */
+export function importRowFilters(table: ImportReviewTable, inFile = 0): ImportFilterPill[] {
   const { counts, existing } = table;
   // A repeated row is a warning too, unless it has something to correct.
   const replaced = importReplacedRows(table);
@@ -114,6 +128,7 @@ export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
   const byFilter: [ImportRowFilter, number][] = [
     ['error', counts.error],
     ['warning', importDoubtfulRows(table) || Math.max(0, counts.warning - repeated)],
+    ['repeated', inFile],
     ['create', counts.create],
     ['update', counts.update],
     ['existing', existing?.existing ?? 0],
@@ -123,7 +138,7 @@ export function importRowFilters(table: ImportReviewTable): ImportFilterPill[] {
   ];
   const labels = IMPORT_REVIEW_COPY.filters;
   const some = byFilter.filter(([, count]) => count > 0);
-  if (!some.some(([, count]) => count < counts.total)) return [];
+  if (!inFile && !some.some(([, count]) => count < counts.total)) return [];
   return [
     { id: 'all', label: labels.all, count: counts.total },
     ...some.map(([id, count]) => ({ id, label: id === 'update' && replaced > 0 ? labels.changed : labels[id], count })),

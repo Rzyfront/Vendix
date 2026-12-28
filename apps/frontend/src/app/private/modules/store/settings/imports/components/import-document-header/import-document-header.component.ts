@@ -61,6 +61,8 @@ export const importMissingHeader = (table: Pick<ImportReviewTable, 'document_hea
                 </p>
                 @if (field.key === 'supplier' && match(); as name) {
                   <p class="text-xs text-text-secondary" data-testid="header-match">{{ copy.matches(name) }}</p>
+                } @else if (field.key === 'supplier' && createsSupplier() && field.value.trim()) {
+                  <p class="text-xs text-text-secondary" data-testid="header-match">{{ copy.willCreate }}</p>
                 }
                 @for (doubt of field.doubts; track doubt) {
                   <p class="flex items-start gap-1 text-xs text-text-primary" data-testid="header-doubt">
@@ -92,6 +94,8 @@ export class ImportDocumentHeaderComponent {
   readonly table = input.required<ImportReviewTable>();
   readonly busy = input(false);
   readonly readOnly = input(false);
+  /** The person chose to create the supplier of this document. */
+  readonly createsSupplier = input(false);
   /** Only the data that changed. */
   readonly saved = output<Record<string, ImportHeaderChange>>();
 

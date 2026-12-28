@@ -1,4 +1,7 @@
-import { ChangeDetectionStrategy, Component, computed, effect, input, model, output, signal, untracked } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DestroyRef, effect, inject, input, model, output, signal, untracked } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+
+import type { Observable } from 'rxjs';
 
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
 import { ModalComponent } from '../../../../../../../shared/components/modal/modal.component';
@@ -8,8 +11,14 @@ import {
 } from '../../../../../../../shared/components/selector/selector.component';
 import type { ImportRelationTarget } from '../../../../../../../shared/constants/imports-contract';
 import { IMPORT_REVIEW_COPY, importRelationLabel } from '../../constants/copy/review';
-import type { ImportReviewColumns, ImportReviewTable } from '../../services/review.api';
+import type { ImportRelationCounts, ImportReviewColumns, ImportReviewTable } from '../../services/review.api';
 import type { ImportRelationEdge } from './import-relations-map.component';
+
+/** Asks how many values match a relation that is not saved. */
+export type ImportRelationCounter = (
+  tableId: string,
+  relation: { column: string; to_target: ImportRelationTarget; to_field: string },
+) => Observable<ImportRelationCounts>;
 
 export interface ImportRelationChange {
   table_id: string;
@@ -83,6 +92,7 @@ export interface ImportRelationChange {
                 (valueChange)="field.set(text($event))"
               />
             }
+            <p class="text-xs text-text-secondary" role="status" data-testid="relation-preview">{{ preview() }}</p>
           }
         </div>
       }
@@ -99,6 +109,7 @@ export interface ImportRelationChange {
   `,
 })
 export class ImportRelationModalComponent {
+  private readonly destroyRef = inject(DestroyRef);
   readonly isOpen = model(false);
   readonly table = input.required<ImportReviewTable | null>();
   readonly tables = input<readonly ImportReviewTable[]>([]);
@@ -108,6 +119,7 @@ export class ImportRelationModalComponent {
   readonly relation = input<ImportRelationEdge | null>(null);
   readonly busy = input(false);
   readonly readOnly = input(false);
+  readonly counter = input<ImportRelationCounter | null>(null);
   readonly saved = output<ImportRelationChange>();
 
   readonly copy = IMPORT_REVIEW_COPY.relations;
@@ -118,6 +130,8 @@ export class ImportRelationModalComponent {
   readonly target = signal<string | null>(null);
   readonly field = signal<string | null>(null);
   readonly missing = signal(false);
+  /** «18 coinciden · 6 nuevas» of what is chosen, before saving it. */
+  readonly preview = signal('');
 
   private readonly mine = computed(() => this.columns()[this.table()?.table_id ?? ''] ?? null);
   private readonly others = computed(() =>
@@ -170,6 +184,20 @@ export class ImportRelationModalComponent {
   });
 
   constructor() {
+    effect((onCleanup) => {
+      const [table, column, target, field] = [this.table()?.table_id, this.column(), this.target(), this.field()];
+      const count = this.isOpen() && !this.readOnly() ? this.counter() : null;
+      untracked(() => this.preview.set(''));
+      if (!count || !table || !column || !target || !field) return;
+      const asking = count(table, { column, to_target: target as ImportRelationTarget, to_field: field })
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: ({ matched_count, new_count }) => this.preview.set(this.copy.counts(matched_count, new_count)),
+          // Without the number the relation can still be saved.
+          error: () => this.preview.set(''),
+        });
+      onCleanup(() => asking.unsubscribe());
+    });
     effect(() => {
       const open = this.isOpen();
       const relation = this.relation();

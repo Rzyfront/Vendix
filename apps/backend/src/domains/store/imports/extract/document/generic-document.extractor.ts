@@ -1381,7 +1381,14 @@ class ReadJob {
           const salvaged = salvageTruncatedJson(
             (error as AiExtractionError).response?.content,
           );
-          data = salvaged ?? { document_kind: 'other', tables: [] };
+          const named = !source.hasSaved && !!cutKindOf(salvaged?.document_kind);
+          if (!salvaged || (!named && !salvaged.tables.some((table) => table.rows.length > 0))) {
+            // Nothing of the page was kept: it is a page nobody could read,
+            // not one read with 0 rows (same reason as a reread).
+            await this.failBatch(entry, item, 'truncated');
+            return [];
+          }
+          data = salvaged;
           truncatedRows = true;
           break;
         }

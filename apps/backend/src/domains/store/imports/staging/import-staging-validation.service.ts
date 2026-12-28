@@ -1137,11 +1137,7 @@ export class ImportStagingValidationService {
     subset = false,
   ): Promise<void> {
     const { run, table } = ctx;
-    const staying = await this.rowsThatAdd(ctx, groups);
-    // The card is only about the rows that say nothing new, and the one it keeps.
-    const repeated = groups
-      .map((g) => ({ ...g, count: g.count - Math.max(0, (staying.get(g.match_key)?.size ?? 0) - 1) }))
-      .filter((g) => g.count > 1);
+    const { staying, repeated } = await this.repeatsOf(ctx, groups);
     if (!subset) {
       if (repeated.length === 0) {
         await this.decisions.obsolete(run.id, table.id, 'duplicate');
@@ -1149,7 +1145,11 @@ export class ImportStagingValidationService {
       }
     }
     let choice = ctx.decisions.duplicate ?? null;
-    if (repeated.length > 0) {
+    // The card is about the whole table, also when only some rows were edited:
+    // the person may be going through the repeated ones, and its answer stays
+    // while they do, even once none is left.
+    if (repeated.length > 0 || choice) {
+      const all = subset ? (await this.repeatsOf(ctx, await this.repo.duplicateGroups(ctx.tenant, run.id, table.id))).repeated : repeated;
       const card = await this.decisions.ensure(run, {
         kind: 'duplicate',
         table_id: table.id,
@@ -1158,7 +1158,7 @@ export class ImportStagingValidationService {
         suggested: 'keep_last',
         suggested_by: 'rule',
         resolve_with_suggestion: true,
-        details: subset ? undefined : { keys: repeated.length, rows: repeated.reduce((n, g) => n + g.count, 0) },
+        details: { keys: all.length, rows: all.reduce((n, g) => n + g.count, 0) },
       });
       const chosen = card.chosen && typeof card.chosen === 'object' ? (card.chosen as { value?: string }).value : null;
       choice = chosen ?? choice ?? 'keep_last';
@@ -1192,6 +1192,26 @@ export class ImportStagingValidationService {
     }
   }
 
+  /** The card is only about the rows that say nothing new (`repeated`), and the one it keeps. */
+  private async repeatsOf(
+    ctx: TableValidationContext,
+    groups: readonly StagingDuplicateGroup[],
+  ): Promise<{ staying: Map<string, Set<bigint>>; repeated: StagingDuplicateGroup[] }> {
+    const staying = await this.rowsThatAdd(ctx, groups);
+    const repeated = groups
+      .map((g) => ({ ...g, count: g.count - Math.max(0, (staying.get(g.match_key)?.size ?? 0) - 1) }))
+      .filter((g) => g.count > 1);
+    return { staying, repeated };
+  }
+
+  /** The rows the `duplicate` card counts: the ones with `keys`, without the ones that add something of their own. */
+  async repeatedRows(run: StagingRunRecord, tableId: bigint): Promise<{ keys: string[]; without: bigint[] }> {
+    const ctx = await this.contextOf(run, tableId);
+    const { staying, repeated } = await this.repeatsOf(ctx, await this.repo.duplicateGroups(ctx.tenant, run.id, tableId));
+    const keys = repeated.map((g) => g.match_key);
+    return { keys, without: keys.flatMap((key) => [...(staying.get(key) ?? [])].slice(1)) };
+  }
+
   /**
    * Rows that stay of each group of `groups` where one adds something of its
    * own to the record it repeats (`repeatedAdds`): the one the card keeps and
@@ -1210,8 +1230,11 @@ export class ImportStagingValidationService {
         orderBy: { row_number: ctx.decisions.duplicate === 'keep_first' ? 'asc' : 'desc' },
       })) as StagingRowRecord[];
       const saved = new Set<string>();
-      for (let j = 0; j < rows.length; j += MATCH_PAGE) {
-        const page = rows.slice(j, j + MATCH_PAGE);
+      // Without a row that adds something, a group keeps the one of the card: its record is not looked up.
+      const adding = new Set(rows.filter((row) => handler.repeatedAdds?.(dataOf(row.data))).map((row) => row.match_key));
+      const asked = rows.filter((row) => adding.has(row.match_key));
+      for (let j = 0; j < asked.length; j += MATCH_PAGE) {
+        const page = asked.slice(j, j + MATCH_PAGE);
         const verdicts = await existing.findExisting(page.map((row) => this.stagingRow(ctx, row)), this.scopeOf(ctx));
         for (const row of page) if (verdicts.get(Number(row.id))?.kind === 'skip') saved.add(row.match_key as string);
       }

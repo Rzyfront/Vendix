@@ -189,7 +189,7 @@ export function importRowLine(lines: readonly string[], values: readonly string[
               <app-icon slot="icon" name="pencil" [size]="14" />
               {{ byHand }}
             </app-button>
-            @if (canImprove()) {
+            @if (improvable()) {
               <app-button variant="outline" size="sm" [loading]="busy()" (clicked)="improve.emit(page())">
                 <app-icon slot="icon" name="sparkles" [size]="14" />
                 {{ copy.improve }}
@@ -232,6 +232,8 @@ export class ImportPageViewerComponent {
   readonly enlarged = signal(false);
   private reading: Subscription | null = null;
 
+  /** A page written by hand or left out is not read again. */
+  readonly improvable = computed(() => this.canImprove() && !this.source().pages_not_rereadable?.includes(this.page()));
   readonly total = computed(() => (this.source().format === 'image' ? 1 : this.source().pages_total));
   readonly lines = computed(() => (this.shownPage()?.text?.trim() ? (this.shownPage()?.text ?? '').split(/\r?\n/) : []));
   readonly marked = computed(() => importRowLine(this.lines(), this.row()));

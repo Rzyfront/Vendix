@@ -79,6 +79,7 @@ import {
 import {
   ImportRelationModalComponent,
   type ImportRelationChange,
+  type ImportRelationCounter,
 } from '../../../components/import-relations-map/import-relation-modal.component';
 import { ImportRelationsMapComponent } from '../../../components/import-relations-map/import-relations-map.component';
 import {
@@ -96,6 +97,7 @@ import {
   importChoicesOn,
   importOptionLabel,
   importPageList,
+  importPicksLoads,
 } from '../../../constants/copy/review';
 import { IMPORTS_BASE_ROUTE } from '../../../constants/import-return';
 import { IMPORT_TARGET_ICONS } from '../../../constants/import-target-icons';
@@ -122,6 +124,7 @@ import {
   importIsColumnDecision,
   importModulesAcrossFiles,
   importPendingAnalysis,
+  importReplacedRows,
   importReviewSummary,
   importRowPage,
   importTableHasPage,
@@ -131,10 +134,12 @@ import {
   importTableStaysOut,
   importTruncatedText,
 } from './review-model';
-import { type ImportErrorGroup, ReviewStore } from './review.store';
+import { ACCOUNT_MISSING, type ImportErrorGroup, ReviewStore } from './review.store';
 
 /** Value of «No importar esta hoja» in «Módulo». */
 const NO_TARGET = 'none';
+/** Answer of the `supplier` card that creates it. */
+const CREATE_SUPPLIER = 'create';
 /** The row wanted is the first of the table, whatever its ref. */
 const FIRST_ROW = '*';
 const TWO_HOURS_MS = 2 * 3_600_000;
@@ -226,7 +231,7 @@ interface RereadAsk {
   ],
   providers: [ReviewStore],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  host: { class: 'block' },
+  host: { class: 'block', '(document:visibilitychange)': 'onVisible()' },
   template: `
     <div class="flex flex-col gap-3 md:gap-4">
       <!-- 1 · Heading and draft -->
@@ -580,6 +585,7 @@ interface RereadAsk {
                   target="_blank"
                   rel="noopener"
                   routerLink="/admin/accounting"
+                  (click)="leaveForAccounting()"
                 >
                   {{ copy.goToAccounting }}
                   <span class="sr-only">, {{ copy.match.openHint }}</span>
@@ -600,7 +606,14 @@ interface RereadAsk {
                   </app-button>
                 </div>
               }
-              @if (card.kind !== 'row_limit' && !review.readOnly()) {
+              @if (card.kind === 'fiscal_not_ready' && review.waitingAccounting().length > 0 && !review.readOnly()) {
+                <div>
+                  <app-button variant="outline" size="sm" [loading]="review.saving()" (clicked)="checkAccounting()">{{
+                    copy.checkAgain
+                  }}</app-button>
+                </div>
+              }
+              @if (card.kind === 'staging_capacity' && !review.readOnly()) {
                 <div>
                   <app-button
                     variant="outline"
@@ -730,6 +743,7 @@ interface RereadAsk {
               [table]="table"
               [busy]="review.saving()"
               [readOnly]="review.readOnly()"
+              [createsSupplier]="createsSupplier()"
               (saved)="saveHeader(table.table_id, $event)"
             />
           }
@@ -851,7 +865,7 @@ interface RereadAsk {
                         {{ copy.excludeRows(group.count) }}
                       </app-button>
                     </span>
-                  } @else if (group.column !== null || group.field === null) {
+                  } @else {
                     <span class="flex flex-wrap gap-2">
                       @if (group.column !== null) {
                         <app-button variant="outline" size="sm" (clicked)="askValue(group)">
@@ -871,6 +885,9 @@ interface RereadAsk {
                     </span>
                   }
                 </li>
+              }
+              @if (review.errorGroupsLeft(); as left) {
+                <li class="px-2 text-xs text-text-secondary" data-testid="errors-left">{{ copy.errorsLeft(left) }}</li>
               }
             </ul>
           }
@@ -1049,6 +1066,7 @@ interface RereadAsk {
       [relations]="review.view()?.relations ?? []"
       [busy]="review.saving()"
       [readOnly]="review.readOnly()"
+      [counter]="relationCounter"
       (saved)="saveRelation($event)"
     />
     <app-import-manual-entry
@@ -1461,6 +1479,20 @@ export class ReviewStepComponent {
         case 'imports.notice.doubtful_format':
           lines.push({ icon: 'alert-triangle', text: this.copy.doubtfulFormat });
           break;
+        // The server writes them: how many entries load, who shares the books, what waits to be counted.
+        case 'imports.notice.journal_entries':
+        case 'imports.notice.organization_accounting':
+          if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
+          break;
+        case 'imports.notice.initial_stock_waiting':
+          if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
+          break;
+      }
+    }
+    // «Reemplazar» clears what comes empty, but not what nobody said which data it is.
+    if (importReplacedRows(table) > 0) {
+      for (const { header, empty_of } of this.review.columns()?.columns ?? []) {
+        if (empty_of) lines.push({ icon: 'info', text: this.copy.emptyNotCleared(header, empty_of.label) });
       }
     }
     return lines;
@@ -1481,6 +1513,11 @@ export class ReviewStepComponent {
       detail: this.copy.plug.side(params['amount'], params['side']),
     };
   });
+
+  /** «Se creará» beside the supplier of the document. */
+  readonly createsSupplier = computed(() =>
+    this.tableDecisions().some(({ kind, status, chosen }) => kind === 'supplier' && status === 'resolved' && chosen === CREATE_SUPPLIER),
+  );
 
   /** The person says what to do with the repeated rows of this table (§18.4.3). */
   readonly choosable = computed(() => importChoosable(this.review.table()?.target ?? null));
@@ -1534,6 +1571,7 @@ export class ReviewStepComponent {
     const first = this.review.rows()?.rows.map((row) => importRowPage(row.row_ref)).find((page) => page !== null);
     return (table && importTablePage(table)) ?? first ?? 1;
   });
+  readonly relationCounter: ImportRelationCounter = (tableId, relation) => this.review.relationCounts(tableId, relation);
   readonly reader: ImportPageReader = (source, page) => this.review.readPage(source, page);
   readonly viewerOpen = signal(false);
   readonly viewerPage = signal(1);
@@ -1729,7 +1767,10 @@ export class ReviewStepComponent {
   private focusPending(key: string): void {
     const zone = this.find('data-pending', key);
     if (key.startsWith('header:')) {
-      const empty = zone?.querySelector<HTMLElement>('[data-header] input:placeholder-shown, [data-header] [aria-invalid="true"]');
+      // The first one that must be there, before any other that is just empty.
+      const empty =
+        zone?.querySelector<HTMLElement>('[data-header] [aria-invalid="true"]') ??
+        zone?.querySelector<HTMLElement>('[data-header] input:placeholder-shown');
       (empty ?? zone)?.focus();
       return;
     }
@@ -1743,10 +1784,16 @@ export class ReviewStepComponent {
   async onDecide(decision: ImportDecisionView, answer: ImportDecisionAnswer): Promise<void> {
     if (!(await this.review.decide(decision, answer.value, answer.typed))) return;
     this.reopened.set(null);
+    if (importPicksLoads(decision, answer.value)) {
+      // Nothing was decided: the same card comes back with how the stock would end.
+      this.review.announcement.set(this.copy.stockLoads.picked);
+      this.afterRender(() => this.focusPending(`decision:${decision.id}`));
+      return;
+    }
     this.review.announcement.set(this.copy.saved(this.textOf(decision).name, importOptionLabel(decision, answer.value)));
     if (decision.kind === 'duplicate' && answer.value === 'review' && decision.table_id) {
       this.review.openTable(decision.table_id);
-      this.review.setFilter('warning');
+      this.review.setFilter('repeated');
     }
     const [next] = this.openCards();
     if (!next) this.decidedOpen.set(true);
@@ -1754,6 +1801,26 @@ export class ReviewStepComponent {
       if (next) this.focusPending(`decision:${next.decision.id}`);
       else (this.find('data-change', decision.id)?.querySelector<HTMLElement>('button') ?? this.heading())?.focus();
     });
+  }
+
+  /** They went to configure Accounting: on coming back it is checked by itself. */
+  private wentToAccounting = false;
+
+  leaveForAccounting(): void {
+    this.wentToAccounting = true;
+  }
+
+  onVisible(): void {
+    if (!this.wentToAccounting || document.visibilityState !== 'visible') return;
+    this.wentToAccounting = false;
+    if (!this.review.readOnly()) void this.checkAccounting();
+  }
+
+  async checkAccounting(): Promise<void> {
+    if (!(await this.review.checkAccounting())) return;
+    const waits = this.review.waitingAccounting().length > 0;
+    if (waits) this.toast.info(this.copy.accountingWaits);
+    else this.toast.success(this.copy.accountingReady);
   }
 
   reopen(decision: ImportDecisionView): void {
@@ -1846,14 +1913,19 @@ export class ReviewStepComponent {
     const table = this.review.table();
     if (!table) return;
     void this.review.editRows(table.table_id, {
-      filter: { error_code: group.code, ...(group.column ? { column: group.column } : {}), ...this.onlyThatAccount(group) },
+      // Without its column, the data it is about: never the other rows with the same code.
+      filter: {
+        error_code: group.code,
+        ...(group.column ? { column: group.column } : { field: group.field }),
+        ...this.onlyThatAccount(group),
+      },
       exclude: true,
     });
   }
 
   /** One account for the rows that bring this code, in every page, not for every missing one. */
   private onlyThatAccount(group: ImportErrorGroup): { message?: string } {
-    return group.account ? { message: group.message } : {};
+    return group.code === ACCOUNT_MISSING ? { message: group.message } : {};
   }
 
   // ─── Relations, document and pages ────────────────────────────────────────
@@ -1988,10 +2060,16 @@ export class ReviewStepComponent {
   }
 
   async excludeFailed(): Promise<void> {
-    for (const source of this.review.view()?.sources ?? []) {
+    const failed = (this.review.view()?.sources ?? []).filter((source) => source.pages_failed_ai.length > 0);
+    const left: string[] = [];
+    // One file that could not be saved does not stop the others, and it is named.
+    for (const source of failed) {
       const pages = source.pages_failed_ai.map(({ page }) => page);
-      if (pages.length > 0 && (await this.review.excludePages(source.source_id, pages)) === null) return;
+      if ((await this.review.excludePages(source.source_id, pages)) === null) {
+        left.push(this.copy.pagesOf(importPageList(pages), source.file_name));
+      }
     }
+    if (left.length > 0) this.toast.warning(left.length < failed.length ? this.copy.failedLeft(left) : this.copy.failedLeftAll(left));
   }
 
   /** The call that spends nothing; its answer opens the one confirmation. */
@@ -2019,6 +2097,10 @@ export class ReviewStepComponent {
     const table = this.review.table();
     if (!table || this.asking()) return;
     const pages = await this.review.tablePages(table.table_id, this.tablePage());
+    if (!pages) {
+      this.toast.error(this.copy.reread.error);
+      return;
+    }
     if (pages.length === 0) {
       this.toast.info(this.copy.reread.nothing);
       return;

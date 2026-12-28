@@ -2734,6 +2734,13 @@ describeDestructiveE2E('u6-17 · repetidos: actualizar, reemplazar, crear aparte
     expect(await verdicts(a, p)).toEqual([['create', [REPEATED]], ['create', [REPEATED]], ['skip', [LEFT_OUT]]]);
     await answerRepeated(a, p, 'review');
     expect((await verdicts(a, p)).map(([action]) => action)).toEqual(['error', 'create', 'error']);
+    // «Repetidos en el archivo» shows the rows the card counts, also after editing one of them (u5-31).
+    const shown = async () => (await inStore(a, async () => view.rowsPage((await runOf(p)) as any, p.table_id, { repeated: true }))).rows.map((r) => r.row_number);
+    const [first, , third] = (await rowsOf(a, p)).map((r) => r.row_number);
+    expect(await shown()).toEqual([first, third]);
+    await edit(a, p, 2, { first_name: 'Sarah' });
+    expect((await repeatedCard(p)).suggested.details).toEqual({ keys: 1, rows: 2 });
+    expect(await shown()).toEqual([first, third]);
     await answerRepeated(a, p, 'keep_last');
     const { counters, items } = await load(a, p);
     expect(counters).toMatchObject({ created: 1, updated: 1, errors: 0 });

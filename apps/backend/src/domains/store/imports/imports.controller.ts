@@ -50,6 +50,7 @@ import {
   SetHeaderDto,
   SetLayoutDto,
   SetMovementDto,
+  RelationPreviewQueryDto,
   SetRelationDto,
 } from './dto/import-staging.dto';
 import { ImportSourceRemoveService } from './ingest/import-source-remove.service';
@@ -383,6 +384,14 @@ export class ImportsController {
   async columns(@Param('public_id') publicId: string, @Param('table_id') tableId: string) {
     const run = await this.access.visible(publicId);
     return this.responseService.success(await this.views.columns(run, bigId(tableId)));
+  }
+
+  @ApiOperation({ summary: 'Cuántos valores de una columna coinciden con otro módulo, sin guardar la relación' })
+  @Get(':public_id/tables/:table_id/relation-preview')
+  @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
+  async relationPreview(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Query() query: RelationPreviewQueryDto) {
+    const run = await this.access.visible(publicId);
+    return this.responseService.success(await this.views.relationPreview(run, bigId(tableId), query));
   }
 
   @ApiOperation({ summary: 'Cambiar el módulo de una tabla (o no importarla)' })

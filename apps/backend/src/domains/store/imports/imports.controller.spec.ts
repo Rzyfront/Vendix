@@ -25,7 +25,7 @@ describe('ImportsController', () => {
   const permissionsOf = (method: keyof ImportsController) =>
     Reflect.getMetadata(PERMISSIONS_KEY, ImportsController.prototype[method]);
 
-  const READS: (keyof ImportsController)[] = ['get', 'decisions', 'rows', 'columns'];
+  const READS: (keyof ImportsController)[] = ['get', 'decisions', 'rows', 'columns', 'relationPreview'];
   const MUTATIONS: (keyof ImportsController)[] = [
     'checkApprovals',
     'excludeAdjustments',
