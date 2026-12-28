@@ -106,6 +106,9 @@ export function createPaymentInsightsTools(deps: {
                 .filter((row) => row.count)
                 .map((row) => ({ motivo: REASONS[row.reason], valor: row.amount, intentos: row.count })),
             },
+            ...(blocked && blocked.total > blocked.data.length
+              ? { lista_parcial: `Se muestran los ${blocked.data.length} más recientes de ${blocked.total}: dilo al responder.` }
+              : {}),
             pagos_frenados: (blocked?.data ?? []).map((item) => describe(item as BlockedItem, summary.timezone)),
             por_revisar_ahora: { valor: summary.pending.amount, pagos: summary.pending.count },
             segundos_en_confirmar: summary.confirm_time.average_seconds,

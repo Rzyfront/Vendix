@@ -52,6 +52,7 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
   let sessionId: number;
   let counterSessionId: number;
   let createdTable = false;
+  let createdChecks = false;
   let sequence = 0;
   const methods = new Map<number, number>();
   const refs: Record<string, string> = {};
@@ -125,7 +126,7 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
       },
     });
 
-  /** Como los guarda la consulta de pagos (QUI-1462): sin la caja, salvo que la prueba la dé. */
+  /** Como los guarda la consulta de pagos (QUI-1462): con quien preguntó (la dueña) y sin la caja, salvo que la prueba la dé. */
   async function attempt(store: number, amount: number, reason: string, extra: { ref?: string; used?: string; status?: string; check?: number; sha?: string; session?: number | null } = {}) {
     sequence += 1;
     const text = (value: string | undefined) => (value ? `'${value}'` : 'NULL');
@@ -134,7 +135,15 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
         (store_id, reason, status, channel, amount, payment_ref, conflicting_payment_ref, check_id, receipt_sha256,
          user_id, cash_session_id, occurred_at, dedup_key)
       VALUES (${store}, '${reason}', '${extra.status ?? 'open'}', 'screen', ${amount}, ${text(extra.ref)}, ${text(extra.used)},
-        ${extra.check ?? 'NULL'}, ${text(extra.sha)}, ${cashierId}, ${extra.session ?? 'NULL'}, now(), 'pp-${run}-${sequence}')`);
+        ${extra.check ?? 'NULL'}, ${text(extra.sha)}, ${ownerId}, ${extra.session ?? 'NULL'}, now(), 'pp-${run}-${sequence}')`);
+  }
+
+  /** La consulta en la que se preguntó por un pago. */
+  async function check(ref: string | null, sha: string): Promise<number> {
+    const [row] = await db.$queryRawUnsafe<Array<{ id: number }>>(`
+      INSERT INTO payment_checks (store_id, user_id, channel, receipt_sha256, payment_ref, status, answer, updated_at)
+      VALUES (${centro}, ${ownerId}, 'screen', '${sha}', ${ref ? `'${ref}'` : 'NULL'}, 'pending', '{}', now()) RETURNING id`);
+    return row.id;
   }
 
   beforeAll(async () => {
@@ -206,6 +215,7 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
 
   afterAll(async () => {
     if (createdTable) await db.$executeRawUnsafe('DROP TABLE payment_blocked_attempts');
+    if (createdChecks) await db.$executeRawUnsafe('DROP TABLE payment_checks');
     await prisma.$disconnect();
   });
 
@@ -360,5 +370,92 @@ describeDestructiveE2E('Plata protegida contra Postgres real (QUI-1463)', () => 
   it('el archivo trae los mismos pagos', async () => {
     const { buffer } = await as(ownerId, centro, () => service.exportWorkbook({}));
     expect(buffer.length).toBeGreaterThan(1000);
+  });
+
+  describe('después de frenarse', () => {
+    const panel = () => as(ownerId, centro, () => service.overview({ store_ids: [centro] }));
+    const person = (data: Awaited<ReturnType<typeof panel>>, id: number) =>
+      data.cashiers.find((row) => row.user_id === id)?.blocked ?? { amount: 0, count: 0 };
+    const listed = async (extra: Record<string, unknown> = {}) =>
+      (await as(ownerId, centro, () => service.items({ kind: 'blocked', store_ids: [centro], limit: 100, ...extra }))).data as BlockedItem[];
+    const confirmByHand = (ref: string) => as(ownerId, centro, () => actions.validate(ref));
+
+    beforeAll(async () => {
+      const [{ found }] = await db.$queryRaw<Array<{ found: boolean }>>`
+        SELECT to_regclass('payment_checks') IS NOT NULL AS found`;
+      if (found) return;
+      createdChecks = true;
+      await db.$executeRawUnsafe(`
+        CREATE TABLE payment_checks (
+          id SERIAL PRIMARY KEY, store_id INT NOT NULL, user_id INT NOT NULL, channel VARCHAR(20) NOT NULL,
+          receipt_sha256 VARCHAR(64), payment_ref VARCHAR(60), status VARCHAR(20) NOT NULL, answer JSONB NOT NULL,
+          applied_payment_ref VARCHAR(60), updated_at TIMESTAMPTZ NOT NULL)`);
+    });
+
+    it('lo frenado va con quien hizo la venta; sin venta, con quien preguntó', async () => {
+      const before = await panel();
+      const ref = await transfer(centro, 61_000, null);
+      await attempt(centro, 61_000, 'amount_mismatch', { ref });
+      const sold = await panel();
+      expect(person(sold, cashierId)).toEqual({ amount: person(before, cashierId).amount + 61_000, count: person(before, cashierId).count + 1 });
+      expect(person(sold, ownerId)).toEqual(person(before, ownerId));
+      const mine = (await listed({ cashier_id: cashierId })).find((item) => item.sale?.ref === ref);
+      expect(mine?.cashier).toBe('cajero Prueba');
+
+      await attempt(centro, 7_000, 'no_bank_notice', { sha: '1'.repeat(64) });
+      const asked = await panel();
+      expect(person(asked, ownerId).count).toBe(person(sold, ownerId).count + 1);
+      expect(person(asked, cashierId)).toEqual(person(sold, cashierId));
+    });
+
+    it('un pago confirmado a mano deja de estar frenado, aunque el banco nunca avisara', async () => {
+      const before = await panel();
+      const ref = await transfer(centro, 62_000, null);
+      const sha = '2'.repeat(64);
+      const asked = await check(ref, sha);
+      await attempt(centro, 62_000, 'no_bank_notice', { ref, check: asked, sha });
+      // Las señales de edición se guardan sin la venta: solo con su consulta.
+      await attempt(centro, 62_000, 'edit_signals', { check: asked, sha });
+      expect((await panel()).blocked).toEqual({ amount: before.blocked.amount + 62_000, count: before.blocked.count + 1 });
+
+      await confirmByHand(ref);
+      const after = await panel();
+      expect(after.blocked).toEqual(before.blocked);
+      expect(after.reasons).toEqual(before.reasons);
+      expect(after.confirmed.amount).toBe(before.confirmed.amount + 62_000);
+      expect((await listed()).some((item) => item.sale?.ref === ref)).toBe(false);
+
+      // Si esa confirmación se deshace, vuelve a contar.
+      await db.payment_validation_records.updateMany({
+        where: { store_id: centro, source_type: 'order_payment', source_id: Number(ref.split(':')[1]) },
+        data: { status: 'pending' },
+      });
+      expect((await panel()).blocked.count).toBe(before.blocked.count + 1);
+    });
+
+    it('lo preguntado sin venta sale cuando se confirma la venta de esa foto', async () => {
+      const before = await panel();
+      const ref = await transfer(centro, 63_000, null);
+      const sha = '3'.repeat(64);
+      await attempt(centro, 63_000, 'no_bank_notice', { check: await check(null, sha), sha });
+      await db.payment_receipt_fingerprints.create({
+        data: { store_id: centro, source_type: 'order_payment', source_id: Number(ref.split(':')[1]), receipt_sha256: sha },
+      });
+      expect((await panel()).blocked.count).toBe(before.blocked.count + 1);
+      await confirmByHand(ref);
+      expect((await panel()).blocked).toEqual(before.blocked);
+
+      // La misma foto, presentada otra vez después: ese intento sí queda.
+      await attempt(centro, 63_000, 'edit_signals', { check: await check(null, sha), sha });
+      expect((await panel()).blocked.count).toBe(before.blocked.count + 1);
+    });
+
+    it('un comprobante ya usado o con otro valor se queda aunque la venta se pague después', async () => {
+      const before = await panel();
+      const ref = await transfer(centro, 64_000, null);
+      await attempt(centro, 64_000, 'already_used', { ref, used: refs.first });
+      await confirmByHand(ref);
+      expect((await panel()).blocked).toEqual({ amount: before.blocked.amount + 64_000, count: before.blocked.count + 1 });
+    });
   });
 });

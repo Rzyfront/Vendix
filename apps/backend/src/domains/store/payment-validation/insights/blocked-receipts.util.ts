@@ -5,7 +5,7 @@ export type BlockedReceipt = BlockedAttemptRow & { also: BlockedReason[] };
 
 type Attempt = Pick<
   BlockedAttemptRow,
-  'id' | 'store_id' | 'reason' | 'amount' | 'payment_ref' | 'check_id' | 'receipt_sha256' | 'occurred_at'
+  'id' | 'store_id' | 'reason' | 'amount' | 'notice_amount' | 'payment_ref' | 'cashier_id' | 'check_id' | 'receipt_sha256' | 'occurred_at'
 >;
 
 const rank = (reason: BlockedReason): number => BLOCKED_REASONS.indexOf(reason);
@@ -58,10 +58,14 @@ export function groupReceipts<T extends Attempt>(rows: T[]): Array<T & { also: B
     );
     const also = BLOCKED_REASONS.filter((reason) => reason !== main.reason && rest.some((row) => row.reason === reason));
     // El motivo principal pudo quedar sin valor o sin venta y otro sí tenerlos.
+    // La persona sale de la misma fila que la venta: quien la hizo.
+    const sold = main.payment_ref ? main : (rest.find((row) => row.payment_ref) ?? main);
     return {
       ...main,
       amount: main.amount || Math.max(0, ...rest.map((row) => row.amount)),
-      payment_ref: main.payment_ref ?? rest.find((row) => row.payment_ref)?.payment_ref ?? null,
+      notice_amount: main.notice_amount ?? rest.find((row) => row.notice_amount != null)?.notice_amount ?? null,
+      payment_ref: sold.payment_ref,
+      cashier_id: sold.cashier_id,
       also,
     };
   });

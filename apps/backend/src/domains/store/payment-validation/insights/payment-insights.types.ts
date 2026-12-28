@@ -112,7 +112,8 @@ export interface BlockedAttemptRow {
   conflicting_payment_ref: string | null;
   check_id: number | null;
   receipt_sha256: string | null;
-  user_id: number | null;
+  /** Quien hizo la venta; sin venta, quien preguntó. `NO_CASHIER` = nadie. */
+  cashier_id: number;
   cash_session_id: number | null;
   occurred_at: Date;
 }

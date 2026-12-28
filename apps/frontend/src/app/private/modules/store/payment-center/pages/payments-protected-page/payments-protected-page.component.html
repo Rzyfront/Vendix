@@ -205,7 +205,7 @@
                 type="button"
                 data-testid="recent-row"
                 class="grid w-full grid-cols-2 items-center gap-x-3 gap-y-1 border-t border-border py-3 text-left text-sm hover:bg-primary/5 md:grid-cols-4"
-                (click)="openList(REASON_LABELS[item.reason!], { kind: 'blocked', reason: item.reason })"
+                (click)="openAttempt(item)"
               >
                 <span class="text-text-secondary md:text-text-primary">{{ when(item.at) }}</span>
                 <b class="text-right tabular-nums text-text-primary md:text-left">{{ money(item.amount) }}</b>

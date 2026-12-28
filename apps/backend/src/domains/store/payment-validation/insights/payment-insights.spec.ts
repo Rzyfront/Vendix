@@ -110,7 +110,7 @@ describe('Plata protegida · sedes que ve cada persona', () => {
 
 describe('Plata protegida · intentos frenados', () => {
   it('sin la tabla todavía, no hay intentos y no falla', async () => {
-    const $queryRaw = jest.fn().mockResolvedValue([{ found: false }]);
+    const $queryRaw = jest.fn().mockResolvedValue([{ attempts: false, checks: false }]);
     const reader = new BlockedAttemptsReader({ withoutScope: () => ({ $queryRaw }) } as never);
     expect(await reader.list(1, new Date(0), new Date())).toEqual([]);
     expect($queryRaw).toHaveBeenCalledTimes(1);
@@ -171,7 +171,7 @@ describe('Plata protegida · intentos frenados', () => {
   });
 
   const row = (id: number, reason: string, extra: Record<string, unknown> = {}) => ({
-    id, store_id: 1, reason, amount: 100_000, payment_ref: null, check_id: null, receipt_sha256: null,
+    id, store_id: 1, reason, amount: 100_000, notice_amount: null, payment_ref: null, cashier_id: 5, check_id: null, receipt_sha256: null,
     occurred_at: new Date(id * 1000), ...extra,
   });
 
@@ -205,6 +205,15 @@ describe('Plata protegida · intentos frenados', () => {
       row(2, 'edit_signals', { receipt_sha256: 'a', payment_ref: 'order_payment:9' }),
     ] as never[]) as unknown[];
     expect(groups).toEqual([expect.objectContaining({ id: 1, payment_ref: 'order_payment:9', also: ['edit_signals'] })]);
+  });
+
+  it('la persona es la de la venta y el valor del banco no se pierde', () => {
+    const groups = groupReceipts([
+      // La administradora (9) preguntó sin venta; la venta es de la cajera (4).
+      row(1, 'no_bank_notice', { receipt_sha256: 'a', cashier_id: 9 }),
+      row(2, 'amount_mismatch', { receipt_sha256: 'a', payment_ref: 'order_payment:9', cashier_id: 4, notice_amount: 80_000 }),
+    ] as never[]) as unknown[];
+    expect(groups).toEqual([expect.objectContaining({ id: 1, cashier_id: 4, notice_amount: 80_000 })]);
   });
 
   it('un comprobante con varios motivos cuenta una vez, por huella, consulta o pago', () => {
@@ -280,6 +289,12 @@ describe('Plata protegida · Vex', () => {
       expect.objectContaining({ motivo: 'el comprobante ya se había usado; la imagen tiene señales de edición', venta: 'Mesa 7', ya_usado_en: 'Mesa 4', cuando: '2026-12-10 20:30' }),
     ]);
     expect(JSON.stringify(answer)).not.toMatch(/fraude/i);
+  });
+
+  it('con más frenados de los que muestra, lo dice', async () => {
+    expect(await ask({})).not.toHaveProperty('lista_parcial');
+    insights.items.mockResolvedValueOnce({ data: [attempt], total: 40 });
+    expect((await ask({})).lista_parcial).toContain('los 1 más recientes de 40');
   });
 
   it('exige el permiso de ver pagos y una fecha válida', async () => {

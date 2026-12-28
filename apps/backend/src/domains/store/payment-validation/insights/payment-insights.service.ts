@@ -9,7 +9,7 @@ import type { ReportColumn } from '../../../../common/reports/report-column.type
 import { CASH_INCOME_PAYMENT_STATES, computeGrowth, round2 } from '../../analytics/analytics-metrics.contract';
 import { PaymentCenterQueryService } from '../services/payment-center-query.service';
 import { VALIDATABLE_SOURCES } from '../payment-validation.types';
-import { BlockedAttemptsReader } from './blocked-attempts.reader';
+import { BlockedAttemptsReader, SALE_CASHIER_SQL } from './blocked-attempts.reader';
 import { BlockedReceipt, groupReceipts } from './blocked-receipts.util';
 import { InsightsRange, resolveInsightsRange } from './insights-range.util';
 import { PaymentInsightsItemsDto, PaymentInsightsQueryDto } from './payment-insights-query.dto';
@@ -193,7 +193,7 @@ export class PaymentInsightsService {
       for (const attempt of groupReceipts(attempts)) {
         add(blocked, attempt.amount);
         add(row.blocked, attempt.amount);
-        add(cashier(attempt.user_id ?? NO_CASHIER).blocked, attempt.amount);
+        add(cashier(attempt.cashier_id).blocked, attempt.amount);
         add(upsert(hours, localCivil(attempt.occurred_at, tz).hour, zero), attempt.amount);
       }
       byStore.push(row);
@@ -242,7 +242,7 @@ export class PaymentInsightsService {
 
   /**
    * Los pagos de la tienda que cuentan en el panel, con su banco y quién hizo
-   * la venta (si nadie la creó en el panel, quien recibió el pago).
+   * la venta.
    */
   private paymentsSql(storeId: number, range: InsightsRange, kinds: Array<FactRow['kind']>): Prisma.Sql {
     const income = Prisma.sql`u.validation_state = 'validated' AND u.state IN (${Prisma.join([...CASH_INCOME_PAYMENT_STATES])})`;
@@ -266,7 +266,7 @@ export class PaymentInsightsService {
       g AS (
         SELECT f.*,
                COALESCE(NULLIF(BTRIM(n.bank), ''), NULLIF(BTRIM(ba.bank_name), ''))::text AS bank,
-               COALESCE(o.created_by_user_id, p.collected_by_user_id, pr.created_by_user_id, ${NO_CASHIER}::int) AS cashier_id
+               ${SALE_CASHIER_SQL} AS cashier_id
           FROM f
           LEFT JOIN payment_validation_records r
             ON r.store_id = ${storeId} AND r.source_type = f.source_type AND r.source_id = f.source_id
@@ -330,7 +330,7 @@ export class PaymentInsightsService {
       );
       return receipts.filter(
         (row) =>
-          (query.cashier_id === undefined || (row.user_id ?? NO_CASHIER) === query.cashier_id) &&
+          (query.cashier_id === undefined || row.cashier_id === query.cashier_id) &&
           (query.hour === undefined || localCivil(row.occurred_at, tz).hour === query.hour),
       );
     });
@@ -449,7 +449,7 @@ export class PaymentInsightsService {
     const sessionIds = [...new Set(rows.flatMap((row) => (row.cash_session_id ? [row.cash_session_id] : [])))];
     const [sales, names, sessions] = await Promise.all([
       this.sales(rows),
-      this.userNames(rows.map((row) => row.user_id ?? NO_CASHIER)),
+      this.userNames(rows.map((row) => row.cashier_id)),
       sessionIds.length
         ? this.db.cash_register_sessions.findMany({
             where: { id: { in: sessionIds }, store_id: { in: [...storeNames.keys()] } },
@@ -471,7 +471,7 @@ export class PaymentInsightsService {
         store_name: storeNames.get(row.store_id) ?? '',
         at: row.occurred_at.toISOString(),
         amount: row.amount,
-        cashier: names.get(row.user_id ?? NO_CASHIER) ?? null,
+        cashier: names.get(row.cashier_id) ?? null,
         can_open: row.store_id === current,
         reason: row.reason,
         also: row.also,

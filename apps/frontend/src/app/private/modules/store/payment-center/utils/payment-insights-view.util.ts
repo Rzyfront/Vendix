@@ -57,7 +57,7 @@ const COMPARED: Record<PaymentInsights['confirmed']['compared_to'], string> = {
 export function growthLabel(confirmed: PaymentInsights['confirmed']): string {
   if (confirmed.growth_pct === null) return '';
   const value = Math.round(Math.abs(confirmed.growth_pct));
-  if (value === 0) return `Igual que ${COMPARED[confirmed.compared_to]}`;
+  if (value === 0) return `igual que ${COMPARED[confirmed.compared_to]}`;
   return `${value.toLocaleString('es-CO')} % ${confirmed.growth_pct > 0 ? 'más' : 'menos'} que ${COMPARED[confirmed.compared_to]}`;
 }
 

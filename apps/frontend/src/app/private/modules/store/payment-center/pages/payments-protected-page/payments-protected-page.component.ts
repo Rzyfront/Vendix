@@ -201,6 +201,17 @@ export class PaymentsProtectedPageComponent implements OnInit {
     this.loadItems();
   }
 
+  /** Un intento de la lista reciente ya viene completo: se abre solo ese. */
+  openAttempt(item: InsightItem): void {
+    this.itemsSub?.unsubscribe();
+    this.listTitle.set('Intento frenado');
+    this.items.set([item]);
+    this.itemsTotal.set(1);
+    this.itemsLoading.set(false);
+    this.itemsError.set(null);
+    this.listOpen.set(true);
+  }
+
   loadMore(): void {
     this.page += 1;
     this.loadItems();
