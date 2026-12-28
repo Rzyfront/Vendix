@@ -35,7 +35,7 @@ import {
 import { loadReceiptUploaders } from '../payments/utils/payment-receipt-uploader.util';
 import { SessionsService } from '../cash-registers/sessions/sessions.service';
 import { MovementsService } from '../cash-registers/movements/movements.service';
-import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
+import { recordAddedLines, requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import {
   ORDER_ITEMS_UNDONE_EVENT,
   type OrderItemsUndoneEvent,
@@ -1539,6 +1539,22 @@ export class TableSessionsService {
       );
       kdsDeliveryTicketIds = kdsDelivery.createdTicketIds;
       storeSettings = kdsDelivery.settings;
+      // QUI-1458 — quién la agregó, para «Deshacer». Lo del comensal no se deshace.
+      const autoDelivery = (
+        storeSettings as { restaurant?: { auto_delivery?: unknown } } | null | undefined
+      )?.restaurant?.auto_delivery;
+      if (autoDelivery === true && options.channel !== 'ecommerce') {
+        await recordAddedLines(
+          this.orderHistory,
+          tx,
+          { storeId, orderId: session.order_id, origin: 'table_session' },
+          dto.items.map((item, index) => ({
+            id: createdItemIds[index],
+            product_name: productMap.get(item.product_id)!.name,
+            quantity: item.quantity,
+          })),
+        );
+      }
     }, { timeout: 20_000, maxWait: 5_000 });
 
     // Primero que los demás avisos: el total ya está guardado y un fallo en

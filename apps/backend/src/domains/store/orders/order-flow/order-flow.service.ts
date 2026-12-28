@@ -7026,7 +7026,7 @@ export class OrderFlowService {
         this.prisma,
         (order as any).store_id,
       );
-      const kitchenGate = canDeliverItem({
+      const deliverySnapshot = {
         kitchen_mode: kitchenMode,
         order_state: order.state,
         item_type: item.item_type,
@@ -7039,7 +7039,8 @@ export class OrderFlowService {
         // `canDeliverItem`/`kitchenHandoffBlocker`). A line with an actual
         // ticket keeps requiring `ready` either way.
         isRestaurant: storeIsRestaurant((order as any).stores?.industries),
-      });
+      };
+      const kitchenGate = canDeliverItem(deliverySnapshot);
       if (!kitchenGate.enabled) {
         // QUI-1366 — una bebida no «sale de cocina»: la despacha su estación.
         const row = item.kitchen_ticket_items[0];
@@ -7086,7 +7087,11 @@ export class OrderFlowService {
         }
         const live = await tx.order_items.findFirst({
           where: { id: orderItemId, order_id: orderId },
-          select: { cancelled_at: true, delivered_at: true },
+          select: {
+            cancelled_at: true,
+            delivered_at: true,
+            kitchen_ticket_items: { orderBy: { id: 'desc' }, take: 1, select: { status: true } },
+          },
         });
         if (!live || live.cancelled_at) {
           throw new VendixHttpException(
@@ -7098,6 +7103,17 @@ export class OrderFlowService {
         // delivered it while this one waited on the lock: the first stamp and
         // its history entry stand; nothing else is written.
         if (live.delivered_at) return;
+        // QUI-1458: cocina pudo deshacer el «Listo» desde la primera lectura.
+        const liveKitchenStatus = live.kitchen_ticket_items[0]?.status ?? null;
+        if (
+          liveKitchenStatus !== kitchenStatus &&
+          !canDeliverItem({ ...deliverySnapshot, latestKitchenStatus: liveKitchenStatus }).enabled
+        ) {
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `"${item.product_name}" volvió a preparación; se podrá entregar cuando lo marquen «Listo».`,
+          );
+        }
         const policy = await this.stockValidator?.resolveInventoryPolicy(
           (order as any).store_id,
           tx,

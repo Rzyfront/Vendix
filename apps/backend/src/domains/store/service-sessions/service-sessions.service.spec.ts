@@ -228,6 +228,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
     prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', order_id: null });
     let createdItems = 0;
     const tx = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       products: {
         findFirst: jest.fn(({ where }: any) => Promise.resolve({ id: where.id, name: `P${where.id}`, base_price: 1000, product_type: 'service', track_inventory: false, allow_pos_price_override: true })),
       },
@@ -282,6 +283,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
     prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', order_id: 88 });
     const rows: any[] = [];
     const tx = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findFirst: jest.fn(({ where }: any) => Promise.resolve({ id: where.id, name: `P${where.id}`, base_price: 100000, product_type: 'service', track_inventory: false, allow_pos_price_override: true })) },
       product_variants: { count: jest.fn().mockResolvedValue(0) },
       orders: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ total_paid: 0 }) },
@@ -320,6 +322,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
   it('IVA incluido: el precio publicado se mantiene y se despeja la base', async () => {
     prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', order_id: 88 });
     const tx = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findFirst: jest.fn().mockResolvedValue({ id: 3, name: 'Cambio de aceite', base_price: 119000, product_type: 'service', track_inventory: false }) },
       product_variants: { count: jest.fn().mockResolvedValue(0) },
       orders: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ total_paid: 0 }) },
@@ -340,6 +343,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
   it('QUI-1170: la nota de la línea viaja a order_items.notes; sin nota queda null', async () => {
     prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', order_id: 88 });
     const tx = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findFirst: jest.fn().mockResolvedValue({ id: 3, name: 'Lavado', base_price: 20000, product_type: 'service', track_inventory: false }) },
       product_variants: { count: jest.fn().mockResolvedValue(0) },
       orders: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ total_paid: 0 }) },
@@ -409,6 +413,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
   it('QUI-1167 P2-5: una sesión sin servicio (product_id null) agrega consumos a su orden', async () => {
     prisma.service_sessions.findFirst.mockResolvedValue({ id: 77, status: 'open', order_id: 88, product_id: null, station_id: 3 });
     const tx = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findFirst: jest.fn().mockResolvedValue({ id: 3, name: 'Botella', base_price: 50000, product_type: 'physical', track_inventory: false }) },
       product_variants: { count: jest.fn().mockResolvedValue(0) },
       orders: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ total_paid: 0 }) },
@@ -810,6 +815,7 @@ describe('ServiceSessionsService — intake (Recolección de datos) y carga masi
 
   describe('variantes en la cuenta', () => {
     const txWith = (variant: any, variantCount = 0) => ({
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findFirst: jest.fn().mockResolvedValue({ id: 4, name: 'Aceite', base_price: 50000, product_type: 'physical', track_inventory: false }) },
       product_variants: { findFirst: jest.fn().mockResolvedValue(variant), count: jest.fn().mockResolvedValue(variantCount) },
       orders: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ total_paid: 0 }) },
@@ -1829,6 +1835,7 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
     order.grand_total = lines.reduce((sum, line) => sum + line.gross, 0);
     const budgets: any[] = extra.budgets ?? [];
     const tx: any = {
+      store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       $queryRaw: jest.fn().mockResolvedValue([{ id: 200, state: extra.state ?? 'draft' }]),
       orders: {
         findFirst: jest.fn(() => Promise.resolve({ ...order })),
@@ -2293,6 +2300,29 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       cashGate.assertSessionForSales.mockRejectedValue(new VendixHttpException(ErrorCodes.CASH_SESSION_REQUIRED_001));
       await expect(service.addItem(30, { product_id: 5 } as any)).resolves.toMatchObject({ order_id: 200 });
       expect(cashGate.assertSessionForSales).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1458: con «Entregas automáticas» la bebida llega a la barra al agregarla; apagada, no', async () => {
+      const kitchenFire = {
+        sendDeliveryLinesInTx: jest.fn().mockResolvedValue({ createdTicketIds: [900], joinedTicketIds: [], orderItemIds: [99] }),
+        emitDeliveryTicketsAfterCommit: jest.fn().mockResolvedValue(undefined),
+      };
+      const history = { recordMany: jest.fn().mockResolvedValue(undefined) };
+      Object.assign(service as any, { kitchenFire, orderHistory: history });
+      const { tx } = buildOrderTx([{ name: 'Cerveza', gross: 10000 }]);
+      tx.service_sessions.findFirst.mockResolvedValue(live({ deposit_exhausted_policy: null }));
+      await service.addItem(30, { product_id: 5 } as any);
+      expect(kitchenFire.sendDeliveryLinesInTx).not.toHaveBeenCalled();
+      expect(history.recordMany).not.toHaveBeenCalled();
+
+      tx.store_settings.findFirst.mockResolvedValue({ settings: { restaurant: { auto_delivery: true } } });
+      tx.stores = { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) };
+      await service.addItem(30, { product_id: 5 } as any);
+      expect(kitchenFire.sendDeliveryLinesInTx).toHaveBeenCalledWith(tx, 1, 200, { orderItemIds: [99] });
+      expect(kitchenFire.emitDeliveryTicketsAfterCommit).toHaveBeenLastCalledWith(1, [900]);
+      expect(history.recordMany).toHaveBeenCalledWith(tx, [
+        expect.objectContaining({ type: 'item_added', orderItemId: 99 }),
+      ]);
     });
 
     it('en recarga rechaza el consumo que pasa el anticipo y nombra lo que falta', async () => {

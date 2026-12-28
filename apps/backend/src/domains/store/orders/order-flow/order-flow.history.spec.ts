@@ -1308,7 +1308,11 @@ describe('OrderFlowService.deliverOrderItem — doble toque concurrente (QUI-127
             kitchen_ticket_items: [{ id: 900, status: 'ready' }],
           })
           // Relectura bajo el lock: el primer toque ya la entregó.
-          .mockResolvedValueOnce({ cancelled_at: null, delivered_at: new Date('2026-12-01T12:00:00Z') }),
+          .mockResolvedValueOnce({
+            cancelled_at: null,
+            delivered_at: new Date('2026-12-01T12:00:00Z'),
+            kitchen_ticket_items: [{ status: 'delivered' }],
+          }),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       kitchen_ticket_items: {

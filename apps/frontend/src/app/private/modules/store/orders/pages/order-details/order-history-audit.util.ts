@@ -405,3 +405,10 @@ export function shippingOverrideEventLabel(
   }
   return `Precio de envío puesto a mano${chargedText} (${calculatedText})`;
 }
+
+/** QUI-1458 — qué espera una línea para entregarse sola (`item_awaiting_confirmation`). */
+export function awaitingDeliveryLabel(waitsFor: unknown): string {
+  if (waitsFor === 'payment') return 'Se entrega automáticamente al cobrar';
+  if (waitsFor === 'sent') return 'Se entrega automáticamente al enviar el pedido';
+  return 'Pedido por QR: se entrega al enviarse o cobrarse';
+}

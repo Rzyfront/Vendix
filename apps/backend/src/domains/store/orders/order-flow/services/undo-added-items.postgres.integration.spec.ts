@@ -141,6 +141,17 @@ describeDestructiveE2E('«Deshacer» y la entrega automática contra Postgres re
       } as any,
       include: { order_items: { orderBy: { id: 'asc' } } },
     });
+    // Como la mesa: el historial dice quién agregó cada línea.
+    await db.order_events.createMany({
+      data: order.order_items.map((item) => ({
+        store_id: storeId,
+        order_id: order.id,
+        order_item_id: item.id,
+        event_type: 'item_added',
+        actor_user_id: userId,
+        actor_source: 'http',
+      })),
+    });
     return { id: order.id, products, items: order.order_items.map((item) => item.id) };
   }
 

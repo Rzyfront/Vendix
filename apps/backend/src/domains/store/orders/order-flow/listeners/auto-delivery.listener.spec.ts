@@ -27,7 +27,8 @@ describe('AutoDeliveryListener', () => {
       restaurant = {},
       order = {},
       waiting = [],
-    }: { restaurant?: object; order?: object; waiting?: number[] } = {},
+      onDelivery = false,
+    }: { restaurant?: object; order?: object; waiting?: number[]; onDelivery?: boolean } = {},
   ) {
     const prisma = {
       store_settings: {
@@ -67,6 +68,8 @@ describe('AutoDeliveryListener', () => {
           return line ? { cancelled_at: null, delivered_at: line.delivered_at ?? null } : null;
         }),
       },
+      payments: { findFirst: jest.fn().mockResolvedValue(onDelivery ? { id: 1 } : null) },
+      kds: { findFirst: jest.fn().mockResolvedValue(null) },
       kitchen_ticket_items: {
         findMany: jest.fn(
           async ({ where }: { where: { kitchen_ticket_id: { in: number[] } } }) =>
@@ -85,6 +88,7 @@ describe('AutoDeliveryListener', () => {
       if (line.kitchen) line.kitchen = 'delivered';
       return null;
     });
+    const syncOrderDeliveryAfterItemChange = jest.fn().mockResolvedValue(undefined);
     const history = {
       record: jest.fn().mockResolvedValue(null),
       recordMany: jest.fn().mockResolvedValue(undefined),
@@ -94,7 +98,7 @@ describe('AutoDeliveryListener', () => {
     const runner = { runInStoreContext: jest.fn((_id: number, fn: () => Promise<void>) => fn()) };
     const listener = new AutoDeliveryListener(
       prisma as never,
-      { deliverOrderItem } as never,
+      { deliverOrderItem, syncOrderDeliveryAfterItemChange } as never,
       history as never,
       sse as never,
       runner as never,
@@ -104,6 +108,7 @@ describe('AutoDeliveryListener', () => {
       listener,
       prisma,
       deliverOrderItem,
+      syncOrderDeliveryAfterItemChange,
       history,
       sse,
       runner,
@@ -266,6 +271,122 @@ describe('AutoDeliveryListener', () => {
     const t = build([water(1), water(2)], { waiting: [1], order: { state: 'finished' } });
     await t.listener.handleRequest(added([], { whole_order: true }));
     expect(t.delivered()).toEqual([1]);
+  });
+
+  describe('mesa que abrió el comensal con el QR', () => {
+    const qrTable = { state: 'draft', channel: 'ecommerce', delivery_type: 'dine_in' };
+
+    it('lo que agrega el mesero se entrega al agregarlo', async () => {
+      const t = build([water(1)], { order: qrTable });
+      await t.listener.handleRequest(added([1]));
+      expect(t.delivered()).toEqual([1]);
+    });
+
+    it('lo del comensal queda anotado y se entrega al enviar los platos o al cobrar', async () => {
+      const t = build([water(1)], { order: qrTable });
+      await t.listener.handleRequest(added([1], { awaits_confirmation: true }));
+      expect(t.deliverOrderItem).not.toHaveBeenCalled();
+      expect(t.history.recordMany).toHaveBeenCalledWith(t.prisma, [
+        expect.objectContaining({
+          type: 'item_awaiting_confirmation',
+          orderItemId: 1,
+          payload: { product_name: 'Agua 1', waits_for: 'confirmation' },
+        }),
+      ]);
+
+      const sent = build([water(1), dish(2, 'pending')], { waiting: [1], order: qrTable });
+      await sent.listener.handleFired({ store_id: STORE, order_id: ORDER, kitchen_ticket_id: 40 });
+      expect(sent.delivered()).toEqual([1]);
+
+      const paid = build([water(1)], { waiting: [1], order: { ...qrTable, state: 'finished' } });
+      await paid.listener.handleRequest(added([], { whole_order: true }));
+      expect(paid.delivered()).toEqual([1]);
+    });
+
+    it('con «Enviar a cocina lo del QR» se entrega al pedirlo', async () => {
+      const t = build([water(1)], { order: qrTable, restaurant: { qr_auto_fire: true } });
+      await t.listener.handleRequest(added([1], { awaits_confirmation: true }));
+      expect(t.delivered()).toEqual([1]);
+    });
+  });
+
+  describe('venta que se paga después', () => {
+    const sale = { store_id: STORE, order_id: ORDER, trigger: 'added' as const, whole_order: true };
+    const unpaid = { state: 'pending_payment', table_sessions: [] };
+
+    it('a crédito: la gaseosa se entrega al vender y el plato con su «Listo»', async () => {
+      const lines = [water(1), dish(2, 'pending')];
+      const t = build(lines, { order: { ...unpaid, payment_form: '2' } });
+      await t.listener.handleRequest(sale);
+      expect(t.delivered()).toEqual([1]);
+
+      lines[1].kitchen = 'ready';
+      await t.listener.handleTicketReady({ store_id: STORE, order_id: ORDER, ticket_id: 40 });
+      expect(t.delivered()).toEqual([1, 2]);
+    });
+
+    it('contra entrega a domicilio: el plato sale con su «Listo», lo demás con el despacho', async () => {
+      const t = build([water(1), dish(2, 'ready')], {
+        onDelivery: true,
+        order: { ...unpaid, delivery_type: 'home_delivery' },
+      });
+      await t.listener.handleRequest(added([1]));
+      await t.listener.handleTicketReady({ store_id: STORE, order_id: ORDER, ticket_id: 40 });
+      expect(t.delivered()).toEqual([2]);
+    });
+
+    it('pago en línea sin confirmar: espera, y al confirmarse se entrega', async () => {
+      const t = build([water(1)], { order: unpaid });
+      await t.listener.handleRequest(sale);
+      expect(t.deliverOrderItem).not.toHaveBeenCalled();
+
+      const paid = build([water(1)], { order: { table_sessions: [] } });
+      await paid.listener.handleStatusChanged({
+        store_id: STORE,
+        order_id: ORDER,
+        old_state: 'pending_payment',
+        new_state: 'processing',
+      });
+      expect(paid.delivered()).toEqual([1]);
+    });
+
+    it('ya entregada y recién pagada: la orden queda entregada', async () => {
+      const t = build([water(1, { delivered_at: new Date() })], { order: { table_sessions: [] } });
+      await t.listener.handleRequest(sale);
+      expect(t.deliverOrderItem).not.toHaveBeenCalled();
+      expect(t.syncOrderDeliveryAfterItemChange).toHaveBeenCalledWith(ORDER, 'advance');
+    });
+  });
+
+  it('en una orden guardada sin cobrar, lo que se agrega después también espera el cobro', async () => {
+    const t = build([water(1), water(2)], { order: { state: 'created', table_sessions: [] } });
+    await t.listener.handleRequest(added([2]));
+    expect(t.deliverOrderItem).not.toHaveBeenCalled();
+    expect(t.history.recordMany).toHaveBeenCalledWith(t.prisma, [
+      expect.objectContaining({ orderItemId: 2, payload: { product_name: 'Agua 2', waits_for: 'payment' } }),
+    ]);
+
+    await t.listener.handleRequest(added([], { whole_order: true }));
+    expect(t.delivered()).toEqual([1, 2]);
+  });
+
+  it('una espera ya anotada no se anota dos veces', async () => {
+    const t = build([water(1)], { waiting: [1], order: { state: 'created', table_sessions: [] } });
+    await t.listener.handleFired({ store_id: STORE, order_id: ORDER, kitchen_ticket_id: 40 });
+    expect(t.deliverOrderItem).not.toHaveBeenCalled();
+    expect(t.history.recordMany).not.toHaveBeenCalled();
+  });
+
+  it('estación con Barra: espera el «Listo» de su fila; sin pantalla que la reciba, se entrega', async () => {
+    const byBar = { kds_delivery_mode: 'all' };
+    const station = { state: 'draft', table_sessions: [], service_session_id: 7 };
+    const atBar = build([water(1, { kitchen: 'pending', ticket: 40 })], { restaurant: byBar, order: station });
+    await atBar.listener.handleRequest(added([1]));
+    expect(atBar.deliverOrderItem).not.toHaveBeenCalled();
+
+    const noScreen = build([water(1)], { restaurant: byBar, order: station });
+    await noScreen.listener.handleRequest(added([1]));
+    expect(noScreen.delivered()).toEqual([1]);
   });
 
   it('usa los ajustes que ya leyó quien avisa, sin otra consulta', async () => {

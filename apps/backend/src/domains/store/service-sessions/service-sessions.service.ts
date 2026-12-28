@@ -54,7 +54,7 @@ import { rentalPrepayPurpose } from '../reservations/rental-prepay/rental-prepay
 import { isOrderLineCartItemId } from '../reservations/order-line-cart-item.util';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
-import { requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
+import { loadAutoDeliveryStore, recordAddedLines, requestAutoDelivery } from '../kitchen-fire/auto-delivery.util';
 import { KitchenFireService } from '../kitchen-fire/kitchen-fire.service';
 import { recordItemPriceOverrides } from '../orders/order-history/item-price-override.util';
 import { buildPaymentReceivedEvents } from '../payments/utils/payment-received-event.util';
@@ -2888,7 +2888,7 @@ export class ServiceSessionsService {
     const session = { id: found.id, order_id: found.order_id, rental_order_id: found.rental_order_id, booking_id: found.booking_id };
     const now = new Date();
 
-    const result = await this.prisma.$transaction(async (tx) => {
+    const added = await this.prisma.$transaction(async (tx) => {
       if (session.order_id) {
         const order = await lockOrderLifecycle(tx, session.order_id, storeId);
         if (order.state !== 'draft') {
@@ -2950,14 +2950,28 @@ export class ServiceSessionsService {
           );
         }
       }
-      return { order_id: orderId, grand_total: totals.grand_total, items };
+      // QUI-1458: with «Entregas automáticas» a drink controlled by the bar reaches its screen when it is added,
+      // like the table; its «Listo» is what delivers it. Turned off, the station works as before.
+      let barTicketIds: number[] = [];
+      const autoDelivery = await loadAutoDeliveryStore(tx, storeId);
+      if (autoDelivery) {
+        const sent = await this.kitchenFire?.sendDeliveryLinesInTx(tx, storeId, orderId, {
+          orderItemIds: items.map((item) => item.id),
+        });
+        barTicketIds = sent?.createdTicketIds ?? [];
+        // Who added it: «Deshacer» only works for that person.
+        await recordAddedLines(this.orderHistory, tx, { storeId, orderId, origin: 'service_station' }, items);
+      }
+      return { order_id: orderId, grand_total: totals.grand_total, items, barTicketIds, settings: autoDelivery?.settings ?? null };
     });
+    const { barTicketIds, settings: storeSettings, ...result } = added;
 
     // QUI-1192: like the table (QUI-995), appended production lines need their production order. Best-effort.
     if (result.items.some((item) => item.fulfillment_destination === 'production')) {
       await requestProductionSaleSync(this.eventEmitter, this.logger, { order_id: result.order_id });
     }
     this.emit(storeId, sessionId, 'item_added', { order_id: result.order_id, grand_total: result.grand_total, items_count: result.items.length });
+    await this.kitchenFire?.emitDeliveryTicketsAfterCommit(storeId, barTicketIds);
     // QUI-1458: in the background; what is not prepared is delivered once added.
     if (result.order_id) {
       requestAutoDelivery(this.eventEmitter, {
@@ -2965,6 +2979,7 @@ export class ServiceSessionsService {
         order_id: result.order_id,
         order_item_ids: result.items.map((item) => item.id),
         trigger: 'added',
+        settings: storeSettings,
       });
     }
     return result;

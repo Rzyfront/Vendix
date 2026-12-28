@@ -54,6 +54,14 @@ describe('order-history-audit.util', () => {
         'No se pudo entregar automáticamente — Agua: No hay existencias suficientes.',
       );
       expect(orderEventCategory(failed)).toBe('items');
+      const waits = (waits_for?: string) =>
+        orderEventLabel(
+          evt({ event_type: 'item_awaiting_confirmation', payload: { product_name: 'Agua', waits_for } }),
+          money,
+        );
+      expect(waits('payment')).toBe('Se entrega automáticamente al cobrar — Agua');
+      expect(waits('sent')).toBe('Se entrega automáticamente al enviar el pedido — Agua');
+      expect(waits('confirmation')).toBe('Pedido por QR: se entrega al enviarse o cobrarse — Agua');
     });
 
     it('Pedido programado con su fecha en la zona de la tienda', () => {

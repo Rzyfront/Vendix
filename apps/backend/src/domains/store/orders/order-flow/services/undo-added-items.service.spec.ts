@@ -5,7 +5,7 @@ jest.mock('../order-flow.service', () => ({ OrderFlowService: class OrderFlowSer
 
 /** QUI-1458 — «Deshacer» lo recién agregado. */
 describe('UndoAddedItemsService', () => {
-  function build(over: Record<string, unknown> = {}, { on = true, automatic = true } = {}) {
+  function build(over: Record<string, unknown> = {}, { on = true, automatic = true, addedBy = 9 as number | null } = {}) {
     const line = {
       created_at: new Date(),
       cancelled_at: null,
@@ -22,7 +22,13 @@ describe('UndoAddedItemsService', () => {
       },
       stores: { findFirst: jest.fn().mockResolvedValue({ industries: ['restaurant'] }) },
       order_items: { findFirst: jest.fn(async () => ({ ...line })) },
-      order_events: { findFirst: jest.fn().mockResolvedValue(automatic ? { id: 1 } : null) },
+      order_events: {
+        findFirst: jest.fn(async ({ where }: { where: { event_type: string; actor_user_id?: number } }) => {
+          const found =
+            where.event_type === 'item_added' ? where.actor_user_id === addedBy : automatic;
+          return found ? { id: 1 } : null;
+        }),
+      },
     };
     const flow = {
       cancelOrderItem: jest.fn().mockResolvedValue(null),
@@ -87,7 +93,9 @@ describe('UndoAddedItemsService', () => {
     ['pasó el tiempo', { created_at: new Date(Date.now() - UNDO_ADDED_WINDOW_MS - 1000) }, {}],
     ['ya fue a cocina', { kitchen_ticket_items: [{ id: 3 }] }, {}],
     ['ya se canceló', { cancelled_at: new Date() }, {}],
-    ['lo agregó otra persona', { delivered_at: new Date(), delivered_by_user_id: 10 }, {}],
+    ['lo agregó otra persona', { delivered_at: new Date(), delivered_by_user_id: 10 }, { addedBy: 10 }],
+    ['lo agregó otra persona y sigue sin entregar', {}, { addedBy: 10 }],
+    ['lo pidió el comensal', {}, { addedBy: null }],
     ['alguien lo entregó a mano', { delivered_at: new Date() }, { automatic: false }],
     ['la opción está apagada', {}, { on: false }],
   ])('no se puede si %s', async (_label, over, options) => {

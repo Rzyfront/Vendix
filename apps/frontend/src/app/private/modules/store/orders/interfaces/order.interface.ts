@@ -1540,7 +1540,7 @@ export type OrderEventType =
   | 'item_delivered'
   // QUI-1458 — no se pudo entregar solo: payload {product_name, reason}.
   | 'item_auto_delivery_failed'
-  // QUI-1458 — pedido por QR; se entrega solo al enviarse: payload {product_name}.
+  // QUI-1458 — aún no se entrega solo: payload {product_name, waits_for: confirmation|sent|payment}.
   | 'item_awaiting_confirmation'
   | 'item_cancelled'
   // QUI-1378 — qué pasó con un producto entregado y cancelado: payload {product_name, quantity, outcome, note}.

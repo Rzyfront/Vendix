@@ -64,8 +64,9 @@ export type OrderEventType =
   /** QUI-1458: la entrega automática no se pudo hacer (p. ej. sin existencias) y
    * la línea quedó pendiente. Payload: `product_name`, `reason`. */
   | 'item_auto_delivery_failed'
-  /** QUI-1458: el comensal lo pidió por QR; se entregará solo cuando el pedido se
-   * envíe o se cobre. Payload: `product_name`. */
+  /** QUI-1458: todavía no se entrega solo y espera algo. Payload: `product_name`,
+   * `waits_for`: `confirmation` (lo pidió el comensal por QR: que se envíe o se
+   * cobre) | `sent` (que se envíe el pedido) | `payment` (que se cobre). */
   | 'item_awaiting_confirmation'
   | 'item_cancelled'
   | 'item_delivery_reverted'

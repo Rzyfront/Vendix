@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { bookingMarkersOf } from '@common/utils/booking-note-marker.util';
+import type { OrderHistoryService } from '../orders/order-history/order-history.service';
 import { canDeliverItem } from '../orders/order-flow/order-action-policy.util';
 import { isKdsDeliveryLine, resolveKdsDeliveryStorePolicy } from './kds-delivery.util';
 import { normalizeKitchenMode } from './kitchen-mode.util';
@@ -18,8 +19,12 @@ import { normalizeKitchenMode } from './kitchen-mode.util';
  * | plato o bebida con pantalla (KDS)                 | al darle «Listo»    |
  * | plato con cocina en papel                         | al enviarlo         |
  * | sin cocina, de un pedido programado o en línea    | al enviar el pedido |
- * | sin cocina, pedida por QR                         | al enviar o cobrar  |
+ * | sin cocina, pedida por el comensal con el QR      | al enviar o cobrar  |
+ * | sin cocina, de una orden guardada o con pago en línea sin confirmar | al cobrar |
  * | sin cocina, a domicilio · producción · con reserva | nunca sola          |
+ *
+ * Una cuenta de mesa o estación no espera por su canal, la abra quien la abra.
+ * Una venta a crédito o contra entrega es una venta en firme: no espera el pago.
  */
 
 /** Algo se guardó y puede haber líneas por entregar solas. Interno, tras el commit. */
@@ -42,7 +47,7 @@ export interface AutoDeliveryRequest {
   order_item_ids?: number[];
   /** Tickets de cocina que acaban de cambiar: aportan sus líneas. */
   ticket_ids?: number[];
-  /** Venta completa recién confirmada (caja). En mesas y estaciones se ignora. */
+  /** Se cobró o vendió: toda la venta. En mesas y estaciones, solo lo que esperaba. */
   whole_order?: boolean;
   /** Solo si la orden ya no debe nada: quien avisa no sabe si fue un abono. */
   only_if_paid?: boolean;
@@ -77,6 +82,29 @@ export function isAutoDeliveryEnabled(facts: { industries: unknown; settings: un
   );
 }
 
+/**
+ * Deja en el historial quién agregó cada línea: «Deshacer» solo le sirve a esa
+ * persona. Con la opción apagada no hay «Deshacer» y no se escribe nada.
+ */
+export async function recordAddedLines(
+  history: Pick<OrderHistoryService, 'recordMany'>,
+  tx: Parameters<OrderHistoryService['recordMany']>[0],
+  account: { storeId: number; orderId: number; origin: 'table_session' | 'service_station' },
+  lines: ReadonlyArray<{ id: number; product_name: string; quantity: number }>,
+): Promise<void> {
+  if (lines.length === 0) return;
+  await history.recordMany(
+    tx,
+    lines.map((line) => ({
+      orderId: account.orderId,
+      storeId: account.storeId,
+      type: 'item_added' as const,
+      orderItemId: line.id,
+      payload: { origin: account.origin, product_name: line.product_name, quantity: line.quantity },
+    })),
+  );
+}
+
 interface StoreFactsReader {
   store_settings: { findFirst(args: object): PromiseLike<{ settings: unknown } | null> };
   stores: { findFirst(args: object): PromiseLike<{ industries: unknown } | null> };
@@ -108,11 +136,23 @@ export async function loadAutoDeliveryStore(
   return isAutoDeliveryEnabled(facts) ? facts : null;
 }
 
+/** `table`/`station`: cuenta abierta. `sale`: venta sin cuenta (caja, en línea, orden guardada). */
+export type AutoDeliveryAccount = 'table' | 'station' | 'sale';
+
+/**
+ * Cómo se paga una orden que sigue en `pending_payment`. `unconfirmed`: pago en
+ * línea sin confirmar o un abono.
+ */
+export type AutoDeliveryPendingPayment = 'credit' | 'on_delivery' | 'unconfirmed';
+
 export interface AutoDeliveryOrderFacts {
+  account: AutoDeliveryAccount;
   state: string;
   channel?: string | null;
   delivery_type?: string | null;
   scheduled: boolean;
+  /** Solo cuenta en `pending_payment`; ausente = `unconfirmed`. */
+  pending_payment?: AutoDeliveryPendingPayment | null;
 }
 
 export interface AutoDeliveryLineFacts {
@@ -124,54 +164,116 @@ export interface AutoDeliveryLineFacts {
   cancelled_at?: Date | null;
   delivered_at?: Date | null;
   product: { product_type: string | null; kds_delivery: boolean | null } | null;
-  /** Estado de su última fila de cocina; `null` = nunca se envió. */
+  /** Estado de su última fila de cocina o barra; `null` = nunca se envió. */
   kitchen_status: string | null;
 }
 
-/** Con la cuenta cerrada, anulada o sin pagar en línea no hay nada que entregar solo. */
-const CLOSED_ORDER_STATES = new Set(['cancelled', 'refunded', 'finished', 'pending_payment']);
+/** Qué acaba de pasar con la cuenta. */
+export interface AutoDeliveryNotice {
+  trigger: AutoDeliveryTrigger;
+  /** La cuenta se acaba de cobrar o vender (`whole_order`). */
+  charged?: boolean;
+  /** El comensal lo pidió por QR y nadie lo ha confirmado. */
+  awaits_confirmation?: boolean;
+  /**
+   * Un envío que todavía falta llevará a la barra lo que no se prepara
+   * ({@link barLinesAwaitSend}). Si nada lo va a llevar, no hay «Listo» que esperar.
+   */
+  bar_lines_await_send?: boolean;
+}
 
-/** ¿Esta línea se entrega sola ahora? Quien llama ya comprobó que la opción está encendida. */
-export function shouldAutoDeliverLine(
+/**
+ * `confirmation`: que el personal envíe o cobre lo del QR. `sent`: que se envíe
+ * el pedido. `payment`: que se cobre. `ready`: que su estación le dé «Listo».
+ */
+export type AutoDeliveryWait = 'confirmation' | 'sent' | 'payment' | 'ready';
+
+export type AutoDeliveryDecision =
+  | { action: 'deliver' }
+  | { action: 'wait'; until: AutoDeliveryWait }
+  | {
+      action: 'skip';
+      reason:
+        | 'cancelled'
+        | 'order_closed'
+        | 'production'
+        | 'kitchen_closed'
+        | 'already_delivered'
+        | 'dispatch'
+        | 'booking';
+    };
+
+const DELIVER: AutoDeliveryDecision = { action: 'deliver' };
+const waitFor = (until: AutoDeliveryWait): AutoDeliveryDecision => ({ action: 'wait', until });
+
+/**
+ * ÚNICA decisión: ¿esta línea se entrega sola ahora, espera algo o no le toca?
+ * Todos los avisos pasan por aquí. Quien llama ya comprobó que la opción está
+ * encendida.
+ */
+export function decideAutoDelivery(
   store: { industries: unknown; settings: unknown },
   order: AutoDeliveryOrderFacts,
   line: AutoDeliveryLineFacts,
-  trigger: AutoDeliveryTrigger,
-): boolean {
-  if (CLOSED_ORDER_STATES.has(order.state) || line.cancelled_at) return false;
+  notice: AutoDeliveryNotice,
+): AutoDeliveryDecision {
+  const onAccount = order.account !== 'sale';
+  if (line.cancelled_at) return { action: 'skip', reason: 'cancelled' };
+  // Cobrar cierra la mesa o la atención: es lo que confirma lo pedido por QR.
+  const justClosed = order.state === 'finished' && onAccount && notice.charged === true;
+  if (['cancelled', 'refunded', 'finished'].includes(order.state) && !justClosed) {
+    return { action: 'skip', reason: 'order_closed' };
+  }
   // Producción mueve su propio inventario y termina con su orden de producción.
-  if (line.service_line_kind || line.fulfillment_destination === 'production') return false;
+  if (line.service_line_kind || line.fulfillment_destination === 'production') {
+    return { action: 'skip', reason: 'production' };
+  }
+  // Las cuentas abiertas viven en `draft`; fuera de ellas es una venta sin cobrar.
+  if (order.state === 'draft' && !onAccount) return waitFor('payment');
 
   const kitchenMode = normalizeKitchenMode(
     (store.settings as { restaurant?: { kitchen_mode?: unknown } } | null)?.restaurant?.kitchen_mode,
   );
 
+  // Con fila de cocina o barra manda su «Listo», aunque la orden no esté pagada.
   if (line.kitchen_status != null) {
     // Un plato repetido ya tenía su entrega: solo se cierra su fila de cocina.
-    if (line.kitchen_status === 'ready') return true;
-    return (
-      kitchenMode === 'physical' &&
-      !line.delivered_at &&
-      (line.kitchen_status === 'pending' || line.kitchen_status === 'in_preparation')
-    );
+    if (line.kitchen_status === 'ready') return DELIVER;
+    if (line.delivered_at) return { action: 'skip', reason: 'already_delivered' };
+    if (line.kitchen_status !== 'pending' && line.kitchen_status !== 'in_preparation') {
+      return { action: 'skip', reason: 'kitchen_closed' };
+    }
+    return kitchenMode === 'physical' ? DELIVER : waitFor('ready');
   }
 
-  if (line.delivered_at) return false;
+  if (line.delivered_at) return { action: 'skip', reason: 'already_delivered' };
   // Lo que viaja lo entrega el despacho; lo reservado, su cita.
-  if (order.delivery_type === 'home_delivery' || order.state === 'shipped') return false;
-  if (bookingMarkersOf(line.notes).length > 0) return false;
-  // Programados y pedidos en línea esperan a confirmarse y enviarse.
-  if (trigger !== 'sent' && (order.scheduled || order.channel === 'ecommerce')) return false;
-  // Va a una estación como «Por entregar»: espera su «Listo».
-  if (
-    isKdsDeliveryLine(resolveKdsDeliveryStorePolicy(store), {
-      product: line.product,
-      fulfillment_destination: line.fulfillment_destination,
-      skip_kds: line.skip_kds,
-    })
-  ) {
-    return false;
+  if (order.delivery_type === 'home_delivery' || order.state === 'shipped') {
+    return { action: 'skip', reason: 'dispatch' };
   }
+  if (bookingMarkersOf(line.notes).length > 0) return { action: 'skip', reason: 'booking' };
+
+  if (onAccount) {
+    if (notice.awaits_confirmation && notice.trigger !== 'sent' && !notice.charged) {
+      return waitFor('confirmation');
+    }
+  } else if (order.scheduled || order.channel === 'ecommerce') {
+    // Programados y pedidos en línea esperan a confirmarse y enviarse.
+    if (notice.trigger !== 'sent') return waitFor('sent');
+  } else if (order.state === 'created' && !notice.charged) {
+    // Orden guardada sin cobrar: da igual si la línea venía en ella o se agregó después.
+    return waitFor('payment');
+  }
+  // A crédito o contra entrega la venta ya quedó en firme.
+  if (
+    order.state === 'pending_payment' &&
+    order.pending_payment !== 'credit' &&
+    order.pending_payment !== 'on_delivery'
+  ) {
+    return waitFor('payment');
+  }
+  // Va a la barra con un envío que falta: espera su «Listo».
+  if (notice.bar_lines_await_send && isBarLine(store, line)) return waitFor('ready');
   // La misma compuerta del botón: un plato sin enviar a cocina no se entrega.
   return canDeliverItem({
     order_state: order.state,
@@ -183,7 +285,58 @@ export function shouldAutoDeliverLine(
     delivered_at: null,
     isRestaurant: true,
     kitchen_mode: kitchenMode,
-  }).enabled;
+  }).enabled
+    ? DELIVER
+    : waitFor('ready');
+}
+
+/** ¿La regla «Entrega por pantalla» manda esta línea a una estación? */
+export function isBarLine(
+  store: { industries: unknown; settings: unknown },
+  line: Pick<AutoDeliveryLineFacts, 'product' | 'fulfillment_destination' | 'skip_kds'>,
+): boolean {
+  return isKdsDeliveryLine(resolveKdsDeliveryStorePolicy(store), {
+    product: line.product,
+    fulfillment_destination: line.fulfillment_destination,
+    skip_kds: line.skip_kds,
+  });
+}
+
+type BarSendReader = Pick<Prisma.TransactionClient, 'kds' | 'order_items'>;
+
+/** Sin pantalla por defecto, `sendDeliveryLinesInTx` no envía nada a ninguna estación. */
+async function hasDefaultStation(client: Pick<BarSendReader, 'kds'>, storeId: number) {
+  const station = await client.kds.findFirst({
+    where: { store_id: storeId, is_default: true, is_active: true },
+    select: { id: true },
+  });
+  return station != null;
+}
+
+/**
+ * ¿Falta un envío a cocina que lleve también lo de la barra? Lo que no se
+ * prepara viaja con los platos de su orden (`fireOrderItemsInTx`).
+ */
+export async function barLinesAwaitSend(
+  client: BarSendReader,
+  storeId: number,
+  orderId: number,
+): Promise<boolean> {
+  if (!(await hasDefaultStation(client, storeId))) return false;
+  const unsentDish = await client.order_items.findFirst({
+    where: {
+      order_id: orderId,
+      cancelled_at: null,
+      delivered_at: null,
+      skip_kds: false,
+      inventory_consumed_at_fire: false,
+      inventory_committed: false,
+      products: { product_type: 'prepared', is_batch_produced: false },
+      kitchen_ticket_items: { none: {} },
+    },
+    select: { id: true },
+  });
+  return unsentDish != null;
 }
 
 /** Lo que la regla necesita de cada línea. */
@@ -206,7 +359,7 @@ export const AUTO_DELIVERY_LINE_SELECT = {
  * Un pedido de solo bebidas no tiene platos que enviar: ese toque lo confirma.
  */
 export async function loadScheduledLinesDeliveredOnSend(
-  client: StoreFactsReader & Pick<Prisma.TransactionClient, 'orders' | 'order_items'>,
+  client: StoreFactsReader & BarSendReader & Pick<Prisma.TransactionClient, 'orders'>,
   storeId: number,
   orderId: number,
 ): Promise<number[]> {
@@ -222,14 +375,17 @@ export async function loadScheduledLinesDeliveredOnSend(
     orderBy: { id: 'asc' },
     select: AUTO_DELIVERY_LINE_SELECT,
   });
-  return lines
-    .filter((line) =>
-      shouldAutoDeliverLine(
-        store,
-        { ...order, scheduled: true },
-        { ...line, product: line.products, kitchen_status: null },
-        'sent',
-      ),
+  const candidates = lines.map((line) => ({ ...line, product: line.products, kitchen_status: null }));
+  // Con pantalla por defecto, ese mismo envío las lleva a la barra.
+  const goesToBar =
+    candidates.some((line) => isBarLine(store, line)) && (await hasDefaultStation(client, storeId));
+  return candidates
+    .filter(
+      (line) =>
+        decideAutoDelivery(store, { ...order, account: 'sale', scheduled: true }, line, {
+          trigger: 'sent',
+          bar_lines_await_send: goesToBar,
+        }).action === 'deliver',
     )
     .map((line) => line.id);
 }

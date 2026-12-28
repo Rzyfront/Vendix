@@ -7,10 +7,16 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import {
   AUTO_DELIVERY_EVENT,
   AUTO_DELIVERY_LINE_SELECT,
+  type AutoDeliveryAccount,
+  type AutoDeliveryNotice,
+  type AutoDeliveryPendingPayment,
   type AutoDeliveryRequest,
+  type AutoDeliveryWait,
+  barLinesAwaitSend,
+  decideAutoDelivery,
+  isBarLine,
   loadAutoDeliveryStore,
   ORDER_ITEM_AUTO_DELIVERED_EVENT,
-  shouldAutoDeliverLine,
 } from '../../../kitchen-fire/auto-delivery.util';
 import { OrderHistoryService } from '../../order-history/order-history.service';
 import { ORDER_ITEMS_CHANGED_EVENT, OrderSseService } from '../../services/order-sse.service';
@@ -30,7 +36,7 @@ function failureReason(error: unknown): string {
  * QUI-1458 — «Entregas automáticas». ÚNICO sitio que entrega sin que nadie
  * toque «Entregar». Corre después de guardar y en segundo plano: agregar
  * productos o dar «Listo» no espera por aquí ni se pierde si algo falla. Qué
- * se entrega lo decide `shouldAutoDeliverLine`; cómo,
+ * se entrega lo decide `decideAutoDelivery`; cómo,
  * `OrderFlowService.deliverOrderItem`, el mismo del botón (existencias una sola
  * vez, bajo el candado de la orden: un doble «Listo» no entrega dos veces).
  */
@@ -126,6 +132,7 @@ export class AutoDeliveryListener {
         delivery_type: true,
         service_session_id: true,
         remaining_balance: true,
+        payment_form: true,
         fulfillment_schedule: { select: { id: true } },
         table_sessions: { take: 1, select: { id: true } },
       },
@@ -134,54 +141,102 @@ export class AutoDeliveryListener {
     if (request.only_if_paid && Number(order.remaining_balance) > 0.01) return;
 
     const scheduled = order.fulfillment_schedule != null;
-    const onAccount = order.service_session_id != null || order.table_sessions.length > 0;
-    // Solo las cuentas abiertas viven en `draft`; en caja es una venta sin cobrar.
-    if (order.state === 'draft' && !onAccount) return;
-    // Cobrar cierra la cuenta y confirma lo que el comensal pidió por QR: sin
-    // platos no hubo nada que enviar a cocina que lo confirmara antes.
-    const state =
-      order.state === 'finished' && onAccount && request.whole_order ? 'processing' : order.state;
+    const account: AutoDeliveryAccount =
+      order.table_sessions.length > 0
+        ? 'table'
+        : order.service_session_id != null
+          ? 'station'
+          : 'sale';
     // Un pedido programado o en línea se confirma completo al enviarse.
     const whole =
-      (request.whole_order === true && !onAccount) ||
-      (trigger === 'sent' && !onAccount && (scheduled || order.channel === 'ecommerce'));
-    const ids = whole ? undefined : await this.requestedLineIds(request);
-    if (ids && ids.length === 0) return;
+      account === 'sale' &&
+      (request.whole_order === true ||
+        (trigger === 'sent' && (scheduled || order.channel === 'ecommerce')));
+    const requested = whole ? null : await this.requestedLines(request);
+    if (requested && requested.ids.length === 0) return;
 
-    const lines = await this.prisma.order_items.findMany({
-      where: { order_id: orderId, cancelled_at: null, ...(ids ? { id: { in: ids } } : {}) },
+    const rows = await this.prisma.order_items.findMany({
+      where: {
+        order_id: orderId,
+        cancelled_at: null,
+        ...(requested ? { id: { in: requested.ids } } : {}),
+      },
       orderBy: { id: 'asc' },
       select: AUTO_DELIVERY_LINE_SELECT,
     });
-    const due = lines.filter((line) =>
-      shouldAutoDeliverLine(
-        store,
-        { state, channel: order.channel, delivery_type: order.delivery_type, scheduled },
-        {
-          ...line,
-          product: line.products,
-          kitchen_status: line.kitchen_ticket_items[0]?.status ?? null,
-        },
-        trigger,
-      ),
-    );
-    if (due.length === 0) return;
+    const lines = rows.map((row) => ({
+      ...row,
+      product: row.products,
+      kitchen_status: row.kitchen_ticket_items[0]?.status ?? null,
+    }));
 
     // Con «Enviar a cocina lo del QR» el pedido ya va confirmado.
     const qrAutoFire =
       (store.settings as { restaurant?: { qr_auto_fire?: unknown } } | null)?.restaurant
         ?.qr_auto_fire === true;
-    if (request.awaits_confirmation && !qrAutoFire) {
+    const facts = {
+      account,
+      state: order.state,
+      channel: order.channel,
+      delivery_type: order.delivery_type,
+      scheduled,
+      pending_payment:
+        order.state === 'pending_payment'
+          ? await this.pendingPaymentKind(orderId, order.payment_form)
+          : null,
+    };
+    const notice: AutoDeliveryNotice = {
+      // Un pedido en línea que ya se envió no espera un segundo envío al pagarse.
+      trigger:
+        request.whole_order && lines.some((line) => line.kitchen_status != null) ? 'sent' : trigger,
+      charged: request.whole_order === true,
+      awaits_confirmation: request.awaits_confirmation === true && !qrAutoFire,
+      bar_lines_await_send:
+        lines.some(
+          (line) => line.kitchen_status == null && !line.delivered_at && isBarLine(store, line),
+        ) && (await barLinesAwaitSend(this.prisma, storeId, orderId)),
+    };
+
+    const due: typeof lines = [];
+    const waiting: Array<{ line: (typeof lines)[number]; until: AutoDeliveryWait }> = [];
+    for (const line of lines) {
+      const decision = decideAutoDelivery(store, facts, line, notice);
+      if (decision.action === 'deliver') {
+        due.push(line);
+        continue;
+      }
+      if (decision.action === 'wait') waiting.push({ line, until: decision.until });
+      this.logger.debug(
+        `Order item #${line.id} of order #${orderId} not auto delivered: ${
+          decision.action === 'wait' ? `waits for ${decision.until}` : decision.reason
+        }`,
+      );
+    }
+
+    // La espera queda anotada: el próximo aviso de esa cuenta encuentra la línea
+    // y el historial dice por qué. «Listo» ya trae la suya, y una venta completa
+    // se vuelve a mirar entera.
+    const toNote = waiting.filter(
+      ({ line, until }) => until !== 'ready' && requested && !requested.waiting.has(line.id),
+    );
+    if (toNote.length > 0) {
       await this.orderHistory.recordMany(
         this.prisma,
-        due.map((line) => ({
+        toNote.map(({ line, until }) => ({
           orderId,
           storeId,
           type: 'item_awaiting_confirmation' as const,
           orderItemId: line.id,
-          payload: { product_name: line.product_name },
+          payload: { product_name: line.product_name, waits_for: until },
         })),
       );
+    }
+    if (due.length === 0) {
+      // Fiada o contra entrega ya entregada que se termina de pagar: la orden
+      // queda entregada, sin esperar otro toque.
+      if (whole && request.whole_order && order.state === 'processing') {
+        await this.orderFlow.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+      }
       return;
     }
 
@@ -217,9 +272,29 @@ export class AutoDeliveryListener {
     }
   }
 
-  /** Las líneas del aviso, las de sus tickets y, al enviar o cobrar, las del QR que esperaban. */
-  private async requestedLineIds(request: AutoDeliveryRequest): Promise<number[]> {
+  /** Crédito y contra entrega son ventas en firme; un pago en línea o un abono, todavía no. */
+  private async pendingPaymentKind(
+    orderId: number,
+    paymentForm: string | null,
+  ): Promise<AutoDeliveryPendingPayment> {
+    if (paymentForm === '2') return 'credit';
+    const promise = await this.prisma.payments.findFirst({
+      where: {
+        order_id: orderId,
+        state: 'pending',
+        store_payment_method: { system_payment_method: { processing_mode: 'ON_DELIVERY' } },
+      },
+      select: { id: true },
+    });
+    return promise ? 'on_delivery' : 'unconfirmed';
+  }
+
+  /** Las líneas del aviso, las de sus tickets y, al enviar o cobrar, las que esperaban. */
+  private async requestedLines(
+    request: AutoDeliveryRequest,
+  ): Promise<{ ids: number[]; waiting: ReadonlySet<number> }> {
     const ids = new Set<number>(request.order_item_ids ?? []);
+    const waiting = new Set<number>();
     if (request.ticket_ids?.length) {
       const rows = await this.prisma.kitchen_ticket_items.findMany({
         where: {
@@ -231,7 +306,7 @@ export class AutoDeliveryListener {
       for (const row of rows) ids.add(row.order_item_id);
     }
     if (request.trigger === 'sent' || request.whole_order) {
-      const waiting = await this.prisma.order_events.findMany({
+      const events = await this.prisma.order_events.findMany({
         where: {
           store_id: request.store_id,
           order_id: request.order_id,
@@ -239,9 +314,13 @@ export class AutoDeliveryListener {
         },
         select: { order_item_id: true },
       });
-      for (const row of waiting) if (row.order_item_id != null) ids.add(row.order_item_id);
+      for (const row of events) {
+        if (row.order_item_id == null) continue;
+        ids.add(row.order_item_id);
+        waiting.add(row.order_item_id);
+      }
     }
-    return [...ids];
+    return { ids: [...ids], waiting };
   }
 
   /** La línea queda pendiente con su botón «Entregar», y el historial dice por qué. */

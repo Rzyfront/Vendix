@@ -97,9 +97,23 @@ export class UndoAddedItemsService {
     if (!line || !recent || line.cancelled_at || line.kitchen_ticket_items.length > 0) {
       throw this.notAllowed();
     }
+    // Primero la persona, esté o no entregada la línea: la mesa y la estación
+    // dejan en el historial quién la agregó.
+    const userId = RequestContextService.getUserId();
+    const addedByMe = userId
+      ? await this.prisma.order_events.findFirst({
+          where: {
+            order_id: orderId,
+            order_item_id: itemId,
+            event_type: 'item_added',
+            actor_user_id: userId,
+          },
+          select: { id: true },
+        })
+      : null;
+    if (!addedByMe) throw this.notAllowed();
     if (!line.delivered_at) return false;
 
-    const userId = RequestContextService.getUserId();
     const automatic = await this.prisma.order_events.findFirst({
       where: {
         order_id: orderId,
@@ -109,7 +123,7 @@ export class UndoAddedItemsService {
       },
       select: { id: true },
     });
-    if (!automatic || !userId || line.delivered_by_user_id !== userId) throw this.notAllowed();
+    if (!automatic || line.delivered_by_user_id !== userId) throw this.notAllowed();
     return true;
   }
 

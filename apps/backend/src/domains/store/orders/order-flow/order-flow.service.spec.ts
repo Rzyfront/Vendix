@@ -3448,6 +3448,18 @@ describe('OrderFlowService.deliverOrderItem — sync orden→cocina (paso 2)', (
     return { service, prismaMock, eventEmitter, kitchenFireService, orderView, commitOrderLines, syncSpy };
   };
 
+  it('QUI-1458: si cocina deshace el «Listo» mientras se entrega, no se entrega ni mueve stock', async () => {
+    const { service, prismaMock, commitOrderLines } = buildService({});
+    prismaMock.order_items.findFirst
+      .mockResolvedValueOnce(readyItem())
+      .mockResolvedValueOnce(readyItem({ kitchen_ticket_items: [{ status: 'in_preparation' }] }));
+    await expect(service.deliverOrderItem(ORDER_ID, ITEM_ID)).rejects.toMatchObject({
+      errorCode: 'ORDER_ITEM_NOT_DELIVERABLE',
+    });
+    expect(commitOrderLines).not.toHaveBeenCalled();
+    expect(prismaMock.order_items.updateMany).not.toHaveBeenCalled();
+  });
+
   it('rechaza entrega de plato physical aún pendiente en cocina sin mover stock ni sello', async () => {
     const { service, prismaMock, commitOrderLines } = buildService({
       item: readyItem({

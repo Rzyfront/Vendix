@@ -17,7 +17,7 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
   let settingsService: any;
   let prismaMock: any;
   let context: any;
-  let orderHistory: { record: jest.Mock };
+  let orderHistory: { record: jest.Mock; recordMany: jest.Mock };
   let orderFlowService: {
     markItemDelivered: jest.Mock;
     settlePaidTableOrder: jest.Mock;
@@ -162,7 +162,10 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       })),
     };
     // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
-    orderHistory = { record: jest.fn().mockResolvedValue(null) };
+    orderHistory = {
+      record: jest.fn().mockResolvedValue(null),
+      recordMany: jest.fn().mockResolvedValue(undefined),
+    };
     orderFlowService = {
       markItemDelivered: jest.fn(),
       settlePaidTableOrder: jest.fn().mockResolvedValue(undefined),
@@ -1423,6 +1426,30 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(kds.sendDeliveryLinesInTx).toHaveBeenCalledWith(prismaMock, STORE_ID, 100);
       expect(kds.emitDeliveryTicketsAfterCommit).toHaveBeenCalledWith(STORE_ID, [900]);
       expect((service as any).stockLevelManager.updateStock).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1458: con «Entregas automáticas» deja quién agregó cada línea; lo del comensal no', async () => {
+      prismaMock.table_sessions.findFirst.mockResolvedValue(openSession());
+      prismaMock.products.findMany.mockResolvedValue([trackedProduct()]);
+      prismaMock.order_items.create.mockResolvedValue({ id: 709 });
+      prismaMock.orders.update.mockResolvedValue({});
+      const kds = (service as any).kitchenFireService;
+      const sent = (auto_delivery: boolean) => ({
+        createdTicketIds: [], joinedTicketIds: [], orderItemIds: [], settings: { restaurant: { auto_delivery } },
+      });
+      const items = { items: [{ product_id: 51, quantity: 1 }] } as any;
+
+      kds.sendDeliveryLinesInTx.mockResolvedValueOnce(sent(false));
+      await service.addItems(1, items);
+      kds.sendDeliveryLinesInTx.mockResolvedValueOnce(sent(true));
+      await service.addItems(1, items, { channel: 'ecommerce' });
+      expect(orderHistory.recordMany).not.toHaveBeenCalled();
+
+      kds.sendDeliveryLinesInTx.mockResolvedValueOnce(sent(true));
+      await service.addItems(1, items);
+      expect(orderHistory.recordMany).toHaveBeenCalledWith(prismaMock, [
+        expect.objectContaining({ type: 'item_added', orderId: 100, orderItemId: 709 }),
+      ]);
     });
 
     it('notas siempre visibles (mesa y mesa QR): la nota de cada producto se guarda recortada en la línea que cocina copia al ticket', async () => {
