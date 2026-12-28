@@ -40,6 +40,15 @@ export const PAYMENT_CENTER_TABS: ModuleTab[] = [
     route: '/admin/payments/assistant',
     permission: PAYMENTS_VIEW_PERMISSION,
   },
+  {
+    id: 'protected',
+    label: 'Plata protegida',
+    shortLabel: 'Protegida',
+    description: 'Pagos por transferencia confirmados y frenados',
+    icon: 'shield-check',
+    route: '/admin/payments/protected',
+    permission: PAYMENTS_VIEW_PERMISSION,
+  },
 ];
 
 export const PAYMENT_CENTER_ROUTES: Routes = [
@@ -95,6 +104,13 @@ export const PAYMENT_CENTER_ROUTES: Routes = [
         loadComponent: () =>
           import('./pages/payment-assistant-page/payment-assistant-page.component').then(
             (c) => c.PaymentAssistantPageComponent,
+          ),
+      },
+      {
+        path: 'protected',
+        loadComponent: () =>
+          import('./pages/payments-protected-page/payments-protected-page.component').then(
+            (c) => c.PaymentsProtectedPageComponent,
           ),
       },
     ],
