@@ -115,6 +115,15 @@ export function decideCheck(question: CheckQuestion, notices: CheckNotice[], acc
   }
   const byReference = same.filter((n) => sameReference(reading, n));
   if (byReference.length) same = byReference;
+  // Lo que la propia foto niega pesa más que un aviso parecido, que puede ser de otra persona.
+  else if (reading?.rejected || reading?.scheduled) return { status: 'pending', untrusted: false };
+  else if (reading?.destination_account_last4 && accounts.length && !accounts.some((a) => endsIn(a, reading.destination_account_last4))) {
+    return {
+      status: 'mismatch',
+      notice: null,
+      differences: [{ field: 'destination_account', asked: reading.destination_account_last4, bank: null }],
+    };
+  }
 
   const free = same.filter(isFree);
   const used = same.filter((n) => n.use && isAuthentic(n));
@@ -143,16 +152,7 @@ export function decideCheck(question: CheckQuestion, notices: CheckNotice[], acc
       differences: [{ field: 'amount', asked: String(question.amount), bank: String(other.amount) }],
     };
   }
-  if (same.length) return { status: 'pending', untrusted: true };
-  const destination = reading?.destination_account_last4;
-  if (destination && accounts.length && !accounts.some((a) => endsIn(a, destination))) {
-    return {
-      status: 'mismatch',
-      notice: null,
-      differences: [{ field: 'destination_account', asked: destination, bank: null }],
-    };
-  }
-  return { status: 'pending', untrusted: false };
+  return { status: 'pending', untrusted: same.length > 0 };
 }
 
 function several(notices: CheckNotice[], times: Map<number, string>): CheckDecision {
@@ -180,5 +180,5 @@ function otherAmount({ amount, asked_at, reading }: CheckQuestion, notices: Chec
   return found.length === 1 ? found[0] : null;
 }
 
-const endsIn = (account: CheckAccount, last4: string): boolean =>
+const endsIn = (account: CheckAccount, last4: string | null): boolean =>
   lastDigits(account.account_number) === last4 || lastDigits(account.bre_b_key) === last4;

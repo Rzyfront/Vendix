@@ -43,10 +43,21 @@ describe('decideCheck', () => {
     });
   });
 
-  it('una foto enviada a otra cuenta no coincide', () => {
-    expect(decideCheck(ask({ reading: reading({ destination_account_last4: '9999' }) }), [], ACCOUNTS)).toMatchObject({
-      status: 'mismatch', differences: [{ field: 'destination_account', asked: '9999', bank: null }],
-    });
+  it('una foto enviada a otra cuenta no coincide, aunque haya entrado un pago igual de otra persona', () => {
+    for (const notices of [[], [notice()]]) {
+      expect(decideCheck(ask({ reading: reading({ destination_account_last4: '9999' }) }), notices, ACCOUNTS)).toEqual({
+        status: 'mismatch', notice: null, differences: [{ field: 'destination_account', asked: '9999', bank: null }],
+      });
+    }
+    expect(decideCheck(ask({ reading: reading({ destination_account_last4: '4321' }) }), [notice()], ACCOUNTS)).toMatchObject({ status: 'confirmed' });
+  });
+
+  it('una transferencia rechazada o programada no se confirma con el pago de otra persona', () => {
+    for (const state of [{ rejected: true }, { scheduled: true }]) {
+      expect(decideCheck(ask({ reading: reading(state) }), [notice()], ACCOUNTS)).toEqual({ status: 'pending', untrusted: false });
+      const own = reading({ ...state, reference: 'M12345678' });
+      expect(decideCheck(ask({ reading: own }), [notice({ reference: 'M12345678' })], ACCOUNTS)).toMatchObject({ status: 'confirmed' });
+    }
   });
 
   it('un aviso ya usado se dice; con otro libre igual, no se adivina', () => {
