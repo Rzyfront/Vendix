@@ -2,7 +2,10 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { PaymentCenterQueryService } from './payment-center-query.service';
 
 // Se mockea la clase de conciliación: aquí solo importa su contrato.
-jest.mock('./payment-matching.service', () => ({ PaymentMatchingService: class {} }));
+jest.mock('./payment-matching.service', () => ({
+  PaymentMatchingService: class {},
+  lastDigits: (value: string | null) => value?.slice(-4) ?? null,
+}));
 jest.mock('../auto/payment-auto-validation.service', () => ({ PaymentAutoValidationService: class {} }));
 
 const STORE_ID = 7;

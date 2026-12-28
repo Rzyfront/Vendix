@@ -5,6 +5,7 @@ import { of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { NoticeSource, NoticeSourceList } from '../../interfaces/notice-source.interface';
 import { PaymentAssistantService } from '../../services/payment-assistant.service';
 import { PaymentCenterService } from '../../services/payment-center.service';
@@ -63,6 +64,7 @@ describe('NoticeSourcesComponent (QUI-1467)', () => {
         { provide: PaymentCenterService, useValue: center },
         { provide: DialogService, useValue: dialog },
         { provide: ToastService, useValue: toast },
+        { provide: CurrencyFormatService, useValue: { format: (v: number) => `$ ${v}` } },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
       ],
     });
