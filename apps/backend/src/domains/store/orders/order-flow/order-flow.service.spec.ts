@@ -2375,6 +2375,7 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       order_items: {
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue(
           opts.activeItems ?? [{ total_price: 50000, order_item_taxes: [] }],

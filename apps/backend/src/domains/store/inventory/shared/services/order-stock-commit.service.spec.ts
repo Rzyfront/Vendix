@@ -1032,6 +1032,7 @@ describe('OrderStockCommitService — add-ons of a stock line (QUI-999 B1)', () 
         }),
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: { findMany: jest.fn().mockResolvedValue([]) },
       products: { findFirst: jest.fn().mockResolvedValue({ is_batch_produced: false }) },
@@ -1248,6 +1249,7 @@ describe('OrderStockCommitService — combos outside restaurants (QUI-432)', () 
         }),
       },
       production_orders: { findMany: jest.fn().mockResolvedValue([]) },
+      order_events: { findMany: jest.fn().mockResolvedValue([]) },
       stock_reservations: { findMany: jest.fn().mockResolvedValue([]) },
       recipes: {
         findMany: jest.fn().mockResolvedValue([{ id: 40, product_variant_id: null }]),

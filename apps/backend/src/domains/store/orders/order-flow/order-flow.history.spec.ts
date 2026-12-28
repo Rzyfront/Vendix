@@ -1372,6 +1372,7 @@ describe('OrderFlowService.cancelOrderItem — item_cancelled', () => {
       inventory_transactions: { findMany: jest.fn().mockResolvedValue([]) },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
       order_items: {
+        findFirst: jest.fn().mockResolvedValue({ cancelled_at: null }),
         update: jest.fn().mockResolvedValue({}),
         findMany: jest.fn().mockResolvedValue([{ total_price: 50000, order_item_taxes: [] }]),
       },
