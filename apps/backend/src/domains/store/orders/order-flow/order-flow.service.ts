@@ -362,13 +362,17 @@ class CreditPaymentReplay extends Error {
  * B07/B11 — `_flow_metadata.finish_pending_after_payment`: the money is firm
  * but the closing step after it failed on infrastructure. `pay_finish` is a
  * `flow/pay` whose `processing → finished` write failed; `table_settlement` is
- * a staff-confirmed table payment whose settlement failed. Consumed by
+ * a staff-confirmed table payment whose settlement failed; `paid_by_cancel`
+ * (QUI-1440) is a sale left fully paid by cancelling a delivered product: it is
+ * written BEFORE closing, in the transaction that decides it. Consumed by
  * `OrderFlowService.resumeFinishPendingAfterPayment` (immediately and from
  * `FinishPendingSweepJob`); cleared to `null` once resolved.
  */
 export interface FinishPendingAfterPaymentMarker {
-  kind: 'pay_finish' | 'table_settlement';
+  kind: 'pay_finish' | 'table_settlement' | 'paid_by_cancel';
   at: string;
+  /** `paid_by_cancel` — someone is closing the sale since this moment. */
+  claimed_at?: string;
   payment_ids: number[];
   user_id: number | null;
   settled_balance?: { total_paid: number; remaining_balance: number };
@@ -384,6 +388,13 @@ export interface FinishPendingAfterPaymentMarker {
 /** R3 #2 — sweep retries (one per ≥5 min tick, ~1 h) before the order is
  * taken off the sweep and left for manual review. */
 export const FINISH_PENDING_MAX_ATTEMPTS = 12;
+
+/** QUI-1440 — un cobro o un cierre más viejo que esto ya no está en curso. */
+const SALE_CLOSE_WINDOW_MS = 2 * 60_000;
+/** Cuenta que nadie ha cobrado del todo: el cierre la toma como la toma un cobro. */
+const UNSOLD_ORDER_STATES: ReadonlySet<string> = new Set(['draft', 'created', 'pending_payment']);
+/** Venta en curso: pagada, conserva su estado o sigue hacia `finished`. */
+const ONGOING_SALE_STATES: ReadonlySet<string> = new Set(['processing', 'shipped', 'delivered']);
 
 type CashSessionFinishSelection = {
   id: number;
@@ -723,6 +734,26 @@ export function isManualConfirmationPending(
   const system = payment.store_payment_method?.system_payment_method;
   if (!system || system.processing_mode === 'ON_DELIVERY') return false;
   return !['wallet', 'wompi'].includes(system.type ?? '');
+}
+
+/** Pagos pendientes que dejan de esperarse cuando la venta queda pagada: contra entrega y manuales. */
+function settlementPendingIds(
+  payments: ReadonlyArray<
+    { id: number; state?: string | null } & NonNullable<Parameters<typeof isManualConfirmationPending>[0]>
+  > | null | undefined,
+): number[] {
+  return (payments ?? [])
+    .filter((payment) =>
+      (payment.state === 'pending' &&
+        payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY') ||
+      isManualConfirmationPending(payment),
+    )
+    .map((payment) => payment.id);
+}
+
+/** Solo el mostrador cierra al pagarse; con envío o recogida falta entregar. */
+function requiresFulfillmentAfterCharge(deliveryType: string | null | undefined): boolean {
+  return deliveryType !== 'direct_delivery' && deliveryType !== 'other';
 }
 
 /** QUI-1351 — pago manual pendiente que pidió el comensal desde su mesa. */
@@ -3427,13 +3458,7 @@ export class OrderFlowService {
       isManualConfirmationPending(payment),
     );
     const isManualSettlement = manualPendingPayments.length > 0;
-    const settlementPendingPaymentIds = (order.payments ?? [])
-      .filter((payment) =>
-        (payment.state === 'pending' &&
-          payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY') ||
-        isManualConfirmationPending(payment),
-      )
-      .map((payment) => payment.id);
+    const settlementPendingPaymentIds = settlementPendingIds(order.payments);
     // Origen para `gateway_response.metadata`/`payment_registered`: COD manda
     // (compatibilidad histórica) cuando hay ambos marcadores; sin COD, manual.
     // Sin marcadores no se usa (el bloque de metadata no se escribe).
@@ -4023,8 +4048,7 @@ export class OrderFlowService {
       // Orders with home_delivery or pickup need fulfillment stages.
       const requiresFulfillment =
         options?.deferFinish === true ||
-        (order.delivery_type !== 'direct_delivery' &&
-          order.delivery_type !== 'other');
+        requiresFulfillmentAfterCharge(order.delivery_type);
 
       if (requiresFulfillment) {
         this.validateTransition(order.state as OrderState, 'processing');
@@ -4522,26 +4546,236 @@ export class OrderFlowService {
    *   the settlement markers, and writes the deferred `sale` of an in-place
    *   confirmation (its close guard is already reserved).
    * - `table_settlement`: the idempotent `settlePaidTableOrder`.
+   * - `paid_by_cancel`: {@link closeSalePaidByCancel}.
    * Runs as the cashier who charged. Returns `skipped` when there is no open
    * marker; a cancelled/refunded order resolves the marker without acting.
+   * `waiting`: someone else is charging or closing it right now; the marker
+   * stays for the next sweep.
    */
   async resumeFinishPendingAfterPayment(
     orderId: number,
     /** R3 #3 — the marker whose write failed; used only when none is persisted. */
     unpersistedMarker?: FinishPendingAfterPaymentMarker,
-  ): Promise<'resolved' | 'skipped'> {
+  ): Promise<'resolved' | 'skipped' | 'waiting'> {
     const order = await this.getOrder(orderId);
     const marker =
       this.readFinishPendingMarker(order.internal_notes) ?? unpersistedMarker ?? null;
     if (!marker) return 'skipped';
+    const resume = () =>
+      marker.kind === 'paid_by_cancel'
+        ? this.closeSalePaidByCancel(orderId, order.store_id)
+        : this.applyFinishPendingAfterPayment(orderId, order.state, marker);
     const context = RequestContextService.getContext();
     if (marker.user_id && context?.user_id !== marker.user_id) {
       return RequestContextService.runIsolated(
         { is_super_admin: false, is_owner: false, ...context, user_id: marker.user_id },
-        () => this.applyFinishPendingAfterPayment(orderId, order.state, marker),
+        resume,
       );
     }
-    return this.applyFinishPendingAfterPayment(orderId, order.state, marker);
+    return resume();
+  }
+
+  /**
+   * QUI-1440 — ¿la venta quedó pagada completa sin que un cobro la cerrara? `null` si no: debe,
+   * no tiene pagos, vale $0, quedó sin productos, es a crédito, está dividida, es la cuenta de
+   * un huésped, le queda un anticipo por liquidar o su mesa o atención sigue abierta (ahí
+   * todavía se puede agregar). Lo pagado es lo mismo que mira la cancelación para el sobrante.
+   */
+  private async readSaleReadyToClose(
+    client: Prisma.TransactionClient,
+    orderId: number,
+    state: string,
+  ): Promise<{ total_paid: number } | null> {
+    if (!UNSOLD_ORDER_STATES.has(state) && !ONGOING_SALE_STATES.has(state)) return null;
+    const order = await client.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        payment_form: true,
+        active_financial_split_id: true,
+        lodging_folio: { select: { id: true } },
+        order_items: { select: { cancelled_at: true, quantity: true, refunded_qty: true } },
+      },
+    });
+    if (
+      !order ||
+      order.payment_form === '2' ||
+      order.active_financial_split_id != null ||
+      order.lodging_folio ||
+      isEmptiedOrder({ state, order_items: order.order_items })
+    ) {
+      return null;
+    }
+    const { paid, total, has_live_advance } = await this.readOrdinaryCharge(client, orderId);
+    if (has_live_advance || !(total > 0) || !(paid > 0) || toCents(total) - toCents(paid) > 1) {
+      return null;
+    }
+    if (await this.findOpenTableInTx(client, orderId)) return null;
+    if (await hasOpenServiceSession(client as unknown as StorePrismaService, orderId)) return null;
+    return { total_paid: paid };
+  }
+
+  /**
+   * QUI-1440 — deja la marca de cierre en la MISMA transacción que dejó pagada la venta (al
+   * cancelar) o que cerró su mesa o su atención: si después algo falla, la repara
+   * `FinishPendingSweepJob`. `true` = el llamador cierra la venta después de confirmar, con
+   * {@link closeMarkedSale}. Quien cierra una mesa bloquea la orden antes que la sesión.
+   */
+  async markSaleReadyToCloseInTx(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number },
+    options: { from: 'item_cancel'; state_before: string } | { from: 'account_close' },
+  ): Promise<boolean> {
+    const { state } = await lockOrderLifecycle(tx, order.id, order.store_id);
+    // Al cerrar la cuenta, una venta que ya pasó por su cobro conserva su propio cierre.
+    if (options.from === 'account_close' && !UNSOLD_ORDER_STATES.has(state)) return false;
+    if (!(await this.readSaleReadyToClose(tx, order.id, state))) return false;
+    const current = await tx.orders.findUnique({
+      where: { id: order.id },
+      select: { internal_notes: true },
+    });
+    const pending = this.readFinishPendingMarker(current?.internal_notes);
+    if (pending) return pending.kind === 'paid_by_cancel';
+    const marker: FinishPendingAfterPaymentMarker = {
+      kind: 'paid_by_cancel',
+      at: new Date().toISOString(),
+      payment_ids: [],
+      user_id: RequestContextService.getUserId() ?? null,
+      // Si un cobro la tomó mientras se cancelaba, el estado de verdad es el de antes.
+      from_state: options.from === 'item_cancel' && state === 'processing' ? options.state_before : state,
+      error: '',
+    };
+    await this.appendFlowMetadata(order.id, { finish_pending_after_payment: marker }, tx);
+    return true;
+  }
+
+  /** Cierra la venta marcada por {@link markSaleReadyToCloseInTx}. Nunca lanza: la marca queda. */
+  async closeMarkedSale(orderId: number): Promise<void> {
+    try {
+      await this.resumeFinishPendingAfterPayment(orderId);
+    } catch (error) {
+      this.logger.error(
+        `[paid_by_cancel] order=${orderId} not closed, left for the sweep: ${(error as Error)?.message ?? error}`,
+      );
+    }
+  }
+
+  /**
+   * QUI-1440 — cierra una venta que quedó pagada sin un cobro nuevo, con los pasos del último
+   * cobro (`payOrder`): toma la orden bajo su candado, reserva lo que falte del borrador, usa el
+   * cupón y termina en {@link finishResumedPayOrder}. Solo uno la toma; los demás ven `claimed_at`
+   * o la marca ya resuelta. Si falla, la orden vuelve a su estado y la marca queda.
+   */
+  private async closeSalePaidByCancel(
+    orderId: number,
+    storeId: number,
+  ): Promise<'resolved' | 'skipped' | 'waiting'> {
+    const inProgress = (since: Date | string | null | undefined) =>
+      since != null && Date.now() - new Date(since).getTime() < SALE_CLOSE_WINDOW_MS;
+    const claim = await this.prisma.$transaction(async (tx) => {
+      const { state } = await lockOrderLifecycle(tx, orderId, storeId);
+      const row = await tx.orders.findUnique({
+        where: { id: orderId },
+        select: { internal_notes: true, updated_at: true },
+      });
+      const marker = this.readFinishPendingMarker(row?.internal_notes);
+      if (marker?.kind !== 'paid_by_cancel') return 'skipped' as const;
+      if (inProgress(marker.claimed_at)) return 'waiting' as const;
+      // `payOrder` deja la orden en `processing` mientras cobra.
+      if (
+        !marker.claimed_at && state === 'processing' && marker.from_state !== 'processing' &&
+        inProgress(row?.updated_at)
+      ) {
+        return 'waiting' as const;
+      }
+      // Un cierre cortado después de escribir el estado: solo faltan sus avisos.
+      const closed =
+        marker.claimed_at != null &&
+        (state === 'finished' || (state === 'delivered' && marker.from_state !== 'delivered'));
+      const sale = closed ? null : await this.readSaleReadyToClose(tx, orderId, state);
+      if (!closed && !sale) {
+        await this.appendFlowMetadata(orderId, { finish_pending_after_payment: null }, tx);
+        return 'resolved' as const;
+      }
+      const from = (marker.claimed_at ? marker.from_state : state) as OrderState;
+      const claimed = { ...marker, from_state: from, claimed_at: new Date().toISOString() };
+      await this.appendFlowMetadata(orderId, { finish_pending_after_payment: claimed }, tx);
+      if (UNSOLD_ORDER_STATES.has(state)) {
+        await tx.orders.update({
+          where: { id: orderId },
+          data: { state: 'processing', updated_at: new Date() },
+        });
+      }
+      return { from, closed, marker: claimed, total_paid: sale?.total_paid ?? 0 };
+    }, { timeout: 20_000, maxWait: 5_000 });
+    if (typeof claim === 'string') return claim;
+
+    const reservations: DraftReservationKey[] = [];
+    try {
+      if (!claim.closed) {
+        if (
+          claim.from === 'draft' &&
+          !(await this.promoteDraftToCreated(orderId, storeId, true, reservations))
+        ) {
+          throw new Error(`Sale close claim lost: order=${orderId}`);
+        }
+        await this.commitCouponUseForOrder(orderId);
+      }
+      const order = await this.getOrder(orderId);
+      const marker = { ...claim.marker, void_marker_ids: settlementPendingIds(order.payments) };
+      let target: 'finished' | 'processing' | null = null;
+      if (!claim.closed && order.state === 'processing') {
+        target =
+          requiresFulfillmentAfterCharge(order.delivery_type) ||
+          (await this.hasPendingKitchenItems(orderId))
+            ? 'processing'
+            : 'finished';
+      }
+      await this.finishResumedPayOrder(
+        orderId, marker, { total_paid: claim.total_paid, remaining_balance: 0 }, target,
+      );
+      // Con todo entregado, la venta pagada avanza a «Entregada», como al entregar el último.
+      if (target === 'processing') await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+      await this.emitDeliveredOrderInvoiceIfReady(orderId, 'paid_by_cancel', true);
+      await this.appendFlowMetadata(orderId, {
+        finish_pending_after_payment: null,
+        finish_pending_resolved: {
+          at: new Date().toISOString(),
+          kind: marker.kind,
+          state: (await this.getOrder(orderId)).state,
+        },
+      });
+    } catch (error) {
+      await this.releaseSaleCloseClaim(orderId, storeId, claim.marker, claim.from, reservations);
+      throw error;
+    }
+    this.logger.log(`[paid_by_cancel] order=${orderId} closed from ${claim.from}`);
+    return 'resolved';
+  }
+
+  /** El cierre falló: la orden vuelve a su estado y la marca queda libre para reintentar. */
+  private async releaseSaleCloseClaim(
+    orderId: number,
+    storeId: number,
+    marker: FinishPendingAfterPaymentMarker,
+    from: OrderState,
+    reservations: DraftReservationKey[],
+  ): Promise<void> {
+    try {
+      if (from === 'draft') {
+        await this.compensateClaimedDraftPayment(orderId, storeId, reservations);
+      } else if (UNSOLD_ORDER_STATES.has(from)) {
+        await this.restorePreClaimState(orderId, from);
+      }
+      // Si ya quedó cerrada conserva `claimed_at`: al reintentar solo faltan los avisos.
+      if ((await this.getOrder(orderId)).state !== from) return;
+      await this.appendFlowMetadata(orderId, {
+        finish_pending_after_payment: { ...marker, claimed_at: undefined },
+      });
+    } catch (error) {
+      this.logger.error(
+        `[paid_by_cancel] order=${orderId} claim not released: ${(error as Error)?.message ?? error}`,
+      );
+    }
   }
 
   private async applyFinishPendingAfterPayment(
@@ -4604,23 +4838,38 @@ export class OrderFlowService {
     return 'resolved';
   }
 
-  /** `pay_finish` closing step: `processing → finished` with the live balance. */
+  /** Closing step of a paid sale: `processing → finished` with the live balance.
+   * `paid_by_cancel` may leave it in `processing` (dishes or shipping pending) or
+   * keep its state (`null`: shipped, delivered), like `payOrder`. */
   private async finishResumedPayOrder(
     orderId: number,
     marker: FinishPendingAfterPaymentMarker,
     liveBalance: { total_paid: number; remaining_balance: number },
+    target: 'finished' | 'processing' | null = 'finished',
   ): Promise<void> {
-    this.validateTransition('processing', 'finished');
+    const paidByCancel = marker.kind === 'paid_by_cancel';
     const finishedAt = new Date();
-    await this.updateOrderState(
-      orderId,
-      'finished',
-      { paid_at: finishedAt, finished_at: finishedAt, ...liveBalance },
-      { historyFromState: (marker.from_state as OrderState | null) ?? null },
-    );
+    if (target === 'finished') this.validateTransition('processing', 'finished');
+    if (target === 'finished' || (target && marker.from_state !== target)) {
+      await this.updateOrderState(
+        orderId,
+        target,
+        {
+          paid_at: finishedAt,
+          ...(target === 'finished' ? { finished_at: finishedAt } : {}),
+          ...liveBalance,
+        },
+        { historyFromState: (marker.from_state as OrderState | null) ?? null },
+      );
+    }
     await this.voidSettlementPendingMarkers(marker.void_marker_ids ?? []);
-    await this.computeAndPersistEta(orderId, finishedAt);
-    await this.emitPosSaleCompletedIfFullyPaid(orderId, 'pay_order.finish_resumed');
+    if (marker.from_state !== 'delivered') await this.computeAndPersistEta(orderId, finishedAt);
+    if (paidByCancel) {
+      // El domicilio y la tienda en línea facturan al entregarse: lo decide quien llama.
+      await this.emitPosSaleCompletedIfFullyPaid(orderId, 'paid_by_cancel', 'presential', undefined, true);
+    } else {
+      await this.emitPosSaleCompletedIfFullyPaid(orderId, 'pay_order.finish_resumed');
+    }
     if (marker.payment_ids[0] != null) {
       await this.projectPaidOrderToTable(orderId, marker.payment_ids[0]);
     }
@@ -9649,12 +9898,14 @@ export class OrderFlowService {
     let staleInTx = false;
     let creditReduced = false;
     let saleCorrected: BookedSaleCorrectedEvent | 'unknown' | null = null;
+    let closesSale = false;
     let kdsCancelled: { ticketId: number; result: 'cancelled' | 'updated' } | null = null;
     let kdsReducedTickets: number[] = [];
 
     const cancelLine = () => this.prisma.$transaction(async (tx) => {
       // Con sobrante corre dos veces: la primera se deshace completa.
       preparedStockAfterCommit = [];
+      closesSale = false;
       const lockedOrder = await this.assertUnsplitOrderAfterLock(tx, orderId, order.store_id);
       if (['cancelled', 'refunded', 'finished'].includes(lockedOrder.state)) {
         throw new VendixHttpException(
@@ -9879,6 +10130,13 @@ export class OrderFlowService {
         this.settleAccountAfterDeliveredCancelInTx(
           tx, order, settledPayment != null, coupon, opts.acceptCouponLoss,
         );
+      // Pagada completa y sin mesa ni atención abierta: la venta se cierra al confirmar.
+      const markSaleToClose = async () => {
+        if (!charge) return;
+        closesSale = await this.markSaleReadyToCloseInTx(tx, order, {
+          from: 'item_cancel', state_before: order.state,
+        });
+      };
 
       if (partial) {
         // La línea sigue entregada con lo que el cliente conserva; el historial y
@@ -9911,6 +10169,7 @@ export class OrderFlowService {
         });
         await settle();
         if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
+        await markSaleToClose();
         return;
       }
 
@@ -9951,6 +10210,7 @@ export class OrderFlowService {
       });
       await settle();
       if (charge) saleCorrected = await this.correctBookedSaleInTx(tx, order, booked, event?.id);
+      await markSaleToClose();
       // Presupuesto explícito (convención del repo): el default de 5 s vencía
       // en hora pico, cuando la reversa de un plato con receta tarda 7-11 s.
     }, { timeout: 20_000, maxWait: 5_000 });
@@ -10062,6 +10322,7 @@ export class OrderFlowService {
     } catch (error) {
       this.logger.warn(`Table notice failed for order #${orderId}: ${(error as Error).message}`);
     }
+    if (closesSale) await this.closeMarkedSale(orderId);
 
     return {
       ...(await this.getOrder(orderId)),
@@ -18393,6 +18654,9 @@ export class OrderFlowService {
     source: string,
     lane: 'presential' | 'booking_rental' = 'presential',
     loaded?: StoreSettings,
+    /** El llamador ya comprobó que no se debe nada: un abono con el sobrante devuelto
+     * queda `partially_refunded` y aquí no sumaría. */
+    settled = false,
   ): Promise<void> {
     try {
       const order = await this.prisma.orders.findFirst({
@@ -18418,7 +18682,8 @@ export class OrderFlowService {
       // cod-auto-invoicing S2 — un domicilio se factura al ENTREGARSE y
       // cobrarse, no al cobrarse: lo decide `emitDeliveredOrderInvoiceIfReady`.
       if (lane === 'presential' && order?.delivery_type === 'home_delivery') {
-        await this.emitDeliveredOrderInvoiceIfReady(orderId, source);
+        // `settled`: el cierre lo llama aparte, ya con el estado final.
+        if (!settled) await this.emitDeliveredOrderInvoiceIfReady(orderId, source);
         return;
       }
       if (!order) return;
@@ -18431,6 +18696,7 @@ export class OrderFlowService {
         // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
         .reduce((sum, p) => sum.plus(settledPaymentDecimal(p)), new Prisma.Decimal(0));
       if (
+        !settled &&
         paid.lt(
           new Prisma.Decimal(order.grand_total ?? 0).minus(
             routeUndeliveredAmount(order.payments),
@@ -18547,6 +18813,8 @@ export class OrderFlowService {
   private async emitDeliveredOrderInvoiceIfReady(
     orderId: number,
     source: string,
+    /** Igual que en {@link emitPosSaleCompletedIfFullyPaid}. */
+    settled = false,
   ): Promise<void> {
     try {
       const order = await this.prisma.orders.findFirst({
@@ -18587,7 +18855,9 @@ export class OrderFlowService {
       if (order.payment_form === '2') return;
 
       const collected = (order.payments ?? []).filter(
-        (p) => p.state === 'succeeded' || p.state === 'captured',
+        (p) =>
+          p.state === 'succeeded' || p.state === 'captured' ||
+          (settled && p.state === 'partially_refunded'),
       );
       // QUI-576 — lo SALDADO (neto + retención sufrida), no sólo el neto.
       const paid = collected.reduce(
@@ -18595,6 +18865,7 @@ export class OrderFlowService {
         new Prisma.Decimal(0),
       );
       if (
+        !settled &&
         paid.lt(
           new Prisma.Decimal(order.grand_total ?? 0).minus(
             routeUndeliveredAmount(order.payments),

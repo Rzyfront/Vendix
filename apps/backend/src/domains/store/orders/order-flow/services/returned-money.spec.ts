@@ -1,5 +1,6 @@
 jest.mock('../../../payments/payments.service', () => ({ PaymentsService: class PaymentsService {} }));
 
+import { Prisma } from '@prisma/client';
 import { ErrorCodes } from 'src/common/errors';
 import { colombiaToday } from 'src/common/services/official-fiscal-resolver';
 import { AccountingEventsListener } from '../../../accounting/auto-entries/accounting-events.listener';
@@ -11,6 +12,9 @@ import { getPaidTowardSale } from '../../../payments/services/payment-validator.
 import { WebhookHandlerService } from '../../../payments/services/webhook-handler.service';
 import { canCancel, getUnpaidBalanceForFinish } from '../order-action-policy.util';
 import { RequestContextService } from '@common/context/request-context.service';
+import { POS_SALE_COMPLETED_EVENT } from '../../../invoicing/pos/pos-sale-completed.event';
+import { ServiceSessionsService } from '../../../service-sessions/service-sessions.service';
+import { TableSessionsService } from '../../../tables/table-sessions.service';
 import { OrderFlowService } from '../order-flow.service';
 import { RefundCalculationService } from './refund-calculation.service';
 import { RefundFlowService } from './refund-flow.service';
@@ -86,6 +90,11 @@ const STORE = 10;
 const ORDER = 1;
 const CUSTOMER = 5;
 const USER = { id: 3 };
+/** La base guarda números: un `Decimal` no se puede copiar al deshacer una transacción. */
+const stored = (data: Row): Row =>
+  Object.fromEntries(
+    Object.entries(data).map(([key, value]) => [key, Prisma.Decimal.isDecimal(value) ? Number(value) : value]),
+  );
 const cents = (value: unknown) => Math.round(Number(value || 0) * 100);
 
 interface Sale {
@@ -218,19 +227,19 @@ function build(sold: Sale = SALE) {
                 order_effect: null, order_discount_amount: 0, refund_transaction_id: null,
               }
             : {}),
-          ...data,
+          ...stored(data),
         };
         list(name).push(row);
         return { ...row };
       }),
       update: jest.fn(async ({ where, data }: any) => {
         const row = find(where)[0];
-        for (const [key, value] of Object.entries(data)) if (value !== undefined) row[key] = value;
+        for (const [key, value] of Object.entries(stored(data))) if (value !== undefined) row[key] = value;
         return { ...row };
       }),
       updateMany: jest.fn(async ({ where, data }: any) => {
         const rows = find(where);
-        rows.forEach((row) => Object.assign(row, data));
+        rows.forEach((row) => Object.assign(row, stored(data)));
         return { count: rows.length };
       }),
     };
@@ -467,6 +476,56 @@ function build(sold: Sale = SALE) {
     });
   }
 
+  /** QUI-1440 — el servicio real de órdenes, con el inventario simulado. */
+  const stock = {
+    getDefaultLocationForProduct: async () => 1, updateStock: jest.fn(async () => ({})),
+    releaseReservationQuantity: jest.fn(async () => 0),
+  };
+  const commit = { commitOrderDelivery: jest.fn(async () => ({ totalCost: 0 })) };
+  const sales = new OrderFlowService(
+    prisma, { ...emitter, emitAsync: jest.fn(async () => []) },
+    { getSettings: async () => ({ invoicing: { pos: { auto_emit: true } } }) } as any,
+    {} as any, {} as any, stock as any,
+    { computeEta: () => ({ readyAt: null, deliveredAt: null }) } as any, commit as any,
+    { logCustom: jest.fn() } as any, {} as any, undefined,
+    { get: (token: any) => (token?.name === 'ReturnedMoneyService' ? service : null) } as any,
+    undefined, undefined, undefined, history as any,
+  );
+  jest.spyOn(sales, 'getOrder').mockImplementation(async () => snapshot() as any);
+  const asStaff = <T>(work: () => Promise<T>): Promise<T> =>
+    RequestContextService.runIsolated(
+      { user_id: USER.id, store_id: STORE, organization_id: ORG, is_super_admin: false, is_owner: true },
+      work,
+    );
+  const TABLE = 77;
+  const ATTENTION = 30;
+  /** «Cerrar mesa» de verdad: solo se simulan sus avisos y la vista que devuelve. */
+  const closeTable = async () => {
+    const none = {} as any;
+    const tables_service = new TableSessionsService(
+      prisma, none, { getSettings: async () => ({}) } as any, none, { push: jest.fn() } as any, { emit: jest.fn() } as any,
+      none, none, { emitOpenDeliveryTicketsOfOrder: jest.fn(async () => undefined) } as any, none, sales, none, none, none,
+    );
+    jest.spyOn(tables_service, 'findOne').mockResolvedValue({ id: TABLE } as any);
+    jest.spyOn(tables_service as any, 'emitSessionClosed').mockImplementation(() => undefined);
+    await asStaff(() => tables_service.closeSession(TABLE));
+  };
+  /** «Cerrar» la atención de una estación, de verdad. */
+  const closeAttention = async () => {
+    const none = {} as any;
+    const attentions = new ServiceSessionsService(
+      prisma, none, none, none, none, none, none, none, none, none, none, none, none, sales, { emit: jest.fn() } as any,
+      none, none, none,
+    );
+    jest.spyOn(attentions, 'findOne').mockResolvedValue({
+      id: ATTENTION, status: 'open', order_id: ORDER, booking_id: null, rental_order_id: null, deposit: null,
+    } as any);
+    for (const step of ['addRentalLine', 'ensureChargeBudget', 'writeProgress', 'emit']) {
+      jest.spyOn(attentions as any, step).mockResolvedValue(undefined);
+    }
+    await asStaff(() => attentions.transition(ATTENTION, { action: 'close' } as any));
+  };
+
   return {
     prisma, total, order, invoice, pay, problems, service, flow, gateway, processor, emitter, answer, wallet, sessions, cash_register, autoEntry, settled,
     calculation: new RefundCalculationService(prisma),
@@ -498,21 +557,15 @@ function build(sold: Sale = SALE) {
     },
     /** QUI-1440 — cancelar un producto entregado, con la devolución real del sobrante. */
     cancelDelivered: async (item: number, surplus?: { method: 'cash' | 'store_credit'; amount: number }) => {
-      const stock = { getDefaultLocationForProduct: async () => 1, updateStock: jest.fn(async () => ({})) };
-      const cancelling = new OrderFlowService(
-        prisma, { ...emitter, emitAsync: jest.fn(async () => []) }, {} as any, {} as any, {} as any, stock as any,
-        {} as any, {} as any, { logCustom: jest.fn() } as any, {} as any, undefined,
-        { get: (token: any) => (token?.name === 'ReturnedMoneyService' ? service : null) } as any,
-        undefined, undefined, undefined, history as any,
-      );
-      jest.spyOn(cancelling, 'getOrder').mockImplementation(async () => snapshot() as any);
-      const view: any = await RequestContextService.runIsolated(
-        { user_id: USER.id, store_id: STORE, is_super_admin: false, is_owner: true },
-        () => cancelling.cancelDeliveredOrderItem(ORDER, item, 'No le gustó', 'restock', { surplus }),
+      const view: any = await asStaff(() =>
+        sales.cancelDeliveredOrderItem(ORDER, item, 'No le gustó', 'restock', { surplus }),
       );
       await settled();
       return view;
     },
+    commit, closeTable, closeAttention,
+    /** Lo que hace la tarea de cierres pendientes con esta orden. */
+    sweep: () => asStaff(() => sales.resumeFinishPendingAfterPayment(ORDER)),
     refund: async (amount: number, order_effect: Effect | undefined, extra: Row = {}) => {
       const result = await service.refund(
         ORDER, { amount, order_effect, refund_method: 'original_payment', reason: 'Cortesía', ...extra } as any, USER,
@@ -1806,13 +1859,22 @@ describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
         products: { product_type: 'physical', is_combo: false },
       });
     }
+    Object.assign(s.order(), { channel: 'pos', delivery_type: 'direct_delivery' });
     for (const amount of paid) await s.pay({ amount });
+    return s;
+  };
+  /** La cuenta es de una mesa que sigue abierta. */
+  const seat = (s: Awaited<ReturnType<typeof account>>) => {
+    s.rows('tables').push({ id: 5, store_id: STORE, status: 'occupied' });
+    s.rows('table_sessions').push({
+      id: 77, store_id: STORE, table_id: 5, order_id: ORDER, closed_at: null, paid_at: null,
+    });
     return s;
   };
   const line = (s: Awaited<ReturnType<typeof account>>) => s.rows('order_items').find((row) => row.id === ITEM)!;
   const cash = { method: 'cash' as const, amount: 10000 };
 
-  it.each(['draft', 'processing'])('cuenta en %s: pregunta, devuelve una vez y queda saldada', async (state) => {
+  it.each(['draft', 'processing'])('cuenta en %s, sin mesa: pregunta, devuelve una vez y la venta se cierra', async (state) => {
     const s = await account(state, 70000);
     const asked: any = await s.cancelDelivered(ITEM).catch((error) => error);
     expect(asked.getResponse().details).toMatchObject({ surplus: 10000, new_total: 60000, paid: 70000 });
@@ -1823,9 +1885,217 @@ describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
     expect(view.returned_surplus).toMatchObject({ amount: 10000, method: 'cash', refunds: [{ amount: 10000 }] });
     expect(s.rows('refunds').map((row) => [row.state, Number(row.amount)])).toEqual([['completed', 10000]]);
     expect(line(s).cancelled_at).toBeInstanceOf(Date);
-    expect(s.order().state).toBe(state);
+    expect(s.order().state).toBe('finished');
+    expect(view.state).toBe('finished');
     expect(s.seen()).toMatchObject({ total: 60000, paid: 60000, owed: 0 });
     expect(Number(s.order().remaining_balance)).toBe(0);
+  });
+
+  describe('la venta pagada se cierra una sola vez', () => {
+    type Account = Awaited<ReturnType<typeof account>>;
+    const invoices = (s: Account) =>
+      s.emitter.emit.mock.calls.filter(([name]: [string]) => name === POS_SALE_COMPLETED_EVENT);
+    const pending = (s: Account) =>
+      JSON.parse(s.order().internal_notes ?? '{}')._flow_metadata?.finish_pending_after_payment ?? null;
+    /** Cerrada como la cierra el último cobro: estado, factura, inventario y saldo, una sola vez. */
+    const closedOnce = (s: Account, total = 60000) => {
+      expect(s.order().state).toBe('finished');
+      expect(s.order().completed_at).toBeInstanceOf(Date);
+      expect(invoices(s)).toEqual([
+        [POS_SALE_COMPLETED_EVENT, expect.objectContaining({ order_id: ORDER, auto_emit: true })],
+      ]);
+      expect(s.commit.commitOrderDelivery).toHaveBeenCalledTimes(1);
+      expect(s.rows('order_events').filter((row) => row.type === 'state_changed')).toHaveLength(1);
+      expect(s.seen()).toMatchObject({ total, paid: total, owed: 0 });
+      expect(pending(s)).toBeNull();
+      expect(s.order().finish_pending_at).toBeNull();
+    };
+    const stillOpen = (s: Account, state = 'draft') => {
+      expect(s.order().state).toBe(state);
+      expect(invoices(s)).toHaveLength(0);
+      expect(s.commit.commitOrderDelivery).not.toHaveBeenCalled();
+      expect(pending(s)).toBeNull();
+    };
+    const attend = (s: Account) => {
+      s.rows('service_sessions').push({
+        id: 30, store_id: STORE, status: 'open', order_id: ORDER, rental_order_id: null,
+      });
+      return s;
+    };
+    const PAID = [
+      ['con saldo exacto', 60000, undefined],
+      ['con sobrante devuelto', 70000, cash],
+    ] as const;
+
+    it.each(PAID)('sin mesa ni atención, %s: al cancelar', async (_label, paid, surplus) => {
+      const s = await account('draft', paid);
+      const view = await s.cancelDelivered(ITEM, surplus);
+      closedOnce(s);
+      expect(view.state).toBe('finished');
+      // La caja solo entregó el sobrante.
+      expect(s.cash_register).toEqual(surplus ? [10000] : []);
+      booksMatchOrder(s);
+    });
+
+    it.each(PAID)('mesa abierta, %s: sigue abierta al cancelar y se cierra con la mesa', async (_label, paid, surplus) => {
+      const s = seat(await account('draft', paid));
+      await s.cancelDelivered(ITEM, surplus);
+      stillOpen(s);
+      await s.closeTable();
+      closedOnce(s);
+      expect(s.rows('table_sessions')[0].closed_at).toBeInstanceOf(Date);
+      booksMatchOrder(s);
+    });
+
+    it.each(PAID)('estación abierta, %s: sigue abierta al cancelar y se cierra con la atención', async (_label, paid, surplus) => {
+      const s = attend(await account('draft', paid));
+      await s.cancelDelivered(ITEM, surplus);
+      stillOpen(s);
+      await s.closeAttention();
+      closedOnce(s);
+      expect(s.rows('service_sessions')[0].status).toBe('closed');
+      booksMatchOrder(s);
+    });
+
+    const addProduct = (s: Account) => {
+      s.rows('order_items').push({ ...line(s), id: 19, cancelled_at: null });
+      const row = s.order();
+      Object.assign(row, {
+        subtotal_amount: Number(row.subtotal_amount) + 20000,
+        grand_total: Number(row.grand_total) + 20000,
+        remaining_balance: 20000,
+      });
+    };
+
+    it('la mesa agrega otro producto después de cancelar: se cierra con la mesa por el total nuevo', async () => {
+      const s = seat(await account('draft', 70000));
+      await s.cancelDelivered(ITEM, cash);
+      addProduct(s);
+      await s.pay({ amount: 20000 });
+      stillOpen(s);
+      await s.closeTable();
+      closedOnce(s, 80000);
+    });
+
+    it('agrega otro producto y no lo paga: la mesa se cierra debiendo y la venta sigue abierta, como hoy', async () => {
+      const s = seat(await account('draft', 70000));
+      await s.cancelDelivered(ITEM, cash);
+      addProduct(s);
+      await s.closeTable();
+      stillOpen(s);
+      expect(s.seen()).toMatchObject({ total: 80000, paid: 60000, owed: 20000 });
+      expect(s.rows('table_sessions')[0].closed_at).toBeInstanceOf(Date);
+    });
+
+    it('dos personas cierran la mesa a la vez y otra vez después: la venta se cierra una sola vez', async () => {
+      const s = seat(await account('draft', 60000));
+      await s.cancelDelivered(ITEM);
+      await Promise.all([s.closeTable(), s.closeTable()]);
+      await s.closeTable();
+      await s.sweep();
+      closedOnce(s);
+    });
+
+    it('falla el cierre de la venta: la mesa queda cerrada, la orden como estaba y la tarea lo termina', async () => {
+      const s = seat(await account('draft', 70000));
+      await s.cancelDelivered(ITEM, cash);
+      s.commit.commitOrderDelivery.mockRejectedValueOnce(new Error('sin conexión'));
+      await s.closeTable();
+      expect(s.rows('table_sessions')[0].closed_at).toBeInstanceOf(Date);
+      expect(s.order().state).toBe('draft');
+      expect(s.order().finish_pending_at).toBeInstanceOf(Date);
+      expect(pending(s)).toMatchObject({ kind: 'paid_by_cancel', from_state: 'draft', user_id: USER.id });
+      expect(pending(s).claimed_at).toBeUndefined();
+      expect(invoices(s)).toHaveLength(0);
+
+      s.commit.commitOrderDelivery.mockClear();
+      await expect(s.sweep()).resolves.toBe('resolved');
+      closedOnce(s);
+      await expect(s.sweep()).resolves.toBe('skipped');
+      closedOnce(s);
+    });
+
+    it.each(['finished', 'delivered'])('se corta después de dejarla en %s: la tarea solo envía lo que faltaba', async (state) => {
+      const s = await account('draft', 60000);
+      await s.cancelDelivered(ITEM);
+      s.emitter.emit.mockClear();
+      s.commit.commitOrderDelivery.mockClear();
+      const marker = {
+        kind: 'paid_by_cancel', at: 'x', payment_ids: [], user_id: USER.id, from_state: 'draft', error: '',
+        claimed_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+      };
+      Object.assign(s.order(), {
+        state, internal_notes: JSON.stringify({ _flow_metadata: { finish_pending_after_payment: marker }, notes: '' }),
+      });
+      await expect(s.sweep()).resolves.toBe('resolved');
+      expect(s.order().state).toBe(state);
+      expect(invoices(s)).toHaveLength(1);
+      expect(s.commit.commitOrderDelivery).not.toHaveBeenCalled();
+      expect(pending(s)).toBeNull();
+    });
+
+    it('alguien la está cobrando en ese momento: espera, y no la cierra encima', async () => {
+      const s = seat(await account('draft', 60000));
+      await s.cancelDelivered(ITEM);
+      s.commit.commitOrderDelivery.mockRejectedValueOnce(new Error('sin conexión'));
+      await s.closeTable();
+      s.commit.commitOrderDelivery.mockClear();
+      Object.assign(s.order(), { state: 'processing', updated_at: new Date() });
+      await expect(s.sweep()).resolves.toBe('waiting');
+      expect(s.commit.commitOrderDelivery).not.toHaveBeenCalled();
+      expect(pending(s)).toMatchObject({ kind: 'paid_by_cancel' });
+    });
+
+    it('con platos en cocina queda en proceso, como en un cobro, y la factura sale igual', async () => {
+      const s = seat(await account('draft', 60000));
+      s.rows('order_items')[0].delivered_at = null;
+      await s.cancelDelivered(ITEM);
+      const find = s.prisma.order_items.findMany.getMockImplementation()!;
+      s.prisma.order_items.findMany.mockImplementation(async (args: any) =>
+        args?.where?.kitchen_ticket_items
+          ? [{ id: 11, product_name: 'Producto 1', kitchen_ticket_items: [{ status: 'preparing', quantity: 1 }] }]
+          : find(args));
+      await s.closeTable();
+      expect(s.order().state).toBe('processing');
+      expect(invoices(s)).toHaveLength(1);
+      expect(s.commit.commitOrderDelivery).not.toHaveBeenCalled();
+      expect(pending(s)).toBeNull();
+    });
+
+    it('orden para servir en mesa con todo entregado: queda «Entregada» y cuenta como venta', async () => {
+      const s = seat(await account('draft', 70000));
+      s.order().delivery_type = 'dine_in';
+      await s.cancelDelivered(ITEM, cash);
+      await s.closeTable();
+      expect(s.order().state).toBe('delivered');
+      expect(invoices(s)).toHaveLength(1);
+      expect(s.commit.commitOrderDelivery).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, number, (s: Account) => void]>([
+      ['debe una parte', 50000, () => undefined],
+      ['no tiene pagos', 0, () => undefined],
+      ['vale $0', 60000, (s) => Object.assign(s.order(), { grand_total: 0, remaining_balance: 0 })],
+      ['es a crédito', 60000, (s) => { s.order().payment_form = '2'; }],
+      ['está dividida', 60000, (s) => { s.order().active_financial_split_id = 4; }],
+      ['es la cuenta de un huésped', 60000, (s) => { s.order().lodging_folio = { id: 40 }; }],
+      ['lo pagado es un anticipo por liquidar', 60000, (s) => { s.rows('payments')[0].transaction_id = 'SVC-9-ADVANCE-1'; }],
+    ])('cerrar la mesa no cierra la venta si %s', async (_label, paid, change) => {
+      const s = seat(await account('draft', ...(paid ? [paid] : [])));
+      await s.cancelDelivered(ITEM);
+      change(s);
+      await s.closeTable();
+      stillOpen(s);
+      expect(s.rows('table_sessions')[0].closed_at).toBeInstanceOf(Date);
+    });
+
+    it('cerrar la mesa de una orden cancelada no la revive', async () => {
+      const s = seat(await account('draft', 60000));
+      await s.cancelDelivered(ITEM);
+      s.order().state = 'cancelled';
+      await s.closeTable();
+      stillOpen(s, 'cancelled');
+    });
   });
 
   it('«Devolver dinero» sigue cerrado para una cuenta en borrador', async () => {
@@ -1987,7 +2257,7 @@ describe('sobrante al cancelar un producto entregado (QUI-1440)', () => {
     });
 
     it('paga 70.000, cancela el gravado y se le devuelven 10.000', async () => {
-      const s = await accountOf({ state: 'draft', items: [exempt, taxed] }, 70000);
+      const s = seat(await accountOf({ state: 'draft', items: [exempt, taxed] }, 70000));
       expect(s.balance().iva).toBe(-2794.12);
       await s.cancelDelivered(ITEM, cash);
       expect(s.balance()).toEqual({ dinero: 60000, venta: -60000 });

@@ -1674,6 +1674,7 @@ export class ServiceSessionsService {
     const rentalOrderId = (existing as { rental_order_id?: number | null }).rental_order_id ?? null;
     let returnedBookingOrderId: number | null = null;
     let voidedOrderId: number | null = null;
+    let closesSale = false;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       // D9 (reviews r7-r8): voiding re-checks «nothing served» under the order lock whatever the order state
@@ -1735,6 +1736,11 @@ export class ServiceSessionsService {
         await tx.service_session_tokens.updateMany({ where: { store_id: storeId, session_id: id, revoked_at: null }, data: { revoked_at: new Date() } });
         if (dto.action === 'close' && existing.order_id) {
           await this.ensureChargeBudget(tx, storeId, id, existing.order_id);
+          // QUI-1440: a product cancelled during the attention may have left the account fully paid without a charge
+          // closing it (the attention was still open to add more): the sale closes with the attention.
+          closesSale = await this.orderFlow.markSaleReadyToCloseInTx(
+            tx, { id: existing.order_id, store_id: storeId }, { from: 'account_close' },
+          );
         }
         // Cancelar o no-show: la cuenta no se cobrará, así que el stock reservado vuelve
         // a estar disponible y la orden en borrador se cancela (una ya cobrada no se toca).
@@ -1779,6 +1785,7 @@ export class ServiceSessionsService {
       await this.writeProgress(tx, storeId, id, eventType, userId ?? null, dto.public_text ?? null);
       return { id, status: nextStatus, closed_at: terminal ? new Date() : null };
     });
+    if (closesSale && existing.order_id) await this.orderFlow.closeMarkedSale(existing.order_id);
     // QUI-1192: production orders not started for the voided account are cancelled with it (same event as
     // `cancelOrder`); the guard above already refused an account whose production finished. Best-effort.
     if (voidedOrderId) {

@@ -22,6 +22,8 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
     markItemDelivered: jest.Mock;
     settlePaidTableOrder: jest.Mock;
     markFinishPendingAfterPayment: jest.Mock;
+    markSaleReadyToCloseInTx: jest.Mock;
+    closeMarkedSale: jest.Mock;
   };
 
   const STORE_ID = 100;
@@ -167,6 +169,8 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       markItemDelivered: jest.fn(),
       settlePaidTableOrder: jest.fn().mockResolvedValue(undefined),
       markFinishPendingAfterPayment: jest.fn().mockResolvedValue(undefined),
+      markSaleReadyToCloseInTx: jest.fn().mockResolvedValue(false),
+      closeMarkedSale: jest.fn().mockResolvedValue(undefined),
     };
 
     service = new TableSessionsService(
@@ -2739,6 +2743,52 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       // Los counters siguen en los valores del primer close (no se duplican).
       expect(prismaMock.table_sessions.update).toHaveBeenCalledTimes(1);
       expect(prismaMock.tables.update).toHaveBeenCalledTimes(1);
+    });
+
+    // ─── QUI-1440 — la cuenta quedó pagada al cancelar un producto ───────
+    it('QUI-1440 — una cuenta pagada sin cobro se cierra con la mesa: marca en la transacción, cierre después', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...mockSession(), paid_at: null });
+      prismaMock.table_sessions.update.mockResolvedValue({});
+      prismaMock.tables.update.mockResolvedValue({});
+      orderFlowService.markSaleReadyToCloseInTx.mockResolvedValue(true);
+
+      await service.closeSession(77);
+
+      expect(orderFlowService.markSaleReadyToCloseInTx).toHaveBeenCalledWith(
+        expect.anything(), { id: 10, store_id: STORE_ID }, { from: 'account_close' },
+      );
+      // Orden bloqueada → mesa cerrada → marca → cierre de la venta.
+      const at = (mock: jest.Mock) => mock.mock.invocationCallOrder[0];
+      expect(at(prismaMock.$queryRaw)).toBeLessThan(at(prismaMock.table_sessions.update));
+      expect(at(prismaMock.table_sessions.update)).toBeLessThan(at(orderFlowService.markSaleReadyToCloseInTx));
+      expect(at(orderFlowService.markSaleReadyToCloseInTx)).toBeLessThan(at(orderFlowService.closeMarkedSale));
+      expect(orderFlowService.closeMarkedSale).toHaveBeenCalledWith(10);
+      // La mesa sigue sin escribir el estado de la orden.
+      expect(prismaMock.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1440 — si no se puede dejar la marca, la mesa tampoco se cierra', async () => {
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...mockSession(), paid_at: null });
+      prismaMock.table_sessions.update.mockResolvedValue({});
+      prismaMock.tables.update.mockResolvedValue({});
+      orderFlowService.markSaleReadyToCloseInTx.mockRejectedValue(new Error('sin conexión'));
+      await expect(service.closeSession(77)).rejects.toThrow('sin conexión');
+      expect(orderFlowService.closeMarkedSale).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1440 — con saldo no cierra la venta, y una mesa ya cobrada no hace consultas de más', async () => {
+      prismaMock.table_sessions.update.mockResolvedValue({});
+      prismaMock.tables.update.mockResolvedValue({});
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...mockSession(), paid_at: null });
+      await service.closeSession(77);
+      expect(orderFlowService.closeMarkedSale).not.toHaveBeenCalled();
+
+      orderFlowService.markSaleReadyToCloseInTx.mockClear();
+      prismaMock.$queryRaw.mockClear();
+      (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...mockSession(), paid_at: new Date() });
+      await service.closeSession(77);
+      expect(orderFlowService.markSaleReadyToCloseInTx).not.toHaveBeenCalled();
+      expect(prismaMock.$queryRaw).not.toHaveBeenCalled();
     });
 
     // ─── QUI-1313 — «No permitir cerrar mesa sin pago» ───────────────────

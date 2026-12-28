@@ -471,6 +471,7 @@ export class TableSessionsService {
       OrderFlowService,
       | 'cancelOrderItem' | 'deliverOrderItem' | 'settlePaidTableOrder'
       | 'markFinishPendingAfterPayment'
+      | 'markSaleReadyToCloseInTx' | 'closeMarkedSale'
     >,
     // Plan order-truth-and-invoice-tz (Step 6) — writer único de order_events.
     // Sin ciclo: OrderHistoryModule solo importa PrismaModule.
@@ -1895,6 +1896,13 @@ export class TableSessionsService {
    *
    * IMPORTANT — do NOT change `orders.state` here.
    *
+   * QUI-1440 — la única venta que se cierra con la mesa es la que YA está
+   * pagada completa sin que un cobro la haya cerrado: cancelar un producto
+   * entregado dejó el abono igual al total y la mesa seguía abierta para
+   * agregar. No se escribe el estado acá: `markSaleReadyToCloseInTx` decide y
+   * deja la marca en esta misma transacción, y `closeMarkedSale` la cierra por
+   * el camino del último cobro. Con saldo, sin pagos o en $0 aplica lo de abajo.
+   *
    * El P0 revenue-integrity review (leader feedback on PR fix/table-close-order)
    * detectó que la versión previa de este método subía `orders.state` a
    * `'finished'` para cualquier orden en `draft` / `created` / `pending_payment`,
@@ -1957,7 +1965,14 @@ export class TableSessionsService {
       await assertTableSessionSettled(this.prisma, session, 'close');
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    // Con `paid_at` el último cobro ya cerró la venta: no hay nada que mirar.
+    const unsoldOrder =
+      session.order_id != null && session.paid_at == null
+        ? { id: session.order_id, store_id: session.store_id }
+        : null;
+    const closesSale = await this.prisma.$transaction(async (tx) => {
+      // La orden se bloquea antes que la sesión, como en el cobro.
+      if (unsoldOrder) await lockOrderLifecycle(tx, unsoldOrder.id, unsoldOrder.store_id);
       await tx.table_sessions.update({
         where: { id: sessionId },
         data: { closed_at: new Date(), updated_at: new Date() },
@@ -1970,7 +1985,11 @@ export class TableSessionsService {
       // integrity). El estado de la orden se gobierna por el flujo de pagos
       // (`PaymentsService` + `OrderFlowService`) y la edición se bloquea en
       // `OrdersService.updateOrderFromEditor` cuando la sesión está cerrada.
+      return unsoldOrder
+        ? this.orderFlowService.markSaleReadyToCloseInTx(tx, unsoldOrder, { from: 'account_close' })
+        : false;
     });
+    if (closesSale && unsoldOrder) await this.orderFlowService.closeMarkedSale(unsoldOrder.id);
 
     // Notify staff + comensal streams of the close (ONLY on the real
     // transition — the idempotent short-circuit above already returned, so a
@@ -1991,7 +2010,7 @@ export class TableSessionsService {
     ]);
 
     this.logger.log(
-      `Table session closed: session=${sessionId} table=${session.table_id} order=${session.order_id} (order state unchanged — see docblock)`,
+      `Table session closed: session=${sessionId} table=${session.table_id} order=${session.order_id} (${closesSale ? 'paid sale closed with it' : 'order state unchanged'} — see docblock)`,
     );
     return view;
   }

@@ -76,7 +76,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
         update: jest.fn(async ({ data }: any) => {
           if (data.grand_total != null) header.grand_total = Number(data.grand_total);
           if (data.discount_amount != null) header.discount_amount = Number(data.discount_amount);
-          header.remaining = Number(data.remaining_balance);
+          if (data.remaining_balance !== undefined) header.remaining = Number(data.remaining_balance);
         }),
       },
       payments: {
@@ -117,6 +117,7 @@ describe('OrderFlowService — cancelar lo entregado con abonos (QUI-1440)', () 
       },
       $executeRaw: jest.fn().mockResolvedValue(1),
       table_sessions: { findFirst: jest.fn(async () => (o.tables ? { id: 5 } : null)) },
+      service_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
       audit_logs: { findFirst: jest.fn().mockResolvedValue(null) },
       invoices: { findFirst: jest.fn().mockResolvedValue(null) },
     };

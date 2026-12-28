@@ -287,6 +287,7 @@ src/domains/store/menus/menus.service.spec.ts
 src/domains/store/notifications/notifications.service.spec.ts
 src/domains/store/notifications/operational-notices.listener.spec.ts
 src/domains/store/orders/item-changes/order-item-changes.service.spec.ts
+src/domains/store/orders/order-flow/jobs/finish-pending-sweep.job.spec.ts
 src/domains/store/orders/order-flow/order-action-policy.util.spec.ts
 src/domains/store/orders/order-flow/order-flow-forced-state.spec.ts
 src/domains/store/orders/order-flow/order-flow.cancel-delivered-deposit.spec.ts
