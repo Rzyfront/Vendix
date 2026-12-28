@@ -34,9 +34,10 @@ import {
   widgetHandler,
   type HandlerOptions,
 } from '../runs/import-run.pg-fixtures-spec';
+import { ImportStagingService } from '../staging/import-staging.service';
 import { importDocumentHmac, importArchiveSecret } from './import-archive-index';
 import { ImportArchiveWriterService, importArchiveChunkKey } from './import-archive-writer.service';
-import { ImportArchiveRepository } from './import-archive.repository';
+import { IMPORT_ARCHIVE_MAX_UNREADABLE, ImportArchiveRepository } from './import-archive.repository';
 import { sha, versionedS3 } from './import-archive.world-spec';
 import { importRowsArchiveKey } from './import-rows-archive';
 
@@ -171,7 +172,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
   const entries = (archive_id: number) => h.tx.import_archive_entries.findMany({ where: { archive_id }, orderBy: { row_number: 'asc' } });
   /** What S3 has of one table: its columns, what was above it and its rows in order. */
   function stored(run: RunRef, source: number, table_key: string) {
-    const out = { columns: [] as string[], head: [] as any[], rows: [] as { n: number; c: string[]; p?: number }[], chunks: 0 };
+    const out = { columns: [] as string[], head: [] as any[], rows: [] as { n: number; c: string[]; p?: number; r?: Record<string, string> }[], chunks: 0 };
     for (let chunk = 0; ; chunk += 1) {
       const key = importArchiveChunkKey(run, source, table_key, chunk);
       if (!bucket.liveKeys().includes(key)) return out;
@@ -768,6 +769,7 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
     ['una leída y después excluida', [['saved', [1, 2]], ['excluded', [2]]], true],
     ['una excluida y después leída', [['excluded', [2]], ['saved', [1, 2]]], false],
     ['un lote que se dividió y sus mitades leídas', [['excluded', [1, 2], { split: true }], ['saved', [1]], ['saved', [2]]], false],
+    ['una cuyo último lote nunca terminó', [['saved', [1]], ['in_flight', [2]]], true],
     ['una releída sin suerte: queda lo que tenía', [['saved', [1, 2]], ['failed', [2], { mode: 'reread' }]], false],
   ] as [string, [string, number[], object?][], boolean][])('un PDF con %s: el original aparte solo si quedó algo sin leer', async (_what, batches, original) => {
     await withTwoStores(async (h) => {
@@ -827,7 +829,217 @@ describeTwoStores('Archivo histórico · escritura · Postgres (u6-02)', () => {
         },
       });
       expect(await writer.execute({ id: run.id, store_id: run.store_id })).toBe('complete');
-      expect((await w.archives(run)).map((x) => [x.table_key, x.status])).toEqual([['s1', 'failed'], ['original', 'complete']]);
+      expect((await w.archives(run)).map((x) => [x.table_key, x.status])).toEqual([['original', 'complete']]);
+      expect(w.bucket.liveKeys().filter((key) => key.includes('/tables/'))).toEqual([]);
+
+      // Another change of its results does not read the file again.
+      const commands: string[] = [];
+      w.hooks.before = (name) => void commands.push(name);
+      await h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { archive_status: 'pending' } });
+      expect(await w.write(run)).toBe('complete');
+      expect(commands).toEqual([]);
+    });
+  });
+
+  /**
+   * u6-36 · como dueño de una tienda, quiero que un archivo que no se puede
+   * leer avise unas veces y se detenga, y que lo que sí se puede quede entero,
+   * para confiar en lo que dice mi archivo histórico.
+   */
+  describe('los menores del archivo (u6-36)', () => {
+    const again = (h: TwoStoreHarness, run: RunRef) =>
+      h.tx.import_runs.updateMany({ where: { id: run.id, store_id: run.store_id }, data: { archive_status: 'pending' } });
+
+    it('las páginas que el código real de «Excluir páginas» deja por fuera llevan al original', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const read = { mode: 'image', dedup_id: 'b0', estimate: 1, tokens_in: 0, tokens_out: 0, calls: 1, pages: [1, 2], status: 'saved' };
+        const exclude = (batches: object[], pages: number[]) =>
+          (ImportStagingService.prototype as any).excludedBatches('11111111-1111-4111-8111-111111111111', { id: 1, format_class: 'pdf' }, batches, new Set(pages));
+        for (const [ai_batches, original] of [
+          [[read], false],
+          [exclude([read], [2]), true],
+          [exclude([{ ...read, pages: [1] }, { ...read, dedup_id: 'b1', pages: [2], status: 'failed' }], [2]), true],
+        ] as [object[], boolean][]) {
+          const { run, source } = await w.loaded(h.a, 'productos.csv', Buffer.from('x\n1\n'), undefined, 'text/csv');
+          await w.keep(run, source, 'factura.pdf', Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n'), 'application/pdf');
+          const archive_rows_key = importRowsArchiveKey(run, source);
+          w.bucket.seed(archive_rows_key, gzipSync(`${JSON.stringify({ table_key: 'ai-p1', row_number: 1, page: 1, headers: ['Código'], cells: ['A-1'] })}\n`), 'application/gzip');
+          await h.tx.import_row_outcomes.deleteMany({ where: { run_id: run.id, store_id: run.store_id } });
+          await h.tx.import_tables.updateMany({ where: { run_id: run.id, store_id: run.store_id }, data: { table_key: 'ai-p1', row_ledger: { received: 1, first_row: 1, last_row: 1, discarded: [] } } });
+          await h.tx.import_sources.updateMany({ where: { id: source, store_id: run.store_id }, data: { archive_rows_key, pages_total: 2, ai_batches: ai_batches as any } });
+          expect(await w.write(run)).toBe('complete');
+          expect((await w.archives(run)).map((x) => x.table_key)).toEqual(['ai-p1', ...(original ? ['original'] : [])]);
+        }
+      });
+    });
+
+    it('el carácter nulo en un encabezado, en el nombre de la hoja y en el número: se archiva, y en S3 la celda queda como vino', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const { run, source } = await w.loaded(h.a, 'ventas.csv', Buffer.from('Fac~tura;NIT;Nota \nFV-~120;900123456;a~b\n'), undefined, 'text/csv');
+        const writer = w.writer();
+        const real = (writer as any).reader.original.bind((writer as any).reader);
+        jest.spyOn((writer as any).reader, 'original').mockImplementation(async (...args: any[]) => {
+          const parts = await real(...args);
+          return {
+            left_out: false, free_text: false,
+            async *[Symbol.asyncIterator]() {
+              // A workbook gives it («_x0000_»); a CSV with one is no text file.
+              for await (const part of parts) {
+                const rows = part.rows.map((row: any) => ({ ...row, c: row.c.map((cell: string) => cell.replaceAll('~', '\u0000')) }));
+                yield { ...part, rows, locator: 'Ven\u0000tas \ud83d' };
+              }
+            },
+          };
+        });
+        expect(await writer.execute({ id: run.id, store_id: run.store_id })).toBe('complete');
+        const [archive] = await w.archives(run);
+        expect([archive.name, (archive.columns as any[]).map((c) => c.name)]).toEqual(['Ventas ', ['Factura', 'NIT', 'Nota']]);
+        expect((await w.entries(archive.id))[0]).toMatchObject({
+          document_number: 'FV-120', document_hmac: importDocumentHmac(importArchiveSecret()!, h.a.store_id, '900123456'),
+        });
+        expect(w.stored(run, source, 's1').rows[0].c).toEqual(['FV-\u0000120', '900123456', 'a\u0000b']);
+      });
+    });
+
+    it('un Excel guarda lo que muestra y, aparte, el número que no muestra entero; un trozo de antes se lee igual', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const sheet = XLSX.utils.aoa_to_sheet([['sku', 'Total', 'margen', 'oculto'], ...Array.from({ length: 600 }, (_, i) => [`A-${i}`, 1234.5678, 0.12345, 7 + i])]);
+        for (let r = 2; r <= 601; r += 1) {
+          sheet[`B${r}`].z = '#,##0';
+          sheet[`C${r}`].z = '0%';
+          sheet[`D${r}`].z = ';;;';
+        }
+        const book = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(book, sheet, 'Ventas');
+        const body = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+        const { run, source } = await w.loaded(h.a, 'ventas.xlsx', body);
+        // The first chunk was written by the version without the field.
+        let asked = 0;
+        expect(await w.write(run, () => ++asked > 0)).toBe('chained');
+        const key = importArchiveChunkKey(run, source, 's1', 0);
+        const [first, ...old] = gunzipSync(w.bucket.versionsOf(key).at(-1)!.body!).toString('utf8').trim().split('\n').map((l) => JSON.parse(l));
+        expect(old[0]).toEqual({ n: 2, c: ['A-0', '1,235', '12%'], r: { 1: '1234.5678', 2: '0.12345', 3: '7' } });
+        w.bucket.seed(key, gzipSync([first, ...old.map(({ r: _r, ...row }) => row)].map((l) => `${JSON.stringify(l)}\n`).join('')), 'application/gzip');
+
+        expect(await w.write(run)).toBe('complete');
+        const { rows, columns } = w.stored(run, source, 's1');
+        expect(columns).toEqual(['sku', 'Total', 'margen', 'oculto']);
+        expect(rows).toHaveLength(600);
+        expect(rows[0]).toEqual({ n: 2, c: ['A-0', '1,235', '12%'] });
+        expect(rows[599]).toEqual({ n: 601, c: ['A-599', '1,235', '12%'], r: { 1: '1234.5678', 2: '0.12345', 3: '606' } });
+        const [archive] = await w.archives(run);
+        expect(new Set((await w.entries(archive.id)).map((e) => Number(e.total)))).toEqual(new Set([1235]));
+      });
+    });
+
+    it('un original que no se puede leer se detiene en el tope con su motivo, no alerta más, y el otro archivo queda entero', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const body = Buffer.from('sku\nA-1\nA-2\nA-3\n');
+        const { run, source } = await w.loaded(h.a, 'dañado.csv', body, undefined, 'text/csv');
+        await w.keep(run, source, 'dañado 52123456.csv', Buffer.from('sku\nA-1\n'), 'text/csv');
+        const other = await h.tx.import_sources.create({
+          data: { run_id: run.id, store_id: run.store_id, organization_id: run.organization_id, file_name: 'x', sha256: sha(Buffer.from('x')), size_bytes: 1 },
+        });
+        await w.keep(run, other.id, 'nota.txt', Buffer.from('Buenas tardes, por favor enviar dos cajas de cafe para el lunes'), 'text/plain');
+
+        for (let time = 1; time <= IMPORT_ARCHIVE_MAX_UNREADABLE + 2; time += 1) {
+          expect(await w.write(run)).toBe('failed');
+          expect(await w.status(run)).toBe('failed');
+          expect(w.alerts.capture).toHaveBeenCalledTimes(Math.min(time, IMPORT_ARCHIVE_MAX_UNREADABLE));
+        }
+        expect(w.alerts.capture.mock.calls.at(-1)![0].message).toContain('no se intenta más');
+        const mark = (await w.archives(run)).find((a) => a.source_id === source && a.table_key === 'original')!;
+        expect([mark.status, mark.row_count, mark.name]).toEqual(['failed', IMPORT_ARCHIVE_MAX_UNREADABLE + 2, 'dañado ••••.csv']);
+        expect((await w.entries(mark.id)).map((e) => [e.row_number, e.chunk, e.reason])).toEqual([[1, null, 'row_count']]);
+        expect((await w.archives(run)).filter((a) => a.source_id === other.id).map((a) => [a.table_key, a.status])).toEqual([['original', 'complete']]);
+
+        // The import changed: the count starts again.
+        await again(h, run);
+        expect(await w.write(run)).toBe('failed');
+        expect((await w.archives(run)).find((a) => a.source_id === source && a.table_key === 'original')!.row_count).toBe(1);
+        expect(w.alerts.capture).toHaveBeenCalledTimes(IMPORT_ARCHIVE_MAX_UNREADABLE + 1);
+
+        // And once it can be read, nothing says that it could not.
+        await w.keep(run, source, 'productos.csv', body, 'text/csv');
+        expect(await w.write(run)).toBe('complete');
+        expect((await w.archives(run)).filter((a) => a.source_id === source).map((a) => [a.table_key, a.status, a.row_count])).toEqual([['s1', 'complete', 3]]);
+      });
+    });
+
+    it('S3 caído más veces que el tope no cuenta: se sigue intentando y termina', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const { run } = await w.loaded(h.a, 'productos.csv', Buffer.from('sku\nA-1\n'), undefined, 'text/csv');
+        w.hooks.before = () => {
+          throw new Error('S3 down');
+        };
+        for (let time = 0; time < IMPORT_ARCHIVE_MAX_UNREADABLE + 3; time += 1) expect(await w.write(run)).toBe('failed');
+        expect((await w.archives(run)).filter((a) => a.table_key === 'original')).toEqual([]);
+        w.hooks.before = undefined;
+        expect(await w.write(run)).toBe('complete');
+        expect(await w.states(run)).toEqual({ loaded: 1 });
+      });
+    });
+
+    it('al escribir los estados también se detiene entre tramos, y el siguiente turno los termina', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const body = Buffer.from(['sku', ...Array.from({ length: 12_000 }, (_, i) => `A-${i + 1}`)].join('\n'));
+        const { run } = await w.loaded(h.a, 'productos.csv', body, undefined, 'text/csv');
+        expect(await w.write(run)).toBe('complete');
+        await h.tx.import_row_outcomes.updateMany({ where: { run_id: run.id, store_id: run.store_id }, data: { outcome: 'excluded' } });
+        await again(h, run);
+        const writer = w.writer();
+        const turn = () => writer.execute({ id: run.id, store_id: run.store_id }, () => true);
+        expect(await turn()).toBe('chained');
+        expect(await w.status(run)).toBe('writing');
+        expect(await w.states(run)).toEqual({ archive_only: 5_000, loaded: 7_000 });
+        // Even if every turn only has time for one, it ends.
+        expect(await turn()).toBe('chained');
+        expect(await w.states(run)).toEqual({ archive_only: 10_000, loaded: 2_000 });
+        expect(await turn()).toBe('complete');
+        expect(await w.states(run)).toEqual({ archive_only: 12_000 });
+
+        // Its results change between two turns: what was already written is written again.
+        const all = (outcome: string) => h.tx.import_row_outcomes.updateMany({ where: { run_id: run.id, store_id: run.store_id }, data: { outcome } });
+        await all('created');
+        await again(h, run);
+        expect(await turn()).toBe('chained');
+        await all('excluded');
+        await again(h, run);
+        expect([await turn(), await turn(), await turn()]).toEqual(['chained', 'chained', 'complete']);
+        expect(await w.states(run)).toEqual({ archive_only: 12_000 });
+        // A worker that never saw it starts over and leaves the same.
+        await all('created');
+        await again(h, run);
+        expect(await turn()).toBe('chained');
+        expect(await w.write(run)).toBe('complete');
+        expect(await w.states(run)).toEqual({ loaded: 12_000 });
+      });
+    });
+
+    it('ningún documento de una persona queda en claro en las dos tablas; los números de factura siguen saliendo', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const sheets: Record<string, string[][]> = {
+          'Ventas 52_123_456': [['Factura', 'Total'], ['FV-1 - 52123456', '1'], ['PPT 5212345', '1'], ['PEP 912345678901234', '1'], ['PA AB123456', '1'], ['FV-120', '1']],
+          'PPT 5212345': [['Documento externo', 'Total'], ['52123456', '1'], ['OC 45', '1']],
+          Clientes: [['Factura', 'Código cliente'], ['52123456', '52123456'], ['SETP 990000001', '52123456']],
+          Ids: [['Factura', 'Id Cliente'], ['FV-121', '52123456']],
+        };
+        const { run } = await w.loaded(h.a, 'libro 52_123_456.xlsx', bookOf(sheets));
+        expect(await w.write(run)).toBe('complete');
+        const text = async (table: string) => (await h.tx.$queryRawUnsafe<{ row: string }[]>(`SELECT t::text AS row FROM ${table} t`)).map((r) => r.row).join('\n');
+        const all = `${await text('import_archives')}\n${await text('import_archive_entries')}`;
+        for (const document of ['52123456', '52_123_456', '5212345', '912345678901234', 'AB123456']) expect(all).not.toContain(document);
+        const entries = (await Promise.all((await w.archives(run)).map((a) => w.entries(a.id)))).flat();
+        expect(entries.map((e) => e.document_number).filter(Boolean)).toEqual(['FV-120', 'OC 45', 'SETP 990000001', 'FV-121']);
+        expect(entries.at(-1)!.document_hmac).toBe(importDocumentHmac(importArchiveSecret()!, h.a.store_id, '52123456'));
+      });
     });
   });
 });

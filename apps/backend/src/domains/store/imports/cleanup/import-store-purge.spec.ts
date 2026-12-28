@@ -7,6 +7,8 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StoresService as SuperadminStoresService } from '../../../superadmin/stores/stores.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../testing/destructive-e2e.guard';
 import { StoresService } from '../../stores/stores.service';
+import { ImportArchiveRepository } from '../archive/import-archive.repository';
+import { ImportArchiveWriterService } from '../archive/import-archive-writer.service';
 import { sha, uuid, versionedS3 } from '../archive/import-archive.world-spec';
 import { importRunS3Prefix } from '../contracts/imports-contract';
 import { importSourceArchiveKey } from './import-archive-key';
@@ -292,6 +294,51 @@ describeDestructiveE2E('Borrar una tienda con importaciones · Postgres (u6-01)'
       ['IMPORT_STORE_FILES_DELETE_FAILED', 'critical', `imports-archive/${a.organization_id}/${a.store_id}/`],
       ['IMPORT_STORE_FILES_DELETE_FAILED', 'critical', `imports/${a.organization_id}/${a.store_id}/`],
     ]);
+  });
+
+  /** A finished import whose archive is due, and its writer. */
+  async function archiving(env: ReturnType<typeof services>) {
+    const s = await newStore();
+    const { id } = await newRun(s, env.bucket);
+    const mine = { run_id: id, store_id: s.store_id };
+    await db.import_archive_entries.deleteMany({ where: { store_id: s.store_id } });
+    await db.import_archives.deleteMany({ where: mine });
+    await db.import_runs.updateMany({ where: { id, store_id: s.store_id }, data: { archive_status: 'pending' } });
+    await db.import_tables.updateMany({ where: mine, data: { row_ledger: { received: 1, first_row: 2, last_row: 2, discarded: [] } } });
+    const writer = new ImportArchiveWriterService(new ImportArchiveRepository(env.prisma), env.s3, env.alerts as any);
+    return { s, write: () => writer.execute({ id, store_id: s.store_id }) };
+  }
+  const isChunk = (input: any) => String(input.Key).endsWith('.ndjson.gz');
+
+  it('si se elimina mientras se archiva, el trozo que llega después no queda suelto en S3 (u6-36)', async () => {
+    const env = services();
+    const { s, write } = await archiving(env);
+    let removed = false;
+    env.hooks.before = async (name, input) => {
+      if (name !== 'PutObjectCommand' || !isChunk(input) || removed) return;
+      removed = true;
+      // Deleted, and its files with it, before the chunk gets to S3.
+      await env.remove.tienda(s);
+      expect(await filesOf(env.s3, s)).toBe(0);
+    };
+    expect(await write()).toBe('skipped');
+    expect(removed).toBe(true);
+    expect(await filesOf(env.s3, s)).toBe(0);
+    expect(env.alerts.capture).not.toHaveBeenCalled();
+  });
+
+  it('y si S3 no lo deja borrar, la alerta dice cuál quedó (u6-36)', async () => {
+    const env = services();
+    const { s, write } = await archiving(env);
+    let removed = false;
+    env.hooks.before = async (name, input) => {
+      if (removed && name === 'ListObjectVersionsCommand') throw new Error('S3 down');
+      if (name !== 'PutObjectCommand' || !isChunk(input)) return;
+      await env.remove.tienda(s);
+      removed = true;
+    };
+    expect(await write()).toBe('skipped');
+    expect(env.alerts.capture.mock.calls.map(([x]) => [x.errorType, x.details.prefix.endsWith('/s1/0.ndjson.gz')])).toEqual([['IMPORT_STORE_FILES_DELETE_FAILED', true]]);
   });
 
   it('desactivar la tienda no borra nada: el barrido conserva los originales', async () => {

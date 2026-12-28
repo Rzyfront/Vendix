@@ -97,24 +97,34 @@ export async function purgeStoreImportFiles(
       }
       if (!complete) throw new Error('versions left after the last round');
     } catch (error) {
-      const message = (error as Error)?.message ?? String(error);
-      new Logger('ImportStorePurge').error(`Files under ${prefix} of deleted store ${store.id} not deleted: ${message}`);
-      alerts?.capture({
-        source: 'http',
-        process: 'borrado de tienda · archivos del importador',
-        errorType: 'IMPORT_STORE_FILES_DELETE_FAILED',
-        severity: 'critical',
-        title: 'Quedaron archivos importados de una tienda eliminada',
-        message: `Hay que borrar a mano ${prefix} con todas sus versiones: ${message}`.slice(0, 500),
-        details: { prefix },
-        organizationId: store.organization_id,
-        groupKey: `import-store-files-delete-failed:${store.id}`,
-        context: {
-          module: 'Importador',
-          action: 'borrar los archivos importados de una tienda eliminada (D21)',
-          origin: 'http:tiendas/eliminar',
-        },
-      });
+      tellStoreFilesLeft(store, prefix, error, alerts);
     }
   }
+}
+
+/** Nobody is left to try again what S3 did not let go of a store that no longer exists: a person has to. */
+export function tellStoreFilesLeft(
+  store: { id: number; organization_id: number },
+  prefix: string,
+  error: unknown,
+  alerts?: Pick<PlatformAlertService, 'capture'>,
+): void {
+  const message = (error as Error)?.message ?? String(error);
+  new Logger('ImportStorePurge').error(`Files under ${prefix} of deleted store ${store.id} not deleted: ${message}`);
+  alerts?.capture({
+    source: 'http',
+    process: 'borrado de tienda · archivos del importador',
+    errorType: 'IMPORT_STORE_FILES_DELETE_FAILED',
+    severity: 'critical',
+    title: 'Quedaron archivos importados de una tienda eliminada',
+    message: `Hay que borrar a mano ${prefix} con todas sus versiones: ${message}`.slice(0, 500),
+    details: { prefix },
+    organizationId: store.organization_id,
+    groupKey: `import-store-files-delete-failed:${store.id}`,
+    context: {
+      module: 'Importador',
+      action: 'borrar los archivos importados de una tienda eliminada (D21)',
+      origin: 'http:tiendas/eliminar',
+    },
+  });
 }
