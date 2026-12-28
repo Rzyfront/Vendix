@@ -16,7 +16,12 @@ describe('AutoEntryService · depósito de reserva hotelera (H3.5)', () => {
       ),
     };
     const service = new AutoEntryService(
-      {} as any,
+      {
+        withoutScope: () => ({
+          lodging_deposits: { findUnique: async () => null },
+          lodging_reservation_payments: { findUnique: async () => null },
+        }),
+      } as any,
       mapping as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {

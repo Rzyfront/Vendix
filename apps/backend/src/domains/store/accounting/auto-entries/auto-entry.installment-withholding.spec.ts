@@ -7,14 +7,18 @@ describe('AutoEntryService.onInstallmentWithholdingApplied — retención sufrid
     'installment_payment.received.accounts_receivable': '130505',
   };
 
-  const build = () => {
+  const build = (credit_sale: object | null = null) => {
     const mapping = {
       resolveForPosting: jest.fn(async (_o: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default' } : null,
       ),
     };
+    const db = {
+      invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+      accounting_entries: { findFirst: jest.fn().mockResolvedValue(credit_sale) },
+    };
     const service = new AutoEntryService(
-      {} as any,
+      { withoutScope: () => db } as any,
       mapping as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       { isAreaEnabled: jest.fn().mockResolvedValue(true), isSubflowEnabled: jest.fn().mockResolvedValue(true) } as any,
@@ -47,6 +51,15 @@ describe('AutoEntryService.onInstallmentWithholdingApplied — retención sufrid
         expect.objectContaining({ account_code: '130505', credit_amount: 20 }),
       ]),
     );
+  });
+
+  it('QUI-1451: la retención salda la cartera en el mismo libro que el efectivo', async () => {
+    const { service, create } = build({ id: 5, accounting_entity_id: 88 });
+    await service.onInstallmentWithholdingApplied({
+      payment_id: 77, order_id: 5, store_id: 2, organization_id: 1,
+      credit_number: 'ORD-5', breakdown: { retefuente: 15 },
+    });
+    expect(create.mock.calls[0][0]).toMatchObject({ accounting_entity_id: 88 });
   });
 
   it('sin retención positiva: no crea asiento', async () => {

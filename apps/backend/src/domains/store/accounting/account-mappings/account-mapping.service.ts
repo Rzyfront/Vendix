@@ -632,6 +632,15 @@ export class AccountMappingService {
       org_id,
       store_id,
     );
+    return this.readMappingRow(org_id, mapping_key, effective_store_id);
+  }
+
+  /** Row of a mapping key in one scope (a store, or the organization). */
+  private async readMappingRow(
+    org_id: number,
+    mapping_key: string,
+    effective_store_id?: number | null,
+  ): Promise<ConfiguredMapping | null> {
     const cacheKey = `acctmap:${org_id}:${effective_store_id || 'org'}:v2:${mapping_key}`;
     const cached = await this.cache.get<ConfiguredMapping>(cacheKey);
     if (cached) return cached;
@@ -690,6 +699,20 @@ export class AccountMappingService {
     store_id?: number,
   ): Promise<ConfiguredMapping | null> {
     return this.getMappingRow(org_id, mapping_key, store_id);
+  }
+
+  /**
+   * QUI-1451 — engine entry point for a book that is no longer the current one
+   * (a store's, or the organization's when `store_id` is null): the account
+   * chosen FOR THAT BOOK, or the system default, never the current book's, so
+   * the balance is settled where it sits.
+   */
+  async resolveForPreviousBook(
+    org_id: number,
+    mapping_key: string,
+    store_id: number | null,
+  ): Promise<ConfiguredMapping | null> {
+    return this.readMappingRow(org_id, canonicalMappingKey(mapping_key), store_id);
   }
 
   /**

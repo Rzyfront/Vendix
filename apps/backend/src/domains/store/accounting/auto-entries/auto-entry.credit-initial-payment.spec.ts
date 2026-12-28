@@ -18,6 +18,7 @@ describe('AutoEntryService.onInstallmentPaymentReceived — abono inicial con cu
   const build = (opts: {
     methodName: string;
     bankChart?: { code: string; accepts_entries: boolean; is_active: boolean } | null;
+    creditSaleEntityId?: number;
   }) => {
     const mapping = {
       resolveForPosting: jest.fn(async (_o: number, key: string) =>
@@ -33,7 +34,17 @@ describe('AutoEntryService.onInstallmentPaymentReceived — abono inicial con cu
           system_payment_method: { name: opts.methodName },
         }),
       },
-      withoutScope: () => ({ bank_accounts: { findFirst: bankFindFirst } }),
+      withoutScope: () => ({
+        bank_accounts: { findFirst: bankFindFirst },
+        invoices: { findFirst: jest.fn().mockResolvedValue(null) },
+        accounting_entries: {
+          findFirst: jest.fn().mockResolvedValue(
+            opts.creditSaleEntityId
+              ? { id: 5, accounting_entity_id: opts.creditSaleEntityId }
+              : null,
+          ),
+        },
+      }),
     };
     const service = new AutoEntryService(
       prisma as any,
@@ -114,10 +125,22 @@ describe('AutoEntryService.onInstallmentPaymentReceived — abono inicial con cu
     expect(bankFindFirst).not.toHaveBeenCalled();
     const arg = create.mock.calls[0][0] as any;
     expect(arg.description).toBe('Abono cuota #0 - Crédito ORD-42');
+    expect(arg).not.toHaveProperty('accounting_entity_id');
     expect(linesOf(create)).toEqual([
       expect.objectContaining({ account_code: '110505', debit_amount: 500000 }),
       expect.objectContaining({ account_code: '130505', credit_amount: 500000 }),
     ]);
+  });
+
+  it('QUI-1451: el abono de una venta anterior al cambio de modo fiscal salda la cartera donde quedó', async () => {
+    const { service, create } = build({ methodName: 'cash', creditSaleEntityId: 88 });
+
+    await service.onInstallmentPaymentReceived(base);
+
+    expect(create.mock.calls[0][0]).toMatchObject({
+      source_type: 'installment_payment',
+      accounting_entity_id: 88,
+    });
   });
 
   it('QUI-1287: el sobrante de un pago en línea va a Bancos contra anticipos de clientes, sin tocar CxC', async () => {

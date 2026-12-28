@@ -47,6 +47,7 @@ import {
   buildEstablishmentResolutionMissing,
   isEstablishmentDocumentType,
 } from './establishment-resolution.util';
+import { currentFiscalEntityId } from './current-fiscal-entity.util';
 
 type FiscalDocumentType =
   | 'sales_invoice'
@@ -320,7 +321,7 @@ export class InvoiceNumberGenerator {
       throw new Error('Organization context is required for fiscal numbering');
     }
 
-    const accounting_entity_id =
+    const requested_entity_id =
       normalized.accounting_entity_id ??
       (
         await this.fiscalScope.resolveAccountingEntityForFiscal({
@@ -336,7 +337,13 @@ export class InvoiceNumberGenerator {
         // POR TIENDA (regla de Rafael): la tienda que emite solo numera con
         // SUS series (propias o compartidas con ella). Sin tienda atribuible no
         // hay serie que usar.
-        const scope = await resolveStoreNumberingScope(tx, {
+        const readCurrentEntity = () =>
+          currentFiscalEntityId(tx, {
+            organization_id,
+            accounting_entity_id: requested_entity_id,
+          });
+        let accounting_entity_id = await readCurrentEntity();
+        let scope = await resolveStoreNumberingScope(tx, {
           accounting_entity_id,
           store_id,
         });
@@ -353,6 +360,23 @@ export class InvoiceNumberGenerator {
           document_type,
           store_id: scope.store_id,
         });
+        // QUI-1451: el paso al modo de la organización toma este mismo candado.
+        // Si terminó mientras se esperaba, la numeración ya está en la entidad de
+        // la organización y se sigue con ella.
+        const entity_after_lock = await readCurrentEntity();
+        if (entity_after_lock !== accounting_entity_id) {
+          accounting_entity_id = entity_after_lock;
+          scope =
+            (await resolveStoreNumberingScope(tx, {
+              accounting_entity_id,
+              store_id: scope.store_id,
+            })) ?? scope;
+          await lockResolutionSeries(tx, {
+            accounting_entity_id,
+            document_type,
+            store_id: scope.store_id,
+          });
+        }
 
         const { candidates, unassigned } = await listStoreResolutionCandidates(
           tx,

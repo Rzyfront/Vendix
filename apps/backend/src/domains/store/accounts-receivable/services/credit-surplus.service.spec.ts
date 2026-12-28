@@ -339,7 +339,11 @@ describe('Sobrante «Por conciliar» de un pago en línea a crédito (QUI-1360)'
       const attempted: string[] = [];
       const entries = new Map<string, any>();
       const auto = new AutoEntryService(
-        { store_payment_methods: { findUnique: jest.fn(async () => ({ system_payment_method: { name: 'wompi' } })) } } as any,
+        {
+          store_payment_methods: { findUnique: jest.fn(async () => ({ system_payment_method: { name: 'wompi' } })) },
+          // Sin cambio de modo: el sobrante no está en otro libro.
+          withoutScope: () => ({ accounting_entries: { findFirst: async () => null } }),
+        } as any,
         {} as any, {} as any, {} as any, {} as any,
       );
       jest.spyOn(auto as any, 'resolveAccountLine').mockImplementation(
