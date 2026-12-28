@@ -24,3 +24,4 @@ Archivos clave: `types/ai-pool-rates.ts`, `types/ai-pool-detail.ts`, `services/a
 ## Log
 
 - 28-dic: sin migraciones. Lo gastado antes de publicar no se vuelve a cobrar; en el detalle se reparte por tipo según los registros de uso.
+- 28-dic, corrección 1: antes de activar la voz se dice cuánto gasta y cuánto queda del saldo único. El audio de un flujo se guarda y después se cobra, una vez por paso. Una imagen que no cabe en el plan se reparte con la recarga. La frase que llega después de interrumpir no se cobra. Las equivalencias se leen en `GET store/subscriptions/usage/ai-rates`.

@@ -160,6 +160,47 @@ describe('AIEngineService: images and voice in the AI balance (QUI-1477)', () =>
     });
   });
 
+  describe('delivered audio (QUI-1477)', () => {
+    const AUDIO = { success: true, audioBase64: 'QUJD', contentType: 'audio/mpeg' };
+    const speech = () =>
+      build('vexi_voice_tts', 'realtime_voice', {
+        generateSpeech: jest.fn().mockResolvedValue(AUDIO),
+      });
+
+    it('charges after it was saved, with the id of the job', async () => {
+      const { service, pool } = speech();
+      const deliver = jest.fn(async () => {
+        expect(pool.consumeUse).not.toHaveBeenCalled();
+      });
+      await inStore(() =>
+        service.runSpeech('x', { text: 'hola' }, undefined, { deliver, chargeId: 'step:1' }),
+      );
+      expect(deliver).toHaveBeenCalledTimes(1);
+      expect(pool.consumeUse).toHaveBeenCalledTimes(1);
+      expect(pool.consumeUse.mock.calls[0][3]).toBe('step:1');
+    });
+
+    it('charges nothing when it could not be saved or nobody hears it', async () => {
+      const unsaved = speech();
+      await expect(
+        inStore(() =>
+          unsaved.service.runSpeech('x', { text: 'hola' }, undefined, {
+            deliver: () => Promise.reject(new Error('S3')),
+          }),
+        ),
+      ).rejects.toThrow('S3');
+      expect(unsaved.pool.consumeUse).not.toHaveBeenCalled();
+
+      const cut = speech();
+      await expect(
+        inStore(() =>
+          cut.service.runSpeech('x', { text: 'hola' }, undefined, { deliver: () => false }),
+        ),
+      ).resolves.toMatchObject({ success: true });
+      expect(cut.pool.consumeUse).not.toHaveBeenCalled();
+    });
+  });
+
   describe('dictation', () => {
     const options = { inputAudio: { data: 'QUJD', format: 'webm' } };
     const dictate = (response: object) =>
@@ -177,6 +218,12 @@ describe('AIEngineService: images and voice in the AI balance (QUI-1477)', () =>
       expect(pool.consumeUse.mock.calls[0].slice(0, 3)).toEqual([STORE, 'dictation', 12]);
       expect(pool.consumeUse).toHaveBeenCalledTimes(1);
       expect(pool.consume).not.toHaveBeenCalled();
+    });
+
+    it('the retries of one job carry the same id', async () => {
+      const { service, pool } = dictate({ success: true, text: 'hola', usage: { seconds: 2 } });
+      await inStore(() => service.runTranscription('x', options, undefined, 'step:2'));
+      expect(pool.consumeUse.mock.calls[0][3]).toBe('step:2');
     });
 
     it('silence is not charged', async () => {

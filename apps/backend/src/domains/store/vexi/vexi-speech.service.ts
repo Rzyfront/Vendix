@@ -103,6 +103,14 @@ export interface SynthesizedText {
   lost: LostSegment[];
 }
 
+/** Who pays a provider call (QUI-1477). */
+interface SpeechCharge {
+  /** Fillers are shared by every store: none pays for them. */
+  platformAudio?: boolean;
+  /** Asked when the audio arrives: `false` = nobody hears it, not charged. */
+  wanted?: () => boolean;
+}
+
 /** Outcome of one provider call, after its retries. */
 type ProviderResult =
   | { ok: true; audio: CachedAudio }
@@ -432,6 +440,8 @@ export class VexiSpeechService {
     rawText: string,
     params: SpeechCacheParams,
     currency?: string,
+    /** Asked when the audio arrives: `false` = nobody hears it, not charged. */
+    wanted?: () => boolean,
   ): Promise<SynthesizedAudio | SynthesisLoss | null> {
     // Order matters: the markdown strip has to run first because it is what
     // removes the list marker "1. ", and the number pass would otherwise see the
@@ -450,7 +460,7 @@ export class VexiSpeechService {
     const hit = this.cache.get(key);
     if (hit) return { ...hit, generated: false, seconds: 0 };
 
-    const result = await this.callProvider(spoken, params);
+    const result = await this.callProvider(spoken, params, { wanted });
     if (!result.ok) return { lost: true, reason: result.reason };
     const audio = result.audio;
     this.cache.set(key, audio);
@@ -525,7 +535,9 @@ export class VexiSpeechService {
         continue;
       }
 
-      const result = await this.callProvider(phrase, params, true);
+      const result = await this.callProvider(phrase, params, {
+        platformAudio: true,
+      });
       if (result.ok) {
         this.cache.pin(key, result.audio);
         synthesized++;
@@ -605,7 +617,9 @@ export class VexiSpeechService {
     const hit = this.cache.get(key);
     if (hit) return hit;
 
-    const result = await this.callProvider(phrase, params, true);
+    const result = await this.callProvider(phrase, params, {
+      platformAudio: true,
+    });
     if (!result.ok) return null;
     this.cache.pin(key, result.audio);
     return result.audio;
@@ -626,11 +640,10 @@ export class VexiSpeechService {
   private async callProvider(
     text: string,
     params: SpeechCacheParams,
-    /** Fillers are shared by every store: none pays for them (QUI-1477). */
-    platformAudio = false,
+    charge: SpeechCharge,
   ): Promise<ProviderResult> {
     for (let attempt = 0; ; attempt++) {
-      const outcome = await this.attemptProvider(text, params, platformAudio);
+      const outcome = await this.attemptProvider(text, params, charge);
       if ('audio' in outcome) return { ok: true, audio: outcome.audio };
       const failure = outcome;
 
@@ -655,7 +668,7 @@ export class VexiSpeechService {
   private async attemptProvider(
     text: string,
     params: SpeechCacheParams,
-    platformAudio: boolean,
+    { platformAudio, wanted }: SpeechCharge,
   ): Promise<FailedAttempt | { audio: CachedAudio }> {
     try {
       const response = await this.aiEngine.runSpeech(
@@ -677,11 +690,12 @@ export class VexiSpeechService {
           // fallback path keeps letting the app decide the model, as before.
           ...(params.configId ? { model: params.model } : {}),
         },
-        ...(params.configId || platformAudio
+        ...(params.configId || platformAudio || wanted
           ? [
               {
                 ...(params.configId ? { configId: params.configId } : {}),
                 ...(platformAudio ? { platformAudio } : {}),
+                ...(wanted ? { deliver: wanted } : {}),
               },
             ]
           : []),

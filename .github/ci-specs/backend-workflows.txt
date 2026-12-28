@@ -572,6 +572,7 @@ src/domains/store/vex/vex.controller.durable.spec.ts
 src/domains/store/vexi/vexi-activity.service.spec.ts
 src/domains/store/vexi/vexi-plan-state.service.spec.ts
 src/domains/store/vexi/vexi-realtime.service.spec.ts
+src/domains/store/vexi/vexi-speech.pipeline.spec.ts
 src/domains/store/vexi/vexi-speech.service.spec.ts
 src/domains/store/vexi/vexi.controller.voice-quota.spec.ts
 src/domains/store/withholding-tax/withholding-flow.service.spec.ts
@@ -617,6 +618,7 @@ src/domains/store/workflows/engine/producers/purchase-payment.producers.spec.ts
 src/domains/store/workflows/engine/workflow-action-registry.spec.ts
 src/domains/store/workflows/engine/workflow-actions.spec.ts
 src/domains/store/workflows/engine/workflow-advanced-engine.spec.ts
+src/domains/store/workflows/engine/workflow-ai-media.spec.ts
 src/domains/store/workflows/engine/workflow-ai-step.spec.ts
 src/domains/store/workflows/engine/workflow-assignment.access.spec.ts
 src/domains/store/workflows/engine/workflow-assignment.spec.ts

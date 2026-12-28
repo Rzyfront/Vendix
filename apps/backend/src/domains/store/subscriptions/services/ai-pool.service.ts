@@ -29,6 +29,7 @@ import {
   aiPoolMayFinishMessage,
   aiPoolPausedMessage,
   aiPoolPeriods,
+  aiPoolPlanLeft,
   aiPoolShortWindow,
   aiPoolWarningMessage,
   aiPoolWarningWindow,
@@ -195,7 +196,8 @@ export interface AiPoolNotice {
  * The top-up draw is atomic (`FOR UPDATE`, never negative) and only counts
  * paid, unexpired rows. Tokens the top-up cannot cover (it ran out during
  * the call) are added to the plan counters, which are already full, so the
- * next request is paused for real.
+ * next request is paused for real. An image that starts with room in the plan
+ * but does not fit is split: the plan fills up and the top-up pays the rest.
  *
  * Soft cap (review r1 P2-1, accepted): `check` reads and `consume` adds
  * after the call; there is no reservation. N requests that pass the gate at
@@ -338,10 +340,7 @@ export class AiPoolService {
       // A plan without AI (cap 0, API plan R33) never spends a top-up.
       if (blockedBy.tokens_cap > 0) {
         const topup = await this.topupBalance(storeId, now);
-        const planLeft = fullWindow
-          ? 0
-          : Math.min(...status.windows.map((w) => w.tokens_cap - w.tokens_used));
-        if (topup.tokens > 0 && planLeft + topup.tokens >= needed) {
+        if (topup.tokens > 0 && aiPoolPlanLeft(status) + topup.tokens >= needed) {
           admit();
           return { ...open, source: 'topup', status, topupTokens: topup.tokens };
         }
@@ -478,21 +477,28 @@ export class AiPoolService {
         periods,
       );
       const blocking = aiPoolBlockingWindow(status);
+      // An image is checked against plan + top-up, so it is paid that way:
+      // the plan gives what it has left and the top-up the rest.
+      const planPays =
+        !blocking && detail.kind === 'image'
+          ? Math.min(amount, aiPoolPlanLeft(status))
+          : 0;
+      const topupPays = blocking || planPays > 0 ? amount - planPays : 0;
       let topupMark = topupDedupId(dedupId);
       // A plan without AI (cap 0, R33) never spends a top-up.
-      if (blocking && blocking.tokens_cap > 0) {
+      if (topupPays > 0 && (!blocking || blocking.tokens_cap > 0)) {
         // The request was let through by the top-up (or raced the pause):
         // the plan windows stay as they are until they renew.
         const topup = await this.chargeTopup(
           storeId,
-          amount,
+          topupPays,
           dedupId,
           periods,
           now,
         );
         if (topup === 'already_charged') return;
         if (topup !== 'no_balance') {
-          amount = topup.unconsumed;
+          amount = planPays + topup.unconsumed;
           topupMark = '';
         }
         if (amount === 0) return;

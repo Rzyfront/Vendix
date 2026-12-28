@@ -616,6 +616,16 @@ describe('AiPoolService', () => {
       });
     });
 
+    it('an image that does not fit in the plan is split; the voice is not', async () => {
+      openWindow(9_900_000);
+      await service(undefined, 1_000_000).consumeUse(STORE, 'image', 1, 'i', {}, now);
+      expect(charge().map((c) => c[9])).toEqual([100_000]);
+
+      openWindow(9_900_000);
+      await service(undefined, 1_000_000).consumeUse(STORE, 'voice', 60, 'v', {}, now);
+      expect(charge().map((c) => c[9])).toEqual([100_000, 320_000]);
+    });
+
     it('a plan without AI creates no image', async () => {
       resolver.resolveSubscription.mockResolvedValue({
         found: true,

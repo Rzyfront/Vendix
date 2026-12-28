@@ -464,6 +464,14 @@ export function aiPoolBlockingWindow(
   return latestRenewal(status.windows.filter((w) => w.level === 'paused')) ?? null;
 }
 
+/** Tokens the plan can still pay: the least any of its windows has left. */
+export function aiPoolPlanLeft(status: AiPoolStatus): number {
+  return Math.max(
+    0,
+    Math.min(...status.windows.map((w) => w.tokens_cap - w.tokens_used)),
+  );
+}
+
 /** Most a message in progress may go past a full window (QUI-1473). */
 export function aiPoolOverrunTokens(windowTokensCap: number): number {
   // A tiny custom plan never gets more overrun than its own 5-hour window.

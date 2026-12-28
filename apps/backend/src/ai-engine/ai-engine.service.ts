@@ -2307,6 +2307,14 @@ export class AIEngineService implements OnModuleInit {
       configId?: number;
       /** Shared audio of the platform (voice fillers): no store pays it. */
       platformAudio?: boolean;
+      /**
+       * QUI-1477 — the audio is charged once it is delivered: `deliver` saves
+       * it. When it throws, or answers `false` because nobody is listening any
+       * more, nothing is charged.
+       */
+      deliver?: (response: AISpeechResponse) => Promise<void> | boolean;
+      /** Server-made id: the retries of one job charge a single audio. */
+      chargeId?: string;
     },
   ): Promise<AISpeechResponse> {
     const startTime = Date.now();
@@ -2355,7 +2363,11 @@ export class AIEngineService implements OnModuleInit {
       logResponse = response;
       if (response.success) {
         logStatus = 'success';
-        if (response.audioBase64 && !execution?.platformAudio) {
+        if (
+          response.audioBase64 &&
+          (await execution?.deliver?.(response)) !== false &&
+          !execution?.platformAudio
+        ) {
           await this.consumeSubscriptionQuota(app.ai_feature_category, 1, {
             appKey: app.key ?? appKey,
             callId,
@@ -2368,13 +2380,17 @@ export class AIEngineService implements OnModuleInit {
                 speech.speed,
               ),
             },
+            poolDedupId: execution?.chargeId,
           });
         }
       }
 
       return response;
     } catch (error: any) {
-      logResponse = { success: false, error: error.message };
+      // The provider answered: its usage stays in the log even if the audio
+      // could not be saved afterwards.
+      if (logStatus !== 'success')
+        logResponse = { success: false, error: error.message };
       throw error;
     } finally {
       this.logApplicationRequest({
@@ -2393,6 +2409,8 @@ export class AIEngineService implements OnModuleInit {
     appKey: string,
     options: AITranscriptionRequestOptions,
     variables?: Record<string, string>,
+    /** QUI-1477 — server-made id: the retries of one job charge once. */
+    chargeId?: string,
   ): Promise<AITranscriptionResponse> {
     const startTime = Date.now();
     const callId = randomUUID();
@@ -2435,6 +2453,7 @@ export class AIEngineService implements OnModuleInit {
                 use: 'dictation',
                 amount: transcribedSeconds(response, options),
               },
+              poolDedupId: chargeId,
             },
           );
         }

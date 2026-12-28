@@ -122,14 +122,33 @@ onRedis('AiPoolService on a real Redis (QUI-1477)', () => {
       );
     });
 
-    it('paid by the plan, which it filled: the top-up does not pay it again', async () => {
-      balance = 1_000_000;
+    /** 100.000 left in the month, nothing spent in the other windows. */
+    const almostFull = async () => {
       await pool.consume(STORE, CAP - 100_000, 'before', now);
-      // `before` filled the 5 hours and the week; only the month matters here.
       await redis.del(`ai:pool:${STORE}:s`);
       await redis.del(...(await redis.keys(`ai:pool:${STORE}:w:*`)));
+    };
+
+    it('an image between the two: the plan fills up and the top-up pays the rest, once', async () => {
+      balance = 1_000_000;
+      await almostFull();
+      await pool.consumeUse(STORE, 'image', 1, 'job-6', {}, now);
+      expect([await used(), spent]).toEqual([CAP, 250_000]);
+
+      await pool.consumeUse(STORE, 'image', 1, 'job-6', {}, now);
+      expect([await used(), spent]).toEqual([CAP, 250_000]);
+
+      await closeWindows();
+      await pool.consumeUse(STORE, 'image', 1, 'job-6', {}, now);
+      expect([await used(), spent]).toEqual([0, 250_000]);
+    });
+
+    it('paid by the plan, which it filled: a top-up bought later does not pay it again', async () => {
+      balance = 0;
+      await almostFull();
       await pool.consumeUse(STORE, 'image', 1, 'job-3', {}, now);
       expect(await used()).toBe(CAP + 250_000);
+      balance = 1_000_000;
 
       await pool.consumeUse(STORE, 'image', 1, 'job-3', {}, now);
       expect(spent).toBe(0);
