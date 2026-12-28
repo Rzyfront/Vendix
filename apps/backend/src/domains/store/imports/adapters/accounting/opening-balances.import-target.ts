@@ -21,7 +21,7 @@ import {
 import { readEntryChains } from '../../accounting/entry-reversal-chain';
 import { ImportEntryReversalAdapter, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { VOID_ENTRIES, mayInBooks, sharedBooksNotice, sharedLoadPermissions, sharedRevertNotices, sharedRevertPermissions, storesSharingBooks } from '../../accounting/shared-books';
-import { ImportTableError, stockColumnMovement, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult } from '../../apply/import-apply.types';
+import { ImportTableError, stockColumnMovement, type ImportApplyHandlerHooks, type ImportApplyPageCtx, type ImportApplyRowResult, type ImportPrepareControl } from '../../apply/import-apply.types';
 import { importScopedExecuteRaw, importScopedSql, tenantSql } from '../../common/import-tenant-sql';
 import type {
   ApplyCtx,
@@ -95,6 +95,7 @@ import {
   type OpeningFound,
   type OpeningLine,
   type OpeningPlan,
+  type OpeningPlanInput,
 } from './opening-balances.plan';
 
 /**
@@ -248,6 +249,11 @@ export async function missingToPost(
     return true;
   });
 }
+
+/** Some card but the ones the period itself settles is still unanswered: the table does not load. */
+export const asksSomethingElse = ({ unanswered }: { unanswered: readonly string[] }): boolean =>
+  unanswered.some((kind) => kind !== 'period' && kind !== 'fiscal_not_ready');
+export const lacksOnlyPeriod = (not_ready: readonly { code: string }[]): boolean => not_ready.length > 0 && not_ready.every((m) => m.code === 'FISCAL_PERIOD');
 
 /** D17 as the staging saves it: one card for the whole run. */
 export interface SubledgersCard {
@@ -532,7 +538,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     const cutoff = await openingCutoff(db, this.reader, tenant, entity_id, openingHeaderDate(info.document_header), decisions.period ?? null, mayCreatePeriod(person.granted, shared));
     const openings = await this.openingsOf(db, tenant, entity_id, person, loading, shared);
     const recorded = await this.recordedOf(db, tenant, entity_id, info.run_id);
-    const plan = planOpeningBalance({
+    const input: OpeningPlanInput = {
       rows,
       excluded_rows: await this.reader.tableRows(db, tenant.store_id, table_id, { excluded: true }),
       recorded: recorded.amounts,
@@ -546,7 +552,10 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       accounting_excluded: info.chart_tables.length > 0 && info.puc_seed === CHART_DECISION_VALUES.puc_seed.exclude,
       not_ready: await missingToPost(this.readiness, tenant, cutoff, info, loading),
       has: await this.modulesOf(db, tenant, info.targets),
-    });
+    };
+    let plan = planOpeningBalance(input);
+    // The period it lacks is one nobody created because another card asks again: that card is the reason.
+    if (loading && asksSomethingElse(plan) && lacksOnlyPeriod(input.not_ready)) plan = planOpeningBalance({ ...input, not_ready: [] });
     if (plan.lines.length > 0) plan.notices.unshift(...sharedBooksNotice(shared));
     return { plan, cutoff, openings, shared };
   }
@@ -641,6 +650,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     snapshot: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id' | 'run_id' | 'public_id'>,
     decisions: Decisions,
     granted: Granted = [],
+    control?: ImportPrepareControl,
   ): Promise<void> {
     const date = decisions.period;
     if (!isIsoDay(date)) return;
@@ -648,6 +658,8 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     if (left_out || (await this.periods.findOpenPeriodForDate(new Date(`${date}T00:00:00Z`)))) return;
     // The permission may have been taken away since the person accepted.
     if (!mayCreatePeriod(granted, await storesSharingBooks(this.base(), this.fiscalScope, snapshot.organization_id))) return;
+    // With another card unanswered the table does not load: its period would stay open and empty.
+    if (control && (await this.asksMore(snapshot, control.table_id.toString(), decisions, granted))) return;
     try {
       await this.periods.create(monthPeriodOf(date));
       this.logger.log(`opening import ${snapshot.public_id}: period ${monthPeriodOf(date).name} created`);
@@ -655,6 +667,19 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
       if (!(error instanceof ConflictException) && !refusal(error)) throw error;
       this.logger.warn(`opening import ${snapshot.public_id}: period not created: ${(error as Error).message}`);
     }
+  }
+
+  private async asksMore(
+    { store_id, organization_id, user_id }: Pick<ImportJobSnapshot, 'store_id' | 'organization_id' | 'user_id'>,
+    table_id: string,
+    decisions: Decisions,
+    granted: Granted,
+  ): Promise<boolean> {
+    const db = this.base();
+    const tenant = { store_id, organization_id };
+    const entity_id = await this.fiscalScope.findFiscalAccountingEntityId(tenant);
+    const rows = await this.reader.tableRows(db, store_id, table_id);
+    return asksSomethingElse((await this.evaluate(db, tenant, entity_id, table_id, rows, decisions, { user_id, granted }, true)).plan);
   }
 
   /** One entry: every row of the table goes in the same call. */
@@ -692,7 +717,7 @@ export class OpeningBalancesImportTarget implements ImportTargetHandler, ImportA
     if (waiting?.kind === 'fiscal_not_ready') throw new ImportTableError('IMPORT_FISCAL_NOT_READY', waiting.message);
     if (plan.table_errors.length > 0) throw new ImportTableError('IMPORT_ROW_INVALID', plan.table_errors.join('. '));
     // What only skips rows («no cargar las tablas contables») needs no period.
-    if (cutoff.period_id === null && [...plan.rows.values()].some((o) => o.action !== 'skip')) {
+    if (cutoff.period_id === null && !asksSomethingElse(plan) && [...plan.rows.values()].some((o) => o.action !== 'skip')) {
       throw new ImportTableError('IMPORT_ROW_INVALID', `Ningún periodo abierto cubre el ${formatDay(cutoff.date)}: créalo en Contabilidad → Periodos y vuelve a cargar`);
     }
     if (waiting) {

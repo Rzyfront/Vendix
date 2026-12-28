@@ -422,6 +422,8 @@ export interface OpeningPlan {
   cards: OpeningCard[];
   /** The card without a valid answer, if any. */
   pending: OpeningCard | null;
+  /** Kinds of every card without a valid answer; `pending` is the first one. */
+  unanswered: OpeningCard['kind'][];
   table_errors: string[];
   lines: OpeningLine[];
   debits: Decimal;
@@ -546,10 +548,12 @@ export function planOpeningBalance(input: OpeningPlanInput): OpeningPlan {
     for (const p of all) {
       if (p.outcome.action === 'create' && p.outcome.issues.some((i) => i.severity === 'error')) p.outcome.action = 'error';
     }
+    const open = cards.filter((c) => !chosenIn(c, decisions[importDecisionKey(c.kind, c.column)]));
     return {
       rows: new Map(all.map((p) => [p.row.id, p.outcome])),
       cards,
-      pending: cards.find((c) => !chosenIn(c, decisions[importDecisionKey(c.kind, c.column)])) ?? null,
+      pending: open[0] ?? null,
+      unanswered: open.map((c) => c.kind),
       table_errors,
       lines,
       debits,

@@ -19,7 +19,7 @@ import type {
 import { parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import type { ImportExclusionCode } from '../../outcomes/import-row-outcomes.types';
 import { IMPORT_TARGET_NOTICES, type ImportTargetCard } from '../../staging/staging.types';
-import { PARTY_TAX_ID_TOO_LONG, partyTaxIdTooLong, type AccountingCalendar } from './accounting-table-reader';
+import { PARTY_TAX_ID_TOO_LONG, partyTaxId, partyTaxIdTooLong, type AccountingCalendar } from './accounting-table-reader';
 import { normalizeChartCode } from './chart-of-accounts.import-target';
 import { formatAmount, formatDay, isIsoDay, monthPeriodOf, type OpeningAccount } from './opening-balances.plan';
 
@@ -371,11 +371,13 @@ function parseRow(row: ImportStagingRow): Parsed {
   const document = text(data.document);
   const tax_id = text(data.third_party_tax_id);
   const party = text(data.third_party_name);
+  // Without a number the third party tells the entry: his NIT is the same one however each line writes it.
+  const who = partyTaxId(tax_id).digits || tax_id || party || '';
   if (partyTaxIdTooLong(tax_id)) fail('third_party_too_long', `${PARTY_TAX_ID_TOO_LONG}: corrígelo o deja la celda vacía`);
   return {
     row,
     voucher,
-    key: voucher !== null ? `v:${voucher.toLowerCase()}`.slice(0, 120) : `s:${[date ?? '', document ?? '', tax_id ?? party ?? ''].join('|').toLowerCase()}`.slice(0, 120),
+    key: voucher !== null ? `v:${voucher.toLowerCase()}`.slice(0, 120) : `s:${[date ?? '', document ?? '', who].join('|').toLowerCase()}`.slice(0, 120),
     date,
     code,
     debit,

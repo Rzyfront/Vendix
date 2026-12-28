@@ -51,7 +51,9 @@ import {
   isoDay,
   mayCreatePeriod,
   numberConflict,
+  PARTY_TAX_ID_TOO_LONG,
   partyTaxId,
+  partyTaxIdTooLong,
   provisionalPrefix,
   query,
   record,
@@ -68,7 +70,9 @@ import { CHART_DECISION_VALUES } from './chart-of-accounts.import-target';
 import {
   OPENING_EQUITY_KEY,
   RECEIVABLES_KEY,
+  asksSomethingElse,
   balanceOfRun,
+  lacksOnlyPeriod,
   lockOpenings,
   mappedAccount,
   missingToPost,
@@ -228,6 +232,8 @@ export interface PortfolioPlanInput {
   broken_accounts: readonly { label: string; configured_code: string | null }[];
   /** Live documents with the number of one of the rows. */
   existing?: readonly PortfolioExisting[];
+  /** Load only: rows the preview left out. They stay out although the reason is gone. */
+  kept_out?: ReadonlySet<number>;
   /** Load only: the repeated documents the card listed when the person answered it. */
   answered_repeats?: AnsweredRepeats;
   texts: PortfolioTexts;
@@ -384,6 +390,11 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
   const missing = new Map<string, { label: string; rows: number[] }>();
   const partyKeys = new Map<number, string>();
   for (const row of input.rows) {
+    // «No cargar el repetido» still holds when the other one was paid, or cancelled, after the review.
+    if (input.kept_out?.has(row.id)) {
+      rows.set(row.id, { action: 'skip', issues: [issue(undefined, 'excluded_by_decision', 'No se carga: quedó por fuera al revisar la importación.', 'warning')], document: null });
+      continue;
+    }
     const data = row.data ?? {};
     const issues: ImportRowIssue[] = [];
     const day = (field: string, label: string): string | null => {
@@ -432,6 +443,7 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
 
     const tax_id = text(data.party_tax_id);
     const name = text(data.party_name);
+    if (partyTaxIdTooLong(tax_id)) issues.push(issue('party_tax_id', 'invalid_document', `${PARTY_TAX_ID_TOO_LONG[0].toUpperCase()}${PARTY_TAX_ID_TOO_LONG.slice(1)}: corrígelo o deja la celda vacía.`));
     const found = matchParty(tax_id, name, byDigits, byName);
     if (!tax_id && !name) issues.push(issue('party_tax_id', 'required', `Falta ${texts.party.the}: escribe su NIT o su nombre.`));
     else if (found.length > 1) issues.push(issue('party_name', 'party_ambiguous', tax_id
@@ -629,9 +641,6 @@ export function groupedEvents(tx: Prisma.TransactionClient): { tx: Prisma.Transa
   };
 }
 
-/** Some card but the ones the period itself settles is still unanswered. */
-const asksSomethingElse = (plan: PortfolioPlan): boolean => plan.unanswered.some((kind) => kind !== 'period' && kind !== 'fiscal_not_ready');
-
 export abstract class OpeningPortfolioImportTarget implements ImportTargetHandler, ImportApplyHandlerHooks {
   private readonly logger = new Logger(this.constructor.name);
   private readonly reader: AccountingTableReader;
@@ -725,9 +734,9 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     if (digits.size + names.size === 0) return [];
     const stored = await this.storedParties(db, tenant, [...digits], [...names]);
     if (loading) return stored;
-    const coming = await query<{ data: Record<string, unknown> | null }>(
+    const coming = await query<{ data: Record<string, unknown> | null; match_key: string | null }>(
       db,
-      importScopedSql`SELECT r."data" FROM "import_staging_rows" r
+      importScopedSql`SELECT r."data", r."match_key" FROM "import_staging_rows" r
         JOIN "import_tables" t ON t."id" = r."table_id" AND t."run_id" = r."run_id"
         WHERE r."run_id" = ${run_id} AND ${tenantSql({ store_id: tenant.store_id }, 'r')} AND t."target_key" = ${this.kind.party_target}
           AND t."status" <> ALL(${[...STAGING_IGNORED_TABLE_STATUSES, 'failed']}::text[]) AND (t."decided_by" -> 'replaced_by') IS NULL
@@ -737,13 +746,21 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     const documents = new Set(stored.map((p) => partyTaxId(p.tax_id).digits).filter(Boolean));
     // Neither has a document: the name is all there is to tell them apart.
     const unnumbered = new Set(stored.filter((p) => !partyTaxId(p.tax_id).digits).flatMap((p) => p.names.filter((n) => n.trim()).map(partyNameKey)));
+    const byKey = new Map<string, PortfolioParty>();
     const out = [...stored];
-    for (const { data } of coming) {
+    for (const { data, match_key } of coming) {
       const party: PortfolioParty = { id: null, ...this.comingParty(data ?? {}) };
       const own = partyTaxId(party.tax_id).digits;
-      // A record of the store that this import updates, or that comes in two rows, is one person.
+      // A record of the store that this import updates is one person.
       if (own ? documents.has(own) : party.names.some((n) => unnumbered.has(partyNameKey(n)))) continue;
+      // And so are two rows that its own sheet loads as one (two addresses, the same email).
+      const same = !own && match_key ? byKey.get(match_key) : undefined;
+      if (same) {
+        same.names.push(...party.names);
+        continue;
+      }
       if (own) documents.add(own);
+      else if (match_key) byKey.set(match_key, party);
       out.push(party);
     }
     return out;
@@ -809,6 +826,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
       rows,
       parties,
       existing: await this.existingOf(db, tenant, rows, parties),
+      kept_out: loading ? await this.reader.leftOutRows(db, tenant.store_id, table_id) : undefined,
       answered_repeats: loading ? await this.answeredRepeats(db, tenant.store_id, info.run_id, table_id) : undefined,
       decisions,
       cutoff,
@@ -823,7 +841,7 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     };
     let plan = planPortfolio(input);
     // The period it lacks is one nobody created because another card asks again: that card is the reason.
-    if (loading && asksSomethingElse(plan) && input.not_ready.length > 0 && input.not_ready.every((m) => m.code === 'FISCAL_PERIOD')) {
+    if (loading && asksSomethingElse(plan) && lacksOnlyPeriod(input.not_ready)) {
       plan = planPortfolio({ ...input, not_ready: [] });
     }
     const idOf = (account: { code: string } | null) => (account ? accounts.get(account.code)?.id ?? null : null);
