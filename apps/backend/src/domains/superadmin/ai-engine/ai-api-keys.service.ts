@@ -42,7 +42,8 @@ const KEY_SELECT = {
   last_test_ok: true,
   value_updated_at: true,
   configs: {
-    select: MODEL_SELECT,
+    // The address fields tell which models really use the key.
+    select: { ...MODEL_SELECT, provider: true, sdk_type: true, base_url: true },
     orderBy: [{ is_active: 'desc' }, { label: 'asc' }],
   },
 } satisfies Prisma.ai_api_keysSelect;
@@ -546,6 +547,8 @@ export class AIApiKeysService {
 
   /**
    * Other providers have no free check: one connected model answers for all.
+   * It must be one that uses this key: a model that calls another address
+   * answers with its own key and would prove nothing about this one.
    * Only a rejected credential counts against the key; a retired model, a rate
    * limit or an outage says nothing about it.
    */
@@ -553,7 +556,9 @@ export class AIApiKeysService {
     key: KeyRow,
     value: string,
   ): Promise<AIApiKeyTest & { expiresAt?: string }> {
-    const model = key.configs[0];
+    const model = key.configs.find(
+      (config) => modelKeyProvider(config) === key.provider,
+    );
     if (!model) {
       return {
         ok: null,

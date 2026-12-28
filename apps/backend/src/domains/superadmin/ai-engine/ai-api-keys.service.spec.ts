@@ -280,6 +280,9 @@ describe('Saved AI API keys (QUI-1479)', () => {
   });
 
   it('tests a key of another provider through one model, without repeating it', async () => {
+    configs = [1, 2].map((id) =>
+      config(id, { api_key_id: 1, base_url: 'https://api.openai.com/v1' }),
+    );
     keys = [
       key({
         provider: 'openai',
@@ -316,6 +319,31 @@ describe('Saved AI API keys (QUI-1479)', () => {
     const { key: view, test } = await service.test(1);
     expect(test?.ok).toBeNull();
     expect(view.status).toBe('untested');
+  });
+
+  it('does not prove a key with a model that does not use it', async () => {
+    keys = [
+      key({
+        provider: 'openai',
+        value_encrypted: encryption.encrypt(OLD_KEY),
+        last4: 'OLD1',
+      }),
+    ];
+    // Connected before its address was required: it answers with its own key.
+    configs = [config(1, { api_key_id: 1, provider: 'OpenRouter', base_url: null })];
+    aiEngine.testProvider.mockResolvedValue({ success: true, message: 'ok' });
+
+    const { key: view, test } = await service.test(1);
+    expect(aiEngine.testProvider).not.toHaveBeenCalled();
+    expect(test?.ok).toBeNull();
+    expect(view.status).toBe('untested');
+
+    // Another connected model that does use it answers for the key.
+    configs.push(
+      config(2, { api_key_id: 1, base_url: 'https://api.openai.com/v1' }),
+    );
+    expect((await service.test(1)).test?.ok).toBe(true);
+    expect(aiEngine.testProvider).toHaveBeenCalledWith(2);
   });
 
   describe('models', () => {
