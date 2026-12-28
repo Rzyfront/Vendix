@@ -52,6 +52,37 @@ export function analysisSourcesOf(context: unknown): number[] {
   return Array.isArray(list) ? list.filter((v): v is number => typeof v === 'number') : [];
 }
 
+/** In `analysis_sources`: no file by name (an empty list means all of them). */
+const NO_SOURCE = 0;
+
+/** What tells whether the AI, or the person in its place, already went through a file. */
+export type RetriedSource = Pick<FastLaneSourceRow, 'id' | 'lane' | 'pages_pending'> & { ai_batches?: unknown };
+
+/** Its pages were read, written by hand or left out: starting it over would charge the AI again. */
+const isSettledByAi = (source: RetriedSource): boolean =>
+  (Array.isArray(source.ai_batches) && source.ai_batches.length > 0) ||
+  (source.lane === 'ai' && !source.pages_pending?.length);
+
+/**
+ * `analysis_sources` of «Reintentar análisis», after one that did not fit in
+ * the staging: the files that one covered and the ones added since (`pending`).
+ * If it covered them all, it still does; but never a file the AI already went
+ * through: its rows are in the preview and its pages were charged. That also
+ * holds for an empty list left by removing the only file it named.
+ */
+export function retriedAnalysisSources(
+  context: unknown,
+  pending: readonly number[],
+  sources: readonly RetriedSource[],
+): number[] {
+  const before = analysisSourcesOf(context);
+  const settled = new Set(sources.filter((s) => isSettledByAi(s) && !pending.includes(s.id)).map((s) => s.id));
+  if (!before.length && !settled.size) return [];
+  const covered = before.length ? [...before, ...pending] : sources.map((s) => s.id);
+  const ids = [...new Set(covered)].filter((id) => id !== NO_SOURCE && !settled.has(id));
+  return ids.length ? ids : [NO_SOURCE];
+}
+
 export interface SourceSelection {
   /** Files to read now. */
   selected: FastLaneSourceRow[];

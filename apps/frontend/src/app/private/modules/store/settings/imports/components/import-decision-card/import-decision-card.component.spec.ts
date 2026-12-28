@@ -397,7 +397,7 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
     const load = (key: string, patch: object = {}) => ({
       key, label: `Carga ${key}`, store: 'Norte', from: '2026-01-05', to: '2026-01-09', count: 2, amount: '1500000.50', selected: true, blocked: [], ...patch,
     });
-    const overlap = (groups: object[]): HTMLElement =>
+    const overlap = (groups: object[], details: object = {}): HTMLElement =>
       show({
         kind: 'auto_entries_overlap',
         impact: 'high',
@@ -407,8 +407,18 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
           { value: `import_anyway;revert=r1s1${MARK}`, label: 'Importar igual y revertir' },
           { value: 'import_anyway;keep', label: 'Importar igual y cargar todo' },
         ],
-        details: { groups },
+        details: { groups, ...details },
       });
+
+    it('sin permiso para anular asientos no se ofrece elegir cargas; con otro motivo, sí', () => {
+      const loads = [load('r1s1'), load('d9s2', { selected: false })];
+      const picker = (message: string): Element | null => overlap(loads, { message }).querySelector('app-import-stock-loads-picker');
+      expect(picker('Tu archivo mueve inventario. Revertir la carga inicial dejaría el inventario en −300')).not.toBeNull();
+      for (const books of ['', ' de la organización']) {
+        TestBed.resetTestingModule();
+        expect(picker(`Tu archivo mueve inventario. No tienes permiso para anular asientos${books}: pide a quien lo tenga que revierta la carga inicial`)).toBeNull();
+      }
+    });
 
     it('se eligen otras cargas y se envían sin CARGAR; la que no se puede revertir dice por qué', () => {
       const el = overlap([

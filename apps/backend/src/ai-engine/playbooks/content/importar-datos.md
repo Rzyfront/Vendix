@@ -72,7 +72,7 @@
         "arguments": {
           "public_id": "${steps.run.public_id}",
           "decisions": [
-            "<respuesta a ${steps.read}>"
+            "<persona dijo a ${steps.read}>"
           ]
         }
       },
@@ -209,7 +209,7 @@
 # importar-datos
 
 ## steps
-Existencias: no en lote
+Stock aquí, no lote
 requires_importer: da handoff.url
 Adjunto perdido: pídelo
 Sin permiso o módulo: omite y dilo

@@ -54,6 +54,9 @@ const plugCode = (value: string | null): string | null => PLUG_VALUE.exec(value 
 const PREFIXES_MAX = 20;
 const PREFIX_LENGTHS = [10, 4, 2, 1];
 
+/** How the server says, in the card, that this person cannot revert any load (`journal-entries.plan.ts`). */
+const MAY_NOT_VOID = 'No tienes permiso para anular asientos';
+
 const MAPPING_ROUTE = '/admin/accounting/account-mappings';
 
 let nextId = 0;
@@ -384,8 +387,9 @@ export class ImportDecisionCardComponent {
   readonly leaves = computed(() =>
     this.decision().kind === 'opening_double_count' ? (this.listOf('leaves') as ImportDoubleCountLeaf[]) : [],
   );
-  /** With initial stock to replace; one load alone, already proposed, leaves nothing to pick. */
+  /** With initial stock to replace; one load alone, already proposed, leaves nothing to pick, nor does not being allowed to revert. */
   readonly stockLoads = computed(() => {
+    if (String(this.decision().details?.['message'] ?? '').includes(MAY_NOT_VOID)) return [];
     if (this.decision().kind !== 'auto_entries_overlap' || !this.options().some((option) => importAutoEntriesAnswer(option.value)?.stock)) return [];
     const loads = this.listOf('groups') as ImportStockLoad[];
     return loads.length > 1 || loads.some((load) => !load.selected) ? loads : [];
