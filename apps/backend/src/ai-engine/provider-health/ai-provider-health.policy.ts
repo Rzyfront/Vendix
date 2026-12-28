@@ -66,7 +66,8 @@ const persists = (refusal: ProviderRefusal) =>
 /** The connection: does it answer, does it take the key, when does it expire. */
 export function evaluateLink(evidence: ProviderEvidence): LinkProblem | null {
   const { probe, now, previous_link: previous } = evidence;
-  if (probe.kind === 'rejected') return 'rejected';
+  if (probe.kind === 'rejected' || probe.kind === 'missing_key')
+    return 'rejected';
   const refusal = standingRefusal(evidence, 'credentials_rejected');
   if (probe.kind === 'ok') {
     if (probe.expires_at !== null && probe.expires_at <= now) return 'rejected';
@@ -79,8 +80,9 @@ export function evaluateLink(evidence: ProviderEvidence): LinkProblem | null {
   }
   if (refusal) return 'rejected';
   if (probe.kind === 'unsupported') return null;
-  // No answer proves nothing about the key: what was known stays.
-  if (previous && previous !== 'unreachable') return previous;
+  // No answer proves nothing about the key: a refused one stays refused. An
+  // expiry on its way gives way: not answering is already a failure today.
+  if (previous === 'rejected') return previous;
   return evidence.unreachable_streak >= UNREACHABLE_CHECKS
     ? 'unreachable'
     : previous;

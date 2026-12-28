@@ -507,6 +507,11 @@ export class PlatformAlertService implements OnModuleInit, OnModuleDestroy {
     return alert;
   }
 
+  /** ¿Sigue abierto el episodio de una clave de agrupación? */
+  async isGroupOpen(groupKey: string): Promise<boolean> {
+    return (await this.findOpen(fingerprintOf(groupKey))) !== null;
+  }
+
   /** Cierra el episodio abierto de una clave de agrupación, si lo hay. */
   async resolveGroup(
     groupKey: string,

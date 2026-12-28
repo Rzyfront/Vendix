@@ -47,6 +47,7 @@ describe('AI provider outage', () => {
     settings: { enabled: boolean };
     recordNow: jest.Mock;
     resolveGroup: jest.Mock;
+    isGroupOpen: jest.Mock;
   };
   let engine: { refreshConfigurationsIfChanged: jest.Mock };
   let hold: EmbeddingQueueHoldService;
@@ -114,6 +115,7 @@ describe('AI provider outage', () => {
       settings: { enabled: true },
       recordNow: jest.fn(),
       resolveGroup: jest.fn(),
+      isGroupOpen: jest.fn(async () => true),
     };
     engine = { refreshConfigurationsIfChanged: jest.fn(async () => false) };
     hold = new EmbeddingQueueHoldService(queue as any, redis as any);
@@ -277,6 +279,97 @@ describe('AI provider outage', () => {
     expect(alerts.resolveGroup.mock.calls).toEqual([
       ['ai_provider|openrouter.ai|expires_7d', 'superseded'],
     ]);
+  });
+
+  it('stops answering in the last week of the key: it says so, and the expiry comes back after', async () => {
+    expiresAt = new Date(START + 6 * 24 * 60 * MIN).toISOString();
+    await health.check(START);
+    alerts.resolveGroup.mockClear();
+    provider.OLD_KEY = 'down';
+    for (const minute of [5, 10, 15]) await health.check(START + minute * MIN);
+    expect(opened()).toEqual([
+      'ai_provider_expires_7d',
+      'ai_provider_unreachable',
+    ]);
+    provider.OLD_KEY = 'ok';
+    await health.check(START + 20 * MIN);
+    expect(opened().at(-1)).toBe('ai_provider_expires_7d');
+    expect(alerts.resolveGroup.mock.calls).toEqual([
+      ['ai_provider|openrouter.ai|expires_7d', 'superseded'],
+      ['ai_provider|openrouter.ai|unreachable', 'recovered'],
+    ]);
+  });
+
+  it('its alert closed by hand with the AI still down: the other failures speak alone', async () => {
+    provider.OLD_KEY = 'rejected';
+    await health.check(START);
+    expect(redis.data.has(PROVIDER_OUTAGE_KEY)).toBe(true);
+    alerts.isGroupOpen.mockResolvedValue(false);
+    await health.check(START + MIN);
+    expect(redis.data.has(PROVIDER_OUTAGE_KEY)).toBe(false);
+    // Whoever closed it is not told again; the screen still shows it.
+    expect(alerts.recordNow).toHaveBeenCalledTimes(1);
+    expect((await health.snapshot()).connections[0].ok).toBe(false);
+  });
+
+  describe('an active configuration without a usable key', () => {
+    const NO_KEY = 'NO_KEY'; // Not in SECRETS: it resolves to nothing.
+    const CAUSE = 'falta la clave del proveedor o no se puede leer';
+
+    it('the main key emptied is an outage, not a recovery; with a key again it closes', async () => {
+      provider.OLD_KEY = 'rejected';
+      await health.check(START);
+      alerts.resolveGroup.mockClear();
+      key = NO_KEY;
+      await health.check(START + MIN);
+      expect(alerts.resolveGroup).not.toHaveBeenCalled();
+      expect(paused).toBe(true);
+      expect((await health.snapshot()).connections).toMatchObject([
+        { ok: false, problems: [`La IA de Vendix está caída: ${CAUSE}`] },
+      ]);
+      key = 'NEW_KEY';
+      await health.check(START + 2 * MIN);
+      expect(alerts.resolveGroup.mock.calls).toEqual([
+        ['ai_provider|openrouter.ai|rejected', 'recovered'],
+      ]);
+      expect(paused).toBe(false);
+    });
+
+    it('one that worked and lost its key opens its alert, though the main one works', async () => {
+      configKeys = { 1: () => 'NEW_KEY', 2: () => key };
+      await health.check(START);
+      expect(opened()).toEqual([]);
+      key = NO_KEY;
+      await health.check(START + MIN);
+      await health.check(START + 2 * MIN);
+      expect(alerts.recordNow).toHaveBeenCalledTimes(1);
+      expect(alerts.recordNow.mock.calls[0][0].title).toBe(
+        `La conexión de IA con OpenRouter («Modelo 2») está caída: ${CAUSE}`,
+      );
+      expect(paused).toBe(false);
+    });
+
+    it('one that never had a key was never set up: no alert', async () => {
+      configKeys = { 1: () => 'NEW_KEY', 2: () => NO_KEY };
+      await health.check(START);
+      expect(opened()).toEqual([]);
+      expect((await health.snapshot()).connections).toHaveLength(1);
+    });
+  });
+
+  it('tells the screen when the provider does not say the balance', async () => {
+    await health.check(START);
+    expect((await health.snapshot()).connections[0].balance_unknown).toBe(true);
+    balance = 10;
+    await health.check(START + 5 * MIN);
+    expect((await health.snapshot()).connections[0].balance_unknown).toBe(
+      false,
+    );
+    provider.OLD_KEY = 'down';
+    await health.check(START + 10 * MIN);
+    expect((await health.snapshot()).connections[0].balance_unknown).toBe(
+      false,
+    );
   });
 
   it('no balance holds the queue and it resumes when there is again', async () => {

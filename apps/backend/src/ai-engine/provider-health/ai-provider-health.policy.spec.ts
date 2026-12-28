@@ -90,6 +90,17 @@ describe('evaluateLink (QUI-1478)', () => {
       ),
     ).toBe('rejected');
   });
+
+  it.each(['expires_7d', 'expires_1d'] as const)(
+    'no answer with %s open: it stays until the third check and then gives way',
+    (previous_link) => {
+      const probe = { kind: 'unreachable' as const };
+      const after = (unreachable_streak: number) =>
+        evaluateLink(evidence({ probe, unreachable_streak, previous_link }));
+      expect(after(2)).toBe(previous_link);
+      expect(after(3)).toBe('unreachable');
+    },
+  );
 });
 
 describe('evaluateBalance (QUI-1478)', () => {

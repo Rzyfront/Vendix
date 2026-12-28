@@ -186,6 +186,19 @@ describe('SearchIndexReconcilerService', () => {
     expect(report).toMatchObject({ queued: RECONCILE_STORE_MAX, capped: true });
   });
 
+  it.each([
+    [400, true],
+    [300, false],
+  ])(
+    'the store cap reached in its last page (%d orders after 700 products): the rest is told → %s',
+    async (orders, capped) => {
+      records[1] = many(700);
+      others = { order: many(orders) };
+      const report = await service.run({ check_only: false });
+      expect(report).toMatchObject({ queued: RECONCILE_STORE_MAX, capped });
+    },
+  );
+
   it('what failed goes again the same day; what still waits is neither repeated nor counted', async () => {
     records[1] = many(3);
     const remove = jest.fn();

@@ -208,7 +208,10 @@ describe('PlatformAlertService', () => {
     await service.recordNow(event('expires_7d'));
     await service.recordNow(event('expires_7d'));
     expect(send).toHaveBeenCalledTimes(1);
-    await service.resolveGroup('ai_provider|openrouter.ai|expires_7d', 'recovered');
+    const group = 'ai_provider|openrouter.ai|expires_7d';
+    await expect(service.isGroupOpen(group)).resolves.toBe(true);
+    await service.resolveGroup(group, 'recovered');
+    await expect(service.isGroupOpen(group)).resolves.toBe(false);
     expect(send).toHaveBeenCalledTimes(2);
 
     await service.recordNow(event('expires_1d'));

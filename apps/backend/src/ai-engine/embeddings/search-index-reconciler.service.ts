@@ -199,20 +199,23 @@ export class SearchIndexReconcilerService {
         if (!checkOnly && leftover.length > 0) {
           // The job reads the record again and is the one that removes it. It
           // does not call the provider, so it does not count for the caps.
-          report.queued += await this.queueRecords(
+          const removals = await this.queueRecords(
             store.store_id,
             type,
             leftover,
           );
+          report.queued += removals.sent;
         }
-        const sent = checkOnly
-          ? 0
+        const { sent, cut } = checkOnly
+          ? { sent: 0, cut: false }
           : await this.queueRecords(
               store.store_id,
               type,
               pending.map((record) => record.id),
               left,
             );
+        // Also on the last page of the last type, where nothing else looks.
+        if (cut) report.capped = true;
         if (sent > 0) {
           left -= sent;
           queued += sent;
@@ -229,20 +232,27 @@ export class SearchIndexReconcilerService {
     return queued;
   }
 
-  /** Queues up to `max` of the records and says how many really went in. */
+  /**
+   * Queues up to `max` of the records. Says how many really went in and whether
+   * `max` left any out.
+   */
   private async queueRecords(
     storeId: number,
     type: EmbeddableEntityType,
     ids: number[],
     max = ids.length,
-  ): Promise<number> {
+  ): Promise<{ sent: number; cut: boolean }> {
     const jobs: ReturnType<typeof embedJob>[] = [];
+    let cut = false;
     for (const id of ids) {
-      if (jobs.length === max) break;
       const jobId = `reindex-${storeId}-${type}-${id}`;
       const known = await this.queue.getJob(jobId);
       // Still waiting from an earlier comparison: not queued twice.
       if (known && !known.finishedOn) continue;
+      if (jobs.length === max) {
+        cut = true;
+        break;
+      }
       // BullMQ ignores an id it remembers, also of a job that ended or failed.
       if (known) await known.remove();
       jobs.push(
@@ -254,7 +264,7 @@ export class SearchIndexReconcilerService {
       );
     }
     if (jobs.length > 0) await this.queue.addBulk(jobs);
-    return jobs.length;
+    return { sent: jobs.length, cut };
   }
 
   /** Active stores, starting where the last capped run stopped. */

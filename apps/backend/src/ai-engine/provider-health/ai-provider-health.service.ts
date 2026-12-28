@@ -141,8 +141,10 @@ export class AiProviderHealthService
   }
 
   async check(now: number): Promise<void> {
-    const connections = await this.loadConnections();
     const states = await this.readStates();
+    const connections = await this.loadConnections(
+      new Set([...states.values()].flatMap((s) => s.config_ids ?? [])),
+    );
     await this.forgetReplacedKeys(connections, states);
     for (const connection of connections) {
       const { id } = connection;
@@ -186,23 +188,30 @@ export class AiProviderHealthService
     );
   }
 
-  /** While the main provider is down, other AI failures join its alert. */
+  /**
+   * While the main provider is down, other AI failures join its alert. Only if
+   * it is still open: someone may close it, or its ticket, before the provider
+   * is back, and then the other failures have to speak alone.
+   */
   private async markOutage(
     states: Map<string, ProviderHealthState>,
   ): Promise<void> {
     // Without alerts there is nothing to join: the other failures speak alone.
     if (!this.alerts.settings.enabled) return;
     for (const [id, state] of states) {
-      const problem = state.link === 'rejected' ? state.link : state.balance;
-      if (!state.main || (problem !== 'rejected' && problem !== 'no_balance'))
-        continue;
-      await this.redis.set(
-        PROVIDER_OUTAGE_KEY,
-        groupKeyOf(id, problem),
-        'EX',
-        PROVIDER_OUTAGE_TTL_SECONDS,
-      );
-      return;
+      if (!state.main) continue;
+      for (const problem of [state.link, state.balance]) {
+        if (problem !== 'rejected' && problem !== 'no_balance') continue;
+        const groupKey = groupKeyOf(id, problem);
+        if (!(await this.alerts.isGroupOpen(groupKey))) continue;
+        await this.redis.set(
+          PROVIDER_OUTAGE_KEY,
+          groupKey,
+          'EX',
+          PROVIDER_OUTAGE_TTL_SECONDS,
+        );
+        return;
+      }
     }
     await this.redis.del(PROVIDER_OUTAGE_KEY);
   }
@@ -225,6 +234,9 @@ export class AiProviderHealthService
             ? new Date(state.probe.expires_at).toISOString()
             : null,
         balance_usd: state.probe.kind === 'ok' ? state.probe.balance : null,
+        // It answered and did not say the balance: there is no early warning.
+        balance_unknown:
+          state.probe.kind === 'ok' && state.probe.balance === null,
         days_left: state.probe.kind === 'ok' ? state.probe.days_left : null,
         problems: [state.link, state.balance]
           .filter((problem): problem is ProviderProblem => problem !== null)
@@ -266,10 +278,10 @@ export class AiProviderHealthService
       now - probeAt >= PROBE_EVERY_MS ||
       lastRefusal > probeAt
     ) {
-      probe =
-        connection.host === OPENROUTER_HOST
-          ? await probeOpenRouterKey(connection.apiKey)
-          : { kind: 'unsupported' };
+      if (!connection.apiKey) probe = { kind: 'missing_key' };
+      else if (connection.host === OPENROUTER_HOST)
+        probe = await probeOpenRouterKey(connection.apiKey);
+      else probe = { kind: 'unsupported' };
       probeAt = now;
       streak = probe.kind === 'unreachable' ? streak + 1 : 0;
       // Refused by the check before and accepted now, with the same key.
@@ -442,6 +454,7 @@ export class AiProviderHealthService
 
     const confirmed =
       state.probe.kind === 'rejected' ||
+      state.probe.kind === 'missing_key' ||
       (state.probe.kind === 'ok' &&
         ((state.probe.expires_at !== null && state.probe.expires_at <= now) ||
           (state.probe.balance !== null && state.probe.balance <= 0)));
@@ -466,7 +479,10 @@ export class AiProviderHealthService
     return fallback?.id ?? null;
   }
 
-  private async loadConnections(): Promise<Connection[]> {
+  /** `watched`: configurations that already had a key in an earlier check. */
+  private async loadConnections(
+    watched: ReadonlySet<number>,
+  ): Promise<Connection[]> {
     const [configs, searchConfigId] = await Promise.all([
       this.prisma.ai_engine_configs.findMany({
         where: { is_active: true },
@@ -481,7 +497,15 @@ export class AiProviderHealthService
         row,
         (name) => process.env[name] || this.config.get<string>(name),
       );
-      if (!apiKey) continue;
+      // Without a usable key it does not work, and that is a problem when the
+      // platform counts on it. Others were never set up (the voice models are
+      // created without a key on purpose): nothing broke there.
+      const expected =
+        row.is_default ||
+        row.id === searchConfigId ||
+        watched.has(row.id) ||
+        Boolean(row.saved_key?.value_encrypted);
+      if (!apiKey && !expected) continue;
       const host = hostOf(row);
       const byKey = hosts.get(host) ?? new Map<string, typeof configs>();
       byKey.set(apiKey, [...(byKey.get(apiKey) ?? []), row]);
@@ -580,8 +604,14 @@ function problemText(
         probe.kind === 'rejected'
           ? probe.expired
           : probe.kind === 'ok' && probe.expires_at !== null;
+      const cause =
+        probe.kind === 'missing_key'
+          ? 'falta la clave del proveedor o no se puede leer'
+          : expired
+            ? 'la clave del proveedor venció'
+            : 'el proveedor rechaza la clave';
       return {
-        title: `${down}: ${expired ? 'la clave del proveedor venció' : 'el proveedor rechaza la clave'}`,
+        title: `${down}: ${cause}`,
         message: `${affects} Qué hacer: ${renew}${waits}`,
       };
     }

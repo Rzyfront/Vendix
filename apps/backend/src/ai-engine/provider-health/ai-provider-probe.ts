@@ -14,6 +14,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type ProviderProbe =
   | { kind: 'unsupported' }
+  /** The configuration is active and has no key that can be used. */
+  | { kind: 'missing_key' }
   | { kind: 'unreachable'; status?: number }
   | { kind: 'rejected'; status: number; expired: boolean }
   | {

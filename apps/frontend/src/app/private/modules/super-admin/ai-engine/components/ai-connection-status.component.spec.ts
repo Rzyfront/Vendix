@@ -19,6 +19,7 @@ const HEALTH: AIProviderHealth = {
       can_check: true,
       expires_at: null,
       balance_usd: 4.5,
+      balance_unknown: false,
       days_left: 9,
       problems: ['OpenRouter rechaza la conexión: la IA no funciona'],
     },
@@ -68,6 +69,24 @@ describe('AIConnectionStatusComponent (QUI-1478)', () => {
     expect(text()).toContain('rechaza la conexión');
     expect(text()).toContain('USD 4.50');
     expect(text()).toContain('12 pendientes');
+  });
+
+  it('dice cuando el proveedor no informa el saldo', async () => {
+    expect(text()).not.toContain('Saldo no informado');
+    const connection = {
+      ...HEALTH.connections[0],
+      ok: true,
+      problems: [],
+      balance_usd: null,
+      balance_unknown: true,
+    };
+    service.getProviderHealth.and.returnValue(
+      of({ ...HEALTH, connections: [connection] }),
+    );
+    fixture.componentInstance.load();
+    await fixture.whenStable();
+    expect(text()).toContain('Funciona');
+    expect(text()).toContain('Saldo no informado: ponle un tope a la clave');
   });
 
   it('revisar solo cuenta y no pide confirmación', async () => {

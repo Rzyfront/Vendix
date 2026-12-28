@@ -84,7 +84,8 @@ import {
               La búsqueda inteligente espera a que vuelva la conexión:
               {{ state.queue.waiting | number }} pendientes. Se completan solos.
             } @else {
-              {{ state.queue.waiting | number }} registros por indexar ahora.
+              {{ state.queue.waiting | number }} tareas de la búsqueda por hacer
+              ahora.
             }
           </p>
           <p class="text-sm text-text-secondary">{{ comparison() }}</p>
@@ -170,6 +171,10 @@ export class AIConnectionStatusComponent implements OnInit {
       facts.push(`La clave vence el ${formatDate(connection.expires_at)}`);
     if (connection.balance_usd !== null)
       facts.push(`Saldo: USD ${connection.balance_usd.toFixed(2)}`);
+    if (connection.balance_unknown)
+      facts.push(
+        'Saldo no informado: ponle un tope a la clave para recibir el aviso previo',
+      );
     if (!connection.can_check)
       facts.push('No informa vencimiento ni saldo: se vigila con el uso real');
     return (

@@ -610,6 +610,8 @@ export interface AIProviderConnection {
   can_check: boolean;
   expires_at: string | null;
   balance_usd: number | null;
+  /** Respondió sin decir el saldo: no puede haber aviso previo por saldo. */
+  balance_unknown: boolean;
   days_left: number | null;
   problems: string[];
 }
