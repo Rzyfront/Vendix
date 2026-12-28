@@ -76,6 +76,17 @@ describe('Analytics-metrics contract (Anchor regression)', () => {
       ).toBe(80);
     });
 
+    it('QUI-1418: takes out the IVA given back to customers (27.600 − 120.300)', () => {
+      expect(
+        computeNetVatPosition({
+          iva_generado: 29_500,
+          iva_devuelto: 1_900,
+          iva_descontable: 120_300,
+          reteiva_sufrida: 0,
+        }),
+      ).toBe(-92_700);
+    });
+
     it('can return a negative favor balance', () => {
       expect(
         computeNetVatPosition({

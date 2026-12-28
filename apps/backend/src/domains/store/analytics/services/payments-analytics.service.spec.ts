@@ -211,6 +211,10 @@ describe('PaymentsAnalyticsService', () => {
       await service.getSummary(QUERY);
       const totals = capturedSql()[0];
       expect(totals.text).toContain('SELECT SUM(r.amount - r.withholding_reversed + r.interest_refund)');
+      // QUI-1418: el pago cancelado no está en lo recaudado; su devolución tampoco se resta.
+      expect(totals.text).toMatch(
+        /SUM\(rf\.refunded\) FILTER \(WHERE p\.state IN \('succeeded', ?'captured', ?'refunded', ?'partially_refunded'\)\)/,
+      );
     });
   });
 
