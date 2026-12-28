@@ -64,6 +64,8 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       const [{ user_id }] = employees;
       expect(user_id).not.toBeNull();
       expect((await w.effects(run)).filter((effect) => effect.kind === 'user_provisioning')).toHaveLength(1);
+      // An account of the load has no other access than the one the load gave.
+      expect((await w.codes(run)).flat()).not.toContain('account_access_unknown');
 
       expect(await w.undo(a, run)).toBe('reverted');
       expect((await saved()).every((e: any) => e.status !== 'active')).toBe(true);
@@ -167,6 +169,19 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
     expect(await w.db().users.count({ where: { id: { in: created.map((user: any) => user.id) }, state: 'archived' } })).toBe(3);
   });
 
+  it('un cliente repetido y hallado por un solo dato: la fila dice las dos cosas y entra una sola vez', async () => {
+    const vip = await segment(`Repetido ${w.uid()}`);
+    const ana = await w.customer(a, { phone: `3${w.digits()}` });
+    const run = await w.preview(a, [
+      { target: 'crm_segment_members', rows: [{ document: ana.document_number, phone: '', segment: vip.name }, { document: w.digits(), phone: ana.phone, segment: vip.name }] },
+    ]);
+    expect((await w.rows(run)).map((row) => row.action)).toEqual(['create', 'skip']);
+    expect(await w.codes(run)).toEqual([[], ['duplicate_in_file', 'partial_match']]);
+    expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { errors: 0 } });
+    expect(await membersOf(vip.id)).toEqual([ana.id]);
+    expect(await w.items(run)).toHaveLength(1);
+  });
+
   it('un teléfono igual al documento de otro cliente no lo empareja, ni al revés', async () => {
     const vip = await segment(`Cruce ${w.uid()}`);
     const number = `3${w.digits()}`;
@@ -220,9 +235,11 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
         expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
         expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
         expect((await w.codes(run)).flat()).not.toContain('account_before_unknown');
+        // Cut after giving it, nobody can tell it from one given by hand.
+        expect(await warned(run)).toEqual([cut === 'after', false]);
         expect(await w.undo(a, run)).toBe('reverted');
         expect(await defaults(user.id)).toEqual([user.main_store_id, 'ORG_ADMIN']);
-        expect(await w.db().store_users.count({ where: { store_id: a.store_id, user_id: user.id } })).toBe(0);
+        expect(await accesses(user.id)).toBe(0);
       },
     );
 
@@ -239,9 +256,10 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
       expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
       expect(await told(run)).toEqual([true]);
+      expect(await warned(run)).toEqual([true]);
       expect(await w.undo(a, run)).toBe('reverted');
       expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
-      expect(await w.db().store_users.count({ where: { store_id: a.store_id, user_id: user.id } })).toBe(0);
+      expect(await accesses(user.id)).toBe(0);
     });
 
     // u5-47: the page is cut when it already said how the account was, and before touching it.
@@ -251,6 +269,9 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       spy.mockRestore();
     };
     const told = async (run: any) => (await w.codes(run)).map((codes) => codes.includes('account_change_unknown'));
+    /** The rows that say, before undoing, that the access to this store goes away and who gave it is not known. */
+    const warned = async (run: any) => (await w.rows(run)).map((row) => (row.errors ?? []).some((issue: any) => issue.message.includes('ese acceso se retira')));
+    const accesses = (id: number, store_id = a.store_id): Promise<number> => w.db().store_users.count({ where: { store_id, user_id: id } });
     const byHand = async (id: number, { store = false, app = false, link = false }) => {
       if (store) await w.db().users.update({ where: { id }, data: { main_store_id: a.store_id } });
       if (app) await w.db().user_settings.update({ where: { user_id: id }, data: { app_type: 'STORE_ADMIN' } });
@@ -271,7 +292,9 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
         if (again) await w.cut(a, run, 'employees', 'after');
         expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
         expect(await told(run)).toEqual([true, false]);
+        expect(await warned(run)).toEqual([again || !!change.link, false]);
         expect(await w.undo(a, run)).toBe('reverted');
+        expect(await accesses(user.id)).toBe(0);
         // What the load did change goes back; what the person changed stays.
         expect(await defaults(user.id)).toEqual([change.store ? a.store_id : user.main_store_id, change.app ? 'STORE_ADMIN' : 'ORG_ADMIN']);
       });
@@ -283,9 +306,87 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
       await cutBeforeTouching(run);
       expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
       expect(await told(run)).toEqual([false]);
+      expect(await warned(run)).toEqual([false]);
       expect(await defaults(user.id)).toEqual([a.store_id, 'STORE_ADMIN']);
       expect(await w.undo(a, run)).toBe('reverted');
       expect(await defaults(user.id)).toEqual([user.main_store_id, 'ORG_ADMIN']);
+    });
+
+    // u5-49: the access to this store, given by a person while the load was cut.
+    it.each([[false], [true]])('una persona le da a mano solo el acceso a la tienda: la fila avisa antes de deshacer que se retira (otro corte tras escribir: %s)', async (again) => {
+      const { user, row } = await withAccount();
+      const run = await w.preview(a, [{ target: 'employees', rows: [row as any, employee({}) as any] }]);
+      await cutBeforeTouching(run);
+      await byHand(user.id, { link: true });
+      if (again) await w.cut(a, run, 'employees', 'after');
+      expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 2, errors: 0 } });
+      expect(await told(run)).toEqual([false, false]);
+      expect(await warned(run)).toEqual([true, false]);
+      const [said] = (await w.rows(run))[0].errors.filter((issue: any) => issue.code === 'account_access_unknown');
+      expect(said.message).toContain('ese acceso se retira');
+      expect(said.message).toContain('vuelve a dárselo en Usuarios');
+      expect(await accesses(user.id)).toBe(1);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await accesses(user.id)).toBe(0);
+      expect(await accesses(user.id, user.main_store_id)).toBe(1);
+      expect(await defaults(user.id)).toEqual([user.main_store_id, 'ORG_ADMIN']);
+    });
+
+    it('el primer intento murió antes de mirar la cuenta y luego le dan el acceso: no se sabe, y la fila lo dice', async () => {
+      const { user, row } = await withAccount();
+      const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+      await w.cut(a, run, 'employees', 'before');
+      await byHand(user.id, { link: true });
+      expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
+      expect(await warned(run)).toEqual([true]);
+      expect(await w.undo(a, run)).toBe('reverted');
+      expect(await accesses(user.id)).toBe(0);
+    });
+
+    /** Given when the page had already started and before the load read the account: its date says nothing. */
+    const givenAtTheStart = (id: number) => {
+      const target = w.registry.require('employees') as any;
+      const real = target.keepAccounts.bind(target);
+      jest.spyOn(target, 'keepAccounts').mockImplementationOnce(async (...args: unknown[]) => {
+        await byHand(id, { link: true });
+        return real(...args);
+      });
+    };
+
+    describe.each([['antes de cargar', false], ['al empezar la página, antes del primer intento de escribir', true]])('ya tenía el acceso a la tienda (%s)', (_when, atTheStart) => {
+      it.each([['antes de escribir', false], ['después de escribir', true]])('corte %s: sin aviso, y deshacer lo conserva', async (_how, after) => {
+        const { user, row } = await withAccount();
+        const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+        if (atTheStart) givenAtTheStart(user.id);
+        else await byHand(user.id, { link: true });
+        if (after) await w.cut(a, run, 'employees', 'after');
+        else await cutBeforeTouching(run);
+        expect(await accesses(user.id)).toBe(1);
+        expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
+        expect(await warned(run)).toEqual([false]);
+        expect(await w.undo(a, run)).toBe('reverted');
+        expect(await accesses(user.id)).toBe(1);
+        expect(await defaults(user.id)).toEqual([user.main_store_id, 'ORG_ADMIN']);
+      });
+
+      it('la marca de una versión anterior no lo dice: solo cuenta la fecha del acceso', async () => {
+        const { user, row } = await withAccount();
+        const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
+        if (atTheStart) givenAtTheStart(user.id);
+        else await byHand(user.id, { link: true });
+        await cutBeforeTouching(run);
+        const [table] = await w.db().import_tables.findMany({ where: { run_id: run.id } });
+        const mark = table.page_mark as any;
+        for (const photo of Object.values<any>(mark.evidence)) {
+          expect(photo[user.id].member_at_start).toBe(true);
+          delete photo[user.id].member_at_start;
+        }
+        await w.db().import_tables.update({ where: { id: table.id }, data: { page_mark: mark } });
+        await w.load(a, run);
+        expect(await warned(run)).toEqual([atTheStart]);
+        expect(await w.undo(a, run)).toBe('reverted');
+        expect(await accesses(user.id)).toBe(atTheStart ? 0 : 1);
+      });
     });
 
     it('dos tiendas: la misma persona con cuenta en otra organización queda como estaba', async () => {
@@ -296,11 +397,14 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
         data: { organization_id: b.organization_id, username: `b-${tag}`, email: `b-${tag}@harness.test`, first_name: 'Ana', last_name: tag, password: 'not-a-real-hash', state: 'active', document_type: 'CC', document_number: user.document_number, main_store_id: b.store_id },
       });
       await w.db().user_settings.create({ data: { user_id: theirs.id, app_type: 'ORG_ADMIN', config: {} } });
+      await w.db().store_users.create({ data: { store_id: b.store_id, user_id: theirs.id } });
       const run = await w.preview(a, [{ target: 'employees', rows: [row as any] }]);
       await cutBeforeTouching(run);
-      await byHand(user.id, { store: true });
+      await byHand(user.id, { store: true, link: true });
       await w.load(a, run);
+      expect(await warned(run)).toEqual([true]);
       await w.undo(a, run);
+      expect([await accesses(user.id), await accesses(user.id, user.main_store_id), await accesses(theirs.id, b.store_id)]).toEqual([0, 1, 1]);
       expect(await defaults(user.id)).toEqual([a.store_id, 'ORG_ADMIN']);
       expect(await defaults(theirs.id)).toEqual([b.store_id, 'ORG_ADMIN']);
       const [{ page_mark }] = await w.db().import_tables.findMany({ where: { run_id: run.id } });
@@ -331,6 +435,7 @@ describeDestructiveE2E('u3-22 · a cut load of people, rooms and segments goes o
     expect(user).toBeDefined();
     expect(await w.load(a, run)).toMatchObject({ status: 'completed', counters: { created: 1, errors: 0 } });
     expect(await w.db().users.count({ where: { document_number: row.document_number } })).toBe(1);
+    expect((await w.codes(run)).flat()).not.toContain('account_access_unknown');
     expect(await w.undo(a, run)).toBe('reverted');
     expect((await w.db().users.findUniqueOrThrow({ where: { id: user.id } })).state).toBe('inactive');
   });
