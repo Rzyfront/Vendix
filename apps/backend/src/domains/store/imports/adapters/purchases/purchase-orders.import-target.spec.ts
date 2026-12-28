@@ -140,6 +140,23 @@ describe('purchase header', () => {
     expect(groups.map((g) => g.map((t) => t.id))).toEqual([['7', '5', '8', '9']]);
   });
 
+  it('reads the labels of the electronic invoice, with the time of the date', () => {
+    expect(
+      header({ 'Número factura': 'FE-9', 'Nombre emisor': 'ABC', 'Fecha y hora de generación': '05/12/2026 10:33:00' }),
+    ).toMatchObject({ invoice_number: { value: 'FE-9' }, supplier: { value: 'ABC' }, date: { value: '05/12/2026 10:33:00' } });
+  });
+
+  it('orders the tables of a PDF with text (`p2t1`) and the ones written by hand by their page', () => {
+    const one = { supplier: 'ABC', invoice_number: 'FE-1' };
+    const groups = groupPurchaseDocuments([
+      table('1', 'p2t1', {}),
+      table('2', 'p1t2', {}),
+      table('3', 'p1', one),
+      { ...table('4', 'm1', {}), is_manual: true, locator: 'pág. 3 · a mano' },
+    ]);
+    expect(groups.map((g) => g.map((t) => t.id))).toEqual([['3', '2', '1', '4']]);
+  });
+
   it('another number, NIT or supplier is another invoice; sheets without a header never join', () => {
     const ids = (tables: Parameters<typeof groupPurchaseDocuments>[0]) => groupPurchaseDocuments(tables).map((g) => g.map((t) => t.id));
     expect(
@@ -202,6 +219,45 @@ describe('purchase line', () => {
   it('warns when quantity × cost is not the printed line total, with or without VAT', () => {
     expect(codes({ sku: 'A', quantity: 2, unit_cost: 100, amount: 238, tax_rate: 19 })).toEqual([]);
     expect(codes({ sku: 'A', quantity: 2, unit_cost: 100, amount: 180 })).toEqual(['line_total_mismatch']);
+  });
+
+  it('reads the discount as the line total tells: 10 × 1.000 with 10 % is 9.000', () => {
+    const line = (data: Record<string, unknown>) => readPurchaseLine({ sku: 'A', quantity: 10, unit_cost: 1000, ...data });
+    expect(line({ discount_percentage: '10 %', amount: 9000 })).toMatchObject({ discount: 1000, discount_percentage: 10, issues: [] });
+    expect(line({ discount_percentage: 10, tax_rate: 19, amount: 10710 })).toMatchObject({ discount: 1000, issues: [] });
+    expect(line({ discount_percentage: 0.1, amount: 9000 })).toMatchObject({ discount: 1000, issues: [] });
+    expect(line({ discount_percentage: 10, discount_amount: 500, amount: 9500 })).toMatchObject({ discount: 500, discount_percentage: 10, issues: [] });
+    expect(line({ discount_amount: '-1.000', amount: 9000 })).toMatchObject({ discount: 1000, issues: [] });
+    // «Descuento: 50» que el total de la línea dice que es dinero, y «1.000», que nunca es un porcentaje.
+    expect(line({ discount_percentage: 50, amount: 9950 })).toMatchObject({ discount: 50, discount_percentage: null, issues: [] });
+    expect(line({ discount_percentage: '1.000', amount: 9000 })).toMatchObject({ discount: 1000, issues: [] });
+    expect(line({ discount_amount: 10001 }).issues.map((i) => i.code)).toEqual(['too_large']);
+    // Sin costo impreso, el total de la línea ya trae el descuento.
+    expect(readPurchaseLine({ sku: 'A', quantity: 10, amount: 9000, discount_percentage: 10 })).toMatchObject({ unit_cost: 900, discount: 0 });
+  });
+
+  it('each column has its own cap', () => {
+    expect(codes({ sku: 'A', quantity: 1, unit_cost: 99_999_999 })).toEqual([]);
+    expect(codes({ sku: 'A', quantity: 1, unit_cost: 120_000_000 })).toEqual(['too_large']);
+    expect(codes({ sku: 'A', quantity: 1, amount: 120_000_000 })).toEqual(['too_large']);
+    expect(codes({ sku: 'A', quantity: 200, unit_cost: 99_999_999 })).toEqual(['too_large']);
+  });
+
+  it('a rate that is not VAT travels only when the invoice names the tax', () => {
+    const tax = (tax_rate: unknown, more: Record<string, unknown> = {}, title?: string) => {
+      const line = readPurchaseLine({ sku: 'A', quantity: 1, unit_cost: 100, tax_rate, ...more }, title);
+      return [line.tax_rate, line.tax_type, ...line.issues.map((i) => i.code)];
+    };
+    expect(tax(8)).toEqual([null, null, 'tax_rate_unusual']);
+    expect(tax(8, {}, 'IVA')).toEqual([null, null, 'tax_rate_unusual']);
+    expect(tax('8 % INC')).toEqual([8, 'inc']);
+    expect(tax(8, { tax_type: 'Impoconsumo' })).toEqual([8, 'inc']);
+    expect(tax(8, {}, 'INC (%)')).toEqual([8, 'inc']);
+    expect(tax('IVA 19%')).toEqual([19, null]);
+    expect(tax(19)).toEqual([19, null]);
+    expect(tax(0)).toEqual([0, null]);
+    expect(tax('')).toEqual([null, null]);
+    expect(tax('ocho')).toEqual([null, null, 'invalid']);
   });
 
   it('the printed total says whether the costs include the VAT', () => {
@@ -302,6 +358,8 @@ interface Page {
   key?: string;
   header?: Record<string, string>;
   lines: (string | number)[][];
+  /** Fields and titles of the columns; without it, {@link COLUMNS}. */
+  columns?: readonly (readonly [field: string, header: string])[];
 }
 
 describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer (Postgres)', () => {
@@ -370,7 +428,9 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
             target_key: 'purchase_orders',
             movement: 'purchase',
             status: 'ready',
-            column_map: COLUMNS.map((field, column_index) => ({ column_index, header: field, field, decided_by: 'llm' })),
+            column_map: (page.columns ?? COLUMNS.map((field) => [field, field] as const)).map(([field, header], column_index) => ({
+              column_index, header, field, decided_by: 'llm',
+            })),
             ...(page.header ? { document_header: Object.entries(page.header).map(([key, value]) => ({ key, value })) } : {}),
           },
         });
@@ -550,8 +610,8 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     expect(await w.codes()).toEqual([
       ['warning', 'create', 'document_folded'],
       ['warning', 'create', 'document_line'],
-      ['valid', 'create'],
-      ['warning', 'create', 'product_by_name'],
+      ['warning', 'create', 'tax_unconfirmed'],
+      ['warning', 'create', 'product_by_name', 'tax_unconfirmed'],
     ]);
     const tables = await db().import_tables.findMany({ where: { run_id: w.run.id }, orderBy: { id: 'asc' } });
     const headers = tables.map((t) => view.documentHeaderView(t as never)?.fields.map((f) => f.value));
@@ -724,7 +784,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     const w = await review(shop, [file]);
     expect(await w.codes()).toEqual([
       ['warning', 'create', 'document_line'],
-      ['warning', 'create', 'document_folded'],
+      ['warning', 'create', 'tax_unconfirmed', 'document_folded'],
     ]);
     await w.load();
     const orders = await w.orders();
@@ -749,14 +809,14 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
   it.each([
     ['dejarla por fuera', null],
     ['moverla a otro módulo', 'suppliers'],
-  ])('página 2 con un cuadro de impuestos: %s libera la página 1 sin editar nada más', async (_label, target_key) => {
+  ])('página 2 con filas que no son de la factura: %s libera la página 1 sin editar nada más', async (_label, target_key) => {
     await catalogue(shop);
     const tax = nit();
     await supplier(shop, 'ABC', tax);
     const w = await review(shop, [
       [
-        { header: { NIT: tax, Factura: 'T-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
-        { lines: [['Base', 'IVA 19 %', 'n/a', 'x', '', 'x']] },
+        { header: { NIT: tax, Factura: 'T-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, 0, 100]] },
+        { lines: [['Nota', 'Ver el anexo', 'n/a', 'x', '', 'x']] },
       ],
     ]);
     expect((await w.codes())[0]).toEqual(['error', 'error', 'document_lines_invalid']);
@@ -790,7 +850,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     await supplier(shop, 'ABC', tax);
     const w = await review(shop, [
       [
-        { header: { NIT: tax, Factura: 'S-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] },
+        { header: { NIT: tax, Factura: 'S-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, 0, 100]] },
         { header: { NIT: tax, Factura: 'S-1' }, lines: [['PAN-1', '', 'dos', 60, '', 60]] },
       ],
     ]);
@@ -840,16 +900,37 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     expect((card.options as { value: string }[]).map((o) => o.value)).not.toContain('create');
   });
 
-  it.each([
-    ['119', 'Puede faltar el IVA'],
-    ['90', 'Puede haber un descuento'],
-  ])('un total impreso de %s sobre 100 dice qué puede faltar', async (total, hint) => {
+  it('una factura que no cuadra dice una sola cosa: la tarjeta del total, que frena la carga hasta responder', async () => {
     await catalogue(shop);
     const tax = nit();
     await supplier(shop, 'ABC', tax);
-    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'I-1', Fecha: '2026-12-01', Total: total }, lines: [['CAM-1', '', 1, 100, '', 100]] }]]);
-    expect(await w.codes()).toEqual([['warning', 'create', 'document_total_mismatch']]);
-    expect(JSON.stringify((await w.rows())[0].errors)).toContain(hint);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'I-1', Fecha: '2026-12-01', Total: '90' }, lines: [['CAM-1', '', 1, 100, 0, 100]] }]]);
+    expect(await w.codes()).toEqual([['valid', 'create']]);
+    const [card, ...rest] = await w.cards();
+    expect([card.kind, card.impact, card.status, rest]).toEqual(['document_total', 'high', 'open', []]);
+    expect((await w.fresh()).status).toBe('needs_input');
+    await w.answer('document_total', (card.options as { value: string }[])[0].value);
+    expect((await w.fresh()).status).toBe('ready');
+    await w.load();
+    expect(Number((await w.orders())[0].total_amount)).toBe(100);
+  });
+
+  it.each([
+    ['Descuento', '10', '90', 'document_discount', 'descuento general de 10'],
+    ['IVA', '19', '119', 'document_total_mismatch', '«IVA» por 19'],
+  ])('la factura cobra aparte «%s»: se avisa cuánto es, no se reparte y no hay tarjeta', async (label, amount, total, code, words) => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [{ header: { NIT: tax, Factura: 'I-2', Fecha: '2026-12-01', [label]: amount, Total: total }, lines: [['CAM-1', '', 1, 100, '', 100]] }],
+    ]);
+    expect(await w.cards()).toEqual([]);
+    expect(await w.codes()).toEqual([['warning', 'create', code, 'tax_unconfirmed']]);
+    expect(JSON.stringify((await w.rows())[0].errors)).toContain(words);
+    await w.load();
+    const [order] = await w.orders();
+    expect([Number(order.total_amount), Number(order.discount_amount ?? 0)]).toEqual([100, 0]);
   });
 
   it('con varias bodegas pregunta a cuál llega; una inactiva no se ofrece', async () => {
@@ -884,7 +965,7 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     await catalogue(shop);
     const tax = nit();
     await supplier(shop, 'ABC', tax);
-    const file: Page[] = [{ header: { NIT: tax, Factura: 'R-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, '', 100]] }];
+    const file: Page[] = [{ header: { NIT: tax, Factura: 'R-1', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, 0, 100]] }];
     const w = await review(shop, [file, file]);
     // Revisar ya lo dice en las dos, con el archivo que la repite.
     expect(await w.codes()).toEqual(Array(2).fill(['warning', 'create', 'invoice_repeated_in_run']));
@@ -960,42 +1041,290 @@ describeDestructiveE2E('PurchaseOrdersImportTarget · Revisar, Cargar y Deshacer
     expect(await undo(shop, job.run_id)).toEqual([expect.objectContaining({ status: 'reverted', reason: 'already_reverted' })]);
   });
 
-  it('una tienda con flujo de aprobación de compras: la orden nace retenida en la misma transacción', async () => {
+  describe('tienda con flujo de aprobación de compras (P4)', () => {
+    const governed = async (tax: string) => {
+      await catalogue(shop);
+      await supplier(shop, 'ABC', tax);
+      await db().stores.update({ where: { id: shop.store_id }, data: { industries: ['administration'] as never } });
+      const definition = await db().workflow_definitions.create({
+        data: {
+          organization_id: shop.organization_id,
+          store_id: shop.store_id,
+          key: `po-${uid()}`,
+          name: 'Aprobar compras',
+          status: 'active',
+          created_by_user_id: shop.user_id,
+        } as never,
+      });
+      const version = await db().workflow_versions.create({
+        data: {
+          store_id: shop.store_id,
+          definition_id: definition.id,
+          version: 1,
+          published_by_user_id: shop.user_id,
+          schema_version: 'vendix.workflow/v1',
+          definition: { governs: { operation: 'purchase_order.approve', min_amount: 0 } },
+          definition_hash: 'b'.repeat(64),
+        } as never,
+      });
+      await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } as never });
+    };
+    const gates = () =>
+      db().workflow_approval_gates.findMany({
+        where: { store_id: shop.store_id },
+        select: { operation: true, entity_id: true, status: true, amount: true },
+      });
+
+    it.each([
+      ['todas las líneas con tarifa', [19, 5], 1, false],
+      ['una línea sin tarifa', [19, ''], 0, true],
+      ['0 explícito', [19, 0], 1, false],
+    ])('%s → %#', async (_label, rates, requests, warned) => {
+      const tax = nit();
+      await governed(tax);
+      const w = await review(shop, [
+        [{ header: { NIT: tax, Factura: 'G-1' }, lines: [['CAM-1', '', 1, 100, rates[0], ''], ['PAN-1', '', 1, 100, rates[1], '']] }],
+      ]);
+      expect((await w.codes())[0].includes('tax_unconfirmed')).toBe(warned);
+      await w.load();
+      const [order] = await w.orders();
+      expect(order.status).toBe('draft');
+      expect((await gates()).map((g) => [g.operation, g.entity_id, g.status])).toEqual(
+        Array(requests).fill(['purchase_order.approve', order.id, 'pending']),
+      );
+    });
+
+    it('confirmar el IVA y aprobar deja una sola solicitud, por el total con IVA', async () => {
+      const tax = nit();
+      await governed(tax);
+      const w = await review(shop, [[{ header: { NIT: tax, Factura: 'G-2' }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
+      await w.load();
+      const [order] = await w.orders();
+      expect(await gates()).toEqual([]);
+      const none = {} as never;
+      // Compras: the same service, with the audit of the screen.
+      const screen = new PurchaseOrdersService(
+        prisma, none, none, none, none, none, { log: jest.fn(), logCustom: jest.fn() } as never, none, none, none, events as never, none, none, none, none,
+      );
+      const approve = () => as(shop, () => screen.approve(order.id));
+      await expect(approve()).rejects.toThrow();
+      expect(await gates()).toEqual([]);
+      await as(shop, () => screen.confirmLineTaxes(order.id, [{ line_id: order.purchase_order_items[0].id, tax_rate: 19 }]));
+      await approve().catch(() => undefined);
+      expect((await gates()).map((g) => [g.entity_id, g.status, Number(g.amount)])).toEqual([[order.id, 'pending', 119]]);
+    });
+  });
+
+  it('el aviso de impuestos (`tax_warning`) que devuelva la compra queda en la fila cargada', async () => {
     await catalogue(shop);
     const tax = nit();
     await supplier(shop, 'ABC', tax);
-    await db().stores.update({ where: { id: shop.store_id }, data: { industries: ['administration'] as never } });
-    const definition = await db().workflow_definitions.create({
-      data: {
-        organization_id: shop.organization_id,
-        store_id: shop.store_id,
-        key: `po-${uid()}`,
-        name: 'Aprobar compras',
-        status: 'active',
-        created_by_user_id: shop.user_id,
-      } as never,
-    });
-    const version = await db().workflow_versions.create({
-      data: {
-        store_id: shop.store_id,
-        definition_id: definition.id,
-        version: 1,
-        published_by_user_id: shop.user_id,
-        schema_version: 'vendix.workflow/v1',
-        definition: { governs: { operation: 'purchase_order.approve', min_amount: 0 } },
-        definition_hash: 'b'.repeat(64),
-      } as never,
-    });
-    await db().workflow_definitions.update({ where: { id: definition.id }, data: { published_version_id: version.id } as never });
-    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'G-1' }, lines: [['CAM-1', '', 1, 100, '', '']] }]]);
+    const { writer } = target as unknown as { writer: PurchaseOrdersService };
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'W-1' }, lines: [['CAM-1', '', 1, 100, 19, '']] }]]);
+    const real = writer.create.bind(writer);
+    const spy = jest.spyOn(writer, 'create').mockImplementation(async (body, options) => ({ ...(await real(body, options)), tax_warning: 'La compra no cambió los impuestos de «Camisa azul»' }) as never);
+    try {
+      await w.load();
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await w.rows())[0].errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'tax_warning', severity: 'warning' })]));
+  });
+
+  const DISCOUNTS = [['sku', 'Código'], ['quantity', 'Cantidad'], ['unit_cost', 'Valor unitario'], ['discount_percentage', '% Dcto'], ['tax_rate', 'IVA'], ['amount', 'Total']] as const;
+
+  it('una factura con 10 % de descuento por línea queda por lo facturado, sin aviso', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [
+        {
+          columns: DISCOUNTS,
+          header: { NIT: tax, Factura: 'D-1', Fecha: '2026-12-01', Total: '10.710' },
+          lines: [['CAM-1', 10, '1.000', '10 %', 19, '9.000']],
+        },
+      ],
+    ]);
+    expect(await w.codes()).toEqual([['valid', 'create']]);
+    expect(await w.cards()).toEqual([]);
     await w.load();
     const [order] = await w.orders();
-    expect(order.status).toBe('draft');
-    expect(
-      await db().workflow_approval_gates.findMany({
-        where: { store_id: shop.store_id },
-        select: { operation: true, entity_id: true, status: true },
-      }),
-    ).toEqual([{ operation: 'purchase_order.approve', entity_id: order.id, status: 'pending' }]);
+    expect([Number(order.subtotal_amount), Number(order.tax_amount), Number(order.total_amount)]).toEqual([9000, 1710, 10710]);
+    const [line] = order.purchase_order_items;
+    expect([Number(line.discount_amount), Number(line.discount_percentage)]).toEqual([1000, 10]);
+  });
+
+  it('excluir la línea A y archivar el producto de B antes de cargar → error y 0 órdenes', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    const file: Page[] = [
+      { header: { Proveedor: 'Nuevo SAS', NIT: tax, Factura: 'X-1' }, lines: [['CAM-1', '', 1, 100, 0, ''], ['NO-HAY', 'Flete', 1, 50, 0, ''], ['PAN-1', '', 1, 60, 0, '']] },
+    ];
+    const w = await review(shop, [file]);
+    await w.answer('purchase_lines', 'exclude');
+    await w.answer('supplier', 'create');
+    expect((await w.codes()).map((c) => c[1])).toEqual(['create', 'skip', 'create']);
+    await db().products.updateMany({ where: { store_id: shop.store_id, sku: 'PAN-1' }, data: { state: 'archived' } });
+    await w.load();
+    expect(await db().purchase_orders.count({ where: { organization_id: shop.organization_id } })).toBe(0);
+    // El proveedor de una factura que no carga tampoco queda creado.
+    expect(await db().suppliers.count({ where: { organization_id: shop.organization_id } })).toBe(0);
+    const [first, out] = await w.rows();
+    expect(first.status).toBe('error');
+    expect(JSON.stringify(first.errors)).toContain('PAN-1');
+    expect(out.status).not.toBe('error');
+  });
+
+  it('un costo de 120.000.000 es un error en Revisar', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'M-1' }, lines: [['CAM-1', '', 1, '120.000.000', 0, '']] }]]);
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'too_large']));
+    expect(JSON.stringify((await w.rows())[0].errors)).toContain('99.999.999');
+  });
+
+  it('8 % sin nombre no viaja como IVA; «INC» sí viaja, como INC', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [{ header: { NIT: tax, Factura: 'T-8' }, lines: [['CAM-1', '', 1, 100, 8, 108], ['PAN-1', '', 1, 100, '8 % INC', 108]] }],
+    ]);
+    const [unnamed, inc] = await w.codes();
+    expect(unnamed).toEqual(expect.arrayContaining(['warning', 'tax_rate_unusual', 'tax_unconfirmed']));
+    expect(inc).toEqual(['warning', 'create', 'document_line']);
+    await w.load();
+    const [order] = await w.orders();
+    expect(order.purchase_order_items.map((i) => [i.tax_type, i.tax_rate === null ? null : Number(i.tax_rate), Number(i.tax_amount)])).toEqual([
+      ['iva', null, 0],
+      ['inc', 0, 8],
+    ]);
+    const taxes = await db().purchase_order_item_taxes.findMany({ where: { purchase_order_item_id: { in: order.purchase_order_items.map((i) => i.id) } } });
+    expect(taxes.map((t) => [t.tax_type, Number(t.tax_rate)])).toEqual([['inc', 8]]);
+  });
+
+  describe('original y copia en un solo PDF', () => {
+    const twoPages = (tax: string, number: string): Page[] => {
+      const page: Page = { header: { NIT: tax, Factura: number, Fecha: '2026-12-01', Total: '100' }, lines: [['CAM-1', '', 1, 100, 0, 100]] };
+      return [page, page];
+    };
+
+    it('pregunta cuál queda: sin respuesta 0 órdenes; con ella, una sola vez las cantidades', async () => {
+      await catalogue(shop);
+      const tax = nit();
+      await supplier(shop, 'ABC', tax);
+      const silent = await review(shop, [twoPages(tax, 'O-1')]);
+      expect(await silent.codes()).toEqual(Array(2).fill(['error', 'error', 'pages_repeated']));
+      const [card, ...rest] = await silent.cards();
+      expect(rest).toEqual([]);
+      expect(card).toMatchObject({ kind: 'relation', status: 'open', table_id: silent.tables[0] });
+      expect((card.options as { label: string }[]).map((o) => o.label)).toEqual([
+        'Cargar solo la página 1',
+        'Cargar solo la página 2',
+        'No son copias: cargar todas',
+      ]);
+      await silent.load();
+      expect(await db().purchase_orders.count({ where: { organization_id: shop.organization_id } })).toBe(0);
+
+      const w = await review(shop, [twoPages(tax, 'O-2')]);
+      await w.answer('relation', `keep:${w.tables[1]}`);
+      expect(await w.codes()).toEqual([['warning', 'skip', 'page_copy_left_out'], ['valid', 'create']]);
+      expect((await w.cards()).map((c) => [c.kind, c.status])).toEqual([['relation', 'resolved']]);
+      await w.load();
+      const [order] = await w.orders();
+      expect(order.purchase_order_items.map((i) => i.quantity_ordered)).toEqual([1]);
+      expect(Number(order.total_amount)).toBe(100);
+    });
+
+    it('«No son copias» las suma; cambiar una línea quita la pregunta', async () => {
+      await catalogue(shop);
+      const tax = nit();
+      await supplier(shop, 'ABC', tax);
+      const pages = twoPages(tax, 'O-3').map((page) => ({ ...page, header: { NIT: tax, Factura: 'O-3' } }));
+      const all = await review(shop, [pages]);
+      await all.answer('relation', 'all');
+      await all.load();
+      expect((await all.orders())[0].purchase_order_items).toHaveLength(2);
+
+      const edited = await review(shop, [pages.map((page) => ({ ...page, header: { NIT: tax, Factura: 'O-4' } }))]);
+      const [, second] = await edited.rows();
+      await as(shop, async () =>
+        staging.editRow(edited.run.public_id, edited.tables[1], second.row_ref, { revision: (await edited.fresh()).revision, cells: { '0': 'PAN-1' } }),
+      );
+      expect(await edited.cards()).toEqual([]);
+      expect((await edited.codes()).map((c) => c[1])).toEqual(['create', 'create']);
+    });
+
+    it('un producto que se deja fuera no vuelve iguales dos páginas distintas al cargar', async () => {
+      await catalogue(shop);
+      const tax = nit();
+      await supplier(shop, 'ABC', tax);
+      const w = await review(shop, [
+        [
+          { header: { NIT: tax, Factura: 'O-5' }, lines: [['CAM-1', '', 1, 100, 0, ''], ['NO-1', '', 1, 5, 0, '']] },
+          { header: { NIT: tax, Factura: 'O-5' }, lines: [['CAM-1', '', 1, 100, 0, ''], ['NO-2', '', 1, 5, 0, '']] },
+        ],
+      ]);
+      for (const table of w.tables) await w.answer('purchase_lines', 'exclude', table);
+      await w.load();
+      expect((await w.orders())[0].purchase_order_items).toHaveLength(2);
+    });
+  });
+
+  it('dos proveedores activos con el mismo NIT: el texto lo dice y ofrece los dos primero', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    const [a, b] = [await supplier(shop, 'ABC Norte', tax), await supplier(shop, 'ABC Sur', tax)];
+    await supplier(shop, 'AAA', nit());
+    const w = await review(shop, [[{ header: { Proveedor: 'AAA', NIT: tax, Factura: 'N-2' }, lines: [['CAM-1', '', 1, 100, 0, '']] }]]);
+    expect((await w.codes())[0]).toEqual(expect.arrayContaining(['error', 'supplier_ambiguous']));
+    expect(JSON.stringify((await w.rows())[0].errors)).toContain('Hay 2 proveedores activos');
+    expect(((await w.cards())[0].options as { value: string }[]).slice(0, 2).map((o) => o.value)).toEqual([String(a.id), String(b.id)]);
+    await w.answer('supplier', String(b.id));
+    await w.load();
+    expect((await w.orders())[0].supplier_id).toBe(b.id);
+  });
+
+  it.each([
+    ['en otra página', 'ai-p2'],
+    ['en la misma página', 'ai-p1-t2'],
+  ])('un cuadro de impuestos %s queda aparte, a la vista y sin bloquear', async (_label, key) => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [
+      [
+        { header: { NIT: tax, Factura: 'C-9', Fecha: '2026-12-01' }, lines: [['CAM-1', '', 1, 100, 19, 100]] },
+        { key, lines: [['', 'IVA 19 %', '', 100, 19, 19]] },
+      ],
+    ]);
+    expect(await w.codes()).toEqual([['valid', 'create'], ['warning', 'skip', 'tax_table_aside']]);
+    await w.load();
+    const [order] = await w.orders();
+    expect(order.purchase_order_items).toHaveLength(1);
+    expect(Number(order.total_amount)).toBe(119);
+  });
+
+  it('un fallo después de crear la orden, en la misma página → 0 órdenes a medias', async () => {
+    await catalogue(shop);
+    const tax = nit();
+    await supplier(shop, 'ABC', tax);
+    const w = await review(shop, [[{ header: { NIT: tax, Factura: 'F-9' }, lines: [['CAM-1', '', 1, 100, 0, ''], ['PAN-1', '', 1, 60, 0, '']] }]]);
+    let written = 0;
+    const captured = jest.spyOn(target, 'captureAfter').mockImplementation(async (ids, _fields, ctx) => {
+      written = await ctx.tx.purchase_orders.count({ where: { id: { in: ids } } });
+      throw new Error('falla después de escribir');
+    });
+    try {
+      await w.load().catch(() => undefined);
+    } finally {
+      captured.mockRestore();
+    }
+    expect(written).toBe(1);
+    expect(await db().purchase_orders.count({ where: { organization_id: shop.organization_id } })).toBe(0);
+    expect(await db().purchase_order_items.count({ where: { purchase_orders: { organization_id: shop.organization_id } } })).toBe(0);
+    expect(await w.items()).toEqual([]);
   });
 });
