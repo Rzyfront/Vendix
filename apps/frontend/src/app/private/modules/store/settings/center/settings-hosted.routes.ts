@@ -236,6 +236,11 @@ export const SETTINGS_HOSTED_ROUTES: Routes = [
       import('../ai-agents/ai-agents-settings.component').then((c) => c.AiAgentsSettingsComponent),
   }),
   page({
+    path: 'voz',
+    canActivate: [aiAgentsSettingsGuard],
+    loadComponent: () => import('./editors/voice.editor').then((c) => c.VoiceEditor),
+  }),
+  page({
     path: 'cargas',
     // The single history of the importer and the template loads (u5-05, K16).
     loadComponent: () =>

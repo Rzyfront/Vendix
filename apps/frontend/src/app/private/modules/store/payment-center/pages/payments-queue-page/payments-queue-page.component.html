@@ -37,6 +37,18 @@
     }
   </div>
 
+  @if (heldCount(); as held) {
+    <a
+      routerLink="/admin/payments/notices"
+      class="mb-3 flex min-h-10 items-center gap-2 rounded-xl border border-border bg-warning/10 px-3 py-2 text-xs text-text-primary"
+      data-testid="held-link"
+    >
+      <app-icon name="alert-triangle" [size]="14" class="shrink-0 text-warning" />
+      <span class="min-w-0 flex-1">{{ held === 1 ? '1 aviso espera' : held + ' avisos esperan' }} que digas de qué tienda es</span>
+      <span class="shrink-0 font-semibold text-primary">Elegir</span>
+    </a>
+  }
+
   <app-card [responsive]="true" [padding]="false">
     <app-list-search-bar
       offset="header-tabs"
@@ -78,6 +90,9 @@
           (retry)="retry()"
         />
       } @else {
+        @if (assistantOn() && rows().length) {
+          <app-payment-disclaimer variant="short" class="mb-2 px-2 md:px-0" />
+        }
         <app-responsive-data-view
           [data]="rows()"
           [columns]="columns()"

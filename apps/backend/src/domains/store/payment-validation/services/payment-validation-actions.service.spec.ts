@@ -143,14 +143,17 @@ function build(opts: { notices?: Record<number, any>; record?: any; payment?: an
     }),
   };
   const audit = { log: jest.fn().mockResolvedValue(undefined) };
+  const events = { emit: jest.fn() };
   const service = new PaymentValidationActionsService(
     prisma,
     orderFlow as any,
     requests as any,
     matching as any,
     audit as any,
+    undefined,
+    events as any,
   );
-  return { service, prisma, state, orderFlow, requests, matching, audit };
+  return { service, prisma, state, orderFlow, requests, matching, audit, events };
 }
 
 beforeEach(() => {
@@ -199,6 +202,37 @@ describe('PaymentValidationActionsService.validate', () => {
         resourceId: 10,
       }),
     );
+  });
+
+  // QUI-1465: la caja lo dice en voz alta.
+  it('avisa el pago confirmado una vez, después de guardarlo y sin datos del cliente', async () => {
+    const { service, state, events } = build();
+    events.emit.mockImplementation(() => expect(state.records).toHaveLength(1));
+    await service.validate('order_payment:10', { notice_id: 1 });
+    expect(events.emit).toHaveBeenCalledTimes(1);
+    expect(events.emit).toHaveBeenCalledWith('payment_validation.confirmed', {
+      event_id: 'confirmed:order_payment:10:1',
+      store_id: 100,
+      payment_ref: 'order_payment:10',
+      amount: 100000,
+      currency: 'COP',
+      source: 'manual',
+      notice_id: 1,
+      occurred_at: expect.any(String),
+    });
+  });
+
+  it('si el aviso falla, el pago queda validado igual; si el cobro falla, no se avisa', async () => {
+    const ok = build();
+    ok.events.emit.mockImplementation(() => {
+      throw new Error('bus down');
+    });
+    await expect(ok.service.validate('order_payment:10')).resolves.toMatchObject({ status: 'validated' });
+
+    const failed = build();
+    failed.orderFlow.confirmPayment.mockRejectedValue(new Error('boom'));
+    await expect(failed.service.validate('order_payment:10')).rejects.toThrow('boom');
+    expect(failed.events.emit).not.toHaveBeenCalled();
   });
 
   it('anticipo: confirma con PaymentRequestsService.confirm', async () => {

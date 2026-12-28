@@ -26,6 +26,8 @@ import {
   LocalPrintDocument,
   PRINT_NOTICES,
   PrintNotice,
+  ROUTE_FORMATS,
+  isCertificate,
 } from '../vendix-print.constants';
 
 export class UpdatePrintAgentDto {
@@ -60,7 +62,7 @@ export class UpdatePrintPrinterDto {
 
 /** Crea la regla de ese documento y destino, o cambia la que ya existe. */
 export class SavePrintRouteDto {
-  @IsIn(DIRECT_PRINT_FORMATS)
+  @IsIn(ROUTE_FORMATS)
   format_type!: DirectPrintFormat;
 
   /** Estación (solo comandas). Sin estación ni caja es la regla general. */
@@ -128,7 +130,11 @@ export class CreatePrintJobDto {
   notices?: PrintNotice[];
 }
 
-/** Una hoja de rollo ya armada por la pantalla, con las medidas de su papel. */
+/** Las medidas de un rollo. Las de un certificado se leen de su propia hoja. */
+const IsRollDocument = () =>
+  ValidateIf((dto: CreateLocalPrintJobDto) => !isCertificate(dto.document));
+
+/** Un documento ya armado por la pantalla, con las medidas de su papel. */
 export class CreateLocalPrintJobDto {
   @IsIn(LOCAL_PRINT_DOCUMENTS)
   document!: LocalPrintDocument;
@@ -154,16 +160,19 @@ export class CreateLocalPrintJobDto {
   @Max(10)
   copies!: number;
 
+  @IsRollDocument()
   @IsNumber()
   @Min(40)
   @Max(120)
   width_mm!: number;
 
+  @IsRollDocument()
   @IsNumber()
   @Min(30)
   @Max(120)
   printable_width_mm!: number;
 
+  @IsRollDocument()
   @IsNumber()
   @Min(30)
   @Max(120)

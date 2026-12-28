@@ -171,14 +171,14 @@
       <app-card title="Voz del tablero" [responsive]="true">
         <p class="display-hint">
           El tablero dice en voz alta los cambios de los tickets. En cada pantalla
-          puedes elegir la voz gratuita del equipo o la voz Vendix, que gasta el
-          saldo de IA de tu plan.
+          puedes elegir la voz del dispositivo, que es gratis, o la Voz de Vendix, que
+          gasta saldo de IA.
         </p>
         @if (voiceQuotaMeter(); as quota) {
           <p class="display-hint" data-testid="kds-voice-quota-summary">
-            <strong>Voz Vendix este mes:</strong>
+            <strong>Voz de Vendix este mes:</strong>
             @if (!quota.enabled) {
-              No incluida en tu plan (puedes usar la voz gratuita de este equipo).
+              No incluida en tu plan (puedes usar la voz del dispositivo, que es gratis).
             } @else {
               {{ formatVoiceMinutes(quota.used) }} usados entre la cocina, Vex y Vexi.
               Salen del saldo de IA de la tienda.
@@ -223,7 +223,10 @@
               [testing]="voice.testing()"
               [activeSource]="voice.activeSource()"
               [notice]="voice.notice()?.message ?? null"
+              [inherited]="voicePreferences.inherited()"
+              [storeMode]="voicePreferences.storeMode()"
               (modeChange)="voice.setMode($event)"
+              (useStoreRequested)="voice.useStoreMode()"
               (voiceURIChange)="voicePreferences.setVoiceURI($event)"
               (rateChange)="voicePreferences.setRate($event)"
               (volumeChange)="setVoiceVolume($event)"

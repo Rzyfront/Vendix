@@ -110,6 +110,7 @@ const FACTORY_CLASSES: Record<string, FactoryClass> = {
   'ai-engine/tools/domains/menus.tools.ts': 'operation',
   'ai-engine/tools/domains/notifications.tools.ts': 'operation',
   'ai-engine/tools/domains/orders.tools.ts': 'operation',
+  'ai-engine/tools/domains/payment-check.tools.ts': 'operation',
   'ai-engine/tools/domains/payments.tools.ts': 'operation',
   'ai-engine/tools/domains/pricing.tools.ts': 'operation',
   'ai-engine/tools/domains/products.tools.ts': 'operation',

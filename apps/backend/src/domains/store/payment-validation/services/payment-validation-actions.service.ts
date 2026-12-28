@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AuditService } from '../../../../common/audit/audit.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ErrorCodes } from '../../../../common/errors/error-codes';
@@ -16,6 +17,7 @@ import {
   withCreditReceivable,
 } from '../../payments/utils/order-balance-sync.util';
 import { PaymentRequestsService } from '../../payment-requests/payment-requests.service';
+import { PAYMENT_CONFIRMED_EVENT, type PaymentConfirmedEvent } from '../contracts/payment-events.contract';
 import {
   NoticeCandidate,
   parseValidatableRef,
@@ -27,6 +29,8 @@ import {
   PaymentMatchingService,
 } from './payment-matching.service';
 import { scoreCandidate } from './payment-scoring';
+import { BlockedAttemptRecorder } from '../blocked/blocked-attempt.recorder';
+import type { PaymentCheckChannel } from '../contracts/payment-check.contract';
 
 export interface ValidatePaymentInput {
   notice_id?: number;
@@ -34,12 +38,14 @@ export interface ValidatePaymentInput {
   acknowledge_untrusted?: boolean;
   /** Aviso fuera de la ventana o a una cuenta no configurada, verificado en el banco. */
   acknowledge_warnings?: boolean;
+  /** QUI-1462: consulta desde la que se aplica. Solo para el registro de intentos frenados. */
+  check?: { channel: PaymentCheckChannel; check_id: number; receipt_sha256: string | null };
 }
 
 const REASON_MIN = 3;
 const REASON_MAX = 500;
 /** Reserva huérfana (el confirmador falló y no se pudo releer el pago). */
-const CLAIM_STALE_MS = 10 * 60_000;
+export const CLAIM_STALE_MS = 10 * 60_000;
 const REREAD_ATTEMPTS = 3;
 /** Errores del confirmador ANTES de su commit: otro actor llegó primero. */
 const LOST_RACE_CODES = new Set(['PAYVAL_PAYMENT_NOT_PENDING', 'PAYMENT_REQUEST_INVALID_STATE']);
@@ -55,6 +61,7 @@ interface LockedNotice {
   destination_account_last4: string | null;
   status_reason: string | null;
   bank?: string | null;
+  source_id?: number | null;
 }
 
 interface NoticeUse {
@@ -115,6 +122,8 @@ export class PaymentValidationActionsService {
     private readonly paymentRequestsService: PaymentRequestsService,
     private readonly matching: PaymentMatchingService,
     private readonly audit: AuditService,
+    @Optional() private readonly blocked?: BlockedAttemptRecorder,
+    @Optional() private readonly events?: EventEmitter2,
   ) {}
 
   async validate(ref: string, input: ValidatePaymentInput = {}) {
@@ -135,6 +144,9 @@ export class PaymentValidationActionsService {
         payment,
         acknowledgeUntrusted: input.acknowledge_untrusted === true,
         acknowledgeWarnings: input.acknowledge_warnings === true,
+      }).catch(async (error: unknown) => {
+        await this.recordAlreadyUsed(error, ref, payment, input);
+        throw error;
       });
     }
     if (!input.notice_id) await this.releaseOrphanUseOfPayment(ctx.storeId, parsed);
@@ -175,6 +187,8 @@ export class PaymentValidationActionsService {
     }
 
     const scored = await this.finishValidated(ctx, ref, parsed, payment, input, claim, suggested);
+    if (claim) await this.blocked?.resolveMissingNotice({ payment_ref: ref });
+    await this.emitConfirmed(ctx.storeId, payment, claim ? (input.notice_id as number) : null, 'manual');
 
     return {
       payment_ref: ref,
@@ -235,6 +249,7 @@ export class PaymentValidationActionsService {
       this.logger.warn(`[auto] ${ref} cobrado; efecto posterior falló: ${(error as Error).message}`);
     }
     await this.auditValidated(ctx, ref, parsed, noticeId, scored, 'assistant');
+    await this.emitConfirmed(ctx.storeId, payment, noticeId, 'assistant');
     return scored as unknown as NoticeCandidate;
   }
 
@@ -399,6 +414,23 @@ export class PaymentValidationActionsService {
 
   // ---------------------------------------------------------------- helpers
 
+  /** QUI-1462: el aviso ya validó OTRA venta. Se anota aquí, fuera de la transacción que falló. */
+  private async recordAlreadyUsed(error: unknown, ref: string, payment: LoadedPayment, input: ValidatePaymentInput): Promise<void> {
+    if (!(error instanceof VendixHttpException) || error.errorCode !== ErrorCodes.PAYVAL_NOTICE_ALREADY_USED.code) return;
+    const { details } = error.getResponse() as { details?: { payment_ref?: string } };
+    if (!details?.payment_ref || details.payment_ref === ref) return;
+    await this.blocked?.record({
+      reason: 'already_used',
+      channel: input.check?.channel ?? 'screen',
+      amount: payment.amount,
+      payment_ref: ref,
+      conflicting_payment_ref: details.payment_ref,
+      notice_id: input.notice_id ?? null,
+      check_id: input.check?.check_id ?? null,
+      receipt_sha256: input.check?.receipt_sha256 ?? null,
+    });
+  }
+
   private context() {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_FOUND);
@@ -511,6 +543,42 @@ export class PaymentValidationActionsService {
         score: scored?.score ?? null,
       },
     });
+  }
+
+  /**
+   * QUI-1465 — avisa que el pago quedó confirmado. Va después de guardar y nunca
+   * afecta el cobro: un fallo aquí, o de quien escucha, solo queda en el registro.
+   */
+  private async emitConfirmed(
+    storeId: number,
+    payment: LoadedPayment,
+    noticeId: number | null,
+    source: PaymentConfirmedEvent['source'],
+  ): Promise<void> {
+    if (!this.events) return;
+    try {
+      const where = { id: payment.source_id };
+      const row =
+        payment.source_type === 'order_payment'
+          ? await this.prisma.payments.findFirst({
+              where: { ...where, orders: { store_id: storeId } },
+              select: { currency: true },
+            })
+          : await this.prisma.payment_requests.findFirst({ where, select: { currency: true } });
+      const event: PaymentConfirmedEvent = {
+        event_id: `confirmed:${payment.ref}:${noticeId ?? 'manual'}`,
+        store_id: storeId,
+        payment_ref: payment.ref,
+        amount: payment.amount,
+        currency: row?.currency ?? 'COP',
+        source,
+        notice_id: noticeId,
+        occurred_at: new Date().toISOString(),
+      };
+      this.events.emit(PAYMENT_CONFIRMED_EVENT, event);
+    } catch (error) {
+      this.logger.warn(`[confirmed] ${payment.ref} sin anunciar: ${(error as Error)?.message}`);
+    }
   }
 
   private async wasValidatedByAssistant(
@@ -649,7 +717,7 @@ export class PaymentValidationActionsService {
 
   private async lockNotice(tx: any, storeId: number, noticeId: number): Promise<LockedNotice> {
     const rows: LockedNotice[] = await tx.$queryRaw`
-      SELECT id, status::text AS status, parse_status, amount, occurred_at, payer_name, reference,
+      SELECT id, status::text AS status, parse_status, amount, occurred_at, payer_name, reference, source_id,
         destination_account_last4, status_reason, bank
       FROM bank_payment_notices
       WHERE id = ${noticeId} AND store_id = ${storeId}

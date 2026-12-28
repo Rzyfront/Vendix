@@ -1753,16 +1753,46 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // El backend manda el texto con el monto que falta; este es el respaldo.
   PAYVAL_EXCEEDS_CREDIT_BALANCE:
     'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
+  // QUI-1462 — «¿entró este pago?»
+  PAYVAL_CHECK_NOT_FOUND: 'No encontramos esta consulta de pago.',
+  PAYVAL_CHECK_FORBIDDEN: 'Tu rol no permite consultar si un pago entró. Pídeselo al dueño.',
+  PAYVAL_CHECK_APPLY_FORBIDDEN: 'Tu rol no permite validar pagos. Pídeselo al dueño.',
+  PAYVAL_CHECK_INPUT: 'Envía la foto del comprobante o el valor del pago, no ambos.',
+  PAYVAL_CHECK_NOT_CONFIRMED: 'Este pago ya no está confirmado. Vuelve a consultarlo antes de aplicarlo.',
+  PAYVAL_CHECK_SALE_MISMATCH: 'El valor de esta venta no es igual al que llegó al banco.',
+  PAYVAL_CHECK_IN_PROGRESS: 'Este pago se está aplicando a esa venta. Intenta de nuevo en un momento.',
+  PAYVAL_CHECK_RECEIPT_USED: 'Este comprobante ya se usó en otra venta. No lo uses para esta.',
+  PAYVAL_CHECK_NEEDS_REVIEW: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.',
   PAYVAL_AUTO_ACK_REQUIRED:
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:
     'Activa el asistente de validación antes de elegir la validación automática.',
+  PAYVAL_DISCLAIMER_REQUIRED:
+    'Lee y acepta el aviso de responsabilidad para usar la validación automática. Si no lo ves, recarga la página.',
+  PAYVAL_SOURCE_NOT_FOUND:
+    'Ese correo ya no está en tu lista.',
+  PAYVAL_SOURCE_EMAIL_TAKEN:
+    'Ese correo ya está en tu lista. Agrega sus cuentas ahí.',
+  PAYVAL_SOURCE_STORES_FORBIDDEN:
+    'Solo el dueño o un administrador de esas tiendas puede cambiar un correo que sirve a varias.',
+  PAYVAL_SOURCE_STORES_INVALID:
+    'Elige al menos una tienda activa de tu organización.',
+  PAYVAL_SOURCE_STORE_CURRENT:
+    'Para que este correo deje de atender la tienda en la que estás, cámbialo desde otra de sus tiendas.',
+  PAYVAL_SOURCE_NAME_REQUIRED:
+    'Escribe un nombre fácil para el correo.',
+  PAYVAL_HOLD_NOT_FOUND:
+    'Ese aviso ya no está pendiente de ubicar.',
+  PAYVAL_HOLD_ASSISTANT_OFF:
+    'Enciende el asistente y el correo de avisos en esa tienda antes de enviarle el aviso.',
+  PAYVAL_INSIGHTS_STORE_DENIED: 'No tienes permiso para ver los pagos de esa sede.',
   PAYVAL_RECEIPT_DINER_TOO_LARGE:
     'El comprobante supera los 5 MB. Toma otra foto o elige un archivo más liviano.',
   PAYVAL_RECEIPT_DINER_NOT_PENDING:
     'Este pago ya no está pendiente: no necesitas subir el comprobante.',
   PAYVAL_RECEIPT_DINER_LIMIT:
     'Llegaste al máximo de intentos para subir el comprobante. Muéstraselo al personal o intenta más tarde.',
+  PAYVOICE_EVENT_NOT_FOUND: 'Ese anuncio de pago ya no está disponible.',
   POS_TABLE_SESSION_PROJECTION_FAILED_001:
     'El cobro quedó registrado; refresca la mesa.',
   TABLE_SESSION_CUSTOMER_REQUIRED:

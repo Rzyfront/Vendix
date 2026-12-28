@@ -1,6 +1,6 @@
 # Cómo probar Vendix Print
 
-Necesitas un computador con Windows 10 u 11 y una impresora de tickets encendida, con papel. Toma unos 10 minutos.
+Necesitas un computador con Windows 10 u 11 y una impresora de tickets encendida, con papel. Si tienes una de hojas, haz también el paso 7. Toma unos 10 minutos.
 Las hojas de los pasos 1 a 5 son de ejemplo: no se registra ninguna venta ni cambia nada en Vendix.
 
 ## 1. Abrir la app
@@ -66,7 +66,18 @@ Solo cuando Vendix ya tenga la pantalla **Configuración → Plantillas → Impr
 5. Quita el papel y repite: Vendix debe avisar que no salió, si tu impresora informa su estado.
 6. En **Qué imprime cada una**, elige esa impresora para las comandas y los tickets. Envía un pedido a cocina y cobra una venta: salen solos, sin cuadro.
 
-## 7. Enviar el resultado
+## 7. Impresora de hojas
+
+La impresora debe estar instalada en Windows y con hojas. Necesitas Vendix Print 1.1 o más reciente.
+
+1. En Vendix, en **Equipos e impresoras**, elige el papel **Hojas** en esa impresora y toca **Imprimir prueba**. El recuadro debe verse completo por los cuatro lados.
+2. En **Qué imprime cada una**, busca **Documentos** y elígela para las cotizaciones. Las impresoras de tickets no aparecen ahí, ni esta en los tickets.
+3. Abre una cotización larga, de tres páginas, y toca **Imprimir**. Sale sola: ningún renglón partido y el encabezado de la tabla en cada página.
+4. Compárala con la vista previa: mismo tamaño, mismos márgenes y misma orientación.
+5. En **Configuración → Plantillas**, cambia la cotización a media carta o a horizontal y repite.
+6. Deja la impresora sin hojas e imprime otra vez: Vendix debe avisar y ofrecer **Imprimir desde el navegador**. Con esa opción sale una sola vez.
+
+## 8. Enviar el resultado
 
 Toca **Guardar reporte**, elige dónde guardarlo y envíalo junto con una foto de los papeles.
 Es un archivo de texto con el nombre de tus impresoras, los tiempos y tus comentarios. Puedes leerlo antes; no se envía solo.

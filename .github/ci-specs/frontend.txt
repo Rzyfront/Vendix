@@ -30,6 +30,8 @@
 **/core/guards/landing-only.guard.spec.ts
 **/core/guards/panel-ui.guard.spec.ts
 **/core/guards/store-dashboard.guard.spec.ts
+**/core/guards/vex-access.guard.spec.ts
+**/core/interceptors/charged-here.interceptor.spec.ts
 **/core/interceptors/image-sizes.interceptor.spec.ts
 **/core/interceptors/subscription-paywall.interceptor.spec.ts
 **/core/interceptors/subscription-paywall.plan-sale.spec.ts
@@ -52,10 +54,13 @@
 **/core/services/panel-order.service.spec.ts
 **/core/services/panel-voice-preferences.service.spec.ts
 **/core/services/panel-voice-test.service.spec.ts
+**/core/services/payment-voice/charged-here.service.spec.ts
+**/core/services/payment-voice/payment-voice.service.spec.ts
 **/core/services/plan-intent-redirect.service.spec.ts
 **/core/services/plan-paywall.service.spec.ts
 **/core/services/reading-preferences.service.spec.ts
 **/core/services/route-manager.service.title.spec.ts
+**/core/services/spoken-queue.service.spec.ts
 **/core/services/start-menu.service.spec.ts
 **/core/services/subscription-access.service.spec.ts
 **/core/services/theme.service.dark-fields.spec.ts
@@ -67,6 +72,8 @@
 **/core/services/vex-voice-announcer.service.spec.ts
 **/core/services/vexi-stream-transport.spec.ts
 **/core/services/vexi-voice-consent.service.spec.ts
+**/core/services/vexi-voice-pipeline.service.spec.ts
+**/core/services/voice-move-notice.service.spec.ts
 **/core/store/auth/auth.effects.ai-connect.spec.ts
 **/core/store/auth/auth.effects.ui-scale.spec.ts
 **/core/store/auth/auth.reducer.spec.ts
@@ -376,7 +383,9 @@
 **/organization/stores/utils/collect-all-pages.util.spec.ts
 **/organization/stores/utils/store-card-subtitle.util.spec.ts
 **/pages/categories-page/components/category-form-modal.component.spec.ts
-**/payment-center/components/assistant-guide/assistant-guide.component.spec.ts
+**/payment-center/components/held-notices/held-notices.component.spec.ts
+**/payment-center/components/notice-sources/notice-sources.component.spec.ts
+**/payment-center/components/payment-disclaimer/payment-disclaimer.component.spec.ts
 **/payment-center/components/payment-receipt-control/payment-receipt-control.component.spec.ts
 **/payment-center/components/receipt-ai-reading/receipt-ai-reading.component.spec.ts
 **/payment-center/components/receipt-viewer/receipt-viewer.component.spec.ts
@@ -384,6 +393,8 @@
 **/payment-center/pages/bank-guide-page/bank-guide-page.component.spec.ts
 **/payment-center/pages/payment-assistant-page/payment-assistant-page.component.spec.ts
 **/payment-center/pages/payment-detail-page/payment-detail-page.component.spec.ts
+**/payment-center/pages/payment-voice-page/payment-voice-page.component.spec.ts
+**/payment-center/pages/payments-protected-page/payments-protected-page.component.spec.ts
 **/payment-center/services/payment-actions.service.spec.ts
 **/payment-requests/payment-requests-access.spec.ts
 **/payroll/components/advances/advance-detail/advance-detail.component.spec.ts
@@ -440,6 +451,7 @@
 **/pos/components/pos-product-selection.initial-load.spec.ts
 **/pos/components/pos-product-selection.options.spec.ts
 **/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts
+**/pos/components/pos-session-close-modal.component.spec.ts
 **/pos/components/pos-session-detail-modal.component.spec.ts
 **/pos/components/pos-session-open-modal.component.spec.ts
 **/pos/components/pos-table-picker.util.spec.ts
@@ -731,6 +743,7 @@
 **/shared/components/update-notice/update-notice.component.spec.ts
 **/shared/components/user-dropdown/user-dropdown.component.spec.ts
 **/shared/components/vex-floating-avatar/vex-floating-avatar.component.spec.ts
+**/shared/components/voice-mode-selector/voice-mode-selector.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours-editor.component.spec.ts
 **/shared/components/weekly-hours-editor/weekly-hours.util.spec.ts
 **/shared/constants/module-industries.spec.ts
@@ -882,6 +895,7 @@
 **/store/vex/components/vex-followup-chip/vex-followup-chip.spec.ts
 **/store/vex/components/vex-log-sidebar/vex-log-sidebar.component.spec.ts
 **/store/vex/components/vex-markdown/vex-code-highlight.util.spec.ts
+**/store/vex/components/vex-payment-check-card/vex-payment-check-card.component.spec.ts
 **/store/vex/state/vex-chat.store.spec.ts
 **/store/vex/state/vex-context-meter.util.spec.ts
 **/store/vex/state/vex-conversation-groups.util.spec.ts
@@ -921,6 +935,7 @@
 **/templates/email/lib/utils/email-base-templates.spec.ts
 **/templates/email/lib/utils/email-designer-blocks.spec.ts
 **/vendix-landing/vendix-landing.navigation.spec.ts
+**/vexi-dock/vexi-tool-trace.component.spec.ts
 **/whatsapp-signup-bridge/whatsapp-signup-bridge.routes.spec.ts
 **/workflow-public-form/workflow-public-form.component.spec.ts
 **/workflows/components/instance-debugger/instance-debugger.component.spec.ts

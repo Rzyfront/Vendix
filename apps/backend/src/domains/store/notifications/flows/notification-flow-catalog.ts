@@ -436,6 +436,17 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   ),
 
   admin(
+    'payment_attempts_rising',
+    'payments',
+    'Suben los pagos frenados',
+    'Cuando en una sede se frenan bastantes más pagos por transferencia de lo normal en el día. Avisa una vez al día.',
+    {
+      keywords: ['pago', 'frenado', 'transferencia', 'comprobante', 'plata protegida', 'sede'],
+      match: [{ type: 'payment_receipt_suspicious', variant: 'attempts_rising' }],
+    },
+  ),
+
+  admin(
     'payment_auto_validated',
     'payments',
     'Pago validado por el asistente',

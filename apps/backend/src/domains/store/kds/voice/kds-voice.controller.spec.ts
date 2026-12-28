@@ -25,7 +25,7 @@ describe('KdsVoiceController (QUI-1272)', () => {
       providers: [
         ResponseService,
         { provide: KdsService, useValue: kds },
-        { provide: KdsVoiceService, useValue: { status: async () => ({ enabled: true }) } },
+        { provide: KdsVoiceService, useValue: { status: async () => ({ enabled: true, mode: 'device' }) } },
       ],
     })
       .overrideGuard(PermissionsGuard)
@@ -39,9 +39,9 @@ describe('KdsVoiceController (QUI-1272)', () => {
 
   afterAll(() => app.close());
 
-  it('GET store/kds/voice/status responde solo el interruptor y no cae en store/kds/:id', async () => {
+  it('GET store/kds/voice/status responde el interruptor y la voz, y no cae en store/kds/:id', async () => {
     const response = await request(app.getHttpServer()).get('/store/kds/voice/status').expect(200);
-    expect(response.body.data).toEqual({ enabled: true });
+    expect(response.body.data).toEqual({ enabled: true, mode: 'device' });
     expect(kds.findOne).not.toHaveBeenCalled();
   });
 

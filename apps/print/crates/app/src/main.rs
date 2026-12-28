@@ -36,6 +36,7 @@ use vendix_print_core::mono::png_rgba;
 use vendix_print_core::paper::Dpi;
 use vendix_print_core::report::{self, Machine};
 use vendix_print_core::server::Server;
+use vendix_print_core::sheet::MAX_ROLL_MM;
 use worker::{Order, Reply, SheetOrder};
 use wry::{WebContext, WebView, WebViewBuilder};
 
@@ -748,7 +749,12 @@ impl App {
     fn in_vendix(&self, key: &str) -> Option<String> {
         let c = self.configured(key)?;
         let off = if c.is_active { "" } else { " · apagada" };
-        Some(format!("{} · {} mm{off}", c.name, c.paper_width_mm))
+        let paper = if c.paper_width_mm > MAX_ROLL_MM {
+            "hojas".to_owned()
+        } else {
+            format!("{} mm", c.paper_width_mm)
+        };
+        Some(format!("{} · {paper}{off}", c.name))
     }
 
     fn views(&self) -> Vec<PrinterView> {

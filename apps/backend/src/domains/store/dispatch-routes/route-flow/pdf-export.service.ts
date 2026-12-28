@@ -6,6 +6,12 @@
 // environments (ts-node-watch, swc, tsc, esbuild).
 import * as PDFKitNs from 'pdfkit';
 import type { ArticleExitSummary } from '../utils/route-stop-calc';
+import {
+  isClosedRoute,
+  routeAssistantLines,
+  routeSheetStop,
+  routeSheetSummary,
+} from '../utils/route-sheet.util';
 import { resolvePrintGeometry } from '../../print-formats/lib/print-geometry';
 import {
   PRINT_DEFAULTS,
@@ -39,6 +45,7 @@ interface RouteForPdf {
   driver_user?: { first_name?: string | null; last_name?: string | null; document_number?: string | null } | null;
   external_driver_name?: string | null;
   external_driver_id_number?: string | null;
+  assistants?: unknown;
   origin_location?: { name: string; code?: string | null } | null;
   stops: Array<{
     id: number;
@@ -74,12 +81,6 @@ interface RouteForPdf {
   }>;
 }
 
-const COP = new Intl.NumberFormat('es-CO', {
-  style: 'currency',
-  currency: 'COP',
-  minimumFractionDigits: 0,
-});
-
 const fmtDate = (d: Date | null | undefined) => {
   if (!d) return '—';
   const date = new Date(d);
@@ -90,23 +91,6 @@ const fmtDate = (d: Date | null | undefined) => {
     hour: '2-digit',
     minute: '2-digit',
   });
-};
-
-/**
- * Format a delivery-address JSON snapshot into a one-line string for the PDF.
- * Tolerant of both `addresses` column names (address_line1, state_province) and
- * legacy DTO names (address_line_1, state); returns '' when nothing usable.
- */
-const formatPdfAddress = (addr: any): string => {
-  if (!addr || typeof addr !== 'object') return '';
-  const line1 = addr.address_line1 ?? addr.address_line_1 ?? addr.line1 ?? addr.address ?? '';
-  const line2 = addr.address_line2 ?? addr.address_line_2 ?? '';
-  const city = addr.city ?? '';
-  const state = addr.state_province ?? addr.state ?? '';
-  return [line1, line2, city, state]
-    .map((p) => (p ?? '').toString().trim())
-    .filter(Boolean)
-    .join(', ');
 };
 
 /** Millimetres to PostScript points, the unit PDFKit works in. */
@@ -656,22 +640,15 @@ export class PdfExportService {
     } else {
       doc.text('Conductor: —', { width: L.content });
     }
-    const assistants = (route as any).assistants as Array<any> | undefined;
-    if (assistants && assistants.length > 0) {
-      const lines = assistants.map((a) => {
-        if (a.user_id) {
-          return `• Auxiliar #${a.user_id}${a.role ? ` (${a.role})` : ''}`;
-        }
-        return `• Auxiliar externo: ${a.external_name || '—'}${a.external_id_number ? ` (CC ${a.external_id_number})` : ''}${a.role ? ` - ${a.role}` : ''}`;
-      });
-      lines.forEach((l) => doc.text(l, { width: L.content }));
+    for (const line of routeAssistantLines(route.assistants)) {
+      doc.text(`• ${line}`, { width: L.content });
     }
     doc.moveDown(0.3);
     this.hr(doc, L);
   }
 
   private drawStopsTable(doc: PDFKit.PDFDocument, L: PlanillaLayout, route: RouteForPdf) {
-    const isClosed = this.isClosedRoute(route);
+    const isClosed = isClosedRoute(route);
 
     doc.moveDown(0.3);
     doc
@@ -776,35 +753,14 @@ export class PdfExportService {
     col_widths: number[],
     aligns: Array<'left' | 'right' | 'center'>,
   ) {
-    const dn = stop.dispatch_note;
-    const is_released = stop.result === 'released' || stop.status === 'released';
-    const is_rejected = stop.result === 'rejected' || stop.status === 'rejected';
-    const customer = is_released
-      ? '(Liberada)'
-      : is_rejected
-        ? '(Rechazada)'
-        : dn?.customer_name || '—';
-
-    // Valor: the remisión's grand_total is always printed, paid or not; a
-    // prepaid stop adds a gray «Pagada» line so the driver knows there is
-    // nothing to collect there.
-    const noteValue = dn ? COP.format(Number(dn.grand_total)) : '—';
-
-    // Datáfono not charged yet: never «Pagada». Nothing to charge on a stop that
-    // did not receive the goods.
-    const cardDue = Number(stop.card_due_amount || 0);
-
-    // Real state for closed routes.
-    const delivered = stop.result === 'delivered' || stop.result === 'partial';
-    const collectedReal = !stop.is_prepaid && (delivered || Number(stop.collected_amount || 0) > 0);
-
+    const row = routeSheetStop(stop, isClosed);
     const clip = { lineBreak: false as const, ellipsis: true as const };
     const line1_y = y + this.sz(L, 4);
 
     let x = startX;
     // Col 0: sequence
     doc.font('Helvetica').fontSize(this.fz(L, 9));
-    doc.text(String(stop.stop_sequence), x, line1_y, {
+    doc.text(row.sequence, x, line1_y, {
       width: col_widths[0],
       align: aligns[0],
       ...clip,
@@ -812,7 +768,7 @@ export class PdfExportService {
     x += col_widths[0];
 
     // Col 1: remisión number
-    doc.text(dn?.dispatch_number || '—', x, line1_y, {
+    doc.text(row.dispatch_number, x, line1_y, {
       width: col_widths[1],
       align: aligns[1],
       ...clip,
@@ -821,23 +777,15 @@ export class PdfExportService {
 
     // Col 2: customer name (line 1) + delivery address (line 2, gray, ellipsis).
     // No address for released/rejected stops (nothing to deliver there).
-    const addressStr =
-      is_released || is_rejected
-        ? ''
-        : formatPdfAddress(
-            dn?.customer_address ??
-              dn?.order?.shipping_address_snapshot ??
-              dn?.order?.addresses_orders_shipping_address_idToaddresses,
-          );
     doc.font('Helvetica').fontSize(this.fz(L, 9)).fillColor('black');
-    doc.text(customer, x, y + this.sz(L, 2), {
+    doc.text(row.customer, x, y + this.sz(L, 2), {
       width: col_widths[2],
       align: aligns[2],
       ...clip,
     });
-    if (addressStr) {
+    if (row.address) {
       doc.font('Helvetica').fontSize(this.fz(L, 7)).fillColor('#555');
-      doc.text(addressStr, x, y + this.sz(L, 14), {
+      doc.text(row.address, x, y + this.sz(L, 14), {
         width: col_widths[2],
         align: aligns[2],
         ...clip,
@@ -847,27 +795,16 @@ export class PdfExportService {
     x += col_widths[2];
 
     // Col 3: Valor (+ «Pagada» on line 2 for prepaid stops)
-    doc.text(noteValue, x, line1_y, {
+    doc.text(row.value, x, line1_y, {
       width: col_widths[3],
       align: aligns[3],
       ...clip,
     });
     // QUI-1127: a partial stop says so under the value, with what came back
     // (the checkbox alone would read as a complete delivery).
-    const is_partial = stop.result === 'partial' || stop.status === 'partial';
-    const valueNote = [
-      stop.is_prepaid && dn && !cardDue ? 'Pagada' : null,
-      is_partial
-        ? Number(stop.undelivered_amount || 0) > 0
-          ? `Parcial · no entr. ${COP.format(Number(stop.undelivered_amount))}`
-          : 'Parcial'
-        : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
-    if (valueNote) {
+    if (row.value_note) {
       doc.font('Helvetica').fontSize(this.fz(L, 7)).fillColor('#555');
-      doc.text(valueNote, x, y + this.sz(L, 14), {
+      doc.text(row.value_note, x, y + this.sz(L, 14), {
         width: col_widths[3],
         align: aligns[3],
         ...clip,
@@ -883,12 +820,12 @@ export class PdfExportService {
       x + col_widths[4] / 2 - box / 2,
       y + this.sz(L, 2),
       box,
-      isClosed && delivered,
+      row.delivered,
     );
     x += col_widths[4];
 
     // Col 5: Recaudo checkbox — N/A for prepaid stops.
-    if (stop.is_prepaid) {
+    if (row.collected === null) {
       doc
         .font('Helvetica-Bold')
         .fontSize(this.fz(L, 8))
@@ -904,7 +841,7 @@ export class PdfExportService {
         x + col_widths[5] / 2 - box / 2,
         y + this.sz(L, 2),
         box,
-        isClosed && collectedReal,
+        row.collected,
       );
     }
     x += col_widths[5];
@@ -916,12 +853,12 @@ export class PdfExportService {
       x,
       y,
       col_widths[6],
-      stop.is_prepaid ? '—' : isClosed ? COP.format(Number(stop.collected_amount || 0)) : null,
+      row.collected_value,
     );
-    if (cardDue > 0 && !is_released && !is_rejected) {
+    if (row.card_due) {
       doc.font('Helvetica-Bold').fontSize(this.fz(L, 7));
       doc.text(
-        `Por cobrar con datáfono ${COP.format(cardDue)}`,
+        `Por cobrar con datáfono ${row.card_due}`,
         x,
         y + this.sz(L, 14),
         { width: col_widths[6], align: 'left', ...clip },
@@ -1001,11 +938,6 @@ export class PdfExportService {
     }
   }
 
-  /** A route shows real state only once it is closed; otherwise it is a blank field form. */
-  private isClosedRoute(route: RouteForPdf): boolean {
-    return route.status === 'closed';
-  }
-
   private drawTotals(doc: PDFKit.PDFDocument, L: PlanillaLayout, route: RouteForPdf) {
     doc.moveDown(0.4);
     doc
@@ -1028,49 +960,7 @@ export class PdfExportService {
     const line_h = this.sz(L, 14);
     let y = doc.y;
 
-    // The persisted `total_prepaid` counts datáfono orders still unpaid (their
-    // balance is 0): on paper they go in their own line, not as prepaid.
-    const cardDueStops = route.stops.filter(
-      (s) => s.is_prepaid && Number(s.card_due_amount || 0) > 0,
-    );
-    const unpaidByCard = cardDueStops.reduce(
-      (sum, s) => sum + Number(s.dispatch_note?.grand_total || 0),
-      0,
-    );
-    const cardDueTotal = cardDueStops
-      .filter(
-        (s) =>
-          !['released', 'rejected'].includes(s.status) &&
-          !['released', 'rejected'].includes(s.result ?? ''),
-      )
-      .reduce((sum, s) => sum + Number(s.card_due_amount || 0), 0);
-
-    const lines: Array<[string, string]> = [
-      ['Total a recaudar:', COP.format(Number(route.total_to_collect || 0))],
-      ...(cardDueTotal > 0
-        ? [['Por cobrar con datáfono:', COP.format(cardDueTotal)] as [string, string]]
-        : []),
-      [
-        'Total prepagado:',
-        COP.format(Math.max(Number(route.total_prepaid || 0) - unpaidByCard, 0)),
-      ],
-      ['Total recaudado:', COP.format(Number(route.total_collected || 0))],
-      ['Total cambios/devoluciones:', COP.format(Number(route.total_changes || 0))],
-      ['Total retenciones:', COP.format(Number(route.total_withholdings || 0))],
-      ['Total a crédito:', COP.format(Number(route.total_credit || 0))],
-    ];
-    if (route.declared_cash != null) {
-      lines.push(['Efectivo declarado:', COP.format(Number(route.declared_cash))]);
-    }
-    if (route.cash_variance != null) {
-      const variance = Number(route.cash_variance);
-      lines.push([
-        'Diferencia de caja:',
-        COP.format(variance) + (variance === 0 ? ' (CUADRA)' : variance > 0 ? ' (SOBRA)' : ' (FALTA)'),
-      ]);
-    }
-
-    for (const [label, value] of lines) {
+    for (const [label, value] of routeSheetSummary(route)) {
       doc.text(label, block_x, y, {
         width: label_w,
         align: 'right',
@@ -1087,7 +977,7 @@ export class PdfExportService {
     }
     doc.y = y + this.sz(L, 10);
     // Las notas de una ruta cerrada llevan el motivo de la diferencia (QUI-1376).
-    if (this.isClosedRoute(route) && route.notes?.trim()) {
+    if (isClosedRoute(route) && route.notes?.trim()) {
       doc.text(`Notas: ${route.notes.trim()}`, L.margin, doc.y, { width: L.content });
       doc.moveDown(0.4);
     }

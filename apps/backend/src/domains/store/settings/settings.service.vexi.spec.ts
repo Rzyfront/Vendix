@@ -201,4 +201,26 @@ describe('SettingsService — vexi.voice_engine obsoleto (T16)', () => {
     expect(stored.inventory.low_stock_threshold).toBe(5);
     expect(auditService.logUpdate).toHaveBeenCalledTimes(2);
   });
+
+  // QUI-1466 — la voz de toda la tienda.
+  describe('voice.default_mode', () => {
+    it('una tienda que nunca la eligió usa la del dispositivo', () => {
+      expect(getPersistableDefaultStoreSettings().voice).toEqual({ default_mode: 'device' });
+      expect(mergeStoreSettingsWithDefaults({} as any).voice).toEqual({ default_mode: 'device' });
+    });
+
+    it('el dueño la cambia y el resto de los ajustes sigue igual', async () => {
+      await service.updateSettings({ voice: { default_mode: 'auto' } });
+      expect(stored.voice).toEqual({ default_mode: 'auto' });
+      expect(stored.vex.enabled).toBe(true);
+    });
+
+    it('un gerente no puede activar una voz que gasta saldo', async () => {
+      jest.spyOn(RequestContextService, 'getRoles').mockReturnValue(['manager'] as any);
+      await expect(
+        service.updateSettings({ voice: { default_mode: 'vendix' } }),
+      ).rejects.toMatchObject({ errorCode: 'SYS_FORBIDDEN_001' });
+      expect(stored.voice).toBeUndefined();
+    });
+  });
 });

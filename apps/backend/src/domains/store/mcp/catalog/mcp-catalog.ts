@@ -185,6 +185,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'get_cost_center_report',
     'get_employee',
     'get_employee_fiscal_profile',
+    'get_protected_payments',
     'get_supplier',
     'get_withholding_certificate',
     'list_employee_advances',
@@ -194,6 +195,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
     'preview_exogenous_format',
     'validate_exogenous_readiness',
     // Cambian estados, guardan algo o llaman a otro servicio aunque se llamen consulta.
+    'check_payment',
     'get_crm_segment_members',
     'get_payment_status',
     'get_payroll_dian_status',
@@ -331,6 +333,7 @@ const GROUPS: Record<McpActionGroup, readonly string[]> = {
   sensitive: [
     'accept_invoice',
     'apply_fiscal_import',
+    'apply_payment_check',
     'approve_advance',
     'approve_declaration',
     'approve_expense',

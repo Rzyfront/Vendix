@@ -33,13 +33,13 @@ import { PrintAgentHubService } from './services/print-agent-hub.service';
 import { PrintAgentsService } from './services/print-agents.service';
 import { PrintJobsService } from './services/print-jobs.service';
 import { PrintRoutesService } from './services/print-routes.service';
-import { canPrintPosDocuments, needsPosAccess } from './utils/print-access.util';
+import { printAccess } from './utils/print-access.util';
 import { VENDIX_PRINT_PERMISSIONS } from './vendix-print.constants';
 
 /**
  * Configuración → Plantillas → Impresoras. Configurar pide `manage`; enviar a
- * imprimir y resolver una falla pide `print` y, para tickets y facturas, también un permiso
- * que hoy permita abrirlos (`print-access.util.ts`).
+ * imprimir y resolver una falla pide `print` y, salvo en comandas, también un permiso
+ * que hoy permita abrir ese documento (`print-access.util.ts`).
  */
 @Controller('store/vendix-print')
 @UseGuards(PermissionsGuard)
@@ -152,11 +152,11 @@ export class VendixPrintController {
     const storeId = RequestContextService.getStoreId();
     if (!storeId) throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
     // Se lee aquí: cuando llega un aviso ya no hay contexto de la petición.
-    const seesPos = canPrintPosDocuments();
+    const { allows } = printAccess();
     return this.hub.panelStream(
       storeId,
       (event) =>
-        event.type !== 'print_job.updated' || seesPos || !needsPosAccess(event.data.format_type),
+        event.type !== 'print_job.updated' || allows(event.data.format_type),
     );
   }
 

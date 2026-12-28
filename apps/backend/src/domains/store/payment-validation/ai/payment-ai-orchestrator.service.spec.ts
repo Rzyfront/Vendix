@@ -25,6 +25,7 @@ jest.mock('./payment-receipt-reuse.service', () => ({ PaymentReceiptReuseService
 jest.mock('./payment-receipt-source.service', () => ({ PaymentReceiptSourceService: class {} }));
 
 import { PaymentAiOrchestratorService } from './payment-ai-orchestrator.service';
+import { ReceiptReadService } from './receipt-read.service';
 
 const STORE = 100;
 const SHA = 'c'.repeat(64);
@@ -173,10 +174,14 @@ function build(opts: { settings?: Record<string, unknown>; receiptKey?: string |
   const classifier: any = { classify: jest.fn().mockResolvedValue(clsOk()) };
   const extractor: any = { extract: jest.fn() };
   const service = new PaymentAiOrchestratorService(
-    prisma, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor,
+    prisma, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices,
+    new ReceiptReadService(prisma, matching, pool, vision), classifier, extractor,
   );
   return { service, prisma, analyses, ledgerRows, matching, receipts, reuse, s3, pool, notifications, audit, rawNotices, vision, classifier, extractor };
 }
+
+/** Las filas del pago; la del archivo (`file:<sha>`) es la lectura compartida. */
+const own = (t: { analyses: { rows: any[] } }) => t.analyses.rows.filter((r) => !r.dedup_key.startsWith('file:'));
 
 beforeEach(() => mockRequestContext({ store_id: STORE, organization_id: 1, user_id: 7 }));
 
@@ -228,7 +233,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     });
     expect(read.result).toMatchObject({ amount: 100000, reference: SECRET_REFERENCE, reuse: { reused: false } });
     expect(t.vision.read).toHaveBeenCalledWith(
-      expect.objectContaining({ store_id: STORE, dedup_id: `payval:${STORE}:read:order_payment:10:${SHA}`, file: expect.objectContaining({ mimetype: 'image/jpeg' }) }),
+      expect.objectContaining({ store_id: STORE, dedup_id: `payval:${STORE}:file:${SHA}`, file: expect.objectContaining({ mimetype: 'image/jpeg' }) }),
     );
     expect(t.reuse.record).toHaveBeenCalledWith({ type: 'order_payment', id: 10 }, SHA, expect.objectContaining({ amount: 100000 }));
 
@@ -248,7 +253,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     expect(JSON.stringify(t.classifier.classify.mock.calls[0][0])).not.toContain('bytes-del-comprobante');
 
     expect(t.ledgerRows).toEqual([
-      expect.objectContaining({ store_id: STORE, kind: 'receipt_read', tokens: 1200, dedup_id: `read:order_payment:10:${SHA}` }),
+      expect.objectContaining({ store_id: STORE, kind: 'receipt_read', tokens: 1200, dedup_id: `file:${SHA}` }),
       expect.objectContaining({ store_id: STORE, kind: 'analysis', tokens: 300, dedup_id: `cls:order_payment:10:${SHA}:none` }),
     ]);
   });
@@ -344,7 +349,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
     t.vision.read.mockResolvedValue(failed('timeout'));
     const out = await t.service.analyzePayment('order_payment:10');
     expect(out).toEqual({ status: 'unread', classification: null, retryable: true });
-    expect(t.analyses.rows).toHaveLength(1);
+    expect(own(t)).toHaveLength(1);
     expect(t.analyses.rows[0]).toMatchObject({ kind: 'receipt_read', status: 'failed', error_code: 'timeout', attempts: 1 });
     expect(t.classifier.classify).not.toHaveBeenCalled();
     expect(t.reuse.record).not.toHaveBeenCalled();
@@ -427,7 +432,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       t.pool.check.mockResolvedValue({ allowed: true });
       const out = await t.service.analyzePayment('order_payment:10');
       expect(out).toEqual({ status: 'done', classification: 'done', retryable: false });
-      const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+      const reads = own(t).filter((r) => r.kind === 'receipt_read');
       expect(reads).toHaveLength(1);
       expect(reads[0]).toMatchObject({ status: 'done', attempts: 1, dedup_key: `read:order_payment:10:${SHA}`, error_code: null });
       expect(t.vision.read).toHaveBeenCalledTimes(1);
@@ -504,7 +509,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       await t.service.analyzePayment('order_payment:10');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
       expect(t.classifier.classify).toHaveBeenCalledTimes(1);
-      expect(t.analyses.rows).toHaveLength(2);
+      expect(own(t)).toHaveLength(2);
       expect(t.ledgerRows).toHaveLength(2);
       expect(t.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
     });
@@ -551,7 +556,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       const out = await t.service.analyzePayment('order_payment:10', { manual: true, nonce: 'ab12cd34', requested_by: 7 });
       expect(out.status).toBe('done');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
-      const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+      const reads = own(t).filter((r) => r.kind === 'receipt_read');
       expect(reads).toHaveLength(1);
       expect(reads[0]).toMatchObject({ status: 'done', attempts: 1, receipt_sha256: SHA, manual: true });
     });
@@ -562,7 +567,7 @@ describe('PaymentAiOrchestratorService.analyzePayment', () => {
       t.analyses.rows[0].updated_at = new Date(Date.now() - 11 * 60_000);
       await t.service.analyzePayment('order_payment:10');
       expect(t.vision.read).toHaveBeenCalledTimes(1);
-      expect(t.vision.read.mock.calls[0][0].dedup_id).toBe(`payval:${STORE}:read:order_payment:10:${SHA}`);
+      expect(t.vision.read.mock.calls[0][0].dedup_id).toBe(`payval:${STORE}:file:${SHA}`);
     });
 
     it('un reclamo reciente de otro trabajador no se pisa: no llama a la IA', async () => {
@@ -827,11 +832,11 @@ describe('T153: los reintentos no chocan con las llaves únicas', () => {
     await t.service.analyzePayment('order_payment:10');
     const out = await t.service.analyzePayment('order_payment:10');
     expect(out.status).toBe('done');
-    const reads = t.analyses.rows.filter((r) => r.kind === 'receipt_read');
+    const reads = own(t).filter((r) => r.kind === 'receipt_read');
     expect(reads).toHaveLength(1);
     expect(reads[0]).toMatchObject({ status: 'done', attempts: 3 });
-    // Una creación por la lectura y otra por el análisis: ninguna repetida.
-    expect(t.analyses.create).toHaveBeenCalledTimes(2);
+    // Una creación por el archivo, otra por la lectura del pago y otra por el análisis: ninguna repetida.
+    expect(t.analyses.create).toHaveBeenCalledTimes(3);
     expect(t.prisma.payment_assistant_ai_usage.create).toHaveBeenCalledTimes(2);
   });
 

@@ -59,6 +59,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     'store:orders:create',
     'store:orders:update',
     'store:quotations:convert',
+    'store:payments:validate',
   ];
 
   const encryption = { isEnabled: true, encrypt: (value: string) => value, decrypt: (value: string) => value };
@@ -276,6 +277,8 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
   const assertVexAccess = jest.fn();
   const canUseModule = jest.fn();
   const moneyEvents = { emit: jest.fn() };
+  // La consulta de pagos tiene su propia prueba contra Postgres: aquí solo importa quién puede aplicarla.
+  const checked = { get: jest.fn(), apply: jest.fn() };
   const approvals = new VendixWhatsappApprovalsService(
     prisma,
     scoped,
@@ -298,6 +301,7 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
     { isEnforce: () => true } as never,
     orders,
     withholding,
+    checked as never,
   );
   const assistant = new VendixWhatsappAssistantService(
     prisma,
@@ -1240,6 +1244,57 @@ describeDestructiveE2E('Preguntas por WhatsApp contra Postgres real', () => {
       });
       expect(moneyEvents.emit).toHaveBeenCalledTimes(1);
       expect((await tap(CHOICE.transfer(id))).body).toBe('Ese pago ya no está por confirmar.');
+    });
+
+    describe('aplicar un pago que ya entró (QUI-1462)', () => {
+      const ref = 'order_payment:5';
+      const confirmed = (over: object = {}) => ({
+        outcome: 'answered',
+        check_id: 9,
+        status: 'confirmed',
+        bank_notice: { notice_id: 3, amount: 45_000, payer_name: 'Rosa Prueba', bank: 'Nequi' },
+        sale_options: [{ payment_ref: ref, order_label: 'Mesa 12', amount: 45_000, registered_at: new Date().toISOString() }],
+        applied_to: null,
+        ...over,
+      });
+      beforeEach(() => {
+        checked.get.mockReset().mockResolvedValue(confirmed());
+        checked.apply.mockReset().mockResolvedValue({ applied_to: { payment_ref: ref, order_label: 'Mesa 12' } });
+      });
+
+      it('muestra la venta y pide escribir el valor; se aplica una vez', async () => {
+        const asked = await tap(CHOICE.applyPayment(9, ref));
+        expect(asked.body).toContain('Aplicar el pago a la Mesa 12');
+        expect(asked.body).toContain('Valor: *$45.000*');
+        await tap(button(asked, 'Aprobar'));
+        expect(checked.apply).not.toHaveBeenCalled();
+        expect((await say('45000')).body).toBe('✅ Pago de $45.000 aplicado a la Mesa 12.');
+        expect(checked.apply.mock.calls).toEqual([[9, ref]]);
+        expect((await tap(button(asked, 'Aprobar'))).body).toBe('Ese cambio ya se aplicó.');
+      });
+
+      it('si quedó cobrada pero falló un paso posterior, avisa que revise la venta', async () => {
+        checked.apply.mockResolvedValue({ applied_to: { payment_ref: ref, order_label: 'Mesa 12' }, warning: true });
+        await tap(button(await tap(CHOICE.applyPayment(9, ref)), 'Aprobar'));
+        const { body } = await say('45000');
+        expect(body).toContain('aplicado a la Mesa 12');
+        expect(body).toContain('Revisa la mesa o la orden');
+      });
+
+      it('si entre el resumen y el valor lo usaron en otra venta, no se aplica', async () => {
+        await tap(button(await tap(CHOICE.applyPayment(9, ref)), 'Aprobar'));
+        checked.get.mockResolvedValue(confirmed({ status: 'already_used', sale_options: [] }));
+        expect((await say('45000')).body).toContain('no se aplicó nada');
+        expect(checked.apply).not.toHaveBeenCalled();
+      });
+
+      it('sin el permiso de validar no se propone, y si se lo quitan antes de aprobar no se aplica', async () => {
+        await tap(button(await tap(CHOICE.applyPayment(9, ref)), 'Aprobar'));
+        await db.role_permissions.deleteMany({ where: { role_id: admin, permissions: { name: 'store:payments:validate' } } });
+        expect((await say('45000')).body).toContain('Ya no tienes permiso para validar pagos');
+        expect((await tap(CHOICE.applyPayment(9, ref))).body).toContain('No tienes permiso para validar pagos');
+        expect(checked.apply).not.toHaveBeenCalled();
+      });
     });
 
     it('no ofrece la transferencia de otra tienda ni sin permiso', async () => {
