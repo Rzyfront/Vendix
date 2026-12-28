@@ -726,7 +726,7 @@ describeDestructiveE2E('u4-09 · las tablas leídas con IA tienen módulo o una 
       const write = writer.writeRows.bind(writer);
       let dead!: () => void;
       const died = new Promise<void>((resolve) => (dead = resolve));
-      const spy = jest.spyOn(writer, 'writeRows').mockImplementation(((...args: Parameters<typeof write>) => {
+      const spy = jest.spyOn(writer, 'writeRows').mockImplementation(((...args: Parameters<ImportStagingWriterService['writeRows']>) => {
         if (args[1].table_key !== 'ai-p4') return write(...args);
         dead();
         return new Promise(() => undefined);
