@@ -289,6 +289,8 @@ export interface TableSessionView {
       // UI to know whether an order_item is a `prepared` dish (kitchen
       // flow) or a non-dish like bottled water (no kitchen control).
       item_type: string | null;
+      // QUI-1458 — `production`: no se entrega sola.
+      fulfillment_destination?: string | null;
       // C3 — nota libre por línea
       notes?: string | null;
       // QUI-653 — para llevar, por item. La mesa muestra un badge en la fila y
@@ -3841,6 +3843,8 @@ export class TableSessionsService {
                 // Read-only projection: lets the table-session UI hide
                 // the kitchen controls for non-dish items.
                 item_type: true,
+                // QUI-1458 — lo que va a producción no se entrega solo.
+                fulfillment_destination: true,
                 // C3 — nota libre por línea
                 notes: true,
                 // QUI-1277 — adiciones bajo su producto. Sin precio (ADR-10:
@@ -4063,6 +4067,7 @@ export class TableSessionsService {
               ...(finalsByItemId.get(it.id) ?? {}),
               inventory_consumed_at_fire: it.inventory_consumed_at_fire,
               item_type: it.item_type,
+              fulfillment_destination: it.fulfillment_destination ?? null,
               // QUI-1152: la cuenta de mesa muestra el texto de la persona,
               // nunca el `[BOOKING:{...}]` de un servicio agendado; al editar
               // la nota el servidor conserva la reserva (`updateItemNotes`).

@@ -869,12 +869,11 @@ export abstract class TableAccountActions {
   private announceAdded(count: number, beforeIds: ReadonlySet<number>): void {
     const message = `${count} línea(s) agregada(s)`;
     const orderId = this.session()?.order_id;
-    const added = (this.items() ?? [])
-      .filter(
-        (it) =>
-          !beforeIds.has(it.id) && !it.cancelled_at && !this.isPrepared(it) && !this.isItemFired(it),
-      )
-      .map((it) => it.id);
+    const lines = (this.items() ?? []).filter(
+      (it) =>
+        !beforeIds.has(it.id) && !it.cancelled_at && !this.isPrepared(it) && !this.isItemFired(it),
+    );
+    const added = lines.map((it) => it.id);
     if (
       this.settingsFacade.settings()?.restaurant?.auto_delivery !== true ||
       !orderId ||
@@ -883,7 +882,10 @@ export abstract class TableAccountActions {
       this.toastService.success(message);
       return;
     }
-    this.autoDelivery.start(added);
+    // Lo que va a producción no se entrega solo: no espera nada.
+    this.autoDelivery.start(
+      lines.filter((it) => it.fulfillment_destination !== 'production').map((it) => it.id),
+    );
     offerUndoAdded(
       this.toastService,
       this.destroyRef,

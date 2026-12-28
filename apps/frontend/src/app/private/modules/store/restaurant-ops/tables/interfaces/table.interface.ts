@@ -320,6 +320,8 @@ export interface TableSessionOrderItem {
    * UI falls back to `false` (non-dish).
    */
   item_type?: string | null;
+  /** QUI-1458 — `production`: lo mueve su orden de producción y no se entrega solo. */
+  fulfillment_destination?: string | null;
   /**
    * Kitchen-ticket items linked to this order item, ordered DESC by id
    * (most recent first). Empty/undefined when the item was never fired.

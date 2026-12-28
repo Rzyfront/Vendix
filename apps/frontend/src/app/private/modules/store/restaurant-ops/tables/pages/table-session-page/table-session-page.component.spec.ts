@@ -951,6 +951,17 @@ describe('TableSessionPageComponent waiter delivery', () => {
     });
   });
 
+  it('QUI-1458: lo que va a producción no muestra «Entregando…»; lo demás sí', () => {
+    settings.set({ restaurant: { auto_delivery: true } });
+    toast.show = jasmine.createSpy('show').and.returnValue('aviso');
+    const line = (id: number, fulfillment_destination: string) =>
+      ({ id, item_type: 'physical', fulfillment_destination, cancelled_at: null }) as TableSessionOrderItem;
+    component.session.set(session([]));
+    api.addItems.and.returnValue(of(session([line(1, 'stock'), line(2, 'production')])));
+    component.onAddItems([{ product_id: 1, quantity: 1 } as TableSessionAddItem]);
+    expect([...component['autoDelivery'].waiting()]).toEqual([1]);
+  });
+
   /**
    * Sin sobreventa — `INV_STOCK_INSUFFICIENT_LINES` / `INV_STOCK_002`.
    *
