@@ -4,7 +4,7 @@ import * as path from 'path';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { ModuleRef } from '@nestjs/core';
 import { Test, type TestingModule } from '@nestjs/testing';
-import type { Prisma } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
 import { DefaultChartOfAccountsSeederService } from '@common/services/default-chart-of-accounts-seeder.service';
 import { FiscalProcessReadinessService } from '@common/services/fiscal-process-readiness.service';
@@ -13,6 +13,7 @@ import { GlobalPrismaService } from '../../../../../prisma/services/global-prism
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { assertDisposableDatabase, describeDestructiveE2E } from '../../../../../testing/destructive-e2e.guard';
 import { AccountMappingService } from '../../../accounting/account-mappings/account-mapping.service';
+import * as entryPeriods from '../../accounting/entry-periods';
 import { ImportEntryReversalAdapter, REVERSAL_LINES_IN_MEMORY, withEntryReversalRetry } from '../../accounting/import-entry-reversal.adapter';
 import { voidEntryWithReversal } from '../../../accounting/journal-entries/journal-entry-flow.service';
 import { AutoEntryService } from '../../../accounting/auto-entries/auto-entry.service';
@@ -58,10 +59,12 @@ import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { InventoryAdjustmentsImportTargetsRegistrar } from '../inventory-adjustments-import-targets.registrar';
 import { OrgAdjustmentsImportTargetsRegistrar } from '../org-adjustments/org-adjustments-import-targets.registrar';
 import type { OrgInventoryAdjustmentsImportTarget } from '../org-adjustments/org-inventory-adjustments.import-target';
+import { decideRow, documentKey, textKey, type ExistingCandidate } from '../../match/import-existing.core';
 import { ImportRowOutcomesService } from '../../outcomes/import-row-outcomes.service';
 import { importDecisionKey } from '../../staging/staging.types';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
 import { ChartOfAccountsImportTargetsRegistrar } from './chart-of-accounts.import-target';
+import { JournalEntriesImportTargetsRegistrar } from './journal-entries-import-targets.registrar';
 import { OpeningPortfolioImportTargetsRegistrar } from './payables-opening.import-target';
 import { OpeningBalancesImportTargetsRegistrar, type OpeningBalancesImportTarget } from './opening-balances.import-target';
 import type { OpeningCard, OpeningPlan } from './opening-balances.plan';
@@ -132,7 +135,7 @@ interface SpecStore {
 }
 type Row = Record<string, unknown>;
 interface Sheet {
-  target: 'opening_balances' | 'chart_of_accounts' | 'receivables_opening' | 'payables_opening' | 'inventory_adjustments' | 'org_inventory_adjustments' | 'products';
+  target: 'journal_entries' | 'opening_balances' | 'chart_of_accounts' | 'receivables_opening' | 'payables_opening' | 'inventory_adjustments' | 'org_inventory_adjustments' | 'products';
   rows: Row[];
   /** Text of the date of the document. */
   date?: string | null;
@@ -213,7 +216,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       const table = await db().import_tables.create({
         data: {
           ...tenant, run_id: run.id, source_id: source.id, table_key: key, target_key: sheet.target,
-          movement: { chart_of_accounts: 'chart_upsert', inventory_adjustments: 'initial_stock', org_inventory_adjustments: 'initial_stock', products: 'create' }[sheet.target as string] ?? 'opening_balance',
+          movement: { chart_of_accounts: 'chart_upsert', inventory_adjustments: 'initial_stock', org_inventory_adjustments: 'initial_stock', products: 'create', journal_entries: 'journal_entry' }[sheet.target as string] ?? 'opening_balance',
           status: 'ready', row_ledger: { first_row: 1, last_row: sheet.rows.length },
           ...(sheet.target === 'products' ? { column_map: [{ column_index: 0, header: 'Cantidad', field: 'stock_quantity', movement: 'initial_stock' }] } : {}),
           ...(sheet.date ? { document_header: [{ key: 'date', value: sheet.date }] } : {}),
@@ -354,7 +357,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         StorePrismaService, GlobalPrismaService, FiscalScopeService, DefaultChartOfAccountsSeederService, AccountMappingService,
         ChartOfAccountsService, JournalEntriesService, FiscalPeriodLifecycleService, FiscalPeriodsService, FiscalProcessReadinessService,
         ImportTargetRegistry, ChartOfAccountsImportTargetsRegistrar, OpeningBalancesImportTargetsRegistrar,
-        AccountsReceivableService, AccountsPayableService, OpeningPortfolioImportTargetsRegistrar,
+        AccountsReceivableService, AccountsPayableService, OpeningPortfolioImportTargetsRegistrar, JournalEntriesImportTargetsRegistrar,
         OperatingScopeService, CostingMethodResolverService, CostingService, InventoryTransactionsService, StockLevelManager,
         InventoryAdjustmentsService, InventoryAdjustmentsImportTargetsRegistrar,
         { provide: EventEmitter2, useValue: events },
@@ -1040,6 +1043,9 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         [4, { store_id: null }],
         [5, { third_party_id: customer.id, third_party_type: 'customer', third_party_dv: '7', third_party_document_type: 'NIT' }],
         [6, { cost_center_id: center.id }],
+        // «Reversal: » no longer fits after these two (u5-33).
+        [7, { description: 'x'.repeat(500) }],
+        [8, { description: `${'y'.repeat(489)}📦${'z'.repeat(10)}` }],
       ];
       for (const [i, data] of odd) await db().accounting_entry_lines.update({ where: { id: lines[i].id }, data });
 
@@ -1082,6 +1088,7 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       // The lines never travel to the worker and back.
       expect(create).not.toHaveBeenCalled();
       expect(by_import).toHaveLength(LINES);
+      expect([by_hand[7].description, by_hand[8].description]).toEqual([`Reversal: ${'x'.repeat(490)}`, `Reversal: ${'y'.repeat(489)}📦`]);
       expect(Object.keys(by_import[0]).sort()).toEqual([...columns.filter((name) => !['id', 'entry_id', 'created_at'].includes(name)), 'recent'].sort());
       expect(by_import).toEqual(by_hand);
     });
@@ -2152,30 +2159,49 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
     expect([(await documents(one, 'accounts_receivable'))[0].status, await accounts()]).toEqual(['open', before + 1]);
   });
 
-  describe('Lo que quedó pendiente (u5-32)', () => {
-    const rowsOf = async (job: { run_id: number }, target_key: string): Promise<any[]> => {
-      const { source_id, table_key } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
-      return db().import_row_outcomes.findMany({ where: { run_id: job.run_id, source_id, table_key }, orderBy: { row_number: 'asc' } });
-    };
-    /** What the preview leaves in the rows once the person answered (`revalidateTable`). */
-    async function reviewed(store: SpecStore, job: ImportApplyJobData, target_key: string) {
-      const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
-      const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
-      const decisions = await new ImportApplyRepository().tableDecisions(db(), store.store_id, job.run_id, table.id);
-      const checked: any[] = await inStore(store, () => (registry.require(target_key as any) as any).validateRows(rows, { table_id: String(table.id), decisions, pass: new Map() }));
-      for (const { row_id, action, status, issues } of checked) await db().import_staging_rows.update({ where: { id: BigInt(row_id) }, data: { action, status, errors: issues } });
+  const rowsOf = async (job: { run_id: number }, target_key: string): Promise<any[]> => {
+    const { source_id, table_key } = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
+    return db().import_row_outcomes.findMany({ where: { run_id: job.run_id, source_id, table_key }, orderBy: { row_number: 'asc' } });
+  };
+  /** What the preview leaves in the rows once the person answered (`revalidateTable`). */
+  async function reviewed(store: SpecStore, job: ImportApplyJobData, target_key: string) {
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
+    const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+    const decisions = await new ImportApplyRepository().tableDecisions(db(), store.store_id, job.run_id, table.id);
+    const checked: any[] = await inStore(store, () => (registry.require(target_key as any) as any).validateRows(rows, { table_id: String(table.id), decisions, pass: new Map() }));
+    for (const { row_id, action, status, issues } of checked) await db().import_staging_rows.update({ where: { id: BigInt(row_id) }, data: { action, status, errors: issues } });
+  }
+  /** What the preview leaves in the rows of the customers sheet: the real decision about repeated records, and «Actualizar» for the ones it finds. */
+  async function matched(job: { run_id: number }, known: { id: number; email: string; document_number?: string | null }): Promise<void> {
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'customers' } });
+    const record: ExistingCandidate = { id: known.id, label: 'Luz Mora', here: true, active: true };
+    for (const row of await db().import_staging_rows.findMany({ where: { table_id: table.id } })) {
+      const { document_number, email, first_name } = row.data;
+      const verdict = decideRow({
+        noun: 'cliente',
+        keys: [
+          ...(document_number ? [{ by: 'document' as const, field: 'document_number', value: document_number, candidates: documentKey(document_number) === documentKey(known.document_number) ? [record] : [] }] : []),
+          ...(email ? [{ by: 'email' as const, field: 'email', value: email, candidates: textKey(email) === textKey(known.email) ? [record] : [] }] : []),
+        ],
+        name: { field: 'first_name', value: first_name },
+        homonyms: [record],
+      });
+      const existing_id = verdict && 'existing_id' in verdict ? verdict.existing_id : null;
+      await db().import_staging_rows.update({ where: { id: row.id }, data: { existing_id, action: existing_id ? 'update' : 'create' } });
     }
-    /** Cards of the receivables as the preview shows them. */
-    async function portfolioCards(store: SpecStore, job: ImportApplyJobData, decisions: Record<string, string> = {}) {
-      const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'receivables_opening' } });
-      const scope = { table_id: String(table.id), decisions, pass: new Map() } as any;
-      const own = registry.require('receivables_opening') as any;
-      const cards: any[] = await inStore(store, () => own.decisionCards(scope));
-      const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
-      const checked: any[] = await inStore(store, () => own.validateRows(rows, scope));
-      return { table, cards, issues: checked.map((r) => r.issues.map((i: any) => i.code)) };
-    }
+  }
+  /** Cards of the receivables as the preview shows them. */
+  async function portfolioCards(store: SpecStore, job: ImportApplyJobData, decisions: Record<string, string> = {}) {
+    const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key: 'receivables_opening' } });
+    const scope = { table_id: String(table.id), decisions, pass: new Map() } as any;
+    const own = registry.require('receivables_opening') as any;
+    const cards: any[] = await inStore(store, () => own.decisionCards(scope));
+    const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+    const checked: any[] = await inStore(store, () => own.validateRows(rows, scope));
+    return { table, cards, issues: checked.map((r) => r.issues.map((i: any) => i.code)) };
+  }
 
+  describe('Lo que quedó pendiente (u5-32)', () => {
     it('«Lo importado» trae todas las filas del balance y cada una lleva a su asiento', async () => {
       const store = await createStore();
       const job = await createRun(store, [balance([...SQUARE, dc('143505', 0)])]);
@@ -2446,8 +2472,18 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
         { target: 'customers' as any, rows: [{ first_name: 'luz', last_name: ' MORA', ...extra }] },
         receivables([{ document_number: 'FV-1', party_name: 'Luz Mora', due_date: '2027-01-30', balance: 10 }]),
       ];
-      expect((await portfolioCards(store, await createRun(store, sheets({})))).issues).toEqual([[]]);
-      expect((await portfolioCards(store, await createRun(store, sheets({ document_number: '77' })))).issues).toEqual([['party_ambiguous']]);
+      const issues = async (extra: Row) => {
+        const job = await createRun(store, sheets(extra));
+        await matched(job, luz);
+        return (await portfolioCards(store, job)).issues;
+      };
+      expect(await issues({})).toEqual([[]]);
+      expect(await issues({ document_number: '77' })).toEqual([['party_ambiguous']]);
+      // Q (u5-32 b): Luz has an email in the store and the file brings another one: they are two people…
+      expect(await issues({ email: 'otra-luz@harness.test' })).toEqual([['party_ambiguous']]);
+      // …and with her own email she is only one, also when the file gives her a document she did not have.
+      expect(await issues({ email: luz.email })).toEqual([[]]);
+      expect(await issues({ email: luz.email, document_number: '78' })).toEqual([[]]);
     });
 
     it('un cliente nuevo sin documento en dos filas que su hoja carga como uno (dos direcciones) no sale «ambiguo»; dos clientes con el mismo nombre sí', async () => {
@@ -2501,6 +2537,387 @@ describeDestructiveE2E('u3-10 · saldos iniciales por el runner real (Postgres)'
       expect((await documents(store, 'accounts_payable'))[0]).toEqual(opening);
       expect(await db().purchase_order_payment_schedules.count({ where: { purchase_order_id: job.run_id, ap_payment_schedule_id: { not: null } } })).toBe(0);
       expect(await refresh(bought.id)).toMatchObject({ status: 'overdue', due_date: quota.scheduled_date });
+    });
+  });
+
+  // ── Condiciones de Perla antes de encender los asientos históricos (u5-33) ──
+  //
+  // Como contador, quiero cargar mis saldos y mi cartera mientras otra persona
+  // cierra el mes, y que entre todo antes del cierre o no entre nada.
+  //
+  // Pasos en pantalla: Importador → Cargar; a la vez, Contabilidad → Periodos →
+  // «Cerrar» diciembre → el importador dice qué mes se cerró, o el cierre espera.
+  describe('Condiciones de Perla (u5-33)', () => {
+    const closeMonth = async (store: SpecStore, name: string) => {
+      const { id } = await db().fiscal_periods.findFirstOrThrow({ where: { accounting_entity_id: store.entity, name } });
+      return inStore(store, () => module.get(FiscalPeriodLifecycleService).closePeriod(id, { source: 'accounting' } as any), { is_super_admin: true });
+    };
+    const monthOf = async (store: SpecStore, name: string) =>
+      (await db().fiscal_periods.findFirstOrThrow({ where: { accounting_entity_id: store.entity, name } })).status;
+    /** `then` runs once, with the entries written and the load still open. */
+    const onceWritten = (then: () => Promise<unknown>) => {
+      const write = entries.importEntries.bind(entries);
+      jest.spyOn(entries, 'importEntries').mockImplementationOnce(async (list, options) => {
+        const out = await write(list, options);
+        await then();
+        return out;
+      });
+    };
+    const kinds = ['saldos iniciales', 'clientes', 'proveedores'] as const;
+    async function sheetOf(kind: (typeof kinds)[number]) {
+      const { store, customer, supplier } = await ready();
+      const sheet = { 'saldos iniciales': balance(SQUARE), clientes: receivables([doc('FV-1', customer.document_number, 100)]), proveedores: payables([doc('FC-1', supplier.tax_id, 40)]) }[kind];
+      const written = async () => [(await entriesOf(store)).length, (await documents(store, 'accounts_receivable')).length + (await documents(store, 'accounts_payable')).length];
+      return { store, job: await createRun(store, [sheet]), written };
+    }
+
+    it.each(kinds)('Q1 · %s: el mes se cierra mientras carga → no entra nada y dice qué mes', async (kind) => {
+      const { store, job, written } = await sheetOf(kind);
+      onceWritten(() => closeMonth(store, 'Diciembre 2026'));
+      await execute(store, job);
+      expect(await monthOf(store, 'Diciembre 2026')).toBe('closed');
+      expect(await written()).toEqual([0, 0]);
+      expect((await errorsOf(job))[0]).toMatchObject({ message: expect.stringContaining('Diciembre 2026') });
+      expect((await errorsOf(job))[0].message).not.toContain('inventario');
+    });
+
+    it.each(kinds)('Q1 · %s: la carga ya tiene el mes → el cierre espera, y termina con todo adentro', async (kind) => {
+      const { store, job, written } = await sheetOf(kind);
+      const renumber = entries.renumberProvisionalEntries.bind(entries);
+      let closing: Promise<unknown> | undefined;
+      jest.spyOn(entries, 'renumberProvisionalEntries').mockImplementationOnce(async (...args) => {
+        closing = closeMonth(store, 'Diciembre 2026');
+        closing.catch(() => undefined);
+        await until(() => waitingOn('%fiscal_year_lock%'));
+        return renumber(...args);
+      });
+      await execute(store, job);
+      await closing;
+      expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')).toEqual([]);
+      expect(await statusOf(job)).toBe('completed');
+      expect([await monthOf(store, 'Diciembre 2026'), await written()]).toEqual(['closed', [1, kind === 'saldos iniciales' ? 0 : 1]]);
+    });
+
+    it('Q1 · «Reemplazar»: el mes del balance anterior se cierra mientras carga → el anterior sigue vigente, sin reversión', async () => {
+      const store = await createStore();
+      await period(store, 'Noviembre 2026', '2026-11-01', '2026-11-30');
+      await december(store);
+      const before = await load(store, [balance(SQUARE, '30/11/2026')]);
+      const job = await createRun(store, [balance(NEW)]);
+      expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+      onceWritten(() => closeMonth(store, 'Noviembre 2026'));
+      await execute(store, job);
+      expect((await errorsOf(job))[0]).toMatchObject({ message: expect.stringContaining('Noviembre 2026') });
+      expect([await statusOf(before), await monthOf(store, 'Noviembre 2026')]).toEqual(['completed', 'closed']);
+      expect((await entriesOf(store)).map((e) => [e.source_id, e.status])).toEqual([[before.run_id, 'posted']]);
+    });
+
+    it('Q1 · «Reemplazar» retiene los dos meses en una sola llamada, antes de anular el anterior', async () => {
+      const store = await createStore();
+      await period(store, 'Noviembre 2026', '2026-11-01', '2026-11-30');
+      await december(store);
+      await load(store, [balance(SQUARE, '30/11/2026')]);
+      const job = await createRun(store, [balance(NEW)]);
+      expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+      const order: string[] = [];
+      const hold = entryPeriods.holdEntryPeriods;
+      jest.spyOn(entryPeriods, 'holdEntryPeriods').mockImplementation(async (tx, scope, ids, also) => {
+        order.push(`hold:${ids.length}`);
+        return hold(tx, scope, ids, also);
+      });
+      const undo_ = ImportEntryReversalAdapter.prototype.revert;
+      jest.spyOn(ImportEntryReversalAdapter.prototype, 'revert').mockImplementation(async function (this: ImportEntryReversalAdapter, ...args) {
+        order.push('revert');
+        return undo_.apply(this, args);
+      });
+      await execute(store, job);
+      expect(await errorsOf(job)).toEqual([]);
+      expect(order).toEqual(['hold:2', 'revert']);
+    });
+
+    it.each([
+      ['responde que conserva los que tiene', { action: 'skip' }],
+      ['deja por fuera todas las filas', { excluded: true, status: 'excluded' }],
+    ])('C3 · «Reemplazar» se cae después de escribir y la persona %s: el balance anterior sigue vigente', async (_what, rows) => {
+      const store = await createStore();
+      const before = await load(store, [balance(SQUARE)]);
+      const job = await createRun(store, [balance(NEW)]);
+      expect(await respond(store, job, { opening_exists: first })).toEqual([]);
+      const add = ImportApplyRepository.prototype.addCounters;
+      let failed = 0;
+      jest.spyOn(ImportApplyRepository.prototype, 'addCounters').mockImplementation(async function (this: ImportApplyRepository, ...args) {
+        failed += 1;
+        if (failed === 1) throw new Error('se cortó la base de datos');
+        return add.apply(this, args);
+      });
+      await execute(store, job).catch(() => undefined);
+      expect(failed).toBeGreaterThan(0);
+      jest.restoreAllMocks();
+      expect((await entriesOf(store)).map((e) => e.status)).toEqual(['posted']);
+      const table = await tableOf(job);
+      await db().import_decisions.updateMany({ where: { table_id: table.id, kind: 'opening_exists' }, data: { chosen: { value: 'skip' } } });
+      await db().import_staging_rows.updateMany({ where: { table_id: table.id }, data: { status: 'valid', errors: [], ...rows } });
+      await db().import_tables.update({ where: { id: table.id }, data: { status: 'ready', apply_cursor: Prisma.DbNull } });
+      await db().import_runs.update({ where: { id: job.run_id }, data: { status: 'queued', apply_job_id: JOB } });
+      await execute(store, job);
+      expect((await entriesOf(store)).map((e) => [e.source_id, e.status])).toEqual([[before.run_id, 'posted']]);
+      expect(await statusOf(before)).toBe('completed');
+    });
+
+    it('u5-32 (a) · respondió «Cancelar» y alguien anula el balance anterior antes de cargar: el archivo no carga', async () => {
+      const store = await createStore();
+      const before = await load(store, [balance(SQUARE)]);
+      const job = await createRun(store, [balance(NEW)]);
+      expect(await respond(store, job, { opening_exists: 'skip' })).toEqual([]);
+      await reviewed(store, job, 'opening_balances');
+      const [old] = await openingsOf(store);
+      await db().$transaction(async (tx: any) => {
+        const entry = await tx.accounting_entries.findFirst({ where: { id: old.id }, include: { accounting_entry_lines: true } });
+        await voidEntryWithReversal(tx, entry, { organization_id: store.organization_id, user_id: store.user_id });
+      });
+      await execute(store, job);
+      expect((await entriesOf(store, { source_id: job.run_id, source_type: 'import_opening' }))).toEqual([]);
+      expect((await rowsOf(job, 'opening_balances')).map((r) => [r.outcome, r.failure_code])).toEqual(NEW.map(() => ['excluded', 'excluded_by_decision']));
+      expect(await statusOf(before)).toBe('completed');
+    });
+
+    // ── Factura repetida contra una cartera que ya se movió (PERLA-U532 C) ──
+
+    const portfolios = [
+      ['clientes', 'receivables_opening', 'accounts_receivable'],
+      ['proveedores', 'payables_opening', 'accounts_payable'],
+    ] as const;
+    /** One document of 100 in the portfolio, as `change` left it, and the file with `extra`. */
+    async function against([, target, kind]: (typeof portfolios)[number], change: Row, extra: Row = {}) {
+      const { store, customer, supplier } = await ready();
+      const theirs = target === 'receivables_opening';
+      await db()[kind].create({
+        data: {
+          ...(theirs ? { customer_id: customer.id } : { supplier_id: supplier.id }), store_id: store.store_id, organization_id: store.organization_id,
+          source_type: theirs ? 'credit_sale' : 'purchase_order', source_id: 1, document_number: 'FV-1', original_amount: 100, balance: 100,
+          issue_date: new Date('2026-11-15'), due_date: new Date('2027-01-30'), ...change,
+        },
+      });
+      const { balance: amount = 100, ...rest } = extra;
+      const rows = [doc('FV-1', theirs ? customer.document_number : supplier.tax_id, amount as number, rest)];
+      const job = await createRun(store, [theirs ? receivables(rows) : payables(rows)]);
+      const { cards, issues } = await cardsOf(store, job, target);
+      return { store, job, cards, said: issues.flat() };
+    }
+    /** Cards and what every row says, with the answers given so far. */
+    async function cardsOf(store: SpecStore, job: ImportApplyJobData, target_key: string, decisions: Record<string, string> = {}) {
+      const table = await db().import_tables.findFirstOrThrow({ where: { run_id: job.run_id, target_key } });
+      const own = registry.require(target_key as any) as any;
+      const scope = { table_id: String(table.id), decisions, pass: new Map() } as any;
+      const cards: any[] = await inStore(store, () => own.decisionCards(scope));
+      const rows = (await db().import_staging_rows.findMany({ where: { table_id: table.id }, orderBy: { row_number: 'asc' } })).map((r: any) => ({ ...r, id: Number(r.id), table_id: String(r.table_id) }));
+      const checked: any[] = await inStore(store, () => own.validateRows(rows, scope));
+      return { table, cards, issues: checked.map((r) => r.issues) as any[][] };
+    }
+    /** The person answers the cards of a sheet one by one, and the preview is left written. */
+    async function decide(store: SpecStore, job: ImportApplyJobData, target_key: string, choices: Record<string, (card: any) => string>): Promise<any[]> {
+      const decisions: Record<string, string> = {};
+      const asked: any[] = [];
+      for (let pass = 0; pass < 6; pass += 1) {
+        const { table, cards } = await cardsOf(store, job, target_key, decisions);
+        const card = cards.find((c) => !(c.kind in decisions));
+        if (!card) break;
+        asked.push(card);
+        if (!choices[card.kind]) throw new Error(`nobody answered ${card.kind}: ${card.message}`);
+        decisions[card.kind] = choices[card.kind](card);
+        await answer({ id: job.run_id, ...store }, table.id, card.kind, decisions[card.kind], card.details);
+      }
+      await reviewed(store, job, target_key);
+      return asked;
+    }
+
+    describe.each(portfolios)('u5-32 (c) · %s', (...kind) => {
+      it.each([
+        ['pagada', { status: 'paid', balance: 0, paid_amount: 100 }, 'ya está en Cartera y se pagó'],
+        ['con un abono', { status: 'partial', balance: 60, paid_amount: 40 }, 'ya está en Cartera y tiene abonos'],
+        ['castigada', { status: 'written_off', balance: 0 }, 'ya está en Cartera y se castigó'],
+      ])('%s: con su valor original pide CARGAR y dice por qué', async (_what, change, said) => {
+        const found = await against(kind, change);
+        expect(found.cards.map((c) => c.kind)).toEqual([DOUBLE]);
+        expect(found.said).toContainEqual(expect.objectContaining({ code: 'document_repeated', message: expect.stringContaining(said) }));
+        // Without an answer nothing loads.
+        await execute(found.store, found.job);
+        expect((await errorsOf(found.job))[0]).toMatchObject({ code: 'decision_required' });
+        expect(await documents(found.store, kind[2])).toHaveLength(1);
+      });
+
+      it('con el saldo que le queda hoy también pide CARGAR', async () => {
+        const found = await against(kind, { status: 'partial', balance: 60, paid_amount: 40 }, { balance: 60 });
+        expect(found.cards.map((c) => c.kind)).toEqual([DOUBLE]);
+      });
+
+      it.each([
+        ['cancelada', { status: 'cancelled' }, {}, []],
+        ['otra cuota', { status: 'paid', balance: 0, paid_amount: 100 }, { due_date: '2027-02-28' }, ['warning']],
+        ['otro saldo', { status: 'partial', balance: 60, paid_amount: 40 }, { balance: 70 }, ['warning']],
+      ])('%s: no pregunta', async (_what, change, extra, said) => {
+        const found = await against(kind, change, extra);
+        expect([found.cards, found.said.map((i) => i.severity)]).toEqual([[], said]);
+      });
+    });
+
+    // ── Cartera y asientos históricos (PERLA-O6 c.9, PERLA-CARTERA Q4) ──────
+
+    const OVERLAP = 'portfolio_overlap';
+    const journal = (rows: Row[]): Sheet => ({ target: 'journal_entries', rows });
+    /** What the previous system had in the account of the portfolio, by 15/12/2026. */
+    const past = (account: string, amount: number, other = '110505'): Sheet =>
+      journal([
+        { voucher: 'SI-1', entry_date: '15/12/2026', account_code: account, debit: account.startsWith('1') ? amount : null, credit: account.startsWith('1') ? null : amount },
+        { voucher: 'SI-1', entry_date: '15/12/2026', account_code: other, debit: account.startsWith('1') ? null : amount, credit: account.startsWith('1') ? amount : null },
+      ]);
+    const sides = [
+      ['clientes', 'receivables_opening', '1305', '130505', 1],
+      ['proveedores', 'payables_opening', '2205', '220505', -1],
+    ] as const;
+    async function owing([, target]: (typeof sides)[number]) {
+      const { store, customer, supplier } = await ready();
+      const file = (amount = 100) => (target === 'receivables_opening' ? receivables([doc('FV-1', customer.document_number, amount)]) : payables([doc('FC-1', supplier.tax_id, amount)]));
+      const loaded = async () => (await documents(store, target === 'receivables_opening' ? 'accounts_receivable' : 'accounts_payable')).filter((d) => d.status !== 'cancelled').length;
+      return { store, file, loaded };
+    }
+    const done = async (store: SpecStore, job: ImportApplyJobData) => {
+      await execute(store, job);
+      expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')).toEqual([]);
+      expect(await statusOf(job)).toBe('completed');
+      return job;
+    };
+    const included = (card: any): string => card.options.find((o: any) => o.value.startsWith('included:')).value;
+    const posted = (card: any): string => card.options.find((o: any) => o.value.startsWith('post:')).value;
+    async function loadPast(store: SpecStore, sheet_: Sheet) {
+      const job = await createRun(store, [sheet_]);
+      expect(await decide(store, job, 'journal_entries', {})).toEqual([]);
+      return done(store, job);
+    }
+
+    describe.each(sides)('cartera y asientos históricos · %s', (...side) => {
+      const [, target, prefix, account, sign] = side;
+
+      it('en la misma importación: pregunta con los dos valores, y «Sí» deja el saldo una vez', async () => {
+        const { store, file, loaded } = await owing(side);
+        const job = await createRun(store, [file(), past(account, 100)]);
+        expect(await decide(store, job, 'journal_entries', {})).toEqual([]);
+        const [card] = await decide(store, job, target, { [OVERLAP]: included });
+        expect(card).toMatchObject({ kind: OVERLAP, details: { account: prefix, history: '100.00', documents: '100.00', difference: '0.00' } });
+        expect(card.message).toContain('$100');
+        await done(store, job);
+        expect([await booked(store, prefix), await loaded()]).toEqual([100 * sign, 1]);
+      });
+
+      it('en otra importación, primero los históricos: también pregunta; sin responder no carga; «No» deja los dos', async () => {
+        const { store, file, loaded } = await owing(side);
+        await loadPast(store, past(account, 100));
+        const silent = await createRun(store, [file()]);
+        await execute(store, silent);
+        expect((await errorsOf(silent))[0]).toMatchObject({ code: 'decision_required' });
+        expect([await booked(store, prefix), await loaded()]).toEqual([100 * sign, 0]);
+        const job = await createRun(store, [file()]);
+        expect((await decide(store, job, target, { [OVERLAP]: included })).map((c) => c.kind)).toEqual([OVERLAP]);
+        await done(store, job);
+        expect([await booked(store, prefix), await loaded()]).toEqual([100 * sign, 1]);
+        // Undoing it says that the books keep it, and nothing of the entries is touched.
+        const seen = JSON.stringify(await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true }));
+        expect(seen).toContain('Tus asientos históricos seguirán mostrando esta cartera por $100');
+        const other = await createRun(store, [{ ...file(), rows: [{ ...file().rows[0], document_number: 'F-2' }] }]);
+        await decide(store, other, target, { [OVERLAP]: posted });
+        await done(store, other);
+        expect([await booked(store, prefix), await loaded()]).toEqual([200 * sign, 2]);
+      });
+
+      it('en otra importación, primero la cartera: los asientos preguntan, y «No cargar esos asientos» deja el saldo una vez', async () => {
+        const { store, file, loaded } = await owing(side);
+        await done(store, await createRun(store, [file()]));
+        const before = (await entriesOf(store)).length;
+        const silent = await createRun(store, [past(account, 100)]);
+        await execute(store, silent);
+        expect((await errorsOf(silent))[0]).toMatchObject({ code: 'decision_required' });
+        const job = await createRun(store, [past(account, 100)]);
+        const [card] = await decide(store, job, 'journal_entries', { [OVERLAP]: () => 'exclude' });
+        expect(card).toMatchObject({ kind: OVERLAP, details: { count: 1, accounts: [{ account: prefix, portfolio: '100.00', entries: '100.00' }] } });
+        await execute(store, job);
+        expect([await booked(store, prefix), await loaded(), (await entriesOf(store)).length]).toEqual([100 * sign, 1, before]);
+        expect((await rowsOf(job, 'journal_entries')).map((r) => r.failure_code)).toEqual(['excluded_by_decision', 'excluded_by_decision']);
+      });
+
+      it('históricos que no tocan esa cuenta: no pregunta; cartera deshecha: tampoco cuenta', async () => {
+        const { store, file } = await owing(side);
+        await loadPast(store, past('510506', 70));
+        const job = await createRun(store, [file()]);
+        expect(await decide(store, job, target, {})).toEqual([]);
+        await done(store, job);
+        expect((await cardsOf(store, await createRun(store, [past(account, 100)]), 'journal_entries')).cards.map((c) => c.kind)).toContain(OVERLAP);
+        await undo(store, job);
+        expect((await cardsOf(store, await createRun(store, [past(account, 100)]), 'journal_entries')).cards.map((c) => c.kind)).not.toContain(OVERLAP);
+      });
+    });
+
+    it('históricos en 130505 y «Cuentas por cobrar» en 130510: también pregunta', async () => {
+      const { store, customer } = await ready();
+      const { id: account_id } = await db().chart_of_accounts.findFirstOrThrow({ where: { accounting_entity_id: store.entity, code: '130510' } });
+      await db().accounting_account_mappings.create({ data: { organization_id: store.organization_id, store_id: store.store_id, mapping_key: 'payment.received.accounts_receivable', account_id, origin: 'user', is_active: true } });
+      await loadPast(store, past('130505', 100));
+      const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+      expect((await decide(store, job, 'receivables_opening', { [OVERLAP]: included })).map((c) => c.kind)).toEqual([OVERLAP]);
+      await done(store, job);
+      expect(await booked(store, '1305')).toBe(100);
+    });
+
+    it('si los históricos cambian después de responder, vuelve a preguntar y no carga', async () => {
+      const { store, customer } = await ready();
+      await loadPast(store, past('130505', 100));
+      const job = await createRun(store, [receivables([doc('FV-1', customer.document_number, 100)])]);
+      await decide(store, job, 'receivables_opening', { [OVERLAP]: included });
+      await loadPast(store, journal([{ voucher: 'SI-2', entry_date: '16/12/2026', account_code: '130505', debit: 30, credit: null }, { voucher: 'SI-2', entry_date: '16/12/2026', account_code: '110505', debit: null, credit: 30 }]));
+      await execute(store, job);
+      expect((await errorsOf(job))[0]).toMatchObject({ code: 'decision_required' });
+      expect(await documents(store, 'accounts_receivable')).toEqual([]);
+    });
+
+    // ── La salida cuando no se puede deshacer (Q5) ──────────────────────────
+
+    it('Q5 · el bloqueo dice mes, asiento, valor y salida; deshaciendo primero el inventario de verdad, los asientos se deshacen', async () => {
+      const store = await createStore();
+      // The stock posts with the date of today, whenever this runs; the history is of the month before.
+      const now = new Date();
+      const month = (offset: number) => [0, 1].map((end) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset + end, end ? 0 : 1)).toISOString().slice(0, 10)) as [string, string];
+      const [from, to] = month(-1);
+      await period(store, 'Mes del histórico', from, to);
+      await period(store, 'Mes del inventario', ...month(0));
+      const { sku, product, created } = await stockable(store);
+      const loaded = await createRun(store, [stock([{ sku, quantity: 6, unit_cost: 10 }])]);
+      await created(loaded);
+      postStockEntries();
+      await execute(store, loaded);
+      const [initial] = await entriesOf(store, { source_type: 'inventory.adjusted' });
+      expect([initial.status, await booked(store, '1435')]).toEqual(['posted', 60]);
+
+      const day = from.split('-').reverse().join('/');
+      const line = (account_code: string, debit: number | null, credit: number | null): Row => ({ voucher: 'FC-1', entry_date: day, account_code, debit, credit });
+      const job = await createRun(store, [journal([line('143505', 60, null), line('220505', null, 60)])]);
+      await decide(store, job, 'journal_entries', { auto_entries_overlap: (card) => card.options.find((o: any) => o.value.startsWith('revert=')).value });
+      await done(store, job);
+      expect(await booked(store, '1435')).toBe(60);
+      await closeMonth(store, 'Mes del inventario');
+
+      const blocked = async () => (await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true })).preview.blocked_records;
+      const [said] = await blocked();
+      expect(said.message).toContain(`asiento ${initial.entry_number} por $60`);
+      expect(said.message).toContain('Mes del inventario');
+      expect(said.message).toContain('Deshaz primero la importación del inventario y después estos asientos');
+      await undo(store, job);
+      expect([(await itemsOf(job)).filter((i) => i.entity === 'journal_entries').map((i) => [i.revert_status, i.revert_reason]), await booked(store, '1435')]).toEqual([[['blocked', 'period_closed']], 60]);
+
+      await undo(store, loaded, { scope: 'modules', modules: ['inventory_adjustments'] as any });
+      expect((await db().stock_levels.findMany({ where: { product_id: product.id } })).map((s: any) => Number(s.quantity_on_hand))).toEqual([0]);
+      expect(await blocked()).toEqual([]);
+      await undo(store, job);
+      expect((await itemsOf(job)).filter((i) => i.entity === 'journal_entries').map((i) => i.revert_status)).toEqual(['reverted']);
+      expect([await booked(store, '1435'), await monthOf(store, 'Mes del inventario')]).toEqual([0, 'closed']);
     });
   });
 });

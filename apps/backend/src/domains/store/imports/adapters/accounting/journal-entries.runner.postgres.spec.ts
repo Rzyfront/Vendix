@@ -1334,4 +1334,348 @@ describeDestructiveE2E('u3-11 · asientos históricos por el runner real (Postgr
     await load(store, [sheet(forms.flatMap((third_party_tax_id, i) => [line(`CE-${i}`, '510506', 10, null, undefined, { third_party_tax_id }), line(`CE-${i}`, '110505', null, 10)]))]);
     expect((await historical(store)).map((e) => e.accounting_entry_lines[0].third_party_tax_id)).toEqual(['900123456', '900123456', '900123456', '1020304050']);
   });
+
+  // ── Condiciones de Perla antes de encender (u5-33) ───────────────────────
+  //
+  // Como contador, quiero cargar mis asientos históricos mientras otra persona
+  // cierra el mes, y deshacerlos, sin que el inventario cuente nunca dos veces.
+  //
+  // Pasos en pantalla: Importador → Cargar; a la vez, Contabilidad → Periodos →
+  // «Cerrar» → el importador dice qué mes se cerró, o el cierre espera. Después,
+  // «Deshacer» o «Reintentar filas con error».
+  describe('Condiciones de Perla (u5-33)', () => {
+    const monthNamed = (store: SpecStore, name: string) => db().fiscal_periods.findFirstOrThrow({ where: { accounting_entity_id: store.entity, name } });
+    const closeMonth = async (store: SpecStore, name = 'Octubre 2026') => {
+      const { id } = await monthNamed(store, name);
+      return inStore(store, () => module.get(FiscalPeriodLifecycleService).closePeriod(id, { source: 'accounting' } as any), { is_super_admin: true });
+    };
+    const setMonth = (store: SpecStore, name: string, status: 'open' | 'closed') => db().fiscal_periods.updateMany({ where: { accounting_entity_id: store.entity, name }, data: { status } });
+    const isClosed = async (store: SpecStore, name = 'Octubre 2026') => (await monthNamed(store, name)).status === 'closed';
+    const noticesOf = async (job: { run_id: number }, key: string, n = 0): Promise<string[]> =>
+      ((await tableOf(job, n)).decided_by?.notices ?? []).filter((x: any) => x.key === `imports.notice.${key}`).map((x: any) => x.params.message);
+    /** Inventory in the books at the end of a day, reversals included. */
+    async function inventoryAt(store: SpecStore, day: string): Promise<number> {
+      const found = await entriesOf(store, { status: { in: ['posted', 'voided'] }, entry_date: { lte: new Date(day) } });
+      return found.flatMap((e) => e.accounting_entry_lines).filter((l: any) => l.account.code.startsWith('1435')).reduce((sum: number, l: any) => sum + Number(l.debit_amount) - Number(l.credit_amount), 0);
+    }
+    /** `then` runs once, with the entries written and the load still open. */
+    const onceWritten = (then: () => Promise<unknown>) => {
+      const write = entries.importEntries.bind(entries);
+      jest.spyOn(entries, 'importEntries').mockImplementationOnce(async (list, options) => {
+        const out = await write(list, options);
+        await then();
+        return out;
+      });
+    };
+    const waitingOn = async (pattern: string): Promise<boolean> => {
+      const client = new PgClient({ connectionString: process.env.DATABASE_URL });
+      await client.connect();
+      try {
+        const { rows } = await client.query(`SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1`, [pattern]);
+        return rows.length > 0;
+      } finally {
+        await client.end();
+      }
+    };
+    /** The month closes in another session once the load has it: resolves when that close is waiting. */
+    const closeWhileNumbering = (store: SpecStore, name: string) => {
+      const renumber = entries.renumberProvisionalEntries.bind(entries);
+      const out: { closing?: Promise<unknown> } = {};
+      jest.spyOn(entries, 'renumberProvisionalEntries').mockImplementationOnce(async (...args) => {
+        out.closing = closeMonth(store, name);
+        out.closing.catch(() => undefined);
+        for (let i = 0; !(await waitingOn('%fiscal_year_lock%')); i += 1) {
+          if (i > 200) throw new Error('the close never waited');
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return renumber(...args);
+      });
+      return out;
+    };
+    /** What «Reintentar filas con error» creates: another import that says which one it comes from. */
+    async function retry(store: SpecStore, of: ImportApplyJobData, sheets: Sheet[], choices: Record<string, Choice> = REVERT): Promise<ImportApplyJobData> {
+      const job = await createRun(store, sheets);
+      await db().import_runs.update({ where: { id: job.run_id }, data: { parent_run_id: of.run_id } });
+      expect(await respond(store, job, choices)).toEqual([]);
+      return job;
+    }
+    const loadRetry = async (store: SpecStore, of: ImportApplyJobData, sheets: Sheet[], choices: Record<string, Choice> = REVERT) => {
+      const job = await retry(store, of, sheets, choices);
+      await execute(store, job);
+      expect((await errorsOf(job)).filter((e) => e.severity !== 'warning')).toEqual([]);
+      return job;
+    };
+
+    // ── Q1 ──
+
+    it('Q1 · el mes se cierra mientras carga: 0 asientos y dice qué mes', async () => {
+      const store = await readyStore();
+      const job = await createRun(store, [sheet([...pair('OCT', 10), ...pair('NOV', 20, '15/11/2026')])]);
+      expect(await respond(store, job)).toEqual([]);
+      onceWritten(() => closeMonth(store, 'Noviembre 2026'));
+      await execute(store, job);
+      expect([await isClosed(store, 'Noviembre 2026'), await entriesOf(store)]).toEqual([true, []]);
+      const [{ message }] = await errorsOf(job);
+      expect(message).toContain('Noviembre 2026');
+      expect(message).not.toContain('inventario inicial');
+    });
+
+    it('Q1 · la carga ya tiene el mes: el cierre espera y termina con los asientos adentro', async () => {
+      const store = await readyStore();
+      const job = await createRun(store, [sheet([...pair('OCT', 10), ...pair('NOV', 20, '15/11/2026')])]);
+      expect(await respond(store, job)).toEqual([]);
+      const other = closeWhileNumbering(store, 'Noviembre 2026');
+      await execute(store, job);
+      await other.closing;
+      expect([await statusOf(job), await isClosed(store, 'Noviembre 2026'), (await historical(store)).length]).toEqual(['completed', true, 2]);
+    });
+
+    it('Q1 · se cierra el mes de la carga inicial, que es otro: 0 asientos, la carga sigue contando y dice el mes', async () => {
+      const store = await readyStore();
+      const loads = await stock(store, [1_000], { day: '2026-11-10' });
+      const job = await createRun(store, [sheet(purchase('FC-1', 1_000))]);
+      expect(await respond(store, job, REVERT)).toEqual([]);
+      onceWritten(() => closeMonth(store, 'Noviembre 2026'));
+      await execute(store, job);
+      expect([await historical(store), await chainOf(loads.entries[0]), await inventoryAt(store, '2026-12-31')]).toEqual([[], [], 1_000]);
+      expect((await errorsOf(job))[0].message).toContain('Noviembre 2026');
+    });
+
+    // ── Q2 ──
+
+    /** 700 and 300 against 1.000; the second sheet does not load. */
+    async function halfLoaded() {
+      const store = await readyStore();
+      const loads = await stock(store, [1_000]);
+      const job = await createRun(store, [sheet(purchase('FC-1', 700)), sheet(purchase('FC-2', 300))]);
+      expect(await respond(store, job, REVERT)).toEqual([]);
+      const write = entries.importEntries.bind(entries);
+      jest.spyOn(entries, 'importEntries').mockImplementation(async (list, options) => {
+        if (list.some((e) => e.reference === 'FC-2')) throw new Error('se cortó');
+        return write(list, options);
+      });
+      await execute(store, job);
+      jest.restoreAllMocks();
+      expect((await tablesOf(job)).map((t) => t.status)).toEqual(['applied', 'failed']);
+      return { store, loads, job };
+    }
+    const DIFFERENCE: Choice = (card) => card.options[0].value;
+
+    it('Q2 · la segunda hoja falla: aviso con lo que falta y el mes no se cierra; al cargar la hoja que falta, sí', async () => {
+      const { store, loads, job } = await halfLoaded();
+      expect(await inventory(store)).toBe(700);
+      expect([await noticesOf(job, 'initial_stock_missing', 0), await noticesOf(job, 'initial_stock_missing', 1)]).toEqual([[], [expect.stringContaining('Faltan $300')]]);
+      await expect(closeMonth(store)).rejects.toMatchObject({ message: expect.stringContaining('$300') });
+      expect(await isClosed(store)).toBe(false);
+
+      await loadRetry(store, job, [sheet(purchase('FC-2', 300))]);
+      expect([await inventory(store), await chainOf(loads.entries[0]), await noticesOf(job, 'initial_stock_missing', 1)]).toEqual([1_000, ['posted'], []]);
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    it('Q2 · deshacer la importación también libera el mes', async () => {
+      const { store, loads, job } = await halfLoaded();
+      await undo(store, job);
+      expect([await inventory(store), await chainOf(loads.entries[0]), await noticesOf(job, 'initial_stock_missing', 1)]).toEqual([1_000, ['voided', 'posted'], []]);
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    it('Q2 · descartar la hoja y aceptar la diferencia: el mes se cierra; con otra diferencia vuelve a preguntar', async () => {
+      const { store, job } = await halfLoaded();
+      const child = await createRun(store, [sheet(purchase('FC-2', 300))]);
+      await db().import_runs.update({ where: { id: child.run_id }, data: { parent_run_id: job.run_id } });
+      await db().import_staging_rows.updateMany({ where: { run_id: child.run_id }, data: { excluded: true, status: 'excluded' } });
+      const [card] = (await preview(store, child)).cards;
+      expect(card).toMatchObject({ kind: 'stock_difference', details: { missing: '300.00' } });
+      expect(card.options.map((o) => o.value)).toEqual(['accept:300.00']);
+      expect((await preview(store, child, { stock_difference: 'accept:200.00' })).plan.pending?.kind).toBe('stock_difference');
+      expect(await respond(store, child, { stock_difference: DIFFERENCE })).toEqual([]);
+      await execute(store, child);
+      expect(await statusOf(child)).toBe('completed');
+      expect([await inventory(store), await noticesOf(job, 'initial_stock_missing', 1)]).toEqual([700, []]);
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    // ── Q3 y N3 ──
+
+    /** Moves the debit of a load to another account, as with «Partidas por clasificar» or another mapping. */
+    async function elsewhere(store: SpecStore, entry_id: number, code: string): Promise<void> {
+      const { id: account_id } = await db().chart_of_accounts.findFirstOrThrow({ where: { accounting_entity_id: store.entity, code } });
+      await db().accounting_entry_lines.updateMany({ where: { entry_id, debit_amount: { gt: 0 } }, data: { account_id } });
+    }
+
+    it('Q3 · una carga inicial fuera de la cuenta de inventario no se revierte y el aviso la nombra: sola y junto a una normal', async () => {
+      const store = await readyStore();
+      const lost = await stock(store, [400]);
+      await elsewhere(store, lost.entries[0], '110505');
+      const said = [expect.stringMatching(/1 carga inicial.*\$400.*110505.*Contabilidad/)];
+      const alone = await createRun(store, [sheet(purchase('FC-1', 1_000))]);
+      const seen = await preview(store, alone);
+      expect(seen.cards).toEqual([]);
+      expect(seen.plan.notices.filter((n) => n.key.endsWith('initial_stock_elsewhere')).map((n) => n.params?.message)).toEqual(said);
+      // Also with a file that moves no inventory: its equity is there all the same.
+      const plain = await preview(store, await createRun(store, [sheet(pair('CE-1', 10))]));
+      expect(plain.plan.notices.filter((n) => n.key.endsWith('initial_stock_elsewhere'))).toHaveLength(1);
+
+      const normal = await stock(store, [1_000]);
+      const job = await load(store, [sheet(purchase('FC-1', 1_000))], REVERT);
+      expect([await chainOf(lost.entries[0]), await chainOf(normal.entries[0]), await inventory(store)]).toEqual([[], ['posted'], 1_000]);
+      expect(await noticesOf(job, 'initial_stock_elsewhere')).toEqual(said);
+    });
+
+    it('N3 · el archivo mueve inventario solo en otra cuenta del grupo: aviso con la cuenta y su valor, sin reversión', async () => {
+      const store = await readyStore();
+      const loads = await stock(store, [1_000]);
+      const { code } = await db().chart_of_accounts.findFirstOrThrow({
+        where: { accounting_entity_id: store.entity, code: { startsWith: '14' }, NOT: { code: { startsWith: '1435' } }, accepts_entries: true, is_active: true }, orderBy: { code: 'asc' },
+      });
+      const rows = [sheet(pair('FC-1', 250, '05/10/2026', [code, '220505']))];
+      const { cards, plan } = await preview(store, await createRun(store, rows));
+      expect(cards).toEqual([]);
+      expect(plan.notices.filter((n) => n.key.endsWith('inventory_other_accounts')).map((n) => n.params?.message)).toEqual([expect.stringMatching(new RegExp(`${code}.*\\$250`))]);
+      await load(store, rows);
+      expect(await chainOf(loads.entries[0])).toEqual([]);
+    });
+
+    // ── N1 ──
+
+    it('N1 · histórico de un mes cerrado y carga en uno abierto: bloqueado y nada escrito; al reabrir se deshace y cada corte cuenta una vez', async () => {
+      const store = await readyStore();
+      const loads = await stock(store, [1_000], { day: '2026-11-10' });
+      const job = await load(store, [sheet([...purchase('FC-1', 1_000), ...pair('CE-1', 10)])], REVERT);
+      const cuts = () => Promise.all(['2026-10-31', '2026-11-30', '2027-12-31'].map((day) => inventoryAt(store, day)));
+      expect(await cuts()).toEqual([1_000, 1_000, 1_000]);
+      await closeMonth(store);
+      const seen = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
+      const [entry] = await historical(store);
+      // The other one may wait too, if no open month covers today.
+      expect(seen.preview.blocked_records[0].message).toMatch(new RegExp(`${entry.entry_number}.*\\$1.000.*Octubre 2026.*Reabre Octubre 2026`));
+
+      await undo(store, job);
+      // The one that moves no inventory goes out as always, with the date of today or in its month.
+      expect((await itemsOf(job)).map((i) => [i.revert_status, i.revert_reason])).toEqual([['blocked', 'period_closed'], expect.anything()]);
+      expect([await cuts(), await chainOf(loads.entries[0]), await chainOf(entry.id)]).toEqual([[1_000, 1_000, 1_000], ['posted'], []]);
+
+      await setMonth(store, 'Octubre 2026', 'open');
+      await undo(store, job);
+      expect((await itemsOf(job))[0].revert_status).toBe('reverted');
+      expect([await cuts(), await chainOf(loads.entries[0])]).toEqual([[0, 1_000, 1_000], ['voided', 'posted']]);
+    });
+
+    it('N1 · anulado a mano con la fecha de otro mes: la carga espera con su aviso y vuelve cuando la anulación queda en su mes', async () => {
+      const store = await readyStore();
+      const loads = await stock(store, [1_000], { day: '2026-11-10' });
+      const job = await load(store, [sheet(purchase('FC-1', 1_000))], REVERT);
+      const [entry] = await historical(store);
+      await reverse(store, entry.id);
+      const november = await monthNamed(store, 'Noviembre 2026');
+      await db().accounting_entries.updateMany({ where: { reversal_of_entry_id: entry.id }, data: { fiscal_period_id: november.id, entry_date: new Date('2026-11-20') } });
+      const settle = () => inStore(store, () => target().settle({ id: job.run_id, store_id: store.store_id }));
+      expect(await settle()).toEqual({ restored: 0, waiting: 1 });
+      expect(await noticesOf(job, 'initial_stock_waiting')).toEqual([expect.stringMatching(new RegExp(`${entry.entry_number}.*Octubre 2026.*Noviembre 2026`))]);
+      expect(await chainOf(loads.entries[0])).toEqual(['posted']);
+      await db().accounting_entries.updateMany({ where: { reversal_of_entry_id: entry.id }, data: { fiscal_period_id: entry.fiscal_period_id, entry_date: entry.entry_date } });
+      expect(await settle()).toEqual({ restored: 1, waiting: 0 });
+      expect([await noticesOf(job, 'initial_stock_waiting'), await inventoryAt(store, '2027-12-31')]).toEqual([[], 1_000]);
+    });
+
+    // ── N2 ──
+
+    it('N2 · original 700, hija 300, carga 1.000: deshacer la original no restablece; con la hija también, 1.000 una vez', async () => {
+      const { store, loads, job } = await halfLoaded();
+      const child = await loadRetry(store, job, [sheet(purchase('FC-2', 300))]);
+      const seen = JSON.stringify(await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true }));
+      expect(seen).toContain('queda 1 asiento que lo incluye');
+      await undo(store, job);
+      expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([300, ['posted']]);
+      await undo(store, child);
+      expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([1_000, ['voided', 'posted']]);
+      await closeMonth(store);
+      expect(await isClosed(store)).toBe(true);
+    });
+
+    it('N2 · primero la hija y después la original: también vuelve una sola vez', async () => {
+      const { store, loads, job } = await halfLoaded();
+      const child = await loadRetry(store, job, [sheet(purchase('FC-2', 300))]);
+      await undo(store, child);
+      expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([700, ['posted']]);
+      await undo(store, job);
+      expect([await inventory(store), await chainOf(loads.entries[0])]).toEqual([1_000, ['voided', 'posted']]);
+    });
+
+    it('N2 · la original se deshace mientras la hija carga: la hija no entra y el inventario cuenta una vez', async () => {
+      const { store, loads, job } = await halfLoaded();
+      const child = await retry(store, job, [sheet(purchase('FC-2', 300))]);
+      onceWritten(() => undo(store, job));
+      await execute(store, child);
+      expect((await errorsOf(child))[0].message).toContain('volvió a contar');
+      expect([await inventory(store), await chainOf(loads.entries[0]), await historical(store)]).toEqual([1_000, ['voided', 'posted'], []]);
+    });
+
+    it('N2 · otra importación de la misma contabilidad no bloquea, pero al deshacer se dice cuál es y cuánto inventario trae', async () => {
+      const store = await readyStore();
+      const loads = await stock(store, [1_000]);
+      const job = await load(store, [sheet(purchase('FC-1', 1_000))], REVERT);
+      const other = await load(store, [sheet(purchase('FC-9', 250))]);
+      const { number } = await db().import_runs.findUniqueOrThrow({ where: { id: other.run_id } });
+      const { preview: seen } = await inStore(store, () => reverts.preview(job.public_id, { scope: 'all' }), { is_super_admin: true });
+      expect(JSON.stringify(seen.notices)).toMatch(new RegExp(`importación #${number}[^"]*\\$250`));
+      await undo(store, job);
+      expect([await chainOf(loads.entries[0]), await inventory(store)]).toEqual([['voided', 'posted'], 1_250]);
+    });
+
+    // ── N4 ──
+
+    it('N4 · un segundo archivo que incluye el primero: los repetidos se nombran y, al excluirlos, cada uno queda una vez', async () => {
+      const store = await readyStore();
+      const before = await load(store, [sheet([...pair('CE-1', 100), ...pair('CE-2', 200)])]);
+      const { number } = await db().import_runs.findUniqueOrThrow({ where: { id: before.run_id } });
+      const file = [sheet([...pair('CE-1', 100), ...pair('CE-2', 200), ...pair('CE-2', 200, '16/10/2026'), ...pair('CE-3', 300), ...pair('CE-4', 200)])];
+      const job = await createRun(store, file);
+      const [card] = (await preview(store, job)).cards;
+      expect(card).toMatchObject({ kind: 'journal_repeated', details: { count: 2 } });
+      expect(card.message).toContain('CE-1');
+      expect(card.message).toContain(`importación #${number}`);
+      expect((card.details as any).entries.map((e: any) => e.reference)).toEqual(['CE-1', 'CE-2']);
+      const silent = await createRun(store, file);
+      await execute(store, silent);
+      expect((await errorsOf(silent))[0]).toMatchObject({ code: 'decision_required' });
+      expect(await historical(store)).toHaveLength(2);
+
+      expect(await respond(store, job, { journal_repeated: 'exclude' })).toEqual([]);
+      await execute(store, job);
+      expect((await historical(store)).map((e) => Number(e.total_debit)).sort((a, b) => a - b)).toEqual([100, 200, 200, 200, 300]);
+      expect((await outcomesOf(job)).filter((r) => r.outcome === 'excluded')).toHaveLength(4);
+
+      // Undone, they are not repeated any more; restored only by typing CARGAR while they are there.
+      await undo(store, before);
+      const free = await preview(store, await createRun(store, [sheet(pair('CE-1', 100))]));
+      expect(free.cards).toEqual([]);
+    });
+
+    it('N4 · «Cargarlos otra vez» vale para los que la tarjeta nombró; si después llega otro igual, vuelve a preguntar', async () => {
+      const store = await readyStore();
+      await load(store, [sheet(pair('CE-1', 100))]);
+      const file = [sheet([...pair('CE-1', 100), ...pair('CE-2', 200)])];
+      const [again, stale] = [await createRun(store, file), await createRun(store, file)];
+      for (const job of [again, stale]) expect(await respond(store, job, { journal_repeated: 'load_anyway' })).toEqual([]);
+      await execute(store, again);
+      expect((await historical(store)).length).toBe(3);
+      await execute(store, stale);
+      expect((await errorsOf(stale))[0]).toMatchObject({ code: 'decision_required' });
+      expect((await historical(store)).length).toBe(3);
+    });
+
+    it('u5-32 (d) · una línea sin fecha en un número de 2025 y 2026: los dos quedan por fuera y el motivo lo dice en las filas de ambos', async () => {
+      const store = await readyStore();
+      const rows = [...pair('CE-1', 100, '15/10/2025'), ...pair('CE-1', 200), { ...pair('CE-1', 5)[0], entry_date: null }, ...pair('CE-2', 10)];
+      const { plan } = await preview(store, await createRun(store, [sheet(rows)]));
+      const said = [...plan.rows.values()].map((r) => [r.action, r.issues.map((i) => i.message).join(' ')]);
+      expect(said.slice(0, 5)).toEqual(Array(5).fill(['skip', expect.stringMatching(/sin fecha|no trae fecha.*2025 y 2026/)]));
+      expect(said.slice(5).map(([action]) => action)).toEqual(['create', 'create']);
+    });
+  });
 });
