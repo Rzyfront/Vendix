@@ -54,8 +54,8 @@ type WorkerMessage =
 
 /**
  * XML of a sheet the thread reads at a time (u5-18): its cells take about ten
- * times as much. With 100.000 × 40 the thread adds 71 MiB to the worker, 138
- * with 4 MB in the same time, and 673 when it reads the workbook whole.
+ * times as much. With 100.000 × 40 the thread adds 71 to 84 MiB to the worker,
+ * 138 with 4 MB in the same time, and 675 when it reads the workbook whole.
  * 0 reads it whole, as xls and ods are read.
  */
 const XLSX_WINDOW_BYTES = 1024 * 1024;
