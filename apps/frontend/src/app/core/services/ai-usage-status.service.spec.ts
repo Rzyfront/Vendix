@@ -63,6 +63,27 @@ describe('QUI-1476 · AiUsageStatusService', () => {
     expect(service.pool()?.windows[0].percent).toBe(38);
   });
 
+  it('si el servidor no pudo leer la IA, no dice que el plan no la incluye', async () => {
+    const unread: AiUsageReport = { periodStart: '2026-12-01T00:00:00.000Z', consumption: null, ai_pool_unread: true };
+    read.and.resolveTo(unread);
+    await service.refresh();
+    expect(service.loaded()).toBeFalse();
+    expect(service.failed()).toBeTrue();
+
+    read.and.resolveTo(report(38));
+    await service.refresh();
+    read.and.resolveTo(unread);
+    await service.refresh();
+    expect(service.pool()?.windows[0].percent).toBe(38);
+  });
+
+  it('una tienda sin suscripción no es una lectura fallida', async () => {
+    read.and.resolveTo({ periodStart: '2026-12-01T00:00:00.000Z', consumption: null });
+    await service.refresh();
+    expect(service.loaded()).toBeTrue();
+    expect(service.pool()).toBeNull();
+  });
+
   it('al cambiar de tienda no muestra el uso de la anterior', async () => {
     await service.ensure();
     store.set({ id: 2 });

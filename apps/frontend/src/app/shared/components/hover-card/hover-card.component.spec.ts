@@ -89,6 +89,28 @@ describe('QUI-1476 · app-hover-card', () => {
     expect(document.elementFromPoint(box.right - 20, box.top + 20)?.closest('[data-testid="hover-card"]')).toBe(card());
   });
 
+  for (const theme of ['light', 'dark']) {
+    it(`con el tema vidrio (${theme}) no queda transparente dentro del menú de celular`, async () => {
+      const root = document.documentElement;
+      const before = ['data-theme', 'data-theme-preset'].map((name) => [name, root.getAttribute(name)] as const);
+      root.setAttribute('data-theme', theme);
+      root.setAttribute('data-theme-preset', 'glass');
+      el.classList.add('sidebar-mobile');
+      try {
+        el.querySelector<HTMLElement>('#trigger')!.click();
+        await fixture.whenStable();
+        const { backgroundColor } = getComputedStyle(card()!);
+        const alpha = Number(/^rgba\(.*,\s*([\d.]+)\)$/.exec(backgroundColor)?.[1] ?? 1);
+        expect(alpha).withContext(backgroundColor).toBeGreaterThanOrEqual(0.86);
+      } finally {
+        for (const [name, value] of before) {
+          if (value === null) root.removeAttribute(name);
+          else root.setAttribute(name, value);
+        }
+      }
+    });
+  }
+
   it('al seguir un enlace de la tarjeta se cierra', async () => {
     el.querySelector<HTMLElement>('#trigger')!.click();
     await fixture.whenStable();

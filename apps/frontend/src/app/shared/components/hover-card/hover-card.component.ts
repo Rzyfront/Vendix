@@ -46,7 +46,7 @@ const CLOSE_DELAY_MS = 220;
         [placement]="placement()"
         role="dialog"
         [attr.aria-label]="label()"
-        class="rounded-2xl border border-border bg-surface p-3 text-text-primary shadow-lg"
+        class="floating-panel rounded-2xl border border-border bg-surface p-3 text-text-primary shadow-lg"
         data-testid="hover-card"
         (click)="onCardClick($event)"
       >

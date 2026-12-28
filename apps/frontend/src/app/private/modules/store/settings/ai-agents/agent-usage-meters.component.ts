@@ -1,4 +1,5 @@
 import { Component, computed, inject, input, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 
 import {
   AgentUsageMeter,
@@ -6,6 +7,7 @@ import {
   SubscriptionAccessService,
 } from '../../../../../core/services/subscription-access.service';
 import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-badge/ai-pool-meter.component';
+import { AI_USAGE_ROUTE } from '../../../../../shared/components/ai-usage/ai-usage.util';
 
 /**
  * Read-only consumption of the store's AI (cuotas-ia-planes S5): the single
@@ -16,7 +18,7 @@ import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-b
 @Component({
   selector: 'app-agent-usage-meters',
   standalone: true,
-  imports: [AiPoolMeterComponent],
+  imports: [RouterLink, AiPoolMeterComponent],
   template: `
     @if (loaded() && (meters().length > 0 || pool()?.tier)) {
       <section
@@ -31,6 +33,9 @@ import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-b
         </h2>
         <p class="text-sm text-[var(--color-text-secondary)] mb-4">
           Lo que tu tienda ha usado frente al cupo de IA de tu plan.
+          @if (pool()?.tier) {
+            <a [routerLink]="usageRoute" class="font-semibold text-primary-on-tint hover:underline">Ver detalle</a>
+          }
         </p>
         @if (pool()?.tier) {
           <app-ai-pool-meter
@@ -96,6 +101,8 @@ import { AiPoolMeterComponent } from '../../../../../shared/components/ai-tier-b
 })
 export class AgentUsageMetersComponent {
   private readonly access = inject(SubscriptionAccessService);
+
+  protected readonly usageRoute = AI_USAGE_ROUTE;
 
   readonly agent = input.required<'vex' | 'vexi'>();
 

@@ -69,6 +69,20 @@ describe('QUI-1476 · tarjeta del chip del plan', () => {
     ).toBe('Activo hasta el 16 ene.');
   });
 
+  it('un plan gratis no habla de cobros', async () => {
+    expect(
+      billing(await show({ state: 'active', current_period_end: '2100-01-16T12:00:00', effective_price: '0' })),
+    ).toBeUndefined();
+  });
+
+  for (const state of ['grace_soft', 'grace_hard']) {
+    it(`en mora (${state}) dice desde cuándo está pendiente el cobro`, async () => {
+      expect(
+        billing(await show({ state, current_period_end: '2026-01-16T12:00:00', effective_price: 50000 })),
+      ).toBe('Cobro pendiente desde el 16 ene. · $50000');
+    });
+  }
+
   it('sin plan no habla de cobros', async () => {
     expect(billing(await show(null))).toBeUndefined();
   });

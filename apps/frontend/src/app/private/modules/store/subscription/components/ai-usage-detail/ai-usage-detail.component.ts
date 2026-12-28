@@ -12,6 +12,8 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AiUsageStatusService } from '../../../../../../core/services/ai-usage-status.service';
 import { AiUsageTrackComponent } from '../../../../../../shared/components/ai-usage/ai-usage-track.component';
 import {
+  AI_PAUSED_TEXT,
+  AI_STILL_ON_TEXT,
   orderedAiWindows,
   renewsLabel,
 } from '../../../../../../shared/components/ai-usage/ai-usage.util';
@@ -71,8 +73,14 @@ export class AiUsageDetailComponent {
 
   protected readonly notice = computed(() => {
     const pool = this.status.pool();
-    if (pool?.source === 'topup') return 'Lo de tu plan se acabó. Estás usando tu recarga.';
-    if (pool?.level === 'paused') return pool.paused_message ?? 'La IA de tu tienda está en pausa.';
+    const manages = this.status.canManagePlan();
+    if (pool?.source === 'topup') {
+      return manages ? 'Lo de tu plan se acabó. Estás usando tu recarga.' : AI_STILL_ON_TEXT;
+    }
+    if (pool?.level === 'paused') {
+      // The server's message offers a top-up: only for whoever can buy it.
+      return (manages && pool.paused_message) || AI_PAUSED_TEXT;
+    }
     return pool?.warning ?? null;
   });
 

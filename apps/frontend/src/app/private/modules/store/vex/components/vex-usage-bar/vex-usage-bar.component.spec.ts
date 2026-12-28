@@ -14,8 +14,10 @@ import { VexUsageBarComponent } from './vex-usage-bar.component';
 describe('QUI-1476 · barrita de uso en Vex', () => {
   const pool = signal<AiPoolStatusView | null>(null);
   const typing = signal(false);
+  const canManagePlan = signal(true);
   const status = {
     pool,
+    canManagePlan,
     loaded: () => true,
     failed: () => false,
     ensure: jasmine.createSpy('ensure').and.resolveTo(),
@@ -29,6 +31,7 @@ describe('QUI-1476 · barrita de uso en Vex', () => {
   beforeEach(async () => {
     pool.set(aiPool([aiWindow('window', 38), aiWindow('week', 42), aiWindow('month', 31)]));
     typing.set(false);
+    canManagePlan.set(true);
     status.refresh.calls.reset();
     TestBed.configureTestingModule({
       imports: [VexUsageBarComponent],
@@ -76,6 +79,33 @@ describe('QUI-1476 · barrita de uso en Vex', () => {
     await fixture.whenStable();
     expect(text()).toBe('100 % · con tu recarga');
     expect(bar()!.querySelector('.fill--paused')).toBeNull();
+
+    // Quien no administra el plan no lee nada de recargas.
+    canManagePlan.set(false);
+    await fixture.whenStable();
+    expect(text()).toMatch(/^100 % · se renueva/);
+    expect(bar()!.getAttribute('aria-label')).not.toContain('recarga');
+  });
+
+  it('abierta mucho rato vuelve a leer cada 6 horas, aunque una lectura no traiga nada nuevo', async () => {
+    const six_hours = 6 * 60 * 60_000;
+    jasmine.clock().install();
+    try {
+      jasmine.clock().mockDate(new Date('2026-12-28T12:00:00'));
+      pool.set(aiPool([aiWindow('window', 5), aiWindow('week', 100, 'paused', '2026-12-31T09:00:00')]));
+      TestBed.tick();
+      jasmine.clock().tick(six_hours - 1);
+      expect(status.refresh).not.toHaveBeenCalled();
+      jasmine.clock().tick(1);
+      expect(status.refresh).toHaveBeenCalledTimes(1);
+
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      TestBed.tick();
+      jasmine.clock().tick(six_hours);
+      expect(status.refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      jasmine.clock().uninstall();
+    }
   });
 
   it('sin IA en el plan no dibuja nada', async () => {

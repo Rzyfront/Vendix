@@ -12,6 +12,8 @@ import {
   viewChild,
 } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
+import { AiUsageStatusService } from '../../../../../../core/services/ai-usage-status.service';
+import { mainAiWindow } from '../../../../../../shared/components/ai-usage/ai-usage.util';
 import { ButtonComponent } from '../../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
@@ -117,7 +119,12 @@ interface StagedFile {
                   [attr.stroke-dasharray]="ringDash(pct)"
                 />
               </svg>
-              {{ copy.context_label(pct) }}
+              <!-- Near the AI cap the usage bar needs the room: phones keep the ring. -->
+              <span
+                [class]="usage_alert() ? 'hidden sm:inline' : ''"
+                data-testid="vex-composer-context-text"
+                >{{ copy.context_label(pct) }}</span
+              >
             </span>
           </div>
         }
@@ -470,6 +477,11 @@ export class VexComposerComponent {
 
   readonly store = inject(VexChatStore);
   private readonly presence = inject(VexPresenceStore);
+  private readonly usage = inject(AiUsageStatusService);
+  /** The usage bar also says when the AI renews, so the line gets tight. */
+  protected readonly usage_alert = computed(
+    () => (mainAiWindow(this.usage.pool())?.level ?? 'ok') !== 'ok',
+  );
   /** The thread ends with a Vex message: its avatar is already on screen. */
   protected readonly avatar_in_thread = computed(() =>
     vexAvatarEndsThread(this.store.active_conversation()?.messages ?? []),

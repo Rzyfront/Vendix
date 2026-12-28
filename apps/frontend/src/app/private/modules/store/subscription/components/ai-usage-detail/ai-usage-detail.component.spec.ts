@@ -114,6 +114,27 @@ describe('QUI-1476 · detalle del uso de IA', () => {
     expect(getSummary).not.toHaveBeenCalled();
   });
 
+  it('en pausa, el mensaje que ofrece recargar solo lo ve quien administra el plan', async () => {
+    const paused_message = 'Tu tienda alcanzó el tope de IA. Espera o compra una recarga en Suscripción.';
+    pool.set(aiPool([aiWindow('window', 100, 'paused')], { level: 'paused', paused_message }));
+    const el = await show();
+    const notice = () => el.querySelector('[data-testid="ai-usage-detail-notice"]')!.textContent!.trim();
+    expect(notice()).toBe(paused_message);
+
+    canManagePlan.set(false);
+    await fixture.whenStable();
+    expect(notice()).toBe('La IA está en pausa hasta que se renueve.');
+    expect(el.textContent).not.toContain('recarga');
+  });
+
+  it('con la recarga en uso, a quien no administra no se le habla de recargas', async () => {
+    canManagePlan.set(false);
+    pool.set(aiPool([aiWindow('window', 100, 'paused')], { level: 'paused', source: 'topup' }));
+    const el = await show();
+    expect(el.textContent).toContain('la IA sigue funcionando');
+    expect(el.textContent).not.toContain('recarga');
+  });
+
   it('si el detalle falla, cuánto queda sigue a la vista y se puede reintentar', async () => {
     response = throwError(() => new Error('404'));
     const el = await show();

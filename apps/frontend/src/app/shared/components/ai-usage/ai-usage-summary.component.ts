@@ -4,6 +4,8 @@ import { RouterLink } from '@angular/router';
 import { AiUsageStatusService } from '../../../core/services/ai-usage-status.service';
 import { AiUsageTrackComponent } from './ai-usage-track.component';
 import {
+  AI_PAUSED_TEXT,
+  AI_STILL_ON_TEXT,
   AI_USAGE_ROUTE,
   AI_WINDOW_SHORT_LABELS,
   mainAiWindow,
@@ -79,8 +81,10 @@ export class AiUsageSummaryComponent {
 
   protected readonly notice = computed(() => {
     const pool = this.status.pool();
-    if (pool?.source === 'topup') return 'Estás usando tu recarga.';
-    return pool?.level === 'paused' ? 'La IA está en pausa hasta que se renueve.' : null;
+    if (pool?.source === 'topup') {
+      return this.status.canManagePlan() ? 'Estás usando tu recarga.' : AI_STILL_ON_TEXT;
+    }
+    return pool?.level === 'paused' ? AI_PAUSED_TEXT : null;
   });
 
   protected readonly emptyText = computed(() => {

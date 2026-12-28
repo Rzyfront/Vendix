@@ -50,12 +50,15 @@ export class PlanChipCardComponent {
     if (state === 'trial' || state === 'trialing') {
       return this.line('Prueba hasta el', sub.trial_ends_at);
     }
-    if (sub.scheduled_cancel_at) return this.line('Activo hasta el', sub.scheduled_cancel_at);
     const end = sub.current_period_end;
-    if (!end) return null;
     const price = Number(sub.effective_price) || 0;
-    if (state !== 'active') return null;
-    return new Date(end).getTime() <= Date.now()
+    const in_grace = state === 'grace_soft' || state === 'grace_hard';
+    if (!in_grace && sub.scheduled_cancel_at) {
+      return this.line('Activo hasta el', sub.scheduled_cancel_at);
+    }
+    // A free plan is never charged.
+    if (!end || price <= 0 || (state !== 'active' && !in_grace)) return null;
+    return in_grace || new Date(end).getTime() <= Date.now()
       ? this.line('Cobro pendiente desde el', end, price)
       : this.line('Próximo cobro:', end, price);
   });

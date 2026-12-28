@@ -4,6 +4,7 @@ import {
   computed,
   effect,
   inject,
+  signal,
   untracked,
 } from '@angular/core';
 
@@ -63,6 +64,8 @@ const MAX_RENEWAL_WAIT_MS = 6 * 60 * 60_000;
 export class VexUsageBarComponent {
   private readonly status = inject(AiUsageStatusService);
   private readonly store = inject(VexChatStore);
+  /** Changes after each scheduled read, whether it worked or not. */
+  private readonly reread = signal(0);
 
   protected readonly usage = computed(() => {
     const pool = this.status.pool();
@@ -74,7 +77,9 @@ export class VexUsageBarComponent {
     const topup = pool.source === 'topup';
     const alert = main.level !== 'ok';
     let extra: { words: string; value: string } | null = null;
-    if (alert && topup) extra = { words: 'con tu', value: 'recarga' };
+    // Whoever cannot top up only reads when it renews.
+    const says_topup = topup && this.status.canManagePlan();
+    if (alert && says_topup) extra = { words: 'con tu', value: 'recarga' };
     else if (alert && renews) extra = { words: 'se renueva', value: renews };
     return {
       percent,
@@ -85,7 +90,7 @@ export class VexUsageBarComponent {
       label:
         `Uso de IA, ${name}: ${percent} %` +
         (renews ? `, se renueva ${renews}` : '') +
-        (topup ? ', usando tu recarga' : ''),
+        (says_topup ? ', usando tu recarga' : ''),
     };
   });
 
@@ -102,13 +107,15 @@ export class VexUsageBarComponent {
 
     // With the page left open, the bar empties by itself when it renews.
     effect((onCleanup) => {
-      const resets_at = mainAiWindow(this.status.pool())?.resets_at;
-      if (!resets_at) return;
-      const wait = new Date(resets_at).getTime() - Date.now();
-      if (Number.isNaN(wait) || wait > MAX_RENEWAL_WAIT_MS) return;
+      this.reread();
+      const main = mainAiWindow(this.status.pool());
+      if (!main) return;
+      const until = main.resets_at ? new Date(main.resets_at).getTime() - Date.now() : NaN;
+      const wait = Number.isNaN(until) ? MAX_RENEWAL_WAIT_MS : until;
       const timer = setTimeout(
-        () => void this.status.refresh(),
-        Math.max(MIN_RENEWAL_WAIT_MS, wait),
+        // A failed read leaves the usage as it was: schedule the next one anyway.
+        () => void this.status.refresh().finally(() => this.reread.update((n) => n + 1)),
+        Math.min(MAX_RENEWAL_WAIT_MS, Math.max(MIN_RENEWAL_WAIT_MS, wait)),
       );
       onCleanup(() => clearTimeout(timer));
     });

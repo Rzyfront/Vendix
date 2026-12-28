@@ -3,6 +3,8 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { VexiRealtimeService } from '../../../../../../core/services/vexi-realtime.service';
 import { AiUsageStatusService } from '../../../../../../core/services/ai-usage-status.service';
+import type { AiPoolStatusView } from '../../../../../../core/services/subscription-access.service';
+import { aiPool, aiWindow } from '../../../../../../shared/components/ai-usage/ai-usage.fixtures';
 import { VexiVoicePipelineService } from '../../../../../../core/services/vexi-voice-pipeline.service';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { VexConversation, VexMessage } from '../../models/vex.models';
@@ -17,6 +19,7 @@ function msg(partial: Partial<VexMessage> & Pick<VexMessage, 'id' | 'role'>): Ve
 }
 
 describe('VexComposerComponent status line', () => {
+  const pool = signal<AiPoolStatusView | null>(null);
   const conversation = signal<VexConversation | null>(null);
   const store = {
     active_conversation: conversation,
@@ -64,6 +67,7 @@ describe('VexComposerComponent status line', () => {
   ];
 
   beforeEach(() => {
+    pool.set(null);
     presence.state.set('silent');
     presence.reading_aloud.set(false);
     presence.speaking_message_id.set(null);
@@ -84,7 +88,7 @@ describe('VexComposerComponent status line', () => {
         { provide: ToastService, useValue: {} },
         {
           provide: AiUsageStatusService,
-          useValue: { pool: signal(null), ensure: () => Promise.resolve(), refresh: () => Promise.resolve() },
+          useValue: { pool, ensure: () => Promise.resolve(), refresh: () => Promise.resolve() },
         },
       ],
     });
@@ -113,6 +117,16 @@ describe('VexComposerComponent status line', () => {
     expect(warning.textContent).toContain('Contexto casi lleno');
     expect(warning.className).toContain('sr-only');
     expect(warning.className).toContain('sm:not-sr-only');
+  });
+
+  it('cerca del tope de IA, en celular el contexto queda en el anillo (QUI-1476)', async () => {
+    const el = await show(vexAnswer);
+    const text = () => el.querySelector('[data-testid="vex-composer-context-text"]')!.className;
+    expect(text()).toBe('');
+    pool.set(aiPool([aiWindow('window', 5), aiWindow('week', 100, 'paused')], { level: 'paused' }));
+    await fixture.whenStable();
+    expect(text()).toBe('hidden sm:inline');
+    expect(el.querySelector('[role="meter"]')!.getAttribute('aria-label')).toBe('Contexto 19 %');
   });
 
   it('con el modo voz se ve cuál voz habla y si gasta (QUI-1466)', async () => {

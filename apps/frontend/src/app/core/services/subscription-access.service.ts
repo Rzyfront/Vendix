@@ -241,9 +241,11 @@ export interface AiUsageReport {
   agent_usage?: AgentUsageMap;
   /**
    * cuotas-ia-planes (S5) — la bolsa única de IA de la tienda: 5 h, semana y
-   * mes. Opcional: si falta (plan sin IA o lectura fallida) no hay medidor.
+   * mes. Opcional: si falta (sin suscripción o lectura fallida) no hay medidor.
    */
   ai_pool?: AiPoolStatusView;
+  /** La tienda tiene suscripción, pero el servidor no pudo leer su bolsa de IA. */
+  ai_pool_unread?: true;
 }
 
 /** cuotas-ia-planes — one window of the store's AI pool. */
@@ -1001,6 +1003,7 @@ export class SubscriptionAccessService {
         this.http.get<{
           success: boolean;
           data: {
+            features?: Record<string, unknown> | null;
             period_start?: string | null;
             consumption?: AiUsageGroupEntry[] | null;
             agent_usage?: AgentUsageMap;
@@ -1008,11 +1011,15 @@ export class SubscriptionAccessService {
           };
         }>(`${environment.apiUrl}/store/subscriptions/usage`),
       );
+      // Sin suscripción llegan vacías las funciones y no viene `agent_usage`.
+      const subscribed =
+        !!res?.data?.agent_usage || Object.keys(res?.data?.features ?? {}).length > 0;
       return {
         periodStart: res?.data?.period_start ?? null,
         consumption: res?.data?.consumption ?? null,
         ...(res?.data?.agent_usage ? { agent_usage: res.data.agent_usage } : {}),
         ...(res?.data?.ai_pool ? { ai_pool: res.data.ai_pool } : {}),
+        ...(subscribed && !res?.data?.ai_pool ? { ai_pool_unread: true as const } : {}),
       };
     } catch {
       return empty;

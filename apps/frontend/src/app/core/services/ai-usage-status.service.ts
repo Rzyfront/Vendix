@@ -74,8 +74,8 @@ export class AiUsageStatusService {
 
   private async read(store_id: number | null): Promise<void> {
     const report = await this.access.getAiUsageReport();
-    // Without `periodStart` the read failed: the last known usage stays.
-    if (report.periodStart === null) {
+    // The read failed, whole or only the AI: the last known usage stays.
+    if (report.periodStart === null || report.ai_pool_unread) {
       this.failed_store.set(store_id);
       return;
     }

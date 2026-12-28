@@ -27,3 +27,4 @@
 ## Log
 
 - 28-dic: la crítica dejó cinco ajustes de espacio y de textos. En celular la barrita dice solo la hora o el día (la frase completa se montaba sobre el estado de Vex) y el estado se recorta con puntos suspensivos.
+- 28-dic, corrección 1: en pausa o con recarga, quien no administra el plan lee un texto sin recargas; las tarjetas flotantes llevan `floating-panel` para no quedar transparentes en vidrio; una lectura fallida ya no dice «Tu plan no incluye IA»; plan gratis sin «Próximo cobro» y mora con «Cobro pendiente»; en celular el contexto queda en el anillo cerca del tope; el consumo de los agentes enlaza a «Uso de IA»; la barrita vuelve a leer como máximo cada 6 horas.

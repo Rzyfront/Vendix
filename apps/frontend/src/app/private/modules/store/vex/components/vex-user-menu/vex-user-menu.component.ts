@@ -64,7 +64,7 @@ import { VEX_COPY } from '../../vex-copy';
       <div
         [appAnchoredPanel]="trigger"
         [placement]="collapsed() ? 'beside-end' : 'above-start'"
-        class="dropdown-menu w-56 rounded-2xl border border-border bg-surface p-1.5 text-text-primary shadow-lg"
+        class="dropdown-menu floating-panel w-56 rounded-2xl border border-border bg-surface p-1.5 text-text-primary shadow-lg"
         role="group"
         [attr.aria-label]="copy.user_menu(person().name)"
         data-testid="vex-user-menu"

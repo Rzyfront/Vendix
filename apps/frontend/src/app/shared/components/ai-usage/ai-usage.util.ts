@@ -13,6 +13,10 @@ export const AI_WINDOW_SHORT_LABELS: Record<AiPoolWindowView['key'], string> = {
   month: 'Mes',
 };
 
+/** Without prices or top-ups: anyone on the staff can read them. */
+export const AI_PAUSED_TEXT = 'La IA está en pausa hasta que se renueve.';
+export const AI_STILL_ON_TEXT = 'Lo del plan se acabó, pero la IA sigue funcionando.';
+
 const ORDER: AiPoolWindowView['key'][] = ['window', 'week', 'month'];
 const LEVEL_RANK: Record<AiPoolWindowView['level'], number> = { ok: 0, warning: 1, paused: 2 };
 
