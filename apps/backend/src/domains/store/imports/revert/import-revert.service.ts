@@ -4006,7 +4006,7 @@ export class PrismaImportRevertStore extends ImportRevertStore {
           bool_and(COALESCE(p."status"::text = 'open', false)) OVER() AS same_date
         FROM "accounting_entries" e
         LEFT JOIN "fiscal_periods" p ON p."id" = e."fiscal_period_id" AND p."organization_id" = e."organization_id"
-        WHERE e."organization_id" = ${run.organization_id} AND (e."store_id" = ${run.store_id} OR e."store_id" IS NULL)
+        WHERE ${tenantSql({ organization_id: run.organization_id }, 'e')} AND (e."store_id" = ${run.store_id} OR e."store_id" IS NULL)
           AND e."status"::text = 'posted' AND e."id" = ANY(${[...entryIds]}::int[])
         ORDER BY e."id" LIMIT ${DOCUMENTS_SHOWN}`,
     );
