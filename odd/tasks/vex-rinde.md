@@ -33,6 +33,7 @@
 - [x] La voz entregada sin precio cuenta como «Sin precio» en el reporte de costos
 - [x] Un título que pasa de 4 segundos se cancela y no gasta de la bolsa
 - [x] Órdenes que dependen del contexto («¿los apruebas?», «dame un cupón», «si hay menos de 10 pide 20 más»)
+- [x] «¿Cuáles…?» se lee como pregunta y no precarga herramientas que cambian datos
 - [ ] Evaluaciones en vivo antes y después: esperan que Rafael apruebe un tope de gasto y dónde correrlas (base clonada y servidor encendido)
 
 ## Log
@@ -44,3 +45,6 @@
 - 28-dic: límite aceptado: algunas órdenes todavía se leen como preguntas («¿cierras la caja?», «revisa la orden 12 y confírmala»). Su herramienta no se precarga y puede costar una vuelta más; permisos y aprobaciones no cambian. No se siguen sumando verbos. Alternativa sin medir: precargar la escritura cuando sea la de mayor puntaje.
 - 28-dic: el costo tardío de la voz espera en memoria hasta 42 segundos; si el servidor se reinicia en ese lapso, la fila queda en cero y sale como «Sin precio».
 - 28-dic: la vista previa agrega unos 2 KB por resultado largo y se reenvía en cada paso. Se paga con evitar 9 de cada 100 relecturas (estimado, listas de 60 filas); se deja del mismo tamaño.
+- 28-dic: otro caso del mismo límite: una orden después de una pregunta («¿cuánto vendí ayer? Liquida la nómina») puede leerse como pregunta.
+- 28-dic: al pasar de 20 mensajes sin resumir, o al llenarse el contexto, el resumen corre antes de responder, con tope de 10 segundos; si no llega, se usa el respaldo. Falta medir la espera en vivo.
+- 28-dic: el consumo por grupo de «Mi suscripción» ahora suma lo que salió de la caché, también en lo ya guardado del mes: la cifra puede subir al publicar. La bolsa ya lo contaba; no se cobra más.

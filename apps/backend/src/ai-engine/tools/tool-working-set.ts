@@ -141,7 +141,7 @@ const ORDERS_IN_CONTEXT = new RegExp(
 );
 /** First words that end like an imperative and are not one. */
 const NOT_IMPERATIVE =
-  'para|hasta|sobre|entre|desde|durante|ante|contra|ayer|ahora|donde|fuera|cerca|sale|sabe|existe|hace|tiene|queda|falta|esta|este|cada|que|caja|mesa|sede|bodega|venta|compra|nomina';
+  'cuales|para|hasta|sobre|entre|desde|durante|ante|contra|ayer|ahora|donde|fuera|cerca|sale|sabe|existe|hace|tiene|queda|falta|esta|este|cada|que|caja|mesa|sede|bodega|venta|compra|nomina';
 /**
  * The message starts by ordering, whatever the verb: «edita la lista…»,
  * «transfiere 5 unidades…», «dame de alta…». The shape is a word ending like an
@@ -162,7 +162,8 @@ const STARTS_ORDERING = new RegExp(
  *
  * It recognises common order shapes, not every order. Known misses: a bare
  * verb inside a question («¿cierras la caja?») and an order with an unlisted
- * verb after a query («revisa la orden 12 y confírmala»). Do not chase them
+ * verb after a query («revisa la orden 12 y confírmala», «¿cuánto vendí ayer?
+ * Liquida la nómina»). Do not chase them
  * verb by verb: each one costs at most a round to load the tool.
  */
 export function onlyAsks(message: string): boolean {
