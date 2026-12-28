@@ -624,6 +624,22 @@ describeDestructiveE2E('u6-22 · stock inicial de lo que se crea y sus asientos 
     await expect(inStore(a, () => lifecycle.continuePartial(run.public_id))).resolves.toEqual({ status: 'queued' });
   });
 
+  it('«Continuar» después de «Detener»: la carga sigue hasta el final, sin repetir', async () => {
+    const a = await createStore('A');
+    const row = item(1_000, 5);
+    const run = await review(a, [productsSheet([row])]);
+    await confirm(a, run);
+    await db().import_runs.update({
+      where: { id: run.id },
+      data: { status: 'partial', cancel_requested_at: new Date(), undo_until: new Date(Date.now() + 6 * 86_400_000), completed_at: new Date() },
+    });
+    await inStore(a, () => lifecycle.continuePartial(run.public_id));
+    expect((await current(run)).cancel_requested_at).toBeNull();
+    await execute(a, run);
+    expect((await current(run)).status).toBe('completed');
+    expect(await db().products.count({ where: { store_id: a.store_id, sku: row[1] } })).toBe(1);
+  });
+
   /** Products already loaded and the stock sheet still to write. */
   async function halfLoaded(store: SpecStore): Promise<Run> {
     const row = item(1_000, '');
