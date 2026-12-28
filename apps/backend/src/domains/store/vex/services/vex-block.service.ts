@@ -35,7 +35,8 @@ export type VexBlockKind =
   | 'help_article'
   | 'video'
   | 'learning_path'
-  | 'write_batch';
+  | 'write_batch'
+  | 'payment_check';
 
 export const VEX_BLOCK_KINDS: readonly VexBlockKind[] = [
   'table',
@@ -50,6 +51,7 @@ export const VEX_BLOCK_KINDS: readonly VexBlockKind[] = [
   'video',
   'learning_path',
   'write_batch',
+  'payment_check',
 ];
 
 /** Chart types Vex can render; `doughnut` stays accepted for older blocks. */
@@ -548,6 +550,15 @@ export class VexBlockService {
             part_total: Number(data.part_total) || 1,
             step_count: Number(data.step_count) || 0,
           },
+        };
+      case 'payment_check':
+        // Solo el número: la tarjeta lee la consulta viva, que solo ve quien preguntó.
+        return {
+          block_id: row.id,
+          kind: 'payment_check',
+          version: row.version,
+          spec: { kind: 'payment_check' },
+          data: { check_id: Number(data.check_id) || 0 },
         };
       case 'markdown':
       default:
@@ -1104,6 +1115,10 @@ export class VexBlockService {
         return this.validateVideoData(data);
       case 'learning_path':
         return this.validateLearningPathData(data);
+      case 'payment_check':
+        return Number.isInteger(data.check_id) && data.check_id > 0 && Object.keys(data).length === 1
+          ? []
+          : ['data.check_id debe ser un entero positivo, y nada más.'];
       case 'write_batch': {
         const errors: string[] = [];
         if (typeof data.batch_id !== 'string' || !data.batch_id) {

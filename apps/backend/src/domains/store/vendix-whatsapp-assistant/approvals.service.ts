@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma, platform_whatsapp_approval_status_enum, platform_whatsapp_approvals } from '@prisma/client';
 import { AIToolRegistry, toolPreviewHash } from '../../../ai-engine/tools/ai-tool-registry';
 import type { ToolPreview } from '../../../ai-engine/tools/interfaces/tool.interface';
@@ -20,12 +20,15 @@ import {
   PreparedChange,
 } from '../change-approvals/change-engine';
 import { OrdersService } from '../orders/orders.service';
+import { toSale } from '../payment-validation/check/payment-check.text';
+import { PaymentCheckService, VALIDATE_PERMISSION } from '../payment-validation/check/payment-check.service';
 import { PaymentRequestsService } from '../payment-requests/payment-requests.service';
 import { SubscriptionGateConfig } from '../subscriptions/config/subscription-gate.config';
 import { SubscriptionAccessService } from '../subscriptions/services/subscription-access.service';
 import { LateWithholdingService } from '../withholding-tax/late-withholding.service';
 import { VexiActivityService } from '../vexi/vexi-activity.service';
 import { VexiConfirmationService } from '../vexi/vexi-confirmation.service';
+import type { PaymentCheckResult } from '../payment-validation/contracts/payment-check.contract';
 import { describeChange, isApprovable, readAmount, toCents } from './approval-changes';
 import { NotApprovable, withKnownMethod } from './approval-details';
 import { FixedQueriesService } from './fixed-queries.service';
@@ -34,6 +37,8 @@ import { HIDDEN, isHidden, safeReply } from './safe-reply';
 /** Confirmar una transferencia de «Pagos por confirmar». No es de Vex. */
 export const CONFIRM_TRANSFER = 'confirm_transfer';
 export const CONFIRM_TRANSFER_PERMISSION = 'store:payment_requests:manage';
+/** Aplicar a una venta el pago que el banco ya confirmó (QUI-1462). Tampoco es de Vex. */
+export const APPLY_CHECKED_PAYMENT = 'apply_payment_check';
 const ONLY_ONE = '⚠ Pediste varios cambios y aquí va uno solo. Pide los demás aparte.';
 /** Meta quita los botones si el texto pasa de 1024; se deja lugar para `ONLY_ONE`. */
 const MAX_BODY = 940;
@@ -84,6 +89,7 @@ export class VendixWhatsappApprovalsService {
     private readonly gate: SubscriptionGateConfig,
     orders: OrdersService,
     withholding: LateWithholdingService,
+    @Optional() private readonly checks?: PaymentCheckService,
   ) {
     this.engine = new ChangeEngine(tools, confirmations, store_prisma, orders, withholding, () => queries.exactMoney());
   }
@@ -177,6 +183,22 @@ export class VendixWhatsappApprovalsService {
     });
   }
 
+  /** «Aplicar a la Mesa 12» sobre un pago que ya entró. */
+  async proposePaymentCheck(who: Approver, store: AssistantStore, check_id: number, payment_ref: string): Promise<ApprovalReply> {
+    if (!(await this.isOn(store.id))) return done('Aplícalo en Vendix, en Pagos › Por validar.', store.id);
+    if (!RequestContextService.getContext()?.permissions?.includes(VALIDATE_PERMISSION)) {
+      return done(`No tienes permiso para validar pagos en *${store.name}*. Pídeselo a quien los valida.`, store.id);
+    }
+    const checked = await this.readCheckedPayment(check_id, payment_ref);
+    if (!checked) return done('Ese pago ya no se puede aplicar a esa venta. Consúltalo otra vez.', store.id);
+    return this.save(who, store, {
+      action: APPLY_CHECKED_PAYMENT,
+      args: { check_id, payment_ref },
+      preview: checked.preview,
+      amount: checked.amount,
+    });
+  }
+
   private async save(
     who: Approver,
     store: AssistantStore,
@@ -227,7 +249,7 @@ export class VendixWhatsappApprovalsService {
     const { action, preview, amount, amount_label = 'Valor' } = change;
     const money = await this.queries.exactMoney();
     const effect =
-      action === CONFIRM_TRANSFER
+      action === CONFIRM_TRANSFER || action === APPLY_CHECKED_PAYMENT
         ? describeChange(preview, { hides: [], lines: [] }, { isTool: (name) => this.tools.get(name) !== undefined, money })
         : await this.engine.effect(change);
     if (!effect) return null;
@@ -413,6 +435,7 @@ export class VendixWhatsappApprovalsService {
     }
     return RequestContextService.runIsolated({ ...context, request_id: randomUUID() }, async () => {
       await this.assertSubscription(store);
+      if (row.action === APPLY_CHECKED_PAYMENT) return this.applyCheckedPayment(row, context, progress);
       return row.action === CONFIRM_TRANSFER
         ? this.applyTransfer(row, context, progress)
         : this.applyTool(row, user_id, store, progress);
@@ -498,6 +521,60 @@ export class VendixWhatsappApprovalsService {
     }
     const money = (await this.queries.exactMoney())(transfer.amount);
     return { status: 'applied', text: `✅ Pago de ${money} confirmado.` };
+  }
+
+  private async applyCheckedPayment(
+    row: platform_whatsapp_approvals,
+    context: RequestContext,
+    progress: { started: boolean },
+  ): Promise<ChangeOutcome> {
+    if (!context.permissions?.includes(VALIDATE_PERMISSION)) {
+      throw new NotAllowed('Ya no tienes permiso para validar pagos. No se aplicó nada.');
+    }
+    const { check_id, payment_ref } = row.arguments as { check_id: number; payment_ref: string };
+    const checked = await this.readCheckedPayment(check_id, payment_ref);
+    if (!checked || !this.checks || toolPreviewHash(checked.preview) !== row.preview_hash) return CHANGED;
+    progress.started = true;
+    try {
+      const { applied_to } = await this.checks.apply(check_id, payment_ref);
+      const money = (await this.queries.exactMoney())(checked.amount);
+      return { status: 'applied', text: `✅ Pago de ${money} aplicado ${toSale(applied_to?.order_label ?? 'la venta')}.` };
+    } catch (error) {
+      if (error instanceof VendixHttpException && error.getStatus() < 500) {
+        return { status: 'failed', text: `No se aplicó el pago. ${this.plain(error.message)}` };
+      }
+      throw error;
+    }
+  }
+
+  /** `null`: no está confirmado, ya se usó, o esa venta ya no lo espera. */
+  private async readCheckedPayment(check_id: number, payment_ref: string): Promise<{ amount: number; preview: ToolPreview } | null> {
+    if (!this.checks) return null;
+    let result: PaymentCheckResult;
+    try {
+      result = await this.checks.get(check_id);
+    } catch (error) {
+      if (error instanceof VendixHttpException && error.getStatus() < 500) return null;
+      throw error;
+    }
+    if (result.outcome !== 'answered' || result.status !== 'confirmed' || result.applied_to || !result.bank_notice) return null;
+    const sale = result.sale_options.find((option) => option.payment_ref === payment_ref);
+    if (!sale) return null;
+    const payer = visible(result.bank_notice.payer_name ?? '');
+    return {
+      amount: sale.amount,
+      preview: {
+        status: 'ok',
+        target: `Aplicar el pago ${toSale(visible(sale.order_label))}`,
+        changes: [
+          ...(payer ? [{ field: 'payer', label: 'Pagó', from: null, to: payer }] : []),
+          { field: 'bank', label: 'Banco', from: null, to: visible(result.bank_notice.bank) },
+          { field: 'status', label: 'Estado', from: 'por validar', to: 'validado' },
+        ],
+        // Otro aviso u otro valor es otro pago.
+        approvedState: { notice_id: result.bank_notice.notice_id, amount: sale.amount, payment_ref },
+      },
+    };
   }
 
   private async readTransfer(id: number): Promise<{ amount: number; preview: ToolPreview } | null> {

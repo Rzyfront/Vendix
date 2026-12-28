@@ -106,6 +106,10 @@ function readInput(message: Json, text: string): AssistantInput | null {
   if (id) return { type: 'choice', id: id.slice(0, 200) };
   const media_id = str(record(message.audio).id);
   if (media_id) return { type: 'audio', media_id };
+  // El texto que acompaña la foto no se usa: la foto ya es la pregunta.
+  const document = record(message.document);
+  const photo = str(record(message.image).id) ?? (str(document.mime_type) === 'application/pdf' ? str(document.id) : null);
+  if (photo) return { type: 'image', media_id: photo };
   return text ? { type: 'text', text: text.slice(0, MAX_QUESTION) } : null;
 }
 

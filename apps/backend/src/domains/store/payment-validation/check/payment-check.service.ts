@@ -41,6 +41,7 @@ import {
   isFree,
   reachesStore,
 } from './payment-check.rules';
+import { describeCheck } from './payment-check.text';
 
 export const VALIDATE_PERMISSION = 'store:payments:validate';
 const MINUTE = 60_000;
@@ -198,19 +199,24 @@ export class PaymentCheckService {
     return this.refresh(row);
   }
 
+  /** La respuesta en palabras, con la hora de la tienda. */
+  async describe(result: PaymentCheckResult, offer_apply = true): Promise<string> {
+    const { storeId } = this.context();
+    return describeCheck(result, { tz: await this.timezone(storeId), can_validate: this.can(VALIDATE_PERMISSION), offer_apply });
+  }
+
   /** Revisión del trabajo de seguimiento. `settled` = dejó de esperar en ESTA revisión. */
   async followUp(
     id: number,
     retry = false,
-  ): Promise<{ settled: boolean; waiting: boolean; answer: PaymentCheckAnswer | null; row: Row | null }> {
+  ): Promise<{ settled: boolean; waiting: boolean; answer: PaymentCheckResult | null; row: Row | null }> {
     const row = await this.prisma.payment_checks.findFirst({ where: { id } });
-    if (row?.settled_at && retry && row.status !== 'several_matches') {
-      return { settled: true, waiting: false, answer: row.answer as unknown as PaymentCheckAnswer, row };
+    if (row?.settled_at && retry) {
+      return { settled: true, waiting: false, answer: row.answer as unknown as PaymentCheckResult, row };
     }
     if (!row || row.settled_at) return { settled: false, waiting: false, answer: null, row };
     const result = await this.refresh(row);
-    if (result.outcome !== 'answered') return { settled: false, waiting: false, answer: null, row };
-    const waiting = !!result.follow_up_until;
+    const waiting = result.outcome === 'answered' && !!result.follow_up_until;
     return { settled: !waiting, waiting, answer: result, row };
   }
 

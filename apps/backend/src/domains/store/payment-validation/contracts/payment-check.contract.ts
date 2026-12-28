@@ -85,6 +85,8 @@ export interface PaymentCheckNoAnswer {
 }
 
 export type PaymentCheckResult = PaymentCheckAnswer | PaymentCheckNoAnswer;
+/** Lo que devuelve la API: la respuesta y su texto en palabras. */
+export type PaymentCheckView = PaymentCheckResult & { message: string };
 
 /** Interno: la consulta terminó de esperar (llegó, o se venció el tiempo). */
 export const PAYMENT_CHECK_SETTLED_EVENT = 'payment_validation.check_settled';
@@ -93,5 +95,5 @@ export interface PaymentCheckSettledEvent {
   store_id: number;
   user_id: number;
   channel: PaymentCheckChannel;
-  answer: PaymentCheckAnswer;
+  answer: PaymentCheckResult;
 }

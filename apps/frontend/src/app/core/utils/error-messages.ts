@@ -1745,6 +1745,14 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // El backend manda el texto con el monto que falta; este es el respaldo.
   PAYVAL_EXCEEDS_CREDIT_BALANCE:
     'Este pago supera el saldo de la venta a crédito. Registra el saldo en Cuentas por cobrar.',
+  // QUI-1462 — «¿entró este pago?»
+  PAYVAL_CHECK_NOT_FOUND: 'No encontramos esta consulta de pago.',
+  PAYVAL_CHECK_FORBIDDEN: 'Tu rol no permite consultar si un pago entró. Pídeselo al dueño.',
+  PAYVAL_CHECK_APPLY_FORBIDDEN: 'Tu rol no permite validar pagos. Pídeselo al dueño.',
+  PAYVAL_CHECK_INPUT: 'Envía la foto del comprobante o el valor del pago, no ambos.',
+  PAYVAL_CHECK_NOT_CONFIRMED: 'Este pago ya no está confirmado. Vuelve a consultarlo antes de aplicarlo.',
+  PAYVAL_CHECK_SALE_MISMATCH: 'El valor de esta venta no es igual al que llegó al banco.',
+  PAYVAL_CHECK_NEEDS_REVIEW: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.',
   PAYVAL_AUTO_ACK_REQUIRED:
     'Confirma que aceptas el riesgo de la validación automática. Si no ves la pregunta, recarga la página.',
   PAYVAL_AUTO_REQUIRES_ASSISTANT:

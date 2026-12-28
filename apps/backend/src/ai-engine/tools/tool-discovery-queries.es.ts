@@ -120,6 +120,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Muéstrame las ventas por categoría',
     'Quiero conversar sobre los números de ventas',
   ],
+  apply_payment_check: [
+    'Sí, aplícale ese pago a la Mesa 12',
+    'Ese pago que entró es de la orden 104, déjalo aplicado',
+    'Listo, ya confirmaste la transferencia, ahora ponla en la venta',
+    'Aplica el comprobante confirmado a la segunda venta',
+    'Oe, ese pago confirmado va para la mesa del fondo',
+    'Valida la venta con la transferencia que ya encontraste en el banco',
+    'Dale, úsalo para esa orden',
+    'Cruza el pago que ya entró con la venta pendiente',
+  ],
   approve_advance: [
     'Apruébeme ese anticipo con 4 cuotas.',
     'Oe, rechace el anticipo que pidió ese empleado, no hay plata.',
@@ -328,6 +338,16 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
     'Consulta disponibilidad para corte',
     'Hay espacio con ese peluquero',
     'Verifica si el turno está libre',
+  ],
+  check_payment: [
+    '¿Entraron 45 mil hace un momento?',
+    'Confírmame este pago, ahí te mando el pantallazo',
+    'Oe, ¿ya cayó la transferencia de Nequi del cliente?',
+    'Mira este comprobante, ¿sí llegó la plata?',
+    'El cliente dice que ya transfirió, ¿ya se refleja?',
+    '¿Este comprobante ya lo usaron en otra venta?',
+    'Revisa si llegó un Bre-B de 80.000 a las 3 de la tarde',
+    '¿Puedo entregar el pedido o todavía no entra el pago?',
   ],
   check_stock_availability: [
     'alcanza para esa cantidad',
