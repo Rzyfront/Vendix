@@ -32,6 +32,7 @@ export class SubscriptionsLayoutComponent {
     { id: 'dunning', route: 'dunning', label: 'Cobranza', shortLabel: 'Cobro', icon: 'alert-triangle' },
     { id: 'payouts', route: 'payouts', label: 'Pagos', icon: 'banknote' },
     { id: 'gateway', route: 'gateway', label: 'Pasarela', shortLabel: 'Pasarela', icon: 'shield-check' },
+    { id: 'ai-topups', route: 'ai-topups', label: 'Recargas de IA', shortLabel: 'Recargas', icon: 'sparkles' },
     // 'fiscal-billing' se movió al módulo Fiscal
     // (/super-admin/fiscal/invoicing). La ruta vieja sigue redirigiendo, pero
     // no se ofrece como pestaña de Suscripciones: emitir ante la DIAN es

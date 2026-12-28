@@ -1,6 +1,6 @@
 import { Component, DestroyRef, OnInit, inject, computed, effect, signal, untracked } from '@angular/core';
 import { DatePipe, CurrencyPipe, DecimalPipe } from '@angular/common';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   CardComponent,
@@ -27,6 +27,7 @@ import {
   CancellationFlowModalComponent,
   CancellationConfirmedPayload,
 } from '../../components/cancellation-flow-modal/cancellation-flow-modal.component';
+import { AiTopupModalComponent } from '../../components/ai-topup';
 
 @Component({
   selector: 'app-my-subscription',
@@ -38,6 +39,7 @@ import {
     EmptyStateComponent,
     StickyHeaderComponent,
     CancellationFlowModalComponent,
+    AiTopupModalComponent,
     DatePipe,
     CurrencyPipe,
     DecimalPipe,
@@ -550,7 +552,12 @@ import {
                   <app-icon name="bar-chart-3" [size]="20" class="text-text-primary"></app-icon>
                   <h3 class="text-base font-bold text-text-primary">Uso de funciones IA</h3>
                 </div>
-                <span class="text-xs text-text-secondary">Consumo de este mes</span>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <span class="text-xs text-text-secondary">Consumo de este mes</span>
+                  <app-button variant="ghost" size="sm" (clicked)="openTopupHistory()">
+                    Historial de recargas
+                  </app-button>
+                </div>
               </div>
 
               @if (usageLoading()) {
@@ -645,11 +652,20 @@ import {
         (confirmed)="onCancellationConfirmed($event)"
         (closed)="onCancellationModalClosed()"
       ></app-cancellation-flow-modal>
+
+      <!-- Recargas de IA: historial, o resultado al volver del banco -->
+      <app-ai-topup-modal
+        [isOpen]="topupOpen()"
+        (isOpenChange)="onTopupOpenChange($event)"
+        [topupId]="returnedTopupId()"
+        [initialView]="returnedTopupId() ? 'offer' : 'history'"
+      ></app-ai-topup-modal>
     </div>
   `,
 })
 export class MySubscriptionComponent implements OnInit {
   private router = inject(Router);
+  private route = inject(ActivatedRoute);
   private facade = inject(SubscriptionFacade);
   private toastService = inject(ToastService);
   private subscriptionService = inject(StoreSubscriptionService);
@@ -1170,6 +1186,10 @@ export class MySubscriptionComponent implements OnInit {
 
   readonly cancelModalOpen = signal(false);
 
+  readonly topupOpen = signal(false);
+  /** `?recarga=<id>`: the bank (PSE) sent the person back from paying it. */
+  readonly returnedTopupId = signal<number | null>(null);
+
   /** Fecha de fin del periodo actual, expuesta al wizard de cancelación. */
   readonly cancellationPeriodEnd = computed(
     () => this.current()?.current_period_end ?? this.current()?.next_billing_at ?? null,
@@ -1178,10 +1198,35 @@ export class MySubscriptionComponent implements OnInit {
   ngOnInit(): void {
     this.facade.loadCurrent();
     this.facade.loadAccess();
+    const returned = Number(this.route.snapshot.queryParamMap.get('recarga'));
+    if (Number.isInteger(returned) && returned > 0) {
+      this.returnedTopupId.set(returned);
+      this.topupOpen.set(true);
+    }
     // Consumo real del mes por grupo; el servicio nunca lanza (consumption null = error).
     void this.accessService.getAiUsageReport().then((report) => {
       this.usageReport.set(report);
       this.usageLoading.set(false);
+    });
+  }
+
+  openTopupHistory(): void {
+    this.returnedTopupId.set(null);
+    this.topupOpen.set(true);
+  }
+
+  onTopupOpenChange(open: boolean): void {
+    this.topupOpen.set(open);
+    if (open || !this.returnedTopupId()) return;
+    // Seen: reloading the page must not show it again. If the person is
+    // leaving to another page, that navigation wins.
+    this.returnedTopupId.set(null);
+    if (this.router.getCurrentNavigation()) return;
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { recarga: null, id: null, env: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
     });
   }
 

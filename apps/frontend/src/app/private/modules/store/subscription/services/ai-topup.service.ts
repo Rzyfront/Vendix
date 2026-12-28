@@ -2,18 +2,38 @@ import { Injectable, inject } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
+import type { WompiWidgetConfig } from '../../../../../core/services/wompi-checkout.service';
 import { ApiResponse } from '../interfaces/store-subscription.interface';
 
 /**
- * Cuotas de IA T7 — paid AI token top-up (R10, R18, R23, R28).
+ * Cuotas de IA T7 / QUI-1475 — paid AI token top-ups.
  * Mirrors `apps/backend/src/domains/store/subscriptions/services/ai-topup.service.ts`.
  */
+
+/** A plan that gives more tokens for less money than the top-up. */
+export interface AiTopupBetterPlan {
+  plan_code: string;
+  plan_name: string;
+  billing_cycle: string;
+  extra_price: number;
+  extra_tokens: number;
+  price_saved: number;
+  tokens_gained: number;
+}
+
 export interface AiTopupOffer {
+  code: string;
+  name: string;
   tokens: number;
   price: number;
   currency: string;
   validity_days: number;
+  version: number;
+  better_plan: AiTopupBetterPlan | null;
 }
+
+/** `checkout`: Wompi's window (PSE, Nequi...). */
+export type AiTopupPaymentMethod = 'card' | 'checkout';
 
 /** `reversed`: paid, then voided/refunded/charged back (tokens no longer count). */
 export type AiTopupState = 'pending' | 'paid' | 'failed' | 'reversed';
@@ -30,6 +50,14 @@ export interface AiTopup {
   expires_at: string | null;
   created_at: string;
   failure_reason: string | null;
+  validity_days: number;
+  payment_method: AiTopupPaymentMethod;
+  gateway_payment_method: string | null;
+  expired: boolean;
+  /** Window payment not finished yet: nothing was charged. */
+  awaiting_payment: boolean;
+  /** Wompi's window, only while the payment is left to finish. */
+  checkout?: WompiWidgetConfig;
 }
 
 export interface AiTopupBalance {
@@ -38,13 +66,21 @@ export interface AiTopupBalance {
 }
 
 export interface AiTopupSummary {
-  offer: AiTopupOffer;
+  offers: AiTopupOffer[];
+  saved_card: { brand: string | null; last4: string | null } | null;
   balance: AiTopupBalance;
   topups: AiTopup[];
 }
 
+export interface AiTopupHistoryPage {
+  data: AiTopup[];
+  meta: { total: number };
+}
+
 /** Backend error when the subscription has no chargeable saved card. */
 export const AI_TOPUP_NO_CARD_ERROR = 'AI_TOPUP_001';
+/** The size was turned off or changed after the screen loaded. */
+export const AI_TOPUP_OFFER_CHANGED_ERRORS: readonly string[] = ['AI_TOPUP_005', 'AI_TOPUP_006'];
 /** `failure_reason` when Wompi says the saved card is gone or revoked. */
 export const AI_TOPUP_CARD_REVOKED_REASON = 'payment_source_revoked';
 
@@ -56,29 +92,56 @@ export class AiTopupService {
   private http = inject(HttpClient);
   private readonly baseUrl = `${environment.apiUrl}/store/subscriptions/ai-topups`;
 
-  /** Offer, live balance and live/in-flight top-ups (confirms pending ones). */
+  /** Sizes on sale, live balance and live/in-flight top-ups (confirms pending ones). */
   getSummary(): Observable<ApiResponse<AiTopupSummary>> {
     return this.http.get<ApiResponse<AiTopupSummary>>(this.baseUrl);
   }
 
-  /**
-   * Buys one top-up with the subscription's saved card. Reuse the same
-   * `idempotencyKey` on retries of the same intent: the backend never charges
-   * twice for one key.
-   */
-  purchase(idempotencyKey: string): Observable<ApiResponse<AiTopup>> {
-    return this.http.post<ApiResponse<AiTopup>>(this.baseUrl, {
-      idempotency_key: idempotencyKey,
+  getHistory(page: number, limit: number): Observable<AiTopupHistoryPage> {
+    return this.http.get<AiTopupHistoryPage>(`${this.baseUrl}/history`, {
+      params: { page, limit },
     });
   }
 
-  /** Re-checks a pending top-up with the payment gateway. */
+  /**
+   * Buys one size with the saved card, or gets Wompi's window to pay it. Reuse
+   * the same `idempotencyKey` on retries of the same intent: the backend never
+   * charges twice for one key. The price is the server's; `version` only tells
+   * which one the person saw.
+   */
+  purchase(
+    idempotencyKey: string,
+    offer: Pick<AiTopupOffer, 'code' | 'version'>,
+    paymentMethod: AiTopupPaymentMethod,
+  ): Observable<ApiResponse<AiTopup>> {
+    return this.http.post<ApiResponse<AiTopup>>(this.baseUrl, {
+      idempotency_key: idempotencyKey,
+      offer_code: offer.code,
+      offer_version: offer.version,
+      payment_method: paymentMethod,
+      return_url: this.returnUrl(),
+    });
+  }
+
+  /** Re-checks a top-up with the payment gateway. */
   confirm(id: number): Observable<ApiResponse<AiTopup>> {
-    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/confirm`, {});
+    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/confirm`, {
+      return_url: this.returnUrl(),
+    });
+  }
+
+  /** Leaves an unfinished PSE/Nequi payment to start another one. */
+  abandon(id: number): Observable<ApiResponse<AiTopup>> {
+    return this.http.post<ApiResponse<AiTopup>>(`${this.baseUrl}/${id}/abandon`, {});
+  }
+
+  /** Where the bank sends the person back; the server adds `?recarga=<id>`. */
+  private returnUrl(): string {
+    return `${window.location.origin}/admin/subscription`;
   }
 }
 
-/** One key per purchase intent (opening the modal). */
+/** One key per purchase intent (a size and a way to pay). */
 export function newAiTopupIdempotencyKey(): string {
   const random =
     typeof crypto !== 'undefined' && 'randomUUID' in crypto
@@ -100,4 +163,22 @@ export function formatAiTokens(tokens: number): string {
 export function approxAiMessages(tokens: number): string {
   const messages = Math.floor(tokens / AI_TOKENS_PER_MESSAGE);
   return `~${new Intl.NumberFormat('es-CO').format(messages)} mensajes`;
+}
+
+const GATEWAY_METHOD_LABELS: Record<string, string> = {
+  CARD: 'Tarjeta',
+  PSE: 'PSE',
+  NEQUI: 'Nequi',
+  DAVIPLATA: 'Daviplata',
+  BANCOLOMBIA_TRANSFER: 'Bancolombia',
+  BANCOLOMBIA_QR: 'QR Bancolombia',
+  BANCOLOMBIA_COLLECT: 'Corresponsal Bancolombia',
+};
+
+/** How a top-up was paid, for the history. */
+export function aiTopupMethodLabel(
+  topup: Pick<AiTopup, 'payment_method' | 'gateway_payment_method'>,
+): string {
+  if (topup.payment_method === 'card') return 'Tarjeta guardada';
+  return GATEWAY_METHOD_LABELS[topup.gateway_payment_method ?? ''] ?? 'PSE, Nequi u otro medio';
 }
