@@ -142,6 +142,8 @@ export interface ImportRowsPage {
   rows: ImportReviewRow[];
   /** With `action: 'error'`. */
   error_groups?: ImportRowErrorGroup[];
+  /** Reasons the server did not list: the list is cut. */
+  error_groups_left?: number;
 }
 
 export interface ImportRowsQuery {

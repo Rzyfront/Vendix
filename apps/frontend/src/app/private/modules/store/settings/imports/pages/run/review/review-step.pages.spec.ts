@@ -60,7 +60,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
   let wide: WritableSignal<boolean>;
   let panel: WritableSignal<boolean>;
   let closeScope: (() => void) | null;
-  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns>; counts: Record<string, number>; groups?: ImportRowErrorGroup[] };
+  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns>; counts: Record<string, number>; groups?: ImportRowErrorGroup[]; left?: number; rowsFail?: boolean };
   let queries: string[];
 
   beforeEach(() => {
@@ -119,7 +119,8 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         else if (url.endsWith('/relation-preview')) {
           queries.push(params.toString());
           request.flush(ok({ matched_count: 18, new_count: 6 }));
-        } else {
+        } else if (server.rowsFail) request.flush({ message: 'x' }, { status: 500, statusText: 'x' });
+        else {
           queries.push(params.toString());
           let rows = server.rows[table] ?? [importRowFixture(2), importRowFixture(3)];
           if (params.get('action') === 'error') rows = rows.filter((row) => row.action === 'error');
@@ -136,6 +137,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
                 page_size: size,
                 total: total ?? rows.length,
                 error_groups: params.get('action') === 'error' ? (server.groups ?? importErrorGroupsFixture(rows, server.counts)) : undefined,
+                error_groups_left: params.get('action') === 'error' ? server.left : undefined,
               }),
             ),
           );
@@ -816,6 +818,21 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       await answerReads();
     });
 
+    it('«Mejorar con IA»: si no se pueden saber las páginas de la tabla, lo dice y no pide solo una', async () => {
+      server.rows['10'] = [importRowFixture(1, { row_ref: '1:p1:f1' })];
+      await open({
+        ai_consent: null,
+        sources: [importSourceFixture({ ...invoicePdf, pages_total: 3, pages_done: 3 })],
+        tables: [importTableFixture({ extracted_by: 'pdf_text', layout: 'raw' })],
+      });
+      await press(byText('Columnas'));
+      server.rowsFail = true;
+      await press(byText('Mejorar con IA', dialog('app-import-column-mapper')));
+      await answerReads();
+      http.expectNone(`${RUN}/pages/reread`);
+      expect(toast.error).toHaveBeenCalledOnceWith('No pudimos preparar la lectura; intenta de nuevo');
+    });
+
     it('más de 50 páginas: dice el límite, no que no hay páginas', async () => {
       server.rows['10'] = pagesTo(51).map((page) => importRowFixture(page, { row_ref: `1:p${page}:f1` }));
       await open({
@@ -1239,12 +1256,14 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         { code: 'required', field: 'base_price', message: 'Falta el precio', count: 59 },
         { code: 'required', field: 'barcode', message: 'Falta el código de barras', count: 3 },
       ];
+      server.left = 4;
       await open({ tables: [importTableFixture({ counts: importCountsFixture({ total: 70, create: 10, error: 60 }) })] });
       expect(text('[data-filter="error"]')).toMatch(/Con errores\s*60/);
       await press(el().querySelector<HTMLButtonElement>('[data-filter="error"]')!);
       await answerReads();
       const groups = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li'));
       expect(groups.map(flat).join('|')).toContain('3 filas: Falta el código de barras');
+      expect(text('[data-testid="errors-left"]')).toBe('y 4 motivos más: salen aquí a medida que resuelvas estos');
       byText('Excluir estas 3 filas', groups[1])!.click();
       const bulk = await accept('PATCH', '/tables/10/rows/bulk');
       expect(bulk.request.body).toEqual({ revision: 5, filter: { error_code: 'required', field: 'barcode' }, exclude: true });
@@ -1257,6 +1276,18 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       await accept('PATCH', '/decisions/90', { decisions: [{ ...duplicate, status: 'resolved', chosen: 'review', chosen_by: 'user' }] });
       expect(el().querySelector('[data-filter="repeated"]')!.getAttribute('aria-pressed')).toBe('true');
       expect(queries.at(-1)).toContain('repeated=true');
+
+      // Corregir una fila que sigue repetida no saca a la persona del filtro; al resolver el último grupo, sí.
+      const pill = (): HTMLElement | null => el().querySelector('[data-filter="repeated"]');
+      const after = async (rows: number): Promise<void> => {
+        void fixture.componentInstance.review.editRow('10', importRowFixture(2), { '1': 'Otro' });
+        await accept('PATCH', '/tables/10/rows/Productos!2', { decisions: [{ ...duplicate, status: 'resolved', chosen: 'review', chosen_by: 'user', details: { keys: rows / 2, rows } }] });
+      };
+      await after(2);
+      expect(pill()!.getAttribute('aria-pressed')).toBe('true');
+      await after(0);
+      expect(pill()).toBeNull();
+      expect(queries.at(-1)).not.toContain('repeated=true');
     });
 
     it('el foco va al primer dato obligatorio vacío, no al opcional que va antes', async () => {

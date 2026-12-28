@@ -37,6 +37,7 @@ import {
   type ImportRowFilter,
   importFilterQuery,
   importRepeatedToReview,
+  importReplacedRows,
   importRowFilters,
   importRowPage,
   importTableStaysOut,
@@ -72,7 +73,7 @@ const joinsOf = (ops: readonly ImportLayoutOp[] | undefined): string =>
   JSON.stringify((ops ?? []).flatMap((op) => (op.op === 'merge' ? [op.cols] : [])));
 
 /** The account of a row is not in the chart (u3-10). */
-const ACCOUNT_MISSING = 'account_missing';
+export const ACCOUNT_MISSING = 'account_missing';
 
 /**
  * State of «Revisar» (ODD §14.4, §14.12): the open table, its filter and its
@@ -154,7 +155,7 @@ export class ReviewStore {
         ? [...(columns?.columns ?? []), ...(columns?.derived_columns ?? [])].find((entry) => entry.field === field)
         : undefined;
       return {
-        key: `${code}|${field ?? ''}${account ? `|${message}` : ''}`,
+        key: `${code}|${field ?? ''}${code === ACCOUNT_MISSING ? `|${message}` : ''}`,
         code,
         message,
         field,
@@ -166,11 +167,14 @@ export class ReviewStore {
     });
   });
 
+  /** Reasons that did not fit in {@link errorGroups}. */
+  readonly errorGroupsLeft = computed(() => (this.filter() === 'error' ? (this.rows()?.error_groups_left ?? 0) : 0));
+
   private queue: Promise<unknown> = Promise.resolve();
   private rowsRequest = 0;
   /** Grows when the columns of the tables may have changed; editing a row does not. */
   private readonly columnsStamp = signal(0);
-  private readonly columnsRead = new Map<string, number>();
+  private readonly columnsRead = new Map<string, string>();
   /** Stamp of the columns that already arrived. */
   private readonly columnsLoaded = new Map<string, number>();
 
@@ -183,7 +187,7 @@ export class ReviewStore {
   private readonly columnsKey = computed(() => {
     const ids = this.tables()
       .filter((table) => table.target)
-      .map((table) => table.table_id);
+      .map((table) => [table.table_id, importReplacedRows(table) > 0]);
     return JSON.stringify([this.view()?.public_id ?? null, this.columnsStamp(), ids]);
   });
 
@@ -418,9 +422,10 @@ export class ReviewStore {
   /**
    * The pages the rows of a table were read from (not one with another table
    * in between, nor a row added by hand), without the ones left out or written
-   * by hand: those are not read again.
+   * by hand: those are not read again. `null` when they could not be known:
+   * half of them is never asked for as if they were all.
    */
-  async tablePages(tableId: string, fallback: number): Promise<number[]> {
+  async tablePages(tableId: string, fallback: number): Promise<number[] | null> {
     const id = this.view()?.public_id ?? '';
     const sourceId = this.tables().find((table) => table.table_id === tableId)?.source_id;
     const fixed = new Set(this.view()?.sources.find((source) => source.source_id === sourceId)?.pages_not_rereadable);
@@ -435,10 +440,11 @@ export class ReviewStore {
           first ??= from;
           if (from !== null && READ_ROW.test(row_ref)) found.add(from);
         }
+        // Past the limit the server refuses the reading: the rest is not needed to say so.
+        if ([...found].filter((n) => !fixed.has(n)).length > IMPORT_LIMITS.maxAiPagesPerRun) break;
       }
     } catch {
-      // Half of the pages would be read as if they were all: only the one on screen.
-      found.clear();
+      return null;
     }
     const pages = found.size > 0 ? [...found].sort((a, b) => a - b) : [first ?? fallback];
     return pages.filter((page) => !fixed.has(page));
@@ -624,14 +630,18 @@ export class ReviewStore {
     const view = this.view();
     if (!view) return;
     const stamp = this.columnsStamp();
+    // With «Reemplazar» the server also says which columns come empty.
+    const markOf = (table: ImportReviewTable): string => `${stamp}|${importReplacedRows(table) > 0}`;
     await Promise.all(
       this.tables()
-        .filter((table) => table.target && this.columnsRead.get(table.table_id) !== stamp)
-        .map(async ({ table_id }) => {
-          this.columnsRead.set(table_id, stamp);
+        .filter((table) => table.target && this.columnsRead.get(table.table_id) !== markOf(table))
+        .map(async (table) => {
+          const { table_id } = table;
+          const mark = markOf(table);
+          this.columnsRead.set(table_id, mark);
           try {
             const columns = await firstValueFrom(this.api.columns(view.public_id, table_id));
-            if (this.columnsRead.get(table_id) === stamp) {
+            if (this.columnsRead.get(table_id) === mark) {
               this.columnsLoaded.set(table_id, stamp);
               this.columnsSig.update((all) => ({ ...all, [table_id]: columns }));
             }

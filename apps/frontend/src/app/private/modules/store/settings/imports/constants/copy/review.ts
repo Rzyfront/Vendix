@@ -210,7 +210,7 @@ export const IMPORT_REVIEW_COPY = {
     recorded: 'Ya registrado',
     loads: 'Se carga',
     from: (codes: readonly string[]): string => `registrado en ${codes.join(', ')}`,
-    first: (n: number): string => `Mostramos las primeras ${n} cuentas`,
+    first: (n: number): string => `Se muestran hasta ${n} cuentas`,
     subtree: 'Subcuenta del archivo',
   },
   /** Which initial loads the history replaces (§6.5.1, `auto_entries_overlap`). */
@@ -308,6 +308,7 @@ export const IMPORT_REVIEW_COPY = {
   errorsLabel: 'Motivos de los errores',
   errorGroup: (n: number | null, reason: string): string =>
     n === null ? reason : `${plural(n, 'fila', 'filas')}: ${reason}`,
+  errorsLeft: (n: number): string => `y ${plural(n, 'motivo', 'motivos')} más: ${n === 1 ? 'sale' : 'salen'} aquí a medida que resuelvas estos`,
   sameValue: (n: number | null): string => (n === null || n === 1 ? 'Poner un valor' : `Poner el mismo valor a las ${importThousands(n)}`),
   excludeRows: (n: number | null): string =>
     n === null ? 'Excluir estas filas' : n === 1 ? 'Excluir esta fila' : `Excluir estas ${importThousands(n)} filas`,
@@ -493,7 +494,7 @@ export const IMPORT_REVIEW_COPY = {
     error: 'No pudimos preparar la lectura; intenta de nuevo',
     nothing: 'No hay páginas que se puedan leer otra vez',
     overLimit: (max: number): string =>
-      `Se pueden leer hasta ${max} páginas a la vez y esta tabla tiene más. Mejora las que necesites desde «Ver documento»`,
+      `Se pueden leer hasta ${max} páginas a la vez y aquí hay más. Elige las que necesites desde «Ver documento»`,
   },
 
   // By hand
@@ -757,7 +758,7 @@ const detail = (decision: Pick<ImportDecisionView, 'details'>, key: string): str
 
 /** Title of each card (§14.5). `sheet` and `column` as the file names them; `target` tells a purchase from an adjustment. */
 export function importDecisionText(
-  decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'>,
+  decision: Pick<ImportDecisionView, 'kind' | 'details' | 'options'> & { column?: string | null },
   where: { sheet: string; column: string; target?: ImportTargetKey | null },
 ): ImportDecisionText {
   const keys = Number(decision.details?.['keys'] ?? 0);
@@ -769,6 +770,8 @@ export function importDecisionText(
     if (code) {
       return { title: detail(decision, 'message') || `¿En qué subcuenta del archivo está ${code}?`, name: `Ya registrado en ${code}` };
     }
+    // The same kind asks, apart, whether the accounts that end on the other side are right.
+    if (decision.column === 'sides') return { title: detail(decision, 'message') || card.title, name: 'Cuentas con el saldo al otro lado' };
   }
   if (card) return { title: detail(decision, 'message') || card.title, name: card.name };
   switch (decision.kind) {

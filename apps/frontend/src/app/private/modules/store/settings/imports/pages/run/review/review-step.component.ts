@@ -134,7 +134,7 @@ import {
   importTableStaysOut,
   importTruncatedText,
 } from './review-model';
-import { type ImportErrorGroup, ReviewStore } from './review.store';
+import { ACCOUNT_MISSING, type ImportErrorGroup, ReviewStore } from './review.store';
 
 /** Value of «No importar esta hoja» in «Módulo». */
 const NO_TARGET = 'none';
@@ -886,6 +886,9 @@ interface RereadAsk {
                   }
                 </li>
               }
+              @if (review.errorGroupsLeft(); as left) {
+                <li class="px-2 text-xs text-text-secondary" data-testid="errors-left">{{ copy.errorsLeft(left) }}</li>
+              }
             </ul>
           }
 
@@ -1479,7 +1482,7 @@ export class ReviewStepComponent {
         // The server writes them: how many entries load, who shares the books, what waits to be counted.
         case 'imports.notice.journal_entries':
         case 'imports.notice.organization_accounting':
-          if (params?.['message']) lines.push({ icon: 'info', text: params['message'] });
+          if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
           break;
         case 'imports.notice.initial_stock_waiting':
           if (params?.['message']) lines.push({ icon: 'alert-triangle', text: params['message'] });
@@ -1922,7 +1925,7 @@ export class ReviewStepComponent {
 
   /** One account for the rows that bring this code, in every page, not for every missing one. */
   private onlyThatAccount(group: ImportErrorGroup): { message?: string } {
-    return group.account ? { message: group.message } : {};
+    return group.code === ACCOUNT_MISSING ? { message: group.message } : {};
   }
 
   // ─── Relations, document and pages ────────────────────────────────────────
@@ -2094,6 +2097,10 @@ export class ReviewStepComponent {
     const table = this.review.table();
     if (!table || this.asking()) return;
     const pages = await this.review.tablePages(table.table_id, this.tablePage());
+    if (!pages) {
+      this.toast.error(this.copy.reread.error);
+      return;
+    }
     if (pages.length === 0) {
       this.toast.info(this.copy.reread.nothing);
       return;

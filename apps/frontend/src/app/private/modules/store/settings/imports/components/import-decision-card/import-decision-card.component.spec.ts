@@ -480,6 +480,8 @@ describe('ImportDecisionCard (u5-03a, §14.5)', () => {
       expect(text('H-1').title).toContain('H-1');
       expect(text('H-2').name).not.toBe(text('H-1').name);
       expect(text('H-2').title).not.toBe(text('H-1').title);
+      const general = (column: string | null) => importDecisionText({ kind: 'opening_double_count', options: [], column }, { sheet: '', column: '' }).name;
+      expect(general('sides')).not.toBe(general(null));
     });
   });
 
