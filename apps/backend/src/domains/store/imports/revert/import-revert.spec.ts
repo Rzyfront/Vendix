@@ -61,6 +61,7 @@ import {
   type ImportRevertItemMark,
   type ImportRevertJobData,
   type ImportRevertRow,
+  type ImportRevertEntrySources,
   type ImportRevertRunRow,
   type ImportRevertStatus,
   type ImportRevertTableInfo,
@@ -245,6 +246,17 @@ class MemoryRevertStore extends ImportRevertStore {
 
   async documents(_db: ImportApplyDb, _run: ImportRevertRunRow, kinds: readonly ('adjustment' | 'entry')[]) {
     return this.written.filter(({ kind }) => kinds.includes(kind));
+  }
+
+  /** Numbers of the posted entries, by id. */
+  posted: Record<number, string> = {};
+  /** The entry each stock adjustment booked. */
+  bookedBy: Record<number, number> = {};
+  sameDate = true;
+  async entries(_db: ImportApplyDb, _run: ImportRevertRunRow, { ids, adjustments }: ImportRevertEntrySources) {
+    const booked = adjustments.flatMap((id) => (this.bookedBy[id] ? [this.bookedBy[id]] : []));
+    const first = [...ids, ...booked].flatMap((id) => (this.posted[id] ? [{ id, number: this.posted[id] }] : []));
+    return first.length > 0 ? { total: first.length, first, same_date: this.sameDate } : null;
   }
 
   async handOver(_db: ImportApplyDb, run: ImportRevertRunRow, fromJobId: string | null, toJobId: string, now: Date) {
@@ -1735,6 +1747,70 @@ describe('trying again what stayed (§9.5 «Reintentar los bloqueados»)', () =>
   });
 });
 
+describe('Entries an undo reverses, said before (u5-06, §14.4)', () => {
+  function books(h: Harness) {
+    h.addRun();
+    h.addItem(h.table('opening_balances'), 1, 'opening_balances', 700);
+    const receivables = h.table('receivables_opening');
+    h.addItem(receivables, 2, 'receivables_opening', 900);
+    h.effect(2, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_id: 701, ref_status: 'posted' });
+    h.addItem(receivables, 3, 'receivables_opening', 901);
+    h.effect(3, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'receivables_opening', ref_id: 901, ref_status: 'skipped_by_decision' });
+    h.store.posted = { 700: 'AE-2026-000451', 701: 'AE-2026-000452', 901: 'AE-de-otra-cosa' };
+  }
+
+  it('the balance and the receivable with entry; not the one loaded without entry', async () => {
+    const h = new Harness();
+    books(h);
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(preview.entries).toEqual({
+      total: 2,
+      first: [{ id: 700, number: 'AE-2026-000451' }, { id: 701, number: 'AE-2026-000452' }],
+      same_date: true,
+    });
+  });
+
+  /** As the stock adapter leaves its effect: it knows the adjustment, never the entry. */
+  function stock(h: Harness) {
+    const table = h.table('inventory_adjustments');
+    for (const [id, adjustment] of [[4, 500], [5, 501], [6, 502]]) {
+      h.addItem(table, id, 'inventory_adjustments', adjustment);
+      h.effect(id, {
+        kind: 'accounting_entry' as ImportRunEffect['kind'],
+        ref_table: 'inventory_adjustments',
+        ref_id: adjustment,
+        ref_status: id === 6 ? 'skipped_by_decision' : 'pending',
+      });
+    }
+    h.store.bookedBy = { 500: 800, 501: 801 };
+    Object.assign(h.store.posted, { 800: 'AE-2026-000500', 801: 'AE-2026-000501' });
+  }
+
+  it('the ones the stock booked count too, with the balance or on their own; not the ones that stay', async () => {
+    const h = new Harness();
+    books(h);
+    stock(h);
+    const all = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(all.preview.entries).toEqual(expect.objectContaining({ total: 4, first: ['AE-2026-000451', 'AE-2026-000452', 'AE-2026-000500', 'AE-2026-000501'].map((number) => expect.objectContaining({ number })) }));
+    const only = () => h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['inventory_adjustments'] }));
+    expect((await only()).preview.entries).toEqual(expect.objectContaining({ total: 2, first: ['AE-2026-000500', 'AE-2026-000501'].map((number) => expect.objectContaining({ number })) }));
+    h.handler('inventory_adjustments').blocked.set(4, { reason: 'stock_moved_after' });
+    expect((await only()).preview.entries?.first).toEqual([{ id: 801, number: 'AE-2026-000501' }]);
+  });
+
+  it('neither the one that stays, nor for who cannot open the entries', async () => {
+    const h = new Harness();
+    books(h);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const only = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(only.preview.entries?.first).toEqual([{ id: 701, number: 'AE-2026-000452' }]);
+    const blind = await h.as({ permissions: [IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.revert, IMPORT_PERMISSIONS.read] }, () =>
+      h.service.preview(RUN_UUID, { scope: 'all' }),
+    );
+    expect(blind.preview).not.toHaveProperty('entries');
+  });
+});
+
 describe('D17 soft dependents (§9.5)', () => {
   function balance(h: Harness) {
     h.addRun();
@@ -1752,9 +1828,10 @@ describe('D17 soft dependents (§9.5)', () => {
     const h = new Harness();
     balance(h);
     const plain = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    const [notice] = plain.preview.notices;
     expect(plain.preview.soft_dependencies).toEqual([
-      { target: 'inventory_adjustments', count: 1, direction: 'opening_only' },
-      { target: 'receivables_opening', count: 1, direction: 'opening_only' },
+      { target: 'inventory_adjustments', count: 1, direction: 'opening_only', notice },
+      { target: 'receivables_opening', count: 1, direction: 'opening_only', notice },
     ]);
     expect(plain.preview.to_revert).toBe(1);
     const ticked = await h.admin(() =>
@@ -1776,16 +1853,32 @@ describe('D17 soft dependents (§9.5)', () => {
     expect(await h.undo({ scope: 'modules', modules: ['opening_balances'], include_soft: true })).toBe('reverted');
   });
 
+  it('all marked, but the balance stays: what it included goes, and it is said without offering the balance', async () => {
+    const h = new Harness();
+    balance(h);
+    h.handler('opening_balances').blocked.set(1, { reason: 'declaration_presented' });
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(preview.soft_dependencies).toEqual([]);
+    expect(preview.notices).toEqual([
+      'El balance seguirá mostrando este inventario y esta cartera por $120.000.000 aunque los deshagas: ajústalo con un asiento.',
+    ]);
+    // Already gone: there is no balance left to show anything.
+    h.handler('opening_balances').blocked.set(1, { reason: 'not_found' });
+    expect((await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }))).preview.notices).toEqual([]);
+  });
+
   it('undoing only Stock with D17 = «Sí» warns the other way and the balance stays posted', async () => {
     const h = new Harness();
     balance(h);
     const { preview } = await h.admin(() =>
       h.service.preview(RUN_UUID, { scope: 'modules', modules: ['inventory_adjustments'] }),
     );
-    expect(preview.soft_dependencies).toEqual([{ target: 'opening_balances', count: 1, direction: 'subledger_only' }]);
-    expect(preview.notices).toEqual([
-      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.',
+    const notice =
+      'El balance seguirá mostrando este inventario por $120.000.000 aunque lo deshagas: ajústalo con un asiento o deshaz también Saldos iniciales.';
+    expect(preview.soft_dependencies).toEqual([
+      { target: 'opening_balances', count: 1, direction: 'subledger_only', included: ['inventory_adjustments'], notice },
     ]);
+    expect(preview.notices).toEqual([notice]);
     const portfolio = await h.admin(() =>
       h.service.preview(RUN_UUID, { scope: 'modules', modules: ['receivables_opening'] }),
     );

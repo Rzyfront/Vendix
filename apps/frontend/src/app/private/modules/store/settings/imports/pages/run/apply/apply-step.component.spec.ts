@@ -1079,6 +1079,20 @@ describe('Cargando y Listo (u5-04a, §14.4 · §14.9 «Entrega básica» · §18
       ...patch,
     });
 
+    it('más de 20 bloqueados: 20 a la vista y el resto en el archivo; quien no puede bajarlo los ve aquí', async () => {
+      const many = [importRevertRecordsFixture('products', { reverted: 264, blocked: 134 })];
+      const held = { ...blocked14, records: [importRevertRecordsFixture('products', { blocked: 134 })], blocked_records: importRevertBlockedFixture(100), so_far: many };
+      const lines = (): number => el().querySelectorAll('[data-testid="blocked"] li').length;
+      await open(undone());
+      await latest(status({ so_far: many }));
+      await preview(held);
+      await answerRows();
+      button('Ver cuáles')!.click();
+      fixture.detectChanges();
+      expect([lines(), part('blocked-rest')]).toEqual([21, 'Ver los 134 en un archivo:']);
+      expect(part('blocked-download')).toBe('Descargar bloqueados');
+    });
+
     it('de principio a fin: 384 y 14 antes de aceptar, el avance, y después lo mismo', async () => {
       await open(loaded());
       expect(part('undo-until')).toBe('Puedes deshacer hasta el 31 dic. 2099');

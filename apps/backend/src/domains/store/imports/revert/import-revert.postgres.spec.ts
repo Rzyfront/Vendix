@@ -494,6 +494,38 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
     expect((await preview(who, job)).preview.so_far).toEqual(records);
   });
 
+  it('products loaded with their quantity and its entries: the preview says the ones the undo then reverses, and when a month is closed (u5-06)', async () => {
+    const who = await createStore('ENT');
+    const job = await createRun(who, 'products', products(uid()));
+    realCosting();
+    expect(await load(who, job)).toBe('completed');
+    const { organization_id } = who;
+    // Booked by the engine after the load: the effects only know the adjustment.
+    const booked = await db().accounting_entries.findMany({
+      where: { organization_id, source_type: 'inventory.adjusted' },
+      select: { id: true, entry_number: true, fiscal_period_id: true },
+      orderBy: { id: 'asc' },
+    });
+    expect(booked).toHaveLength(3);
+    const said = { total: 3, first: booked.map((e: any) => ({ id: e.id, number: e.entry_number })) };
+    expect((await preview(who, job)).preview.entries).toEqual({ ...said, same_date: true });
+
+    const run = (await runOf(job)) as any;
+    const adjustments = (await itemsOf(job)).filter((i) => i.entity === 'inventory_adjustments').map((i) => i.entity_id as number);
+    const sources = { ids: [], adjustments };
+    const month = (status: string) => db().fiscal_periods.update({ where: { id: booked[0].fiscal_period_id }, data: { status } });
+    await month('closed');
+    expect(await store.entries(db(), run, sources)).toEqual({ ...said, same_date: false });
+    await month('open');
+    expect(await store.entries(db(), { ...run, store_id: b.store_id, organization_id: b.organization_id }, sources)).toBeNull();
+
+    expect(await undo(who, job)).toBe('reverted');
+    const reversals = await db().accounting_entries.findMany({ where: { organization_id, source_type: 'reversal' }, select: { reversal_of_entry_id: true } });
+    expect(reversals.map((r: any) => r.reversal_of_entry_id).sort((x: number, y: number) => x - y)).toEqual(booked.map((e: any) => e.id));
+    expect((await store.documents(db(), run, ['entry']))[0].total).toBe(said.total);
+    expect(await store.entries(db(), run, sources)).toBeNull();
+  });
+
   it('a record of the cut page changed by hand: «Continuar» first; past that moment the undo leaves it to check', async () => {
     const rows = suppliers(uid());
     const job = await createRun(a, 'suppliers', rows);
@@ -1429,6 +1461,45 @@ describeDestructiveE2E('u3-13 · undo against Postgres', () => {
         ]);
         expect(documents[1].first[0].number).toContain('u522-a');
         expect(await store.documents(h.tx, run, ['entry'])).toHaveLength(1);
+        // u5-06: before undoing, only the posted ones, and whether their reversal keeps the date.
+        const both = { ids: [row.a.entry, row.b.entry], adjustments: [] as number[] };
+        expect(await store.entries(h.tx, run, both)).toBeNull();
+        await h.tx.accounting_entries.updateMany({ where: { id: { in: both.ids } }, data: { status: 'posted' } });
+        expect(await store.entries(h.tx, run, both)).toEqual({
+          total: 1,
+          first: [{ id: row.a.entry, number: documents[1].first[0].number }],
+          same_date: true,
+        });
+        // The entry a stock adjustment booked, found by the adjustment; one the organization booked in another store counts without its name.
+        const { organization_id, store_id } = h.a;
+        const { id: location } = await h.tx.inventory_locations.findFirstOrThrow({ where: { organization_id, store_id } });
+        const stock: { adjustment: number; entry: number }[] = [];
+        const sibling = (await h.insert('stores', { organization_id, name: 'Hermana', slug: `h-${uid()}` })) as number;
+        const open = await h.tx.accounting_entries.findUniqueOrThrow({ where: { id: row.a.entry } });
+        for (const of of [store_id, sibling]) {
+          const adjustment = (await h.insert('inventory_adjustments', {
+            organization_id, product_id: row.a.product, location_id: location, adjustment_type: 'initial_load',
+            quantity_before: 0, quantity_after: 1, quantity_change: 1,
+          })) as number;
+          const entry = (await h.insert('accounting_entries', {
+            organization_id, store_id: of, fiscal_period_id: open.fiscal_period_id, entry_number: `st-${uid()}`.slice(0, 50),
+            status: 'posted', source_type: 'inventory.adjusted', source_id: adjustment,
+          })) as number;
+          stock.push({ adjustment, entry });
+        }
+        // An entry of another source with the same number is not the one of the adjustment.
+        await h.insert('accounting_entries', {
+          organization_id, store_id, fiscal_period_id: open.fiscal_period_id, entry_number: `ot-${uid()}`.slice(0, 50),
+          status: 'posted', source_type: 'expense.approved', source_id: stock[0].adjustment,
+        });
+        const withStock = await store.entries(h.tx, run, { ids: both.ids, adjustments: stock.map((s) => s.adjustment) });
+        expect([withStock?.total, withStock?.first.map((f) => f.id), withStock?.same_date]).toEqual([3, [row.a.entry, stock[0].entry], true]);
+        expect(await store.entries(h.tx, run, { ids: [], adjustments: [stock[1].adjustment] })).toEqual({ total: 1, first: [], same_date: true });
+        const foreign = await rowOf(h, await h.createRun(h.b));
+        expect(await store.entries(h.tx, foreign, { ids: [], adjustments: stock.map((s) => s.adjustment) })).toBeNull();
+        const { fiscal_period_id } = await h.tx.accounting_entries.findUniqueOrThrow({ where: { id: row.a.entry } });
+        await h.tx.fiscal_periods.update({ where: { id: fiscal_period_id }, data: { status: 'closed' } });
+        expect((await store.entries(h.tx, run, both))?.same_date).toBe(false);
         expect([...(await store.rejections(h.tx, run, [2_000_000_000]))]).toEqual([]);
       });
     });
