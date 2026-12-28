@@ -123,8 +123,11 @@ export class PaymentCenterQueryService {
 
   // ==================== SQL ====================
 
-  /** Un SELECT por origen con las mismas columnas y el scope de tienda explícito. */
-  private static unionSql(storeId: number): Prisma.Sql {
+  /**
+   * Un SELECT por origen con las mismas columnas y el scope de tienda explícito.
+   * Público: el panel «Plata protegida» (QUI-1463) suma de esta misma fuente.
+   */
+  static unionSql(storeId: number): Prisma.Sql {
     const orderPayments = Prisma.sql`
       SELECT
         'order_payment'::text AS source_type, p.id AS source_id,

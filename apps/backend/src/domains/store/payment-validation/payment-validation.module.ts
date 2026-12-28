@@ -50,6 +50,7 @@ import { PaymentReceiptReuseService } from './ai/payment-receipt-reuse.service';
 import { PaymentAutoValidationService } from './auto/payment-auto-validation.service';
 import { PaymentAutoValidationJob } from './auto/payment-auto-validation.job';
 import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service';
+import { PaymentInsightsModule } from './insights/payment-insights.module';
 
 /**
  * QUI-1197 — módulo Pagos + asistente de validación de pagos.
@@ -78,6 +79,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     OrderHistoryModule,
     // El root BullMQ (Redis) es @Global vía QueueModule: aquí solo la cola local.
     BullModule.registerQueue({ name: PAYMENT_AI_QUEUE }),
+    PaymentInsightsModule,
   ],
   controllers: [
     PaymentCenterController,

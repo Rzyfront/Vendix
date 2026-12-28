@@ -507,7 +507,8 @@ describe('notification flow catalog', () => {
       // plus each payment the assistant validates alone (QUI-1449).
       // plus the depreciation left pending by a closed month (QUI-1401).
       // plus the shortage of a transfer (QUI-1452).
-      expect(adminFlows).toHaveLength(131);
+      // plus the rise of stopped payments in a store (QUI-1463).
+      expect(adminFlows).toHaveLength(132);
       expect(customerFlows).toHaveLength(59);
     });
   });
