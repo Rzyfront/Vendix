@@ -80,6 +80,18 @@ describe('AutoEntryService · pérdida de un traslado que falla antes del asient
     expect(failures.recordFailure.mock.calls.map(([event]) => event.store_id)).toEqual([2, 4]);
   });
 
+  it.each([
+    ['la asume quien envía y solo lleva contabilidad quien recibe', 'sender', 4, 0],
+    ['la asume quien envía y lleva contabilidad', 'sender', 2, 1],
+  ])('sin cruzar de tienda, %s', async (_name, loss_bearer, with_books, pending) => {
+    const { service, failures, gate, scope } = build();
+    // La primera lectura falla un momento; al decidir el pendiente ya se puede leer.
+    scope.getFiscalScope.mockRejectedValueOnce(new Error('base caída'));
+    gate.isSubflowEnabled.mockImplementation(async (_org: number, store: number) => store === with_books);
+    await expect(book(service, { loss_bearer })).rejects.toThrow('base caída');
+    expect(failures.recordFailure).toHaveBeenCalledTimes(pending);
+  });
+
   it('con la contabilidad apagada no deja un pendiente que nunca se podría cerrar', async () => {
     const { service, failures, gate, scope } = build();
     scope.isIntercompanyTransfer.mockRejectedValue(new Error('base caída'));

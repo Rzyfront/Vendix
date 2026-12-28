@@ -19178,7 +19178,17 @@ export class AutoEntryService {
       ) {
         return false;
       }
-      for (const store_id of [from_store_id, to_store_id]) {
+      // Las mismas tiendas que mira el asiento: las dos solo cuando el gasto es
+      // de una y la mercancía de la otra; si no, la que asume la pérdida. Si no se
+      // sabe si llevan cuentas separadas, cuentan las dos.
+      const sender_bears = data.loss_bearer === 'sender';
+      const crosses = sender_bears !== (data.kind === 'lost');
+      const stores =
+        crosses &&
+        (await this.isIntercompanyStockTransfer(data).catch(() => true))
+          ? [from_store_id, to_store_id]
+          : [sender_bears ? from_store_id : to_store_id];
+      for (const store_id of stores) {
         if (await this.isTransferFlowOn(organization_id, store_id)) return true;
       }
       return false;
