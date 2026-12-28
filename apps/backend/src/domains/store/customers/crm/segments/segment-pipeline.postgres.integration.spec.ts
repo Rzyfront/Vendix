@@ -226,6 +226,8 @@ describeDestructiveE2E('segmentos por pipeline contra Postgres real', () => {
   });
 
   it('los segmentos guardados por etapa no pierden a nadie', async () => {
+    // Like a landing lead: an opportunity, but no stage on the profile.
+    const lead = await createOpportunity('SinNada', ventas.nuevo);
     const stages = [
       ventas.nuevo, ventas.cierre, ventas.ganado, ventas.perdido, postventa.nuevo,
     ];
@@ -247,9 +249,12 @@ describeDestructiveE2E('segmentos por pipeline contra Postgres real', () => {
         expect(now).toEqual(expect.arrayContaining(before(keep)));
       }
     }
-    expect(await names(rule('stage', 'exists', true))).toEqual(
-      expect.arrayContaining(before((stage) => stage !== null)),
-    );
+    for (const has of [true, false]) {
+      expect(await names(rule('stage', 'exists', has))).toEqual(
+        before((stage) => (stage !== null) === has).sort(),
+      );
+    }
+    await db.crm_opportunities.delete({ where: { id: lead } });
   });
 
   it('una etapa nueva entra sola, y el cliente sale al cerrar su oportunidad', async () => {

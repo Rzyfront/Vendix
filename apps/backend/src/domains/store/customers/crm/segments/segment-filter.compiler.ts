@@ -620,15 +620,12 @@ function customersWithOpportunity(storeId: number, condition: Prisma.Sql): Prism
  *
  * `neq` is what older segments saved as «no es» and still compares only the
  * stage of the profile, so none of them loses customers; `not_in` is the exact
- * opposite of `in`.
+ * opposite of `in`. `exists` also keeps reading the profile: a landing lead has
+ * an opportunity without that stage and must stay in a saved «no tiene etapa».
  */
 function stageRule(cmp: SegmentOperator, value: SegmentValue, storeId: number): Prisma.Sql {
   const profile = Prisma.sql`su."crm_stage_id"`;
-  if (cmp === 'neq') return scalarRule(profile, cmp, value, 'int');
-  if (cmp === 'exists') {
-    const placed = Prisma.sql`(${profile} IS NOT NULL OR ${customersWithOpportunity(storeId, Prisma.sql`TRUE`)})`;
-    return value ? placed : Prisma.sql`NOT ${placed}`;
-  }
+  if (cmp === 'neq' || cmp === 'exists') return scalarRule(profile, cmp, value, 'int');
   const ids = Array.isArray(value) ? value : [value];
   const placed = Prisma.sql`(COALESCE(${profile} = ANY(${ids}::int[]), FALSE) OR ${customersWithOpportunity(storeId, Prisma.sql`op."stage_id" = ANY(${ids}::int[])`)})`;
   return cmp === 'not_in' ? Prisma.sql`NOT ${placed}` : placed;
