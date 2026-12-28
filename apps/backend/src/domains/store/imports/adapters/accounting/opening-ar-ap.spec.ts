@@ -377,10 +377,19 @@ describe('u3-12 · cartera de apertura: qué se carga y qué se pregunta (§5.3.
     // Neither the balance it has nor the one it had: it is only said (Q5), with what was left of it.
     const paid = portfolio([{ ...DOC, balance: 700_000 }], { existing: [live({ balance: new Prisma.Decimal(400_000), since: 'partial' })] });
     expect([paid.cards, issuesOf(paid, 1)]).toEqual([[], [['document_repeated', 'warning']]]);
-    expect(paid.rows.get(1)!.issues[0].message).toContain('saldo $400.000 de $1.000.000');
+    expect(paid.rows.get(1)!.issues[0].message).toMatch(/en Cartera y tiene abonos, con vencimiento .* y saldo \$400\.000 de \$1\.000\.000/);
     const other = portfolio([DOC], { existing: [live({ due_date: '2027-03-01' })] });
     expect([other.cards, issuesOf(other, 1)]).toEqual([[], [['document_repeated', 'warning']]]);
     expect(portfolio([DOC], { existing: [live({ party_id: 6 })] }).cards).toEqual([]);
+  });
+
+  it('la tarjeta y la fila dicen qué coincide: el saldo que tiene hoy, o el valor que tenía', () => {
+    const said = (balance: number) => {
+      const p = portfolio([{ ...DOC, balance }], { existing: [live({ balance: new Prisma.Decimal(400_000), since: 'partial' })] });
+      return [p.pending!.message, p.rows.get(1)!.issues[0].message];
+    };
+    expect(said(400_000)).toEqual([expect.stringContaining('vencimiento y saldo:'), expect.stringContaining('el mismo vencimiento y saldo')]);
+    expect(said(1_000_000)).toEqual([expect.stringContaining('saldo, o el valor que tenían:'), expect.stringContaining('y el valor que tenía')]);
   });
 
   it.each([

@@ -326,7 +326,7 @@ function repeatedDocuments(rows: ReadonlyMap<number, PortfolioOutcome>, input: P
     known.set(key, [...(known.get(key) ?? []), e]);
   }
   /** Rows that say again what another one, or the portfolio, already says. */
-  const equal: { id: number; key: string; label: string; stored: boolean; since: PortfolioExisting['since'] }[] = [];
+  const equal: { id: number; key: string; label: string; stored: boolean; since: PortfolioExisting['since']; whole: boolean }[] = [];
   for (const [key, group] of groups) {
     const stored = known.get(key) ?? [];
     const seen = new Set<string>();
@@ -338,7 +338,7 @@ function repeatedDocuments(rows: ReadonlyMap<number, PortfolioOutcome>, input: P
       const twin = twins.find((e) => !e.since) ?? twins[0];
       if (twin || seen.has(own)) {
         // By its row: a third party this same import creates has an id at the load and none in the preview.
-        equal.push({ id, key: markOf([refOf.get(id) ?? '', documentNumberKey(document.document_number as string), own]), label: `${document.document_number} · ${document.party_name}`, stored: !!twin, since: twin?.since });
+        equal.push({ id, key: markOf([refOf.get(id) ?? '', documentNumberKey(document.document_number as string), own]), label: `${document.document_number} · ${document.party_name}`, stored: !!twin, since: twin?.since, whole: !!twin && !twin.balance.eq(document.balance) });
         told.add(id);
       }
       seen.add(own);
@@ -350,7 +350,7 @@ function repeatedDocuments(rows: ReadonlyMap<number, PortfolioOutcome>, input: P
         const first = stored.find((e) => e.due_date === document.due_date && e.original_amount.eq(document.balance)) ?? stored[0];
         const paid = first.balance.eq(first.original_amount) ? '' : ` de $${formatAmount(first.original_amount)}`;
         outcome.issues.push(issue('document_number', 'document_repeated',
-          `Ya tienes ${document.document_number} de «${document.party_name}» en Cartera, con vencimiento ${formatDay(first.due_date)} y saldo $${formatAmount(first.balance)}${paid}${first.imported ? '' : ', registrado en Vendix'}. Si es otra cuota, está bien; si es el mismo documento, déjalo por fuera.`, 'warning'));
+          `Ya tienes ${document.document_number} de «${document.party_name}» en Cartera${first.since ? ` y ${SINCE[first.since]}` : ''}, con vencimiento ${formatDay(first.due_date)} y saldo $${formatAmount(first.balance)}${paid}${first.imported ? '' : ', registrado en Vendix'}. Si es otra cuota, está bien; si es el mismo documento, déjalo por fuera.`, 'warning'));
       } else if (seen.size > 1) {
         outcome.issues.push(issue('document_number', 'document_repeated',
           `${document.document_number} de «${document.party_name}» viene en ${group.length} filas con otro vencimiento u otro saldo: si son cuotas, está bien.`, 'warning'));
@@ -542,7 +542,7 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
     const card: ImportTargetCard = {
       kind: 'opening_double_count',
       impact: 'high',
-      message: `${one ? '1 documento ya está' : `${repeated.length} documentos ya están`} ${where}, con el mismo tercero, número, vencimiento y saldo: ${list([...new Set(repeated.map((r) => (r.since ? `${r.label} (${SINCE[r.since]})` : r.label)))])}. Cargarlo${one ? '' : 's'} deja la deuda dos veces`,
+      message: `${one ? '1 documento ya está' : `${repeated.length} documentos ya están`} ${where}, con el mismo tercero, número, vencimiento y ${repeated.some((r) => r.whole) ? 'saldo, o el valor que tenían' : 'saldo'}: ${list([...new Set(repeated.map((r) => (r.since ? `${r.label} (${SINCE[r.since]})` : r.label)))])}. Cargarlo${one ? '' : 's'} deja la deuda dos veces`,
       options: [
         { value: OPENING_VALUES.exclude, label: one ? 'No cargar el repetido' : 'No cargar los repetidos', description: `Recomendada. Lo que ya está queda como está; el resto de la tabla se carga.` },
         { value: OPENING_VALUES.load_anyway, label: 'Cargar igual', description: `Entiendo que ${one ? 'ese documento quedará' : 'esos documentos quedarán'} dos veces.` },
@@ -555,11 +555,11 @@ export function planPortfolio(input: PortfolioPlanInput): PortfolioPlan {
     const seen = input.answered_repeats;
     if (seen && seen.mark !== card.subject && (keys.some((k) => !seen.keys.includes(k)) || seen.count > seen.keys.length)) unseen = card;
     const chosen = unseen ? undefined : decisions.opening_double_count;
-    for (const { id, label, stored: twin, since } of repeated) {
+    for (const { id, label, stored: twin, since, whole } of repeated) {
       const place = twin ? `ya está en Cartera${since ? ` y ${SINCE[since]}` : ''}` : 'viene en otra fila del archivo';
       if (chosen === OPENING_VALUES.exclude) {
         rows.set(id, { action: 'skip', issues: [issue(undefined, 'excluded_by_decision', `No se carga: ${label} ${place} y elegiste no cargar los repetidos.`, 'warning')], document: null });
-      } else rows.get(id)!.issues.push(issue('document_number', 'document_repeated', since ? `${label} ${place}: el archivo trae el mismo vencimiento y el valor que tenía.` : `${label} ${place} con el mismo vencimiento y saldo.`, 'warning'));
+      } else rows.get(id)!.issues.push(issue('document_number', 'document_repeated', whole ? `${label} ${place}: el archivo trae el mismo vencimiento y el valor que tenía.` : `${label} ${place} con el mismo vencimiento y saldo.`, 'warning'));
     }
   }
   return finish();
@@ -1275,14 +1275,14 @@ export abstract class OpeningPortfolioImportTarget implements ImportTargetHandle
     return sharedRevertPermissions(db, this.key, run, undoing);
   }
 
-  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db): Promise<string[]> {
+  async revertNotices(run: { id: number; store_id: number }, undoing: readonly number[], db: Db, may_read = true): Promise<string[]> {
     const shared = await sharedRevertNotices(db, run, undoing);
     const inside = await portfolioInsideHistory(db, { store_id: run.store_id }, { run_id: run.id, items: undoing });
     return [
       ...shared,
       ...((await discountedByOpening(db, run, undoing)) ? [DISCOUNTED_NOTICE] : []),
       ...(inside.documents > 0
-        ? [`Tus asientos históricos seguirán mostrando esta cartera por $${formatAmount(inside.amount)} aunque la deshagas: se cargó sin asiento porque ellos ya la traían. Ajústala con un asiento.`]
+        ? [`Tus asientos históricos seguirán mostrando esta cartera${may_read ? ` por $${formatAmount(inside.amount)}` : ''} aunque la deshagas: se cargó sin asiento porque ellos ya la traían. Ajústala con un asiento.`]
         : []),
     ];
   }
