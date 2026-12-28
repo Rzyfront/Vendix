@@ -293,6 +293,9 @@ export type EmployeeProvisioningReceipt = ImportProvisioningReceipt & {
 /** Where the mark of a page keeps how the accounts of its people were (`import_tables.page_mark`, `evidence`). */
 const ACCOUNTS = 'employee_accounts';
 
+/** The same right before the last attempt that reached the writer: what changed since the first one is not proved to be of the load. */
+const ACCOUNTS_LAST = 'employee_accounts_last';
+
 /** Start store and app type of an account the store already had, before the page. */
 type AccountBefore = { main_store_id: number | null; app_type: app_type_enum | null; high_privilege: boolean };
 
@@ -306,6 +309,14 @@ const ACCOUNT_BEFORE_UNKNOWN: ImportRowIssue = {
   code: 'account_before_unknown',
   message:
     'Esta persona ya tenía cuenta y la carga se interrumpió: no se pudo comprobar cuáles eran su tienda de inicio y su tipo de acceso. Si deshaces la importación, revísalos en Usuarios.',
+  severity: 'warning',
+};
+
+const ACCOUNT_CHANGE_UNKNOWN: ImportRowIssue = {
+  field: 'is_user',
+  code: 'account_change_unknown',
+  message:
+    'La tienda de inicio o el tipo de acceso de esta persona cambió mientras la carga estaba interrumpida: no se pudo comprobar si lo cambiaste tú o la carga. Si deshaces la importación, ese cambio se queda y se retira el acceso a esta tienda que dio la carga; revísalo en Usuarios.',
   severity: 'warning',
 };
 
@@ -324,6 +335,17 @@ function defaultsGiven(before: Partial<AccountBefore> | undefined, storeId: numb
   if (main_store_id !== storeId && (!high_privilege || main_store_id === null)) out.main_store_id = { before: main_store_id, after: storeId };
   if (!high_privilege && app_type !== null && app_type !== WRITER_APP_TYPE) out.app_type = { before: app_type, after: WRITER_APP_TYPE };
   return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * An account that was as `first` says and, before a later attempt, already had
+ * what the writer gives. The writer changes it and then saves the employee, not
+ * in one go: without the employee, a cut attempt or a person may have done it.
+ */
+function changedInBetween(first: Partial<AccountBefore> | undefined, last: Partial<AccountBefore> | undefined, storeId: number): boolean {
+  const given = defaultsGiven(first, storeId);
+  if (!given || !last) return false;
+  return (!!given.main_store_id && last.main_store_id === storeId) || (!!given.app_type && last.app_type === WRITER_APP_TYPE);
 }
 
 /** `defaults_changed` when well formed; `undefined` when absent; `null` when malformed. */
@@ -911,7 +933,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     // writer takes them for people the store already had.
     const left = await this.accessLeft(pending, ctx);
     // Said before the writer touches them: a page that is cut leaves no receipt.
-    const accounts = await this.keepAccounts(pending, ctx);
+    const doubtful = await this.keepAccounts(pending, ctx);
 
     const user = { id: snapshot.user_id, store_id: snapshot.store_id, organization_id: snapshot.organization_id };
     for (let i = 0; i < pending.length; i += WRITER_CHUNK) {
@@ -932,7 +954,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         continue;
       }
       chunk.forEach(({ row }, j) => {
-        results.set(row.id, this.toApplyResult(row, written[j], left, accounts, snapshot.store_id));
+        results.set(row.id, this.toApplyResult(row, written[j], left, doubtful));
       });
     }
     return stagingRows.map((row) => results.get(row.id) as ApplyRowResult);
@@ -942,9 +964,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
     row: ImportStagingRow,
     written: BulkEmployeeItemResultDto | undefined,
     left: ReadonlyMap<number, AccessLeft>,
-    accounts: ImportOriginals[string],
-    storeId: number,
-  ): ApplyRowResult {
+    doubtful: ReadonlySet<number>,
+  ): ImportApplyRowResult {
     const rowId = BigInt(row.id);
     if (!written) {
       return { row_id: rowId, status: 'error', error: { code: 'writer_no_result', message: 'Sin respuesta del servicio de nómina' } };
@@ -970,7 +991,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
       const recovered = written.receipt?.user_id != null ? left.get(written.receipt.user_id) : undefined;
       // That access is of this import too: its undo has to take it away. The
       // writer invites only the accounts it creates, so nobody was invited.
-      const given: EmployeeProvisioningReceipt | undefined =
+      const receipt: EmployeeProvisioningReceipt | undefined =
         written.receipt && recovered
           ? {
               employee_id: written.receipt.employee_id,
@@ -981,9 +1002,8 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
               ...(recovered.user_created ? { invitation_requested: false } : {}),
             }
           : written.receipt;
-      // An earlier attempt may have changed the start store before it was cut.
-      const defaults = given?.user_id != null && !given.user_created ? defaultsGiven(accounts[given.user_id], storeId) : undefined;
-      const receipt = given && defaults ? { ...given, defaults_changed: { ...defaults, ...given.defaults_changed } } : given;
+      // The receipt only says what this attempt changed: what was already there stays when it is undone.
+      const unsure = receipt?.user_id != null && !receipt.user_created && doubtful.has(receipt.user_id);
       return {
         row_id: rowId,
         status: 'created',
@@ -1003,6 +1023,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
           (receipt.user_created || receipt.store_user_created || receipt.role_ids_added.length > 0)
             ? [accessEffect(receipt.user_id)]
             : [],
+        ...(unsure ? { notices: [ACCOUNT_CHANGE_UNKNOWN] } : {}),
       };
     }
     return { row_id: rowId, status: 'updated', entity_id: employeeId };
@@ -1036,9 +1057,18 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         current.in_store &&
         !current.inactive_in_store &&
         columns.every((column) => sameValue(column, (dto as Record<string, unknown>)[column], record[column]));
-      const receipt = whole ? await this.receiptLeft(current.id, dto.is_user === true, createdByPage, evidence?.[ACCOUNTS] ?? {}, ctx) : null;
-      const unsure =
-        !!receipt?.user_id && !receipt.user_created && !evidence?.[ACCOUNTS]?.[receipt.user_id] && (await this.defaultsMayHaveChanged(receipt.user_id, ctx));
+      // The employee is there, so the attempt that saved it had changed the account: what it was right before is its own.
+      const accounts = { ...evidence?.[ACCOUNTS], ...evidence?.[ACCOUNTS_LAST] };
+      const receipt = whole ? await this.receiptLeft(current.id, dto.is_user === true, createdByPage, accounts, ctx) : null;
+      const userId = receipt && !receipt.user_created ? receipt.user_id : null;
+      const notices: ImportRowIssue[] = [];
+      if (userId !== null) {
+        if (!accounts[userId]) {
+          if (await this.defaultsMayHaveChanged(userId, ctx)) notices.push(ACCOUNT_BEFORE_UNKNOWN);
+        } else if (changedInBetween(evidence?.[ACCOUNTS]?.[userId], accounts[userId], store_id)) {
+          notices.push(ACCOUNT_CHANGE_UNKNOWN);
+        }
+      }
       const answer: ImportApplyRowResult | null = receipt
         ? {
             row_id: BigInt(row.id),
@@ -1046,7 +1076,7 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
             entity_id: current.id,
             receipt,
             effects: receipt.user_id !== null && (receipt.user_created || receipt.store_user_created) ? [accessEffect(receipt.user_id)] : [],
-            ...(unsure ? { notices: [ACCOUNT_BEFORE_UNKNOWN] } : {}),
+            ...(notices.length > 0 ? { notices } : {}),
           }
         : null;
       out.set(row.id, answer);
@@ -1091,21 +1121,21 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
 
   /**
    * How the accounts of `pending` the organization already had are before the
-   * page, found as the writer does (its document), kept in the mark. Answers
-   * the ones an earlier attempt already changed: of the rest, the receipt of
-   * the writer says it.
+   * page and before this attempt, found as the writer does (its document),
+   * kept in the mark. Answers the ones that changed since the first attempt in
+   * a way nobody can tell whose it was ({@link changedInBetween}).
    */
   private async keepAccounts(
     pending: readonly { row: ImportStagingRow; dto: BulkEmployeeItemDto }[],
     ctx: ApplyCtx,
-  ): Promise<ImportOriginals[string]> {
+  ): Promise<Set<number>> {
     const asked = pending.filter(({ row, dto }) => dto.is_user && row.action === 'create');
-    if (asked.length === 0) return {};
+    if (asked.length === 0) return new Set();
     const found = await ctx.tx.users.findMany({
       where: { organization_id: ctx.snapshot.organization_id, document_number: { in: asked.map(({ dto }) => dto.document_number.trim()) } },
       select: { id: true, main_store_id: true, user_settings: { select: { app_type: true } }, user_roles: { select: { roles: { select: { name: true } } } } },
     });
-    if (found.length === 0) return {};
+    if (found.length === 0) return new Set();
     const now = Object.fromEntries(
       found.map((user): [number, AccountBefore] => [
         user.id,
@@ -1116,13 +1146,11 @@ export class EmployeesImportTarget implements ImportTargetHandler, ImportAdoptio
         },
       ]),
     );
-    const first = await keepEvidence(this.prisma.withoutScope() as unknown as ExistingRawClient, asked[0].row.table_id, ACCOUNTS, now, 'first', ctx);
-    return Object.fromEntries(
-      Object.entries(first).filter(([id, before]) => {
-        const current = now[Number(id)];
-        return current && (before.main_store_id !== current.main_store_id || before.app_type !== current.app_type);
-      }),
-    );
+    const db = this.prisma.withoutScope() as unknown as ExistingRawClient;
+    const { table_id } = asked[0].row;
+    const first = await keepEvidence(db, table_id, ACCOUNTS, now, 'first', ctx);
+    await keepEvidence(db, table_id, ACCOUNTS_LAST, now, 'last', ctx);
+    return new Set(found.map(({ id }) => id).filter((id) => changedInBetween(first[id], now[id], ctx.snapshot.store_id)));
   }
 
   /**
