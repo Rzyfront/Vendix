@@ -6,9 +6,12 @@ import {
   AiPoolUsage,
   aiPoolBlockingWindow,
   aiPoolLimitsFromPlan,
+  aiPoolMayFinishMessage,
+  aiPoolOverrunTokens,
   aiPoolPausedMessage,
   aiPoolPeriods,
   aiPoolWarningMessage,
+  aiPoolWarningWindow,
   approxMessages,
   defaultVoiceSecondsForTier,
   deriveAiPoolLimits,
@@ -31,9 +34,9 @@ describe('ai-pool', () => {
 
   describe('approved table (R1–R4, R17)', () => {
     it.each([
-      ['esencial', 50_000_000, 17_500_000, 5_000_000, 250],
-      ['potenciada', 250_000_000, 87_500_000, 25_000_000, 1_250],
-      ['turbo', 500_000_000, 175_000_000, 50_000_000, 2_500],
+      ['esencial', 50_000_000, 22_500_000, 10_000_000, 250],
+      ['potenciada', 250_000_000, 112_500_000, 50_000_000, 1_250],
+      ['turbo', 500_000_000, 225_000_000, 100_000_000, 2_500],
     ] as const)('%s', (tier, month, week, window, messages) => {
       expect(deriveAiPoolLimits(tier, month)).toEqual({
         tier,
@@ -46,8 +49,8 @@ describe('ai-pool', () => {
 
     it('week and 5 h are rounded down', () => {
       const l = deriveAiPoolLimits('esencial', 33);
-      expect(l.weekly_tokens).toBe(11); // 11.55
-      expect(l.window_tokens).toBe(3); // 3.3
+      expect(l.weekly_tokens).toBe(14); // 14.85
+      expect(l.window_tokens).toBe(6); // 6.6
     });
 
     it('badge texts and system icons, no emojis (R6, R25, R30)', () => {
@@ -86,7 +89,7 @@ describe('ai-pool', () => {
       expect(
         aiPoolLimitsFromPlan({ ai_tier: 'turbo', ai_monthly_tokens: 600_000_000 })
           .weekly_tokens,
-      ).toBe(210_000_000);
+      ).toBe(270_000_000);
       expect(
         aiPoolLimitsFromPlan({ ai_tier: 'turbo', ai_monthly_tokens: -1 })
           .monthly_tokens,
@@ -165,21 +168,23 @@ describe('ai-pool', () => {
     it('warns at 80 % of any cap (R8)', () => {
       const s = evaluateAiPool(
         limits,
-        { ...empty(), week: 14_000_000 },
+        { ...empty(), week: 18_000_000 },
         periods,
       );
       const week = s.windows.find((w) => w.key === 'week')!;
       expect(week.level).toBe('warning');
       expect(week.percent).toBe(80);
       expect(s.level).toBe('warning');
-      expect(aiPoolWarningMessage(week)).toContain('80 %');
+      expect(aiPoolWarningMessage(week, new Date('2026-12-05T21:00:00.000Z'))).toBe(
+        'Tu tienda lleva el 80 % del tope de IA de la semana de su plan. Se renueva en 3 h.',
+      );
     });
 
     it('pauses at 100 % of the 5-hour window until it renews (R9)', () => {
       const startedAt = new Date('2026-12-02T08:00:00.000Z');
       const s = evaluateAiPool(
         limits,
-        { ...empty(), window: { tokens: 5_000_000, startedAt } },
+        { ...empty(), window: { tokens: 10_000_000, startedAt } },
         periods,
       );
       expect(s.level).toBe('paused');
@@ -194,8 +199,8 @@ describe('ai-pool', () => {
         limits,
         {
           month: 50_000_000,
-          week: 17_500_000,
-          window: { tokens: 5_000_000, startedAt: new Date('2026-12-02T08:00:00Z') },
+          week: 22_500_000,
+          window: { tokens: 10_000_000, startedAt: new Date('2026-12-02T08:00:00Z') },
         },
         periods,
       );
@@ -210,13 +215,79 @@ describe('ai-pool', () => {
     });
   });
 
+  describe('QUI-1473: early notice by pace', () => {
+    const limits = deriveAiPoolLimits('esencial', 50_000_000);
+    const startedAt = new Date('2026-12-02T08:00:00.000Z');
+    const at = new Date('2026-12-02T10:00:00.000Z');
+    const periods = aiPoolPeriods(new Date('2026-11-15T00:00:00.000Z'), at);
+    const evaluate = (tokens: number, tokensPerMinute: number, when = at) =>
+      evaluateAiPool(
+        limits,
+        { ...empty(), window: { tokens, startedAt }, pace: { tokensPerMinute, at: when } },
+        periods,
+      );
+
+    it('warns before 80 % when the window fills within 30 minutes', () => {
+      const s = evaluate(6_000_000, 200_000); // 4 M left = 20 min
+      const window = aiPoolWarningWindow(s)!;
+      expect(s.level).toBe('warning');
+      expect(window).toMatchObject({ key: 'window', percent: 60, full_in_minutes: 20 });
+      expect(aiPoolWarningMessage(window, at)).toBe(
+        'Tu tienda lleva el 60 % del tope de IA de 5 horas de su plan. ' +
+          'A este ritmo se llena en unos 20 min. Se renueva en 3 h.',
+      );
+    });
+
+    it('a calm pace, or one heavy message with most of the window free, stays quiet', () => {
+      expect(evaluate(6_000_000, 100_000).level).toBe('ok'); // 40 min
+      expect(evaluate(4_900_000, 1_000_000).level).toBe('ok'); // below half
+    });
+
+    it('stays quiet when the window renews before it fills', () => {
+      const almostOver = new Date('2026-12-02T12:50:00.000Z'); // renews in 10 min
+      expect(evaluate(6_000_000, 200_000, almostOver).level).toBe('ok');
+    });
+
+    it('without a pace the 80 % notice stands', () => {
+      const s = evaluate(8_000_000, 0);
+      expect(aiPoolWarningWindow(s)).toMatchObject({ percent: 80, full_in_minutes: null });
+    });
+  });
+
+  describe('QUI-1473: finishing the message in progress', () => {
+    const limits = deriveAiPoolLimits('esencial', 50_000_000);
+    const startedAt = new Date('2026-12-02T08:00:00.000Z');
+    const periods = aiPoolPeriods(
+      new Date('2026-11-15T00:00:00.000Z'),
+      new Date('2026-12-02T10:00:00.000Z'),
+    );
+    const may = (month: number, week: number, tokens: number) =>
+      aiPoolMayFinishMessage(
+        evaluateAiPool(limits, { month, week, window: { tokens, startedAt } }, periods),
+      );
+
+    it('goes on up to 1 M past any window, the month included, and no further', () => {
+      expect(may(20_000_000, 15_000_000, 10_999_999)).toBe(true);
+      expect(may(20_000_000, 15_000_000, 11_000_000)).toBe(false);
+      expect(may(20_000_000, 23_500_000, 1_000)).toBe(false);
+      expect(may(50_999_999, 1_000, 1_000)).toBe(true);
+      expect(may(51_000_000, 1_000, 1_000)).toBe(false);
+    });
+
+    it('a small custom plan gets at most its own 5-hour window; no AI, nothing', () => {
+      expect(aiPoolOverrunTokens(10_000_000)).toBe(1_000_000);
+      expect(aiPoolOverrunTokens(200_000)).toBe(200_000);
+      expect(aiPoolMayFinishMessage(evaluateAiPool(AI_POOL_NONE, empty(), periods))).toBe(false);
+    });
+  });
+
   describe('aiPoolBlockingWindow + messages', () => {
     const limits = deriveAiPoolLimits('esencial', 50_000_000);
     const periods = aiPoolPeriods(
       new Date('2026-11-15T00:00:00.000Z'),
       new Date('2026-12-02T10:00:00.000Z'),
     );
-    const full = evaluateAiPool(limits, { ...empty(), week: 17_500_000 }, periods);
+    const full = evaluateAiPool(limits, { ...empty(), week: 22_500_000 }, periods);
 
     it('a full window blocks', () => {
       expect(aiPoolBlockingWindow(full)!.key).toBe('week');

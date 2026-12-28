@@ -11,8 +11,8 @@ describe('AiTierBadgeComponent', () => {
   const pool = (tier: AiPoolLimitsView['tier'], month: number): AiPoolLimitsView => ({
     tier,
     monthly_tokens: month,
-    weekly_tokens: Math.floor(month * 0.35),
-    window_tokens: Math.floor(month * 0.1),
+    weekly_tokens: Math.floor(month * 0.45),
+    window_tokens: Math.floor(month * 0.2),
     approx_monthly_messages: Math.floor(month / 200_000),
   });
 
@@ -34,8 +34,8 @@ describe('AiTierBadgeComponent', () => {
     expect(el.querySelector('app-icon')).not.toBeNull();
     const limits = el.textContent ?? '';
     expect(limits).toContain('50 M tokens al mes (~250 mensajes)');
-    expect(limits).toContain('17,5 M por semana');
-    expect(limits).toContain('5 M cada 5 horas');
+    expect(limits).toContain('22,5 M por semana');
+    expect(limits).toContain('10 M cada 5 horas');
     expect(limits.toLowerCase()).not.toContain('ilimitado');
     expect(emoji.test(limits)).toBe(false);
   });
