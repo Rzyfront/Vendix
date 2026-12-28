@@ -196,7 +196,7 @@ describe('Avisos de falla de Vendix Print', () => {
           id: 2,
           status: 'pending',
           title: 'En camino',
-          printer: { id: 8, name: 'Barra', agent_id: 2 },
+          printer: { id: 8, name: 'Barra', agent_id: 2, paper_width_mm: 80 },
         }),
       ],
       { printers: [printer(7, 'Cocina', false), printer(8, 'Barra')] },
