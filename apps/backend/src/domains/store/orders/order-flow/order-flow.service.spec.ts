@@ -9423,6 +9423,7 @@ describe('OrderFlowService — la cuenta saldada avisa a la entrega automática 
   const build = (opts: { payments: object[]; split?: number | null; table?: boolean; session?: number | null }) => {
     const steps: string[] = [];
     const prisma = {
+      refunds: { findMany: jest.fn().mockResolvedValue([]) },
       table_sessions: { findFirst: jest.fn(async () => (opts.table === false ? null : { id: 910 })) },
       orders: {
         updateMany: jest.fn(async () => { steps.push('processing'); return { count: 1 }; }),
