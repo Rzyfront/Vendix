@@ -45,7 +45,13 @@ const MAX_RENEWAL_WAIT_MS = 6 * 60 * 60_000;
           (click)="hover.toggle()"
         >
           <app-ai-usage-track class="w-10 sm:w-16" [percent]="u.percent" [level]="u.level" />
-          <span>{{ u.text }}</span>
+          <!-- Phones share the line with the Vex status: only the hour or the day. -->
+          <span
+            >{{ u.text }}
+            @if (u.extra; as extra) {
+              · <span class="hidden sm:inline" data-testid="vex-usage-bar-words">{{ extra.words }} </span>{{ extra.value }}
+            }
+          </span>
         </button>
         <ng-template #card>
           <app-ai-usage-summary class="w-52" />
@@ -66,17 +72,16 @@ export class VexUsageBarComponent {
     const renews = renewsLabel(main);
     const name = AI_WINDOW_SHORT_LABELS[main.key];
     const topup = pool.source === 'topup';
-    const parts = [`${percent} %`];
-    if (main.level !== 'ok') {
-      // The bar is the 5 h one; the week or the month say their name.
-      if (main.key !== 'window') parts.unshift(name);
-      if (topup) parts.push('con tu recarga');
-      else if (renews) parts.push(renews);
-    }
+    const alert = main.level !== 'ok';
+    let extra: { words: string; value: string } | null = null;
+    if (alert && topup) extra = { words: 'con tu', value: 'recarga' };
+    else if (alert && renews) extra = { words: 'se renueva', value: renews };
     return {
       percent,
       level: main.level === 'paused' && topup ? ('warning' as const) : main.level,
-      text: parts.join(' · ').replace(`${name} · `, `${name} `),
+      // The bar is the 5 h one; the week or the month say their name.
+      text: alert && main.key !== 'window' ? `${name} ${percent} %` : `${percent} %`,
+      extra,
       label:
         `Uso de IA, ${name}: ${percent} %` +
         (renews ? `, se renueva ${renews}` : '') +

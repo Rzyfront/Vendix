@@ -22,6 +22,8 @@
 - [x] T2 Barrita y menú en Vex (S1, S2)
 - [x] T3 Chip del plan (S3)
 - [x] T4 Vista y plan (S4, S5)
-- [ ] T5 Capturas y una vuelta de crítica
+- [x] T5 Capturas y una vuelta de crítica
 
 ## Log
+
+- 28-dic: la crítica dejó cinco ajustes de espacio y de textos. En celular la barrita dice solo la hora o el día (la frase completa se montaba sobre el estado de Vex) y el estado se recorta con puntos suspensivos.

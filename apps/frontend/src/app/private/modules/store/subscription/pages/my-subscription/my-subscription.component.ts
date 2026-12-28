@@ -543,12 +543,9 @@ import {
           <!-- Feature usage detail -->
           <app-card>
             <div class="p-5 md:p-6 space-y-5">
-              <div class="flex items-center justify-between flex-wrap gap-2">
-                <div class="flex items-center gap-2">
-                  <app-icon name="bar-chart-3" [size]="20" class="text-text-primary"></app-icon>
-                  <h3 class="text-base font-bold text-text-primary">Uso de IA</h3>
-                </div>
-                <span class="text-xs text-text-secondary">Consumo de este mes</span>
+              <div class="flex items-center gap-2">
+                <app-icon name="bar-chart-3" [size]="20" class="text-text-primary"></app-icon>
+                <h3 class="text-base font-bold text-text-primary">Uso de IA</h3>
               </div>
 
               <app-ai-usage-detail [embedded]="true" />

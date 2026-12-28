@@ -52,8 +52,12 @@ describe('QUI-1476 · barrita de uso en Vex', () => {
   it('cerca del tope cambia de color y dice cuándo se renueva', async () => {
     pool.set(aiPool([aiWindow('window', 91, 'warning')], { level: 'warning' }));
     await fixture.whenStable();
-    expect(text()).toMatch(/^91 % · 4:20/);
+    expect(text()).toMatch(/^91 % · se renueva 4:20/);
     expect(bar()!.querySelector('.fill--warning')).not.toBeNull();
+    // En celular comparte renglón con el estado de Vex: queda solo la hora.
+    const words = bar()!.querySelector('[data-testid="vex-usage-bar-words"]')!;
+    expect(words.textContent!.trim()).toBe('se renueva');
+    expect(words.className).toBe('hidden sm:inline');
   });
 
   it('si la que para la IA es la semana, la nombra', async () => {
@@ -63,7 +67,7 @@ describe('QUI-1476 · barrita de uso en Vex', () => {
       }),
     );
     await fixture.whenStable();
-    expect(text()).toBe('Semana 100 % · vie.');
+    expect(text()).toBe('Semana 100 % · se renueva vie.');
     expect(bar()!.querySelector('.fill--paused')).not.toBeNull();
   });
 

@@ -15,7 +15,7 @@
 
 /* Inside the plan page the card is the page's: only thin lines between parts. */
 :host(.embedded) {
-  gap: 1.25rem;
+  gap: 2rem;
 
   .block-card {
     padding: 0;
@@ -161,15 +161,15 @@
   }
 
   .days-card {
-    flex: 1.45;
+    flex: 1.7;
   }
 
   .people-card {
-    flex: 1;
+    flex: 1.2;
   }
 
   .topup-card {
-    flex: 0.85;
+    flex: 1;
   }
 
   :host(.embedded) .bottom {
