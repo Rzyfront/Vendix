@@ -44,9 +44,12 @@ describe('T2 generated conversation title', () => {
       'dame las ventas por canal de octubre',
     );
     expect(title).toBe('Ventas por canal de octubre');
-    expect(run).toHaveBeenCalledWith('vex_title_generator', {
-      first_message: 'dame las ventas por canal de octubre',
-    });
+    expect(run).toHaveBeenCalledWith(
+      'vex_title_generator',
+      { first_message: 'dame las ventas por canal de octubre' },
+      undefined,
+      { thinking: false },
+    );
     expect(update.mock.calls[0][0]).toEqual({
       where: { id: 5 },
       data: {

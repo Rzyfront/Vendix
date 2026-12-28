@@ -144,9 +144,13 @@ export class ConversationTitleService {
     });
     try {
       const response = await Promise.race([
-        this.aiEngine.run(VEX_TITLE_APP_KEY, {
-          first_message: firstMessage.slice(0, 1000),
-        }),
+        // Sin razonamiento: en 4 s y pocos tokens, pensar deja el título vacío.
+        this.aiEngine.run(
+          VEX_TITLE_APP_KEY,
+          { first_message: firstMessage.slice(0, 1000) },
+          undefined,
+          { thinking: false },
+        ),
         timeout,
       ]);
       if (!response.success) return null;
