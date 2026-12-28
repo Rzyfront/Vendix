@@ -29,6 +29,9 @@ import { ImportStagingDecisionsService } from '../staging/import-staging-decisio
 import { ImportStagingRepository } from '../staging/import-staging.repository';
 import { ImportStagingService } from '../staging/import-staging.service';
 import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
+import { useImportScope } from '../contracts/testing/import-scope.testing';
+import { ImportSplitService } from '../split/import-split.service';
+import { ImportApplyRepository } from '../apply/import-apply.repository';
 import { confirmService, sha, versionedS3 } from './import-archive.world-spec';
 import { ImportSourceArchiveService } from './import-source-archive.service';
 
@@ -53,6 +56,9 @@ import { ImportSourceArchiveService } from './import-source-archive.service';
  *
  *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
  */
+
+// «Dividir» opens with O5.
+useImportScope();
 
 const DAY = 24 * 3_600_000;
 const LINES = 40;
@@ -120,12 +126,14 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
   const view = new ImportRunViewService(prisma, repo, env.registry, decisions, access, {} as never);
   const staging = new ImportStagingService(prisma, repo, env.registry, access, view, validation, decisions);
   const consent = new AiConsentService(prisma, {} as never, access, decisions, { removeResume: async () => true } as never, {} as never, {} as never);
+  const split = new ImportSplitService(prisma, access, { analyze: jest.fn() } as never, decisions, validation, env.registry, new ImportApplyRepository());
+  (split as any).logger = quiet;
   const lifecycle = confirmService(prisma, archive, { launch: jest.fn(async () => undefined) });
 
   const runOf = (run: Pick<HarnessRun, 'id' | 'store_id'>): Promise<any> =>
     h.tx.import_runs.findFirstOrThrow({ where: { id: run.id, store_id: run.store_id } });
   const sourceOf = (run: Pick<HarnessRun, 'id' | 'store_id'>): Promise<any> =>
-    h.tx.import_sources.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id } });
+    h.tx.import_sources.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id }, orderBy: { id: 'asc' } });
   const tableOf = (run: Pick<HarnessRun, 'id' | 'store_id'>, table_key: string): Promise<any> =>
     h.tx.import_tables.findFirstOrThrow({ where: { run_id: run.id, store_id: run.store_id, table_key } });
   const setRun = (run: Pick<HarnessRun, 'id' | 'store_id'>, data: Record<string, unknown>) =>
@@ -275,7 +283,7 @@ async function world(h: TwoStoreHarness, options: HandlerOptions = {}) {
     (await h.tx.$queryRawUnsafe<{ sku: string }[]>(`SELECT sku FROM spec_widgets WHERE store_id = $1 AND source_module LIKE '%' || $2 || '%' ORDER BY id`, run.store_id, run.public_id)).map((r) => r.sku);
 
   return {
-    env, prisma, bucket, archive, staging, consent, extract, as, upload, read, halfRead, unsolved, revisionOf, writeRow, writePage, review,
+    env, prisma, bucket, archive, staging, split, consent, extract, as, upload, read, halfRead, unsolved, revisionOf, writeRow, writePage, review,
     load, eightDaysLater, kept, outcomesOf, count, loaded, runOf, sourceOf, tableOf, setRun,
   };
 }
@@ -369,6 +377,62 @@ describeTwoStores('Filas leídas de una foto · Postgres (u6-23)', () => {
         expect(await everything(h, h.b)).toBe(before);
         const source = await w.sourceOf(theirs);
         await expect(w.as(h.a, () => w.archive.rows(theirs.public_id, String(source.id)))).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_NOT_FOUND' });
+      });
+    });
+
+    it('escrita a mano y dividida con «Dividir»: la parte 1 no la vuelve a pedir y carga lo escrito una sola vez; la copia trae lo leído', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const photo = await photoOf(1600);
+        const run = await w.halfRead(h.a, photo);
+        await w.halfRead(h.b, photo);
+        const before = await everything(h, h.b);
+
+        // The same import also has a sheet over the cap of one import.
+        const mine = { run_id: run.id, store_id: h.a.store_id, organization_id: h.a.organization_id };
+        const book = Buffer.from('libro');
+        const s3_key = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/${sha(book)}`;
+        w.bucket.seed(s3_key, book, 'text/csv');
+        const sheet = await h.tx.import_sources.create({
+          data: {
+            ...mine, s3_key, sha256: sha(book), size_bytes: BigInt(book.length), mime: 'text/csv', file_name: 'productos.csv',
+            format_class: 'sheet', storage_status: 'stored', row_count_estimate: 51_000,
+          },
+        });
+        const list = await h.tx.import_tables.create({
+          data: { ...mine, source_id: sheet.id, table_key: 's1', layout: 'grid', status: 'ready', target_key: 'products', movement: 'create', column_map: [], row_count: 51_000 },
+        });
+        await h.tx.$executeRawUnsafe(
+          `INSERT INTO import_staging_rows (run_id, store_id, organization_id, table_id, row_ref, row_number, group_key, raw, data, action, status, created_at, updated_at)
+           SELECT $1::int, $2::int, $3::int, $4::bigint, 's1:' || n, n, 's1:' || n, '{"cells":[]}'::jsonb, '{}'::jsonb, 'create', 'valid', now(), now() FROM generate_series(1, 51000) AS n`,
+          run.id, h.a.store_id, h.a.organization_id, list.id,
+        );
+        const asks = { rows: 51_000, max: 50_000, split_max: 100_000, can_split: null };
+        await w.setRun(run, { status: 'needs_input', needs_input_reason: 'decisions', error_detail: { row_limit: asks } });
+        const divide = () => w.as(h.a, () => w.split.requestSplit(run.public_id));
+        await expect(divide()).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' });
+
+        await w.writePage(h.a, run);
+        await w.writeRow(h.a, run, 'm1', 'MANO-1');
+        await w.writeRow(h.a, run, 'm1', 'MANO-2');
+        await w.review(run);
+        await w.setRun(run, { status: 'needs_input', needs_input_reason: 'decisions' });
+        await divide();
+
+        const { id } = await h.tx.import_runs.findFirstOrThrow({ where: { store_id: h.a.store_id, split_part: 2 } });
+        expect(await w.unsolved(run)).toEqual([]);
+        expect((await h.tx.import_tables.findMany({ where: { run_id: id, store_id: h.a.store_id } })).map((t) => t.table_key)).toEqual(['s1']);
+        expect((await h.tx.import_sources.findMany({ where: { run_id: id, store_id: h.a.store_id } })).map((s) => s.sha256)).toEqual([sha(book)]);
+
+        // Only the page matters here: the rest of the sheet is left out.
+        await h.tx.import_tables.updateMany({ where: { id: list.id, store_id: h.a.store_id }, data: { status: 'skipped' } });
+        await w.review(run);
+        expect(await w.load(h.a, run)).toBe('completed');
+        expect(await w.loaded(run)).toEqual(['MANO-1', 'MANO-2']);
+        const rows = await w.kept(h.a, run);
+        expect(rows.filter((r) => r.table_key === 'ai-p1').map((r) => r.cells)).toEqual(linesOf('FAC', 3));
+        expect(rows.filter((r) => r.table_key === 'm1').map((r) => r.cells[0])).toEqual(['MANO-1', 'MANO-2']);
+        expect(await everything(h, h.b)).toBe(before);
       });
     });
 

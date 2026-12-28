@@ -10,7 +10,6 @@ import {
   selectAnalysisSources,
   type FastLaneSourceRow,
 } from '../analysis/analysis-sources';
-import { ImportRowsArchive } from '../archive/import-rows-archive';
 import { ownsImportArchiveKey, purgeImportArchiveKey } from '../cleanup/import-archive-key';
 import { importScopedQueryRaw, importScopedSql, importScopedTx } from '../common/import-tenant-sql';
 import { IMPORT_ENABLED_SCOPE } from '../contracts/import-decisions';
@@ -37,7 +36,6 @@ const NOT_TABULAR: readonly string[] = ['pdf', 'image'];
 const ONLY_FILE_TEXT = 'Es el único archivo de esta importación. Si no lo quieres cargar, descarta la importación.';
 const ONLY_READABLE_TEXT =
   'Es el único archivo que pudimos leer. Agrega otro antes de quitarlo o, si no quieres cargar nada, descarta la importación.';
-const OTHER_PART_READING_TEXT = 'La otra parte de esta importación se está leyendo. Espera a que termine para quitar el archivo.';
 const EDIT_IN_FLIGHT_TEXT = 'Se está guardando otro cambio de esta importación; intenta de nuevo en un momento.';
 
 interface SourceRow extends FastLaneSourceRow {
@@ -174,11 +172,10 @@ export class ImportSourceRemoveService {
         this.assertRemovable(run, sources, revision);
         await this.assertSomethingReadable(tx, run, source, sources);
 
-        const handed = await this.handReadRows(tx, run, source);
         const rest = await this.deleteSource(tx, run, source, sources);
         const next = await this.afterRemoval(tx, run, source, sources, rest);
         await tx.import_runs.updateMany({ where: { id: run.id, ...store }, data: { ...next, revision: run.revision + 1 } });
-        return { source, handed, revision: run.revision + 1 };
+        return { source, revision: run.revision + 1 };
       },
       TX_OPTIONS,
     );
@@ -186,7 +183,7 @@ export class ImportSourceRemoveService {
       if (key) await this.deleteKeptCopy(loaded, done.source, key);
     }
     await this.deleteWorkingCopy(loaded, done.source, versions);
-    if (!done.handed) await this.deletePages(loaded, done.source);
+    await this.deletePages(loaded, done.source);
     return { revision: done.revision };
   }
 
@@ -219,43 +216,6 @@ export class ImportSourceRemoveService {
       where: { run_id: run.id, store_id: run.store_id, source_id: { in: rest.map((s) => s.id) }, is_manual: true },
     });
     if (manual === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, ONLY_READABLE_TEXT);
-  }
-
-  /**
-   * Part 2 of «Dividir» has rows of this file, and what was read of it is only
-   * noted here, in part 1 ({@link ImportRowsArchive.batchesFor}): it goes on in
-   * part 2, which could not load without it. The objects stay where they are,
-   * and go when no part is alive (`ImportSourceDisposalService`). `true` when
-   * somebody took them.
-   */
-  private async handReadRows(tx: Prisma.TransactionClient, run: StagingRunRecord, source: SourceRow): Promise<boolean> {
-    if (!run.split_group_id) return false;
-    const store = { store_id: run.store_id };
-    const parts = await tx.import_runs.findMany({
-      where: { ...store, split_group_id: run.split_group_id, id: { gt: run.id } },
-      select: { id: true, public_id: true, organization_id: true, store_id: true, parent_run_id: true, split_group_id: true, status: true },
-    });
-    const archive = new ImportRowsArchive(tx as unknown as StorePrismaService, this.s3);
-    let handed = false;
-    for (const part of parts) {
-      const theirs = await tx.import_sources.findMany({
-        where: { ...store, run_id: part.id, sha256: source.sha256 },
-        select: { id: true, sha256: true, ai_batches: true },
-      });
-      for (const same of theirs) {
-        const { inherited, own } = await archive.batchesFor(part, same);
-        const saved = inherited.filter((batch) => batch.status === 'saved');
-        if (!saved.length) continue;
-        // Its reading writes the same list: it would lose what is handed over.
-        if (part.status === 'analyzing') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, OTHER_PART_READING_TEXT);
-        await tx.import_sources.updateMany({
-          where: { ...store, id: same.id, run_id: part.id },
-          data: { ai_batches: [...saved, ...own] as unknown as Prisma.InputJsonValue },
-        });
-        handed = true;
-      }
-    }
-    return handed;
   }
 
   /** Deletes the file and what was read from it; answers the files left. */

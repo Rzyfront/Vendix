@@ -106,7 +106,10 @@ export interface ImportSplitTable {
   target_key: string | null;
   /** `'table'` = accounting (D9): never split. */
   atomicity: string | null;
-  /** Read with AI (`table_key` `ai-…`): whole in part 1, never paid twice. */
+  /**
+   * Read with AI (`table_key` `ai-…`), never paid twice, or written by hand for
+   * a page of a document: whole in part 1, which keeps the pages of the file.
+   */
   ai: boolean;
   /**
    * The table is the lines of ONE document (an expense, an invoice): never
@@ -135,7 +138,8 @@ export const importSplitCount = (n: number): string => String(Math.trunc(n)).rep
  * Cut of one run in two parts (§12.1 «Reglas de corte»), over the tables in
  * topological order:
  * 1. A parent table (another table of the run references it) goes whole to
- *    part 1; a table read with AI too. Alone over `max` → impossible.
+ *    part 1; a table read with AI, or written by hand for a page, too. Alone
+ *    over `max` → impossible.
  * 2. An accounting table (`atomicity = 'table'`) is never split: whole into
  *    the part with more room; if it fits in none → impossible. The same for
  *    the lines of one document (`document`), with all the tables it has; if

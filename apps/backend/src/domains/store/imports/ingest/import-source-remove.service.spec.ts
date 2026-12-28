@@ -585,27 +585,6 @@ describe('u6-27 · quitar un archivo de una importación sin cargar', () => {
       expect(w.bucket.liveKeys()).toEqual(expect.arrayContaining([...others, same.s3_key]));
     });
 
-    it('quitarlo de la parte 1 de «Dividir» no deja a la parte 2 sin lo que se leyó: queda anotado en ella y sus filas siguen en S3 (u5-34)', async () => {
-      const w = build();
-      const split_group_id = randomUUID();
-      const run = seedRun(w, { status: 'ready', split_group_id, split_part: 1 });
-      const one = seedSource(w, run, SHA.big);
-      seedSource(w, run, SHA.small);
-      const saved = { pages: [1], status: 'saved', dedup_id: `import:${run.public_id}:s${one.id}:1:1` };
-      one.ai_batches = [saved, { pages: [2], status: 'failed', dedup_id: `import:${run.public_id}:s${one.id}:2:1` }];
-      const part = seedRun(w, { status: 'analyzing', split_group_id, split_part: 2 });
-      const same = seedSource(w, part, SHA.big);
-      const key = `imports/${run.organization_id}/${run.store_id}/${run.public_id}/pages/${one.id}-b1-a1.rows.ndjson`;
-      w.bucket.seed(key, Buffer.from('x'));
-
-      // While part 2 reads, its own list would step on this one.
-      await expect(remove(w, run, one.id)).rejects.toMatchObject({ errorCode: 'IMPORT_RUN_STATE_CONFLICT' });
-      w.db.rows('import_runs', { id: part.id })[0].status = 'ready';
-      await remove(w, run, one.id);
-      expect(w.db.rows('import_sources', { id: same.id })[0].ai_batches).toEqual([saved]);
-      expect(w.bucket.liveKeys()).toContain(key);
-    });
-
     it('si S3 falla, el archivo sigue quitado y se responde bien', async () => {
       const w = build();
       const run = seedRun(w);

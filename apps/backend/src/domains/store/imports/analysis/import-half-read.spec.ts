@@ -149,6 +149,13 @@ describe('una página que se respondió sin terminar de leerla', () => {
     expect(source.ai_batches.map((b) => b.status)).toEqual(['saved', 'saved']);
   });
 
+  it('una hoja que la persona ya había dejado por fuera, y se queda sin filas, tampoco se puede volver a importar (u5-34)', async () => {
+    const { w, read, source } = halfPhoto();
+    read.status = 'skipped';
+    await dropUnfinishedPages(w.prisma, mine, source, [1]);
+    expect(isEmptiedTable(read as any)).toBe(true);
+  });
+
   it('una página de la que no se leyó nada no toca ninguna tabla', async () => {
     const { w, source } = halfPhoto();
     const before = structuredClone(w.db.rows('import_tables'));

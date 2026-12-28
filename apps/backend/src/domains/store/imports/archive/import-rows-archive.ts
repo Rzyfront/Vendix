@@ -510,7 +510,7 @@ export class ImportRowsArchive {
    * it reads again later, saved, replaces them page by page. A reread of part 2
    * is never of part 1. `kept`: the copy of the other part, if it already loaded.
    */
-  async batchesFor(
+  private async batchesFor(
     run: ImportRowsRun,
     source: Pick<ImportRowsSource, 'id' | 'sha256' | 'ai_batches'>,
   ): Promise<{ inherited: ImportAiBatch[]; own: ImportAiBatch[]; kept: string | null }> {

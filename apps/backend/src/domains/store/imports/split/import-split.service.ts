@@ -32,6 +32,7 @@ import {
   type ImportRowLimit,
 } from '../extract/tabular/tabular-limits';
 import { countedImportRows, verifyImportSource } from '../extract/tabular/tabular-source-verifier';
+import { documentTablePage } from '../extract/document/document-check.types';
 import { failedAiPages, handwrittenPages, type HandwrittenTable } from '../extract/document/reread-pages';
 import type { ImportRowLedger } from '../normalize/row-ledger';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
@@ -173,6 +174,7 @@ interface CutTable {
   target_key: string | null;
   atomicity: string | null;
   status: string;
+  is_manual?: boolean;
   column_map?: unknown;
   document_header?: unknown;
 }
@@ -267,7 +269,10 @@ export class ImportSplitService implements ImportSplitStage {
       const unread = [...new Set([...waiting, ...(await this.unreadFiles(run, live_ids))])];
       // The rows are all in the preview (recount after the AI, §12.1 point 5):
       // the cut runs now and nothing is read again.
-      if (staged > IMPORT_MAX_ROWS && !unread.length) return this.cutNow(run);
+      // Also when the card only waited for some pages: leaving them out may have
+      // brought it under the cap, and then there is nothing to cut nor to read.
+      const solved = noticed?.reason === UNSOLVED_PAGES_MESSAGE;
+      if ((staged > IMPORT_MAX_ROWS || solved) && !unread.length) return this.cutNow(run);
       // The analysis stopped at the cap without the rows of some file: only
       // those are read, so what was reviewed of the others stays.
       // With none waiting and all of them unread, the analysis already reads all.
@@ -355,20 +360,20 @@ export class ImportSplitService implements ImportSplitStage {
   /**
    * «Dividir en 2» with the whole staging already written: under the lease of
    * an edit, so nobody changes a row meanwhile. Cut impossible: the card says
-   * why and the answer is 409 `IMPORT_RUN_ROW_LIMIT`.
+   * why and the answer is 409 `IMPORT_RUN_ROW_LIMIT`. Cut not needed any more:
+   * the card goes and the run stays whole.
    */
   private async cutNow(run: StagingRunRecord): Promise<{ public_id: string }> {
     return this.access.edit(run, run.revision, async (bumped) => {
       await this.mark(bumped);
       const outcome = await this.closeStructure({ id: run.id });
-      if (outcome.kind !== 'split' && outcome.kind !== 'row_limit') {
-        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-      }
-      if (outcome.kind === 'split') await this.decisions.obsolete(run.id, null, 'row_limit');
+      if (outcome.kind === 'not_requested') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+      if (outcome.kind !== 'row_limit') await this.decisions.obsolete(run.id, null, 'row_limit');
+      const { row_limit: _noticed, ...detail } = record(run.error_detail);
       await this.prisma.import_runs.updateMany({
         where: { id: run.id, revision: bumped.revision },
         data: {
-          error_detail: { ...record(run.error_detail), row_limit: outcome.row_limit } as unknown as Prisma.InputJsonValue,
+          error_detail: { ...detail, ...(outcome.kind === 'not_needed' ? {} : { row_limit: outcome.row_limit }) } as unknown as Prisma.InputJsonValue,
         },
       });
       await this.decisions.settle(bumped);
@@ -464,6 +469,7 @@ export class ImportSplitService implements ImportSplitStage {
         target_key: true,
         atomicity: true,
         status: true,
+        is_manual: true,
         column_map: true,
         document_header: true,
       },
@@ -500,7 +506,9 @@ export class ImportSplitService implements ImportSplitStage {
       label: this.labelOf(t),
       target_key: t.target_key,
       atomicity: this.atomicityOf(t),
-      ai: t.table_key.startsWith('ai-'),
+      // The page stays in part 1: apart from the table written for it, that part
+      // would ask for it again and its lines would load in both.
+      ai: t.table_key.startsWith('ai-') || (!!t.is_manual && documentTablePage({ ...t, is_manual: true }) !== null),
       document: this.documentOf(t, lines.get(String(t.id)) ?? 0),
       groups: byTable.get(String(t.id)) ?? [],
     }));

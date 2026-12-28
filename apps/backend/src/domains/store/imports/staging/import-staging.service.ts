@@ -905,12 +905,12 @@ export class ImportStagingService {
     const pending = source.pages_pending ?? [];
     const unfinished = pending.includes(page) || failedPagesOf(source.pages_failed_ai).some((p) => p.page === page);
     await importScopedTx(this.prisma, { store_id: run.store_id }, async (tx) => {
-      const half = unfinished ? await dropUnfinishedPages(tx, mine, source, [page]) : [];
+      if (unfinished) await dropUnfinishedPages(tx, mine, source, [page]);
       await tx.import_sources.updateMany({
         where: { ...mine, id: source.id },
         data: {
           pages_pending: pending.filter((p) => p !== page),
-          ...(half.length ? { pages_failed_ai: json(withUnsolvedPages(source.pages_failed_ai, half)) } : {}),
+          ...(pending.includes(page) ? { pages_failed_ai: json(withUnsolvedPages(source.pages_failed_ai, [page])) } : {}),
         },
       });
     });
@@ -918,9 +918,8 @@ export class ImportStagingService {
 
   /**
    * `exclude_pages`: the rows read from those pages leave their tables (the
-   * ones the person added stay), the
-   * failed AI batches of the pages become `excluded` and the pages stop
-   * counting for `can_confirm` (§7.6, §13.4). A table written by hand for one
+   * ones the person added stay), the failed AI batches of the pages become
+   * `excluded` and the pages stop counting for `can_confirm` (§7.6, §13.4). A table written by hand for one
    * of them is left out whole, like «No importar esta hoja»: what the person
    * wrote stays and can come back.
    */

@@ -1763,6 +1763,20 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     });
   });
 
+  it('u5-34: una página que la IA nunca empezó, escrita a mano y omitida después, vuelve a salir por resolver', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)], { source: { format_class: 'pdf', pages_total: 2, pages_pending: [2], ai_batches: [] } });
+    const pages = async () => (await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).sources.find((s) => s.source_id === source.id)!.pages_failed_ai.map((p) => p.page);
+    const { table_id } = await asUser(AUTHOR, () =>
+      w.staging.createManualTable(run.public_id, { revision: fresh(w, run).revision, target_key: 'products', source_id: source.id, page: 2 }),
+    );
+    expect(await pages()).toEqual([]);
+    await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, BigInt(table_id), { revision: fresh(w, run).revision, target_key: null }));
+    expect(await pages()).toEqual([2]);
+    await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [2] }));
+    expect(await pages()).toEqual([]);
+  });
+
   it.each([['sin terminar', { pages_pending: [1] }], ['que falló en su segunda parte', { pages_failed_ai: [{ page: 1, code: 'timeout' }] }]])(
     'u6-23: escribir a mano una foto %s quita las filas que la IA alcanzó a leer de ella, y deja las de la persona',
     async (_what, pages) => {

@@ -133,9 +133,8 @@ export async function dropUnfinishedPages(db: Db, mine: Mine, source: Source, pa
       where: { ...mine, id },
       data: {
         row_count: left,
-        ...(left === 0 && !STAGING_IGNORED_TABLE_STATUSES.includes(status)
-          ? { status: 'skipped', decided_by: json({ ...(isRecord(decided_by) ? decided_by : {}), [EMPTIED_KEY]: true }) }
-          : {}),
+        ...(left === 0 && !STAGING_IGNORED_TABLE_STATUSES.includes(status) ? { status: 'skipped' } : {}),
+        ...(left === 0 ? { decided_by: json({ ...(isRecord(decided_by) ? decided_by : {}), [EMPTIED_KEY]: true }) } : {}),
       },
     });
   }
