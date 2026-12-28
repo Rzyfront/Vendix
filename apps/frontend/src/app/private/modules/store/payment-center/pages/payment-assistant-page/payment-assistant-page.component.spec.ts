@@ -333,7 +333,11 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     });
 
     it('while on, raising the cap or lowering the threshold asks again; cancelling saves nothing', async () => {
-      for (const figures of [{ auto_max_amount: 50_000_000 }, { auto_threshold: 60 }]) {
+      const wider: Array<{ auto_max_amount?: number; auto_threshold?: number }> = [
+        { auto_max_amount: 50_000_000 },
+        { auto_threshold: 60 },
+      ];
+      for (const figures of wider) {
         const fixture = setup(settings({ enabled: true, mode: 'auto' }));
         await flush();
         const page = fixture.componentInstance;
