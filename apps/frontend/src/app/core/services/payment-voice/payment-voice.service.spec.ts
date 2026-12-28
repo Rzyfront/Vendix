@@ -35,6 +35,7 @@ describe('PaymentVoiceService (QUI-1465)', () => {
   let needsTouch: boolean;
   let charging: Promise<void> | null;
   let chargedHere: Array<number | string>;
+  let mayListen: boolean;
   const preferences = signal({ enabled: true, announceAll: false, voiceURI: null, rate: 1, volume: 80 });
 
   beforeEach(() => {
@@ -43,9 +44,11 @@ describe('PaymentVoiceService (QUI-1465)', () => {
     needsTouch = false;
     charging = null;
     chargedHere = [900];
+    mayListen = true;
     preferences.set({ enabled: true, announceAll: false, voiceURI: null, rate: 1, volume: 80 });
     say = jasmine.createSpy('say').and.resolveTo('spoken');
-    toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'warning']);
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['info', 'warning', 'show', 'dismiss']);
+    toast.show.and.returnValue('aviso-1');
     TestBed.configureTestingModule({
       providers: [
         provideHttpClient(),
@@ -64,7 +67,10 @@ describe('PaymentVoiceService (QUI-1465)', () => {
             wasChargedHere: (key: number | string | null) => key !== null && chargedHere.includes(key),
           },
         },
-        { provide: AuthFacade, useValue: { userId: () => 3 } },
+        {
+          provide: AuthFacade,
+          useValue: { userId: () => 3, hasPermission: (p: string) => mayListen && p === 'store:orders:read' },
+        },
         { provide: PaymentVoicePreferencesService, useValue: { current: preferences.asReadonly() } },
         { provide: ToastService, useValue: toast },
       ],
@@ -163,14 +169,62 @@ describe('PaymentVoiceService (QUI-1465)', () => {
     expect(say.calls.allArgs().map(([, item]) => item.text)).toEqual(['uno', 'dos']);
   });
 
+  it('a user who cannot claim payments neither asks nor is asked for a touch', async () => {
+    mayListen = false;
+    preferences.update((p) => ({ ...p, announceAll: true }));
+    service.receive(paid('a'));
+    needsTouch = true;
+    service.prepare();
+    service.receive(paid('b'));
+    await settle();
+    http.expectNone(() => true);
+    expect(toast.show).not.toHaveBeenCalled();
+  });
+
+  it('a reloaded device that announces everything asks for the touch until it gets it', () => {
+    needsTouch = true;
+    service.prepare();
+    expect(toast.show).not.toHaveBeenCalled();
+    preferences.update((p) => ({ ...p, announceAll: true }));
+    service.prepare();
+    service.prepare();
+    expect(toast.show).toHaveBeenCalledOnceWith(jasmine.objectContaining({ duration: 0 }));
+    expect(toast.dismiss).not.toHaveBeenCalled();
+    document.body.click();
+    expect(toast.dismiss).toHaveBeenCalledOnceWith('aviso-1');
+    // El navegador la volvió a bloquear: se pide otra vez.
+    needsTouch = true;
+    service.prepare();
+    expect(toast.show).toHaveBeenCalledTimes(2);
+    document.body.click();
+  });
+
+  for (const [name, session, asked] of [
+    ['with an open register', { id: 5 }, 1],
+    ['without one', null, 0],
+  ] as const) {
+    it(`with sound blocked, a device ${name} ${asked ? 'is' : 'is not'} asked for the touch`, async () => {
+      needsTouch = true;
+      service.receive(paid('a', 901));
+      service.receive(paid('b', 902));
+      await settle();
+      http.expectOne((r) => r.url.endsWith('/store/cash-registers/sessions/active')).flush({ data: session });
+      await settle();
+      expect(toast.show).toHaveBeenCalledTimes(asked);
+      // Deja sin oyente la página para las demás pruebas.
+      document.body.click();
+    });
+  }
+
   it('with sound blocked it asks for one touch, once, and then says it', async () => {
     needsTouch = true;
     service.receive(paid('a'));
     service.receive(paid('b'));
     await settle();
     http.expectNone(() => true);
-    expect(toast.info).toHaveBeenCalledTimes(1);
+    expect(toast.show).toHaveBeenCalledTimes(1);
     document.body.click();
+    expect(toast.dismiss).toHaveBeenCalledOnceWith('aviso-1');
     await claim('origin', win);
     await claim('origin', win);
     expect(say).toHaveBeenCalledTimes(2);

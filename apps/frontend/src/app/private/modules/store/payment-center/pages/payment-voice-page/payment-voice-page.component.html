@@ -1,7 +1,10 @@
 <div class="w-full space-y-4">
   @if (!canEdit()) {
     <app-alert-banner variant="info" icon="lock">
-      Solo quien puede cambiar la configuración decide qué anuncia la tienda. Lo de este equipo sí lo puedes ajustar.
+      Solo quien puede cambiar la configuración decide qué anuncia la tienda.
+      @if (canHear()) {
+        Lo de este equipo sí lo puedes ajustar.
+      }
     </app-alert-banner>
   }
 
@@ -18,7 +21,6 @@
         </p>
         <p class="mt-1 text-sm text-text-secondary">
           Una transferencia que solo se registró en la caja dice «Pago registrado»: revisa que haya llegado al banco.
-          Los abonos a créditos y separados, y los pagos de la cuenta de una habitación, todavía no suenan.
         </p>
         <p class="mt-1 text-sm text-text-secondary">
           Cada persona ajusta o calla su equipo en Mi perfil → Apariencia.
@@ -80,7 +82,9 @@
     }
   </app-card>
 
-  <app-card [responsive]="true">
-    <app-payment-voice-device />
-  </app-card>
+  @if (canHear()) {
+    <app-card [responsive]="true">
+      <app-payment-voice-device />
+    </app-card>
+  }
 </div>

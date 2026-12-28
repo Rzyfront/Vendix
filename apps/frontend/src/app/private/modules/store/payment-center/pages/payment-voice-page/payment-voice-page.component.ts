@@ -11,6 +11,7 @@ import { PaymentVoiceDeviceComponent } from '../../../../../../shared/components
 import { VOICE_DETAILS } from '../../../../../../shared/components/payment-voice-device/payment-voice-details';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import type { PaymentVoiceSettings } from '../../../../../../core/models/store-settings.interface';
+import { PAYMENT_VOICE_PERMISSION } from '../../../../../../core/services/payment-voice/payment-voice.types';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
@@ -50,6 +51,7 @@ export class PaymentVoicePageComponent {
   readonly reviewReady = REVIEW_ANNOUNCEMENTS_READY;
 
   readonly canEdit = computed(() => this.auth.hasPermission('store:settings:update'));
+  readonly canHear = computed(() => this.auth.hasPermission(PAYMENT_VOICE_PERMISSION));
   /** Lo que se está guardando; al terminar manda lo que quedó en la tienda. */
   private readonly pending = signal<PaymentVoiceSettings | null>(null);
   readonly saving = computed(() => this.pending() !== null);

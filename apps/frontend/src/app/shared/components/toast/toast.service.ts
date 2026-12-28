@@ -60,7 +60,7 @@ export class ToastService {
       variant?: ToastVariant;
       duration?: number;
     },
-  ) {
+  ): string {
     const toast: Toast = {
       id: Math.random().toString(36).slice(2),
       title: input.title,
@@ -74,6 +74,7 @@ export class ToastService {
     if (toast.duration > 0) {
       setTimeout(() => this.dismiss(toast.id), toast.duration);
     }
+    return toast.id;
   }
 
   dismiss(id: string) {

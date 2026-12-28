@@ -39,6 +39,7 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     appType = 'STORE_ADMIN',
     vex = false,
     paymentVoice = false,
+    seesOrders = true,
     firstRead = null as Observable<unknown> | null,
   } = {}) {
     const read = of({ data: { ...stored, default_panel_ui: { STORE_ADMIN: {} } } });
@@ -66,6 +67,7 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
             ownerFlag: signal(owner),
             adminFlag: signal(false),
             userSettings: signal({ app_type: appType }),
+            hasPermission: (name: string) => seesOrders && name === 'store:orders:read',
             setDefaultPanelUi,
             updateUserSettings,
           },
@@ -217,10 +219,12 @@ describe('QUI-1394 · «Apariencia» de Mi perfil', () => {
     expect(preferences.ui_scale).toBe('medium');
   });
 
-  it('QUI-1465: cualquiera ajusta la voz de los pagos en su equipo si la tienda la encendió', async () => {
+  it('QUI-1465: quien ve órdenes ajusta la voz de los pagos en su equipo si la tienda la encendió; cocina no', async () => {
     expect((await setup({ paymentVoice: true })).page['hasPaymentVoice']()).toBeTrue();
     TestBed.resetTestingModule();
     expect((await setup()).page['hasPaymentVoice']()).toBeFalse();
+    TestBed.resetTestingModule();
+    expect((await setup({ paymentVoice: true, seesOrders: false })).page['hasPaymentVoice']()).toBeFalse();
     TestBed.resetTestingModule();
     expect((await setup({ appType: 'ORG_ADMIN', paymentVoice: true })).page['hasPaymentVoice']()).toBeFalse();
   });

@@ -1,6 +1,9 @@
 /** Mensaje en vivo «entró un pago» (`order.payment_voice`): no trae valor ni nombre. */
 export const PAYMENT_VOICE_EVENT = 'order.payment_voice';
 
+/** Lo exige reclamar un anuncio (`POST store/payment-voice/claim`): cocina no oye pagos. */
+export const PAYMENT_VOICE_PERMISSION = 'store:orders:read';
+
 export interface PaymentVoiceSignal {
   type: typeof PAYMENT_VOICE_EVENT;
   event_id: string;

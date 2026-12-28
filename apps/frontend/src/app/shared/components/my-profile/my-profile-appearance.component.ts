@@ -11,6 +11,7 @@ import { Actions, ofType } from '@ngrx/effects';
 import { Observable, map } from 'rxjs';
 
 import { AuthService } from '../../../core/services/auth.service';
+import { PAYMENT_VOICE_PERMISSION } from '../../../core/services/payment-voice/payment-voice.types';
 import { ThemeService } from '../../../core/services/theme.service';
 import {
   DEFAULT_UI_SCALE,
@@ -267,9 +268,12 @@ export class MyProfileAppearanceComponent {
       this.storeSettings.vexEnabled(),
   );
 
-  /** Sin permisos: ajusta solo este equipo. Se guarda al elegirlo. */
+  /** Para quien puede oír pagos (cocina no). Ajusta solo este equipo; se guarda al elegirlo. */
   protected readonly hasPaymentVoice = computed(
-    () => this.appType() === 'STORE_ADMIN' && this.storeSettings.settings()?.payment_voice?.enabled === true,
+    () =>
+      this.appType() === 'STORE_ADMIN' &&
+      this.storeSettings.settings()?.payment_voice?.enabled === true &&
+      this.authFacade.hasPermission(PAYMENT_VOICE_PERMISSION),
   );
 
   protected readonly canSave = computed(() => !this.saving() && this.hasUnsavedChanges());

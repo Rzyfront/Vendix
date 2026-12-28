@@ -51,6 +51,7 @@ function build(
         amount: 80_000,
         currency: 'COP',
         paid_at: new Date(NOW),
+        payment_link: null,
         ...opts.request,
       })),
     },
@@ -327,6 +328,18 @@ describe('PaymentVoiceService: cobros que no pasan por Pagos (QUI-1465)', () => 
     await t.service.publishReceived(STORE, REF);
     expect(await t.claim('open_register', { user: 9, event_id: EVENT })).toEqual(SILENT);
     expect((await t.claim('open_register', { user: 8, event_id: EVENT })).play).toBe(true);
+  });
+
+  it.each([
+    ['Wompi', { status: 'paid', wompi_link_id: 'abc123' }, ', por Wompi'],
+    ['Addi', { status: 'paid', wompi_link_id: 'addi_abc123' }, ', por Addi'],
+    ['transferencia, con el enlace sin pagar', { status: 'active', wompi_link_id: 'abc123' }, ''],
+  ])('una solicitud pagada por %s dice por dónde entró', async (_name, payment_link, said) => {
+    const t = build({ request: { payment_link } });
+    await t.service.publishReceived(STORE, 'payment_request:7');
+    expect((await t.claim('origin', { event_id: 'confirmed:payment_request:7:received' })).text).toBe(
+      `Pago confirmado: ochenta mil pesos${said}`,
+    );
   });
 
   it('una solicitud pagada se anuncia una vez, sin repetir el cobro que crea en la orden', async () => {

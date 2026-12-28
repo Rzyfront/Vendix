@@ -13,6 +13,7 @@ import type {
   PaymentConfirmedEvent,
 } from '../payment-validation/contracts/payment-events.contract';
 import { parseValidatableRef } from '../payment-validation/payment-validation.types';
+import { isAddiLink } from '../payments/utils/addi-attempt.util';
 import {
   PAYMENT_VOICE_EVENT,
   type PaymentVoiceClaim,
@@ -304,13 +305,22 @@ export class PaymentVoiceService {
     if (source_type !== 'order_payment') {
       const request = await this.prisma.payment_requests.findFirst({
         where: { id: source_id, store_id: storeId },
-        select: { created_by_user_id: true, status: true, amount: true, currency: true, paid_at: true },
+        select: {
+          created_by_user_id: true,
+          status: true,
+          amount: true,
+          currency: true,
+          paid_at: true,
+          payment_link: { select: { status: true, wompi_link_id: true } },
+        },
       });
       if (!request) return NO_PLACE;
+      const link = request.payment_link;
+      const gateway = link?.status === 'paid' ? GATEWAY_NAMES[isAddiLink(link) ? 'addi' : 'wompi'] : null;
       return {
         ...NO_PLACE,
         created_by_user_id: request.created_by_user_id,
-        bank: noticeBank,
+        bank: gateway ?? noticeBank,
         saved: {
           received: request.status === 'paid',
           announced: true,

@@ -9,11 +9,12 @@ import { SpokenQueueService, type SpokenOutcome } from '../spoken-queue.service'
 import { ChargedHereService } from './charged-here.service';
 import { PaymentToneService } from './payment-tone.service';
 import { PaymentVoicePreferencesService } from './payment-voice-preferences.service';
-import type {
-  PaymentVoiceClaimResult,
-  PaymentVoiceClaimRole,
-  PaymentVoiceSignal,
-  PaymentVoiceTone,
+import {
+  PAYMENT_VOICE_PERMISSION,
+  type PaymentVoiceClaimResult,
+  type PaymentVoiceClaimRole,
+  type PaymentVoiceSignal,
+  type PaymentVoiceTone,
 } from './payment-voice.types';
 
 /** El equipo que cobró o confirmó pide el anuncio primero; los demás esperan esto. */
@@ -47,7 +48,9 @@ export class PaymentVoiceService {
   private readonly auth = inject(AuthFacade);
 
   private held: Received[] = [];
-  private askedForTouch = false;
+  /** Aviso «Toca la pantalla…»: fijo hasta el primer toque. */
+  private touchNotice: string | null = null;
+  private askingRegister = false;
   private waitingForTouch = false;
   /** Se reclaman de a uno: los pagos seguidos se dicen en orden. */
   private claims: Promise<void> = Promise.resolve();
@@ -59,8 +62,18 @@ export class PaymentVoiceService {
     this.waitForTouch();
   }
 
+  /**
+   * Al conectar. El televisor recién recargado pide el toque enseguida: si espera
+   * al primer pago, lo pierde.
+   */
+  prepare(): void {
+    if (this.listens() && this.preferences.current().announceAll && this.speech.needsUserGesture()) {
+      this.askForTouch();
+    }
+  }
+
   receive(signal: PaymentVoiceSignal): void {
-    if (!this.preferences.current().enabled) return;
+    if (!this.listens()) return;
     const received = { signal, at: Date.now() };
     if (!this.speech.needsUserGesture()) {
       this.attendWhenKnown(received);
@@ -70,9 +83,10 @@ export class PaymentVoiceService {
     // caja abierta todavía pueden decirlo.
     this.held = [...this.held, received].slice(-MAX_HELD);
     this.waitForTouch();
-    if (!this.askedForTouch && (this.chargedHere(signal) || this.requestedByMe(signal) || this.preferences.current().announceAll)) {
-      this.askedForTouch = true;
-      this.toast.info('Toca la pantalla para oír los pagos en este equipo.', undefined, 8_000);
+    if (this.chargedHere(signal) || this.requestedByMe(signal) || this.preferences.current().announceAll) {
+      this.askForTouch();
+    } else {
+      void this.askForTouchAtTheRegister();
     }
   }
 
@@ -105,6 +119,38 @@ export class PaymentVoiceService {
       this.enqueue(received, ['announce_all']);
     } else {
       setTimeout(() => this.enqueue(received, ['open_register']), OPEN_REGISTER_DELAY_MS);
+    }
+  }
+
+  /** Este equipo suena y su usuario puede oír pagos. */
+  private listens(): boolean {
+    return this.preferences.current().enabled && this.auth.hasPermission(PAYMENT_VOICE_PERMISSION);
+  }
+
+  private askForTouch(): void {
+    this.waitForTouch();
+    this.touchNotice ??= this.toast.show({
+      description: 'Toca la pantalla para oír los pagos en este equipo.',
+      variant: 'info',
+      duration: 0,
+    });
+  }
+
+  /** La caja que solo tiene el turno abierto también suena: se le pide el toque. */
+  private async askForTouchAtTheRegister(): Promise<void> {
+    if (this.touchNotice || this.askingRegister) return;
+    this.askingRegister = true;
+    try {
+      const response = await firstValueFrom(
+        this.http
+          .get<{ data: object | null }>(`${environment.apiUrl}/store/cash-registers/sessions/active`)
+          .pipe(timeout(CLAIM_TIMEOUT_MS)),
+      );
+      if (response?.data && this.listens() && this.speech.needsUserGesture()) this.askForTouch();
+    } catch {
+      // Sin permiso de caja o sin red: no se sabe si tiene una abierta.
+    } finally {
+      this.askingRegister = false;
     }
   }
 
@@ -182,6 +228,8 @@ export class PaymentVoiceService {
       'click',
       () => {
         this.waitingForTouch = false;
+        if (this.touchNotice) this.toast.dismiss(this.touchNotice);
+        this.touchNotice = null;
         if (!this.preferences.current().enabled) return;
         this.speech.unlock();
         this.tones.unlock();

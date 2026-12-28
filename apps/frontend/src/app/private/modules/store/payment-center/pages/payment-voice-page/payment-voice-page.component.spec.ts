@@ -20,12 +20,14 @@ describe('PaymentVoicePageComponent (QUI-1465)', () => {
   let test: jasmine.Spy;
   let error: jasmine.Spy;
   let mayEdit: boolean;
+  let mayHear: boolean;
   const saved = signal<{ payment_voice?: PaymentVoiceSettings }>({});
   const spanish = signal(true);
 
   beforeEach(() => {
     localStorage.removeItem(KEY);
     mayEdit = true;
+    mayHear = true;
     saved.set({});
     spanish.set(true);
     save = jasmine.createSpy('save').and.returnValue(of({}));
@@ -34,7 +36,7 @@ describe('PaymentVoicePageComponent (QUI-1465)', () => {
     TestBed.configureTestingModule({
       imports: [PaymentVoicePageComponent],
       providers: [
-        { provide: AuthFacade, useValue: { hasPermission: () => mayEdit } },
+        { provide: AuthFacade, useValue: { hasPermission: (name: string) => (name === 'store:orders:read' ? mayHear : mayEdit) } },
         { provide: StoreSettingsFacade, useValue: { settings: saved } },
         { provide: StoreSettingsService, useValue: { saveSettingsNow: save } },
         { provide: ToastService, useValue: { error } },
@@ -99,6 +101,12 @@ describe('PaymentVoicePageComponent (QUI-1465)', () => {
     mayEdit = false;
     render().page.toggle('enabled', true);
     expect(save).not.toHaveBeenCalled();
+  });
+
+  it('offers the sound of this device only to who may hear payments, and says what stays silent', () => {
+    expect(render().root.textContent).toContain('la cuota inicial de una venta a crédito');
+    mayHear = false;
+    expect(render().root.querySelector('app-payment-voice-device')).toBeNull();
   });
 
   it('volume and "announce everything" are saved on this device', () => {

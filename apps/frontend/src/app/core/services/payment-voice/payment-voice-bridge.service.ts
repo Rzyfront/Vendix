@@ -15,7 +15,12 @@ export class PaymentVoiceBridgeService {
 
   /** Con la voz encendida se carga al conectar: el primer toque ya deja listo el sonido. */
   arm(): void {
-    if (this.settings.settings()?.payment_voice?.enabled) void this.load().catch(() => undefined);
+    if (this.settings.settings()?.payment_voice?.enabled) {
+      void this.load().then(
+        (voice) => voice.prepare(),
+        () => undefined,
+      );
+    }
   }
 
   /** `true` si el mensaje era de voz: no es un aviso de la campana. */
