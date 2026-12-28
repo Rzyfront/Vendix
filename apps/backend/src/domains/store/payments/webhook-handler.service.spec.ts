@@ -205,6 +205,18 @@ describe('WebhookHandlerService', () => {
       expect(handlePaymentCompleted).toHaveBeenCalledWith('wl_9', txn, 7);
     });
 
+    it.each([[{ not: null }], [['wl_9']], [9], [true], [''], ['  '], [null], [undefined]])(
+      'ignores a payment link code that is not a non-empty text: %p',
+      async (payment_link_id) => {
+        (prisma.payments.findFirst as jest.Mock).mockResolvedValue(null);
+        const handlePaymentCompleted = jest.fn();
+        (service as any).paymentLinksService = { handlePaymentCompleted };
+        const txn = { ...mockWompiEvent.data.transaction, payment_link_id };
+        await service.handleWebhook({ ...mockWompiEvent, data: { transaction: txn } });
+        expect(handlePaymentCompleted).not.toHaveBeenCalled();
+      },
+    );
+
     it('should handle unknown processor gracefully', async () => {
       const unknownEvent: WebhookEvent = {
         processor: 'unknown',

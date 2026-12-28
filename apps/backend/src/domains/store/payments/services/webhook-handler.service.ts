@@ -1745,9 +1745,14 @@ export class WebhookHandlerService {
     // confirm/cancel orchestration as the other gateways.
     await this.handleWompiPaymentLookup(txn, storeId, mappedStatus, payload);
 
-    // Check if this transaction is linked to a payment link.
+    // Check if this transaction is linked to a payment link. The code comes in the
+    // notice: anything but a non-empty text is ignored before reading the database.
     const paymentLinkId = txn.payment_link_id;
-    if (paymentLinkId && mappedStatus === 'succeeded') {
+    if (
+      typeof paymentLinkId === 'string' &&
+      paymentLinkId.trim() !== '' &&
+      mappedStatus === 'succeeded'
+    ) {
       try {
         await this.paymentLinksService?.handlePaymentCompleted(
           paymentLinkId,
