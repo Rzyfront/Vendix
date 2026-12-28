@@ -321,7 +321,7 @@ describe('Diálogo Deshacer (u5-06, §9.5 · §14.4)', () => {
     // The button takes the person to what is missing (§14.1 P1); it undoes nothing.
     expect(confirmButton().disabled).toBeFalse();
     confirmButton().click();
-    expect(document.activeElement).toBe(box('products:lookups'));
+    expect(document.activeElement).toBe(box('suppliers'));
     http.expectNone(`${RUN}/revert`);
     http.match(() => true);
   });
