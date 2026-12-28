@@ -2,6 +2,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ReportDataAdapterService } from './report-data-adapter.service';
 import { getReportById } from '../config/report-registry';
+import { NestedReportComponent } from '../components/nested-report/nested-report.component';
 
 describe('ReportDataAdapterService summary adaptation', () => {
   let adapter: ReportDataAdapterService;
@@ -339,5 +340,66 @@ describe('ReportDataAdapterService summary adaptation', () => {
       ).toBe('Efectivo $20.000 · Tarjeta $30.000');
       expect(col.transform!([])).toBe('—');
     });
+  });
+});
+
+describe('Encabezados de los reportes por grupos (QUI-1418)', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [NestedReportComponent],
+      providers: [provideZonelessChangeDetection(), ReportDataAdapterService],
+    });
+  });
+
+  const render = (reportId: string, data: unknown) => {
+    const report = getReportById(reportId)!;
+    const adapted = TestBed.inject(ReportDataAdapterService).adapt({ data }, report);
+    const fixture = TestBed.createComponent(NestedReportComponent);
+    fixture.componentRef.setInput('data', adapted.data);
+    fixture.componentRef.setInput('columns', report.columns);
+    const totals = Object.fromEntries(
+      fixture.componentInstance.sections().map((section) => [section.name, section.total]),
+    );
+    return { adapted, totals };
+  };
+
+  it('Ingresos y Costos dicen lo mismo que las tarjetas y conservan sus filas', () => {
+    const { adapted, totals } = render('profit-loss', {
+      revenue: { gross_revenue: 170000, discounts: 0, shipping_revenue: 0, net_revenue: 170000 },
+      costs: { cost_of_goods_sold: 90000, gross_profit: 80000, gross_margin: 47.06 },
+      refunds: { total_refunds: 0 },
+      operating_expenses: 5000,
+      bottom_line: { net_profit: 75000, net_margin: 44.12 },
+    });
+
+    expect(totals).toEqual({
+      Ingresos: 170000,
+      Costos: 90000,
+      'Gastos Operativos': 5000,
+      'Resultado Final': 75000,
+    });
+    expect(adapted.summaryData).toEqual(
+      jasmine.objectContaining({ gross_revenue: 170000, cogs: 90000, net_profit: 75000 }),
+    );
+    expect(adapted.data.map((row) => row.concept)).toEqual([
+      'Ingresos Brutos',
+      'Descuentos',
+      'Envios',
+      'Ingresos Netos',
+      'Costo de Mercancía Vendida',
+      'Utilidad Bruta',
+      'Gastos Operativos',
+      'Utilidad Neta',
+    ]);
+  });
+
+  it('los reportes contables que usan la misma pieza no cambian', () => {
+    const { totals } = render('income-statement', {
+      revenue: { accounts: [{ account_code: '4135', account_name: 'Ventas', balance: 100 }], total: 100 },
+      expenses: { accounts: [], total: 0 },
+      net_income: 100,
+    });
+
+    expect(totals).toEqual({ Ingresos: 200, Gastos: 0, Resultado: 100 });
   });
 });

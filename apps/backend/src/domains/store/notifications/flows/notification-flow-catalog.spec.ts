@@ -126,6 +126,8 @@ const SENDS_GATED_BY_CALLER: Record<string, string> = {
     'mandatory account security email (login lockout, QUI-1264): the holder needs it to regain access, so no store can turn it off',
   'domains/organization/settings/fiscal-scope-events.listener.ts#handleFiscalScopeChanged#sendEmail':
     'asks fiscal_scope_changed of every store through emailAllowed before sending',
+  'domains/organization/settings/fiscal-scope-events.listener.ts#handleScheduleNotice#sendEmail':
+    'asks fiscal_scope_changed of every store through emailAllowed before sending (QUI-1451)',
   'domains/store/notifications/flows/notification-flows.service.ts#sendEmailTest#send':
     '«Enviar prueba» of the flow (`test(flow_key)`): goes only to the person asking, by design even with the flow off',
   'domains/store/notifications/notification-email.service.ts#sendReady#sendEmail':

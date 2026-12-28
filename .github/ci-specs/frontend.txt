@@ -172,6 +172,7 @@
 **/ecommerce/components/menus-showcase/menus-showcase.component.spec.ts
 **/ecommerce/components/order-detail-sheet/order-detail-sheet.component.spec.ts
 **/ecommerce/components/order-experience-review-modal/order-experience-review-modal.component.spec.ts
+**/ecommerce/components/payment-instructions-modal/payment-instructions-modal.component.spec.ts
 **/ecommerce/components/product-card/product-card.component.spec.ts
 **/ecommerce/components/quick-filters-bar/quick-filters-bar.component.spec.ts
 **/ecommerce/components/see-all-buttons.solid.spec.ts
@@ -212,6 +213,7 @@
 **/expenses/components/expense-payment-source/expense-payment-source.component.spec.ts
 **/expenses/components/expense-receipt/expense-receipt.spec.ts
 **/expenses/expense-register.spec.ts
+**/expenses/state/effects/expenses.effects.spec.ts
 **/fiscal-activation-wizard/components/rut-scanner-modal.component.spec.ts
 **/fiscal-activation-wizard/steps/fiscal-default-taxes-step.component.spec.ts
 **/fiscal-activation-wizard/steps/fiscal-legal-data-step.component.spec.ts
@@ -283,7 +285,10 @@
 **/memberships/members/components/renew-membership-modal/renew-membership-modal.component.spec.ts
 **/memberships/plans/pages/plan-form-page/plan-form-page.component.spec.ts
 **/orders/bulk/orders-bulk-confirm-modal.component.spec.ts
+**/orders/bulk/orders-bulk-documents.service.spec.ts
+**/orders/bulk/orders-bulk-filters.util.spec.ts
 **/orders/bulk/orders-bulk-invoice.util.spec.ts
+**/orders/bulk/orders-bulk-page.selection.spec.ts
 **/orders/bulk/orders-bulk-print.service.spec.ts
 **/orders/components/credit-surplus-modal/credit-surplus-modal.component.spec.ts
 **/orders/components/generate-dispatch-wizard/generate-dispatch-wizard.component.spec.ts
@@ -334,8 +339,8 @@
 **/orders/utils/emptied-order.util.spec.ts
 **/orders/utils/fiscal-alert-dictionary.spec.ts
 **/orders/utils/order-customer-tier-prompt.util.spec.ts
-**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-discount-rows.util.spec.ts
+**/orders/utils/order-dispatch.util.spec.ts
 **/orders/utils/order-net-total.util.spec.ts
 **/orders/utils/order-settlement.util.spec.ts
 **/orders/utils/refund-interest.util.spec.ts
@@ -357,6 +362,7 @@
 **/organization/invoicing/pages/invoices/org-invoice-list.component.spec.ts
 **/organization/invoicing/pages/resolutions/org-invoice-resolutions.component.spec.ts
 **/organization/purchase-orders/services/org-purchase-orders.tax-confirm.spec.ts
+**/organization/settings/fiscal-scope/components/change-fiscal-scope-wizard.component.spec.ts
 **/organization/settings/fiscal-scope/components/same-nit-guide.component.spec.ts
 **/organization/shared/components/org-fiscal-scope-selector.component.spec.ts
 **/organization/stores/stores.component.spec.ts
@@ -379,6 +385,7 @@
 **/payroll/components/settlements/settlement-create/settlement-create.component.spec.ts
 **/payroll/components/settlements/settlement-detail/settlement-detail.component.spec.ts
 **/payroll/components/settlements/settlement-expense-month-modal/settlement-expense-month-modal.component.spec.ts
+**/payroll/pages/org-payroll-runs.component.spec.ts
 **/planillas-rutas/components/add-notes-modal/add-notes-modal.component.spec.ts
 **/planillas-rutas/components/partial-delivery-editor/partial-delivery-editor.component.spec.ts
 **/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component.spec.ts
@@ -658,6 +665,7 @@
 **/shared/components/ai-job-progress/ai-job-progress.component.spec.ts
 **/shared/components/attachment-list/attachment-list.util.spec.ts
 **/shared/components/badge/badge.component.spec.ts
+**/shared/components/bank-picker/bank-picker.component.spec.ts
 **/shared/components/booking-scheduler-modal/booking-scheduler-modal.component.spec.ts
 **/shared/components/button/button.component.icon-slot.spec.ts
 **/shared/components/button/button.component.spec.ts
@@ -740,6 +748,7 @@
 **/shared/services/vendix-print/vendix-print-live.service.spec.ts
 **/shared/utils/account-mapping-defaults.util.spec.ts
 **/shared/utils/ai-job-progress.spec.ts
+**/shared/utils/bank-account-changes.util.spec.ts
 **/shared/utils/batch-progress-clock.spec.ts
 **/shared/utils/booking-note.util.spec.ts
 **/shared/utils/booking-price-edit.util.spec.ts

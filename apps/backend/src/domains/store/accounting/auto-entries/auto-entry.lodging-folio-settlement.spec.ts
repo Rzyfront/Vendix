@@ -23,16 +23,21 @@ describe('AutoEntryService · cruce de anticipos de la factura del folio (H3.7)'
         ),
       },
       lodging_folios: {
-        findFirst: jest.fn(async () => (opts.folio === false ? null : { id: 40 })),
+        findFirst: jest.fn(async () =>
+          opts.folio === false ? null : { id: 40, reservation_id: 4 },
+        ),
       },
       payments: {
         groupBy: jest.fn(async () =>
           payers.map((p) => ({ customer_id: p.customer_id, _sum: { amount: p.amount } })),
         ),
+        findMany: jest.fn(async () => []),
       },
       accounting_entries: {
         findFirst: jest.fn(async () => (opts.crossed ? { id: 77 } : null)),
       },
+      lodging_deposits: { findMany: jest.fn(async () => []) },
+      lodging_reservation_payments: { findMany: jest.fn(async () => []) },
     };
     const mapping = {
       resolveForPosting: jest.fn(async (_o: number, key: string) =>
@@ -135,7 +140,10 @@ describe('AutoEntryService · venta de folio sin facturación electrónica (deci
     const db = {
       payments: {
         groupBy: jest.fn(async () => [{ customer_id: 9, _sum: { amount: paid } }]),
+        findMany: jest.fn(async () => []),
       },
+      accounting_entries: { findFirst: jest.fn(async () => null) },
+      lodging_folios: { findFirst: jest.fn(async () => null) },
     };
     const mapping = {
       resolveForPosting: jest.fn(async (_o: number, key: string) => {

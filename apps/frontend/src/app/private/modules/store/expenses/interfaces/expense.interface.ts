@@ -30,6 +30,8 @@ export interface Expense {
   bank_account?: { id: number; name: string; bank_name?: string | null } | null;
   created_at: Date;
   updated_at: Date;
+  /** Al aprobar o pagar: su asiento quedó pendiente y qué puede hacer la persona. */
+  accounting_warnings?: string[];
 
   // Relations
   expense_categories?: ExpenseCategory;

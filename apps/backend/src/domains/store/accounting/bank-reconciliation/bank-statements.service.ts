@@ -14,7 +14,7 @@ import {
   ColumnMappingConfig,
   ParsedTransaction,
 } from './parsers/interfaces/parsed-transaction.interface';
-import { compareAccountNumbers, findBank } from './parsers/statement-bank.util';
+import { compareAccountNumbers, findAccountBank, findBank } from './parsers/statement-bank.util';
 import {
   StatementNotRecognizedError,
   StatementReaderService,
@@ -443,9 +443,8 @@ export class BankStatementsService {
       result.account_number,
       own_number,
     );
-    const own_bank = findBank(
-      `${account.bank_name ?? ''} ${account.bank_code ?? ''}`,
-    );
+    const own_bank =
+      findAccountBank(account) ?? findBank(account.bank_code ?? '');
     const other_bank =
       account_check === 'unknown' &&
       !!bank &&

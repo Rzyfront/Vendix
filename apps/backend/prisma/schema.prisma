@@ -309,6 +309,8 @@ model users {
   // Operating scope audit trail (Phase 4 wizard)
   operating_scope_audit_changes    operating_scope_audit_log[] @relation("operating_scope_audit_changed_by")
   fiscal_scope_audit_changes       fiscal_scope_audit_log[]    @relation("fiscal_scope_audit_changed_by")
+  fiscal_scope_scheduled_requested fiscal_scope_scheduled_changes[] @relation("fiscal_scope_scheduled_requested_by")
+  fiscal_scope_scheduled_cancelled fiscal_scope_scheduled_changes[] @relation("fiscal_scope_scheduled_cancelled_by")
   fiscal_status_audit_changes      fiscal_status_audit_log[]   @relation("fiscal_status_audit_changed_by")
   fiscal_obligations_assigned      fiscal_obligations[]        @relation("fiscal_obligations_assigned_to")
   fiscal_obligations_approved      fiscal_obligations[]        @relation("fiscal_obligations_approved_by")
@@ -919,6 +921,7 @@ model organizations {
   // Operating scope audit trail (configurability — Phase 4 wizard)
   operating_scope_audit_log operating_scope_audit_log[]
   fiscal_scope_audit_log    fiscal_scope_audit_log[]
+  fiscal_scope_scheduled_changes fiscal_scope_scheduled_changes[]
   fiscal_status_audit_log   fiscal_status_audit_log[]
 
   // Inbound vendor support documents (platform-org side, step 5 of Módulo Fiscal Unificado)
@@ -972,6 +975,42 @@ model fiscal_scope_audit_log {
 
   @@index([organization_id, changed_at(sort: Desc)])
   @@map("fiscal_scope_audit_log")
+}
+
+/// QUI-1451 · Cambio de modo fiscal programado para el primer día de un mes. El
+/// índice único parcial `fiscal_scope_scheduled_changes_one_pending_uidx` (un solo
+/// pendiente por organización) vive solo en SQL: Prisma no admite parciales.
+model fiscal_scope_scheduled_changes {
+  id                   Int               @id @default(autoincrement())
+  organization_id      Int
+  target_scope         fiscal_scope_enum
+  /// Primer día del mes en que se aplica (fecha de Colombia).
+  scheduled_for        DateTime          @db.Date
+  /// pending | applied | cancelled | failed (CHECK en SQL).
+  status               String            @default("pending") @db.VarChar(20)
+  principal_store_id   Int?
+  nit                  String?           @db.VarChar(20)
+  reason               String?           @db.Text
+  requested_by_user_id Int
+  reminder_sent_at     DateTime?         @db.Timestamp(6)
+  blocked_notified_at  DateTime?         @db.Timestamp(6)
+  last_attempt_at      DateTime?         @db.Timestamp(6)
+  last_blockers        Json?
+  applied_at           DateTime?         @db.Timestamp(6)
+  audit_log_id         Int?
+  failed_at            DateTime?         @db.Timestamp(6)
+  cancelled_at         DateTime?         @db.Timestamp(6)
+  cancelled_by_user_id Int?
+  created_at           DateTime          @default(now()) @db.Timestamp(6)
+  updated_at           DateTime          @default(now()) @db.Timestamp(6)
+
+  organization    organizations @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fiscal_scope_scheduled_changes_organization_fkey")
+  principal_store stores?       @relation(fields: [principal_store_id], references: [id], onDelete: SetNull, onUpdate: NoAction, map: "fiscal_scope_scheduled_changes_principal_store_fkey")
+  requested_by    users         @relation("fiscal_scope_scheduled_requested_by", fields: [requested_by_user_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "fiscal_scope_scheduled_changes_requested_by_fkey")
+  cancelled_by    users?        @relation("fiscal_scope_scheduled_cancelled_by", fields: [cancelled_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction, map: "fiscal_scope_scheduled_changes_cancelled_by_fkey")
+
+  @@index([status, scheduled_for], map: "fiscal_scope_scheduled_changes_status_date_idx")
+  @@index([organization_id, created_at(sort: Desc)], map: "fiscal_scope_scheduled_changes_org_created_idx")
 }
 
 /// Historial append-only del onboarding fiscal (QUI-1081, hijo de QUI-680).
@@ -1434,6 +1473,7 @@ model stores {
   ai_topups                     store_ai_topups[]
   inventory_valuation_snapshots inventory_valuation_snapshots[]
   fiscal_status_audit_log       fiscal_status_audit_log[]
+  fiscal_scope_scheduled_principal fiscal_scope_scheduled_changes[]
 
   // Multi-tarifa (Phase 1: price tiers)
   price_tiers                    price_tiers[]
@@ -12663,6 +12703,8 @@ model bank_accounts {
   account_number   String                   @db.VarChar(50)
   bank_name        String                   @db.VarChar(100)
   bank_code        String?                  @db.VarChar(20)
+  // QUI-1461 — llave Bre-B opcional. No reemplaza el número ni se compara al validar.
+  bre_b_key        String?                  @db.VarChar(100)
   // QUI-728 — S3 key del logo/imagen 21:9 de la cuenta. Nullable: las
   // cuentas existentes y las que no requieren imagen siguen siendo válidas.
   // La URL firmada se genera en lectura vía `S3Service.getPresignedUrl`.

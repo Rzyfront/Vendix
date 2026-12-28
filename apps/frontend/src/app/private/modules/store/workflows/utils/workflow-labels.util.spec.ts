@@ -29,6 +29,12 @@ describe('workflow-labels.util — motor avanzado (P2)', () => {
     expect(eventDescription('action_retried', { action: 'vendix.crm_task.create' })).toBe(
       'Acción reenviada: vendix.crm_task.create',
     );
+    // QUI-1419: el aviso de una acción hecha se lee en el historial.
+    expect(
+      eventDescription('action_executed', {
+        action: 'vendix.expense.approve', warnings: ['Noviembre está cerrado.'],
+      }),
+    ).toBe('Acción ejecutada: vendix.expense.approve — Noviembre está cerrado.');
     expect(eventDescription('guard_redirected', { message: 'Excede el presupuesto' })).toBe(
       'Redirigida por guarda: Excede el presupuesto',
     );

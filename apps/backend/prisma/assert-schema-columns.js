@@ -39,6 +39,9 @@ const { Client } = require('pg');
  * Formato: 'tabla.columna'.
  */
 const REQUIRED_COLUMNS = [
+  // --- QUI-1461 llave Bre-B de la cuenta (20270614100000) ---
+  // Prisma la nombra en cada lectura de cuentas: sin la migración, cobrar por transferencia da 500.
+  'bank_accounts.bre_b_key',
   // --- QUI-1398 intereses decididos en cada devolución (20270610110000) ---
   // Prisma las nombra en cada lectura de reembolsos: sin la migración dan 500.
   'refunds.interest_refund',
@@ -646,6 +649,8 @@ const REQUIRED_TABLES = [
   // FQ5 R9 · DT-76 — retenciones tardías (20270204090000).
   'late_withholdings',
   'fiscal_scope_audit_log',
+  // QUI-1451 (20270613110000): la pantalla de modo fiscal la lee al abrir.
+  'fiscal_scope_scheduled_changes',
   // F8 (migración 20270204100000): sin la tabla, toda emisión de factura,
   // documento soporte o POS en modo ORGANIZATION revienta con 500.
   'invoice_resolution_establishments',

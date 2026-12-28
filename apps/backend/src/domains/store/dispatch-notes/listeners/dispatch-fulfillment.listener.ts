@@ -86,7 +86,7 @@ export class DispatchFulfillmentListener {
    *
    * Replicates the backfill of migration 20260716120005 and EXTENDS it with a
    * legacy fallback (QUI-497):
-   *  - per order line: ordered_qty = order_items.quantity.
+   *  - per order line that is not cancelled: ordered_qty = order_items.quantity.
    *  - PRIMARY link: SUM(dispatch_note_items.dispatched_quantity) WHERE
    *    dispatch_note_items.sales_order_item_id = order_items.id AND
    *    dispatch_notes.status <> 'voided'.
@@ -127,6 +127,8 @@ export class DispatchFulfillmentListener {
       JOIN orders o ON o.id = oi.order_id
       WHERE oi.order_id = $1
         AND o.store_id = $2
+        -- Lo cancelado no se despacha: no cuenta como pendiente.
+        AND oi.cancelled_at IS NULL
       ORDER BY oi.id ASC
       `,
       order_id,

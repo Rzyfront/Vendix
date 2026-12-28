@@ -9,6 +9,8 @@ export interface AssistantDestinationAccount {
   id: number;
   name: string;
   bank_name: string | null;
+  /** `otro`: the store said it is none of the list (QUI-1461). */
+  bank_code?: string | null;
   last4: string | null;
   /** `false`: chosen before, but closed or no longer available in this store. */
   available?: boolean;

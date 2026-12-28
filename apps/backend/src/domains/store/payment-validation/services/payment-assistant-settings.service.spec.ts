@@ -120,7 +120,7 @@ describe('PaymentAssistantSettingsService', () => {
       const out: any = await run(() => service.get());
       expect(out.mailbox.address).toBe(`pagos-${'a'.repeat(32)}@recepcion-stg.vendix.online`);
       expect(out.destination_accounts).toEqual([
-        { id: 2, name: 'Ahorros', bank_name: 'Bancolombia', last4: '1234', available: false },
+        { id: 2, name: 'Ahorros', bank_name: 'Bancolombia', bank_code: null, last4: '1234', available: false },
       ]);
       const json = JSON.stringify(out);
       expect(json).not.toContain('12345678901234');

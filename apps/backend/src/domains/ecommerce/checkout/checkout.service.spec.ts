@@ -2878,6 +2878,7 @@ describe('CheckoutService - promotions and coupons', () => {
             name: 'Cuenta Principal',
             bank_name: 'Bancolombia',
             account_number: '123456789',
+            bre_b_key: '@mitienda',
             image_s3_key: null,
           },
         ]);
@@ -2890,6 +2891,7 @@ describe('CheckoutService - promotions and coupons', () => {
             id: 101,
             bank_name: 'Bancolombia',
             account_number: '123456789',
+            bre_b_key: '@mitienda',
           }),
         );
       });

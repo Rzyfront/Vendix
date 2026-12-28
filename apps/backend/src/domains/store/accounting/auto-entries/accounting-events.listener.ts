@@ -2,6 +2,13 @@ import {
   RETURN_DECISION_COST_EVENT,
   type ReturnDecisionCostEvent,
 } from '../../orders/shared/return-decision-cost.event';
+import {
+  ORDER_ITEM_RESTOCK_COST_EVENT,
+  REFUND_RESTOCK_COST_EVENT,
+  type OrderItemRestockCostEvent,
+  type RefundRestockCostEvent,
+} from '../../orders/shared/refund-restock-cost.event';
+import type { CostExit } from '../../orders/shared/cost-exit';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { SUPPORT_ADJUSTMENT_ENTRY_SOURCE } from './support-document-entry';
@@ -719,6 +726,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_date?: Date | null;
     expense_kind?: ExpenseEventKind;
     support_document?: SupportDocumentAmounts;
   }) {
@@ -740,6 +748,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_date: event.expense_date,
         expense_kind: event.expense_kind,
         support_document: event.support_document,
       });
@@ -784,6 +793,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    paid_at?: Date | null;
     payment_source?: string | null;
     bank_account_id?: number | null;
     expense_kind?: ExpenseEventKind;
@@ -803,6 +813,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        paid_at: event.paid_at,
         payment_source: event.payment_source,
         bank_account_id: event.bank_account_id,
         expense_kind: event.expense_kind,
@@ -2311,6 +2322,7 @@ export class AccountingEventsListener {
     expense_date?: Date | null;
     net_settlement?: number;
     approved_by?: number;
+    approved_at?: Date | null;
   }) {
     try {
       if (
@@ -2337,6 +2349,7 @@ export class AccountingEventsListener {
         indemnification: Number(event.indemnification || 0),
         expense_date: event.expense_date,
         user_id: event.approved_by,
+        approved_at: event.approved_at,
       });
       this.logger.log(
         `Auto-entry (accrual) created for settlement.approved #${event.settlement_id}`,
@@ -2366,6 +2379,7 @@ export class AccountingEventsListener {
     pension_deduction: number;
     net_settlement: number;
     user_id?: number;
+    paid_at?: Date | null;
   }) {
     try {
       if (
@@ -2392,6 +2406,7 @@ export class AccountingEventsListener {
         pension_deduction: Number(event.pension_deduction),
         net_settlement: Number(event.net_settlement),
         user_id: event.user_id,
+        paid_at: event.paid_at,
       });
       this.logger.log(
         `Auto-entry created for settlement.paid ${event.settlement_number}`,
@@ -2749,6 +2764,34 @@ export class AccountingEventsListener {
     }
   }
 
+  /** QUI-1419 — costo de lo que un reembolso devolvió a la bodega. */
+  @OnEvent(REFUND_RESTOCK_COST_EVENT)
+  async handleRefundRestocked(event: RefundRestockCostEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'inventory', event.organization_id))) return;
+      await this.auto_entry_service.onRefundRestocked(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for the restocked cost of refund #${event.refund_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
+  /** QUI-1419 — costo de lo que volvió a la bodega al reversar una entrega. */
+  @OnEvent(ORDER_ITEM_RESTOCK_COST_EVENT)
+  async handleOrderItemRestocked(event: OrderItemRestockCostEvent) {
+    try {
+      if (!(await this.isFlowEnabled(event.store_id, 'inventory', event.organization_id))) return;
+      await this.auto_entry_service.onOrderItemRestocked(event);
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for the restocked cost of order item #${event.order_item_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   /**
    * Entrada de inventario de una remisión de entrada: purchase_receipt
    * (DR inventario / CR proveedores) o customer_return (DR inventario /
@@ -2762,8 +2805,10 @@ export class AccountingEventsListener {
     store_id?: number;
     subtype: string;
     total_cost: number;
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    cost_exits?: CostExit[];
   }) {
     try {
       if (
@@ -2781,8 +2826,10 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         subtype: event.subtype,
         total_cost: Number(event.total_cost),
+        occurred_at: event.occurred_at,
         user_id: event.user_id,
         supplier: event.supplier,
+        cost_exits: event.cost_exits,
       });
       this.logger.log(
         `Auto-entry created for dispatch_note.received #${event.dispatch_note_id} (${event.subtype})`,
@@ -2810,8 +2857,11 @@ export class AccountingEventsListener {
     direction: string;
     subtype: string;
     total_cost: number;
+    occurred_at: Date;
     user_id?: number;
     supplier?: { id: number; name?: string; tax_id?: string };
+    cost_exits?: CostExit[];
+    received_cost?: number;
   }) {
     try {
       if (
@@ -2830,8 +2880,11 @@ export class AccountingEventsListener {
         direction: event.direction,
         subtype: event.subtype,
         total_cost: Number(event.total_cost),
+        occurred_at: event.occurred_at,
         user_id: event.user_id,
         supplier: event.supplier,
+        cost_exits: event.cost_exits,
+        received_cost: event.received_cost,
       });
       this.logger.log(
         `Auto-entry created for dispatch_note.void #${event.dispatch_note_id} (${event.direction}/${event.subtype})`,
@@ -3277,6 +3330,7 @@ export class AccountingEventsListener {
   @OnEvent('wallet.debited')
   async handleWalletDebited(event: {
     wallet_id: number;
+    wallet_transaction_id?: number;
     store_id: number;
     organization_id: number;
     amount: number;
@@ -3295,6 +3349,7 @@ export class AccountingEventsListener {
         return;
       await this.auto_entry_service.onWalletDebited({
         wallet_id: event.wallet_id,
+        wallet_transaction_id: event.wallet_transaction_id,
         organization_id: event.organization_id,
         store_id: event.store_id,
         amount: Number(event.amount),
@@ -3320,6 +3375,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    refunded_at?: Date | null;
     payment_source?: string | null;
     bank_account_id?: number | null;
   }) {
@@ -3338,6 +3394,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        refunded_at: event.refunded_at,
         payment_source: event.payment_source,
         bank_account_id: event.bank_account_id,
       });
@@ -3359,6 +3416,7 @@ export class AccountingEventsListener {
     store_id?: number;
     amount: number;
     user_id?: number;
+    expense_date?: Date | null;
     expense_kind?: ExpenseEventKind;
     support_document_paid?: boolean;
   }) {
@@ -3377,6 +3435,7 @@ export class AccountingEventsListener {
         store_id: event.store_id,
         amount: Number(event.amount),
         user_id: event.user_id,
+        expense_date: event.expense_date,
         expense_kind: event.expense_kind,
         support_document_paid: event.support_document_paid,
       });

@@ -16,13 +16,14 @@ import {
   supportedBank,
   UNTRUSTED_NOTICE_LABEL,
 } from '../payment-validation.types';
-import { findBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
+import { needsBankChoice } from '../../../../common/banks/colombian-banks';
+import { findAccountBank, findBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
 
 export interface ScorablePayment extends MatchablePayment {
   /** Referencia que el cliente escribió al subir el comprobante. */
   receipt_reference?: string | null;
   /** Cuenta de la tienda que declara el pago; sin ella no se suma la cuenta (T154). */
-  destination_account?: { last4: string | null; bank: string | null } | null;
+  destination_account?: { last4: string | null; bank: string | null; bank_code?: string | null } | null;
 }
 
 export interface ScorableNotice {
@@ -269,7 +270,7 @@ export function nameWordCount(value: string | null | undefined): number {
 }
 
 export const SINGLE_NAME_NOTE = 'El cliente solo tiene un nombre; no alcanza para comprobarlo';
-export const BANK_NAME_SUGGESTION = 'Escribe el nombre del banco en la cuenta';
+export const BANK_NAME_SUGGESTION = 'Elige el banco de la cuenta';
 
 /** «Bancolombia no la envía» o «No viene en el aviso»: que falte la referencia es normal. */
 export function missingReferenceNote(noticeBank: string | null | undefined): string {
@@ -280,14 +281,15 @@ export function missingReferenceNote(noticeBank: string | null | undefined): str
 /**
  * Banco del aviso contra el banco de la cuenta de la tienda (T154). `null` si
  * alguno no se reconoce (hay tiendas que escriben ahí el nombre del titular):
- * eso es neutro. El banco del comprobante es el de quien paga y nunca entra.
+ * eso es neutro, igual que «Otro» en la cuenta (QUI-1461). El banco del comprobante es el de quien paga y nunca entra.
  */
 export function noticeBankAgrees(
   noticeBank: string | null | undefined,
   accountBank: string | null | undefined,
+  accountBankCode?: string | null,
 ): boolean | null {
   const notice = findBank(noticeBank ?? '');
-  const account = findBank(accountBank ?? '');
+  const account = findAccountBank({ bank_name: accountBank, bank_code: accountBankCode });
   return notice && account ? notice.code === account.code : null;
 }
 
@@ -304,7 +306,7 @@ function explainAccount(payment: ScorablePayment, notice: ScorableNotice): Expla
   if (!notice.destination_account_last4) return { state: 'missing', text: 'El aviso no dice a qué cuenta llegó el dinero' };
   if (!account?.last4) return { state: 'missing', text: 'El pago no tiene registrada la cuenta de destino' };
   if (account.last4 !== notice.destination_account_last4) return { state: 'against', text: 'El dinero llegó a otra cuenta' };
-  const sameBank = noticeBankAgrees(notice.bank, account.bank);
+  const sameBank = noticeBankAgrees(notice.bank, account.bank, account.bank_code);
   if (sameBank === false) {
     return { state: 'against', text: 'El aviso es de un banco distinto al de tu cuenta de destino' };
   }
@@ -313,7 +315,7 @@ function explainAccount(payment: ScorablePayment, notice: ScorableNotice): Expla
     : 'El dinero llegó a tu cuenta de destino';
   return {
     state: 'ok',
-    text: notice.bank && sameBank === null ? `${text}. No reconocemos su banco: ${lowerFirst(BANK_NAME_SUGGESTION)}` : text,
+    text: notice.bank && needsBankChoice({ bank_name: account.bank, bank_code: account.bank_code }) ? `${text}. No reconocemos su banco: ${lowerFirst(BANK_NAME_SUGGESTION)}` : text,
   };
 }
 

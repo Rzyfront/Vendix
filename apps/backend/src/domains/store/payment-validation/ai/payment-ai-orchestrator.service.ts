@@ -400,8 +400,8 @@ export class PaymentAiOrchestratorService {
     const account = ctx.payment.bank_account_id
       ? ((await this.prisma.bank_accounts.findFirst({
           where: { id: ctx.payment.bank_account_id },
-          select: { account_number: true, bank_name: true },
-        })) as { account_number: string | null; bank_name: string | null } | null)
+          select: { account_number: true, bank_name: true, bank_code: true },
+        })) as { account_number: string | null; bank_name: string | null; bank_code?: string | null } | null)
       : null;
     const paymentAccountLast4 = lastDigits(account?.account_number);
     const comparison = compareReceipt(
@@ -413,6 +413,7 @@ export class PaymentAiOrchestratorService {
         receipt_reference: ctx.payment.receipt_reference ?? null,
         destination_account_last4: paymentAccountLast4,
         bank: account?.bank_name ?? null,
+        bank_code: account?.bank_code ?? null,
       },
       notice
         ? {

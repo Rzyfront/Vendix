@@ -179,6 +179,7 @@ const EXCLUDED_SEND_SITES: ExcludedSite[] = [
   { file: 'domains/organization/users/users.service.ts', member: 'invite', calls: 1, reason: 'Invitación de usuario del personal' },
   { file: 'domains/organization/onboarding/onboarding-wizard.service.ts', member: 'resendVerificationEmail', calls: 1, reason: 'Onboarding: Vendix a la tienda' },
   { file: 'domains/organization/settings/fiscal-scope-events.listener.ts', member: 'handleFiscalScopeChanged', calls: 1, reason: 'Aviso a administradores de la organización' },
+  { file: 'domains/organization/settings/fiscal-scope-events.listener.ts', member: 'handleScheduleNotice', calls: 1, reason: 'Aviso a administradores de la organización: cambio de facturación programado (QUI-1451)' },
   { file: 'domains/store/workflows/engine/workflow-email.service.ts', member: 'send', calls: 1, reason: 'Aviso de etapa a usuario del personal' },
   { file: 'domains/store/notifications/notification-email.service.ts', member: 'send', calls: 1, reason: 'Avisos internos y resumen al personal' },
   { file: 'domains/store/notifications/notification-email.service.ts', member: 'sendReady', calls: 1, reason: 'Correo al personal que esperó el fin de su silencio (QUI-1395)' },

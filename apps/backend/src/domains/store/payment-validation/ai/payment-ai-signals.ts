@@ -24,6 +24,7 @@ import {
   normalizeReference,
   noticeBankAgrees,
 } from '../services/payment-scoring';
+import { OTHER_BANK_CODE } from '../../../../common/banks/colombian-banks';
 import { findBank } from '../../accounting/bank-reconciliation/parsers/statement-bank.util';
 import {
   DEFAULT_STORE_TIMEZONE,
@@ -44,6 +45,7 @@ export interface ComparisonPayment {
   receipt_reference: string | null;
   destination_account_last4: string | null;
   bank: string | null;
+  bank_code?: string | null;
 }
 
 /** Datos del aviso candidato que entran a la comparación. */
@@ -166,12 +168,12 @@ export function annotateRows(rows: AiComparisonRow[]): AiComparisonRow[] {
   return rows.map((row) => {
     const text = (value: string | number | null) => (value == null ? '' : String(value));
     if (row.field === 'bank') {
-      const agrees = hasReceipt ? noticeBankAgrees(noticeBank, text(row.payment)) : null;
+      const agrees = hasReceipt ? noticeBankAgrees(noticeBank, text(row.payment), row.other_bank ? OTHER_BANK_CODE : null) : null;
       // Solo un banco reconocido: el texto libre leído del comprobante no llega a las frases.
       const paidFrom = findBank(text(row.receipt));
       const notes: string[] = [];
       if (paidFrom) notes.push(`Pagó desde ${paidFrom.name}`);
-      if (noticeBank && text(row.payment) && !findBank(text(row.payment))) notes.push(BANK_NAME_SUGGESTION);
+      if (noticeBank && text(row.payment) && !row.other_bank && !findBank(text(row.payment))) notes.push(BANK_NAME_SUGGESTION);
       return { ...row, match: agrees === null ? 'unknown' : agrees ? 'match' : 'diff', note: notes.join('. ') || null };
     }
     if (row.match !== 'unknown') return row;
@@ -231,6 +233,7 @@ export function compareReceipt(
       notice: notice?.bank ?? null,
       // La regla del banco vive en `annotateRows`.
       match: 'unknown',
+      ...(payment.bank_code === OTHER_BANK_CODE ? { other_bank: true } : {}),
     },
     {
       field: 'payer_name',

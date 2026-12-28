@@ -273,7 +273,7 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       {} as any,
       {} as any,
       new WorkflowPeopleActions({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any),
-      new WorkflowPurchasingActions({} as any, {} as any, {} as any, {} as any),
+      new WorkflowPurchasingActions({} as any, {} as any, {} as any, {} as any, {} as any),
       new WorkflowOperationsActions({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any),
       new WorkflowHttpActions({} as any),
       new WorkflowConnectorsActions({} as any, {} as any, {} as any, {} as any, {} as any),
@@ -311,6 +311,14 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       actor_type: 'system',
       actor_id: null,
       payload: { action: 'vendix.purchase_order.create_draft', created_id: 501 },
+    });
+  });
+
+  it('QUI-1419: a warning of the action stays in the timeline', async () => {
+    createDraft.mockResolvedValueOnce({ record_id: 501, warnings: ['Noviembre está cerrado.'] });
+    await inStore(() => executor.execute(outboxRow('vendix.purchase_order.create_draft', {})));
+    expect(actionEvents('action_executed')[0].payload).toMatchObject({
+      created_id: 501, warnings: ['Noviembre está cerrado.'],
     });
   });
 

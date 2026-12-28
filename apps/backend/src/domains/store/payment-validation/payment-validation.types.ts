@@ -386,6 +386,8 @@ export interface AiComparisonRow {
   note?: string | null;
   /** Solo en la fecha: la hora del comprobante también cuadra con la del aviso (±15 min). */
   time_matches?: boolean;
+  /** Solo en el banco: la tienda eligió «Otro», así que no se compara (QUI-1461). */
+  other_bank?: boolean;
 }
 
 /** Entrada estructurada del modelo de decisión (H2, S3). Sin imagen ni texto crudo. */

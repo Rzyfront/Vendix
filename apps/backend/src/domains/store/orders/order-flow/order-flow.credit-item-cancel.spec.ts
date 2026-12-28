@@ -132,6 +132,7 @@ function build(o: Opts = {}) {
     payments: [],
     invoices: [],
     order_events: [],
+    inventory_transactions: [],
   };
   const table = (name: string) => ({
     findFirst: jest.fn(async ({ where, orderBy }: any = {}) => {

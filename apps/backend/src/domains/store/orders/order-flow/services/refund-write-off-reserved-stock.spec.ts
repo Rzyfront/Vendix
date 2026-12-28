@@ -202,6 +202,7 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
       kitchen_ticket_items: new MemoryTable(),
       inventory_transactions: new MemoryTable(),
       inventory_movements: new MemoryTable(),
+      inventory_cost_layers: new MemoryTable(),
       inventory_valuation_snapshots: new MemoryTable(),
       store_settings: new MemoryTable(),
     };

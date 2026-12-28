@@ -2,6 +2,9 @@ import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { COLOMBIAN_PAYROLL_DEFAULTS_2026 } from '../calculation/colombian-rules';
+import { ErrorCodes, VendixHttpException } from '../../../../common/errors';
+import { AccountingEntryFailureService } from '../../accounting/auto-entries/accounting-entry-failure.service';
+import { AccountingEventsListener } from '../../accounting/auto-entries/accounting-events.listener';
 import { AutoEntryService } from '../../accounting/auto-entries/auto-entry.service';
 import {
   SETTLEMENT_CALCULATION_VERSION,
@@ -41,8 +44,35 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     const other_store = jest
       .fn()
       .mockResolvedValue(options.other_store ?? null);
+    const tray_rows: any[] = [];
+    const tray_find = async ({ where }: any) =>
+      tray_rows.filter(
+        (row) =>
+          row.source_id === where.source_id &&
+          (where.source_type.in ?? [where.source_type]).includes(row.source_type),
+      );
+    const tray = {
+      findFirst: jest.fn(async (query: any) => (await tray_find(query)).pop() ?? null),
+      findMany: jest.fn(tray_find),
+      // La base lo guarda como JSON: las fechas vuelven como texto.
+      create: jest.fn(async ({ data }: any) => {
+        const row = { id: tray_rows.length + 1, ...JSON.parse(JSON.stringify(data)) };
+        tray_rows.push(row);
+        return row;
+      }),
+      updateMany: jest.fn(),
+    };
     const prisma: any = {
-      withoutScope: () => ({ employee_stores: { findFirst: other_store } }),
+      withoutScope: () => ({
+        employee_stores: { findFirst: other_store },
+        accounting_entry_failures: tray,
+        accounting_entries: {
+          findMany: jest.fn().mockResolvedValue([]),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+        // Nunca cambió de modo fiscal: un solo libro.
+        fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
+      }),
       employees: {
         findFirst: jest
           .fn()
@@ -73,7 +103,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
         .mockResolvedValue(COLOMBIAN_PAYROLL_DEFAULTS_2026),
       getPublishedLegalValues: jest.fn().mockResolvedValue(null),
     };
-    const events = { emit: jest.fn() };
+    const events = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     const fiscalScope = {
       resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 10 }),
       getFiscalScope: jest.fn().mockResolvedValue('STORE'),
@@ -88,7 +118,41 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       events as any,
       fiscalScope as any,
     );
-    return { service, prisma, rules, events, write, other_store };
+    return { service, prisma, rules, events, write, other_store, tray };
+  };
+
+  /** Oyente, contabilidad y bandeja reales, con el mes del asiento cerrado. */
+  const closeMonth = ({ prisma, events }: ReturnType<typeof build>) => {
+    const logger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const auto: any = Object.create(AutoEntryService.prototype);
+    Object.assign(auto, {
+      prisma,
+      logger,
+      errors_in_tray: new WeakSet(),
+      store_tz_cache: new Map([[70, 'America/Bogota']]),
+      entry_failure_service: new AccountingEntryFailureService(prisma, {
+        add: jest.fn(),
+      } as any),
+      getProvisionAvailableBalance: jest.fn().mockResolvedValue(0),
+      resolveAccountLine: jest.fn().mockResolvedValue(null),
+      postAutoEntry: jest.fn(async () => {
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_PERIOD_CLOSED,
+          "Fiscal period '2026-12' (id 4) is closed; auto-entry rejected.",
+        );
+      }),
+    });
+    const listener: any = Object.create(AccountingEventsListener.prototype);
+    Object.assign(listener, {
+      logger,
+      auto_entry_service: auto,
+      isFlowEnabled: jest.fn().mockResolvedValue(true),
+    });
+    events.emitAsync.mockImplementation(async (event: string, payload: any) => {
+      if (event === 'settlement.approved') await listener.handleSettlementApproved(payload);
+      if (event === 'settlement.paid') await listener.handleSettlementPaid(payload);
+      return [];
+    });
   };
 
   beforeEach(() => {
@@ -98,7 +162,10 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       user_id: 5,
     } as any);
   });
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
 
   const dto = {
     employee_id: 7,
@@ -559,7 +626,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       errorCode: 'SETTLEMENT_STATUS_002',
     });
     expect(write).not.toHaveBeenCalled();
-    expect(events.emit).not.toHaveBeenCalled();
+    expect(events.emitAsync).not.toHaveBeenCalled();
   });
 
   it('pagar una aprobada antes del cambio usa sus valores guardados', async () => {
@@ -568,7 +635,7 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
     });
     await service.pay(80);
     expect(saved(write)).toEqual({ status: 'paid' });
-    expect(events.emit).toHaveBeenCalledWith(
+    expect(events.emitAsync).toHaveBeenCalledWith(
       'settlement.paid',
       expect.objectContaining({
         severance: 1_500_000,
@@ -579,6 +646,63 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       }),
     );
     expect(prisma.payroll_novelties.findMany).not.toHaveBeenCalled();
+  });
+
+  it('QUI-1419: con el mes del asiento cerrado, aprobar avisa y dice que no se registre dos veces', async () => {
+    const h = build({
+      settlement: {
+        ...old_settlement,
+        status: 'calculated',
+        termination_date: day('2026-11-30'),
+        calculation_detail: { calculation_version: SETTLEMENT_CALCULATION_VERSION },
+      },
+    });
+    const { service, events, prisma } = h;
+    closeMonth(h);
+    // 9 p. m. del 31 de diciembre en Colombia.
+    const approved_at = new Date('2027-01-01T02:00:00.000Z');
+    jest.useFakeTimers().setSystemTime(approved_at);
+    const approved: any = await service.approve(80);
+    // La fecha del retiro no viaja: el asiento queda el día de la aprobación.
+    expect(events.emitAsync).toHaveBeenCalledWith(
+      'settlement.approved',
+      expect.not.objectContaining({ termination_date: expect.anything() }),
+    );
+    expect(saved(h.write).approved_at).toEqual(approved_at);
+    expect(approved.accounting_warnings).toEqual([
+      expect.stringMatching(/quedó aprobada, pero diciembre de 2026 está cerrado.*quedaría dos veces/),
+    ]);
+
+    // Pagada en enero: avisa el mes de la aprobación que espera y guarda su propio día.
+    prisma.payroll_settlements.findFirst.mockResolvedValue({
+      ...old_settlement,
+      status: 'approved',
+    });
+    jest.setSystemTime(new Date('2027-01-05T15:00:00.000Z'));
+    const paid: any = await service.pay(80);
+    expect(paid.accounting_warnings).toEqual([
+      expect.stringMatching(/quedó pagada, pero diciembre de 2026 está cerrado/),
+    ]);
+    expect(
+      h.tray.create.mock.calls.map(([{ data }]: any) => [
+        data.source_type,
+        data.event_payload.entry_date.toISOString().slice(0, 10),
+      ]),
+    ).toEqual([
+      ['settlement.approved', '2026-12-31'],
+      ['settlement.paid', '2027-01-05'],
+    ]);
+  });
+
+  it('QUI-1419: cancelar una aprobada retira de la bandeja el asiento que esperaba', async () => {
+    const { service, tray } = build({
+      settlement: { ...old_settlement, organization_id: 1, status: 'approved' },
+    });
+    await service.cancel(80);
+    expect(tray.updateMany).toHaveBeenCalledWith({
+      where: { organization_id: 1, source_type: 'settlement.approved', source_id: 80, resolved_at: null },
+      data: { resolved_at: expect.any(Date) },
+    });
   });
 
   it.each([
@@ -603,8 +727,17 @@ describe('SettlementFlowService — liquidación definitiva (QUI-1126)', () => {
       await service.pay(80);
 
       const payload = (name: string) =>
-        events.emit.mock.calls.find(([event]) => event === name)![1];
+        events.emitAsync.mock.calls.find(([event]) => event === name)![1];
       const auto: any = Object.create(AutoEntryService.prototype);
+      auto.store_tz_cache = new Map([[70, 'America/Bogota']]);
+      // Organización que nunca cambió de modo: no hay libros anteriores (QUI-1451).
+      auto.prisma = {
+        withoutScope: () => ({
+          fiscal_scope_audit_log: { findFirst: jest.fn().mockResolvedValue(null) },
+          accounting_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+          accounting_entry_failures: { findMany: jest.fn().mockResolvedValue([]) },
+        }),
+      };
       auto.getProvisionAvailableBalance = jest.fn().mockResolvedValue(500_000);
       auto.resolveAccountLine = jest.fn(
         async (

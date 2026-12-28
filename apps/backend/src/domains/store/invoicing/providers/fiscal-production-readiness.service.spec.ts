@@ -209,6 +209,88 @@ describe('FiscalProductionReadinessService', () => {
     });
   });
 
+  // QUI-1451 + QUI-1396: el modo de la organización se comprueba en la misma lectura.
+  it('si la entidad pedida es la vigente, no lee aparte el modo de la organización', async () => {
+    const { service, client } = createService(readyConfig());
+    const organizations = { findUnique: jest.fn() };
+    Object.assign(client, { organizations });
+
+    await service.resolveOwnSoftwareConfig({
+      organization_id: 1,
+      store_id: 2,
+      accounting_entity_id: 77,
+      configuration_type: 'invoicing',
+      requireProduction: false,
+    });
+
+    expect(organizations.findUnique).not.toHaveBeenCalled();
+    expect(client.dian_configurations.findFirst).toHaveBeenCalledTimes(1);
+    expect(client.dian_configurations.findFirst.mock.calls[0][0].where).toMatchObject({
+      accounting_entity_id: 77,
+      accounting_entity: {
+        NOT: { fiscal_scope: 'STORE', organization: { fiscal_scope: 'ORGANIZATION' } },
+      },
+    });
+  });
+
+  it('si la organización no tiene la suya habilitada, sigue sirviendo la de la tienda', async () => {
+    const { service, client } = createService(readyConfig());
+    jest
+      .spyOn(service as any, 'withCurrentEntity')
+      .mockImplementation(async (params: any) => ({ ...params, accounting_entity_id: 99 }));
+    client.dian_configurations.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null);
+
+    await expect(
+      service.resolveOwnSoftwareConfig({
+        organization_id: 1,
+        store_id: 2,
+        accounting_entity_id: 77,
+        configuration_type: 'invoicing',
+        requireProduction: false,
+      }),
+    ).resolves.toMatchObject({ id: 1 });
+
+    expect(
+      client.dian_configurations.findFirst.mock.calls.map(
+        ([args]: any[]) => args.where.accounting_entity_id,
+      ),
+    ).toEqual([77, 99, 77]);
+  });
+
+  it('la revisión previa tampoco reporta un bloqueo cuando sirve la de la tienda, y juzga su identidad', async () => {
+    process.env.NODE_ENV = 'production';
+    process.env.DIAN_ENCRYPTION_KEY = 'test-key';
+    const { service, client } = createService(readyConfig());
+    jest
+      .spyOn(service as any, 'withCurrentEntity')
+      .mockImplementation(async (params: any) => ({ ...params, accounting_entity_id: 99 }));
+    client.dian_configurations.findFirst.mockImplementation(async ({ where }: any) =>
+      where.accounting_entity_id === 99 || where.accounting_entity ? null : readyConfig(),
+    );
+    const identity = jest
+      .spyOn(service as any, 'assertIssuerIdentityResolvable')
+      .mockResolvedValue(undefined);
+    Object.assign(client.accounting_entities, { findFirst: jest.fn().mockResolvedValue(null) });
+    const document = {
+      organization_id: 1,
+      store_id: 2,
+      accounting_entity_id: 77,
+      configuration_type: 'invoicing' as const,
+    };
+
+    await expect(service.collectIssuerReadiness(document)).resolves.toEqual([]);
+    expect(identity.mock.calls[0][0]).toMatchObject({ accounting_entity_id: 77 });
+
+    // Con la de la organización habilitada, el emisor es ella.
+    client.dian_configurations.findFirst.mockImplementation(async ({ where }: any) =>
+      where.accounting_entity ? null : readyConfig({ accounting_entity_id: where.accounting_entity_id }),
+    );
+    await service.collectIssuerReadiness(document);
+    expect(identity.mock.calls[1][0]).toMatchObject({ accounting_entity_id: 99 });
+  });
+
   it('una fila con habilitación heredada pasa el gate de producción y la prueba del set', async () => {
     process.env.NODE_ENV = 'production';
     process.env.DIAN_ENCRYPTION_KEY = 'test-key';

@@ -26,7 +26,7 @@ import {
   createBatchAwareExploders,
   expandProduction,
 } from '../../../kitchen-fire/addon-consumption';
-import { stockLineAddonConsumption } from '../../../kitchen-fire/addon-return';
+import { lineAddonsNote, stockLineAddonConsumption } from '../../../kitchen-fire/addon-return';
 import {
   PARTIAL_DISPOSITION_ACTION,
   disposedLeavesFromAudits,
@@ -826,7 +826,7 @@ export class OrderStockCommitService {
           location_id,
           quantity_change: -line.quantity,
           movement_type: 'consumption',
-          reason: `Adiciones de la línea ${item.id} (${opts.reason})`,
+          reason: lineAddonsNote(item.id, opts.reason),
           source_module: 'order_stock_commit_addons',
           user_id: userId ?? undefined,
           create_movement: true,
