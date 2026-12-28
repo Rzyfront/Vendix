@@ -766,9 +766,12 @@ describe('AddiPaymentsService (QUI-1406)', () => {
 
         await expect(approve()).resolves.toBe('applied');
         expect(request).toMatchObject({ status: 'paid', payment_link_id: links[0].id });
-        const saved = JSON.stringify([request, links[0].status, links[0].transaction_id]);
+        // Sin `updated_at`: el aviso repetido puede llegar un milisegundo después.
+        const state = () =>
+          JSON.stringify([{ ...request, updated_at: null }, links[0].status, links[0].transaction_id]);
+        const saved = state();
         await expect(approve()).resolves.toBe('applied');
-        expect(JSON.stringify([request, links[0].status, links[0].transaction_id])).toBe(saved);
+        expect(state()).toBe(saved);
         await service.returnLateApprovals();
         expect(addi.cancellations).toEqual([]);
         expect(told()).toEqual([]);
