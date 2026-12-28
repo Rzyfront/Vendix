@@ -9328,6 +9328,14 @@ export const ErrorCodes = {
   PAYVAL_AI_DISABLED: { code: 'PAYVAL_AI_DISABLED', httpStatus: 409, devMessage: 'Mejorar precisión con IA está apagado en el asistente de validación.' },
   PAYVAL_AI_NO_RECEIPT: { code: 'PAYVAL_AI_NO_RECEIPT', httpStatus: 409, devMessage: 'Este pago no tiene comprobante para analizar.' },
   PAYVAL_AI_CONFIRM_REQUIRED: { code: 'PAYVAL_AI_CONFIRM_REQUIRED', httpStatus: 400, devMessage: 'Confirma que quieres volver a analizar: se descontará otra vez de tu saldo de IA.' },
+  // QUI-1462 — «¿entró este pago?» desde Vex y WhatsApp.
+  PAYVAL_CHECK_NOT_FOUND: { code: 'PAYVAL_CHECK_NOT_FOUND', httpStatus: 404, devMessage: 'No encontramos esta consulta de pago.' },
+  PAYVAL_CHECK_FORBIDDEN: { code: 'PAYVAL_CHECK_FORBIDDEN', httpStatus: 403, devMessage: 'Tu rol no permite consultar si un pago entró. Pídeselo al dueño.' },
+  PAYVAL_CHECK_APPLY_FORBIDDEN: { code: 'PAYVAL_CHECK_APPLY_FORBIDDEN', httpStatus: 403, devMessage: 'Tu rol no permite validar pagos. Pídeselo al dueño.' },
+  PAYVAL_CHECK_INPUT: { code: 'PAYVAL_CHECK_INPUT', httpStatus: 400, devMessage: 'Envía la foto del comprobante o el valor del pago, no ambos.' },
+  PAYVAL_CHECK_NOT_CONFIRMED: { code: 'PAYVAL_CHECK_NOT_CONFIRMED', httpStatus: 409, devMessage: 'Este pago ya no está confirmado. Vuelve a consultarlo antes de aplicarlo.' },
+  PAYVAL_CHECK_SALE_MISMATCH: { code: 'PAYVAL_CHECK_SALE_MISMATCH', httpStatus: 409, devMessage: 'El valor de esta venta no es igual al que llegó al banco.' },
+  PAYVAL_CHECK_NEEDS_REVIEW: { code: 'PAYVAL_CHECK_NEEDS_REVIEW', httpStatus: 409, devMessage: 'Este pago necesita revisión. Ábrelo en Pagos para validarlo.' },
   // Station bookings with a deposit (S3 / S15 / S17)
   STATION_BOOKING_001: { code: 'STATION_BOOKING_001', httpStatus: 400, devMessage: 'Esta estación exige un anticipo para reservar.' },
   STATION_BOOKING_002: { code: 'STATION_BOOKING_002', httpStatus: 400, devMessage: 'Esta estación no recibe anticipo.' },

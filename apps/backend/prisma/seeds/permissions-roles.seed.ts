@@ -5576,6 +5576,13 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/payment-center',
       method: 'POST',
     },
+    // QUI-1462: preguntar si entró un pago no permite validarlo.
+    {
+      name: 'store:payments:check',
+      description: 'Preguntar si un pago ya entró al banco, sin poder validarlo',
+      path: '/api/store/payment-checks',
+      method: 'POST',
+    },
     // Vendix Platform · enlace prospecto CRM ↔ organización cliente
     // (odd/tasks/vendix-platform-crm-enlace.md). Prefijo `platform:` = permiso
     // de SISTEMA (`isPlatformPermission` abajo): ninguna organización puede

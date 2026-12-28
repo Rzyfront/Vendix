@@ -395,6 +395,8 @@ export class StorePrismaService extends BasePrismaService {
     // QUI-1197 F4 — IA opcional (store_id propio NOT NULL).
     'payment_ai_analyses',
     'payment_receipt_fingerprints',
+    'payment_checks',
+    'payment_blocked_attempts',
     'crm_notes',
     'crm_campaigns',
     'crm_message_templates',
@@ -2765,6 +2767,14 @@ export class StorePrismaService extends BasePrismaService {
 
   get payment_receipt_fingerprints() {
     return this.scoped_client.payment_receipt_fingerprints;
+  }
+
+  get payment_checks() {
+    return this.scoped_client.payment_checks;
+  }
+
+  get payment_blocked_attempts() {
+    return this.scoped_client.payment_blocked_attempts;
   }
 
   get crm_notes() {

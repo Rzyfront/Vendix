@@ -50,6 +50,12 @@ import { PaymentReceiptReuseService } from './ai/payment-receipt-reuse.service';
 import { PaymentAutoValidationService } from './auto/payment-auto-validation.service';
 import { PaymentAutoValidationJob } from './auto/payment-auto-validation.job';
 import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service';
+import { ReceiptReadService } from './ai/receipt-read.service';
+import { BlockedAttemptRecorder } from './blocked/blocked-attempt.recorder';
+import { PaymentCheckController } from './check/payment-check.controller';
+import { PaymentCheckFollowUpProcessor } from './check/payment-check-follow-up.processor';
+import { PAYMENT_CHECK_QUEUE, PaymentCheckFollowUpQueue } from './check/payment-check-follow-up.queue';
+import { PaymentCheckService } from './check/payment-check.service';
 
 /**
  * QUI-1197 — módulo Pagos + asistente de validación de pagos.
@@ -78,6 +84,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     OrderHistoryModule,
     // El root BullMQ (Redis) es @Global vía QueueModule: aquí solo la cola local.
     BullModule.registerQueue({ name: PAYMENT_AI_QUEUE }),
+    BullModule.registerQueue({ name: PAYMENT_CHECK_QUEUE }),
   ],
   controllers: [
     PaymentCenterController,
@@ -88,6 +95,7 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     PaymentBankGuideController,
     PaymentAiController,
     PaymentReceiptUploadController,
+    PaymentCheckController,
   ],
   providers: [
     EncryptionService,
@@ -123,7 +131,18 @@ import { PaymentReceiptSourceService } from './ai/payment-receipt-source.service
     // QUI-1449: validación automática (en pruebas, apagada por defecto).
     PaymentAutoValidationService,
     PaymentAutoValidationJob,
+    // QUI-1462: «¿entró este pago?» desde Vex y WhatsApp.
+    ReceiptReadService,
+    BlockedAttemptRecorder,
+    PaymentCheckFollowUpQueue,
+    PaymentCheckFollowUpProcessor,
+    PaymentCheckService,
   ],
-  exports: [PAYMENT_NOTICE_RECEIVER, PaymentValidationActionsService, PaymentReceiptUploadService],
+  exports: [
+    PAYMENT_NOTICE_RECEIVER,
+    PaymentValidationActionsService,
+    PaymentReceiptUploadService,
+    PaymentCheckService,
+  ],
 })
 export class PaymentValidationModule {}
