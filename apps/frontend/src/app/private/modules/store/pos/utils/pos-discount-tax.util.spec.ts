@@ -75,6 +75,8 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
     ['escala por cantidad en porcentaje',
       [bread(), soap(), cookie()], [promo(3500, { product_ids: [1, 3], tier_percentage: 7 })],
       [55000, 3054.1, 6854.1]],
+    ['IVA incluido, $1.000 con 15 %: $850 exactos',
+      [line(8, 1000, 840.34, [0.19])], [promo(150, { product_ids: [8] })], [840.34, 126.05, 135.71]],
     ['producto que queda gratis', [cookie(), soap()], [promo(5000, { product_ids: [2] })], [35000, 5000, 5700]],
   ];
 
@@ -83,10 +85,9 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
       expect(discountedCartTotals(items, discounts)).toEqual(
         jasmine.objectContaining({ subtotal, discountAmount, taxAmount }),
       );
-      // Cuadra con lo que se cobra (bruto − descuento). El servidor también deja
-      // suelto un centavo cuando ninguna base de la línea mayor lo cierra.
+      // Cuadra al centavo con lo que se cobra (bruto − descuento).
       const charged = items.reduce((s, i) => s + i.totalPrice, 0) - discounts.reduce((s, d) => s + d.amount, 0);
-      expect(Math.abs(subtotal - discountAmount + taxAmount - charged)).toBeLessThan(0.011);
+      expect(Math.round((subtotal - discountAmount + taxAmount) * 100)).toBe(Math.round(charged * 100));
     });
   }
 
@@ -111,6 +112,14 @@ describe('discountedCartTotals (igual que la orden guardada)', () => {
 });
 
 describe('contra las funciones del servidor', () => {
+  it('QUI-1404: con el producto mayor gratis y cupón, cierra igual que el servidor', () => {
+    const items = [[41400, 2], [3500, 4], [2700, 5]].map(([price, units], i) =>
+      line(i + 1, price, resolveLineTotals(price, [{ rate: 0.19, is_inclusive: true }]).base, [0.19], units),
+    );
+    const totals = discountedCartTotals(items, [promo(82800, { product_ids: [1] }), coupon(2750)]);
+    expect(Math.round((totals.subtotal - totals.discountAmount + totals.taxAmount) * 100)).toBe(2475000);
+  });
+
   it('reparte y recalcula igual en 400 carritos variados', () => {
     let seed = 2211;
     const next = (max: number) => {

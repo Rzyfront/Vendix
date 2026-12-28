@@ -3722,6 +3722,14 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
       expect(summary().subtotal + summary().taxAmount).toBe(40700);
     });
 
+    it('QUI-1404: 10 % sobre un producto con IVA sumado, $37.130', async () => {
+      await firstValueFrom(service.applyPromotions([
+        { ...cookiePromo, id: 4, type: 'percentage', value: 10, promotion_products: [{ product_id: 1 }] },
+      ]));
+      expect(service.getCurrentState().appliedDiscounts.map((d) => d.amount)).toEqual([3570]);
+      expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 3000, taxAmount: 5130, total: 37130 }));
+    });
+
     it('promoción automática de una categoría', async () => {
       await firstValueFrom(service.applyPromotions([
         { ...cookiePromo, scope: 'category', promotion_products: [], promotion_categories: [{ category_id: 2 }] },
@@ -3773,7 +3781,7 @@ describe('PosCartService — loadFromOrder repone shippingContext (flete del bor
         promotion_quantity_tiers: [{ id: 1, min_quantity: 3, max_quantity: null, type: 'fixed_amount', value: 4000 }],
       };
       await firstValueFrom(service.applyPromotions([scaled]));
-      expect(summary()).toEqual(jasmine.objectContaining({ taxAmount: 5061.35, total: 36700 }));
+      expect(summary()).toEqual(jasmine.objectContaining({ taxAmount: 5061.34, total: 36700 }));
 
       // 2 + 1 unidades suman 3, pero ningún producto llega: no descuenta.
       const two = { ...soap, quantity: 2, totalPrice: 23800, taxAmount: 3800 };
@@ -4168,6 +4176,35 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
       expect(service.couponBlocksCharge()).toBeFalse();
     });
 
+    it('QUI-1404: IVA sumado y dos que se acumulan, $36.130 como en el cobro', () => {
+      answer(served(1, 10, 3570), served(2, 1000, 1000, { type: 'fixed_amount' }));
+      setItems([
+        line(1, 10000, {
+          quantity: 3, finalPrice: 11900, totalPrice: 35700, taxAmount: 5700,
+          product: { id: '1', name: 'Jabón', tax_assignments: [{ tax_categories: { tax_rates: [{ rate: '0.19' }] } }] },
+        }),
+        line(2, 5000),
+      ]);
+      load([promo(1, 10), promo(2, 1000, { type: 'fixed_amount' })]);
+      settle();
+      expect(amounts()).toEqual([3570, 1000]);
+      expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 4000, taxAmount: 5130, total: 36130 }));
+    });
+
+    it('QUI-1404: «Se acumulan» con una sola escala de toda la orden también pregunta', () => {
+      spyOn(service as any, 'buildTierBadgeLabel').and.returnValue('');
+      answer();
+      setItems(both());
+      // El servidor usa su valor general (0) y no el 10 % del tramo.
+      load([promo(1, 0, {
+        scope: 'order', promotion_products: [], rule_type: 'quantity_tiered', quantity_grouping: 'cart_total',
+        promotion_quantity_tiers: [{ id: 1, min_quantity: 2, max_quantity: null, type: 'percentage', value: 10 }],
+      })]);
+      settle();
+      expect(quote).toHaveBeenCalledTimes(1);
+      expect(summary().total).toBe(20000);
+    });
+
     it('límite por cliente: al que ya la usó no se le muestra; al quitar el cliente vuelve', () => {
       settings.and.returnValue({ promotions: {} });
       setItems([line(1, 10000)]);
@@ -4530,6 +4567,137 @@ describe('PosCartService — el cupón sigue a la venta (V12)', () => {
     expect(message).toContain('permiso');
     expect(message).not.toContain('conexión');
     expect(service.getAppliedCoupon()).not.toBeNull();
+  });
+
+  it('QUI-1404 m2: al elegir un cliente que ya agotó el cupón, se quita con aviso antes de cobrar', () => {
+    setItems([line(1, 10000)]);
+    applyTen();
+    expect(summary().total).toBe(9000);
+    validateCoupon.and.returnValue(rejection('CPN_LIMIT_002'));
+    service.setCustomer({ id: 77, first_name: 'Ana' } as any).subscribe();
+    TestBed.tick();
+    expect(service.couponBlocksCharge()).toBeTrue();
+    settle();
+    expect(lastRequest().customer_id).toBe(77);
+    expect(service.getAppliedCoupon()).toBeNull();
+    expect(summary().total).toBe(10000);
+    expect(toast.warning).toHaveBeenCalledOnceWith(jasmine.any(String), 'Se quitó el código DIEZ');
+    expect(service.couponBlocksCharge()).toBeFalse();
+  });
+
+  describe('QUI-1404 M1: reabrir una orden con promoción, cupón e IVA sumado', () => {
+    // 3 jabones de $10.000 + IVA con 10 % y una galleta de $5.000; cupón del 10 %.
+    const soapPromo = {
+      id: 4, name: 'Jabón', type: 'percentage', value: 10, priority: 0, is_auto_apply: true,
+      state: 'active', rule_type: 'flat', scope: 'product', promotion_products: [{ product_id: 1 }],
+    };
+    const catalog = (id: number): any => ({
+      id: String(id), name: `P${id}`, sku: `S${id}`, price: id === 1 ? 10000 : 5000,
+      final_price: id === 1 ? 11900 : 5000, stock: 50, track_inventory: false, isActive: true,
+      has_variants: false, product_variants: [], tax_assignments: [], product_type: 'physical',
+    });
+    const row = (id: number, quantity: number, tax_amount_item: number) => ({
+      id: 100 + id, product_id: id, product_name: `P${id}`, quantity,
+      unit_price: catalog(id).price, final_unit_price: catalog(id).final_price,
+      total_price: catalog(id).price * quantity, tax_amount_item, products: catalog(id),
+    });
+    const saved = {
+      id: 500, order_number: 'ORD-500', subtotal_amount: 35000, discount_amount: 6200, tax_amount: 4617,
+      grand_total: 33417, users: { id: 99, first_name: 'Ana' },
+      order_promotions: [{ promotion_id: 4, discount_amount: 3570, promotions: soapPromo }],
+      coupon_uses: [{
+        coupon_id: 9, discount_applied: 3713,
+        coupon: { id: 9, code: 'DIEZ', discount_type: 'PERCENTAGE', discount_value: 10 },
+      }],
+      order_items: [row(1, 3, 1539), row(2, 1, 0)],
+    };
+    const promotions = [soapPromo];
+    /** La caja vuelve a aplicar las promociones cuando cambian las líneas. */
+    const reapply = () => {
+      TestBed.tick();
+      service.applyPromotions(promotions).subscribe();
+      TestBed.tick();
+    };
+    const addCookie = () => {
+      service.addToCart({ product: catalog(2), quantity: 1 } as any).subscribe();
+      reapply();
+    };
+
+    beforeEach(() => {
+      // El servidor guarda las líneas, deja el descuento en 0 y conserva promoción y cupón.
+      let rows: any[] = [];
+      posApi.updateOrderItems.and.callFake((_id: number, items: any[]) => {
+        rows = items.map((item) =>
+          row(Number(item.product_id), item.quantity, Number(item.product_id) === 1 ? 1900 : 0),
+        );
+        return of({ id: 500 });
+      });
+      posApi.getOrderById.and.callFake(() => of({ data: {
+        ...saved, order_items: rows, discount_amount: 0,
+        subtotal_amount: rows.reduce((total, item) => total + item.total_price, 0),
+        tax_amount: rows.reduce((total, item) => total + item.tax_amount_item * item.quantity, 0),
+      } }));
+      service.setActivePromotions(promotions);
+      service.loadFromOrder(saved).subscribe();
+      reapply();
+      settle();
+    });
+
+    it('«Modificar» muestra los $33.417 guardados y deja cobrar', () => {
+      expect(service.getCurrentState().appliedDiscounts.map((d) => d.amount)).toEqual([3570, 3713]);
+      expect(summary()).toEqual(jasmine.objectContaining({ discountAmount: 6200, taxAmount: 4617, total: 33417 }));
+      expect(service.getCurrentState().hasUnsavedChanges).toBeFalsy();
+      expect(service.couponBlocksCharge()).toBeFalse();
+    });
+
+    it('promoción de categoría, terminada o sin cargar aún: el IVA sigue siendo el guardado', () => {
+      const reopen = (scope: string, live: any[]) => {
+        service.setActivePromotions(live);
+        service.loadFromOrder({
+          ...saved,
+          order_promotions: [{ promotion_id: 4, discount_amount: 3570, promotions: { ...soapPromo, scope } }],
+          order_items: [
+            { ...row(1, 3, 1539), discount_amount: 5700 },
+            { ...row(2, 1, 0), discount_amount: 500 },
+          ],
+        }).subscribe();
+        return summary();
+      };
+      const category = {
+        ...soapPromo, scope: 'category', promotion_products: [], promotion_categories: [{ category_id: 1 }],
+      };
+      const expected = jasmine.objectContaining({ discountAmount: 6200, taxAmount: 4617, total: 33417 });
+      expect(reopen('category', [category])).withContext('de categoría').toEqual(expected);
+      expect(reopen('category', [])).withContext('de categoría, sin lista').toEqual(expected);
+      expect(reopen('product', [])).withContext('de producto, sin lista').toEqual(expected);
+    });
+
+    it('agregar otra galleta: espera el recálculo y queda en $37.917', () => {
+      addCookie();
+      expect(service.couponBlocksCharge()).toBeTrue();
+      settle();
+      expect(lastRequest()).toEqual(jasmine.objectContaining({ order_id: 500, cart_subtotal: 42130 }));
+      expect(summary().total).toBe(37917);
+      expect(service.couponBlocksCharge()).toBeFalse();
+    });
+
+    it('quitar la galleta: queda en $28.917', () => {
+      const cookie = service.getCurrentState().items.find((item) => Number(item.product.id) === 2)!;
+      service.removeFromCart(cookie.id).subscribe();
+      reapply();
+      settle();
+      expect(summary().total).toBe(28917);
+    });
+
+    it('si a un mesero le responden 403, el cupón que puso otra persona sigue y no se cobra', () => {
+      validateCoupon.and.returnValue(rejection('AUTH_PERM_001', 403));
+      addCookie();
+      settle();
+      expect(service.getCurrentState().appliedCoupon?.code).toBe('DIEZ');
+      expect(service.getAppliedCoupon()?.coupon_code).toBe('DIEZ');
+      expect(toast.warning).not.toHaveBeenCalled();
+      expect(service.couponBlocksCharge()).toBeTrue();
+    });
   });
 
   it('un cupón de valor fijo nunca descuenta más que lo que dejan las promociones', () => {

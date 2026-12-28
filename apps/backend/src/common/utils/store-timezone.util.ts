@@ -97,6 +97,17 @@ export async function resolveStoreTimezone(
   prisma: StorePrismaService,
   storeId: number,
 ): Promise<string> {
+  return (await readStoreTimezoneAndSettings(prisma, storeId)).timezone;
+}
+
+/**
+ * The timezone of {@link resolveStoreTimezone} plus the settings JSON it already
+ * read, for callers that need both without a second trip for the same row.
+ */
+export async function readStoreTimezoneAndSettings(
+  prisma: StorePrismaService,
+  storeId: number,
+): Promise<{ timezone: string; settings: unknown }> {
   const settings = await prisma.store_settings.findFirst({
     where: { store_id: storeId },
     select: { settings: true, stores: { select: { timezone: true } } },
@@ -106,7 +117,10 @@ export async function resolveStoreTimezone(
     | string
     | null
     | undefined;
-  return resolveTimezoneCascade(columnTz, jsonTz);
+  return {
+    timezone: resolveTimezoneCascade(columnTz, jsonTz),
+    settings: settings?.settings ?? null,
+  };
 }
 
 /**

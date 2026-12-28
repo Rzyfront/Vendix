@@ -10,6 +10,7 @@ import {
   FiscalCloseSession,
   FiscalConfigChecklist,
   FiscalDataEnvelope,
+  StoreRnt,
   FiscalEvidence,
   FiscalObligation,
   FiscalOperationEvent,
@@ -401,6 +402,17 @@ export class FiscalOperationsService {
       this.getSettingsUrl(scope, 'fiscal-data'),
       payload,
     );
+  }
+
+  /** QUI-1441 — RNT de la tienda: el mismo dato de Hotelería. */
+  getStoreRnt(): Observable<ApiResponse<StoreRnt>> {
+    return this.http.get<ApiResponse<StoreRnt>>(this.getSettingsUrl('store', 'rnt'));
+  }
+
+  saveStoreRnt(rnt_number: string): Observable<ApiResponse<Pick<StoreRnt, 'rnt_number'>>> {
+    return this.http.put<ApiResponse<Pick<StoreRnt, 'rnt_number'>>>(this.getSettingsUrl('store', 'rnt'), {
+      rnt_number,
+    });
   }
 
   /**

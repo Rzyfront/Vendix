@@ -102,6 +102,7 @@ import {
   savedOrderTipBase,
   lineTaxBeforeDiscount,
   promotionLineScope,
+  promotionLineTotal,
   promotionUnitPrice,
   PromotionRules,
 } from '../utils/pos-discount-tax.util';
@@ -618,7 +619,12 @@ export class PosCartService {
   private needsServerPromotions(items: CartItem[], hasCustomer: boolean): boolean {
     const automatic = this.activePromotions().filter((promo) => promo.is_auto_apply);
     if (automatic.length === 0) return false;
-    if (automatic.length > 1 && this.promotionRules().stacking) return true;
+    // Al acumular, el servidor cotiza una escala de toda la orden con su valor
+    // general y no con el del tramo: ni siquiera sola la calcula igual la caja.
+    const orderScale = automatic.some(
+      (promo) => promo.rule_type === 'quantity_tiered' && !promotionLineScope(promo),
+    );
+    if (this.promotionRules().stacking && (automatic.length > 1 || orderScale)) return true;
     if (hasCustomer && automatic.some((promo) => Number(promo.per_customer_limit) > 0)) return true;
     // El servidor nunca pasa de 90 %.
     const cap = Math.min(
@@ -2173,14 +2179,16 @@ export class PosCartService {
 
   /**
    * Orden guardada: los productos que quedaron con descuento son los de la
-   * promoción. Con cupón todas las líneas lo tienen y no se pueden distinguir.
+   * promoción. Con cupón todas las líneas lo tienen: la promoción vigente dice
+   * cuáles son los suyos y, si no se sabe y es una sola, son los que bajaron más
+   * que el resto.
    */
   private savedPromotionScope(order: any, row: any): PromotionLineScope | undefined {
     const scope = row.promotions?.scope;
     const hasCoupon =
       !this.savedCodePromotion(order) &&
       (order?.coupon_id != null || !!order?.coupon_code || (order?.coupon_uses?.length ?? 0) > 0);
-    if ((scope !== 'product' && scope !== 'category') || hasCoupon) return undefined;
+    if (scope !== 'product' && scope !== 'category') return undefined;
     // Con varias promociones, la vigente dice cuáles de esos son los suyos. Los
     // productos de la orden no traen categorías: a la de categoría le quedan los
     // que no son de otra promoción de producto.
@@ -2189,6 +2197,17 @@ export class PosCartService {
       return promo ? promotionLineScope(promo)?.product_ids : undefined;
     };
     const mine = liveProductIds(row);
+    if (hasCoupon) {
+      const inOrder = (order?.order_items ?? [])
+        .map((item: any) => Number(item.product_id))
+        .filter((id: number) => mine?.includes(id));
+      if (inOrder.length > 0) return { product_ids: inOrder };
+      // En una escala cada producto puede bajar distinto: ahí no se deduce.
+      const deducible =
+        order?.order_promotions?.length === 1 && row.promotions?.rule_type !== 'quantity_tiered';
+      const deeper = deducible ? this.deeperDiscountedProducts(order) : [];
+      return deeper.length > 0 ? { product_ids: deeper } : undefined;
+    }
     const others = (order?.order_promotions ?? [])
       .filter((other: any) => Number(other.promotion_id) !== Number(row.promotion_id))
       .flatMap((other: any) => liveProductIds(other) ?? []);
@@ -2198,6 +2217,32 @@ export class PosCartService {
     if (productIds.length === 0) return undefined;
     const own = productIds.filter((id: number) => mine?.includes(id) ?? !others.includes(id));
     return { product_ids: own.length > 0 ? own : productIds };
+  }
+
+  /**
+   * Productos que bajaron más que los demás. El cupón se reparte parejo entre
+   * todas las líneas; lo que pase de esa parte es de la promoción. Vacío si todas
+   * bajaron igual.
+   */
+  private deeperDiscountedProducts(order: any): number[] {
+    const lines = (order?.order_items ?? [])
+      .map((item: any) => ({
+        id: item.product_id == null ? null : Number(item.product_id),
+        base: Number(item.total_price ?? 0),
+        discount: Number(item.discount_amount ?? 0),
+      }))
+      .filter((line: { base: number }) => line.base > 0);
+    if (lines.length === 0) return [];
+    const flattest = lines.reduce((min: any, line: any) =>
+      line.discount / line.base < min.discount / min.base ? line : min,
+    );
+    return lines
+      .filter((line: any) => {
+        const ratio = line.base / flattest.base;
+        // 2 ¢ de redondeo en cada una, llevados al tamaño de esta línea.
+        return line.id != null && line.discount - flattest.discount * ratio > 0.02 * (1 + ratio);
+      })
+      .map((line: any) => line.id);
   }
 
   /**
@@ -3596,7 +3641,8 @@ export class PosCartService {
     promo: any,
     items: CartItem[],
   ): { amount: number; items: CartItem[]; line_scope?: PromotionLineScope; tier?: any } | null {
-    const totalOf = (list: CartItem[]) => list.reduce((sum, item) => sum + item.totalPrice, 0);
+    const totalOf = (list: CartItem[]) =>
+      this.roundMoney(list.reduce((sum, item) => sum + promotionLineTotal(item), 0));
     let lines = this.getPromotionApplicableItems(promo, items);
     // Líneas de una orden guardada, sin categorías: el alcance son sus productos.
     const scope = lines.some((item) => item.saved_category_promotion_id === Number(promo.id))
@@ -3614,22 +3660,20 @@ export class PosCartService {
       if (groups.length === 0) return null;
       for (const group of groups) {
         const value = Number(group.tier.value);
-        raw +=
+        const total = totalOf(group.items);
+        const rate =
           group.tier.type === 'percentage'
-            ? group.items.reduce(
-                (sum, item) =>
-                  sum +
-                  this.computeTierDiscountForResolvedTier(
-                    Number(item.finalPrice),
-                    // Lo que cobra la línea: kilos o metros, no `quantity`.
-                    resolveLineUnits(item),
-                    group.tier,
-                  ),
-                0,
-              )
-            : value > 0
-              ? Math.min(value, totalOf(group.items))
+            ? value / 100
+            : total > 0
+              ? Math.min(value, total) / total
               : 0;
+        // El servidor redondea el descuento de cada línea.
+        if (rate > 0) {
+          raw += group.items.reduce(
+            (sum, item) => sum + this.roundMoney(promotionLineTotal(item) * Math.min(1, rate)),
+            0,
+          );
+        }
         if (!tier || value > Number(tier.value)) tier = group.tier;
       }
       lines = groups.flatMap((group) => group.items);
@@ -3780,44 +3824,6 @@ export class PosCartService {
       names.push(name);
     }
     return names;
-  }
-
-  /**
-   * Compute per-line discount for a `quantity_tiered` promotion once the winning
-   * tier is ALREADY resolved from the aggregated scope quantity (scopedQty) by
-   * the caller. The tier is fixed for every line in scope, so this helper never
-   * does a `find`. MIRROR of `computeTierDiscountForResolvedTier` in the backend
-   * engine — KEEP percentage math byte-identical.
-   *  - percentage: lineTotal × tier.value / 100
-   *  - fixed_amount: NOT priced here — it is a FLAT amount resolved ONCE over
-   *    the scope subtotal by the caller; this defensive fallback only caps the
-   *    flat value to the line total and never multiplies by quantity.
-   */
-  private computeTierDiscountForResolvedTier(
-    unitPrice: number,
-    quantity: number,
-    tier: any,
-  ): number {
-    const qty = Number(quantity);
-    const price = Number(unitPrice);
-    if (!Number.isFinite(qty) || qty <= 0) return 0;
-    if (!Number.isFinite(price) || price <= 0) return 0;
-
-    const tierValue = Number(tier.value);
-    if (!Number.isFinite(tierValue) || tierValue <= 0) return 0;
-
-    const lineTotal = price * qty;
-    let discount = 0;
-    if (tier.type === 'percentage') {
-      discount = (lineTotal * tierValue) / 100;
-    } else {
-      // fixed_amount is a FLAT amount (resolved once over the scope subtotal by
-      // the caller); never tier.value × units. Defensive per-line cap only.
-      discount = Math.min(tierValue, lineTotal);
-    }
-
-    discount = Math.max(0, Math.min(discount, lineTotal));
-    return this.roundMoney(discount);
   }
 
   /**

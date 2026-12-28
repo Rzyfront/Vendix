@@ -56,6 +56,8 @@ export interface TableAction {
   show?: (item: any) => boolean;
   /** Optional tooltip text shown on hover. Falls back to label if not provided. */
   tooltip?: string | ((item: any) => string);
+  /** Muestra la etiqueta junto al icono; por defecto el botón es solo icono. */
+  showLabel?: boolean;
   /** Render the shared app-tooltip around the action button. */
   tooltipComponent?: boolean;
   /** Force the shared tooltip open after an action click; undefined keeps hover behavior. */
@@ -121,6 +123,8 @@ export class TableComponent {
    * derivaba del `title`: ningún consumidor cambia por no declararla.
    */
   readonly rowLabelKey = input<string | null>(null);
+  /** Opt-in: la fila recibe foco con Tab y Enter emite `rowClick`. */
+  readonly rowFocusable = input<boolean>(false);
   /**
    * Two-way selection state. The PARENT owns it, so it survives pagination and
    * breakpoint switches. Never mutated in place — every change publishes a NEW
@@ -215,6 +219,13 @@ export class TableComponent {
   }
 
   onRowClick(item: any): void {
+    this.rowClick.emit(item);
+  }
+
+  /** Enter sobre la fila, no sobre un botón de adentro. */
+  onRowEnter(item: any, event: Event): void {
+    if (!this.rowFocusable() || event.target !== event.currentTarget) return;
+    event.preventDefault();
     this.rowClick.emit(item);
   }
 
@@ -465,7 +476,7 @@ export class TableComponent {
   getActionClasses(action: TableAction, item: any): string {
     const variant = typeof action.variant === 'function' ? action.variant(item) : (action.variant || 'ghost');
     const disabled = this.isActionDisabled(action, item);
-    return `action-${variant}${disabled ? ' action-disabled' : ''}`;
+    return `action-${variant}${disabled ? ' action-disabled' : ''}${action.showLabel ? ' action-labeled' : ''}`;
   }
 
   getVisibleActions(item: any): TableAction[] {

@@ -383,7 +383,7 @@ describe('customers.tools · contrato T4', () => {
         open_balance: {
           orders_with_balance: 1,
           amount_due: 25000,
-          note: 'Suma del saldo por cobrar de órdenes vivas (excluye canceladas, reembolsadas y borradores).',
+          note: 'Suma del saldo por cobrar de órdenes vivas (excluye canceladas y borradores; de las reembolsadas cuenta solo los intereses que se decidió que el cliente siga debiendo, que se pagan en Cartera).',
         },
         bookings_count: 2,
         recent_orders: [

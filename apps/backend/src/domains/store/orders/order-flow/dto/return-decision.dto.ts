@@ -22,7 +22,13 @@ import {
   type ReturnDecision,
   type ReturnProductAction,
 } from '../utils/return-decision.util';
-import { REFUND_TIP_MODES, type RefundTipMode } from './create-refund.dto';
+import {
+  INTEREST_OWED_ANSWERS,
+  INTEREST_PAID_ANSWERS,
+  type InterestOwedAnswer,
+  type InterestPaidAnswer,
+} from '../../shared/credit-interest-return.util';
+import { InterestSeenDto, REFUND_TIP_MODES, type RefundTipMode } from './create-refund.dto';
 import { CreateMoneyRefundDto } from './refund-money.dto';
 
 const trimmed = Transform(({ value }) => (typeof value === 'string' ? value.trim() : value));
@@ -104,6 +110,31 @@ export class ReturnMoneyDto {
   @IsOptional()
   @IsBoolean()
   confirm_voided_payment?: boolean;
+
+  /** Ver `CreateRefundDto.interest_owed`: vale para toda la devolución. */
+  @IsOptional()
+  @IsIn(INTEREST_OWED_ANSWERS, {
+    message: 'Elige qué hacemos con los intereses que aún debe: quitarlos o que los siga debiendo.',
+  })
+  interest_owed?: InterestOwedAnswer;
+
+  @IsOptional()
+  @IsIn(INTEREST_PAID_ANSWERS, {
+    message: 'Elige qué hacemos con los intereses que ya pagó: devolverlos o que la tienda los conserve.',
+  })
+  interest_paid?: InterestPaidAnswer;
+
+  /** Intereses que vio la persona de lo que sale en dinero. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InterestSeenDto)
+  interest_seen?: InterestSeenDto;
+
+  /** Y de lo que queda como saldo a favor. */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => InterestSeenDto)
+  credit_interest_seen?: InterestSeenDto;
 }
 
 /** Devolver solo una parte del dinero: la pregunta de QUI-1397. */

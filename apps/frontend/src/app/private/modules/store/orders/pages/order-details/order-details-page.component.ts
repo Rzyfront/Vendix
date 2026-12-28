@@ -167,9 +167,16 @@ import {
   isEmptiedOrder,
   customerCreditMoney,
   canReplaceEmptiedCredit,
+  keptInterestNotice,
   retainedOrderMoney,
 } from '../../utils/emptied-order.util';
 import { orderGuestContact } from '../../utils/order-guest-contact.util';
+import {
+  deliverWholeOrder,
+  enabledDispatchMethods,
+  shipAfterDispatchNote,
+  showDispatchError,
+} from '../../utils/order-dispatch.util';
 import {
   Order,
   OrderItem,
@@ -299,6 +306,7 @@ import {
   refundedStillOwed,
 } from '../../utils/order-net-total.util';
 import { pendingRefundTip } from '../../utils/order-refund-tip.util';
+import { refundEventInterestText, refundInterestText } from '../../utils/refund-interest.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
@@ -1413,6 +1421,11 @@ export function orderEventLabel(
     const suffix = [amount, method].filter(Boolean).join(' — ');
     return suffix ? `Pago registrado — ${suffix}` : 'Pago registrado';
   }
+  if (evt.event_type === 'refund_created') {
+    // QUI-1398 — qué se decidió con los intereses de la venta a crédito.
+    const interest = refundEventInterestText(evt.payload, formatAmount);
+    if (interest) return `Reembolso creado. ${interest}`;
+  }
   if (evt.event_type === 'order_created_from_chat') {
     return 'Creada desde una conversación de WhatsApp';
   }
@@ -1472,7 +1485,8 @@ export function orderEventLabel(
   }
   if (evt.event_type === 'balance_adjusted') {
     if (evt.payload?.['reason'] === 'partial_delivery_credit_note') {
-      return `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
+      const note = `La deuda bajó ${formatAmount(evt.amount)} por la nota crédito ${evt.payload['credit_note_number']}`;
+      return evt.payload['interest_unchanged'] ? `${note}. Los intereses de la venta no cambiaron` : note;
     }
     // QUI-1127: partial route delivery collected only the delivered value.
     const returnNumber = evt.payload?.['return_dispatch_number'];
@@ -1962,6 +1976,14 @@ export class OrderDetailsPageComponent {
     return Math.round(sum * 100) / 100;
   });
 
+  /** QUI-1398 — intereses devueltos: van aparte, porque el total de la venta no los incluye. */
+  readonly interestRefunded = computed(() => {
+    const cents = this.orderRefunds()
+      .filter((r) => r.state === 'completed')
+      .reduce((acc, r) => acc + Math.round((Number(r.interest_refund) || 0) * 100), 0);
+    return cents / 100;
+  });
+
   /** Lo devuelto que ya salió del total guardado (productos devueltos sin entregar). */
   readonly refundedOutOfTotal = computed(() => refundedOutOfTotal(this.orderRefunds()));
 
@@ -2360,24 +2382,9 @@ export class OrderDetailsPageComponent {
    * QUI-844 — dispatch methods the store offers, read with `?? true` so
    * stores persisted before these flags behave as before (all enabled).
    */
-  readonly enabledDispatchMethods = computed<DispatchMethod[]>(() => {
-    const dispatch = this.settingsFacade.dispatch();
-    const methods: Array<{ method: DispatchMethod; flag: boolean }> = [
-      {
-        method: 'with-note',
-        flag: dispatch?.enable_dispatch_with_remision ?? true,
-      },
-      {
-        method: 'direct',
-        flag: dispatch?.enable_dispatch_direct_delivery ?? true,
-      },
-      {
-        method: 'to-dispatch',
-        flag: dispatch?.enable_dispatch_to_pool ?? true,
-      },
-    ];
-    return methods.filter((m) => m.flag).map((m) => m.method);
-  });
+  readonly enabledDispatchMethods = computed<DispatchMethod[]>(() =>
+    enabledDispatchMethods(this.settingsFacade.dispatch()),
+  );
   /** Courier-name modal: asked on "Entrega completa" before directFullDelivery. */
   showCourierNameModal = signal(false);
   /**
@@ -3497,10 +3504,10 @@ export class OrderDetailsPageComponent {
       canReplaceEmptiedCredit(order) &&
       this.hasNamedPermission('store:orders:order_flow:create')
     ) {
+      const interest = this.cancelKeptInterest();
       return {
         ...info,
-        label:
-          'Todos los productos de esta venta a crédito están cancelados o reembolsados. Puedes hacer una venta nueva para el cliente: al confirmarla, esta se cancela y su deuda se anula.',
+        label: `Todos los productos de esta venta a crédito están cancelados o reembolsados. Puedes hacer una venta nueva para el cliente: al confirmarla, esta se cancela y su deuda se anula.${interest ? ` ${interest}` : ''}`,
       };
     }
     return {
@@ -5533,17 +5540,10 @@ export class OrderDetailsPageComponent {
     if (!orderId) return;
     this.isProcessingAction.set(true);
     try {
-      const note = await firstValueFrom(
-        this.dispatchNotesService.createFromOrder(Number(orderId), {
-          target_status: 'confirmed',
-          route_assignment: { mode: 'none' },
-          items: [],
-        }),
-      );
-      await firstValueFrom(
-        this.dispatchNotesService.deliver(note.id, {
-          courier_name: courierName,
-        }),
+      await deliverWholeOrder(
+        this.dispatchNotesService,
+        Number(orderId),
+        courierName,
       );
       this.toastService.success('Orden entregada');
       this.loadData();
@@ -5599,15 +5599,15 @@ export class OrderDetailsPageComponent {
       return;
     }
 
-    if (order.state !== 'processing' && order.state !== 'pending_payment') {
+    const ship$ = shipAfterDispatchNote(
+      this.ordersService,
+      this.orderId,
+      order.state,
+    );
+    if (!ship$) {
       this.promptViewDispatchNote(dispatchNoteId);
       return;
     }
-
-    const ship$ =
-      order.state === 'processing'
-        ? this.ordersService.flowShipOrder(this.orderId, {})
-        : this.ordersService.updateOrderStatus(this.orderId, 'shipped');
 
     this.isProcessingAction.set(true);
     ship$.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
@@ -5956,6 +5956,13 @@ export class OrderDetailsPageComponent {
   /** QUI-1311 — dinero cobrado que la cancelación le devolverá al cliente. */
   readonly cancelRetainedMoney = computed(() =>
     this.isEmptied() ? retainedOrderMoney(this.order()) : 0,
+  );
+
+  /** QUI-1398 — cancelar deshace lo que se decidió con los intereses de la devolución. */
+  readonly cancelKeptInterest = computed(() =>
+    this.isEmptied()
+      ? keptInterestNotice(this.order(), (value) => this.currencyService.format(value))
+      : null,
   );
 
   /** Lo cobrado por Wompi que al cancelar se le pide que devuelva completo. */
@@ -8982,51 +8989,14 @@ export class OrderDetailsPageComponent {
 
   /** Keep every short line visible and offer the first product's inventory settings. */
   private showDeliveryStockError(error: unknown, fallback: string): void {
-    const raw = (error as { cause?: unknown } | null)?.cause ?? error;
-    const parsed = parseApiError(raw);
-    const firstProduct = parsed.stockShortages?.find(
-      (item) => item.product_id > 0,
-    );
-    if (parsed.stockShortages?.length) {
-      this.toastService.show({
-        description: parsed.userMessage,
-        variant: 'error',
-        duration: 8000,
-        ...(firstProduct
-          ? {
-              action: {
-                label: 'Ver producto',
-                onClick: () =>
-                  void this.router.navigate([
-                    '/admin/products/edit',
-                    firstProduct.product_id,
-                  ]),
-              },
-            }
-          : {}),
-      });
-      return;
-    }
-    if (parsed.errorCode === 'DISPATCH_NOTE_NO_SHIPPING_ADDRESS') {
-      // Actionable: say what is missing and open the address capture flow.
-      this.toastService.show({
-        description: parsed.userMessage,
-        variant: 'error',
-        duration: 10000,
-        action: {
-          label: 'Agregar dirección',
-          onClick: () => this.promptAddShippingAddress(),
-        },
-      });
-      return;
-    }
-    // An HTTP error's own `message` is "Http failure response for …": the
-    // backend's explanation (parsed.userMessage) goes first.
-    this.toastService.error(
-      (parsed.errorCode ? parsed.userMessage : null) ||
-        (error as Error | null)?.message ||
-        parsed.userMessage ||
-        fallback,
+    showDispatchError(
+      {
+        toast: this.toastService,
+        router: this.router,
+        addAddress: () => this.promptAddShippingAddress(),
+      },
+      error,
+      fallback,
     );
   }
 
@@ -9446,6 +9416,11 @@ export class OrderDetailsPageComponent {
     failed: 'Fallido',
     cancelled: 'Cancelado',
   };
+
+  /** QUI-1398 — qué se decidió con los intereses de lo devuelto. */
+  refundInterest(refund: RefundRecord): string | null {
+    return refundInterestText(refund, (value) => this.currencyService.format(value));
+  }
 
   /**
    * Template adapter over `REFUND_STATE_LABELS`. Falls back to the
