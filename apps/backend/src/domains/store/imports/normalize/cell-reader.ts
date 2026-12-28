@@ -40,6 +40,32 @@ export function readCell(
   source?: unknown,
   today: string = new Date().toISOString().slice(0, 10),
 ): NormalizedCell {
+  const cell = readByType(text, column, source, today);
+  if (typeof source === 'number' && Number.isFinite(source) && /[.,]/.test(text) && NATIVE_TYPES.has(column.semantic))
+    cell.native = source;
+  return cell;
+}
+
+/**
+ * Columns where a number of the source is a figure. In a text or empty one it
+ * still counts: the person may say later that the column is a quantity.
+ */
+const NATIVE_TYPES = new Set<NormalizedColumn['semantic']>([
+  'money',
+  'percent',
+  'number',
+  'integer',
+  'quantity',
+  'text',
+  'empty',
+]);
+
+function readByType(
+  text: string,
+  column: NormalizedColumn,
+  source: unknown,
+  today: string,
+): NormalizedCell {
   if (text === '') return { raw: '', value: null };
   const rendered =
     column.decimal_separator === '.'
@@ -65,8 +91,11 @@ export function readCell(
         : { raw: text, value };
     }
     case 'quantity': {
-      if (native !== null) return { raw: text, value: native };
       const parsed = parseQuantityCell(text);
+      if (native !== null)
+        return parsed?.unit && parsed.unit !== column.unit
+          ? { raw: text, value: native, unit: parsed.unit }
+          : { raw: text, value: native };
       if (!parsed) return { raw: text, value: null, issue: 'invalid_number' };
       const cell: NormalizedCell = { raw: text, value: parsed.value };
       if (parsed.unit && parsed.unit !== column.unit) cell.unit = parsed.unit;

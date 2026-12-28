@@ -595,6 +595,7 @@ describe('TableNormalizer · review 1 fixes', () => {
     expect(table.rows[0].cells[column(table, 'precio').index]).toEqual({
       raw: '0.125',
       value: 0.125,
+      native: 0.125,
     });
     // Native numbers say nothing about the decimal separator.
     expect(column(table, 'peso').decimal_ambiguous).toBeUndefined();

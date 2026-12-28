@@ -25,15 +25,3 @@ post {
 get {
   url: "http://localhost:3000/api/payments/{{paymentId}}/status"
 }
-
-post {
-  url: "http://localhost:3000/api/webhooks/stripe"
-}
-
-post {
-  url: "http://localhost:3000/api/webhooks/paypal"
-}
-
-post {
-  url: "http://localhost:3000/api/webhooks/bank-transfer"
-}

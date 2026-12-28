@@ -662,7 +662,15 @@ export class AddressesService {
         user_roles: { some: { roles: { name: 'customer' } } },
         store_users: { some: { store_id } },
       },
-      select: { id: true, first_name: true, last_name: true, legal_name: true },
+      select: {
+        id: true,
+        first_name: true,
+        last_name: true,
+        legal_name: true,
+        // Lo que se muestra cuando el cliente está sin nombre.
+        phone: true,
+        email: true,
+      },
     });
     if (!owner) return;
     const name = customerVisibleName(owner);

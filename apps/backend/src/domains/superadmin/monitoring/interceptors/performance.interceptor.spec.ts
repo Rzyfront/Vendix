@@ -1,6 +1,7 @@
 import { SSE_METADATA } from '@nestjs/common/constants';
 import { Controller, Get, NotFoundException, ServiceUnavailableException, Sse } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { Prisma } from '@prisma/client';
 import { get } from 'http';
 import { EMPTY, Observable, Subject, interval, lastValueFrom, map, of, throwError } from 'rxjs';
 import { AllExceptionsFilter } from '../../../../common/filters/http-exception.filter';
@@ -83,6 +84,34 @@ describe('PerformanceInterceptor — latencia para el bot de monitoreo (QUI-1010
     expect(alerts.captureSlowRequest).toHaveBeenCalledWith(
       expect.objectContaining({ route: '/api/store/x', statusCode: 404 }),
     );
+  });
+
+  it('un error de datos que se responde como 4xx avisa la lentitud una sola vez', async () => {
+    const alerts = { captureSlowRequest: jest.fn() };
+    const failures = { captureHttpFailure: jest.fn() };
+    const interceptor = new PerformanceInterceptor(collector as never, alerts as never);
+    const known = (code: string) => new Prisma.PrismaClientKnownRequestError('x', { code, clientVersion: '7' });
+    const response = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const request = { url: '/api/store/x', method: 'GET', headers: {}, params: {} };
+    const host = { switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }) };
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    for (const [error, status] of [
+      [known('P2002'), 409],
+      [known('P2025'), 404],
+      [known('P2003'), 409],
+      [known('P2020'), 400],
+    ] as const) {
+      alerts.captureSlowRequest.mockClear();
+      await expect(
+        lastValueFrom(interceptor.intercept(contextFor(() => undefined), { handle: () => throwError(() => error) })),
+      ).rejects.toBe(error);
+      new AllExceptionsFilter(failures as never).catch(error, host as never);
+      expect(response.status).toHaveBeenLastCalledWith(status);
+      expect(alerts.captureSlowRequest).toHaveBeenCalledTimes(1);
+      expect(alerts.captureSlowRequest).toHaveBeenCalledWith(expect.objectContaining({ statusCode: status }));
+    }
+    expect(failures.captureHttpFailure).not.toHaveBeenCalled();
+    jest.restoreAllMocks();
   });
 
   it('sin el bot (proveedor opcional) sigue midiendo', async () => {

@@ -13,7 +13,7 @@ import {
   ReportFilterLabelsService,
   type ReportFilterKey,
 } from './services/report-filter-labels.service';
-import { truncationNotice } from './utils/report-export.helpers';
+import { REFUND_NOTES, noteFilter, truncationNotice } from './utils/report-export.helpers';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -88,6 +88,7 @@ export class PaymentsAnalyticsController {
     if (rowCount >= PAYMENTS_EXPORT_CAP) {
       filters.push(truncationNotice(rowCount));
     }
+    filters.push(noteFilter(REFUND_NOTES.payments));
     return { title, tz, range: query, filters };
   }
 
