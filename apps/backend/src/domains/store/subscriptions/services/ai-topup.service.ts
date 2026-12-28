@@ -56,6 +56,12 @@ export const AI_TOPUP_ABANDONED = 'abandoned';
 
 const AI_TOPUP_AMOUNT_MISMATCH = 'amount_mismatch';
 
+/**
+ * Internal mark on a PAID row: Wompi announced a change and could not be asked,
+ * so the cron owes it a lookup. Never shown (views hide the reason of `paid`).
+ */
+const AI_TOPUP_RECHECK_OWED = 'recheck_owed';
+
 /** Result of checking a platform webhook that carries a top-up reference. */
 export type AiTopupWebhookCheck =
   | { valid: true; reference: string }
@@ -474,7 +480,8 @@ export class AiTopupService {
    * fields, so the reference/status in the body are not trusted alone).
    *  - pending row  → same reconciliation as the panel (credit / fail).
    *  - paid row     → if Wompi now reports the credited transaction VOIDED,
-   *                   the top-up is reversed (P2-2).
+   *                   the top-up is reversed (P2-2). If Wompi cannot be asked,
+   *                   it throws and the cron asks again.
    * Returns null when the reference matches no top-up (logged, ACKed).
    */
   async handleWebhookEvent(
@@ -492,41 +499,61 @@ export class AiTopupService {
       return this.toView((await this.reconcile(row, now)).row, now);
     }
     if (row.state === 'paid' && row.gateway_transaction_id) {
-      const txns = await this.lookupByReference(row.reference);
-      const credited = txns?.find(
-        (t) => String(t.id) === row.gateway_transaction_id,
-      );
-      if (credited?.status === WompiTransactionStatus.VOIDED) {
-        // The same payment was approved twice and the credited one was given
-        // back: the other one still pays for these tokens.
-        const standing = txns?.find(
-          (t) =>
-            t.status === WompiTransactionStatus.APPROVED &&
-            t.amount_in_cents === this.amountInCents(row),
-        );
-        if (standing) {
-          await this.prisma.store_ai_topups.updateMany({
-            where: { id: row.id, state: 'paid' },
-            data: {
-              gateway_transaction_id: String(standing.id),
-              metadata: {
-                ...this.metadataOf(row),
-                extra_approvals: this.extraApprovals(txns ?? [], String(standing.id)),
-                returned_transaction_id: row.gateway_transaction_id,
-              },
-              updated_at: now,
-            },
-          });
-          return this.toView(row, now);
-        }
-        return this.reverse(
-          row.id,
-          { reason: 'voided', source: 'gateway', note: credited.status_message ?? null },
-          now,
-        );
-      }
-      await this.recordExtraApprovals(row, txns ?? [], now);
+      return this.recheckPaid(row, now);
     }
+    return this.toView(row, now);
+  }
+
+  /**
+   * Asks Wompi whether the payment of a credited top-up still stands, and takes
+   * its unused tokens back when it was voided. If Wompi cannot be asked, the row
+   * is marked for the cron and it throws: nobody may take it as processed.
+   */
+  private async recheckPaid(row: TopupRow, now: Date): Promise<AiTopupView> {
+    const txns = await this.lookupByReference(row.reference);
+    if (!txns) {
+      await this.prisma.store_ai_topups.updateMany({
+        where: { id: row.id, state: 'paid' },
+        data: { failure_reason: AI_TOPUP_RECHECK_OWED, updated_at: now },
+      });
+      throw new VendixHttpException(
+        ErrorCodes.AI_TOPUP_008,
+        'Wompi no respondió al revisar una recarga ya pagada. Se vuelve a consultar en unos minutos.',
+      );
+    }
+    const credited = txns.find(
+      (t) => String(t.id) === row.gateway_transaction_id,
+    );
+    if (credited?.status === WompiTransactionStatus.VOIDED) {
+      // The same payment was approved twice and the credited one was given
+      // back: the other one still pays for these tokens.
+      const standing = txns.find(
+        (t) =>
+          t.status === WompiTransactionStatus.APPROVED &&
+          t.amount_in_cents === this.amountInCents(row),
+      );
+      if (standing) {
+        await this.prisma.store_ai_topups.updateMany({
+          where: { id: row.id, state: 'paid' },
+          data: {
+            gateway_transaction_id: String(standing.id),
+            metadata: {
+              ...this.metadataOf(row),
+              extra_approvals: this.extraApprovals(txns, String(standing.id)),
+              returned_transaction_id: row.gateway_transaction_id,
+            },
+            updated_at: now,
+          },
+        });
+        return this.toView(row, now);
+      }
+      return this.reverse(
+        row.id,
+        { reason: 'voided', source: 'gateway', note: credited.status_message ?? null },
+        now,
+      );
+    }
+    await this.recordExtraApprovals(row, txns, now);
     return this.toView(row, now);
   }
 
@@ -535,7 +562,8 @@ export class AiTopupService {
    * not to race its own in-flight charge, so a charge approved after the
    * modal closed is credited even if nobody opens the panel again. Window
    * payments closed in the last days are re-checked too: the bank may approve
-   * them late.
+   * them late. So are the paid ones whose change could not be verified when
+   * Wompi announced it, until Wompi answers.
    */
   async reconcilePending(now: Date = new Date()): Promise<{
     checked: number;
@@ -567,6 +595,12 @@ export class AiTopupService {
       });
     }
 
+    const owed = (await this.prisma.store_ai_topups.findMany({
+      where: { state: 'paid', failure_reason: AI_TOPUP_RECHECK_OWED },
+      orderBy: [{ updated_at: 'asc' }, { id: 'asc' }],
+      take: AI_TOPUP_LATE_APPROVAL_BATCH,
+    })) as TopupRow[];
+
     let settled = 0;
     for (const row of [...rows, ...closed]) {
       try {
@@ -578,7 +612,27 @@ export class AiTopupService {
         );
       }
     }
-    return { checked: rows.length + closed.length, settled };
+    for (const row of owed) {
+      const mark = { id: row.id, state: 'paid', failure_reason: AI_TOPUP_RECHECK_OWED };
+      try {
+        await this.prisma.store_ai_topups.updateMany({
+          where: mark,
+          data: { updated_at: now },
+        });
+        const after = await this.recheckPaid(row, now);
+        if (after.state !== row.state) settled += 1;
+        // A webhook that failed meanwhile wrote its own time: its mark stays.
+        await this.prisma.store_ai_topups.updateMany({
+          where: { ...mark, updated_at: now },
+          data: { failure_reason: null },
+        });
+      } catch (err) {
+        this.logger.error(
+          `AI_TOPUP_RECHECK_FAILED topupId=${row.id}: ${err instanceof Error ? err.message : err}`,
+        );
+      }
+    }
+    return { checked: rows.length + closed.length + owed.length, settled };
   }
 
   // ------------------------------------------------------------------
@@ -1241,12 +1295,6 @@ export class AiTopupService {
     now: Date,
   ): Promise<TopupRow> {
     const approvals = txns.filter((t) => t.status === WompiTransactionStatus.APPROVED);
-    if (approvals.length > 1) {
-      this.logger.error(
-        `AI_TOPUP_DOUBLE_APPROVAL topupId=${row.id} storeId=${row.store_id} ` +
-          `txns=${approvals.map((t) => t.id).join(',')}`,
-      );
-    }
     // The same reference can be paid from two tabs: a newer rejection does not
     // settle the purchase while the bank still works on another payment of it.
     const inProcess = txns.filter((t) => t.status === WompiTransactionStatus.PENDING);
@@ -1262,7 +1310,18 @@ export class AiTopupService {
       }
       return row;
     }
-    return this.applyOutcome(row, this.outcomeFromTransaction(txn), now);
+    const after = await this.applyOutcome(row, this.outcomeFromTransaction(txn), now);
+    if (approvals.length > 1) {
+      if (after.state === 'paid') {
+        await this.recordExtraApprovals(after, txns, now);
+      } else {
+        this.logger.error(
+          `AI_TOPUP_DOUBLE_APPROVAL topupId=${row.id} storeId=${row.store_id} ` +
+            `txns=${approvals.map((t) => t.id).join(',')}`,
+        );
+      }
+    }
+    return after;
   }
 
   private latestOf(txns: WompiTransactionData[]): WompiTransactionData | null {

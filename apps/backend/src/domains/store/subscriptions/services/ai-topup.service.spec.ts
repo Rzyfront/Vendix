@@ -79,6 +79,10 @@ function matches(row: Row, where: any): boolean {
       if ('not' in c && (value === null || value === c.not)) return false;
       continue;
     }
+    if (cond instanceof Date) {
+      if (value?.getTime() !== cond.getTime()) return false;
+      continue;
+    }
     if (value !== cond) return false;
   }
   return true;
@@ -803,6 +807,72 @@ describe('AiTopupService — reversal after crediting (P2-2)', () => {
     expect(view?.state).toBe('paid');
   });
 
+  it('Wompi down when the void is announced: not taken as processed, and the cron takes the tokens back', async () => {
+    const { service, rows, client } = setup();
+    const paid = addPaid(rows, 1, T0);
+    const answer = (status: string) =>
+      ({
+        data: [{ id: paid.gateway_transaction_id, status, created_at: T0.toISOString() }],
+      }) as any;
+    const at = (min: number) => new Date(T0.getTime() + min * 60_000);
+
+    client.getTransactionsByReference.mockRejectedValue(new Error('timeout'));
+    await expect(service.handleWebhookEvent(paid.reference, at(5))).rejects.toMatchObject({
+      errorCode: 'AI_TOPUP_008',
+    });
+    // Still paid, and the panel sees nothing odd.
+    expect((await service.listHistory(1, { page: 1, limit: 10 }, at(5))).items[0]).toMatchObject({
+      state: 'paid',
+      failure_reason: null,
+    });
+    // Still down: it keeps its turn.
+    expect(await service.reconcilePending(at(10))).toEqual({ checked: 1, settled: 0 });
+
+    client.getTransactionsByReference.mockResolvedValue(answer('VOIDED'));
+    expect(await service.reconcilePending(at(15))).toEqual({ checked: 1, settled: 1 });
+    expect(rows[0]).toMatchObject({ state: 'reversed', failure_reason: 'voided' });
+    expect((await service.getActiveBalance(1, at(15))).tokens).toBe(0);
+    expect(await service.reconcilePending(at(20))).toEqual({ checked: 0, settled: 0 });
+  });
+
+  it('a paid top-up that turns out fine is asked once more and keeps its tokens', async () => {
+    const { service, rows, client } = setup();
+    const paid = addPaid(rows, 1, T0);
+    const later = new Date(T0.getTime() + 10 * 60_000);
+    client.getTransactionsByReference.mockRejectedValueOnce(new Error('timeout'));
+    await expect(service.handleWebhookEvent(paid.reference, T0)).rejects.toThrow();
+
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [{ id: paid.gateway_transaction_id, status: 'APPROVED', created_at: T0.toISOString() }],
+    } as any);
+    expect(await service.reconcilePending(later)).toEqual({ checked: 1, settled: 0 });
+    expect(rows[0]).toMatchObject({ state: 'paid', failure_reason: null });
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(MEDIUM.tokens);
+    expect((await service.reconcilePending(later)).checked).toBe(0);
+  });
+
+  it('a void announced while the cron was asking keeps its own turn', async () => {
+    const { service, rows, client } = setup();
+    const paid = addPaid(rows, 1, T0);
+    const later = new Date(T0.getTime() + 10 * 60_000);
+    client.getTransactionsByReference.mockRejectedValueOnce(new Error('timeout'));
+    await expect(service.handleWebhookEvent(paid.reference, T0)).rejects.toThrow();
+
+    client.getTransactionsByReference.mockImplementationOnce(async () => {
+      client.getTransactionsByReference.mockRejectedValueOnce(new Error('timeout'));
+      await expect(
+        service.handleWebhookEvent(paid.reference, new Date(later.getTime() + 1)),
+      ).rejects.toThrow();
+      return {
+        data: [
+          { id: paid.gateway_transaction_id, status: 'APPROVED', created_at: T0.toISOString() },
+        ],
+      } as any;
+    });
+    await service.reconcilePending(later);
+    expect((await service.reconcilePending(new Date(later.getTime() + 300_000))).checked).toBe(1);
+  });
+
   it('a refund after partial use keeps spent tokens, never goes negative, and logs the case', async () => {
     const { Logger } = jest.requireActual('@nestjs/common');
     const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
@@ -1120,6 +1190,22 @@ describe('AiTopupService — PSE and Nequi in the Wompi window (QUI-1475)', () =
       extra_approvals: [],
       returned_transaction_id: 'txn-w',
     });
+  });
+
+  it('two approvals found at once: one is credited and the other is kept for support', async () => {
+    const { service, client, rows } = setup();
+    await service.purchase(1, window(), T0);
+    client.getTransactionsByReference.mockResolvedValue({
+      data: [...txn('APPROVED').data, ...txn('APPROVED', { id: 'txn-extra' }).data],
+    } as any);
+    await service.handleWebhookEvent(rows[0].reference, later);
+
+    expect(rows[0]).toMatchObject({
+      state: 'paid',
+      gateway_transaction_id: 'txn-w',
+      metadata: { extra_approvals: ['txn-extra'] },
+    });
+    expect((await service.getActiveBalance(1, later)).tokens).toBe(100_000_000);
   });
 
   it('leaving a payment asks the bank first: approved is credited, unknown is not closed', async () => {
