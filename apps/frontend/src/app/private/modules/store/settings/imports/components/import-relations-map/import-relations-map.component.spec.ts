@@ -1,4 +1,5 @@
 import { signal } from '@angular/core';
+import { of } from 'rxjs';
 import { type ComponentFixture, TestBed } from '@angular/core/testing';
 
 import {
@@ -119,6 +120,21 @@ describe('Mapa de relaciones (u5-03, §14.4 «Lo que encontramos»)', () => {
       expect(el.querySelector('h2, h3')!.textContent).toContain('¿Cómo se relacionan Compras y Productos?');
       press(el, 'Guardar relación');
       expect(changes).toEqual([{ table_id: '11', column: '1', to_target: 'products', to_field: 'sku' }]);
+    });
+
+    it('una relación declarada también se cambia, y dice cuántas coinciden antes de guardar (u5-31)', async () => {
+      const el = await open();
+      const asked: unknown[] = [];
+      modal.componentRef.setInput('counter', (table: string, relation: object) => {
+        asked.push({ table, ...relation });
+        return of({ matched_count: 4, new_count: 2 });
+      });
+      press(el, 'Cambiar');
+      await modal.whenStable();
+      modal.detectChanges();
+      expect(asked).toEqual([{ table: '11', column: '1', to_target: 'products', to_field: 'sku' }]);
+      expect(el.querySelector('[data-testid="relation-preview"]')!.textContent).toBe('4 coinciden · 2 nuevas');
+      expect(changes).toEqual([]);
     });
 
     it('«No relacionar» quita la relación de esa columna', async () => {

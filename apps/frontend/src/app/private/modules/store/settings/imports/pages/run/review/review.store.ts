@@ -1,8 +1,9 @@
 import { Injectable, computed, effect, inject, signal, untracked } from '@angular/core';
-import { type Observable, firstValueFrom } from 'rxjs';
+import { type Observable, firstValueFrom, map, of, switchMap, throwError } from 'rxjs';
 
 import { parseApiError } from '../../../../../../../../core/utils/parse-api-error';
 import { ToastService } from '../../../../../../../../shared/components/toast/toast.service';
+import { IMPORT_LIMITS } from '../../../../../../../../shared/constants/import-decisions';
 import type {
   ImportDecisionView,
   ImportRelationTarget,
@@ -17,9 +18,11 @@ import {
   type ImportHeaderChange,
   type ImportLayoutOp,
   type ImportPageContent,
+  type ImportRelationCounts,
   type ImportRereadPreview,
   type ImportRereadScope,
   ImportReviewApi,
+  type ImportReviewCell,
   type ImportReviewColumns,
   type ImportReviewRow,
   type ImportReviewTable,
@@ -30,18 +33,23 @@ import {
 import { isForeignImport } from '../../../state/import-run-screen';
 import { type ImportManualTable, ImportRunStore } from '../../../state/import-run.store';
 import { importAddLayoutOp } from './layout-ops';
-import { type ImportRowFilter, importFilterQuery, importRowFilters, importRowPage, importTableStaysOut } from './review-model';
+import {
+  type ImportRowFilter,
+  importFilterQuery,
+  importRepeatedToReview,
+  importRowFilters,
+  importRowPage,
+  importTableStaysOut,
+} from './review-model';
 
 export const IMPORT_ROWS_PAGE_SIZE = 50;
 
-/** Reasons whose rows are counted in the other pages. */
-const COUNTED_GROUPS = 10;
-/** Rows asked at a time to find the last one read from a page. */
-const LAST_ROWS = 200;
+/** Rows asked at a time to find the pages of a table. */
+const PAGES_ROWS = 200;
 /** `<file>:p<page>:f<row>`; one added by hand to the table of a page is `<file>:p<page>:<n>`. */
 const READ_ROW = /:p\d+(?::t\d+)?:f\d+$/;
 
-/** One reason of the rows with an error on screen. */
+/** One reason of the rows with an error, in the whole table. */
 export interface ImportErrorGroup {
   key: string;
   code: string;
@@ -50,14 +58,18 @@ export interface ImportErrorGroup {
   /** Column of `field`; `null` when the file does not bring it. */
   column: string | null;
   label: string;
-  /** `null` while the server has not counted the rows of the other pages. */
-  count: number | null;
+  count: number;
   /** An account nobody has yet: the code and the name the rows bring. */
   account?: { code: string; name: string };
 }
 
 /** What reading again answered, or why it cannot be done. */
 export type ImportRereadAnswer = { preview: ImportRereadPreview } | { refused: string };
+
+/** Another adjustment joined columns first: the places this one was asked for are others now. */
+const COLUMNS_MOVED = new Error('columns_moved');
+const joinsOf = (ops: readonly ImportLayoutOp[] | undefined): string =>
+  JSON.stringify((ops ?? []).flatMap((op) => (op.op === 'merge' ? [op.cols] : [])));
 
 /** The account of a row is not in the chart (u3-10). */
 const ACCOUNT_MISSING = 'account_missing';
@@ -94,7 +106,7 @@ export class ReviewStore {
   private readonly wantedFilter = signal<ImportRowFilter>('all');
   readonly filters = computed(() => {
     const table = this.table();
-    return table?.target ? importRowFilters(table) : [];
+    return table?.target ? importRowFilters(table, importRepeatedToReview(table, this.view()?.decisions ?? [])) : [];
   });
   /** A filter whose last row left goes back to «Todas». */
   readonly filter = computed<ImportRowFilter>(() =>
@@ -128,55 +140,39 @@ export class ReviewStore {
   readonly announcement = signal('');
 
   /**
-   * With «Con error»: each reason and the column it is about. The same reason
-   * («Falta…») serves several columns. The rows of this page are counted here
-   * when they are all; the server counts the ones of the other pages.
+   * With «Con errores»: each reason and the column it is about, counted by the
+   * server in the whole table, whatever page is on screen. The same reason
+   * («Falta…») serves several columns.
    */
   readonly errorGroups = computed<ImportErrorGroup[]>(() => {
-    const page = this.rows();
-    if (this.filter() !== 'error' || !page) return [];
-    const whole = page.total <= page.rows.length;
+    if (this.filter() !== 'error') return [];
     const columns = this.columns();
-    const groups = new Map<string, ImportErrorGroup>();
-    for (const row of page.rows) {
-      const seen = new Set<string>();
-      for (const issue of row.issues) {
-        // Each account is solved on its own: one value does not serve them all.
-        const account = issue.code === ACCOUNT_MISSING ? this.accountOf(row, issue.field ?? null) : null;
-        const key = `${issue.code}|${issue.field ?? ''}${account ? `|${account.code}` : ''}`;
-        if (issue.severity !== 'error' || seen.has(key)) continue;
-        seen.add(key);
-        const known = groups.get(key);
-        if (known) {
-          if (whole && known.count !== null) known.count += 1;
-          continue;
-        }
-        const column = issue.field
-          ? [...(columns?.columns ?? []), ...(columns?.derived_columns ?? [])].find((entry) => entry.field === issue.field)
-          : undefined;
-        groups.set(key, {
-          key,
-          code: issue.code,
-          message: issue.message,
-          field: issue.field ?? null,
-          column: column?.column ?? null,
-          label: columns?.fields.find((field) => field.key === issue.field)?.label ?? column?.header ?? '',
-          count: whole ? 1 : (this.groupCounts()[key] ?? null),
-          ...(account ? { account } : {}),
-        });
-      }
-    }
-    return [...groups.values()];
+    return (this.rows()?.error_groups ?? []).map(({ code, field, message, count, cells }) => {
+      // Each account is solved on its own: one value does not serve them all.
+      const account = code === ACCOUNT_MISSING && cells ? this.accountOf(cells, field) : null;
+      const column = field
+        ? [...(columns?.columns ?? []), ...(columns?.derived_columns ?? [])].find((entry) => entry.field === field)
+        : undefined;
+      return {
+        key: `${code}|${field ?? ''}${account ? `|${message}` : ''}`,
+        code,
+        message,
+        field,
+        column: column?.column ?? null,
+        label: columns?.fields.find((entry) => entry.key === field)?.label ?? column?.header ?? '',
+        count,
+        ...(account ? { account } : {}),
+      };
+    });
   });
-
-  /** Rows of each reason in the whole table, by the key of its group. */
-  private readonly groupCounts = signal<Readonly<Record<string, number>>>({});
 
   private queue: Promise<unknown> = Promise.resolve();
   private rowsRequest = 0;
   /** Grows when the columns of the tables may have changed; editing a row does not. */
   private readonly columnsStamp = signal(0);
   private readonly columnsRead = new Map<string, number>();
+  /** Stamp of the columns that already arrived. */
+  private readonly columnsLoaded = new Map<string, number>();
 
   private readonly rowsKey = computed(() => {
     const view = this.view();
@@ -249,6 +245,28 @@ export class ReviewStore {
   setMovement(tableId: string, movement: MovementKind): Promise<boolean> {
     return this.edit((id, revision) => this.api.setMovement(id, tableId, revision, movement));
   }
+
+  /**
+   * Checks the tables that wait for the accounting of the store: the same
+   * movement again only validates their rows. It never analyzes the files, so
+   * a photo already read is not read (nor charged) again. `null` when no table
+   * waits.
+   */
+  async checkAccounting(): Promise<boolean | null> {
+    const waiting = this.waitingAccounting();
+    for (const table of waiting) {
+      if (!(await this.setMovement(table.table_id, table.movement as MovementKind))) return false;
+    }
+    return waiting.length > 0 ? true : null;
+  }
+
+  /** Tables that wait for the accounting of the store and already know what to do. */
+  readonly waitingAccounting = computed(() => {
+    const open = (this.view()?.decisions ?? []).filter((decision) => decision.status === 'open');
+    const waits = (table: ImportReviewTable, kind: ImportDecisionView['kind']): boolean =>
+      open.some((decision) => decision.kind === kind && decision.table_id === table.table_id);
+    return this.tables().filter((table) => !!table.movement && waits(table, 'fiscal_not_ready') && !waits(table, 'movement'));
+  });
 
   setColumn(tableId: string, column: string, field: string | null): Promise<boolean> {
     return this.edit((id, revision) => this.api.setColumn(id, tableId, revision, column, field));
@@ -364,12 +382,12 @@ export class ReviewStore {
 
   /** The server replaces the whole list: the adjustments in force go again with the new one. */
   async adjust(tableId: string, op: ImportLayoutOp): Promise<boolean> {
-    return this.saveLayout(tableId, (ops) => importAddLayoutOp(ops, op));
+    return this.saveLayout(tableId, (ops) => importAddLayoutOp(ops, op), op.op === 'split' || op.op === 'merge' || op.op === 'parse');
   }
 
   /** «Volver a unir». */
   async undoSplit(tableId: string, col: number): Promise<boolean> {
-    return this.saveLayout(tableId, (ops) => ops.filter((op) => !(op.op === 'split' && op.col === col)));
+    return this.saveLayout(tableId, (ops) => ops.filter((op) => !(op.op === 'split' && op.col === col)), true);
   }
 
   setRelation(
@@ -377,6 +395,11 @@ export class ReviewStore {
     relation: { column: string; to_target: ImportRelationTarget | null; to_field?: string },
   ): Promise<boolean> {
     return this.edit((id, revision) => this.api.setRelation(id, tableId, revision, relation));
+  }
+
+  /** «18 coinciden · 6 nuevas» of a relation still not saved. */
+  relationCounts(tableId: string, relation: { column: string; to_target: ImportRelationTarget; to_field: string }): Observable<ImportRelationCounts> {
+    return this.api.relationPreview(this.view()?.public_id ?? '', tableId, relation);
   }
 
   /** Rows that left with the pages; `null` when it was not saved. */
@@ -393,31 +416,32 @@ export class ReviewStore {
   }
 
   /**
-   * Every page the rows of a table were read from, by its first and its last
-   * row that was read (not one added by hand), without the ones left out or
-   * written by hand: those are not read again.
+   * The pages the rows of a table were read from (not one with another table
+   * in between, nor a row added by hand), without the ones left out or written
+   * by hand: those are not read again.
    */
   async tablePages(tableId: string, fallback: number): Promise<number[]> {
-    const id = this.view()?.public_id;
+    const id = this.view()?.public_id ?? '';
     const sourceId = this.tables().find((table) => table.table_id === tableId)?.source_id;
     const fixed = new Set(this.view()?.sources.find((source) => source.source_id === sourceId)?.pages_not_rereadable);
-    const at = async (page: number, page_size: number): Promise<ImportRowsPage> =>
-      firstValueFrom(this.api.rows(id ?? '', tableId, { page, page_size }));
+    const found = new Set<number>();
+    let first: number | null = null;
     try {
-      const first = await at(1, 1);
-      const start = importRowPage(first.rows[0]?.row_ref ?? '');
-      const from = start ?? fallback;
-      let last: number | null = null;
-      // The rows added by hand go last: from the end, until one that was read.
-      for (let page = start === null ? 0 : Math.ceil(first.total / LAST_ROWS); page > 0 && last === null; page--) {
-        const { rows } = await at(page, LAST_ROWS);
-        last = rows.reduce<number | null>((found, { row_ref }) => (READ_ROW.test(row_ref) ? importRowPage(row_ref) : found), null);
+      for (let page = 1, last = 1; page <= last; page++) {
+        const { rows, total } = await firstValueFrom(this.api.rows(id, tableId, { page, page_size: PAGES_ROWS }));
+        last = Math.ceil(total / PAGES_ROWS);
+        for (const { row_ref } of rows) {
+          const from = importRowPage(row_ref);
+          first ??= from;
+          if (from !== null && READ_ROW.test(row_ref)) found.add(from);
+        }
       }
-      const to = Math.max(from, last ?? from);
-      return Array.from({ length: to - from + 1 }, (_, index) => from + index).filter((page) => !fixed.has(page));
     } catch {
-      return [fallback].filter((page) => !fixed.has(page));
+      // Half of the pages would be read as if they were all: only the one on screen.
+      found.clear();
     }
+    const pages = found.size > 0 ? [...found].sort((a, b) => a - b) : [first ?? fallback];
+    return pages.filter((page) => !fixed.has(page));
   }
 
   /** What reading those pages again costs; nothing is spent. */
@@ -429,10 +453,12 @@ export class ReviewStore {
     try {
       return { preview: await firstValueFrom(this.api.previewReread(view.public_id, view.revision, scope)) };
     } catch (error) {
-      const { errorCode, devMessage } = parseApiError(error);
+      const { errorCode, devMessage, details } = parseApiError(error);
       if (errorCode === 'IMPORT_RUN_REVISION_CONFLICT') this.conflict.set(true);
       if (errorCode === 'IMPORT_AI_QUOTA_STILL_PAUSED') return { refused: reread.noBalance };
-      if (errorCode === 'IMPORT_AI_RANGE_INVALID') return { refused: reread.nothing };
+      if (errorCode === 'IMPORT_AI_RANGE_INVALID') {
+        return { refused: details?.reason === 'over_limit' ? reread.overLimit(IMPORT_LIMITS.maxAiPagesPerRun) : reread.nothing };
+      }
       return { refused: (error as { status?: number })?.status === 409 && devMessage ? devMessage : reread.error };
     }
   }
@@ -499,21 +525,38 @@ export class ReviewStore {
     return step.finally(() => this.savingSig.update((n) => n - 1));
   }
 
-  private async saveLayout(tableId: string, change: (ops: ImportLayoutOp[]) => ImportLayoutOp[]): Promise<boolean> {
+  /**
+   * The list goes whole, so it starts from the one the server has when its
+   * turn comes: with an adjustment before it still on its way, its columns are
+   * asked again. `placed`: the adjustment names columns by their place, which
+   * is another one once two columns before were joined.
+   */
+  private async saveLayout(tableId: string, change: (ops: ImportLayoutOp[]) => ImportLayoutOp[], placed: boolean): Promise<boolean> {
+    const seen = joinsOf(this.allColumns()[tableId]?.layout_ops);
     let lost = 0;
     const saved = await this.edit(
-      (id, revision) => this.api.setLayout(id, tableId, revision, change(this.allColumns()[tableId]?.layout_ops ?? [])),
+      (id, revision) => {
+        const known = this.columnsLoaded.get(tableId) === this.columnsStamp() ? this.allColumns()[tableId] : undefined;
+        return (known ? of(known) : this.api.columns(id, tableId)).pipe(
+          map((columns) => columns.layout_ops ?? []),
+          switchMap((ops) =>
+            placed && joinsOf(ops) !== seen
+              ? throwError(() => COLUMNS_MOVED)
+              : this.api.setLayout(id, tableId, revision, change(ops)),
+          ),
+        );
+      },
       { done: (answer) => (lost = answer.edits_lost) },
     );
     if (saved && lost > 0) this.toast.info(IMPORT_REVIEW_COPY.layout.editsLost(lost));
     return saved;
   }
 
-  private accountOf(row: ImportReviewRow, field: string | null): { code: string; name: string } | null {
+  private accountOf(cells: readonly ImportReviewCell[], field: string | null): { code: string; name: string } | null {
     const columns = this.columns()?.columns ?? [];
     const valueOf = (key: string | null): string => {
       const column = columns.find((entry) => entry.field === key)?.column;
-      return row.cells.find((cell) => cell.column === column)?.value.trim() ?? '';
+      return cells.find((cell) => cell.column === column)?.value.trim() ?? '';
     };
     const code = valueOf(field);
     return code ? { code, name: valueOf('account_name') } : null;
@@ -521,6 +564,10 @@ export class ReviewStore {
 
   private onEditError(error: unknown): void {
     this.refusedSig.update((n) => n + 1);
+    if (error === COLUMNS_MOVED) {
+      this.toast.info(IMPORT_REVIEW_COPY.layout.columnsMoved);
+      return;
+    }
     const { errorCode, devMessage, details } = parseApiError(error);
     if (errorCode === 'IMPORT_RUN_REVISION_CONFLICT') {
       this.conflict.set(true);
@@ -564,43 +611,13 @@ export class ReviewStore {
       if (this.page() > last) this.pageSig.set(last);
       else {
         this.rowsReadKey.set(key);
-        if (this.rowsSig()?.table_id !== page.table_id) this.groupCounts.set({});
         this.rowsSig.set(page);
-        void this.countGroups(page, request);
       }
     } catch {
       if (request === this.rowsRequest) this.rowsFailed.set(true);
     } finally {
       if (request === this.rowsRequest) this.rowsLoading.set(false);
     }
-  }
-
-  /** «Poner el mismo valor a las 212»: the bulk edit reaches every page, so its number does too. */
-  private async countGroups(page: ImportRowsPage, request: number): Promise<void> {
-    const id = this.view()?.public_id;
-    if (!id || page.total <= page.rows.length) return;
-    const groups = this.errorGroups().slice(0, COUNTED_GROUPS);
-    const counts = await Promise.all(
-      groups.map(async (group): Promise<[string, number] | null> => {
-        try {
-          const { total } = await firstValueFrom(
-            this.api.rows(id, page.table_id, {
-              error_code: group.code,
-              ...(group.field ? { error_field: group.field } : {}),
-              ...(group.account ? { error_message: group.message } : {}),
-              page: 1,
-              page_size: 1,
-            }),
-          );
-          return [group.key, total];
-        } catch {
-          // Without its number, the reason and its actions stay.
-          return null;
-        }
-      }),
-    );
-    if (request !== this.rowsRequest) return;
-    this.groupCounts.set(Object.fromEntries(counts.filter((entry): entry is [string, number] => entry !== null)));
   }
 
   private async readColumns(): Promise<void> {
@@ -615,6 +632,7 @@ export class ReviewStore {
           try {
             const columns = await firstValueFrom(this.api.columns(view.public_id, table_id));
             if (this.columnsRead.get(table_id) === stamp) {
+              this.columnsLoaded.set(table_id, stamp);
               this.columnsSig.update((all) => ({ ...all, [table_id]: columns }));
             }
           } catch {

@@ -166,6 +166,9 @@ export const IMPORT_REVIEW_COPY = {
   ignoreColumns: 'No importar estas columnas',
   ignoreColumn: 'No importar esta columna',
   retryAnalysis: 'Reintentar análisis',
+  checkAgain: 'Validar de nuevo',
+  accountingReady: 'Contabilidad lista: validamos tus datos otra vez',
+  accountingWaits: 'Todavía falta configurar Contabilidad',
   discardOther: 'Descartar',
   discardOtherOf: (n: number): string => `Descartar la importación #${n}`,
   discardedOther: (n: number): string => `Descartaste la importación #${n}`,
@@ -199,6 +202,31 @@ export const IMPORT_REVIEW_COPY = {
   remembered: (when: string): string => `Recordado de tu importación del ${when}`,
   openingTotals: (debits: string, credits: string, difference: string): string =>
     `Débitos $${debits} · Créditos $${credits} · Diferencia $${difference}`,
+  /** What was already recorded against what the file brings (§6.5, `opening_double_count`). */
+  doubleCount: {
+    caption: 'Saldos del archivo y ya registrados, por cuenta',
+    account: 'Cuenta',
+    file: 'En el archivo',
+    recorded: 'Ya registrado',
+    loads: 'Se carga',
+    from: (codes: readonly string[]): string => `registrado en ${codes.join(', ')}`,
+    first: (n: number): string => `Mostramos las primeras ${n} cuentas`,
+    subtree: 'Subcuenta del archivo',
+  },
+  /** Which initial loads the history replaces (§6.5.1, `auto_entries_overlap`). */
+  stockLoads: {
+    title: 'O elige qué cargas de inventario inicial reemplaza tu archivo',
+    hint: 'Primero verás cómo queda tu inventario; nada se carga todavía',
+    detail: (from: string, to: string, count: number): string =>
+      `${from === to ? from : `${from} a ${to}`} · ${plural(count, 'asiento', 'asientos')}`,
+    otherStore: (store: string): string => `Es de otra tienda: ${store}`,
+    see: 'Ver cómo quedaría',
+    missing: 'Elige al menos una carga',
+    picked: 'Ya ves cómo quedaría con las cargas que elegiste: escoge una opción y guarda la decisión',
+  },
+  /** A column nobody filled, with «Reemplazar» chosen for some repeated row. */
+  emptyNotCleared: (header: string, field: string): string =>
+    `La columna «${header}» viene vacía en todas las filas: con «Reemplazar», ese dato no se toca. Para borrarlo, asígnale «${field}» en Columnas`,
   /** The line that squares an opening balance: a row of the table nobody wrote (§14.5, D16). */
   plug: {
     added: 'La agrega Vendix',
@@ -226,8 +254,9 @@ export const IMPORT_REVIEW_COPY = {
   filtersLabel: 'Filtrar filas',
   filters: {
     all: 'Todas',
-    error: 'Con error',
+    error: 'Con errores',
     warning: 'Con dudas',
+    repeated: 'Repetidos en el archivo',
     create: 'Nuevos',
     update: 'Se actualizan',
     changed: 'Se actualizan o reemplazan',
@@ -371,6 +400,9 @@ export const IMPORT_REVIEW_COPY = {
   aiUnavailable: 'Tu plan no incluye saldo de IA',
   aiUnavailableHelp: 'Puedes mapear todo a mano y escribir los datos de fotos y escaneados',
   withoutAi: 'Sin IA: las páginas sin leer se pueden escribir a mano',
+  failedLeft: (pages: readonly string[]): string => `No pudimos excluir ${pages.join('; ')}. Lo demás sí quedó excluido`,
+  failedLeftAll: (pages: readonly string[]): string => `No pudimos excluir ${pages.join('; ')}. Intenta de nuevo`,
+  pagesOf: (pages: string, file: string): string => `${pages} de ${file}`,
   failedPages: (pages: string, file: string): string => `No pudimos leer ${pages} de ${file}`,
   rereadFailed: (pages: string, file: string): string => `No pudimos mejorar ${pages} de ${file}: conservan lo que tenían`,
   emptyManual: (page: string, file: string): string =>
@@ -408,6 +440,7 @@ export const IMPORT_REVIEW_COPY = {
     missing: (key: string, label: string): string =>
       `Falta ${HEADER_NAMES[key] ?? `«${label}»`}`,
     matches: (name: string): string => `Coincide con: ${name}`,
+    willCreate: 'Se creará',
     totalUnchecked: 'No pudimos comparar el total impreso con la suma de las líneas: revísalo contra el documento',
     save: 'Guardar datos',
     saved: 'Guardamos los datos del documento',
@@ -459,6 +492,8 @@ export const IMPORT_REVIEW_COPY = {
     noBalance: 'Tu saldo de IA todavía no alcanza para leer estas páginas',
     error: 'No pudimos preparar la lectura; intenta de nuevo',
     nothing: 'No hay páginas que se puedan leer otra vez',
+    overLimit: (max: number): string =>
+      `Se pueden leer hasta ${max} páginas a la vez y esta tabla tiene más. Mejora las que necesites desde «Ver documento»`,
   },
 
   // By hand
@@ -533,6 +568,7 @@ export const IMPORT_REVIEW_COPY = {
     headerOf: (row: number): string => `Usar la fila ${row} como encabezados`,
     selectRow: (row: number): string => `Marcar la fila ${row} para quitarla`,
     drop: (n: number): string => (n === 1 ? 'Quitar esta fila' : `Quitar estas filas${n > 0 ? ` (${n})` : ''}`),
+    columnsMoved: 'El ajuste anterior unió columnas y cambió su orden: revisa la tabla y repite este ajuste',
     editsLost: (n: number): string =>
       `Cambiaste la forma de la tabla: ${n === 1 ? 'se perdió 1 edición' : `se perdieron ${importThousands(n)} ediciones`}`,
   },
@@ -727,6 +763,13 @@ export function importDecisionText(
   const keys = Number(decision.details?.['keys'] ?? 0);
   const offers = (value: string): boolean => decision.options.some((option) => option.value === value);
   const card = MESSAGE_CARDS[decision.kind];
+  if (decision.kind === 'opening_double_count' && card) {
+    // One card per account: each one says which, also once it is answered.
+    const code = detail(decision, 'account_code');
+    if (code) {
+      return { title: detail(decision, 'message') || `¿En qué subcuenta del archivo está ${code}?`, name: `Ya registrado en ${code}` };
+    }
+  }
   if (card) return { title: detail(decision, 'message') || card.title, name: card.name };
   switch (decision.kind) {
     case 'target':
@@ -799,12 +842,57 @@ const TYPED_CONSEQUENCE: Readonly<Partial<Record<ImportDecisionView['kind'], str
   opening_exists: 'Los saldos iniciales quedarán dos veces',
   opening_overlap: 'Los saldos iniciales se sumarán a lo que ya está contabilizado',
   result_accounts: 'Las cuentas de resultado quedarán con saldo en el año nuevo',
-  auto_entries_overlap: 'Esos periodos quedarán contabilizados dos veces',
   puc_leaf_with_entries: 'La cuenta tiene movimientos y pasará a agrupar subcuentas',
   puc_leaf_mapped: 'Los asientos automáticos seguirán cayendo en la cuenta que agrupa',
 };
 
-export const importTypedConsequence = (kind: ImportDecisionView['kind']): string => TYPED_CONSEQUENCE[kind] ?? '';
+export function importTypedConsequence(kind: ImportDecisionView['kind'], value: string | null = null): string {
+  if (kind !== 'auto_entries_overlap') return TYPED_CONSEQUENCE[kind] ?? '';
+  const answer = importAutoEntriesAnswer(value);
+  return [
+    answer?.autos === 'import_anyway' && 'Esos periodos quedarán contabilizados dos veces',
+    answer?.stock?.kind === 'keep' && 'El inventario quedará contado dos veces',
+    answer?.stock?.kind === 'revert' && answer.stock.differs && 'El inventario quedará con una diferencia que ajusta tu contador',
+  ]
+    .filter(Boolean)
+    .join('. ');
+}
+
+/**
+ * Answer of `auto_entries_overlap`, read like the server does
+ * (`accounting/auto-entries-choice.ts`): what to do with the automatic entries
+ * and, after `;`, with the initial stock. `marked`: it accepts figures already
+ * seen; without the mark it only picks groups, to see theirs.
+ */
+export interface ImportAutoEntriesAnswer {
+  autos: 'exclude' | 'import_anyway' | null;
+  stock: { kind: 'keep' } | { kind: 'revert'; groups: string[]; differs: boolean; marked: boolean } | null;
+}
+
+const GROUP_KEY = /^[rd]\d+s\d+$/;
+const REVERT = /^revert=([^!~]+)(!?)(?:~([0-9a-f]{12}))?$/;
+
+export function importAutoEntriesAnswer(value: string | null | undefined): ImportAutoEntriesAnswer | null {
+  if (!value) return null;
+  const out: ImportAutoEntriesAnswer = { autos: null, stock: null };
+  for (const part of value.split(';')) {
+    if ((part === 'exclude' || part === 'import_anyway') && !out.autos && !out.stock) out.autos = part;
+    else if (part === 'keep' && !out.stock) out.stock = { kind: 'keep' };
+    else if (!out.stock) {
+      const [, listed, differs, mark] = REVERT.exec(part) ?? [];
+      const groups = listed?.split('+') ?? [];
+      if (groups.length === 0 || new Set(groups).size !== groups.length || !groups.every((key) => GROUP_KEY.test(key))) return null;
+      out.stock = { kind: 'revert', groups, differs: differs === '!', marked: !!mark };
+    } else return null;
+  }
+  return out;
+}
+
+/** Only picks other initial loads: the card comes back with their figures. */
+export function importPicksLoads(decision: Pick<ImportDecisionView, 'kind'>, value: string | null): boolean {
+  const stock = decision.kind === 'auto_entries_overlap' ? importAutoEntriesAnswer(value)?.stock : null;
+  return stock?.kind === 'revert' && !stock.marked;
+}
 
 /** The answers that load anyway: only they ask to type CARGAR (§14.5), like the server checks them. */
 export function importNeedsTyped(
@@ -821,8 +909,11 @@ export function importNeedsTyped(
       return value === 'load_anyway';
     case 'result_accounts':
       return value === 'load_december';
-    case 'auto_entries_overlap':
-      return value === 'import_anyway';
+    case 'auto_entries_overlap': {
+      const answer = importAutoEntriesAnswer(value);
+      if (!answer || importPicksLoads(decision, value)) return false;
+      return answer.autos === 'import_anyway' || answer.stock?.kind === 'keep' || (answer.stock?.kind === 'revert' && answer.stock.differs);
+    }
     case 'puc_leaf_with_entries':
     case 'puc_leaf_mapped':
       return value === 'create';

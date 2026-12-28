@@ -11,6 +11,7 @@ import type {
   ImportReviewRow,
   ImportReviewTable,
   ImportReviewView,
+  ImportRowErrorGroup,
   ImportRowsPage,
 } from '../../../services/review.api';
 import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.testing';
@@ -140,6 +141,22 @@ export const importRowFixture = (n: number, patch: Partial<ImportReviewRow> = {}
   ...patch,
 });
 
+/** The reasons as the server counts them; `counts`: by field, the rows of the other pages too. */
+export function importErrorGroupsFixture(rows: readonly ImportReviewRow[], counts: Readonly<Record<string, number>> = {}): ImportRowErrorGroup[] {
+  const groups = new Map<string, ImportRowErrorGroup>();
+  for (const row of rows) {
+    for (const issue of row.issues.filter(({ severity }) => severity === 'error')) {
+      const apart = issue.code === 'account_missing';
+      const field = issue.field ?? null;
+      const key = [issue.code, field, apart ? issue.message : ''].join('|');
+      const known = groups.get(key);
+      if (known) known.count += 1;
+      else groups.set(key, { code: issue.code, field, message: issue.message, count: 1, ...(apart ? { cells: row.cells } : {}) });
+    }
+  }
+  return [...groups.values()].map((group) => ({ ...group, count: counts[group.field ?? ''] ?? group.count }));
+}
+
 export const importRowsFixture = (rows: ImportReviewRow[], patch: Partial<ImportRowsPage> = {}): ImportRowsPage => ({
   table_id: '10',
   revision: 5,
@@ -147,6 +164,7 @@ export const importRowsFixture = (rows: ImportReviewRow[], patch: Partial<Import
   page_size: 50,
   total: rows.length,
   rows,
+  error_groups: importErrorGroupsFixture(rows),
   ...patch,
 });
 

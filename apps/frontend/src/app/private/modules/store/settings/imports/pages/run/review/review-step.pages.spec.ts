@@ -14,7 +14,7 @@ import { IMPORT_DEFERRED_KINDS, type ImportDecisionView, type ImportSplitView } 
 import { ChartAccountLookupService } from '../../../../../../../../shared/services/chart-account-lookup.service';
 import { IMPORT_PANEL_SCREEN, IMPORT_WIDE_SCREEN } from '../../../components/import-table-editor/table-editor-model';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
-import type { ImportReviewColumns, ImportReviewRow, ImportReviewTable, ImportReviewView } from '../../../services/review.api';
+import type { ImportReviewColumns, ImportReviewRow, ImportReviewTable, ImportReviewView, ImportRowErrorGroup } from '../../../services/review.api';
 import { ImportRunStore } from '../../../state/import-run.store';
 import { importConsentFixture, importSourceFixture, openImportAiScope, pagesTo } from '../../../state/import-run.testing';
 import { ReviewStepComponent } from './review-step.component';
@@ -22,6 +22,7 @@ import {
   importColumnsFixture,
   importCountsFixture,
   importDecisionFixture,
+  importErrorGroupsFixture,
   importReviewFixture,
   importReviewProviders,
   importRowFixture,
@@ -59,7 +60,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
   let wide: WritableSignal<boolean>;
   let panel: WritableSignal<boolean>;
   let closeScope: (() => void) | null;
-  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns>; counts: Record<string, number> };
+  let server: { view: ImportReviewView; rows: Record<string, ImportReviewRow[]>; columns: Record<string, ImportReviewColumns>; counts: Record<string, number>; groups?: ImportRowErrorGroup[] };
   let queries: string[];
 
   beforeEach(() => {
@@ -115,14 +116,15 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         else if (/\/pages\/\d+$/.test(url)) request.flush(ok({ image_url: PIXEL }));
         else if (!url.startsWith(RUN)) request.flush(ok([]));
         else if (url.endsWith('/columns')) request.flush(ok(server.columns[table] ?? importColumnsFixture({ table_id: table })));
-        else {
+        else if (url.endsWith('/relation-preview')) {
+          queries.push(params.toString());
+          request.flush(ok({ matched_count: 18, new_count: 6 }));
+        } else {
           queries.push(params.toString());
           let rows = server.rows[table] ?? [importRowFixture(2), importRowFixture(3)];
           if (params.get('action') === 'error') rows = rows.filter((row) => row.action === 'error');
           if (params.get('doubtful') === 'true') rows = rows.filter((row) => row.cells.some((cell) => cell.doubt));
-          const message = params.get('error_message');
-          if (message) rows = rows.filter((row) => row.issues.some((issue) => issue.message === message));
-          const total = params.has('error_code') ? server.counts[params.get('error_field') ?? ''] : server.counts['*'];
+          const total = server.counts['*'];
           const size = Number(params.get('page_size'));
           const page = Number(params.get('page') ?? 1);
           request.flush(
@@ -133,6 +135,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
                 page,
                 page_size: size,
                 total: total ?? rows.length,
+                error_groups: params.get('action') === 'error' ? (server.groups ?? importErrorGroupsFixture(rows, server.counts)) : undefined,
               }),
             ),
           );
@@ -432,7 +435,6 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
 
     it('«Poner el mismo valor a las 212» cuenta todas las páginas y deja 0 errores con un solo envío', async () => {
       await openErrors();
-      expect(queries.some((query) => query.includes('error_code=required') && query.includes('error_field=base_price'))).toBeTrue();
       expect(el().textContent).toContain('212 filas: precio vacío');
       await press(byText('Poner el mismo valor a las 212'));
       const modal = dialog('app-import-bulk-value-modal');
@@ -693,6 +695,11 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
         const modal = dialog('app-import-relation-modal');
         expect(modal.querySelector('[data-testid="relation-counts"]')!.textContent).toBe('18 coinciden · 6 nuevas');
         await press(byText('Cambiar', modal));
+        await answerReads();
+        // Antes de guardar ya dice cuántas coinciden con lo elegido.
+        expect(modal.querySelector('[data-testid="relation-preview"]')!.textContent).toBe('18 coinciden · 6 nuevas');
+        expect(queries).toContain('column=1&to_target=products&to_field=sku');
+        http.expectNone((req) => req.method === 'PATCH');
         byText('Guardar relación', modal)!.click();
         const saved = await accept('PATCH', '/tables/11/relation');
         expect(saved.request.body).toEqual({ revision: 5, column: '1', to_target: 'products', to_field: 'sku' });
@@ -788,7 +795,7 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       });
     }
 
-    it('«Mejorar con IA» con filas agregadas a mano al final: llega hasta la última página leída', async () => {
+    it('«Mejorar con IA»: con otra tabla en la página 2 y filas a mano al final, pide solo las páginas de esta', async () => {
       server.rows['10'] = [
         importRowFixture(1, { row_ref: '1:p1:f1' }),
         importRowFixture(2, { row_ref: '1:p3:f1' }),
@@ -804,9 +811,40 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       await press(byText('Mejorar con IA', dialog('app-import-column-mapper')));
       await answerReads();
       const dry = http.expectOne(`${RUN}/pages/reread`);
-      expect(dry.request.body).toEqual({ revision: 5, pages: [1, 2, 3].map((n) => ({ source_id: 1, n })) });
-      dry.flush(ok(preview(3)));
+      expect(dry.request.body).toEqual({ revision: 5, pages: [1, 3].map((n) => ({ source_id: 1, n })) });
+      dry.flush(ok(preview(2)));
       await answerReads();
+    });
+
+    it('más de 50 páginas: dice el límite, no que no hay páginas', async () => {
+      server.rows['10'] = pagesTo(51).map((page) => importRowFixture(page, { row_ref: `1:p${page}:f1` }));
+      await open({
+        ai_consent: null,
+        sources: [importSourceFixture({ ...invoicePdf, pages_total: 60, pages_done: 60 })],
+        tables: [importTableFixture({ extracted_by: 'pdf_text', layout: 'raw' })],
+      });
+      await press(byText('Columnas'));
+      await press(byText('Mejorar con IA', dialog('app-import-column-mapper')));
+      await answerReads();
+      http
+        .expectOne(`${RUN}/pages/reread`)
+        .flush({ error_code: 'IMPORT_AI_RANGE_INVALID', message: 'x', details: { reason: 'over_limit' } }, { status: 422, statusText: 'x' });
+      await answerReads();
+      expect(toast.info.calls.mostRecent().args[0]).toContain('hasta 50 páginas');
+      expect(toast.info.calls.mostRecent().args[0]).not.toContain('No hay páginas');
+    });
+
+    it('«Excluir estas páginas» de dos archivos: si uno falla sigue con el otro y dice cuál quedó', async () => {
+      const failed = [{ page: 2, code: 'provider_error' as const }];
+      const [a, b] = [1, 2].map((source_id) =>
+        importSourceFixture({ source_id, file_name: `escaneo-${source_id}.pdf`, format: 'pdf', pages_total: 3, pages_failed_ai: failed }),
+      );
+      await open({ can_confirm: false, available_actions: ['exclude_pages'], sources: [a, b] });
+      await press(byText('Excluir estas páginas', strip('failed_ai')!));
+      http.expectOne(`${RUN}/sources/1/pages/exclude`).flush({ message: 'x' }, { status: 500, statusText: 'x' });
+      const second = await accept('POST', '/sources/2/pages/exclude', { sources: [a, { ...b, pages_failed_ai: [] }] }, { rows_removed: 0 });
+      expect(second.request.body).toEqual({ revision: 5, pages: [2] });
+      expect(toast.warning).toHaveBeenCalledOnceWith('No pudimos excluir la pág. 2 de escaneo-1.pdf. Lo demás sí quedó excluido');
     });
 
     it('sin saldo todavía: lo dice y no abre el modal', async () => {
@@ -1017,7 +1055,6 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
       filter: { error_code: 'account_missing', column: '0', message: 'La cuenta X-2 no existe' },
       exclude: true,
     });
-    expect(queries.some((query) => query.includes('error_message='))).toBeTrue();
   });
 
   it('«Elegir cuenta»: se busca en el PUC y va su código, no su número, a todas las filas de esa cuenta', async () => {
@@ -1085,6 +1122,175 @@ describe('Revisar completo (u5-03, §14.4 · §14.5 · fila u5-03 de §14.13)', 
     http.expectNone((req) => req.method !== 'GET');
     expect(editor()).toBeNull();
     expect(flat(el().querySelector('app-import-table-editor tbody tr'))).toContain('X-2');
+  });
+
+  /**
+   * Como dueño que carga su contabilidad, en Revisar, quiero ver lo que Vendix
+   * me avisa y volver de Contabilidad sin pagar otra lectura de mis fotos.
+   */
+  describe('pendientes de Revisar (u5-31)', () => {
+    const opening = (patch: Partial<ImportReviewTable> = {}): ImportReviewTable =>
+      importTableFixture({ target: 'opening_balances', movement: 'opening_balance', extracted_by: 'ai', locator: 'pág. 1', ...patch });
+    const readPhoto = importSourceFixture({ file_name: 'balance.jpg', format: 'image', pages_total: 1, pages_done: 1 });
+    const notReady = importDecisionFixture({ kind: 'fiscal_not_ready', impact: 'high', options: [], details: { missing: ['Periodo abierto'] } });
+
+    it('falta Contabilidad con una foto ya leída: se va, se vuelve y se valida sin pedir otra lectura', async () => {
+      await open({ status: 'needs_input', can_confirm: false, sources: [readPhoto], tables: [opening()], decisions: [notReady] });
+      const card = strip('decision:90')!;
+      expect(byText('Reintentar análisis')).toBeUndefined();
+      // Cambiar de pestaña sin haber ido a Contabilidad no valida nada.
+      document.dispatchEvent(new Event('visibilitychange'));
+      await settle();
+      http.expectNone((req) => req.method !== 'GET');
+
+      const link = card.querySelector('a')!;
+      expect(flat(link)).toContain('Ir a Contabilidad');
+      link.addEventListener('click', (event) => event.preventDefault());
+      link.click();
+      document.dispatchEvent(new Event('visibilitychange'));
+      const checked = await accept('PATCH', '/tables/10/movement');
+      expect(checked.request.body).toEqual({ revision: 5, movement: 'opening_balance' });
+      expect(toast.info).toHaveBeenCalledOnceWith('Todavía falta configurar Contabilidad');
+
+      await press(byText('Validar de nuevo', strip('decision:90')!));
+      await accept('PATCH', '/tables/10/movement', { status: 'ready', can_confirm: true, decisions: [] });
+      expect(strip('decision:90')).toBeNull();
+      expect(toast.success).toHaveBeenCalledOnceWith('Contabilidad lista: validamos tus datos otra vez');
+      http.expectNone((req) => /analyze|ai-read|reread/.test(req.url));
+    });
+
+    it('los tres avisos contables se ven con el texto del servidor', async () => {
+      const said = {
+        journal_entries: 'Cargar 1.204 asientos cuadrados y descargar los 3 descuadrados',
+        organization_accounting: 'Esta contabilidad es de la organización: afecta a 4 tiendas',
+        initial_stock_waiting: 'Faltan 2 cargas de inventario inicial por volver a contar',
+      };
+      const notices = Object.entries(said).map(([key, message]) => ({ key: `imports.notice.${key}`, params: { message } }));
+      await open({ tables: [opening({ target: 'journal_entries', movement: 'journal_entry', notices })] });
+      const seen = Array.from(el().querySelectorAll('[data-testid="notice"]')).map(flat);
+      for (const message of Object.values(said)) expect(seen).toContain(message);
+    });
+
+    it('otras cargas de inventario inicial: se envían, y la misma tarjeta vuelve con sus cifras', async () => {
+      const load = (key: string, patch: object = {}) => ({
+        key, label: `Carga ${key}`, store: 'Centro', from: '2026-01-05', to: '2026-01-05', count: 1, amount: '500.00', selected: true, blocked: [], ...patch,
+      });
+      const MARK = 'a1b2c3d4e5f6';
+      const overlap = importDecisionFixture({
+        kind: 'auto_entries_overlap', impact: 'high', requires_typed_confirmation: true,
+        options: [{ value: `revert=r1s1~${MARK}`, label: 'Revertir la carga inicial' }, { value: 'keep', label: 'Cargar todo' }],
+        details: { groups: [load('r1s1'), load('d2s1', { selected: false })] },
+      });
+      await open({ can_confirm: false, status: 'needs_input', tables: [opening({ target: 'journal_entries', movement: 'journal_entry' })], decisions: [overlap] });
+      const card = strip('decision:90')!;
+      const [first, second] = Array.from(card.querySelectorAll<HTMLInputElement>('[data-load] input'));
+      first.click();
+      second.click();
+      await press(byText('Ver cómo quedaría', card));
+      const sent = await accept('PATCH', '/decisions/90', {
+        decisions: [{
+          ...overlap,
+          options: [...overlap.options, { value: `revert=d2s1~${MARK}`, label: 'Revertir solo las cargas que elegiste' }],
+          details: { ...overlap.details, picked: ['d2s1'] },
+        }],
+      });
+      expect(sent.request.body).toEqual({ revision: 5, value: 'revert=d2s1' });
+      expect(flat(strip('decision:90'))).toContain('Revertir solo las cargas que elegiste');
+      expect(document.activeElement).toBe(strip('decision:90')!.querySelector('h3'));
+      expect(text('[data-testid="saved"]')).toContain('Ya ves cómo quedaría');
+    });
+
+    it('partir una columna y unir otras dos seguido: quedan los dos ajustes', async () => {
+      await open();
+      const split = { op: 'split' as const, col: 0, separator: ';' as const };
+      const merge = { op: 'merge' as const, cols: [1, 2] as [number, number] };
+      fixture.componentInstance.adjust(split);
+      fixture.componentInstance.adjust(merge);
+      await settle();
+      const first = http.expectOne((req) => req.method === 'PATCH');
+      expect(first.request.body).toEqual({ revision: 5, ops: [split] });
+      first.flush(ok({ revision: 6, edits_lost: 0 }));
+      await settle();
+      server.view = { ...server.view, revision: 6 };
+      http.expectOne(RUN).flush(ok(server.view));
+      await settle();
+      // Las columnas con el primer ajuste vienen en camino: el segundo no sale con las viejas.
+      http.expectNone((req) => req.method === 'PATCH');
+      server.columns['10'] = importColumnsFixture({ layout_ops: [split] });
+      await answerReads();
+      server.columns['10'] = importColumnsFixture({ layout_ops: [split, merge] });
+      expect((await accept('PATCH', '/tables/10/layout', {}, { edits_lost: 0 })).request.body).toEqual({ revision: 6, ops: [split, merge] });
+    });
+
+    it('unir y partir seguido: el segundo se pidió sobre otras columnas, así que lo dice y no lo aplica', async () => {
+      await open();
+      const merge = { op: 'merge' as const, cols: [0, 1] as [number, number] };
+      fixture.componentInstance.adjust(merge);
+      fixture.componentInstance.adjust({ op: 'split', col: 2, separator: ';' });
+      server.columns['10'] = importColumnsFixture({ layout_ops: [merge] });
+      await accept('PATCH', '/tables/10/layout', {}, { edits_lost: 0 });
+      http.expectNone((req) => req.method === 'PATCH');
+      expect(toast.info.calls.mostRecent().args[0]).toContain('repite este ajuste');
+    });
+
+    it('un motivo que solo está en otra página sale en los grupos; sin columna, «Excluir» toca solo esas filas', async () => {
+      server.rows['10'] = [importRowFixture(2, { action: 'error', status: 'error', issues: [{ code: 'required', field: 'base_price', message: 'Falta el precio', severity: 'error' }] })];
+      server.groups = [
+        { code: 'required', field: 'base_price', message: 'Falta el precio', count: 59 },
+        { code: 'required', field: 'barcode', message: 'Falta el código de barras', count: 3 },
+      ];
+      await open({ tables: [importTableFixture({ counts: importCountsFixture({ total: 70, create: 10, error: 60 }) })] });
+      expect(text('[data-filter="error"]')).toMatch(/Con errores\s*60/);
+      await press(el().querySelector<HTMLButtonElement>('[data-filter="error"]')!);
+      await answerReads();
+      const groups = Array.from(el().querySelectorAll('ul[aria-label="Motivos de los errores"] li'));
+      expect(groups.map(flat).join('|')).toContain('3 filas: Falta el código de barras');
+      byText('Excluir estas 3 filas', groups[1])!.click();
+      const bulk = await accept('PATCH', '/tables/10/rows/bulk');
+      expect(bulk.request.body).toEqual({ revision: 5, filter: { error_code: 'required', field: 'barcode' }, exclude: true });
+    });
+
+    it('«Revisar» en los repetidos abre los repetidos', async () => {
+      const duplicate = importDecisionFixture({ options: [{ value: 'keep_last', label: 'Quedarme con la última' }, { value: 'review', label: 'Revisar' }], details: { keys: 1, rows: 2 } });
+      await open({ decisions: [duplicate] });
+      byText('Revisar', strip('decision:90')!)!.click();
+      await accept('PATCH', '/decisions/90', { decisions: [{ ...duplicate, status: 'resolved', chosen: 'review', chosen_by: 'user' }] });
+      expect(el().querySelector('[data-filter="repeated"]')!.getAttribute('aria-pressed')).toBe('true');
+      expect(queries.at(-1)).toContain('repeated=true');
+    });
+
+    it('el foco va al primer dato obligatorio vacío, no al opcional que va antes', async () => {
+      const field = (key: string, required: boolean) => ({ key, label: key, value: '', extracted_by: 'pdf_text' as const, required });
+      await open({
+        can_confirm: false,
+        tables: [importTableFixture({ document_header: { fields: [field('invoice_number', false), field('nit', true)] } })],
+      });
+      await press(primary());
+      expect(document.activeElement!.closest('[data-header]')?.getAttribute('data-header')).toBe('nit');
+    });
+
+    for (const [choice, warns] of [['replace', true], ['update', false]] as const) {
+      it(`«Celular» vacío en todas las filas con ${choice === 'replace' ? '«Reemplazar»: lo dice con su nombre' : '«Actualizar»: sin aviso'}`, async () => {
+        const mobile = { column: '3', header: 'Celular', samples: [], field: null, decided_by: 'rule', empty_of: { field: 'phone', label: 'Teléfono' } };
+        server.columns['10'] = importColumnsFixture({ columns: [...importColumnsFixture().columns, mobile] });
+        const none = { update: 0, replace: 0, create_separate: 0, keep: 0 };
+        await open({
+          tables: [importTableFixture({
+            target: 'customers',
+            counts: importCountsFixture({ total: 2, update: 2 }),
+            existing: { existing: 2, possible: 0, other_store: 0, choices: { existing: { ...none, [choice]: 2 }, possible: none, other_store: none } },
+          })],
+        });
+        const notice = (): boolean => Array.from(el().querySelectorAll('[data-testid="notice"]')).some((line) => flat(line).includes('«Celular»'));
+        expect(notice()).toBe(warns);
+        if (!warns) return;
+        // Al asignarle su campo deja de avisar: ese dato sí se limpia.
+        server.columns['10'] = importColumnsFixture({ columns: [...importColumnsFixture().columns, { ...mobile, field: 'phone', decided_by: 'user', empty_of: undefined }] });
+        fixture.componentInstance.onColumn({ column: '3', field: 'phone' });
+        await accept('PATCH', '/tables/10/columns/3');
+        expect(notice()).toBeFalse();
+      });
+    }
   });
 
   it('todos los iconos existen en el registro', () => {

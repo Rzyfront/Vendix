@@ -27,11 +27,14 @@ import type {
 import {
   IMPORT_APPROVAL_HINTS,
   IMPORT_REVIEW_COPY,
+  importAutoEntriesAnswer,
   importLastingText,
   importNeedsTyped,
   importOptionLabel,
   importTypedConsequence,
 } from '../../constants/copy/review';
+import { type ImportDoubleCountLeaf, ImportDoubleCountTableComponent } from './double-count-table.component';
+import { type ImportStockLoad, ImportStockLoadsPickerComponent } from './stock-loads-picker.component';
 
 export interface ImportDecisionAnswer {
   value: string;
@@ -63,7 +66,17 @@ let nextId = 0;
 @Component({
   selector: 'app-import-decision-card',
   standalone: true,
-  imports: [AccountSelectComponent, ButtonComponent, FormsModule, IconComponent, InputComponent, RouterLink, SelectorComponent],
+  imports: [
+    AccountSelectComponent,
+    ButtonComponent,
+    FormsModule,
+    IconComponent,
+    ImportDoubleCountTableComponent,
+    ImportStockLoadsPickerComponent,
+    InputComponent,
+    RouterLink,
+    SelectorComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
@@ -94,6 +107,10 @@ let nextId = 0;
           {{ origin().label }}
         </span>
       </div>
+
+      @if (leaves().length > 0) {
+        <app-import-double-count-table [leaves]="leaves()" />
+      }
 
       @if (asSelector()) {
         <app-selector
@@ -199,6 +216,16 @@ let nextId = 0;
         }
       }
 
+      @if (stockLoads().length > 0) {
+        <app-import-stock-loads-picker
+          [loads]="stockLoads()"
+          [before]="pickedLoads()"
+          [busy]="busy()"
+          [readOnly]="readOnly()"
+          (pick)="onLoads($event)"
+        />
+      }
+
       <ng-content />
 
       @if (lasting()) {
@@ -285,7 +312,7 @@ export class ImportDecisionCardComponent {
   readonly selected = computed(() => this.marked() ?? this.decision().chosen ?? null);
   /** CARGAR is only asked for the answers that load anyway. */
   readonly needsTyped = computed(() => importNeedsTyped(this.decision(), this.selected()));
-  readonly consequence = computed(() => importTypedConsequence(this.decision().kind));
+  readonly consequence = computed(() => importTypedConsequence(this.decision().kind, this.selected()));
   readonly lasting = computed(() => importLastingText(this.decision()));
   readonly fixing = computed(() => this.selected() === FIX_VALUE);
 
@@ -352,6 +379,43 @@ export class ImportDecisionCardComponent {
     else this.account()?.writeValue(null);
   }
 
+  // ─── Accounting already recorded (§6.5) ───────────────────────────────────
+
+  readonly leaves = computed(() =>
+    this.decision().kind === 'opening_double_count' ? (this.listOf('leaves') as ImportDoubleCountLeaf[]) : [],
+  );
+  /** With initial stock to replace; one load alone, already proposed, leaves nothing to pick. */
+  readonly stockLoads = computed(() => {
+    if (this.decision().kind !== 'auto_entries_overlap' || !this.options().some((option) => importAutoEntriesAnswer(option.value)?.stock)) return [];
+    const loads = this.listOf('groups') as ImportStockLoad[];
+    return loads.length > 1 || loads.some((load) => !load.selected) ? loads : [];
+  });
+  readonly pickedLoads = computed(() => this.listOf('picked') as string[]);
+
+  /** The loads go with the answer marked about the automatic entries; the ones an option already compares only mark it. */
+  onLoads(keys: string[]): void {
+    const answers = this.options().map((option) => ({ value: option.value, answer: importAutoEntriesAnswer(option.value) }));
+    const withStock = answers.filter(({ answer }) => !!answer?.stock);
+    const base = withStock.find(({ value }) => value === this.selected()) ?? withStock[0];
+    if (!base) return;
+    const autos = base.answer?.autos ?? null;
+    const known = withStock.find(
+      ({ answer }) =>
+        answer?.autos === autos && answer.stock?.kind === 'revert' && [...answer.stock.groups].sort().join('+') === keys.join('+'),
+    );
+    if (known) {
+      this.select(known.value);
+      return;
+    }
+    this.marked.set(null);
+    this.answer.emit({ value: [autos, `revert=${keys.join('+')}`].filter(Boolean).join(';') });
+  }
+
+  private listOf(key: string): unknown[] {
+    const value = this.decision().details?.[key];
+    return Array.isArray(value) ? value : [];
+  }
+
   /** The suggested one first; the rest as the server ranks them. */
   private readonly ranked = computed(() => {
     const { suggested, kind } = this.decision();
@@ -366,10 +430,16 @@ export class ImportDecisionCardComponent {
   readonly rest = computed(() => this.toSelector(this.ranked().slice(this.pills().length)));
 
   /** Many warehouses do not fit as radios. */
-  readonly asSelector = computed(() => this.high() && this.radios().length > IMPORT_DECISION_MAX_PILLS);
+  readonly asSelector = computed(
+    () => this.high() && (this.radios().length > IMPORT_DECISION_MAX_PILLS || this.listOf('subtree_options').length > 0),
+  );
   readonly selectorOptions = computed(() => this.toSelector(this.options()));
   readonly selectorLabel = computed(() =>
-    this.decision().kind === 'location' ? this.copy.otherLocation : this.copy.otherOption,
+    this.decision().kind === 'location'
+      ? this.copy.otherLocation
+      : this.decision().kind === 'opening_double_count'
+        ? this.copy.doubleCount.subtree
+        : this.copy.otherOption,
   );
 
   readonly origin = computed(() => {

@@ -704,7 +704,7 @@ describe('Revisar (u5-03a, §14.4 · §14.5 · §18.4)', () => {
     expect(toast.error).toHaveBeenCalledOnceWith('Ese campo no existe en el módulo de esta tabla.');
   });
 
-  it('«Con error»: un mismo valor para todas y «Siguiente pendiente» lleva a la primera celda', async () => {
+  it('«Con errores»: un mismo valor para todas y «Siguiente pendiente» lleva a la primera celda', async () => {
     const wrong = (n: number): ImportReviewRow =>
       importRowFixture(n, {
         action: 'error',

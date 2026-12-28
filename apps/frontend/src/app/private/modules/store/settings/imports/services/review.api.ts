@@ -123,6 +123,16 @@ export interface ImportReviewRow {
   changes?: ImportRowChange[];
 }
 
+/** A reason of the rows that do not load, counted in the whole table. */
+export interface ImportRowErrorGroup {
+  code: string;
+  field: string | null;
+  message: string;
+  count: number;
+  /** Of an account nobody has yet: the cells of its first row. */
+  cells?: ImportReviewCell[];
+}
+
 export interface ImportRowsPage {
   table_id: string;
   revision: number;
@@ -130,6 +140,8 @@ export interface ImportRowsPage {
   page_size: number;
   total: number;
   rows: ImportReviewRow[];
+  /** With `action: 'error'`. */
+  error_groups?: ImportRowErrorGroup[];
 }
 
 export interface ImportRowsQuery {
@@ -137,15 +149,12 @@ export interface ImportRowsQuery {
   page_size?: number;
   status?: ImportRowStatus;
   action?: ImportRowAction;
-  error_code?: string;
-  /** With `error_code`: only the rows whose reason is about this field. */
-  error_field?: string;
-  /** With `error_code`: only the rows whose reason says exactly this. */
-  error_message?: string;
   /** `none`: the rows that repeat nothing. */
   match?: 'existing' | 'possible' | 'other_store' | 'none';
   /** Rows with a cell read with doubt from a document. */
   doubtful?: true;
+  /** Rows repeated inside the file, each one beside the ones it repeats. */
+  repeated?: true;
 }
 
 export interface ImportReviewColumn {
@@ -157,6 +166,8 @@ export interface ImportReviewColumn {
   decided_by: string;
   movement?: MovementKind;
   relation?: { to_target: ImportRelationTarget; to_field: string };
+  /** The header names this data and no row brings it: nobody assigned it, so nothing is cleared. */
+  empty_of?: { field: string; label: string };
 }
 
 export interface ImportReviewField {
@@ -223,11 +234,21 @@ export interface ImportRereadPreview {
   provider_note: string | null;
 }
 
+/** «18 coinciden · 6 nuevas» of a relation still not saved. */
+export interface ImportRelationCounts {
+  matched_count: number;
+  new_count: number;
+}
+
 export type ImportHeaderChange = { value: string } | { header_key: string } | null;
 
 export interface ImportRowsBulkEdit {
-  /** `message`: only the rows with that very reason (one missing account of several). */
-  filter: { error_code: string; column?: string; message?: string };
+  /**
+   * `message`: only the rows with that very reason (one missing account of
+   * several). `field`: the data of a reason without a column in the file;
+   * `null` when it is about the whole row.
+   */
+  filter: { error_code: string; column?: string; field?: string | null; message?: string };
   set?: { column: string; value: string };
   exclude?: true;
 }
@@ -407,6 +428,18 @@ export class ImportReviewApi {
     relation: { column: string; to_target: ImportRelationTarget | null; to_field?: string },
   ): Observable<Revised> {
     return this.patch(`${this.table(publicId, tableId)}/relation`, { revision, ...relation });
+  }
+
+  /** How many values match, before saving the relation; nothing is written. */
+  relationPreview(
+    publicId: string,
+    tableId: string,
+    relation: { column: string; to_target: ImportRelationTarget; to_field: string },
+  ): Observable<ImportRelationCounts> {
+    const params = new HttpParams({ fromObject: relation });
+    return this.data(
+      this.http.get<ApiEnvelope<ImportRelationCounts>>(`${this.table(publicId, tableId)}/relation-preview`, { params }),
+    );
   }
 
   // ─── Pages (u4-06) ────────────────────────────────────────────────────────

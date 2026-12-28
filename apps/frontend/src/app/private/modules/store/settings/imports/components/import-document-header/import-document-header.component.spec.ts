@@ -54,6 +54,15 @@ describe('ImportDocumentHeader (u5-03, §14.4 «Datos de la factura»)', () => {
     expect(importMissingHeader(invoice())).toEqual(['NIT']);
   });
 
+  it('proveedor que se va a crear: «Se creará»; sin esa respuesta no lo dice (u5-31)', () => {
+    const header = invoice().document_header!;
+    show(invoice({ document_header: { ...header, match: undefined } }));
+    expect(field('supplier').querySelector('[data-testid="header-match"]')).toBeNull();
+    fixture.componentRef.setInput('createsSupplier', true);
+    fixture.detectChanges();
+    expect(field('supplier').querySelector('[data-testid="header-match"]')!.textContent).toBe('Se creará');
+  });
+
   it('un total que no se comparó se ve una sola vez; sin total, o comparado y cuadrado, no', () => {
     const NOT_COMPARED = 'No pudimos comparar el total impreso con la suma de las líneas';
     const printed = (patch: Partial<ImportReviewTable> = {}): ImportReviewTable => {
